@@ -72,10 +72,9 @@ function newBox(pageElement: HTMLElement) {
   pageElement.appendChild(box);
   return box;
 }
-// The pending box's badge - the composer's '새 핀', a re-place's '새 위치': a '+' where a saved mark's number badge
-// goes, outside the box's left edge at its top, or in its top-left corner when the page margin has no room
-// (pendingBadgeSide). The name is for screen readers only: a visible tag above the box would cover the text line above
-// it.
+// The pending box's badge - the composer's '새 핀', a re-place's '새 위치': a '+' outside the box's left edge at its
+// top, or in its top-left corner when the page margin has no room (pendingBadgeSide). The name is for screen readers
+// only: a visible tag above the box would cover the text line above it.
 function pendingBadge(box: HTMLElement, name: string) {
   setHtml(box, html`<i aria-hidden="true">${lucideIcon('plus')}</i><span class="sr-only">${translate(name)}</span>`);
   pendingBadgeSide(box);

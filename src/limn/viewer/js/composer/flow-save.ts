@@ -24,9 +24,8 @@ import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { SECTION_SEEN } from '../platform/prefs.ts';
 import { API_WAIT, api, apiFailed, isApiError, isRefusal } from '../platform/api.ts';
 import {
-  BANNERS,
   bannerNote,
-  endNotice,
+  endFailedSaves,
   focusRun,
   quietNote,
   settleChip,
@@ -56,6 +55,9 @@ import { lookupPinSave, savedPin } from './api-save.ts';
 import { isRegion, verdictLabel, viewerBlocked } from '../documents/state.ts';
 import { offlineNow } from '../documents/flow-connection.ts';
 import { composerPins, composerQueue, composerVerdict } from './state-seams.ts';
+// The source of a failed save's message (platform/notices.ts). Queued pins and the pages' verdicts are written by the
+// same request, and the message of the note still in the composer must not end with one of theirs.
+const SAVE_SOURCE = 'composer-save';
 /**
  * Append once to the displayed pin revision; conflicts keep the draft, and undo can restore only that verified prior
  * note.
@@ -297,7 +299,7 @@ async function savePin(verdict?: string) {
         translate('연결이 끊겨 판정은 쌓아 둘 수 없습니다 — 연결되면 판정 버튼을 다시 누릅니다'),
         NOTICE_KIND.ERR,
         null,
-        { save: true, source: 'POST /api/pin' },
+        { save: true, source: SAVE_SOURCE },
       );
       return;
     }
@@ -310,11 +312,12 @@ async function savePin(verdict?: string) {
         translate('연결이 끊겨 제안 수정은 쌓아 둘 수 없습니다 — [제안 수정]을 끄면 메모만 쌓아 둡니다'),
         NOTICE_KIND.ERR,
         null,
-        { save: true, source: 'POST /api/pin' },
+        { save: true, source: SAVE_SOURCE },
       );
       return;
     }
     let kept = false;
+    sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
     try {
       kept = await composerQueue().save(
         selection,
@@ -343,6 +346,7 @@ async function savePin(verdict?: string) {
       what: verdict ? '판정 저장' : '핀 저장',
       where: NOTICE_HOST.COMPOSER,
       save: true,
+      source: SAVE_SOURCE,
       expect: suggestion ? ([409] as const) : [],
       wait: API_WAIT.SAVE,
       quietUnreached: true,
@@ -357,20 +361,21 @@ async function savePin(verdict?: string) {
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
       if (!got || isRefusal(got)) {
         if (idem && ownsRequest()) setComposeRetrySave({ request, idem, top });
-        if (queue && (await composerQueue().save(selection, note, out, hints, { idem, top }))) {
-          const failed = BANNERS.get(NOTICE_HOST.COMPOSER);
-          if (failed && failed.save) endNotice(failed, false);
-          if (finishDraft()) focusClosed();
-          return null;
+        if (queue) {
+          sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
+          if (await composerQueue().save(selection, note, out, hints, { idem, top })) {
+            endFailedSaves();
+            if (finishDraft()) focusClosed();
+            return null;
+          }
         }
-        if (!BANNERS.get(NOTICE_HOST.COMPOSER)?.save)
-          // the queue said why it would not take it, if it did
-          apiFailed({ ...ask, source: 'POST /api/pin' }, translate('서버에 닿지 않습니다'), true);
+        // The server's own refusal (api()) and the queue's are said already; a request with no answer is said here.
+        if (!queue && !isApiError(error)) apiFailed(ask, translate('서버에 닿지 않습니다'), true);
         throw error;
       }
       status = 200;
       data = got;
-      sourceOk('POST /api/pin');
+      sourceOk(SAVE_SOURCE);
     }
     // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
     if (status === 409 || isRefusal(data)) {
@@ -398,7 +403,7 @@ async function savePin(verdict?: string) {
         : dropped
           ? translateTemplate('핀 #{id} 삭제됨', { id })
           : translateTemplate('핀 #{id} 이 없습니다', { id });
-    apiFailed({ ...ask, source: 'POST /api/pin' }, why, false);
+    apiFailed(ask, why, false);
     return null;
   };
   let data: PinSaved | null = null;
@@ -406,9 +411,8 @@ async function savePin(verdict?: string) {
     data = await write(previous);
     if (!data) return;
     setComposeRetrySave(null);
-    const id = data.id,
-      failed = BANNERS.get(NOTICE_HOST.COMPOSER);
-    if (failed && failed.save) endNotice(failed, false); // this save went through: its earlier failure is over
+    const id = data.id;
+    endFailedSaves(); // this save went through: its earlier failure is over
     const closed = finishDraft(),
       after = closed ? focusClosed() : null;
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
@@ -480,7 +484,7 @@ async function savePin(verdict?: string) {
 // text and takes that text as its base); any other 409 is said as the failure it is. Either way the save row reads
 // [다시 저장].
 function suggestSaveRefused(selection: ComposerSelection, data: SaveConflict | null) {
-  const source = 'POST /api/pin',
+  const source = SAVE_SOURCE,
     head = translateTemplate('{what} 실패', { what: translate('핀 저장') });
   if (!(data && data.reason === 'suggest_base_changed')) {
     bannerNote(NOTICE_HOST.COMPOSER, head + ' — ' + (errText(data) || 'HTTP 409'), NOTICE_KIND.ERR, null, {

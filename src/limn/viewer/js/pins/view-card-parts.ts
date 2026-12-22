@@ -445,6 +445,12 @@ function messageBody(entry: Pick<ThreadEntry, 'text' | 'mentions'>, key: string)
       : '';
   return html`<div class="msg-t${long && !open ? ' clamp' : ''}" translate="no">${entryText(entry)}</div>${more}`;
 }
+/** The entry with an assignee change's words in the screen's language and the person's name as it is. The stored text is
+ * Korean ("담당: 에이전트" | "담당: @name", limn.pins.editing.rules), as pins.md needs it. Any other entry is unchanged. */
+function eventWords(entry: ThreadEntry): ThreadEntry {
+  const to = entry.ev === THREAD_EVENT.ASSIGN ? /^담당: (.+)$/su.exec(entry.text || '')?.[1] : undefined;
+  return to ? { ...entry, text: translate('담당:') + ' ' + (to === '에이전트' ? translate('에이전트') : to) } : entry;
+}
 // One entry of an archive row's thread: a post (avatar, author, time, text) or a state record (who, what, reference,
 // time, optional text).
 function messageHtml(entry: ThreadEntry, key: string) {
@@ -452,7 +458,7 @@ function messageHtml(entry: ThreadEntry, key: string) {
     name = who(by) || '?',
     mine = isMe(by) ? html`<span class="me-tag"> ${translate('(나)')}</span>` : '';
   if (entry.ev)
-    return html`<div class="msg ev ev-${entry.ev}"><div class="msg-h"><b translate="no">${name}${mine}</b><span>${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? ' · ' + entry.ref : ''}</span>${relSpan(entry.at)}</div>${entry.text ? messageBody(entry, key) : ''}</div>`;
+    return html`<div class="msg ev ev-${entry.ev}"><div class="msg-h"><b translate="no">${name}${mine}</b><span>${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? ' · ' + entry.ref : ''}</span>${relSpan(entry.at)}</div>${entry.text ? messageBody(eventWords(entry), key) : ''}</div>`;
   return html`<div class="msg">${avatar(by)}<div class="msg-b"><div class="msg-h"><b translate="no">${name}${mine}</b>${relSpan(entry.at)}</div>${messageBody(entry, key)}</div></div>`;
 }
 // A node of a card's timeline: the person's avatar, or for no recorded person an empty circle in its place, so the
@@ -487,7 +493,7 @@ function timelineEntry(entry: ThreadEntry, key: string): Html {
   const head = html`<div class="msg-h">${whoWhen(name, isMe(by), name, stampSpan(entry.at, STAMP_FORM.BOTH))}</div>`;
   if (entry.ev)
     return html`<div class="msg ev ev-${entry.ev}"><span class="ev-dot" aria-hidden="true"></span><div class="msg-b">${head}\
-<div class="ev-l">${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? html` · <span translate="no">${entry.ref}</span>` : ''}</div>${entry.text ? messageBody(entry, key) : ''}</div></div>`;
+<div class="ev-l">${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? html` · <span translate="no">${entry.ref}</span>` : ''}</div>${entry.text ? messageBody(eventWords(entry), key) : ''}</div></div>`;
   return html`<div class="msg">${nodeAvatar(by)}<div class="msg-b">${head}${messageBody(entry, key)}</div></div>`;
 }
 // The thread of a pin as Html (empty without entries): the last 3 entries in wide, the last 1 elsewhere, unless

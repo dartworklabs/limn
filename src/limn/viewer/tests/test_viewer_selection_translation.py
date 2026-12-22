@@ -213,7 +213,7 @@ class SelectionTranslation(BrowserBase):
         expect(quote).to_have_text("Line 5")
         note = "Check the instrument before publication."
         popover.get_by_role("textbox").fill(note)
-        question = page.locator("#composer").get_by_role("radio", name="Question", exact=True)
+        question = popover.get_by_role("button", name="Question", exact=True)
         question.click()
         translate = popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
         expect(translate).to_be_hidden()
@@ -224,7 +224,7 @@ class SelectionTranslation(BrowserBase):
         page.evaluate("text => translationTest.finish(text)", TRANSLATION)
         expect(popover.locator(RESULT)).to_have_text(TRANSLATION)
         expect(popover.get_by_role("textbox")).to_have_value(note)
-        expect(question).to_be_checked()
+        expect(question).to_have_attribute("aria-pressed", "true")
         expect(quote).to_have_text("Line 5")
         popover.get_by_role("button", name="Details", exact=True).click()
         with page.expect_response(lambda response: urlparse(response.url).path == "/api/pin"):
@@ -281,7 +281,7 @@ class SelectionTranslation(BrowserBase):
             self.assertTrue(hit["hit"], f"{hit['label']} is not tappable at {hit['center']}")
             return hit["center"]
 
-        save = popover.get_by_role("button", name="Save", exact=True)
+        save = popover.get_by_role("button", name="Save pin", exact=True)
         details = popover.get_by_role("button", name="Details", exact=True)
         long_text = "\n".join(["관측 기록 전체를 공개합니다."] * 20)
         result = popover.locator(RESULT)

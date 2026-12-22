@@ -95,6 +95,7 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
     </div>
   </div>
   <div id="list">
+    <div id="list-tools"><label class="order-pick" hidden><span class="lbl">최신순</span>{{ic:chevron-down}}<select id="list-order" aria-label="목록 순서"><option value="new">최신순</option><option value="page">위치순</option><option value="id">번호순</option></select></label><span class="sp"></span><button class="btn-sm tg" id="review-pick" data-act="review-pick" aria-pressed="false" hidden data-tip="결과를 줄로 모아 읽고, 고른 핀을 함께 확인합니다">골라서 확인</button><button class="btn-sm tg" id="done-read" data-act="done-read" aria-pressed="false" hidden data-tip="완료한 핀의 요청과 에이전트의 설명, 바뀐 줄을 줄로 모아 읽습니다">결과로 읽기</button><button class="btn-sm tg" id="mention-filter" data-act="mention-filter" aria-pressed="false" hidden data-tip="나를 @태그한 열린·검토 대기 핀만 봅니다(모든 문서). 다시 누르면 전부 봅니다"></button><button class="btn-sm tg" id="all-docs" data-act="all-docs" aria-pressed="false" hidden data-tip="다른 문서의 열린 핀도 함께 봅니다. 카드에 문서 이름이 붙고, #번호·[보기]를 누르면 그 문서로 바꿔 그 자리로 갑니다">모든 문서</button><button id="btn-reload" class="sec btn-sm btn-icon" data-act="reload" aria-label="핀 다시 읽기" data-tip="핀 파일을 다시 읽어 목록을 맞춥니다. 에이전트가 완료한 핀이 빠지고, 원고 수정으로 밀린 줄 번호가 다시 맞춰집니다. PDF는 바뀌지 않습니다.">{{ic:rotate-cw}}</button></div>
     <div id="empty" class="hint" hidden><span class="t-mouse">PDF 위에서 <b>드래그</b>해 영역을 고르면</span><span class="t-touch">PDF를 <b>길게 누르면</b> 그 문단을, <b>[선택]</b>을 켜고 끌면 그 영역을 고르고</span> 그 자리의 <b>원문 줄 번호</b>를 찾아 줍니다.<br>
       범위를 고르고 메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.<br><span class="t-mouse"><kbd>?</kbd> 를 누르면 도움말.</span><span class="t-touch">도움말은 [설정]에 있습니다.</span></div>
     <section class="lsec" id="sec-queue" aria-labelledby="queue-h" hidden>
@@ -102,12 +103,11 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
       <div id="queue-body"><p id="queue-say">연결이 없을 때 찍은 핀입니다 — 연결되면 쌓인 순서대로 반영합니다</p><div id="queue-rows"></div></div>
     </section>
     <section class="lsec" id="sec-open" aria-labelledby="list-h">
-      <div class="sec-head"><button class="sec-tg" id="open-toggle" data-act="sec-toggle" data-sec="open" aria-expanded="true" aria-controls="open-body" data-tip="열린 핀을 접고 폅니다. 접어 둔 동안 새로 온 핀 수가 머리에 붙습니다">{{ic:chevron-down}}<span class="sec-name" id="list-h">열린 핀 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span><button id="btn-reload" class="sec btn-sm" data-act="reload" aria-label="핀 다시 읽기" data-tip="핀 파일을 다시 읽어 목록을 맞춥니다. 에이전트가 완료한 핀이 빠지고, 원고 수정으로 밀린 줄 번호가 다시 맞춰집니다. PDF는 바뀌지 않습니다.">다시 읽기</button><button class="btn-sm tg" id="mention-filter" data-act="mention-filter" aria-pressed="false" hidden data-tip="나를 @태그한 열린·검토 대기 핀만 봅니다(모든 문서). 다시 누르면 전부 봅니다"></button><button class="btn-sm tg" id="all-docs" data-act="all-docs" aria-pressed="false" hidden data-tip="다른 문서의 열린 핀도 함께 봅니다. 카드에 문서 이름이 붙고, #번호·[보기]를 누르면 그 문서로 바꿔 그 자리로 갑니다">모든 문서</button></div>
-      <div id="list-order" class="seg" role="radiogroup" aria-label="목록 순서" hidden><button class="on" role="radio" aria-checked="true" data-act="list-order" data-order="new">최신순</button><button role="radio" aria-checked="false" data-act="list-order" data-order="page">위치순</button><button role="radio" aria-checked="false" data-act="list-order" data-order="id">번호순</button></div>
+      <div class="sec-head"><button class="sec-tg" id="open-toggle" data-act="sec-toggle" data-sec="open" aria-expanded="true" aria-controls="open-body" data-tip="열린 핀을 접고 폅니다. 접어 둔 동안 새로 온 핀 수가 머리에 붙습니다">{{ic:chevron-down}}<span class="sec-name" id="list-h">열린 핀 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span></div>
       <div id="open-body"><div id="pins"></div></div>
     </section>
     <section class="lsec" id="sec-review" aria-labelledby="review-h" hidden>
-      <div class="sec-head"><button class="sec-tg" id="review-toggle" data-act="sec-toggle" data-sec="review" aria-expanded="true" aria-controls="review-pins" data-tip="에이전트가 닫고 사람의 확인을 기다리는 핀을 접고 폅니다">{{ic:chevron-down}}<span class="sec-name" id="review-h">검토 대기 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span><button class="btn-sm tg" id="review-pick" data-act="review-pick" aria-pressed="false" hidden data-tip="결과를 줄로 모아 읽고, 고른 핀을 함께 확인합니다">골라서 확인</button><div class="rv-bar" id="rv-bar" hidden></div></div>
+      <div class="sec-head"><button class="sec-tg" id="review-toggle" data-act="sec-toggle" data-sec="review" aria-expanded="true" aria-controls="review-pins" data-tip="에이전트가 닫고 사람의 확인을 기다리는 핀을 접고 폅니다">{{ic:chevron-down}}<span class="sec-name" id="review-h">검토 대기 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span><div class="rv-bar" id="rv-bar" hidden></div></div>
       <div id="review-pins"></div>
     </section>
     <section class="lsec" id="sec-lag" aria-labelledby="lag-h" hidden>
@@ -115,7 +115,7 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
       <div id="lag-body"><div id="lag-rows"></div><button class="btn-sm" id="lag-more" data-act="lag-more" hidden>더 읽기</button></div>
     </section>
     <section class="lsec arc" id="sec-done" aria-labelledby="done-h" hidden>
-      <div class="sec-head"><button class="sec-tg" id="done-toggle" data-act="sec-toggle" data-sec="done" aria-expanded="false" aria-controls="done-list" data-tip="완료한 핀을 펼치고 접습니다. 에이전트가 닫고 확인까지 끝난 핀도 여기에 있습니다">{{ic:chevron-right}}<span class="sec-name" id="done-h">완료 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span><button class="btn-sm tg" id="done-read" data-act="done-read" aria-pressed="false" hidden data-tip="완료한 핀의 요청과 에이전트의 설명, 바뀐 줄을 줄로 모아 읽습니다">결과로 읽기</button></div>
+      <div class="sec-head"><button class="sec-tg" id="done-toggle" data-act="sec-toggle" data-sec="done" aria-expanded="false" aria-controls="done-list" data-tip="완료한 핀을 펼치고 접습니다. 에이전트가 닫고 확인까지 끝난 핀도 여기에 있습니다">{{ic:chevron-right}}<span class="sec-name" id="done-h">완료 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span></div>
       <div id="done-list" class="arc-list" hidden></div>
     </section>
     <p class="dim" id="sheet-empty" hidden>아직 없습니다.</p>
@@ -135,7 +135,7 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
   <div class="sp-head"><span class="sp-loc" translate="no"></span><button class="btn-icon btn-ghost btn-sm" aria-label="선택 취소" data-act="cancel" data-tip="이 선택을 버립니다 (Esc)">{{ic:x}}</button></div>
   <div id="sp-translation" class="selection-translation" role="status" translate="no" tabindex="0" hidden></div>
   <textarea class="sp-note" rows="2" aria-label="메모"></textarea>
-  <div class="sp-acts"><button class="btn-ghost btn-sm" data-act="pop-more" data-tip="오른쪽 작성 패널에서 종류·범위·겹침까지 고릅니다"><span class="lbl">자세히</span></button><button type="button" class="btn-ghost btn-sm" data-act="translate-selection" aria-expanded="false" aria-controls="sp-translation" hidden>한국어로 번역</button><span class="sp"></span><button class="btn-default btn-sm" data-act="pop-save" data-tip="메모와 위치를 핀으로 저장해 pins.md에 올립니다. 에이전트는 이 파일을 읽고 작업합니다 (⌘ Enter / Ctrl+Enter)"><span class="lbl">저장</span></button></div>
+  <div class="sp-acts" data-tip-at="below"><button class="btn-ghost btn-sm" data-act="pop-more" data-tip="오른쪽 작성 패널에서 종류·범위·겹침까지 고릅니다"><span class="lbl">자세히</span></button><button type="button" class="btn-ghost btn-sm tg" data-act="pop-question" aria-pressed="false" data-tip="고칠 곳이 아니라 묻는 핀입니다. 답이 이 핀의 스레드에 달리고, 원고는 질문이 수정을 뜻할 때만 고칩니다">질문</button><button type="button" class="btn-ghost btn-sm" data-act="translate-selection" aria-expanded="false" aria-controls="sp-translation" hidden>한국어로 번역</button><span class="sp"></span><button class="btn-default btn-sm" data-act="pop-save" data-tip="메모와 위치를 핀으로 저장해 pins.md에 올립니다. 에이전트는 이 파일을 읽고 작업합니다 (⌘ Enter / Ctrl+Enter)"><span class="lbl">핀 저장</span></button></div>
 </div>
 <div id="tip" role="tooltip" popover="manual" translate="no" hidden></div>
 <div id="mention-pop" role="listbox" aria-label="부를 사람" hidden></div>
@@ -176,7 +176,7 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
       <button data-tools="document" id="m-offline" data-act="offline-prepare" data-close="1" data-tip="이 인스턴스의 문서를 모두 연결 없이 읽을 수 있게 받아 두고, 지금 PDF의 자리를 7일간 지켜 둡니다. 한 번 누르면 연결된 동안 새 버전을 스스로 받아 둡니다. 끊긴 동안 찍은 핀은 쌓였다가 연결되면 반영됩니다">{{ic:wifi-off}}<span class="lbl">오프라인으로 받기</span><span class="m-n" id="m-offline-n" hidden></span></button>
     </div>
   </div>
-  <div class="more-foot" id="more-foot"><span class="more-brand">__LIMN_WORDMARK__<span class="m-ver">v__LIMN_VERSION__</span></span><button id="update-check" class="btn-ghost" data-tools="settings" data-act="update-check" aria-controls="update-panel" aria-expanded="false">업데이트 확인</button><span class="sp"></span><button class="btn-ghost" data-act="help" data-tip="사용법·단축키·용어 설명, pins.md 위치 (?)">도움말{{ic:chevron-right}}</button></div>
+  <div class="more-foot" id="more-foot"><span class="more-brand">__LIMN_WORDMARK__<span class="m-ver">v__LIMN_VERSION__</span></span><button id="update-check" class="btn-ghost" data-tools="settings" data-act="update-check" aria-controls="update-panel" aria-expanded="false">업데이트 확인</button><span class="sp"></span><button class="btn-ghost" data-act="help" data-tip="사용법·단축키·용어 설명, pins.md 위치 (?)">도움말</button></div>
 </dialog>
 <dialog id="status-list" aria-label="상태"><div id="status-list-rows"></div></dialog>
 <dialog id="nav-sheet" tabindex="-1" aria-labelledby="nav-sheet-h">
@@ -198,7 +198,7 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
   <p class="help-guide"><a id="help-guide" class="hit" target="_blank" rel="noopener noreferrer">사용 안내서{{ic:external-link}}</a> — 첫 핀부터 검토, 설치·공유, 문제 해결까지</p>
   <h4>한 바퀴</h4>
   <ol class="help-steps">
-    <li><span class="kbd-only">PDF 위에서 고칠 곳을 <b>드래그</b>합니다.</span><span class="touch-only">PDF를 길게 누르거나 [선택]을 켜고 끌어서 고릅니다.</span> 점선 상자('새 핀')가 남습니다.</li>
+    <li><span class="kbd-only">PDF 위에서 고칠 곳을 <b>드래그</b>합니다.</span><span class="touch-only">PDF를 길게 누르거나 [선택]을 켜고 끌어서 고릅니다.</span> 고른 자리에 표시가 남습니다.</li>
     <li><b>범위</b> 사다리(드래그한 줄 / 문단 / 환경)로 줄 범위를 고릅니다. 원문에서 흐린 줄을 누르면 그 줄까지 넓어지고, 고른 줄 끝의 −를 누르면 그 줄이 빠집니다.</li>
     <li>메모를 쓰고 <b>핀 저장</b><span class="kbd-only">(⌘ Enter / Ctrl+Enter). 새 핀 표시 옆의 [되돌리기]로 바로 취소할 수 있습니다.</span><span class="touch-only">. 새 핀 표시 옆의 [되돌리기]로 바로 취소할 수 있습니다.</span></li>
     <li>에이전트에게 "핀 처리해줘"라고 말합니다. 에이전트는 pins.md 한 장을 읽고 원고를 고친 뒤 핀을 닫습니다.</li>

@@ -1,39 +1,55 @@
 /* ---------------- List sections (docs/handbook/viewer.md §목록 구획): open pins - awaiting review - done, one header component. The header spans
    the full width and stays stuck to the top while scrolling (sticky) - so it's always clear which section is in view. Each section is wrapped in
    <section>, so the previous header gets pushed out once the next section arrives. --stick-top is the height of the tool bar (#bar1) stuck at the
-   top in compact mode (measured by JS). The toggle button carries chevron - name - count - (collapsed only) 'new N'; tools follow it. A closed pin is a flat row, not a card. */
+   top in compact mode, --tools-h that of the row of tools under it (both measured by JS); a header sticks under the two (--list-top). The toggle button carries chevron - name - count - (collapsed only) 'new N'; tools follow it. A closed pin is a flat row, not a card. */
+#list{--list-top:calc(var(--stick-top,0px) + var(--tools-h,0px))}
 .lsec{position:relative}
 /* Only an expanded section needs space between its content and the next divider. */
 .lsec:has(>.sec-head .sec-tg[aria-expanded=true]):has(~.lsec:not([hidden])){margin-bottom:var(--space-3)}
 #list .sec-head:has(.sec-tg[aria-expanded=false]){margin-bottom:0;padding-block:var(--space-2)}
-.sec-head{position:sticky;top:var(--stick-top,0px);z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);
-  background:var(--sidebar);margin:0 calc(-1 * var(--space-3)) var(--space-1);padding:var(--space-1) var(--space-3);border-top:1px solid var(--border);scroll-margin-top:var(--stick-top,0px)}
+.sec-head{position:sticky;top:var(--list-top);z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);
+  background:var(--sidebar);margin:0 calc(-1 * var(--space-3)) var(--space-1);padding:var(--space-1) var(--space-3);border-top:1px solid var(--border);scroll-margin-top:var(--list-top)}
 #sec-open>.sec-head{border-top:0}
-/* With a mouse the heading owns both insets. Touch keeps the gap for the larger adjacent hits. */
-@media (pointer:fine){#sec-open>.sec-head{margin-bottom:0;padding-block:var(--space-2)}#list-order{margin-top:0}}
 /* A jump to the review section ([검토 M], gotoReview; [골라서 확인], setReviewPicking) scrolls the section itself to the top: its head is
-   sticky, and a stuck head is where it shows already, so scrolling the head moved nothing. Under the compact tool bar
-   (--stick-top) the section stops that far down, so its head stands under the bar and its first card under the head - at
-   0 the head stuck under the bar and covered the first card's top. */
-#sec-review,#sec-done{scroll-margin-top:var(--stick-top,0px)}
+   sticky, and a stuck head is where it shows already, so scrolling the head moved nothing. The section stops under what
+   is stuck above it (--list-top), so its head stands there and its first card under the head - at 0 the head covered the
+   first card's top. */
+#sec-review,#sec-done{scroll-margin-top:var(--list-top)}
 /* scroll-margin-top pairs with revealList()'s scrollIntoView({block:'start'}) - without it, the browser aligns this header's
-   "static in-flow position" to the top of the viewport (0), but the sticky calculation then renders it pushed back down by stick-top.
-   The next row's in-flow position lands in that empty gap (0 to stick-top) and got completely hidden under #bar1 (a touch regression). */
+   "static in-flow position" to the top of the viewport (0), but the sticky calculation then renders it pushed back down by --list-top.
+   The next row's in-flow position lands in that empty gap and got completely hidden under #bar1 (a touch regression). */
 button.sec-tg{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;margin-left:calc(-1 * var(--space-1));padding:0 var(--space-1);
-  background:transparent;border-color:transparent;color:var(--foreground);font-weight:700;white-space:nowrap;scroll-margin-top:var(--stick-top,0px)}
+  background:transparent;border-color:transparent;color:var(--foreground);font-weight:700;white-space:nowrap;scroll-margin-top:var(--list-top)}
 @media (hover:hover){button.sec-tg:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 .sec-tg>.ic{width:14px;height:14px;color:var(--muted-foreground)}
 .sec-tg .sec-name{white-space:nowrap}
 .sec-n{justify-content:center;min-width:20px;padding:0 var(--space-1);border-radius:var(--radius-lg);line-height:18px;font-weight:600;vertical-align:1px}
 .sec-new{flex:none;padding:0 var(--space-1);border-radius:var(--radius-lg);line-height:18px;font-size:var(--text-xs);font-weight:600;
   background:color-mix(in srgb,var(--primary) 16%,transparent);color:var(--foreground)}
-/* Active filters show a tint. The review action uses the same primary ink as the card's confirmation. */
-.sec-head button:not(.sec-tg,.btn-soft){background:transparent;border-color:transparent;color:var(--muted-foreground);white-space:nowrap}
-@media (hover:hover){.sec-head button:not(.sec-tg,.btn-soft):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
-.sec-head button:not(.sec-tg,.btn-soft)[aria-pressed=true]{background:var(--active-surface);color:var(--primary)}
-/* The list's order (docs/handbook/viewer.md §목록 순서): the standard segmented track under the open pins' head. On touch it stands
-   16px under the head: the head's controls reach 10px under it, and its segments' 44px hits reach 4px over the track. */
-@media (pointer:coarse){#list-order{margin-top:var(--space-4)}}
+/* The list's one row of tools: the order's menu, then what narrows or gathers the list. It stays at the top while the cards scroll,
+   and the first card stands right under it. */
+#list-tools{position:sticky;top:var(--stick-top,0px);z-index:3;display:flex;align-items:center;flex-wrap:wrap;gap:0 var(--space-1);
+  min-height:var(--control-h-lg);margin:0 calc(-1 * var(--space-3));padding:var(--space-1) var(--space-3);background:var(--sidebar)}
+#list-tools button:not(.btn-soft){background:transparent;border-color:transparent;color:var(--muted-foreground);white-space:nowrap}
+@media (hover:hover){#list-tools button:not(.btn-soft):where(:not(:disabled,[aria-disabled="true"])):hover,.order-pick:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
+#list-tools button[aria-pressed=true]{background:var(--active-surface);color:var(--primary)}   /* an active filter shows a tint */
+#list-tools button.btn-icon .ic{width:14px;height:14px}
+/* The row's first word and last icon end on the cards' edges: each end control's inset hangs outside (5px round a 14px icon in 24). */
+#list-tools>.order-pick{margin-left:calc(-1 * var(--space-2))}
+#list-tools>button:last-child{margin-right:calc(-1 * (var(--space-1) + 1px))}
+/* The order: its present name, and the platform's own menu over it (16px, so that a phone does not zoom in). */
+.order-pick{position:relative;display:inline-flex;align-items:center;gap:var(--space-1);height:var(--control-h-sm);padding:0 var(--space-2);border-radius:var(--radius);
+  color:var(--foreground);font-size:var(--text-sm);font-weight:600;white-space:nowrap}
+.order-pick[hidden]{display:none}
+.order-pick>.lbl{text-box:trim-both cap alphabetic}   /* its cap height on the row's centre, as a button's label beside an icon */
+.order-pick .ic{width:14px;height:14px;color:var(--muted-foreground)}
+.order-pick>select{position:absolute;inset:0;width:100%;height:100%;min-height:0;padding:0;opacity:0;font-size:var(--text-xl);cursor:pointer}
+.order-pick:has(select:focus-visible){outline:2px solid var(--ring);outline-offset:-1px}
+:root[data-input=pointer] .order-pick:has(select:focus-visible){outline:none}
+@media (pointer:coarse){#list-tools{min-height:var(--hit)} .order-pick{height:var(--hit);font-size:var(--text-base)} #list-tools button.btn-sm{padding-inline:var(--space-2)}}
+#list:not([data-section=review]) #review-pick,#list:not([data-section=done]) #done-read{display:none}
+#list>#list-tools:not(:has(>:not(.sp,[hidden]))){display:none}
+#sec-review>.sec-head{border-top:0}
 /* A day of the newest-first order (docs/handbook/viewer.md §목록 순서): its name between two hairlines. */
 .day-line{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-2) 0;color:var(--muted-foreground);font-size:var(--text-sm);font-weight:600;line-height:var(--line-label)}   /* a whole number of px: every card under it starts on a whole pixel */
 .day-line::before,.day-line::after{content:"";flex:1;height:1px;background:var(--border)}
@@ -101,11 +117,9 @@ kbd{background:var(--muted);border:1px solid var(--border);border-radius:var(--r
   animation:rot .8s linear infinite;display:inline-block}
 @keyframes rot{to{transform:rotate(360deg)}}
 
-/* The progress count already names the section total. Leave room for the controls at narrow widths. */
-.sec-head:has(.pin-walk){column-gap:var(--space-1)}
-.sec-head:has(.pin-walk) .sec-n,.sec-head:has(.pin-walk)>.sp{display:none}
-.sec-head:has(.pin-walk) button.btn-sm{padding-inline:var(--space-1)}
-/* A steady pair of targets in the sticky heading, in the same order as the cards below it. */
+/* While a card is walked to, the row holds the walk too: the words stand closer. */
+#list-tools:has(.pin-walk) button.btn-sm{padding-inline:var(--space-1)}
+/* A steady pair of targets in the row of tools, in the same order as the cards below it. */
 .pin-walk{display:inline-flex;align-items:center;gap:var(--space-1);margin-inline:auto;color:var(--muted-foreground);font-size:var(--text-sm);font-variant-numeric:tabular-nums;white-space:nowrap}
 .pin-walk button{width:var(--control-h);height:var(--control-h);padding:0;color:var(--foreground);background:transparent;border:0}
 .pin-walk button[aria-disabled=true]{color:var(--subtle-foreground);cursor:default}

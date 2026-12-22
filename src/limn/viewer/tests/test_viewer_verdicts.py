@@ -9488,6 +9488,9 @@ class EdgeKeys(VerdictBase):
         page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
         settle(page)
         page.evaluate(SCROLL, [2, "top"])
+        page.evaluate(
+            "document.querySelector('#left').scrollTop -= 10"
+        )  # the mark's number stands 9px over the page's top
         settle(page)
         self.assertEqual(page.evaluate("[pageUnderReadingLine(), readingPageWithLine()]"), [2, 0])
         badge = '.mark[data-pin="%d"] .mark-jump' % made["id"]

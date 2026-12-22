@@ -45,12 +45,12 @@ from helpers import (
     js_const,
     js_esc,
     js_fn_body,
-    js_hidden_chars,
     js_i18n,
     js_icons,
     js_listener_body,
     js_markup,
     js_seams_wired,
+    js_source_diff,
     js_thread,
     page_for,
     ps,
@@ -77,7 +77,7 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             r"""
             const TIP_TEXT={stale:'s',n:'n',loc:'l',view:'v',edit:'e',close:'c',drop:'d',review:'r',confirm:'k',reply:'y'};
             let  PINS=[], META={me:{login:'bob@example.com',name:'Bob Park',role:'editor'}}; const EDITOR={current:null,saving:false};
-            const OPEN_CARDS=new Set();
+            const OPEN_CARDS=new Set(), CARD_CHANGES=new Map();   // no change view open in a card (pins/flow-inline-change.ts)
             function viaTag(){return null;} function relBadge(){return null;} function claimActive(){return false;}
             function authorTip(){return 'tip';} function who(a){return a?(a.name||a.login):'';} function avatar(){return '';}
             let SHOW_ALL=false, DOCS=[], DOC='main', DEFAULT_DOC='main', REPLY=null; function docInfo(){return null;}
@@ -849,6 +849,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "#revision-pdf",
                 "#grip",
                 "#right",
+                ".ref-card .ref-head",  # a citation's card stays at its link: nothing to drag
                 ".ref-head",
                 ".ref-resize",
                 "body.selmode .pg",
@@ -2699,13 +2700,9 @@ class FrontendDocs(unittest.TestCase):
             "@@ -3,2 +3,2 @@ heading\n-old <script>alert(1)</script>\n"
             "+new <img src=x onerror=alert(1)>\n context\n"
         )
-        esc = js_const("esc")
         js = "\n".join(
             [
-                esc,
-                js_markup(),
-                js_hidden_chars(),
-                extract_js_fn("renderRevisionDiff"),
+                js_source_diff(),
                 "console.log(JSON.stringify(String(renderRevisionDiff(%s))));" % json.dumps(patch),
             ]
         )
@@ -2713,15 +2710,16 @@ class FrontendDocs(unittest.TestCase):
         if out is None:
             self.skipTest("node not available")
         rendered = json.loads(out)
-        self.assertRegex(rendered, r"rd-hunk[^>]*>.*?@@ -3,2 \+3,2 @@")
+        self.assertRegex(rendered, r'rd-hunk" aria-hidden="true"></span>')
         self.assertRegex(rendered, r"rd-del[^>]*>.*?rd-no[^>]*>3</span>")
         self.assertRegex(rendered, r"rd-add[^>]*>.*?rd-no[^>]*>3</span>")
         self.assertRegex(rendered, r"rd-context[^>]*>.*?rd-no[^>]*>4</span>")
-        self.assertIn("&lt;script&gt;", rendered)
-        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", rendered)
+        written = re.sub("</?mark>", "", rendered)
+        self.assertIn("old &lt;script&gt;alert(1)&lt;/script&gt;</span>", written)
+        self.assertIn("new &lt;img src=x onerror=alert(1)&gt;</span>", written)
         self.assertNotIn("<script>", rendered)
         self.assertNotIn("<img ", rendered)
-        self.assertIn("rd-meta", rendered)
+        self.assertNotIn("rd-meta", rendered)
 
     def test_revision_diff_names_each_hidden_character_and_drops_a_crlf_lines_cr(self):
         """A change that adds an override, a zero-width space and a tag shows each in its box, the character kept inside;
@@ -2729,10 +2727,7 @@ class FrontendDocs(unittest.TestCase):
         patch = "@@ -1,2 +1,2 @@\n-if ok:\r\n+if ok\u202e:\u200b\U000e0041\r\n+a\rb\n"
         js = "\n".join(
             [
-                js_const("esc"),
-                js_markup(),
-                js_hidden_chars(),
-                extract_js_fn("renderRevisionDiff"),
+                js_source_diff(),
                 "console.log(JSON.stringify(String(renderRevisionDiff(%s))));" % json.dumps(patch),
             ]
         )
@@ -2742,19 +2737,15 @@ class FrontendDocs(unittest.TestCase):
         rendered = json.loads(out)
         self.assertEqual(re.findall(r'data-cc="([^"]+)"', rendered), ["U+202E", "U+200B", "U+E0041", "\u240d"])
         self.assertIn('<span class="cc" data-cc="U+202E"><span class="sr-only" data-cp="202e"></span></span>', rendered)
-        self.assertIn(">-if ok:</span>", rendered)
+        self.assertIn('<span class="rd-sign">−</span><span class="rd-code" translate="no">if ok:</span>', rendered)
         # The lone CR is in its box as its code point (setHtml puts it in as text); the CRLF lines' CRs are gone.
         self.assertIn('data-cp="d"', rendered)
         self.assertEqual(rendered.count("\r"), 0)
 
     def test_revision_file_selection_renders_only_selected_patch(self):
-        esc = js_const("esc")
         js = "\n".join(
             [
-                esc,
-                js_markup(),
-                js_hidden_chars(),
-                extract_js_fn("renderRevisionDiff"),
+                js_source_diff(),
                 extract_js_fn("renderRevisionFile"),
                 r"""
             const REVISION_VIEW={whole:'+from first\n+from second',files:[
@@ -4119,13 +4110,13 @@ class FrontendArchive(unittest.TestCase):
             self.assertIn('id="%s"' % sid, h)
         self.assertNotIn('id="sec-dropped"', h)  # v0.2.2: deleted pins are in the Trash dialog
         css = h[h.index("<style>") : h.index("</style>")]
-        self.assertRegex(css, r"\.sec-head\{position:sticky;top:var\(--stick-top,0px\)")
+        self.assertRegex(css, r"\.sec-head\{position:sticky;top:var\(--list-top\)")
         # regression: revealList()'s scrollIntoView({block:'start'}) aligns this header's "sticky-uncorrected"
         # static position to the top of the viewport (0). Without scroll-margin-top, that static position
-        # sits above the actual sticky-pinned position (stick-top), so the row right after the header (the
+        # sits above the actual sticky-pinned position (list-top, under the tool row), so the row right after the header (the
         # restore button) got hidden behind #bar1 (observed in touch QA). scroll-margin-top uses the same
-        # --stick-top variable to keep the two aligned.
-        self.assertRegex(css, r"button\.sec-tg\{[^}]*scroll-margin-top:var\(--stick-top,0px\)")
+        # --list-top variable to keep the two aligned.
+        self.assertRegex(css, r"button\.sec-tg\{[^}]*scroll-margin-top:var\(--list-top\)")
         self.assertIn("function stickTop()", h)
         self.assertIn("case 'arc-toggle':", h)
         body = extract_js_fn("drawPins")
@@ -4250,14 +4241,14 @@ class FrontendClaimEta(unittest.TestCase):
 class FrontendToolbarOneRow(unittest.TestCase):
     """On a 1400px desktop (default 430px panel), the toolbar stays one row even with a long label
     ('Long-DemoPaper1') (measured live with Playwright, docs/handbook/viewer.md §디자인 토큰과 컴포넌트). [핀 다시 읽기]
-    moved to the open-pin-list header, and lives inside [더보기] in compact mode."""
+    moved to the list's own tool row, and lives inside [더보기] in compact mode."""
 
-    def test_reload_lives_in_list_head_not_toolbar(self):
+    def test_reload_lives_in_the_lists_tool_row_not_the_toolbar(self):
         bar = HTML[HTML.index('<div class="bar" id="bar1"') : HTML.index('<div class="bar" id="bar2"')]
         self.assertNotIn('id="btn-reload"', bar)
-        head = HTML[HTML.index('<div class="sec-head">') : HTML.index('<div id="pins">')]
+        tools = HTML[HTML.index('<div id="list-tools">') : HTML.index('<div class="sec-head">')]
         self.assertRegex(
-            head, r'<button id="btn-reload" class="sec btn-sm" data-act="reload" aria-label="핀 다시 읽기"'
+            tools, r'<button id="btn-reload" class="sec btn-sm btn-icon" data-act="reload" aria-label="핀 다시 읽기"'
         )
 
     def test_label_is_off_the_tool_bar_and_tip_has_full_label(self):
@@ -4358,9 +4349,10 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function figureFields(b){return b;} function figureRung(){return null;}
             function banner(){} function bannerRepick(){} function bannerCompare(){} function revealBox(){}
             async function refreshDoc(){} function setSide(){} function setSelectMode(){} function dropPin(){}
-            function endTopic(){} function undoNote(){return null;} function settleChip(){} function endNotice(){} const BANNERS=new Map();
+            function endTopic(){} function undoNote(){return null;} function settleChip(){} function endNotice(){} const BANNERS=new Map(),SAVE_SOURCE='composer-save'; function endFailedSaves(){}
             function showComposerPanel(){} function releaseComposerPanel(){} function wantsSelectionPopover(){return false;}
             function closeSelectionPopover(){} function drawSelectionPopover(){} function isSelectionPopoverOpen(){return false;}   // the note popover by the box (composer/view-selection-popover.ts)
+            function popoverSaveButtons(){return [];}   // ... is not open, so it has no [핀 저장] (composer/view-save.ts)
             const SUGGEST_DRAFT={on:false,text:'',base:null}; let META=null; function suggestClear(){} function suggestPending(){return false;}
             function suggestOff(){return null;} function suggestForSave(){return null;}   // no suggested edit (composer/flow-suggest.ts)
             const apiCalls=[]; let pickResolve=null, pickReject=null, pinResolve=null;
@@ -5046,7 +5038,7 @@ class FrontendCardPair(unittest.TestCase):
             """
         self.assertEqual(
             self.run_cards(script),
-            [["change", "pair-place", "reply-open", "confirm"], ["change", "reply-open", "confirm"]],
+            [["card-change", "pair-place", "reply-open", "confirm"], ["card-change", "reply-open", "confirm"]],
         )
 
 
@@ -5150,7 +5142,8 @@ class FrontendChangeView(unittest.TestCase):
 
     def run_js(self, script):
         js = "\n".join(
-            [extract_js_fn(n) for n in ("matchRevision", "pinFileIndex", "hunkRanges", "touchesPin", "revisionFiles")]
+            [js_i18n(), js_source_diff()]
+            + [extract_js_fn(n) for n in ("matchRevision", "pinFileIndex", "hunkRanges", "touchesPin")]
             + [script]
         )
         return json.loads(run_node(js))
@@ -5187,11 +5180,13 @@ class FrontendChangeView(unittest.TestCase):
         self.assertEqual(out, [0, -1, [[10, 13], [81, 81]], True, False, True, False])
 
     def test_wiring(self):
-        """[변경 보기] is wired from the cards to showChange, a pin's commit opens in the source diff, and the comparison
+        """[변경 보기] is wired from the cards (a done card's to showChange, an open card's to its own comparison), a pin's commit opens in the source diff, and the comparison
         PDF is requested only for a commit or range (revisionKey) not yet loaded in that format."""
         h = HTML
         self.assertIn('data-act="change"', extract_js_fn("doneCard"))
-        self.assertIn('data-act="change"', extract_js_fn("card"))
+        # an open card's comparison opens in the card; a drawing's goes to the comparison view (test_viewer_inline_change.py)
+        self.assertIn("""data-act="${isRegion(pin) ? 'change' : 'card-change'}\"""", extract_js_fn("card"))
+        self.assertIn(sq("case 'card-change':if(id==null)break;toggleCardChange(id);drawPins();break;"), SCRIPT_SQ)
         self.assertIn(sq("case 'change':if(id!=null)showChange(id);break;"), SCRIPT_SQ)
         self.assertIn('id="revision-pin"', h)
         self.assertIn(sq("showRevision(pick.id,DIFF_FORMAT.SOURCE)"), sq(extract_js_fn("loadRevisions")))

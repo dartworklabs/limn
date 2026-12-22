@@ -18,7 +18,7 @@ import { drawTabHints, hashSide, multiDoc, setSideHash } from '../documents/view
 import { forgetView, keepView, keptView, saveView, switchDoc } from '../documents/flow-switch.ts';
 import type { KeptView } from '../documents/flow-switch.ts';
 import { keptSpot } from '../documents/flow-rebuild.ts';
-import { relayout, restoreAnchor, setSide, topAnchor } from '../layout/flow.ts';
+import { foldOutlineForSplit, relayout, restoreAnchor, setSide, topAnchor } from '../layout/flow.ts';
 import { MARKDOWN_VIEW } from '../markdown/state.ts';
 import { readSpot, readingAnchor, restoreReadingAnchor } from '../markdown/view-reading.ts';
 import { readSideMeta, readSideSource } from './api.ts';
@@ -182,6 +182,7 @@ function openSplit(doc?: string | null) {
         );
   if (!side) return;
   const anchor = topAnchor();
+  foldOutlineForSplit(true);
   setSplitOpen(true);
   showSplit(true);
   applyOrientation();
@@ -201,6 +202,7 @@ function closeSplit() {
   setSplitOpen(false);
   nextSplitVisit();
   showSplit(false);
+  foldOutlineForSplit(false);
   drawTabHints();
   $('#split-body').replaceChildren();
   relayout();

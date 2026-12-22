@@ -2,16 +2,18 @@
 import { COMPOSE, REPICK, SELMODE } from '../app/state.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
-import { $, eventElement } from '../platform/dom.ts';
+import { $, eventElement, findMaybe } from '../platform/dom.ts';
 import { readTextPage } from './flow.ts';
-import { citationLines, mayCite } from './rules-reference.ts';
+import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
 import { VECTOR_PDF } from './state-vector.ts';
-import { bindReferenceFrame, positionReference } from './view-reference-frame.ts';
+import { bindReferenceFrame, cardRoom, positionCard, positionReference } from './view-reference-frame.ts';
 
 type Reference = { source: HTMLButtonElement; doc: PdfDocument; destination: string | PdfDestination };
 interface Preview {
   link: Reference;
   fixed: boolean;
+  /** Show the whole page even for a citation: the reader asked for the entry's surroundings. */
+  whole: boolean;
   panel: HTMLElement;
   task?: PdfRenderTask;
 }
@@ -110,6 +112,72 @@ function referenceButton(label: string, icon: string, action: () => void) {
   setHtml(button, html`${lucideIcon(icon)}`);
   button.addEventListener('click', action);
   return button;
+}
+
+const CARD_TEXT = 14, // px: the entry's type size in the card, the interface's own reading size
+  CARD_PAD = 12, // px round the entry
+  CARD_WIDTH = 560; // px: an entry set wider than this is drawn smaller, never cropped
+/** A cited entry needs its own lines, not the page round them: crop the drawn page to the entry and stand the card by
+ * the link. Hovering a number then leaves the paragraph being read in view. */
+function drawCitationCard(
+  current: Preview,
+  view: PdfViewport,
+  boxes: readonly LineBox[],
+  paper: HTMLElement,
+  caption: string,
+) {
+  const { panel, link } = current;
+  const size = Math.max(...boxes.map((box) => box.size));
+  const [left, top] = referencePoint(
+      view,
+      Math.min(...boxes.map((box) => box.x0)) - size * 0.1,
+      Math.max(...boxes.map((box) => box.y)) + size * 0.92,
+    ),
+    [right, bottom] = referencePoint(
+      view,
+      Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
+      Math.min(...boxes.map((box) => box.y)) - size * 0.3,
+    );
+  const most = Math.min(CARD_WIDTH, cardRoom()) - 2 * CARD_PAD - 2;
+  const pageWidth = Math.min((CARD_TEXT / size) * view.width, most / (right - left)),
+    pageHeight = (pageWidth * view.height) / view.width;
+  const crop = document.createElement('div');
+  crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
+  Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
+  Object.assign(paper.style, {
+    width: pageWidth + 'px',
+    marginLeft: -left * pageWidth + 'px',
+    marginTop: -top * pageHeight + 'px',
+  });
+  crop.append(paper);
+  const head = document.createElement('div'),
+    label = document.createElement('span');
+  head.className = 'ref-head';
+  label.textContent = caption;
+  const whole = document.createElement('button');
+  whole.type = 'button';
+  whole.className = 'btn-ghost btn-sm';
+  whole.textContent = translate('쪽 보기');
+  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
+  whole.addEventListener('click', () => {
+    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
+    showReference(link, true, true);
+  });
+  head.append(
+    label,
+    whole,
+    referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
+  );
+  panel.classList.add('ref-card');
+  panel.removeAttribute('style');
+  panel.setAttribute('aria-label', caption);
+  panel.replaceChildren(head, crop);
+  document.body.append(panel);
+  positionCard(panel, link.source);
+  focusReference(current);
 }
 
 /** Draw the single destination page and its optional citation highlights before showing the current preview. */
@@ -214,13 +282,24 @@ async function drawReference(current: Preview) {
       body.setAttribute('role', 'region');
       body.setAttribute('aria-label', caption);
     }
+    if (!current.whole) {
+      drawCitationCard(current, view, citation.boxes, paper, label.textContent);
+      return;
+    }
   }
   document.body.append(panel);
   fit();
-  if (current.fixed && source.matches(':focus-visible')) body.focus({ preventScroll: true });
+  focusReference(current);
 }
 
-function showReference(link: Reference, fixed: boolean) {
+/** Move the focus from a link used with the keyboard into the shown preview it opened or kept. A pointer's press and a
+ * preview still being drawn leave the focus where it is. */
+function focusReference({ link, panel, fixed }: Preview) {
+  if (!fixed || !panel.isConnected || !link.source.matches(':focus-visible')) return;
+  findMaybe(panel, '.ref-crop, .ref-body', HTMLElement)?.focus({ preventScroll: true });
+}
+
+function showReference(link: Reference, fixed: boolean, whole = false) {
   clearTimeout(dwell);
   clearTimeout(leave);
   if (
@@ -234,7 +313,10 @@ function showReference(link: Reference, fixed: boolean) {
     return;
   if (preview?.link === link) {
     if (fixed && preview.fixed) dismissReference();
-    else if (fixed) preview.fixed = true;
+    else if (fixed) {
+      preview.fixed = true;
+      focusReference(preview);
+    }
     return;
   }
   dismissReference();
@@ -246,7 +328,7 @@ function showReference(link: Reference, fixed: boolean) {
   panel.addEventListener('pointerdown', () => {
     if (preview) preview.fixed = true;
   });
-  const current = { link, panel, fixed };
+  const current = { link, panel, fixed, whole };
   preview = current;
   link.source.setAttribute('aria-expanded', 'true');
   void drawReference(current)

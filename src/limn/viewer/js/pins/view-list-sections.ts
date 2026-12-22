@@ -1,6 +1,6 @@
 // ------------------------------------------------ The pin list's sections (docs/handbook/viewer.md §목록 구획)
 // Which pins each section lists - open, awaiting review, done, from the lists as this tab shows them (derivePinLists) -
-// in the chosen order, drawn as day-grouped rows under a section head with its count and order control.
+// in the chosen order, drawn as day-grouped rows under a section head with its count.
 import { SECTION_SEEN, countNewInSection, ORDER } from '../platform/prefs.ts';
 import { html, setHtml, lucideIcon } from '../platform/markup.ts';
 import { translateTemplate } from '../platform/i18n.ts';
@@ -12,8 +12,7 @@ import { pdoc } from '../documents/state.ts';
 import type { Html } from '../platform/markup.ts';
 import { NOTICES } from '../platform/notices.ts';
 import { dayName, card } from './view-cards.ts';
-import { $$, $, findAll } from '../platform/dom.ts';
-import { roveSegment } from '../platform/segments.ts';
+import { $$, $, findAll, findClosest, findElement } from '../platform/dom.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { multiDoc } from '../documents/view-tabs.ts';
@@ -199,17 +198,21 @@ function dropBareDayLines() {
     if (!next || next.matches('.day-line')) dayLine.remove();
   }
 }
-// [최신순 | 위치순 | 번호순]: shown while the open or review section shows a card, the list's order checked.
+// The row of tools stays at the top of the list, so what sticks or scrolls to the top stands clear of it (list.css
+// --list-top). Its height follows what it shows: a second line at a narrow width, none when it has no tool.
+new ResizeObserver(() => {
+  $('#list').style.setProperty('--tools-h', $('#list-tools').offsetHeight + 'px');
+}).observe($('#list-tools'));
+// The order menu (최신순, 위치순, 번호순) at the head of the list's one row of tools: shown while the open or review
+// section shows a card, naming the list's order.
 function drawOrderControl(any: boolean) {
-  const control = $('#list-order');
-  control.hidden = !any;
-  for (const button of control.querySelectorAll('button')) {
-    const on = button.dataset.order === ORDER;
-    button.classList.toggle('on', on);
-    button.setAttribute('aria-checked', String(on));
-  }
-  roveSegment(control);
-} // the group's one Tab stop is the order now chosen (main.ts)
+  const control = $('#list-order'),
+    label = findClosest(control, '.order-pick', HTMLElement);
+  if (!label) return;
+  label.hidden = !any;
+  control.value = ORDER;
+  findElement(label, '.lbl', HTMLElement).textContent = control.selectedOptions[0]?.textContent || '';
+}
 export {
   drawSectionHead,
   orderPins,

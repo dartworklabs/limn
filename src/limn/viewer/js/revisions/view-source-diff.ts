@@ -1,0 +1,139 @@
+// ------------------------------------------------ The changes view's source comparison (docs/handbook/viewer.md §변경 보기)
+// A patch drawn for a reader: the file's name, numbered lines with their sign, the words that changed marked, and a plain
+// break between two places of a file.
+import { html, type Html } from '../platform/markup.ts';
+import { markHiddenHtml } from '../platform/hidden-chars.ts';
+import { translateTemplate } from '../platform/i18n.ts';
+import { commonSubsequence } from './view-rendered-compare.ts';
+
+/** A stretch of a line's text, [from, to). */
+type Stretch = [number, number];
+const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
+
+/** The file a `diff --git` line names, or null when its path is not written plainly. */
+function patchFileName(head: string): string | null {
+  const at = head.lastIndexOf(' b/');
+  return at < 0 ? null : head.slice(at + 3);
+}
+/** Cut a patch into its files: each one's name (its number when the header does not say it plainly) and its own text. */
+function revisionFiles(patch: string) {
+  const starts: { at: number; head: string }[] = [];
+  const fileHeader = /^diff --git .+$/gm;
+  let match;
+  while ((match = fileHeader.exec(patch)) !== null) starts.push({ at: match.index, head: match[0] });
+  return starts.map((start, index) => ({
+    name: patchFileName(start.head) ?? translateTemplate('파일 {n}', { n: index + 1 }),
+    text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
+  }));
+}
+/** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
+ * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
+ * have. A run with no counterpart, or with no word in common, has none: all of it is the change. Pure. */
+function changedWords(lines: string[]): Map<number, Stretch[]> {
+  type Word = { word: string; line: number; at: number };
+  const marks = new Map<number, Stretch[]>(),
+    budget = { left: DIFF_WORD_STEPS };
+  const words = (from: number, to: number) => {
+    const out: Word[] = [];
+    for (let index = from; index < to; index++) {
+      const text = lines[index].slice(1).replace(/\r$/, '');
+      for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu))
+        out.push({ word: match[0], line: index, at: match.index });
+      if (index < to - 1) out.push({ word: ' ', line: index, at: text.length }); // a line end reads as a space
+    }
+    return out;
+  };
+  const mark = (entry: Word) => {
+    const runs = marks.get(entry.line) || [],
+      last = runs[runs.length - 1],
+      end = entry.at + entry.word.length;
+    if (last && last[1] === entry.at) last[1] = end;
+    else runs.push([entry.at, end]);
+    marks.set(entry.line, runs);
+  };
+  let start = 0,
+    inHunk = false;
+  while (start < lines.length) {
+    if (lines[start].startsWith('diff --git ')) inHunk = false;
+    else if (lines[start].startsWith('@@ ')) inHunk = true;
+    // Above a hunk, `--- ` names the file's old side; in one, it is a removed line that begins with two dashes.
+    if (!inHunk || !lines[start].startsWith('-')) {
+      start++;
+      continue;
+    }
+    let gone = start;
+    while (gone < lines.length && lines[gone].startsWith('-')) gone++;
+    let added = gone;
+    while (added < lines.length && lines[added].startsWith('+')) added++;
+    const before = words(start, gone),
+      after = words(gone, added),
+      steps = added > gone ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
+    if (steps.some((step) => step.a >= 0 && step.b >= 0 && before[step.a].word.trim()))
+      for (const step of steps) {
+        if (step.a < 0) mark(after[step.b]);
+        if (step.b < 0) mark(before[step.a]);
+      }
+    start = added;
+  }
+  return marks;
+}
+/** A diff line's text with its changed stretches marked, two with only space between them as one. Pure. */
+function markedDiffLine(text: string, runs: Stretch[] | undefined): Html {
+  const parts: Html[] = [],
+    joined: Stretch[] = [];
+  for (const [from, to] of runs || []) {
+    const last = joined[joined.length - 1];
+    if (last && !text.slice(last[1], from).trim()) last[1] = to;
+    else joined.push([from, to]);
+  }
+  let at = 0;
+  for (const [from, to] of joined) {
+    parts.push(html`${markHiddenHtml(text.slice(at, from))}`);
+    if (text.slice(from, to)) parts.push(html`<mark>${markHiddenHtml(text.slice(from, to))}</mark>`);
+    at = to;
+  }
+  return html`${parts}${markHiddenHtml(text.slice(at))}`;
+}
+/** One drawn line of a patch: its number, its sign (none for a line that is not the file's text) and its text. */
+function diffLine(kind: string, number: number | string, sign: string, text: Html | string): Html {
+  return html`<span class="rd-line rd-${kind}"><span class="rd-no" aria-hidden="true">${number}</span>${sign ? html`<span class="rd-sign">${sign}</span>` : ''}<span class="rd-code" translate="no">${text}</span></span>`;
+}
+/** A patch as numbered lines (file, hunk, add, del, context, meta). The code itself is the manuscript's text, so it is
+ * translate="no"; each character that would hide or reorder a line is in its box (markHiddenHtml) - a change a person
+ * reviews never reads as another text. The CR a CRLF file's line ends in is that line end, not text: it is left out.
+ * Git's bookkeeping that repeats what is drawn (index, similarity, ---/+++, @@) is left out too: the file's name, the
+ * line numbers and the break between two places say it. What only git says (a rename, a mode, a new file) stays. */
+function renderRevisionDiff(patch: string): Html {
+  const lines = String(patch || '').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  const changed = changedWords(lines);
+  let oldLine: number | null = null,
+    newLine: number | null = null,
+    inHunk = false;
+  return html`${lines.map((line, index) => {
+    const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      oldLine = newLine = null;
+      return diffLine('file', '', '', markHiddenHtml(patchFileName(text) ?? text));
+    }
+    if (line.startsWith('@@ ')) {
+      inHunk = true;
+      const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+      oldLine = at ? Number(at[1]) : null;
+      newLine = at ? Number(at[2]) : null;
+      return html`<span class="rd-line rd-hunk" aria-hidden="true"></span>`;
+    }
+    if (!inHunk && /^(index |similarity index |--- |\+\+\+ )/.test(line)) return '';
+    const code = () => markedDiffLine(text.slice(1), changed.get(index));
+    if (line.startsWith('+')) return diffLine('add', newLine === null ? '' : newLine++, '+', code());
+    if (line.startsWith('-')) return diffLine('del', oldLine === null ? '' : oldLine++, '−', code());
+    if (line.startsWith(' ')) {
+      const number = newLine === null ? '' : newLine++;
+      if (oldLine !== null) oldLine++;
+      return diffLine('context', number, ' ', code());
+    }
+    return diffLine('meta', '', '', markHiddenHtml(text));
+  })}`;
+}
+export { changedWords, renderRevisionDiff, revisionFiles };

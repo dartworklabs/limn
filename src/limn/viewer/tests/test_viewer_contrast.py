@@ -357,7 +357,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     # icons: non-text, 3:1
     "#more .more-grid button > .ic:last-child:not(:first-child)": (ICON, "[도구 및 설정] rows' trailing chevron"),
     "#nav-toc-toggle": (ICON, "the outline toggle, an icon button"),
-    "#sel-pop .sp-head button": (ICON, "the selection popover's cancel button"),
+    "#sel-pop .sp-head > button": (ICON, "the selection popover's cancel button"),
     "#search-box button": (ICON, "search's previous, next and close, icon buttons"),
     "#search-field .ic": (ICON, "the search field's magnifier"),
     "#search-open": (ICON, "the folded search field's magnifier button"),
@@ -368,6 +368,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ".pin .card-meta .as-chip .ic": (ICON, "the pressable assignee's pencil"),
     ".qmark button.qmark-jump": (ICON, "a kept pin's badge on the page: a clock in an icon button"),
     '.pin-walk button[aria-disabled="true"]': (ICON, "the end of a pin list, a disabled arrow"),
+    ".order-pick .ic": (ICON, "the list order's chevron"),
     ".sec-tg > .ic": (ICON, "a section head's chevron"),
     "body.lay-narrow #bar1 #btn-pos .ic": (ICON, "the phone tool bar's location icon"),
     "body.doc-header #bar1 #btn-more": (ICON, "the desktop tool bar's [보기 도구], an icon button"),
@@ -376,6 +377,11 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
         TEXT,
         "the Markdown surface's line while its source is read, and its notice past the byte or line limit",
     ),
+    "#revision-other .rd-meta, #revision-diff .rd-meta": (
+        TEXT,
+        "a diff's remark (a binary file, a missing last newline): the walk's commits have none",
+    ),
+    ".order-pick > select": (INACTIVE, "the platform's order menu lies unseen over its name, which the walk reads"),
     ".cc": (
         TEXT,
         "a hidden character's name box (platform/hidden-chars.ts): no text the walk opens holds such a character",
@@ -727,8 +733,8 @@ class ContrastWalk(BrowserBase):
         """The pin list with every section open and four cards unfolded (a thread with a folded entry, a long post and a
         deleted pin's reference; the review; a suggested edit folded past five rows; one whose lines changed, with its
         warning badge and the warning line over its diff and its action, read on its own too, and its edit card's
-        warning line); the review section picking, its rows (one ticked, one with no result) and its bar; a reply being written, with its mention list and its preview naming a stranger; the thread's edit
-        card; a hovered card, done row and section tool; a banner of each kind on the list and a message on the status
+        warning line); the review pin's change opened in its card; the review section picking, its rows (one ticked, one with no result) and its bar; a reply being written, with its mention list and its preview naming a stranger; the thread's edit
+        card; a hovered card, done row and list tool; a banner of each kind on the list and a message on the status
         line; [도구 및 설정]; the desktop's search field and a search; the outline (hovered and focused entries, filtered to
         nothing) or the navigation sheet (likewise); the documents bar's popover, filtered to nothing; the Trash and a
         hovered trash row."""
@@ -753,6 +759,11 @@ class ContrastWalk(BrowserBase):
         sheet = page.is_visible("#sheet-tabs")
         if sheet:
             page.click("#sheet-tabs [data-sec=review]")
+        page.click('#review-pins .pin[data-id="%d"] [data-act=card-change]' % self.review)
+        page.wait_for_selector("#review-pins .card-changes .review-change-detail")
+        settle(page)
+        self.look(page, "change in its card", "#review-pins .card-changes")
+        page.click('#review-pins .pin[data-id="%d"] [data-act=card-change]' % self.review)
         page.evaluate("setReviewPicking(true)")
         # the box's label: its press area, 44px round the box on touch
         page.click('#review-pins label.rv-ck:has(input[data-pick="%d"])' % self.review)
@@ -786,11 +797,12 @@ class ContrastWalk(BrowserBase):
         page.evaluate("cancelEdit()")
         settle(page)
         self.hover(page, '#pins .pin[data-id="%d"]' % self.thread, "card")
+        self.hover(page, "#btn-reload", "list tool")
+        self.hover(page, ".order-pick", "list order")
         if sheet:
             page.click("#sheet-tabs [data-sec=done]")
             self.look(page, "done tab", "#done-list")
         self.hover(page, "#done-list .arc-row", "done row")
-        self.hover(page, "#sec-open .sec-head button:not(.sec-tg)", "section tool")
         for kind in ("err", "warn", "ok", "info"):
             page.evaluate(
                 "k=>bannerNote(NOTICE_HOST.LIST,'알림 제목 — 알림 설명',k,{label:'다시 시도',run:()=>{}},{literal:true})",

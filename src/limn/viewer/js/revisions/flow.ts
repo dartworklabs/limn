@@ -2,7 +2,6 @@
 import { DOC, LAYOUT, SWITCHSEQ, findAnyPin } from '../app/state.ts';
 import { reviewClose } from '../app/rules-pins.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
-import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
 import { isRecord } from '../platform/tables.ts';
@@ -86,6 +85,7 @@ import {
 import { COMPARISON_PDF, releaseComparisonPdf, setComparisonLoading, setComparisonDocument } from './state-pdf.ts';
 import { drawPinGuide, drawPinGuideActions } from './view-pin-guide.ts';
 import { pinFileIndex, touchesPin } from './rules-diff.ts';
+import { renderRevisionDiff, revisionFiles } from './view-source-diff.ts';
 // What rangeSummary reads of GET /api/revision-diff with a base: the two ends, the commits and files between them, the
 // merge base when the base was on another line, and whether the diff was cut.
 interface RevisionDiffAnswer {
@@ -105,60 +105,6 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 // the commits [변경 보기] picks a pin's commit among - the server resolves a close_ref among the same
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
-function revisionFiles(patch: string) {
-  const starts: { at: number; head: string }[] = [];
-  const fileHeader = /^diff --git .+$/gm;
-  let match;
-  while ((match = fileHeader.exec(patch)) !== null) starts.push({ at: match.index, head: match[0] });
-  return starts.map((start, index) => {
-    const pathAt = start.head.lastIndexOf(' b/');
-    return {
-      name: pathAt >= 0 ? start.head.slice(pathAt + 3) : translateTemplate('파일 {n}', { n: index + 1 }),
-      text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
-    };
-  });
-}
-// A patch as Html of numbered lines (file, hunk, add, del, context, meta). The code itself is the manuscript's text, so
-// it is translate="no"; the lines are text, each character that would hide or reorder a line in its box
-// (markHiddenHtml) - a change a person reviews never reads as another text. The CR a CRLF file's line ends in is that
-// line end, not text: it is left out.
-function renderRevisionDiff(patch: string) {
-  const lines = String(patch || '').split('\n');
-  if (lines[lines.length - 1] === '') lines.pop();
-  let oldLine: number | null = null,
-    newLine: number | null = null,
-    inHunk = false;
-  return html`${lines.map((line) => {
-    let kind = 'meta',
-      number: number | string = '';
-    if (line.startsWith('diff --git ')) {
-      kind = 'file';
-      inHunk = false;
-      oldLine = newLine = null;
-    } else if (line.startsWith('@@ ')) {
-      kind = 'hunk';
-      inHunk = true;
-      const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
-      oldLine = at ? Number(at[1]) : null;
-      newLine = at ? Number(at[2]) : null;
-    } else if (!inHunk && (line.startsWith('--- ') || line.startsWith('+++ '))) {
-      kind = 'meta';
-    } else if (line.startsWith('+')) {
-      kind = 'add';
-      if (newLine !== null) number = newLine++;
-    } else if (line.startsWith('-')) {
-      kind = 'del';
-      if (oldLine !== null) number = oldLine++;
-    } else if (line.startsWith(' ')) {
-      kind = 'context';
-      if (newLine !== null) {
-        number = newLine++;
-        if (oldLine !== null) oldLine++;
-      }
-    }
-    return html`<span class="rd-line rd-${kind}"><span class="rd-no" aria-hidden="true">${number}</span><span class="rd-code" translate="no">${markHiddenHtml(line.endsWith('\r') ? line.slice(0, -1) : line)}</span></span>`;
-  })}`;
-}
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
@@ -1151,7 +1097,7 @@ function highlightPinLines(target: RevTarget) {
     drawPinGuide();
     return;
   }
-  const rows = $$('#revision-diff .rd-line');
+  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)');
   let first: Element | null = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;

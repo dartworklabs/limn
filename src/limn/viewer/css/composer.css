@@ -5,6 +5,13 @@
 #pick-tools.seg{position:fixed;z-index:16;padding:var(--space-1);background:var(--accent);border-radius:var(--radius-lg);box-shadow:var(--shadow-note)}
 #pick-tools button{width:var(--control-h-md);height:var(--control-h-md);padding:0}
 @media (pointer:coarse){#pick-tools button{width:var(--control-h-touch);height:var(--control-h-touch)}}
+/* In the note popover's head the modes are part of it: no paper of their own, as tall as the head's close button. */
+#pick-tools.docked{position:static;flex:none;padding:2px;box-shadow:none;border-radius:var(--radius)}
+#pick-tools.docked button{width:var(--control-h);height:var(--control-h-sm)}
+@media (pointer:coarse){#pick-tools.docked button{width:var(--hit);height:var(--ctl-touch-sm)}}
+/* One note field: the panel lists the pins while the popover holds the note (holdNote). */
+body.noting :is(#composer,#c-actions){display:none}
+body.noting #composer:not([hidden])~#list #empty{display:block}
 @media (forced-colors:active){#pick-tools,#pick-tools button[aria-pressed=true]{outline:1px solid CanvasText}}
 .c-loc-row{display:flex;align-items:center;gap:var(--space-2)}
 .c-loc-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
@@ -31,7 +38,7 @@
 .rg-cap .rg-v{color:var(--foreground)}
 .rg-cap .e-range{white-space:nowrap}
 button.tg[aria-pressed=false]{color:var(--muted-foreground)}
-button.tg[aria-pressed=true]{background:var(--active-surface);color:var(--primary)}
+button.tg:is([aria-pressed=true],[aria-expanded=true]){background:var(--active-surface);color:var(--primary)}
 #c-snip,.e-snip{margin:0}
 #c-snip:not(.open){max-height:calc(6em + 16px);overflow:hidden}   /* the collapsed source is 4 lines - overflow fades out with a [펼치기] */
 #c-snip.clip:not(.open){-webkit-mask-image:linear-gradient(var(--foreground) 60%,transparent);mask-image:linear-gradient(var(--foreground) 60%,transparent)}
@@ -128,7 +135,7 @@ body.lay-narrow #sel-pop{max-width:calc(100vw - 2 * var(--space-2));max-height:c
 body.lay-narrow #sel-pop textarea{font-size:var(--text-xl)}
 #sel-pop .sp-head{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-sm);line-height:16px}
 #sel-pop .sp-loc{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);color:var(--primary)}
-#sel-pop .sp-head button{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);padding:0;color:var(--muted-foreground)}
+#sel-pop .sp-head>button{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);padding:0;color:var(--muted-foreground)}
 #sel-pop textarea{display:block;flex:none;width:100%;min-height:0;margin:var(--space-1) 0 var(--space-2);resize:none}
 /* One line each for the translation and note, with the location reachable by scrolling up. */
 #sel-pop[data-compact]{padding-block:var(--space-1)}

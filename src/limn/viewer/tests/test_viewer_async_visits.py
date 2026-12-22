@@ -166,7 +166,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 function restoreSelection(){restores++;}
                 function dropPin(){drops++;}
                 function focusRun(){return {away:()=>false,stop(){}};}   // a retry's own focus watch (platform/notices.ts)
-                function translateTemplate(s){return s;}function translate(s){return s;}const BANNERS=new Map();function endNotice(){}
+                function translateTemplate(s){return s;}function translate(s){return s;}const SAVE_SOURCE='composer-save';function endFailedSaves(){}function endNotice(){}
                 function undoNote(place,msg,act){undo=act.fn;return null;}function settleChip(){}
                 function loadPins(){loads++;return Promise.resolve();}
                 function api(){return new Promise(resolve=>{finish=resolve;});}

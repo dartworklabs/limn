@@ -171,7 +171,7 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions, p
   );
   setHtml(
     panel,
-    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
+    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span></button>
       ${review && pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
       ${
         review

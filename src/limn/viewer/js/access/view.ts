@@ -53,7 +53,7 @@ function entryButton(view: AccessView) {
     data-tip="${translate('이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다')}"
   >
     ${lucideIcon('lock-open')}<span class="lbl">${translate('접근 관리')}</span
-    ><span class="m-n" id="m-access-n">${view.members.length}</span>${lucideIcon('chevron-right')}
+    ><span class="m-n" id="m-access-n">${view.members.length}</span>
   </button>`;
 }
 /** The dialog's head and the body the screen is drawn into. */

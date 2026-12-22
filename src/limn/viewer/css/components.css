@@ -124,7 +124,7 @@ input.n{width:58px;text-align:center}
 .sel.pending{border-style:dashed}
 .sel.hi{border-width:3px;box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 35%,transparent)}   /* the composer's element path is pointed at: the box it names (highlightElementBox) */
 .sel.flash{animation:flash .6s ease-in-out 2}   /* ...and pressed (showElementBox) */
-/* The pending box's '+' badge (pendingBadge): a saved mark's number badge in the primary colour, outside the box's left edge
+/* The pending box's '+' badge (pendingBadge): a round badge in the primary colour, outside the box's left edge
    at its top - the old name tag sat over the line above the box - or in its top-left corner when there is no room (.in). */
 .sel i{position:absolute;top:-2px;left:-24px;width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;
   background:var(--primary);color:var(--primary-foreground)}
@@ -147,22 +147,25 @@ body.fig-doc .mark{background:none}
 body.pv-beside .review-unplaced{grid-column:2}
 body.marks-off .mark,body.marks-off .review-unplaced{visibility:hidden}
 body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, where its mark is, and can be pressed */
-/* The badge's number is trimmed to its cap height (text-box), which the button centres in the circle: as a line box the
-   digit stood 0.5-0.75px over the middle. */
-.mark button.mark-jump{position:absolute;top:-2px;left:-24px;background:var(--status-open);color:var(--status-open-foreground);border-radius:50%;
-  width:var(--pin-badge-size);height:var(--pin-badge-size);min-width:0;min-height:0;border:0;padding:0;display:block;align-content:center;
-  text-box:trim-both cap alphabetic;font-size:var(--text-sm);font-weight:700;pointer-events:auto;cursor:pointer}
-/* A badge's press area (docs/handbook/viewer.md §모바일 레이아웃): --mark-hit round its centre, and toward a neighbour no further
-   than half the gap between their circles (--room-*, markHitRooms) - each press goes to the nearer badge. Overlapping
-   boxes gave the whole overlap to the badge drawn later: 21px apart, the centre of one badge pressed the next. */
-.mark button.mark-jump::after{content:'';position:absolute;--reach:calc((var(--mark-hit) - var(--pin-badge-size)) / 2);
-  inset:calc(-1 * min(var(--reach),var(--room-t,var(--reach)))) calc(-1 * min(var(--reach),var(--room-r,var(--reach))))
-    calc(-1 * min(var(--reach),var(--room-b,var(--reach)))) calc(-1 * min(var(--reach),var(--room-l,var(--reach))))}
-/* A mark whose badge has no room outside - the page margin plus the mark's offset short of the badge's reach - has it in its
-   own top-left corner (markBadgeIn): outside, it would be clipped. */
-.mark button.mark-jump.long-id{left:auto;right:calc(100% + 2px);width:max-content;padding-inline:var(--space-1);
-  font-variant-numeric:tabular-nums;white-space:nowrap;border-radius:var(--radius-lg)}
-.mark.in button.mark-jump{left:0;right:auto;top:0}
+/* A mark's number: a small badge on the mark's top-left corner (docs/handbook/viewer.md §모바일 레이아웃), so the words before and
+   above the mark stay readable. --badge-over: how far the badge comes in over the mark; the rest of it hangs outside. The number is trimmed to
+   its cap height (text-box), which the button centres in the circle: as a line box the digit stood 0.5-0.75px over the middle. */
+.mark button.mark-jump{--badge-over:6px;position:absolute;top:-11px;right:calc(100% - var(--badge-over));
+  background:var(--status-open);color:var(--status-open-foreground);border-radius:50%;
+  width:var(--mark-badge);height:var(--mark-badge);min-width:0;min-height:0;border:0;padding:0;display:block;align-content:center;
+  text-box:trim-both cap alphabetic;font-size:var(--text-xs);font-weight:700;pointer-events:auto;cursor:pointer}
+/* A badge's press area (docs/handbook/viewer.md §모바일 레이아웃): --mark-hit across, and toward a neighbour no further than half
+   the gap between their circles (--room-*, markHitRooms) - each press goes to the nearer badge. Overlapping boxes gave the whole
+   overlap to the badge drawn later: 21px apart, the centre of one badge pressed the next. With a mouse the area grows away
+   from the mark only, so a drag can start at the mark's first letter; a finger's is centred on the number (responsive.css). */
+.mark button.mark-jump::after{content:'';position:absolute;--reach-out:calc(var(--mark-hit) - var(--mark-badge));--reach-in:0px;
+  inset:calc(-1 * min(var(--reach-out),var(--room-t,var(--reach-out)))) calc(-1 * min(var(--reach-in),var(--room-r,var(--reach-in))))
+    calc(-1 * min(var(--reach-in),var(--room-b,var(--reach-in)))) calc(-1 * min(var(--reach-out),var(--room-l,var(--reach-out))))}
+/* From three digits the circle becomes a pill that grows away from the mark's words. */
+.mark button.mark-jump.long-id{width:max-content;padding-inline:var(--space-1);font-variant-numeric:tabular-nums;white-space:nowrap;border-radius:var(--radius-lg)}
+/* A mark whose badge has no room outside - the page margin plus the mark's offset short of the badge's reach (markBadgeIn) -
+   has it start at the mark's own left edge: further out, it would be clipped. */
+.mark.in button.mark-jump{left:-2px;right:auto}
 .mark.st button.mark-jump{background:var(--warning);color:var(--warning-foreground)}
 .mark.rv{border-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
 /* A quote is ink on a line. Expanding it shows the source range with its usual outline. */

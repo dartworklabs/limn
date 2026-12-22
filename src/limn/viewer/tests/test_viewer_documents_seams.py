@@ -184,6 +184,9 @@ var BUILD_READING_PAGE=0; function pageUnderReadingLine(){return 4;}
 function setBuildReadingPage(value){BUILD_READING_PAGE=value; return value;}
 function buildDoc(){LOG.push(['build',BUILD_READING_PAGE]);}
 function loadPins(){LOG.push(['loadPins']); return Promise.resolve(true);}
+// the document's entry in the tabs, which names its page count
+const LISTED={key:'a',n_pages:2}; function docInfo(){return LISTED;}
+function drawDocTabs(){LOG.push(['tabs',LISTED.n_pages]);}
 """
 
 
@@ -225,11 +228,13 @@ class Refresh(unittest.TestCase):
         self.assertEqual(got["imgs"], ["png-1", "png-2"])
 
     def test_another_page_count_builds_the_pages_while_the_reading_page_is_held(self):
-        """The reading page is held around the build and the spot restored inside the hold."""
+        """The reading page is held around the build and the spot restored inside the hold. The document's tab names the
+        new page count; it kept the count the tab was opened with."""
         got = self.refresh("const SNAPSHOT={pages:[{n:1}]};")
         self.assertEqual(
             got["log"],
             [
+                ["tabs", 1],
                 ["drawMeta"],
                 ["build", 4],
                 ["restoreAnchor", 4],
@@ -242,7 +247,7 @@ class Refresh(unittest.TestCase):
 
     def test_a_document_drawn_from_its_source_is_drawn_again_before_its_pins(self):
         """No pages: the meta, then the Markdown surface's build, then the pins."""
-        got = self.refresh("MARKDOWN=true; const SNAPSHOT={pages:[]};")
+        got = self.refresh("MARKDOWN=true; LISTED.n_pages=0; const SNAPSHOT={pages:[]};")
         self.assertEqual(got["log"], [["drawMeta"], ["markdownBuild", None], ["loadPins"]])
 
 
@@ -786,11 +791,20 @@ class ReadingLineHold(unittest.TestCase):
             const SNAPSHOT={pages:[{n:1}]};
             """,
             extract_js_fn("refreshDoc"),
-            "refreshDoc(SNAPSHOT).then(()=>console.log(JSON.stringify(LOG.slice(0,7))));",
+            "refreshDoc(SNAPSHOT).then(()=>console.log(JSON.stringify(LOG.slice(0,8))));",
         )
         self.assertEqual(
             got,
-            [["anchor"], ["composing"], ["afterComposition"], ["anchor"], ["drawMeta"], ["readingPage"], ["build", 4]],
+            [
+                ["anchor"],
+                ["composing"],
+                ["afterComposition"],
+                ["anchor"],
+                ["tabs", 1],
+                ["drawMeta"],
+                ["readingPage"],
+                ["build", 4],
+            ],
         )
 
 

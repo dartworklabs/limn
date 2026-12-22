@@ -234,6 +234,18 @@ def settle(page, timeout=15000):
     page.wait_for_function(QUIET, timeout=timeout, polling="raf")
 
 
+def open_details(page):
+    """Hand the note to the panel with the popover's [자세히], where the rest of the composer is (the range, the assignee,
+    the overlapped pin); nothing when the panel has it already."""
+    if page.evaluate("isSelectionPopoverOpen()"):
+        details = page.locator("#sel-pop [data-act=pop-more]")
+        if page.evaluate("LAST_POINTER") == "mouse":
+            details.click()
+        else:
+            details.tap()
+        settle(page)
+
+
 def until(page, js, timeout=8.0):
     """Poll expression js with page.evaluate (not wait_for_function: the page's CSP refuses a string it would evaluate), or
     call js when it is a function, until it is truthy; fails after timeout seconds. Route handlers run only inside a Playwright

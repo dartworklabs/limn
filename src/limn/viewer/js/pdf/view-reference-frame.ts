@@ -55,6 +55,22 @@ function positionReference(panel: HTMLElement, source: HTMLElement) {
   return true;
 }
 
+/** A small card by its link: under it, or over it where there is no room below. */
+function positionCard(panel: HTMLElement, source: HTMLElement) {
+  const area = room(),
+    bounds = source.getBoundingClientRect(),
+    width = panel.offsetWidth,
+    height = panel.offsetHeight;
+  const below = bounds.bottom + gap;
+  const top = below + height <= area.top + area.height ? below : bounds.top - gap - height;
+  const { left, top: at } = bounded({ left: bounds.left - 2 * gap, top, width, height }, area);
+  Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(at) + 'px' });
+}
+/** The widest a card may be drawn: the manuscript's uncovered width. */
+function cardRoom() {
+  return room().width;
+}
+
 function bindReferenceFrame(
   panel: HTMLElement,
   head: HTMLElement,
@@ -136,4 +152,4 @@ function bindReferenceFrame(
     });
   }
 }
-export { bindReferenceFrame, positionReference };
+export { bindReferenceFrame, cardRoom, positionCard, positionReference };

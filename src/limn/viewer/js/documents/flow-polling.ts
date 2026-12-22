@@ -206,6 +206,10 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
       stored.building = fresh.building;
       redraw = true;
     }
+    if (stored.n_pages !== fresh.n_pages) {
+      stored.n_pages = fresh.n_pages;
+      redraw = true;
+    }
     const src = stored.src_mtime;
     stored.src_mtime = fresh.src_mtime;
     stored.pages_build = fresh.pages_build;

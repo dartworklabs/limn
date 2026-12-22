@@ -22,7 +22,7 @@ import unittest
 from urllib.parse import parse_qs, urlparse
 
 from helpers import extract_js_fn, run_node
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, open_details, settle
 
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 # First-visit hints off: their line would stand over the pages the boxes are read from.
@@ -589,8 +589,13 @@ class SelectionBoxesOnScreen(BrowserBase):
         """The height of the selection's own box, as a fraction of its page."""
         return self.boxes(page)[0]["frac"][3]
 
+    def details(self, page):
+        """Hand the note to the panel, where the quote, the range ladder and the excerpt are; nothing when it has it."""
+        open_details(page)
+
     def rung(self, page, level):
-        """Press the range ladder's rung and let the box follow it."""
+        """Press the range ladder's rung in the panel and let the box follow it."""
+        self.details(page)
         page.click('#c-levels [data-act=level][data-level="%s"]' % level)
         settle(page)
 
@@ -600,6 +605,7 @@ class SelectionBoxesOnScreen(BrowserBase):
         self.drag(page)
         self.assertAlmostEqual(self.height(page), 0.05, places=2)
         self.assertIn("quoted", self.boxes(page)[0]["cls"])
+        self.details(page)
         page.click("#c-quote")
         self.assertAlmostEqual(self.height(page), 0.125, places=2)
         page.click("#c-quote")
@@ -759,6 +765,7 @@ class SelectionBoxesOnScreen(BrowserBase):
         page = self.view()
         self.drag(page)
         before = self.height(page)
+        self.details(page)
         page.click('#c-xp [data-act=xp-to][data-line="7"]')
         page.wait_for_function("COMPOSE.current.hi===7", timeout=8000)
         settle(page)
@@ -820,9 +827,10 @@ class SelectionBoxesOnScreen(BrowserBase):
     def test_the_popover_stands_by_the_first_piece_when_it_alone_is_in_view(self):
         """With the range's second piece on the next page, below the view, the note popover stands under the first -
         the one piece in view, where the person was reading - not down by the piece on the next page."""
+        self.PICK = {**self.PICK, "lo": 3, "hi": 9, "default_level": "env"}
+        self.PICK["levels"][2]["boxes"] = PIECES[(3, 9)]
         page = self.view()
         self.drag(page)
-        self.rung(page, "env")
         place = page.evaluate(
             """() => {const pop = document.querySelector('#sel-pop'), pieces = document.querySelectorAll('.sel');
                  const rect = e => {const b = e.getBoundingClientRect(); return {left: b.left, top: b.top, bottom: b.bottom};};
@@ -835,21 +843,24 @@ class SelectionBoxesOnScreen(BrowserBase):
         self.assertGreaterEqual(place["pop"]["top"], place["first"]["bottom"])
         self.assertLess(place["pop"]["top"], place["second"]["top"])
 
-    def test_the_popover_hides_with_every_piece_scrolled_to_the_side_and_comes_back(self):
+    def test_the_popover_waits_at_the_edge_with_every_piece_scrolled_to_the_side_and_goes_back(self):
         """Zoomed in, the PDF scrolled sideways until the selection lies wholly left of the free area: no piece is in
-        view, so the popover hides as it does when the selection is scrolled away up or down; scrolled back, it shows
-        under the selection again."""
+        view, and the popover, the only field of the note, waits at that edge as it does when the selection is scrolled
+        away up or down; scrolled back, it is under the selection again."""
         page = self.view()
         self.drag(page)
         page.evaluate("zoomTo(PAGE_SCALE*4)")
         settle(page)
-        shown = "(()=>{const p=document.querySelector('#sel-pop');return !p.hidden&&getComputedStyle(p).visibility!=='hidden';})()"
+        place = """() => {const p = document.querySelector('#sel-pop'), r = p.getBoundingClientRect(), a = popoverFreeArea();
+          return {shown: !p.hidden && getComputedStyle(p).visibility !== 'hidden', left: r.left - a.left,
+            under: r.top - COMPOSE.box.getBoundingClientRect().bottom};}"""
         page.evaluate(
             "()=>{const L=document.querySelector('#left'),b=COMPOSE.box.getBoundingClientRect(),a=popoverFreeArea();"
             "L.scrollTop+=b.top-a.top-40;L.scrollLeft+=b.left-a.left-40;}"
         )
         settle(page)
-        self.assertTrue(page.evaluate(shown), "no popover by the selection in view")
+        by = page.evaluate(place)
+        self.assertTrue(by["shown"], "no popover by the selection in view")
         page.evaluate(
             "()=>{const L=document.querySelector('#left'),b=COMPOSE.box.getBoundingClientRect(),a=popoverFreeArea();"
             "L.scrollLeft+=b.right-a.left+200;}"
@@ -857,18 +868,23 @@ class SelectionBoxesOnScreen(BrowserBase):
         settle(page)
         side = page.evaluate("[COMPOSE.box.getBoundingClientRect().right, popoverFreeArea().left]")
         self.assertLess(side[0], side[1])  # the selection is wholly left of the area
-        self.assertFalse(page.evaluate(shown), "the popover shows with the selection scrolled out to the side")
+        away = page.evaluate(place)
+        self.assertTrue(away["shown"], "the note went away with the selection")
+        self.assertAlmostEqual(away["left"], 8, delta=1)  # the popover's gap from the area's edge
         page.evaluate(
             "()=>{const L=document.querySelector('#left'),b=COMPOSE.box.getBoundingClientRect(),a=popoverFreeArea();"
             "L.scrollLeft+=b.left-a.left-40;}"
         )
         settle(page)
-        self.assertTrue(page.evaluate(shown), "the popover did not come back with the selection")
+        back = page.evaluate(place)
+        self.assertTrue(back["shown"])
+        self.assertAlmostEqual(back["left"], by["left"], delta=1)
+        self.assertAlmostEqual(back["under"], by["under"], delta=1)
 
     def test_the_popover_stays_by_the_piece_in_view_when_the_first_is_scrolled_away(self):
         """Issue #541: a drag at the top of page 2 whose paragraph began at the foot of page 1. The range's first piece
         - the selection's own box - is above the view while the piece the drag was made over is on screen, and the note
-        popover shows inside the free area, 8px under that piece. Only with every piece scrolled away does it hide."""
+        popover shows inside the free area, 8px under that piece. With every piece scrolled away it waits at the edge."""
         self.PICK["levels"][1]["boxes"] = [
             {"page": 1, "frac": [0.125, 0.875, 0.5, 0.0625]},
             {"page": 2, "frac": [0.125, 0.0625, 0.5, 0.125]},
@@ -905,7 +921,10 @@ class SelectionBoxesOnScreen(BrowserBase):
         self.assertAlmostEqual(pop["left"], part["left"], delta=1)
         page.evaluate("document.querySelector('#left').scrollTop=document.querySelector('#left').scrollHeight")
         settle(page)
-        self.assertFalse(page.evaluate(where)["shown"], "the popover shows with every piece scrolled away")
+        got = page.evaluate(where)
+        self.assertLess(got["part"]["bottom"], got["area"]["top"])  # every piece is above the view
+        self.assertTrue(got["shown"], "the note went away with its pieces")
+        self.assertAlmostEqual(got["pop"]["top"], got["area"]["top"] + 8, delta=1)
 
     def test_the_popover_goes_under_every_piece_in_view_and_covers_none(self):
         """Two pieces of the range on screen, a heading line and the paragraph under it: the note popover stands 8px

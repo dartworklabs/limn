@@ -127,7 +127,8 @@ function showTipText(element: HTMLElement, text: string) {
       return;
     }
   }
-  if (top < 4) top = rect.bottom + 8;
+  // data-tip-at="below": buttons that stand under a field, whose words a box over them would cover.
+  if (top < 4 || element.closest('[data-tip-at="below"]')) top = rect.bottom + 8;
   if (top > window.innerHeight - tipHeight - 4 && MOUSE_AT) {
     top = MOUSE_AT[1] + 18;
     centerX = MOUSE_AT[0];

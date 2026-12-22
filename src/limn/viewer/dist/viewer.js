@@ -1026,7 +1026,8 @@ function showTipText(element, text) {
       return;
     }
   }
-  if (top < 4) top = rect.bottom + 8;
+  // data-tip-at="below": buttons that stand under a field, whose words a box over them would cover.
+  if (top < 4 || element.closest('[data-tip-at="below"]')) top = rect.bottom + 8;
   if (top > window.innerHeight - tipHeight - 4 && MOUSE_AT) {
     top = MOUSE_AT[1] + 18;
     centerX = MOUSE_AT[0];
@@ -1639,7 +1640,7 @@ const TIP_TEXT = {
   loc: '핀이 가리키는 원문 줄. 클릭하면 복사',
   view: '문서에서 이 핀 자리로 가서 깜빡입니다',
   edit: '메모와 범위를 고칩니다. 번호는 그대로입니다',
-  close: "처리됨으로 표시해 목록과 pins.md에서 뺍니다. 아래 '닫힌 핀'에서 되돌릴 수 있습니다",
+  close: '처리됨으로 표시해 목록과 pins.md에서 뺍니다. [완료] 탭에서 다시 열 수 있습니다',
   drop: '핀을 휴지통으로 보냅니다. 카드 자리에 남는 [되돌리기]나 휴지통에서 같은 번호 그대로 되살릴 수 있습니다(30일 보관)',
   dropVerdict:
     '이 판정 핀을 휴지통으로 보냅니다(판정을 거둡니다). 같은 대상에 앞선 판정이 있으면 그 판정이 다시 지금 판정이 됩니다. 카드 자리에 남는 [되돌리기]나 휴지통에서 같은 번호 그대로 되살릴 수 있습니다(30일 보관)',
@@ -1677,6 +1678,7 @@ const TIP_TEXT = {
     '결과를 확인했다고 기록하고 완료로 옮깁니다. 작성자에게 권하지만 누구나 누를 수 있고, 누른 사람이 기록됩니다',
   change:
     '변경사항 탭을 열어 이 핀을 고친 커밋(닫을 때 남긴 참조, 없으면 이 줄을 바꾼 최근 커밋)의 diff 에서 핀 자리를 강조합니다',
+  cardChange: '이 핀을 고친 커밋에서 이 자리의 바뀐 낱말을 카드 안에 보여 줍니다. 다시 누르면 접습니다',
   reply:
     '이 핀에 답글을 답니다. 닫힌 핀이면 보내기 전에 칸 아래 한 줄이 결과(다시 열림·알림·그대로)를 알려 줍니다 (⌘ Enter / Ctrl+Enter 보내기)',
   nochange: '변경 없음',
@@ -2182,6 +2184,13 @@ function sourceEntry(source) {
   for (const notice of NOTICES.values()) if (notice.source === source) return notice;
   return null;
 }
+// A pin's failed saves (options.save) are over: the composer's banner goes, and so do the status line's messages, where
+// they are said while the note popover stands in for the composer (bannerNote), with the dot of the closed panel's chip.
+function endFailedSaves() {
+  NOTICES.forEach((notice) => {
+    if (notice.save) endNotice(notice, true);
+  });
+}
 // Source succeeded - its request was answered, or a build of its document came: its error is no longer true and goes.
 function sourceOk(source) {
   if (source)
@@ -2207,7 +2216,8 @@ function bannerNote(
   const screen = {
       sideOpen: noticePanel().sideOpen(),
       trashOpen: $('#trash').open,
-      composerOpen: !$('#composer').hidden,
+      // the note popover stands in for the composer, which is not drawn then (body.noting)
+      composerOpen: !$('#composer').hidden && !document.body.classList.contains('noting'),
     },
     shownHost = bannerHost(host, screen);
   if (!bannerShown(shownHost, screen))
@@ -3247,11 +3257,13 @@ function syncSaveButton() {
     setHtml(button, noticeComposer().saveButtonLabel());
   }
 }
-// A composer's banner belongs to its selection: when the composer closes (saved, cancelled), it goes with it.
+// A composer's banner belongs to its selection: when the composer closes (saved, cancelled), it goes with it, and so does
+// a failed save said on the status line.
 new MutationObserver(() => {
   if ($('#composer').hidden) {
     const notice = BANNERS.get(NOTICE_HOST.COMPOSER);
     if (notice) endNotice(notice, false);
+    endFailedSaves();
   }
 }).observe($('#composer'), { attributes: true, attributeFilter: ['hidden'] });
 
@@ -5256,36 +5268,16 @@ function inkDrops(labelDescent, versionDescent) {
 // [더보기]'s foot on one ink line (docs/handbook/viewer.md §모바일 레이아웃): Hangul reaches below the Latin baseline
 // the row shares, so on one baseline [도움말] reads lower than "limn" and the version. From the fonts in use - canvas
 // metrics of the very strings, read at 64 times the size because the canvas rounds them to whole pixels - the wordmark
-// and the version drop until their ink bottoms meet the label's Hangul (inkDrops), and the chevron moves to the centre
-// of the label's ink.
+// and the version drop until their ink bottoms meet the label's Hangul (inkDrops).
 function footInk() {
   const foot = $('#more-foot'),
     help = foot && foot.querySelector('[data-act=help]'),
     version = foot && foot.querySelector('.m-ver');
   if (!help || !version) return;
-  const labelText = [...help.childNodes].find((node) => node instanceof Text && node.data.trim() !== ''),
-    chevron = help.querySelector('svg');
-  if (!labelText) return;
-  const label = labelText.data.trim(),
-    hangul = hangulOf(label),
-    labelInk = inkMetrics(help, label);
+  const hangul = hangulOf(help.textContent.trim());
   const drops = inkDrops(hangul ? inkMetrics(help, hangul).d : 0, inkMetrics(version, version.textContent.trim()).d);
   foot.style.setProperty('--ink-word', drops.word + 'px');
   foot.style.setProperty('--ink-ver', drops.ver + 'px');
-  foot.style.setProperty('--help-chev', '0px');
-  if (!chevron) return;
-  const wrapper = document.createElement('span'),
-    // The label's baseline: an empty inline-block on it.
-    marker = document.createElement('span');
-  marker.style.cssText = 'display:inline-block;width:0;height:0';
-  help.insertBefore(wrapper, labelText);
-  wrapper.append(labelText, marker);
-  const base = marker.getBoundingClientRect().bottom;
-  help.insertBefore(labelText, wrapper);
-  wrapper.remove();
-  const inkMiddle = base - (labelInk.a - labelInk.d) / 2,
-    chevronRect = chevron.getBoundingClientRect();
-  foot.style.setProperty('--help-chev', inkMiddle - (chevronRect.top + chevronRect.height / 2) + 'px');
 }
 // inkMetrics()'s canvas context, made on first use.
 let INK_CONTEXT = null;
@@ -5390,6 +5382,17 @@ function restoreAnchor(anchor) {
   scroller.scrollTop += rect.top - scrollerTop + anchor.frac * rect.height - (('gap' in anchor && anchor.gap) || 0);
 }
 
+// The wide outline folded for a split the reader opened (foldOutlineForSplit): on screen only, never saved.
+let outlineYields = false;
+const SPLIT_PANE_READS = 640; // px a pane needs for a page of text at about 80%
+/** Give the outline's width to the two panes when they would be too narrow to read, and take it back when the split
+ * closes. The saved choice stays as it was; [목차 펼치기] brings the outline back at any time. */
+function foldOutlineForSplit(open) {
+  const yields = open && LAYOUT === LAYOUT_MODE.WIDE && $('#left').getBoundingClientRect().width / 2 < SPLIT_PANE_READS;
+  if (yields === outlineYields) return;
+  outlineYields = yields;
+  applyOutlineState();
+}
 // Draws the outline's open/collapsed state and width for the layout (the overlay of mid and the tablet sheet keeps its
 // own, unsaved) and syncs the back layer. The wide outline follows pinPrefs.outlineClosed; until one is saved it starts
 // open with a mouse and collapsed on touch. The phone has no outline (CSS), so it draws no width.
@@ -5397,9 +5400,8 @@ function applyOutlineState() {
   const preferences = prefs(),
     closed = outlineOverlay()
       ? !OUTLINE_MID_OPEN
-      : typeof preferences.outlineClosed === 'boolean'
-        ? preferences.outlineClosed
-        : COARSE_POINTER_QUERY.matches;
+      : outlineYields ||
+        (typeof preferences.outlineClosed === 'boolean' ? preferences.outlineClosed : COARSE_POINTER_QUERY.matches);
   document.body.classList.toggle('outline-collapsed', closed);
   const toggle = $('#nav-toc-toggle');
   toggle.setAttribute('aria-expanded', String(!closed));
@@ -5416,7 +5418,10 @@ function toggleOutline() {
   if (outlineOverlay()) {
     setOutlineMidOpen(!closed);
     if (!closed) setSide(false);
-  } else savePrefs({ outlineClosed: closed });
+  } else {
+    outlineYields = false;
+    savePrefs({ outlineClosed: closed });
+  }
   applyOutlineState();
   relayout();
   restoreAnchor(anchor);
@@ -5617,7 +5622,7 @@ function entryButton(view) {
     data-tip="${translate('이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다')}"
   >
     ${lucideIcon('lock-open')}<span class="lbl">${translate('접근 관리')}</span
-    ><span class="m-n" id="m-access-n">${view.members.length}</span>${lucideIcon('chevron-right')}
+    ><span class="m-n" id="m-access-n">${view.members.length}</span>
   </button>`;
 }
 /** The dialog's head and the body the screen is drawn into. */
@@ -9099,6 +9104,11 @@ async function refreshDoc(meta) {
   }
   rebuildSources(visitDoc).forEach(sourceOk);
   META_BY.set(visitDoc, snapshot);
+  const listed = docInfo(visitDoc);
+  if (listed && listed.n_pages !== snapshot.pages.length) {
+    listed.n_pages = snapshot.pages.length;
+    drawDocTabs();
+  }
   const same = META && snapshot.pages.length === META.pages.length;
   const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
@@ -10679,6 +10689,8 @@ function resetBuildForDoc() {
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
+  // A build of it that ended while another document was on screen has replaced the failure kept here.
+  if (BUILD_ERR_BY.get(DOC)?.seq !== BUILD.lastSeq) BUILD_ERR_BY.delete(DOC);
   setBuildError(BUILD_ERR_BY.get(DOC) || null);
   if (SHOWN_BUILD.error) hideBuildErr();
   else {
@@ -10780,8 +10792,12 @@ async function pollBuildOnce() {
     } else if (build.state === BUILD_STATE.OK_ERRORS || build.state === BUILD_STATE.FAIL) showBuildErr(build, true);
     // a failed build left the pages as they were
     if (build.state !== BUILD_STATE.FAIL) checkDocUpdate(visitDoc || '', { mine });
-  } else if (!booted && (build.state === BUILD_STATE.FAIL || build.state === BUILD_STATE.OK_ERRORS)) {
-    // a freshly opened tab - a build that already failed just opens the panel/chip (leaves a way to look at it again)
+  } else if (
+    (!booted || !BUILD_ERR_BY.has(visitDoc)) &&
+    (build.state === BUILD_STATE.FAIL || build.state === BUILD_STATE.OK_ERRORS)
+  ) {
+    // The first time this tab meets a build that already failed - a freshly opened tab, or a switch to that document -
+    // the panel opens. A later return to it has the chip alone (resetBuildForDoc).
     showBuildErr(build);
   }
 }
@@ -13113,8 +13129,8 @@ function searchHide(destination = null) {
   searchInk();
   searchCover();
 }
-// Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - a
-// popover that is hidden that way keeps its boxes.
+// Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - an
+// element hidden that way keeps its boxes.
 function searchShown(element) {
   return (
     document.contains(element) &&
@@ -13122,8 +13138,9 @@ function searchShown(element) {
     getComputedStyle(element).visibility !== 'hidden'
   );
 }
-// Brings what the search was opened from back into view when it went out of it meanwhile: the note popover with its
-// selection box (scrolled back to where [보기] puts a mark) or the composer's field in its panel.
+// Brings what the search was opened from back into view when it went out of it meanwhile: the note popover's selection
+// box, scrolled back to where [보기] puts a mark while the note itself waits at the edge, or the composer's field in its
+// panel.
 function searchBringBack(to) {
   // the box the note popover stands by, read only when the popover holds `to`
   const popoverBox = $('#sel-pop').contains(to) ? pageSelection().popoverBox() : null;
@@ -13156,7 +13173,7 @@ function searchClose(back) {
   // Clearing disables the arrows: one that had the focus loses it there, and the field folds at once.
   searchHide();
   if (!back || !had) return;
-  if (to && !searchShown(to) && to.closest('#sel-pop,#composer')) searchBringBack(to);
+  if (to && (to.closest('#sel-pop') || (!searchShown(to) && to.closest('#composer')))) searchBringBack(to);
   const next = to
     ? searchShown(to)
       ? to
@@ -14038,6 +14055,22 @@ function positionReference(panel, source) {
   return true;
 }
 
+/** A small card by its link: under it, or over it where there is no room below. */
+function positionCard(panel, source) {
+  const area = room(),
+    bounds = source.getBoundingClientRect(),
+    width = panel.offsetWidth,
+    height = panel.offsetHeight;
+  const below = bounds.bottom + gap;
+  const top = below + height <= area.top + area.height ? below : bounds.top - gap - height;
+  const { left, top: at } = bounded({ left: bounds.left - 2 * gap, top, width, height }, area);
+  Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(at) + 'px' });
+}
+/** The widest a card may be drawn: the manuscript's uncovered width. */
+function cardRoom() {
+  return room().width;
+}
+
 function bindReferenceFrame(
   panel,
   head,
@@ -14219,6 +14252,72 @@ function referenceButton(label, icon, action) {
   return button;
 }
 
+const CARD_TEXT = 14, // px: the entry's type size in the card, the interface's own reading size
+  CARD_PAD = 12, // px round the entry
+  CARD_WIDTH = 560; // px: an entry set wider than this is drawn smaller, never cropped
+/** A cited entry needs its own lines, not the page round them: crop the drawn page to the entry and stand the card by
+ * the link. Hovering a number then leaves the paragraph being read in view. */
+function drawCitationCard(
+  current,
+  view,
+  boxes,
+  paper,
+  caption,
+) {
+  const { panel, link } = current;
+  const size = Math.max(...boxes.map((box) => box.size));
+  const [left, top] = referencePoint(
+      view,
+      Math.min(...boxes.map((box) => box.x0)) - size * 0.1,
+      Math.max(...boxes.map((box) => box.y)) + size * 0.92,
+    ),
+    [right, bottom] = referencePoint(
+      view,
+      Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
+      Math.min(...boxes.map((box) => box.y)) - size * 0.3,
+    );
+  const most = Math.min(CARD_WIDTH, cardRoom()) - 2 * CARD_PAD - 2;
+  const pageWidth = Math.min((CARD_TEXT / size) * view.width, most / (right - left)),
+    pageHeight = (pageWidth * view.height) / view.width;
+  const crop = document.createElement('div');
+  crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
+  Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
+  Object.assign(paper.style, {
+    width: pageWidth + 'px',
+    marginLeft: -left * pageWidth + 'px',
+    marginTop: -top * pageHeight + 'px',
+  });
+  crop.append(paper);
+  const head = document.createElement('div'),
+    label = document.createElement('span');
+  head.className = 'ref-head';
+  label.textContent = caption;
+  const whole = document.createElement('button');
+  whole.type = 'button';
+  whole.className = 'btn-ghost btn-sm';
+  whole.textContent = translate('쪽 보기');
+  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
+  whole.addEventListener('click', () => {
+    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
+    showReference(link, true, true);
+  });
+  head.append(
+    label,
+    whole,
+    referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
+  );
+  panel.classList.add('ref-card');
+  panel.removeAttribute('style');
+  panel.setAttribute('aria-label', caption);
+  panel.replaceChildren(head, crop);
+  document.body.append(panel);
+  positionCard(panel, link.source);
+  focusReference(current);
+}
+
 /** Draw the single destination page and its optional citation highlights before showing the current preview. */
 async function drawReference(current) {
   const {
@@ -14321,13 +14420,24 @@ async function drawReference(current) {
       body.setAttribute('role', 'region');
       body.setAttribute('aria-label', caption);
     }
+    if (!current.whole) {
+      drawCitationCard(current, view, citation.boxes, paper, label.textContent);
+      return;
+    }
   }
   document.body.append(panel);
   fit();
-  if (current.fixed && source.matches(':focus-visible')) body.focus({ preventScroll: true });
+  focusReference(current);
 }
 
-function showReference(link, fixed) {
+/** Move the focus from a link used with the keyboard into the shown preview it opened or kept. A pointer's press and a
+ * preview still being drawn leave the focus where it is. */
+function focusReference({ link, panel, fixed }) {
+  if (!fixed || !panel.isConnected || !link.source.matches(':focus-visible')) return;
+  findMaybe(panel, '.ref-crop, .ref-body', HTMLElement)?.focus({ preventScroll: true });
+}
+
+function showReference(link, fixed, whole = false) {
   clearTimeout(dwell);
   clearTimeout(leave);
   if (
@@ -14341,7 +14451,10 @@ function showReference(link, fixed) {
     return;
   if (preview?.link === link) {
     if (fixed && preview.fixed) dismissReference();
-    else if (fixed) preview.fixed = true;
+    else if (fixed) {
+      preview.fixed = true;
+      focusReference(preview);
+    }
     return;
   }
   dismissReference();
@@ -14353,7 +14466,7 @@ function showReference(link, fixed) {
   panel.addEventListener('pointerdown', () => {
     if (preview) preview.fixed = true;
   });
-  const current = { link, panel, fixed };
+  const current = { link, panel, fixed, whole };
   preview = current;
   link.source.setAttribute('aria-expanded', 'true');
   void drawReference(current)
@@ -17079,7 +17192,7 @@ function pullDown(
       if (
         event.touches.length !== 1 ||
         !ok(event) ||
-        eventElement(event)?.closest('textarea,input,select,pre,.seg:not(#list-order)')
+        eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
       )
         return;
       pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [] };
@@ -17282,18 +17395,26 @@ function dismissOutcome(distance, size, speed) {
 watchBackLayer(closeTopLayer, (doc) => frameHost().setHash(doc));
 
 // ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
-// Whether a mark's number badge goes inside the mark (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the mark's
+// Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
 // left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
-// margin) and reach how far the badge hangs left of the mark (the measured width plus 2px for longer numbers). Only when the margin
-// and the offset together are short of the reach would the badge be clipped, and only then does it sit in the mark's
-// top-left corner - inside, it covers the text the mark points at. Pure.
+// margin) and reach how far the badge hangs left of the box (markBadgeReach for a mark's number). Only when the margin
+// and the offset together are short of the reach would the badge be clipped, and only then does it move in, over the
+// text the box points at. Pure.
 function markBadgeIn(markLeft, pageWidth, pad, reach) {
   return markLeft * pageWidth + pad < reach;
 }
+// How far a mark's number hangs left of the mark: its drawn width less what lies over the mark (components.css
+// --badge-over), so a longer number needs more room than a short one.
+const MARK_BADGE_OVER = 6;
+/** The room a mark's number needs left of the mark, in px. Without a number (a mark's later pieces) it is 0. */
+function markBadgeReach(mark) {
+  const badge = mark.querySelector('button.mark-jump');
+  return badge instanceof HTMLElement ? Math.max(0, badge.offsetWidth - MARK_BADGE_OVER) : 0;
+}
 // A page's room: the room left of it in the PDF scroller, in scroll coordinates (a horizontal scroll does not count),
-// its width, and the badge's reach for the primary pointer: {pad, w, reach}. Pages have their own widths and a narrower
-// page is centred, so each page has its own margin. null for a page that is not laid out (the changes view hides the
-// pages).
+// its width, and the reach of a pending box's '+' for the primary pointer: {pad, w, reach}. Pages have their own widths
+// and a narrower page is centred, so each page has its own margin. null for a page that is not laid out (the changes
+// view hides the pages).
 function markBadgeRoom(page) {
   const pane = $('#left');
   if (!pane || !page || !page.getClientRects().length) return null;
@@ -17335,25 +17456,29 @@ function markHitRooms(boxes, reach) {
   });
   return rooms;
 }
-// Fit the number in the nearest gap at this height. Account for both columns
-// and for any numbers already placed, without moving the underlying annotation.
-function badgeGap(box, top, left, right, obstacles, gap) {
+// A number's place when its corner has printed text under it: straight left or right to the nearest room free of the
+// text (and of the numbers already placed) at the same height, but no further than its own height - a mark at the start
+// of a line has the margin right there. null when no room is that near: a number moved out of the middle of a line
+// would land in the page's margin, away from the mark it names. left and right bound the search. Pure.
+const TEXT_GAP = 3; // between the number and the text beside it, in px
+function badgeStep(badge, left, right, text) {
+  const beside = text
+    .filter((other) => other.y < badge.y + badge.h && other.y + other.h > badge.y)
+    .sort((first, second) => first.x - second.x);
   let start = left,
-    nearest;
+    nearest = null;
   const consider = (end) => {
-    if (end - start < box.w) return;
-    const x = Math.max(start, Math.min(box.x, end - box.w));
-    if (nearest === undefined || Math.abs(x - box.x) < Math.abs(nearest - box.x)) nearest = x;
+    if (end - start < badge.w) return;
+    const x = Math.max(start, Math.min(badge.x, end - badge.w));
+    if (nearest === null || Math.abs(x - badge.x) < Math.abs(nearest - badge.x)) nearest = x;
   };
-  for (const other of obstacles) {
-    if (other.y >= top + box.h + 2 || other.y + other.h <= top - 2) continue;
-    consider(Math.min(other.x - gap, right));
-    start = Math.max(start, other.x + other.w + gap);
+  for (const other of beside) {
+    consider(Math.min(other.x - TEXT_GAP, right));
+    start = Math.max(start, other.x + other.w + TEXT_GAP);
   }
   consider(right);
-  return nearest;
+  return nearest !== null && Math.abs(nearest - badge.x) <= badge.h ? nearest : null;
 }
-
 // Gives every drawn badge its sides' room (markHitRooms) as --room-t/-r/-b/-l, which the badge's ::after caps its reach
 // by (components.css); a side no neighbour limits has no property and reaches the whole way. The boxes are read in the
 // viewport, so badges on two pages are neighbours too; the press area is the touch one, 44px (a mouse's 24px lies
@@ -17361,53 +17486,39 @@ function badgeGap(box, top, left, right, obstacles, gap) {
 // and setViewMode measures when the pages show again.
 function markHitSides() {
   const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
-  if (!badges.length || badges.some((badge) => !badge.getClientRects().length)) return;
+  if (badges.some((badge) => !badge.getClientRects().length)) return;
   // Two nearby paragraphs can share the same badge position at a small zoom. Separate
   // their numbers before dividing tap targets, without moving the highlighted text.
   const boxes = badges.map((badge) => {
     const rect = badge.getBoundingClientRect();
     const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
     const page = badge.parentElement?.parentElement;
-    const initial = rect.left - (parseFloat(badge.style.translate) || 0);
-    return { x: initial, initial, y: origin, w: rect.width, h: rect.height, origin, page };
+    const corner = rect.left - (parseFloat(badge.style.translate) || 0);
+    return { x: corner, corner, y: origin, w: rect.width, h: rect.height, origin, page };
   });
   const pane = $('#left');
   const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
-  const end = start + pane.clientWidth;
-  const ink = new Map();
+  const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
+  const printed = new Map();
   const placed = [];
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
     if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
-      const rect = box.page.getBoundingClientRect();
-      let lines = ink.get(box.page);
-      if (!lines) {
-        lines = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
-          x: rect.left + x * rect.width,
-          y: rect.top + y * rect.height,
-          w: width * rect.width,
-          h: height * rect.height,
+      const page = box.page.getBoundingClientRect();
+      let text = printed.get(box.page);
+      if (!text) {
+        text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
+          x: page.left + x * page.width,
+          y: page.top + y * page.height,
+          w: width * page.width,
+          h: height * page.height,
         }));
-        ink.set(box.page, lines);
+        printed.set(box.page, text);
       }
-      if (lines.length) {
-        const obstacles = lines
-          .concat(placed.filter((other) => other.page === box.page))
-          .sort((first, second) => first.x - second.x);
-        const left = Math.max(start, rect.left - box.w - 2),
-          right = Math.min(Math.max(rect.right, end), rect.right + box.w + 2);
-        const offsets = [0, 1, -1, 2, -2, 3, -3];
-        for (const step of offsets) {
-          const y = box.origin + step * (box.h + 2);
-          if (step && (y < rect.top || y + box.h > rect.bottom)) continue;
-          const x = badgeGap(box, y, left, right, obstacles, 3) ?? badgeGap(box, y, left, right, obstacles, 1);
-          if (x === undefined) continue;
-          box.x = x;
-          box.y = y;
-          break;
-        }
-        placed.push(box);
-        continue;
-      }
+      const others = placed.filter((other) => other.page === box.page);
+      const aside = text.length
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        : null;
+      if (aside !== null) box.x = aside;
     }
     // Scan in each direction once. Do not push the number far away from its paragraph.
     const neighbours = placed.filter(
@@ -17435,7 +17546,7 @@ function markHitSides() {
     const room = rooms[index],
       px = (value) => (value === null ? '' : value + 'px'); // '' takes the property off
     const offset = boxes[index].y - boxes[index].origin;
-    const shift = boxes[index].x - boxes[index].initial;
+    const shift = boxes[index].x - boxes[index].corner;
     badge.style.translate = shift ? shift + 'px' : '';
     badge.style.marginTop = offset ? offset + 'px' : '';
     badge.style.setProperty('--room-t', px(room.t));
@@ -17474,10 +17585,9 @@ function newBox(pageElement) {
   pageElement.appendChild(box);
   return box;
 }
-// The pending box's badge - the composer's '새 핀', a re-place's '새 위치': a '+' where a saved mark's number badge
-// goes, outside the box's left edge at its top, or in its top-left corner when the page margin has no room
-// (pendingBadgeSide). The name is for screen readers only: a visible tag above the box would cover the text line above
-// it.
+// The pending box's badge - the composer's '새 핀', a re-place's '새 위치': a '+' outside the box's left edge at its
+// top, or in its top-left corner when the page margin has no room (pendingBadgeSide). The name is for screen readers
+// only: a visible tag above the box would cover the text line above it.
 function pendingBadge(box, name) {
   setHtml(box, html`<i aria-hidden="true">${lucideIcon('plus')}</i><span class="sr-only">${translate(name)}</span>`);
   pendingBadgeSide(box);
@@ -24350,6 +24460,139 @@ function ringPinBlocks(
   return index;
 }
 
+// ------------------------------------------------ The changes view's source comparison (docs/handbook/viewer.md §변경 보기)
+// A patch drawn for a reader: the file's name, numbered lines with their sign, the words that changed marked, and a plain
+// break between two places of a file.
+
+/** A stretch of a line's text, [from, to). */
+const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
+
+/** The file a `diff --git` line names, or null when its path is not written plainly. */
+function patchFileName(head) {
+  const at = head.lastIndexOf(' b/');
+  return at < 0 ? null : head.slice(at + 3);
+}
+/** Cut a patch into its files: each one's name (its number when the header does not say it plainly) and its own text. */
+function revisionFiles(patch) {
+  const starts = [];
+  const fileHeader = /^diff --git .+$/gm;
+  let match;
+  while ((match = fileHeader.exec(patch)) !== null) starts.push({ at: match.index, head: match[0] });
+  return starts.map((start, index) => ({
+    name: patchFileName(start.head) ?? translateTemplate('파일 {n}', { n: index + 1 }),
+    text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
+  }));
+}
+/** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
+ * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
+ * have. A run with no counterpart, or with no word in common, has none: all of it is the change. Pure. */
+function changedWords(lines) {
+  const marks = new Map(),
+    budget = { left: DIFF_WORD_STEPS };
+  const words = (from, to) => {
+    const out = [];
+    for (let index = from; index < to; index++) {
+      const text = lines[index].slice(1).replace(/\r$/, '');
+      for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu))
+        out.push({ word: match[0], line: index, at: match.index });
+      if (index < to - 1) out.push({ word: ' ', line: index, at: text.length }); // a line end reads as a space
+    }
+    return out;
+  };
+  const mark = (entry) => {
+    const runs = marks.get(entry.line) || [],
+      last = runs[runs.length - 1],
+      end = entry.at + entry.word.length;
+    if (last && last[1] === entry.at) last[1] = end;
+    else runs.push([entry.at, end]);
+    marks.set(entry.line, runs);
+  };
+  let start = 0,
+    inHunk = false;
+  while (start < lines.length) {
+    if (lines[start].startsWith('diff --git ')) inHunk = false;
+    else if (lines[start].startsWith('@@ ')) inHunk = true;
+    // Above a hunk, `--- ` names the file's old side; in one, it is a removed line that begins with two dashes.
+    if (!inHunk || !lines[start].startsWith('-')) {
+      start++;
+      continue;
+    }
+    let gone = start;
+    while (gone < lines.length && lines[gone].startsWith('-')) gone++;
+    let added = gone;
+    while (added < lines.length && lines[added].startsWith('+')) added++;
+    const before = words(start, gone),
+      after = words(gone, added),
+      steps = added > gone ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
+    if (steps.some((step) => step.a >= 0 && step.b >= 0 && before[step.a].word.trim()))
+      for (const step of steps) {
+        if (step.a < 0) mark(after[step.b]);
+        if (step.b < 0) mark(before[step.a]);
+      }
+    start = added;
+  }
+  return marks;
+}
+/** A diff line's text with its changed stretches marked, two with only space between them as one. Pure. */
+function markedDiffLine(text, runs) {
+  const parts = [],
+    joined = [];
+  for (const [from, to] of runs || []) {
+    const last = joined[joined.length - 1];
+    if (last && !text.slice(last[1], from).trim()) last[1] = to;
+    else joined.push([from, to]);
+  }
+  let at = 0;
+  for (const [from, to] of joined) {
+    parts.push(html`${markHiddenHtml(text.slice(at, from))}`);
+    if (text.slice(from, to)) parts.push(html`<mark>${markHiddenHtml(text.slice(from, to))}</mark>`);
+    at = to;
+  }
+  return html`${parts}${markHiddenHtml(text.slice(at))}`;
+}
+/** One drawn line of a patch: its number, its sign (none for a line that is not the file's text) and its text. */
+function diffLine(kind, number, sign, text) {
+  return html`<span class="rd-line rd-${kind}"><span class="rd-no" aria-hidden="true">${number}</span>${sign ? html`<span class="rd-sign">${sign}</span>` : ''}<span class="rd-code" translate="no">${text}</span></span>`;
+}
+/** A patch as numbered lines (file, hunk, add, del, context, meta). The code itself is the manuscript's text, so it is
+ * translate="no"; each character that would hide or reorder a line is in its box (markHiddenHtml) - a change a person
+ * reviews never reads as another text. The CR a CRLF file's line ends in is that line end, not text: it is left out.
+ * Git's bookkeeping that repeats what is drawn (index, similarity, ---/+++, @@) is left out too: the file's name, the
+ * line numbers and the break between two places say it. What only git says (a rename, a mode, a new file) stays. */
+function renderRevisionDiff(patch) {
+  const lines = String(patch || '').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  const changed = changedWords(lines);
+  let oldLine = null,
+    newLine = null,
+    inHunk = false;
+  return html`${lines.map((line, index) => {
+    const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      oldLine = newLine = null;
+      return diffLine('file', '', '', markHiddenHtml(patchFileName(text) ?? text));
+    }
+    if (line.startsWith('@@ ')) {
+      inHunk = true;
+      const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+      oldLine = at ? Number(at[1]) : null;
+      newLine = at ? Number(at[2]) : null;
+      return html`<span class="rd-line rd-hunk" aria-hidden="true"></span>`;
+    }
+    if (!inHunk && /^(index |similarity index |--- |\+\+\+ )/.test(line)) return '';
+    const code = () => markedDiffLine(text.slice(1), changed.get(index));
+    if (line.startsWith('+')) return diffLine('add', newLine === null ? '' : newLine++, '+', code());
+    if (line.startsWith('-')) return diffLine('del', oldLine === null ? '' : oldLine++, '−', code());
+    if (line.startsWith(' ')) {
+      const number = newLine === null ? '' : newLine++;
+      if (oldLine !== null) oldLine++;
+      return diffLine('context', number, ' ', code());
+    }
+    return diffLine('meta', '', '', markHiddenHtml(text));
+  })}`;
+}
+
 // ------------------------------------------------ The changes view (docs/handbook/viewer.md §변경 보기)
 // What rangeSummary reads of GET /api/revision-diff with a base: the two ends, the commits and files between them, the
 // merge base when the base was on another line, and whether the diff was cut.
@@ -24362,60 +24605,6 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 // the commits [변경 보기] picks a pin's commit among - the server resolves a close_ref among the same
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
-function revisionFiles(patch) {
-  const starts = [];
-  const fileHeader = /^diff --git .+$/gm;
-  let match;
-  while ((match = fileHeader.exec(patch)) !== null) starts.push({ at: match.index, head: match[0] });
-  return starts.map((start, index) => {
-    const pathAt = start.head.lastIndexOf(' b/');
-    return {
-      name: pathAt >= 0 ? start.head.slice(pathAt + 3) : translateTemplate('파일 {n}', { n: index + 1 }),
-      text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
-    };
-  });
-}
-// A patch as Html of numbered lines (file, hunk, add, del, context, meta). The code itself is the manuscript's text, so
-// it is translate="no"; the lines are text, each character that would hide or reorder a line in its box
-// (markHiddenHtml) - a change a person reviews never reads as another text. The CR a CRLF file's line ends in is that
-// line end, not text: it is left out.
-function renderRevisionDiff(patch) {
-  const lines = String(patch || '').split('\n');
-  if (lines[lines.length - 1] === '') lines.pop();
-  let oldLine = null,
-    newLine = null,
-    inHunk = false;
-  return html`${lines.map((line) => {
-    let kind = 'meta',
-      number = '';
-    if (line.startsWith('diff --git ')) {
-      kind = 'file';
-      inHunk = false;
-      oldLine = newLine = null;
-    } else if (line.startsWith('@@ ')) {
-      kind = 'hunk';
-      inHunk = true;
-      const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
-      oldLine = at ? Number(at[1]) : null;
-      newLine = at ? Number(at[2]) : null;
-    } else if (!inHunk && (line.startsWith('--- ') || line.startsWith('+++ '))) {
-      kind = 'meta';
-    } else if (line.startsWith('+')) {
-      kind = 'add';
-      if (newLine !== null) number = newLine++;
-    } else if (line.startsWith('-')) {
-      kind = 'del';
-      if (oldLine !== null) number = oldLine++;
-    } else if (line.startsWith(' ')) {
-      kind = 'context';
-      if (newLine !== null) {
-        number = newLine++;
-        if (oldLine !== null) oldLine++;
-      }
-    }
-    return html`<span class="rd-line rd-${kind}"><span class="rd-no" aria-hidden="true">${number}</span><span class="rd-code" translate="no">${markHiddenHtml(line.endsWith('\r') ? line.slice(0, -1) : line)}</span></span>`;
-  })}`;
-}
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
@@ -25401,7 +25590,7 @@ function highlightPinLines(target) {
     drawPinGuide();
     return;
   }
-  const rows = $$('#revision-diff .rd-line');
+  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)');
   let first = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
@@ -26150,6 +26339,10 @@ function noteOtherDocs(list) {
     if (stored.stale_build !== fresh.stale_build || stored.building !== fresh.building) {
       stored.stale_build = fresh.stale_build;
       stored.building = fresh.building;
+      redraw = true;
+    }
+    if (stored.n_pages !== fresh.n_pages) {
+      stored.n_pages = fresh.n_pages;
       redraw = true;
     }
     const src = stored.src_mtime;
@@ -29129,6 +29322,10 @@ function saveButtonLabel() {
     ? html`${label}`
     : html`${label} <span class="kh">${IS_MAC ? '⌘ Enter' : 'Ctrl+Enter'}</span>`;
 }
+/** The note popover's own [핀 저장]. */
+function popoverSaveButtons() {
+  return findAll(document, '[data-act="pop-save"]', HTMLButtonElement);
+}
 // docs/handbook/viewer.md §패널 정리 (드래그 직후 저장): [핀 저장] pressed right after a drag, before the pick has
 // answered, finds no COMPOSE.current to save, so the press is queued and the save runs once the pick succeeds - the
 // note is read from #note at that moment, with whatever was typed meanwhile. A failed pick or a cancelled selection
@@ -29143,6 +29340,14 @@ function togglePendingSave() {
   const button = $('#btn-save');
   button.dataset.pending = '1';
   setHtml(button, html`${translate('위치 찾는 중… 저장 대기')} <span class="spin" aria-hidden="true"></span>`);
+  // The popover's head already says that the place is being found.
+  popoverSaveButtons().forEach((save) => {
+    save.dataset.pending = '1';
+    setHtml(
+      save,
+      html`<span class="lbl">${translate('저장 대기')}</span> <span class="spin" aria-hidden="true"></span>`,
+    );
+  });
 }
 function clearPendingSave() {
   if (!COMPOSE.pendingSave) return;
@@ -29150,6 +29355,10 @@ function clearPendingSave() {
   const button = $('#btn-save');
   delete button.dataset.pending;
   setHtml(button, saveButtonLabel());
+  popoverSaveButtons().forEach((save) => {
+    delete save.dataset.pending;
+    setHtml(save, html`<span class="lbl">${translate('핀 저장')}</span>`);
+  });
 }
 
 // ---------------------- The note popover by the selection box (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모')
@@ -29200,8 +29409,9 @@ function shownSpan(pieces, area) {
 }
 // Where a popover of width x height goes for a box in the free area (rectangles {left, top, right, bottom}), gap px
 // from the box and from the area's edges: below the box with its left edge, above it when below has no room, at the
-// area's foot when neither side has room; moved left to stay inside the area's right edge, never past its left. Not
-// shown when the box is outside the area (scrolled away). Whole pixels, so its text is drawn crisp. Pure.
+// area's foot when neither side has room; moved left to stay inside the area's right edge, never past its left. A box
+// scrolled out of the area leaves the popover at the edge it went over; shown says whether the box is in the area, for
+// a caller that hides then. Whole pixels, so its text is drawn crisp. Pure.
 function popPlace(
   box,
   area,
@@ -29214,7 +29424,7 @@ function popPlace(
   const top =
     below || !above
       ? Math.max(area.top + gap, Math.min(box.bottom + gap, area.bottom - gap - height))
-      : box.top - gap - height;
+      : Math.min(box.top - gap - height, area.bottom - gap - height);
   const left = Math.max(area.left + gap, Math.min(box.left, area.right - gap - width));
   return {
     left: Math.round(left),
@@ -29234,9 +29444,26 @@ function openSelectionPopover(box) {
   drawSelectionPopover();
   if (!SELECTION_POPOVER.hidden && LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
 }
+/** Puts the caret back in the note after a press on one of the popover's own buttons; a touch keeps its keyboard as it was. */
+function resumePopoverNote() {
+  if (LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
+}
+/** While the popover holds the note, the panel keeps showing the pin list: one note field, not two (body.noting,
+ * composer.css). The selection modes stand in the popover's head instead of over the text. */
+function holdNote(on) {
+  document.body.classList.toggle('noting', on);
+  const tools = $('#pick-tools'),
+    head = findElement(SELECTION_POPOVER, '.sp-head', HTMLElement);
+  if (head.contains(tools) === on) return;
+  tools.removeAttribute('style');
+  tools.classList.toggle('docked', on);
+  if (on) head.prepend(tools);
+  else SELECTION_POPOVER.before(tools);
+}
 function closeSelectionPopover() {
   SELECTION_POPOVER_BOX = null;
   SELECTION_POPOVER.hidden = true;
+  holdNote(false);
   if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionClose();
 }
 function isSelectionPopoverOpen() {
@@ -29264,18 +29491,27 @@ function drawSelectionPopover() {
       ? translateTemplate('쪽 {page} 영역', { page: selection.page })
       : selection.name + ' ' + lineRange(selection.lo, selection.hi);
   SELECTION_POPOVER_FIELD.placeholder = $('#note').placeholder;
+  findElement(SELECTION_POPOVER, '[data-act=pop-question]', HTMLElement).setAttribute(
+    'aria-pressed',
+    String(KIND_NEW === REQUEST_KIND.QUESTION),
+  );
   SELECTION_POPOVER.hidden = false;
+  holdNote(true);
   placeSelectionPopover();
 }
-// Keep the mode switch at the release point across zoom, scroll and panel reflow.
-// The note reserves this strip even while the lookup is still in flight.
+// Keep the mode switch at the release point across zoom, scroll and panel reflow, unless the note popover holds it.
 function placePickTools() {
   const tools = $('#pick-tools');
-  if (tools.hidden) return null;
+  if (tools.hidden || tools.classList.contains('docked')) return;
+  // The composer in the panel carries the same modes.
+  if (LAST_POINTER === 'mouse' && SIDE_OPEN) {
+    tools.style.visibility = 'hidden';
+    return;
+  }
   const drag = releasedDrag(COMPOSE.box);
   if (!drag || !drag.pg.isConnected || !COMPOSE.box?.isConnected) {
     tools.hidden = true;
-    return null;
+    return;
   }
   const page = drag.pg.getBoundingClientRect(),
     area = popoverFreeArea();
@@ -29292,7 +29528,7 @@ function placePickTools() {
     area.right - area.left >= width &&
     area.bottom - area.top >= height;
   tools.style.visibility = visible ? '' : 'hidden';
-  if (!visible) return null;
+  if (!visible) return;
   const pieces = [COMPOSE.box, ...selectionParts('compose')];
   const span = shownSpan(
     pieces.map((piece) => piece.getBoundingClientRect()),
@@ -29316,18 +29552,25 @@ function placePickTools() {
   const inset = Math.min(gap, (area.right - area.left - width) / 2);
   tools.style.left = Math.round(Math.max(area.left + inset, Math.min(area.right - inset - width, left))) + 'px';
   tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
-  return tools.getBoundingClientRect();
 }
 /**
- * Keep the note by the visible selection pieces and clear of the mode buttons. A phone keeps the note even
- * when the selection scrolls away. If a translation cannot fit, show the actions first and let the reader
- * scroll back to the location. An open mention list follows the note and closes when the note hides.
+ * Keep the note by the visible selection pieces, and at the edge when the selection scrolls away: it is the only
+ * field of the note. While the changes view hides the manuscript, the note waits undrawn with its selection. If a
+ * translation cannot fit, show the actions first and let the reader scroll back to the location. An open mention list
+ * follows the note.
  */
 function placeSelectionPopover() {
-  const tools = placePickTools();
+  placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
   if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) {
     closeSelectionPopover();
+    return;
+  }
+  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
+  const away = document.body.classList.contains('revision-open');
+  SELECTION_POPOVER.style.visibility = away ? 'hidden' : '';
+  if (away) {
+    if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionClose();
     return;
   }
   const area = popoverFreeArea();
@@ -29336,14 +29579,9 @@ function placeSelectionPopover() {
     area.top = Math.max(area.top, viewport.offsetTop);
     area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
   }
-  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
   const box = anchor.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
-  if (span && tools) {
-    span.top = Math.min(span.top, tools.top);
-    span.bottom = Math.max(span.bottom, tools.bottom);
-  }
   const gap = SELECTION_POPOVER_GAP;
   const room = area.bottom - area.top - 2 * gap;
   const popover = SELECTION_POPOVER;
@@ -29353,48 +29591,20 @@ function placeSelectionPopover() {
   const followActions =
     popover.dataset.compact !== content || popover.scrollTop + popover.clientHeight >= popover.scrollHeight - 1;
   delete popover.dataset.compact;
-  popover.style.maxHeight = tools || !translation.hidden ? room + 'px' : '';
-  const noteWidth = SELECTION_POPOVER.offsetWidth,
-    noteHeight = SELECTION_POPOVER.offsetHeight;
-  const place = popPlace(span || box, area, noteWidth, noteHeight, gap);
-  if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
-    const above = tools.top - noteHeight - gap;
-    if (above >= area.top) place.top = Math.round(above);
-    else if (tools.bottom + noteHeight + gap <= area.bottom) place.top = Math.round(tools.bottom + gap);
-    else if (place.left < tools.right && place.left + noteWidth > tools.left) {
-      // A long translation may fit only beside the tools. If neither side has room, stack the two
-      // against opposite edges, shrinking the scrollable translation before the note or actions.
-      const right = tools.right + gap,
-        left = tools.left - gap - noteWidth;
-      if (right + noteWidth <= area.right - gap) place.left = Math.round(right);
-      else if (left >= area.left + gap) place.left = Math.round(left);
-      else {
-        const toolsFirst = tools.top - area.top <= area.bottom - tools.bottom;
-        const strip = tools.height + gap;
-        $('#pick-tools').style.top = Math.round(toolsFirst ? area.top : area.bottom - tools.height) + 'px';
-        SELECTION_POPOVER.style.maxHeight = room - tools.height + 'px';
-        place.top = Math.round(toolsFirst ? area.top + strip : area.top + gap);
-      }
-    }
-  }
+  popover.style.maxHeight = room + 'px';
+  const place = popPlace(span || box, area, popover.offsetWidth, popover.offsetHeight, gap);
   if (
     popover.scrollHeight > popover.clientHeight &&
     popover.querySelector('[data-act=translate-selection]:not([hidden])')
   ) {
     popover.dataset.compact = content;
-    // With the mode buttons stacked there may be room for just the result and note. Keep the result in view.
+    // There may be room for just the result and note. Keep the result in view.
     if (followActions) popover.scrollTop = translation.hidden ? popover.scrollHeight : translation.offsetTop;
   }
-  // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
-  const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;
-  SELECTION_POPOVER.style.left = place.left + 'px';
-  SELECTION_POPOVER.style.top = place.top + 'px';
-  SELECTION_POPOVER.dataset.side = place.side;
-  SELECTION_POPOVER.style.visibility = shown ? '' : 'hidden';
-  if (MENTION.ta === SELECTION_POPOVER_FIELD) {
-    if (shown) mentionPlace();
-    else mentionClose();
-  }
+  popover.style.left = place.left + 'px';
+  popover.style.top = place.top + 'px';
+  popover.dataset.side = place.side;
+  if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionPlace();
 }
 // One note: what is typed here is the composer's note (its @-tag preview, assignee row, question hint and draft
 // follow), and what is typed in the composer shows here (a name picked there from the @-list too:
@@ -29428,6 +29638,7 @@ function handPopoverToComposer() {
   }
   setSide(true);
   applySide();
+  autoGrow($('#note'));
   $('#note').focus();
 }
 window.visualViewport?.addEventListener('resize', placeSelectionPopover);
@@ -30607,6 +30818,12 @@ function messageBody(entry, key) {
       : '';
   return html`<div class="msg-t${long && !open ? ' clamp' : ''}" translate="no">${entryText(entry)}</div>${more}`;
 }
+/** The entry with an assignee change's words in the screen's language and the person's name as it is. The stored text is
+ * Korean ("담당: 에이전트" | "담당: @name", limn.pins.editing.rules), as pins.md needs it. Any other entry is unchanged. */
+function eventWords(entry) {
+  const to = entry.ev === THREAD_EVENT.ASSIGN ? /^담당: (.+)$/su.exec(entry.text || '')?.[1] : undefined;
+  return to ? { ...entry, text: translate('담당:') + ' ' + (to === '에이전트' ? translate('에이전트') : to) } : entry;
+}
 // One entry of an archive row's thread: a post (avatar, author, time, text) or a state record (who, what, reference,
 // time, optional text).
 function messageHtml(entry, key) {
@@ -30614,7 +30831,7 @@ function messageHtml(entry, key) {
     name = who(by) || '?',
     mine = isMe(by) ? html`<span class="me-tag"> ${translate('(나)')}</span>` : '';
   if (entry.ev)
-    return html`<div class="msg ev ev-${entry.ev}"><div class="msg-h"><b translate="no">${name}${mine}</b><span>${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? ' · ' + entry.ref : ''}</span>${relSpan(entry.at)}</div>${entry.text ? messageBody(entry, key) : ''}</div>`;
+    return html`<div class="msg ev ev-${entry.ev}"><div class="msg-h"><b translate="no">${name}${mine}</b><span>${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? ' · ' + entry.ref : ''}</span>${relSpan(entry.at)}</div>${entry.text ? messageBody(eventWords(entry), key) : ''}</div>`;
   return html`<div class="msg">${avatar(by)}<div class="msg-b"><div class="msg-h"><b translate="no">${name}${mine}</b>${relSpan(entry.at)}</div>${messageBody(entry, key)}</div></div>`;
 }
 // A node of a card's timeline: the person's avatar, or for no recorded person an empty circle in its place, so the
@@ -30649,7 +30866,7 @@ function timelineEntry(entry, key) {
   const head = html`<div class="msg-h">${whoWhen(name, isMe(by), name, stampSpan(entry.at, STAMP_FORM.BOTH))}</div>`;
   if (entry.ev)
     return html`<div class="msg ev ev-${entry.ev}"><span class="ev-dot" aria-hidden="true"></span><div class="msg-b">${head}\
-<div class="ev-l">${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? html` · <span translate="no">${entry.ref}</span>` : ''}</div>${entry.text ? messageBody(entry, key) : ''}</div></div>`;
+<div class="ev-l">${translate(EVENT_LABEL[entry.ev] || entry.ev)}${hasRef(entry.ref) ? html` · <span translate="no">${entry.ref}</span>` : ''}</div>${entry.text ? messageBody(eventWords(entry), key) : ''}</div></div>`;
   return html`<div class="msg">${nodeAvatar(by)}<div class="msg-b">${head}${messageBody(entry, key)}</div></div>`;
 }
 // The thread of a pin as Html (empty without entries): the last 3 entries in wide, the last 1 elsewhere, unless
@@ -30723,6 +30940,10 @@ const MY_ACTIONS = new Map();
 function markMine(id) {
   MY_ACTIONS.set(id, Date.now() + 10000);
 }
+
+// The comparisons open in cards (pin id -> its element and the close it was read for). A list redraw makes the cards anew,
+// so the element is kept here and put back in its card's slot (flow-inline-change.ts seatCardChanges), as an open reply is.
+const CARD_CHANGES = new Map();
 
 /** Native active/review cards and archive rows preserve their state-specific actions.
  * Notes and participant names use escaping Html templates and disable browser translation;
@@ -30929,7 +31150,7 @@ ${sum}<div class="tags">${tags}</div>`;
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
 ${reason ? html`<div class="review-reason">${reason}</div>` : ''}${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
-<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${pairButton(pair)}\
+${CARD_CHANGES.has(pin.id) ? html`<div class="change-slot" data-id="${pin.id}"></div>` : ''}<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm tg b-change" data-act="${isRegion(pin) ? 'change' : 'card-change'}"${isRegion(pin) ? '' : html` aria-expanded="${CARD_CHANGES.has(pin.id)}"`} data-tip="${isRegion(pin) ? TIP_TEXT.change : TIP_TEXT.cardChange}">변경 보기</button>` : ''}${pairButton(pair)}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;
@@ -32269,6 +32490,13 @@ function markedPassage(words, changed) {
   return runs;
 }
 
+/** Mark the space between two changed words too, so a changed phrase reads as one. */
+function joinAcrossSpace(words, changed) {
+  words.forEach((word, index) => {
+    if (!word.trim() && changed.has(index - 1) && changed.has(index + 1)) changed.add(index);
+  });
+}
+
 /** Read in document order even in a phone-sized popover. Keep the author's commands and mathematical notation
  * literal. Guessing at TeX markup here could make a real change disappear from the review. */
 function inlinePassages(edits, inferred) {
@@ -32283,6 +32511,8 @@ function inlinePassages(edits, inferred) {
       if (step.a < 0) added.add(step.b);
       if (step.b < 0) gone.add(step.a);
     }
+    joinAcrossSpace(left, gone);
+    joinAcrossSpace(right, added);
     return html`<div class="review-change-pair">
       ${before ? html`<div class="review-change-before"><strong>${translate('이전 버전')}</strong><div translate="no">${markedPassage(left, gone)}</div></div>` : ''}
       ${after ? html`<div class="review-change-after"><strong>${translate('이후 버전')}</strong><div translate="no">${markedPassage(right, added)}</div></div>` : ''}
@@ -32369,12 +32599,42 @@ async function showInlineChange(container, pin) {
   } catch {
     // The document may not have accessible history. Keep the regular comparison action available.
   }
-  if (!current()) return;
+  if (!current()) {
+    // Its card left the list, or the pin closed anew, while this was read: emptied, it is read again when next shown.
+    if (container.contains(status)) container.replaceChildren();
+    return;
+  }
   setHtml(
     container,
     html`${preview || html`<div role="status">${translate('이 핀의 변경 구간을 확인할 수 없습니다.')}</div>`}
     <button type="button" data-act="change" class="review-change-detail btn-ghost btn-sm">${translate('상세 비교 열기')}</button>`,
   );
+}
+
+/** Open or close the change in pin's card. The caller draws the list again (drawPins), which seats the element. */
+function toggleCardChange(id) {
+  if (CARD_CHANGES.delete(id)) return;
+  const element = document.createElement('div');
+  element.className = 'card-changes';
+  CARD_CHANGES.set(id, { element, close: null });
+}
+/** Put every open comparison in its card's slot and start reading a new one. One whose pin is no longer awaiting
+ * review closes, and one read for an earlier close is read again: [확인] on the card confirms the close it shows. */
+function seatCardChanges() {
+  for (const [id, change] of CARD_CHANGES) {
+    const pin = findAnyPin(id),
+      { element } = change;
+    if (!pin || pinState(pin) !== PIN_STATE.REVIEW) {
+      CARD_CHANGES.delete(id);
+      continue;
+    }
+    document.querySelector('#review-pins .change-slot[data-id="' + id + '"]')?.replaceWith(element);
+    if (change.close && !sameReviewClose(change.close, pin)) element.replaceChildren();
+    if (element.isConnected && !element.hasChildNodes()) {
+      change.close = reviewClose(pin);
+      void showInlineChange(element, pin);
+    }
+  }
 }
 
 // Reading a closed pin must not reopen it or change the range used by the editor.
@@ -32781,7 +33041,7 @@ function syncPinWalk(id = readingPin) {
   if (id === null) return;
   const row = findMaybe(document, '#list .pin.card[data-id="' + id + '"]', HTMLElement);
   const section = row?.closest('.lsec');
-  const head = section?.querySelector('.sec-head');
+  const head = findMaybe(document, '#list-tools', HTMLElement);
   const prior = document.querySelector('#list .pin[aria-current]');
   if (prior !== row) prior?.removeAttribute('aria-current');
   readingPin = row ? id : null;
@@ -32806,10 +33066,6 @@ function syncPinWalk(id = readingPin) {
       html`<button class="btn-ghost hit" data-act="view" aria-label="이전 핀" data-tip="이전 핀">${lucideIcon('chevron-left')}</button><span role="status"></span><button class="btn-ghost hit" data-act="view" aria-label="다음 핀" data-tip="다음 핀">${lucideIcon('chevron-right')}</button>`,
     );
   }
-  // The pressed [All documents] control beside the heading already states the scope.
-  const name = head.querySelector('#list-h')?.firstChild;
-  if (name && name.nodeType === Node.TEXT_NODE && name.textContent?.trim() === translate('모든 문서의 열린 핀'))
-    name.textContent = translate('열린 핀') + ' ';
   if (walk.parentElement !== head) head.querySelector('.sp')?.before(walk);
   const count = walk.querySelector('span[role=status]');
   if (count) {
@@ -32834,7 +33090,7 @@ function revealListRow(row) {
   const list = listScroller(),
     bounds = list.getBoundingClientRect(),
     rect = row.getBoundingClientRect();
-  const head = row.closest('.lsec')?.querySelector('.sec-head');
+  const head = document.querySelector('#list-tools');
   const top =
     bounds.top +
     (parseFloat(getComputedStyle(list).getPropertyValue('--stick-top')) || 0) +
@@ -33110,7 +33366,7 @@ function openMarkReview(id, keyboard, actions, piece) {
   );
   setHtml(
     panel,
-    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
+    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span></button>
       ${review && pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
       ${
         review
@@ -33251,7 +33507,7 @@ function recordedReviewEdit(answer, commit, pin) {
 
 // ------------------------------------------------ The pin list's sections (docs/handbook/viewer.md §목록 구획)
 // Which pins each section lists - open, awaiting review, done, from the lists as this tab shows them (derivePinLists) -
-// in the chosen order, drawn as day-grouped rows under a section head with its count and order control.
+// in the chosen order, drawn as day-grouped rows under a section head with its count.
 // Classifies one server snapshot without reading viewer state or changing the page. Legacy pins with no doc belong to
 // defaultDoc. confirming (optional) holds the ids whose [확인] waits for its undo (CONFIRMING): they stay out of the
 // review list.
@@ -33434,17 +33690,21 @@ function dropBareDayLines() {
     if (!next || next.matches('.day-line')) dayLine.remove();
   }
 }
-// [최신순 | 위치순 | 번호순]: shown while the open or review section shows a card, the list's order checked.
+// The row of tools stays at the top of the list, so what sticks or scrolls to the top stands clear of it (list.css
+// --list-top). Its height follows what it shows: a second line at a narrow width, none when it has no tool.
+new ResizeObserver(() => {
+  $('#list').style.setProperty('--tools-h', $('#list-tools').offsetHeight + 'px');
+}).observe($('#list-tools'));
+// The order menu (최신순, 위치순, 번호순) at the head of the list's one row of tools: shown while the open or review
+// section shows a card, naming the list's order.
 function drawOrderControl(any) {
-  const control = $('#list-order');
-  control.hidden = !any;
-  for (const button of control.querySelectorAll('button')) {
-    const on = button.dataset.order === ORDER;
-    button.classList.toggle('on', on);
-    button.setAttribute('aria-checked', String(on));
-  }
-  roveSegment(control);
-} // the group's one Tab stop is the order now chosen (main.ts)
+  const control = $('#list-order'),
+    label = findClosest(control, '.order-pick', HTMLElement);
+  if (!label) return;
+  label.hidden = !any;
+  control.value = ORDER;
+  findElement(label, '.lbl', HTMLElement).textContent = control.selectedOptions[0]?.textContent || '';
+}
 
 // The review section's result rows and their selected revisions.
 
@@ -33644,7 +33904,7 @@ function restoreRowFocus(kept, fallbacks) {
   to.focus({ preventScroll: true });
 }
 
-// Draws the review section's rows while it picks, and its head's button and bar either way; drawPins calls it with the
+// Draws the review section's rows while it picks, and [골라서 확인] and the pick line either way; drawPins calls it with the
 // pins the section lists. A pick that cannot go on (one pin left, no row with a result, no right to confirm) or whose
 // rows are folded away (the section collapsed) ends here, and a tick on a pin that left the list or lost its result
 // goes. Returns whether it drew rows (else drawPins draws the cards).
@@ -33689,7 +33949,7 @@ function setDoneRead(value) {
   DONE_READ = value;
 }
 
-// Draws the done section's head button and, while it reads, its rows; drawPins calls it with the pins the section lists
+// Draws [결과로 읽기] (in the list's row of tools) and, while it reads, its rows; drawPins calls it with the pins the section lists
 // (in the order it draws them) and whether the section is expanded. Reading ends when the section is collapsed or lists
 // no pin, so a row is never left reading out of sight, and when a reply box is open on a pin it lists (an undone reply
 // comes back into its box), as a result row has no place for it - starting to read parks such a reply first
@@ -34265,18 +34525,13 @@ function markBadgeSides() {
   pageNoSides();
   syncReadingMark();
   const rooms = new Map();
-  const reach = new Map(
-    findAll(document, '.mark .long-id', HTMLElement).map((badge) => [badge.parentElement, badge.offsetWidth + 2]),
-  );
-  findAll(document, '.mark', HTMLElement).forEach((mark) => {
+  const marks = findAll(document, '.mark', HTMLElement),
+    reach = new Map(marks.map((mark) => [mark, markBadgeReach(mark)])); // every width before any class changes
+  marks.forEach((mark) => {
     const page = mark.parentElement;
     if (!rooms.has(page)) rooms.set(page, markBadgeRoom(page));
     const room = rooms.get(page);
-    if (room)
-      mark.classList.toggle(
-        'in',
-        markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, reach.get(mark) ?? room.reach),
-      );
+    if (room) mark.classList.toggle('in', markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, reach.get(mark) ?? 0));
   });
   findAll(document, '.sel.pending', HTMLElement).forEach(pendingBadgeSide);
   markHitSides();
@@ -34796,6 +35051,7 @@ function drawPins() {
       } catch (error) {}
     }
   }
+  seatCardChanges();
   drawOffers(keptNoticeFocus);
   drawBanners();
   syncPinWalk();
@@ -40296,6 +40552,9 @@ async function lookupPinSave(
 // Append a note to an existing pin; a late response must leave any newer selection on screen. Its undo is a chip on
 // that pin's mark ('덧붙임 [되돌리기]', docs/handbook/viewer.md §알림 자리), and a failure a banner over the composer's
 // save row. A focus the closed composer took goes to that pin's mark (focusPlace).
+// The source of a failed save's message (platform/notices.ts). Queued pins and the pages' verdicts are written by the
+// same request, and the message of the note still in the composer must not end with one of theirs.
+const SAVE_SOURCE = 'composer-save';
 /**
  * Append once to the displayed pin revision; conflicts keep the draft, and undo can restore only that verified prior
  * note.
@@ -40537,7 +40796,7 @@ async function savePin(verdict) {
         translate('연결이 끊겨 판정은 쌓아 둘 수 없습니다 — 연결되면 판정 버튼을 다시 누릅니다'),
         NOTICE_KIND.ERR,
         null,
-        { save: true, source: 'POST /api/pin' },
+        { save: true, source: SAVE_SOURCE },
       );
       return;
     }
@@ -40550,11 +40809,12 @@ async function savePin(verdict) {
         translate('연결이 끊겨 제안 수정은 쌓아 둘 수 없습니다 — [제안 수정]을 끄면 메모만 쌓아 둡니다'),
         NOTICE_KIND.ERR,
         null,
-        { save: true, source: 'POST /api/pin' },
+        { save: true, source: SAVE_SOURCE },
       );
       return;
     }
     let kept = false;
+    sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
     try {
       kept = await composerQueue().save(
         selection,
@@ -40583,6 +40843,7 @@ async function savePin(verdict) {
       what: verdict ? '판정 저장' : '핀 저장',
       where: NOTICE_HOST.COMPOSER,
       save: true,
+      source: SAVE_SOURCE,
       expect: suggestion ? ([409]) : [],
       wait: API_WAIT.SAVE,
       quietUnreached: true,
@@ -40597,20 +40858,21 @@ async function savePin(verdict) {
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
       if (!got || isRefusal(got)) {
         if (idem && ownsRequest()) setComposeRetrySave({ request, idem, top });
-        if (queue && (await composerQueue().save(selection, note, out, hints, { idem, top }))) {
-          const failed = BANNERS.get(NOTICE_HOST.COMPOSER);
-          if (failed && failed.save) endNotice(failed, false);
-          if (finishDraft()) focusClosed();
-          return null;
+        if (queue) {
+          sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
+          if (await composerQueue().save(selection, note, out, hints, { idem, top })) {
+            endFailedSaves();
+            if (finishDraft()) focusClosed();
+            return null;
+          }
         }
-        if (!BANNERS.get(NOTICE_HOST.COMPOSER)?.save)
-          // the queue said why it would not take it, if it did
-          apiFailed({ ...ask, source: 'POST /api/pin' }, translate('서버에 닿지 않습니다'), true);
+        // The server's own refusal (api()) and the queue's are said already; a request with no answer is said here.
+        if (!queue && !isApiError(error)) apiFailed(ask, translate('서버에 닿지 않습니다'), true);
         throw error;
       }
       status = 200;
       data = got;
-      sourceOk('POST /api/pin');
+      sourceOk(SAVE_SOURCE);
     }
     // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
     if (status === 409 || isRefusal(data)) {
@@ -40638,7 +40900,7 @@ async function savePin(verdict) {
         : dropped
           ? translateTemplate('핀 #{id} 삭제됨', { id })
           : translateTemplate('핀 #{id} 이 없습니다', { id });
-    apiFailed({ ...ask, source: 'POST /api/pin' }, why, false);
+    apiFailed(ask, why, false);
     return null;
   };
   let data = null;
@@ -40646,9 +40908,8 @@ async function savePin(verdict) {
     data = await write(previous);
     if (!data) return;
     setComposeRetrySave(null);
-    const id = data.id,
-      failed = BANNERS.get(NOTICE_HOST.COMPOSER);
-    if (failed && failed.save) endNotice(failed, false); // this save went through: its earlier failure is over
+    const id = data.id;
+    endFailedSaves(); // this save went through: its earlier failure is over
     const closed = finishDraft(),
       after = closed ? focusClosed() : null;
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
@@ -40720,7 +40981,7 @@ async function savePin(verdict) {
 // text and takes that text as its base); any other 409 is said as the failure it is. Either way the save row reads
 // [다시 저장].
 function suggestSaveRefused(selection, data) {
-  const source = 'POST /api/pin',
+  const source = SAVE_SOURCE,
     head = translateTemplate('{what} 실패', { what: translate('핀 저장') });
   if (!(data && data.reason === 'suggest_base_changed')) {
     bannerNote(NOTICE_HOST.COMPOSER, head + ' — ' + (errText(data) || 'HTTP 409'), NOTICE_KIND.ERR, null, {
@@ -47633,7 +47894,7 @@ function tickClaims() {
 setInterval(tickClaims, 30000);
 
 // ------------------------------------------- Reading the done pins as result rows (docs/handbook/viewer.md §보관함)
-// [결과로 읽기] (#done-read) in the done section's head turns its archive rows into result rows and back
+// [결과로 읽기] (#done-read) in the list's row of tools turns the done section's archive rows into result rows and back
 // (pins/view-done-read.ts draws them).
 
 // Starts (on) or ends reading. Starting parks a reply being written on a done pin as a draft (its [답글] brings the text
@@ -47651,10 +47912,10 @@ function setDoneReading(on) {
 }
 
 // ------------------------------------------- Confirming several pins awaiting review from their result rows (ADR-0035)
-// The review section's [골라서 확인] (#review-pick) turns its cards into result rows: a box with #N and the place, the
+// [골라서 확인] (#review-pick, in the list's row of tools) turns the review section's cards into result rows: a box with #N and the place, the
 // badges, what was asked, what the agent said (its explanation, reference and changed lines) and [변경 보기]. A person
-// ticks the rows whose result they have read and confirms them together with [N건 확인] in the section head's second
-// line (#rv-bar). Each confirm is the one-pin route with the close the row showed when it was ticked, so a pin closed
+// ticks the rows whose result they have read and confirms them together with [N건 확인] in the section's pick line
+// (#rv-bar). Each confirm is the one-pin route with the close the row showed when it was ticked, so a pin closed
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
 
@@ -50005,6 +50266,7 @@ function openSplit(doc) {
         );
   if (!side) return;
   const anchor = topAnchor();
+  foldOutlineForSplit(true);
   setSplitOpen(true);
   showSplit(true);
   applyOrientation();
@@ -50024,6 +50286,7 @@ function closeSplit() {
   setSplitOpen(false);
   nextSplitVisit();
   showSplit(false);
+  foldOutlineForSplit(false);
   drawTabHints();
   $('#split-body').replaceChildren();
   relayout();
@@ -51100,6 +51363,11 @@ document.addEventListener('click', (event) => {
     case 'pv-undo':
       undoFromLine(control);
       break; // a take-back's [되돌리기] on its line (verdict/flow-cancel.ts)
+    case 'pop-question':
+      setKind(KIND_NEW === REQUEST_KIND.QUESTION ? REQUEST_KIND.FIX : REQUEST_KIND.QUESTION);
+      drawSelectionPopover();
+      if (event.detail) resumePopoverNote();
+      break;
     case 'pop-more':
       handPopoverToComposer();
       if (COMPOSE.current) renderComposer();
@@ -51328,9 +51596,6 @@ document.addEventListener('click', (event) => {
     case 'rv-card':
       if (id != null) goToReviewCard(id);
       break; // confirming from result rows (pins/flow-review-pick.ts)
-    case 'list-order':
-      setListOrder(control.dataset.order);
-      break;
     case 'mention-pick':
       mentionApply(Number(control.dataset.i));
       break;
@@ -51449,6 +51714,11 @@ document.addEventListener('click', (event) => {
     case 'change':
       if (id != null) showChange(id);
       break;
+    case 'card-change':
+      if (id == null) break;
+      toggleCardChange(id);
+      drawPins();
+      break;
     case 'goto-review':
       gotoReview();
       break;
@@ -51537,6 +51807,7 @@ $('#doc-select').addEventListener('change', (event) => {
   if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
 $('#revision-file').addEventListener('change', renderRevisionFile);
+$('#list-order').addEventListener('change', () => setListOrder($('#list-order').value));
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
 // stop, the arrows move inside it and Home/End go to its ends. The one stop is a roving tabindex - the chosen word is
 // the one Tab reaches - set wherever a group is drawn or its choice changes (roveSegment), and the key that moves
@@ -51769,26 +52040,29 @@ document.addEventListener('keydown', (event) => {
       cancelEdit();
       return;
     }
-    if (COMPOSE.current || !$('#composer').hidden) {
+    // The changes stand over the note popover: the note and the select mode it was drawn in wait out of sight, and Esc
+    // goes on to what is on screen.
+    const noteWaits = document.body.classList.contains('noting') && document.body.classList.contains('revision-open');
+    if ((COMPOSE.current || !$('#composer').hidden) && !noteWaits) {
       event.preventDefault();
       discardSelection();
       return;
     }
-    if (SELMODE) {
+    if (SELMODE && !noteWaits) {
       event.preventDefault();
       setSelectMode(false);
       return;
     } // a keyboard ends the select mode as [끝내기] does
-    if (REVIEW_PICK && target && target.closest && target.closest('#sec-review')) {
+    if (REVIEW_PICK && target && target.closest && target.closest('#sec-review,#list-tools')) {
       event.preventDefault();
       setReviewPicking(false);
       return;
-    } // the review section's pick, from inside it (pins/flow-review-pick.ts)
-    if (DONE_READ && target && target.closest && target.closest('#sec-done')) {
+    } // the review section's pick, from inside it or from the tools over it (pins/flow-review-pick.ts)
+    if (DONE_READ && target && target.closest && target.closest('#sec-done,#list-tools')) {
       event.preventDefault();
       setDoneReading(false);
       return;
-    } // the done section's reading, from inside it (pins/flow-done-read.ts)
+    } // the done section's reading, from inside it or from the tools over it (pins/flow-done-read.ts)
     // The 701-900px overlay panel covers the document: Esc collapses it (a selection above is cancelled first).
     if (LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN) {
       event.preventDefault();

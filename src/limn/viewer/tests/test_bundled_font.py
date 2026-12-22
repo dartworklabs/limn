@@ -218,10 +218,13 @@ MONO_FALLBACK = (
     "s.replaceSync(':root:root{--font-sans:\"Pretendard Variable\",monospace}');"
     "document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];});"
 )
-# What the viewer measured from text: the sheet bar's step and [더보기]'s foot ink line (layout/flow.ts fitBarWords, footInk).
+# What the viewer measured from text: the sheet bar's step, the width [선택] is held at, and [더보기]'s foot ink line
+# (pins/view-bar.ts fitBarWords, layout/flow.ts footInk). Chrome on Linux reads one ink for every font from a canvas above
+# 256px, where footInk reads it, so there the held width alone tells the fallback from the font.
 MEASURED = """() => {const f = document.querySelector('#more-foot').style;
   return {bar: ['bar-sel-icon', 'bar-snug', 'bar-tight'].filter(c => document.querySelector('#bar1').classList.contains(c)),
-    foot: ['--ink-word', '--ink-ver', '--help-chev'].map(k => f.getPropertyValue(k))};}"""
+    select: document.querySelector('#btn-select').style.getPropertyValue('--sel-w'),
+    foot: ['--ink-word', '--ink-ver'].map(k => f.getPropertyValue(k))};}"""
 # A line of Hangul and Latin as long as a document name, and its width in the sans stack at the interface's 12px and at a
 # hundred times that, where rounding an advance to a pixel changes the line by less than a part in a thousand.
 ADVANCE_TEXT = "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본 Response to reviewers"
@@ -351,11 +354,11 @@ class BundledFontInBrowser(BrowserBase):
         self.assertAlmostEqual(got["small"], got["large"] / 100, delta=0.5, msg="glyph advances are rounded: %s" % got)
 
     def test_text_measures_are_taken_again_once_the_font_arrives(self):
-        """A 430px phone in English and Korean with a monospace fallback (MONO_FALLBACK): its slices held back while the
-        viewer boots and [더보기] opens, the bar's step and the foot's ink line are measured in the fallback and differ
-        from a page that had the font from the start; once the slices are let through and have loaded, they are that
-        page's."""
-        device = dict(PHONE, viewport={"width": 430, "height": 932})
+        """A landscape phone, where [선택] shows its label, in English and Korean with a monospace fallback
+        (MONO_FALLBACK): its slices held back while the viewer boots and [더보기] opens, the bar and the foot's ink line
+        are measured in the fallback and differ from a page that had the font from the start; once the slices are let
+        through and have loaded, they are that page's."""
+        device = dict(PHONE, viewport={"width": 932, "height": 430})
         for lang in ("en", "ko"):
             with self.subTest(lang=lang):
                 page, _ = self.view(device, lang, init=MONO_FALLBACK)

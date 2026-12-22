@@ -1,5 +1,5 @@
 // ------------------------------------------- Reading the done pins as result rows (docs/handbook/viewer.md §보관함)
-// [결과로 읽기] (#done-read) in the done section's head turns its archive rows into result rows and back
+// [결과로 읽기] (#done-read) in the list's row of tools turns the done section's archive rows into result rows and back
 // (pins/view-done-read.ts draws them).
 import { DONE_ALL, REPLY } from '../app/state.ts';
 import { selectSection } from '../platform/prefs.ts';

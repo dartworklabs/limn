@@ -787,6 +787,7 @@ class Picking(MarkdownBase):
         self.assertEqual(page.evaluate(read, "choice"), [])
         page.reload()
         page.wait_for_selector("#md .md-badge")
+        settle(page)  # boot draws the badges once more, and a press across that redraw reaches no badge
         self.assertEqual(page.evaluate(read, "open"), [quote])
         self.assertEqual(page.locator("#md .md-pin").count(), 0)
         page.locator("#md .md-badge").click()

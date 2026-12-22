@@ -47,12 +47,12 @@ Install Limn on the computer that will serve the documents. You need:
   [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.96
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.97
 limn version
 ```
 
 If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
-If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.96`.
+If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.97`.
 
 ### Update Limn
 
@@ -265,7 +265,7 @@ With both options, a person on either list can join. Each person has a role:
 | `agent` | Process pins through the API. Agents can't confirm changes or give verdicts |
 
 Assign roles with `limn member add` or `limn member role`, using `--state-dir` for a plain `limn serve`
-or the instance name for an [instance](#keep-a-server-running). An owner can also choose **More** → **Access**
+or the instance name for an [instance](#keep-a-server-running). An owner can also choose **Settings** → **Access**
 in the viewer and switch to managed access. Then only the people listed there can join, and `--allow` and
 `--members-only` no longer apply. If Limn can't read the access file, it turns away everyone who signs
 in through Tailscale. Agents with a token can still connect.

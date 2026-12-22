@@ -1558,29 +1558,75 @@ class PinReading(SearchBase):
         page.evaluate("()=>{setReviewAll([]);drawPins();marks()}")
         self.assertEqual(page.locator(".review-route").count(), 0)
 
-    def test_mid_line_review_number_avoids_printed_text_when_resized(self):
+    NUMBER = """() => {
+      markBadgeSides();markBadgeSides();   // a second pass keeps the place
+      const sheet=document.querySelector('.mark.rv.quoted').parentElement, pane=document.querySelector('#left');
+      const page=sheet.getBoundingClientRect();
+      const mark=document.querySelector('.mark.rv.quoted').getBoundingClientRect();
+      const badge=document.querySelector('.mark.rv.quoted button').getBoundingClientRect();
+      const ink=pageInk(Number(sheet.id.slice(1)));
+      return {
+        read:ink.length>0, shown:badge.left>=0 && badge.right<=innerWidth,
+        wide:mark.left+pane.scrollLeft>pane.getBoundingClientRect().left+pane.clientWidth,   // past the pane unscrolled
+        dx:mark.left-badge.right, dy:mark.top-badge.bottom, h:badge.height,
+        covers:ink.some(([x,y,w,h])=>page.left+x*page.width<badge.right && page.left+(x+w)*page.width>badge.left
+          && page.top+y*page.height<badge.bottom && page.top+(y+h)*page.height>badge.top),
+      };
+    }"""
+
+    def review_number(self, quote, number=1):
+        """The document with one pin awaiting review on `quote`, its passage found on page `number` of the PDF."""
         page = self.view()
-        page.evaluate("""() => {
+        page.evaluate(
+            """([quote, page]) => {
           const pin = {id:505,doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
-            state:'review',note:'Read',page:1,est:true,frac:[0.1,0.5,0.4,0.3],quote:'the Tide table hangs by the door'};
+            state:'review',note:'Read',page,est:true,frac:[0.1,0.5,0.4,0.3],quote};
           setReviewAll([pin]);setSide(false);drawPins();marks();
-        }""")
-        page.wait_for_selector("#p1 .mark.rv.quoted button", timeout=5000)
+        }""",
+            [quote, number],
+        )
+        page.wait_for_selector(f"#p{number} .mark.rv.quoted button", timeout=5000)
+        return page
+
+    def test_a_mid_line_number_stays_on_its_marks_corner(self):
+        """The only room free of text is the page's margin, far from a mark in the middle of a line: a number there no
+        longer says which mark it names. It stays on the corner at every window width, wholly shown."""
+        page = self.review_number("the Tide table hangs by the door")
         for width in (1440, 320, 390, 1440):
-            page.set_viewport_size({"width": width, "height": 800})
-            settle(page)
-            self.assertTrue(
-                page.evaluate("""()=>{
-              markBadgeSides();markBadgeSides();
-              const page=document.querySelector('#p1').getBoundingClientRect();
-              const badge=document.querySelector('.mark.rv.quoted button').getBoundingClientRect();
-              const ink=pageInk(1);
-              return ink.length>0 && badge.left>=0 && badge.right<=innerWidth &&
-                !ink.some(([x,y,w,h])=>page.left+x*page.width<badge.right && page.left+(x+w)*page.width>badge.left
-                  && page.top+y*page.height<badge.bottom && page.top+(y+h)*page.height>badge.top);
-            }"""),
-                width,
-            )
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 800})
+                settle(page)
+                got = page.evaluate(self.NUMBER)
+                self.assertTrue(got["read"] and got["shown"], got)
+                self.assertTrue(-12 < got["dx"] < 0 and -8 < got["dy"] < 0, got)
+
+    def test_a_number_at_the_start_of_a_line_stands_beside_the_text(self):
+        """The margin is right there, so the number steps into it: it covers no letter and still touches its mark's
+        side, at every window width."""
+        page = self.review_number("The tide turns twice a day")
+        for width in (1440, 390, 1440):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 800})
+                settle(page)
+                got = page.evaluate(self.NUMBER)
+                self.assertTrue(got["read"] and got["shown"], got)
+                self.assertFalse(got["covers"], got)
+                self.assertLess(got["dx"], got["h"], got)
+
+    def test_a_number_far_to_the_right_of_a_zoomed_page_steps_aside_too(self):
+        """A zoomed page is wider than its pane. Text in its right part has the same room beside it as text at the left,
+        and the number uses it wherever the pane is scrolled."""
+        page = self.review_number("the far lighthouse", 2)
+        page.evaluate("zoomTo(PAGE_SCALE * 3)")
+        settle(page)
+        for part in (0, 1):
+            with self.subTest(part=part):
+                page.evaluate("(part) => {const pane=$('#left');pane.scrollLeft=part*pane.scrollWidth;}", part)
+                settle(page)
+                got = page.evaluate(self.NUMBER)
+                self.assertTrue(got["read"] and got["wide"], got)
+                self.assertFalse(got["covers"], got)
+                self.assertLess(got["dx"], got["h"], got)
 
     def test_review_recovery_rejects_competing_passages(self):
         page = self.view()
@@ -1995,7 +2041,7 @@ class SearchFinds(SearchBase):
         page.mouse.down()
         page.mouse.move(*end, steps=12)
         page.mouse.up()
-        group = page.locator("#composer .pick-modes")
+        group = page.locator("#sel-pop .pick-modes")
         group.wait_for()
         until(page, "!!COMPOSE.current && !COMPOSE.picking")
         self.assertIn("L3-L7", page.locator("#c-loc").inner_text())
@@ -2023,13 +2069,12 @@ class SearchFinds(SearchBase):
             lines.evaluate_all("""lines => {
                 const tools = document.getElementById('pick-tools').getBoundingClientRect();
                 const sheet = document.getElementById('sel-pop').getBoundingClientRect();
-                return tools.bottom <= sheet.top && lines.every(line => {
+                return tools.top >= sheet.top && tools.bottom <= sheet.bottom && lines.every(line => {
                     const r = line.getBoundingClientRect();
-                    return r.bottom <= sheet.top && (r.right <= tools.left || r.left >= tools.right ||
-                        r.bottom <= tools.top || r.top >= tools.bottom);
+                    return r.bottom <= sheet.top || r.top >= sheet.bottom;
                 });
             }"""),
-            "the toolbar and the quick note must leave both underlines visible",
+            "the quick note, with the modes in it, must leave both underlines visible",
         )
         tools.locator('[data-pick-mode="area"]').tap()
         page.locator('#pick-tools [data-pick-mode="area"][aria-pressed=true]').wait_for()
@@ -2067,7 +2112,7 @@ class SearchFinds(SearchBase):
                 fills = page.evaluate("""() => {
                     const mode = getComputedStyle(document.querySelector('#pick-tools [aria-pressed=true]'));
                     const save = getComputedStyle(document.querySelector('#sel-pop [data-act=pop-save]'));
-                    const other = document.querySelectorAll('#pick-tools [aria-pressed=false], #sel-pop button:not([data-act=pop-save])');
+                    const other = document.querySelectorAll('#pick-tools [aria-pressed=false], #sel-pop button:not([data-act=pop-save],[data-act=pick-mode])');
                     return {ink: mode.color, selected: mode.backgroundColor, save: save.backgroundColor,
                         others: [...other].map(b => getComputedStyle(b).backgroundColor)};
                 }""")
@@ -2092,10 +2137,10 @@ class SearchFinds(SearchBase):
                 group.locator("button:visible:has(svg)").evaluate_all("buttons => buttons.map(b => b.ariaLabel)"),
                 ["글자", "영역", "영역 안 글자"],
             )
-            tools = group.bounding_box()
-            for axis, size, point in (("x", "width", last[0]), ("y", "height", last[1])):
-                gap = max(tools[axis] - point, point - tools[axis] - tools[size])
-                self.assertLessEqual(gap, 44, "the controls must stay within one touch target of the drag end")
+            note, mark = page.locator("#sel-pop").bounding_box(), page.locator("#p1 .sel.pending").last.bounding_box()
+            self.assertEqual(page.locator("#sel-pop #pick-tools").count(), 1)
+            gap = max(note["y"] - mark["y"] - mark["height"], mark["y"] - note["y"] - note["height"])
+            self.assertLessEqual(gap, 44, "the modes stay by the selection, in its note")
             original = page.locator("#c-quote .q-t").text_content()
             self.assertIn("first read", original)
             self.assertEqual(page.locator("#p1 .sel.pending.quoted").count(), 2)
@@ -2131,22 +2176,23 @@ class SearchFinds(SearchBase):
         page.mouse.down()
         page.mouse.move(box["x"] + box["width"] * 135 / 612, box["y"] + box["height"] * 123 / 792, steps=6)
         page.mouse.up()
-        group = page.locator("#composer .pick-modes")
-        group.wait_for()
-        self.assertEqual(group.locator("[aria-pressed=true]").inner_text(), "영역")
-        self.assertTrue(group.locator('[data-pick-mode="text"]').is_hidden())
+        tools = page.locator("#sel-pop #pick-tools")
+        tools.wait_for()
+        self.assertEqual(tools.locator("[aria-pressed=true]").get_attribute("aria-label"), "영역")
         self.assertCountEqual(
-            page.locator("#pick-tools button:visible").evaluate_all("buttons => buttons.map(b => b.dataset.pickMode)"),
+            tools.locator("button:visible").evaluate_all("buttons => buttons.map(b => b.dataset.pickMode)"),
             ["area", "inside"],
         )
-        page.locator("#note").fill("Check this column")
-        group.locator('[data-pick-mode="inside"]').click()
+        page.locator("#sel-pop textarea").fill("Check this column")
+        tools.locator('[data-pick-mode="inside"]').click()
         quote = page.locator("#c-quote .q-t").text_content()
         self.assertIn("Shore", quote)
         self.assertIn("The tide", quote)
         self.assertNotIn("notes", quote)
         page.reload()
+        group = page.locator("#composer .pick-modes")  # a draft that comes back with the page is the panel's
         group.locator('[data-pick-mode="inside"][aria-pressed=true]').wait_for()
+        self.assertTrue(group.locator('[data-pick-mode="text"]').is_hidden())
         self.assertEqual(page.locator("#c-quote .q-t").text_content(), quote)
         self.assertEqual(page.locator("#note").input_value(), "Check this column")
         self.assertEqual(page.locator(".sel.pending.quoted").count(), 2)
@@ -2166,6 +2212,56 @@ class SearchFinds(SearchBase):
         page.set_default_timeout(5000)
         page.locator("#p1 .pdf-ref").first.wait_for()
         return page
+
+    def test_a_citation_shows_its_entry_alone_by_the_link_and_its_page_on_request(self):
+        """The card's window on the page holds every line of the cited entry and none of its neighbours, whichever scale
+        the manuscript is read at. It stands clear of the link and inside the window, on a phone too, and says the same
+        name to a screen reader. [쪽 보기] turns it into the page with the entry marked."""
+        entries = [
+            (72, 409, [("F1", "[1] Previous entry.")]),
+            (72, 392, [("F1", "[2] Brown. A long article about tides,")]),
+            (94, 377, [("F1", "waves and currents.")]),
+            (72, 362, [("F1", "[3] Next entry.")]),
+        ]
+        for name, device in {"desktop": DESKTOP, **PHONES}.items():
+            with self.subTest(size=name):
+                page = self.reference_page(device, pages=[PAGES[0], entries, PAGES[2]])
+                for scale in (1, 1.5):
+                    page.evaluate("k => zoomTo(PAGE_SCALE * k)", scale)
+                    settle(page)
+                    link = page.locator("#p1 .pdf-ref").first
+                    link.scroll_into_view_if_needed()
+                    link.focus()
+                    settle(page)  # a scroll that is still to be told closes a preview
+                    page.keyboard.press("Enter")
+                    card = page.locator(".ref-preview.ref-card")
+                    card.wait_for()
+                    got = card.evaluate(
+                        """(card, link) => {
+                      const crop = card.querySelector('.ref-crop').getBoundingClientRect(),
+                        paper = card.querySelector('canvas').getBoundingClientRect(), box = card.getBoundingClientRect(),
+                        source = link.getBoundingClientRect();
+                      return {
+                        left: 612 * (crop.left - paper.left) / paper.width, right: 612 * (crop.right - paper.left) / paper.width,
+                        top: 792 * (paper.bottom - crop.top) / paper.height, bottom: 792 * (paper.bottom - crop.bottom) / paper.height,
+                        inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+                        clear: box.top >= source.bottom || box.bottom <= source.top,
+                        name: card.getAttribute('aria-label'), said: card.querySelector('.ref-head span').textContent};
+                    }""",
+                        link.element_handle(),
+                    )
+                    self.assertTrue(66 <= got["left"] <= 72, got)
+                    self.assertGreaterEqual(got["right"], 250)  # the longer of its two lines ends at 246
+                    self.assertTrue(392 + 7 <= got["top"] < 409, got)
+                    self.assertTrue(362 + 7 <= got["bottom"] <= 377, got)
+                    self.assertTrue(got["inside"] and got["clear"], got)
+                    self.assertEqual([got["name"], got["said"]], ["참고문헌 [2] · 2쪽"] * 2)
+                    card.get_by_role("button", name="쪽 보기").click()
+                    page.locator(".ref-preview:not(.ref-card) .ref-highlight").first.wait_for()
+                    self.assertEqual(page.locator(".ref-preview").count(), 1)
+                    page.keyboard.press("Escape")
+                    page.locator(".ref-preview").wait_for(state="detached")
+                    page.evaluate("k => zoomTo(PAGE_SCALE / k)", scale)
 
     def test_reference_marks_only_the_cited_entry_at_every_scale(self):
         """TeX and Typst links can land near the previous baseline. Follow the hanging indent in one column."""
@@ -2210,6 +2306,7 @@ class SearchFinds(SearchBase):
                 self.assertNotIn(color, ("transparent", "rgba(0, 0, 0, 0)"))
 
         links.first.click()
+        preview.get_by_role("button", name="쪽 보기").click()
         expected = [(72, 392, 233), (94, 377, 185)]
         check(expected)
         title = "참고문헌 [2] · 2쪽"
@@ -2223,6 +2320,7 @@ class SearchFinds(SearchBase):
         page.keyboard.press("Escape")
         links.last.focus()
         page.keyboard.press("Enter")
+        preview.get_by_role("button", name="쪽 보기").click()
         check([(72, 672, 200)])
         self.assertEqual(preview.locator(".ref-head span").inner_text(), "참고문헌 [8] · 3쪽")
 
@@ -2241,13 +2339,63 @@ class SearchFinds(SearchBase):
         title = "Reference [5] · p. 3"
         self.assertEqual(preview.locator(".ref-head span").inner_text(), title)
         self.assertEqual(page.get_by_role("complementary", name=title, exact=True).count(), 1)
-        self.assertEqual(preview.get_by_role("region", name=title, exact=True).count(), 1)
+        preview.get_by_role("button", name="Show page").tap()
+        preview.get_by_role("region", name=title, exact=True).wait_for()
+        self.assertEqual(page.get_by_role("complementary", name=title, exact=True).count(), 1)
         preview.locator("button").last.tap()
         # The neighbouring link is within the manuscript's double-tap zoom radius on this phone.
         links.first.focus()
         page.keyboard.press("Enter")
-        preview.locator(".ref-highlight").wait_for()
+        page.locator(".ref-card .ref-crop canvas").wait_for()  # the entry was found: a card, not the plain page
         self.assertEqual(preview.locator(".ref-head span").inner_text(), "Reference preview · p. 2")
+
+    def test_a_citation_opened_with_the_keyboard_takes_the_focus_and_gives_it_back(self):
+        """Enter on a citation moves the focus into its card, [쪽 보기] into the whole page, and Esc back to the link. A mouse
+        press leaves the focus where the reader has it."""
+        entries = [(72, 392, [("F1", "[2] Brown. A long article.")]), (72, 377, [("F1", "[3] Next entry.")])]
+        page = self.reference_page(pages=[PAGES[0], entries, *PAGES[2:]])
+        link = page.locator("#p1 .pdf-ref").first
+        link.focus()
+        page.keyboard.press("Enter")
+        page.locator(".ref-card .ref-crop canvas").wait_for()
+        inside = "sel => !!document.activeElement.closest(sel)"
+        self.assertTrue(page.evaluate(inside, ".ref-card"))
+        self.assertEqual(page.evaluate("document.activeElement.getAttribute('aria-label')"), "참고문헌 [2] · 2쪽")
+        for _ in range(2):  # back over [닫기]
+            page.keyboard.press("Shift+Tab")
+        self.assertEqual(page.evaluate("document.activeElement.textContent"), "쪽 보기")
+        page.keyboard.press("Enter")
+        page.locator(".ref-preview:not(.ref-card) .ref-highlight").first.wait_for()
+        self.assertTrue(page.evaluate(inside, ".ref-preview .ref-body"))
+        page.keyboard.press("Escape")
+        page.locator(".ref-preview").wait_for(state="detached")
+        self.assertTrue(link.evaluate("e => e === document.activeElement"))
+        page.mouse.click(5, 5)
+        link.click()
+        page.locator(".ref-card .ref-crop canvas").wait_for()
+        self.assertFalse(page.evaluate(inside, ".ref-card"))
+
+    def test_enter_on_a_citation_whose_card_a_hover_opened_moves_the_focus_into_it(self):
+        """The card already shown for the pointer is kept by Enter, and the focus goes into it as for one Enter opened. A
+        press that keeps it leaves the focus where it was."""
+        entries = [(72, 392, [("F1", "[2] Brown. A long article.")]), (72, 377, [("F1", "[3] Next entry.")])]
+        page = self.reference_page(pages=[PAGES[0], entries, *PAGES[2:]])
+        link = page.locator("#p1 .pdf-ref").first
+        inside = "() => !!document.activeElement.closest('.ref-card')"
+        for keyboard in (False, True):
+            with self.subTest(keyboard=keyboard):
+                link.hover()
+                page.locator(".ref-card .ref-crop canvas").wait_for()
+                if keyboard:
+                    link.focus()
+                    page.keyboard.press("Enter")
+                else:
+                    link.click()
+                self.assertEqual(page.evaluate(inside), keyboard)
+                page.keyboard.press("Escape")
+                page.locator(".ref-preview").wait_for(state="detached")
+                self.assertTrue(link.evaluate("e => e === document.activeElement"))
+                page.mouse.move(5, 5)
 
     def test_reference_direct_links_distinguish_compact_type_from_numbered_notes(self):
         """A 7pt bibliography can put the link above the preceding label. A four-digit quantity is not a year."""
@@ -2918,8 +3066,8 @@ class SearchKeys(SearchBase):
 
     def test_a_draft_its_selection_and_the_note_popover_survive_a_search(self):
         """With a region picked and a note half written by the box, the native find shortcut, a query, Enter and Esc
-        leave the composer on the same lines, the dashed box drawn and the note intact in both fields, with focus
-        restored to the popover's note."""
+        leave the selection on the same lines, its box drawn and the note intact, with focus restored to the popover's
+        note."""
         page = self.view()
         self.drag_a_region(page)
         where = page.text_content("#c-loc")
@@ -2930,17 +3078,17 @@ class SearchKeys(SearchBase):
         page.keyboard.press("Escape")
         settle(page)
         self.assertEqual(page.text_content("#c-loc"), where)
-        self.assertTrue(page.is_visible("#composer"))
         self.assertEqual(page.locator(".pg .sel").count(), 1)
         self.assertEqual(page.input_value("#note"), "초안 메모")
         self.assertEqual(page.input_value("#sel-pop textarea"), "초안 메모")
         self.assertTrue(page.is_visible("#sel-pop"))
         self.assertTrue(page.evaluate("document.activeElement===document.querySelector('#sel-pop textarea')"))
 
-    def test_esc_with_the_note_popover_scrolled_away_brings_it_back_with_the_focus_in_its_note(self):
-        """The popover's note had the focus, then a hit two pages away scrolled the popover out of view: Esc closes the
-        search, brings the selection and its popover back into view and puts the focus in the popover's note with the
-        draft as typed - so the next Esc, from where the person was writing, is the one that cancels the selection."""
+    def test_esc_with_the_selection_scrolled_away_brings_it_back_with_the_focus_in_its_note(self):
+        """The popover's note had the focus, then a hit two pages away scrolled the selection out of view. The note, the
+        only one there is, stays at the edge. Esc closes the search, brings the selection back into view and puts the
+        focus in the popover's note with the draft as typed - so the next Esc, from where the person was writing, is
+        the one that cancels the selection."""
         page = self.view()
         self.drag_a_region(page)
         search_shortcut(page)
@@ -2948,7 +3096,9 @@ class SearchKeys(SearchBase):
         page.wait_for_function(COUNTED)
         settle(page)
         shown = "(e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden')(document.querySelector('#sel-pop'))"
-        self.assertFalse(page.evaluate(shown))
+        self.assertTrue(page.evaluate(shown))
+        away = "(()=>{const b=document.querySelector('.pg .sel').getBoundingClientRect(),a=popoverFreeArea(); return b.bottom<a.top||b.top>a.bottom;})()"
+        self.assertTrue(page.evaluate(away))
         page.keyboard.press("Escape")
         settle(page)
         self.assertTrue(page.evaluate(shown))

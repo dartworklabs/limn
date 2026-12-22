@@ -4,7 +4,7 @@ The whole group is one Tab stop - the chosen word - and Tab leaves it at once; i
 previous or next word and choose it (wrapping at the ends), Home and End go to its first and last word, and a word that is
 disabled is passed over. Each group kind is walked: one in the page's markup ([설정]'s theme), one the composer shows
 later (its kind row), the assignee row that draws its words again on every pick - the focus must stay on the word in the
-same place - and the edit card's rows, drawn when it opens. The list order and the range ladders also keep their keyboard focus.
+same place - and the edit card's rows, drawn when it opens. The range ladders also keep their keyboard focus.
 Chromium and Firefox, since focus moves and Tab order are the browser's.
 """
 
@@ -17,8 +17,7 @@ from helpers_browser import BrowserBase, booted, settle, until
 # Every radio group drawn on the page: its words as (key, checked, tabIndex), where key is the word's data-* value.
 GROUPS = """() => [...document.querySelectorAll('[role=radiogroup]')].filter(g => g.getClientRects().length).map(g => ({
   group: g.id || g.className, words: [...g.querySelectorAll('[role=radio]')].filter(w => !w.disabled && !w.hidden)
-    .map(w => [w.dataset.theme || w.dataset.lang || w.dataset.kind || w.dataset.v || w.dataset.mode || w.dataset.order
-      || w.dataset.level || w.dataset.i || w.textContent.trim(),
+    .map(w => [w.dataset.theme || w.dataset.lang || w.dataset.kind || w.dataset.v || w.dataset.mode || w.dataset.level || w.dataset.i || w.textContent.trim(),
       w.getAttribute('aria-checked') === 'true', w.tabIndex])}))"""
 # Counts the presses (clicks) on any radio group's word, in SEG_CLICKS.
 CLICKS = "window.SEG_CLICKS=0; document.addEventListener('click',e=>{if(e.target.closest('[role=radio]'))SEG_CLICKS++;},true)"
@@ -35,10 +34,8 @@ VIEW_STATE = """[document.querySelector('#nav-sheet').open, document.activeEleme
 # The focused element: the radio group it is in, its word's key and whether it is checked, else its id or tag.
 FOCUS = """() => {const a = document.activeElement, g = a && a.closest && a.closest('[role=radiogroup]');
   if (!g) return {group: null, at: a ? a.id || a.tagName : null};
-  return {group: g.id || g.className, at: a.dataset.theme || a.dataset.kind || a.dataset.v || a.dataset.order || a.dataset.level
+  return {group: g.id || g.className, at: a.dataset.theme || a.dataset.kind || a.dataset.v || a.dataset.level
     || a.dataset.i, checked: a.getAttribute('aria-checked') === 'true'};}"""
-# The open pins' cards top to bottom, by pin id.
-ROWS = "[...document.querySelectorAll('#pins .pin[data-id]')].map(e => Number(e.dataset.id))"
 # The pin panel's width as drawn, in whole pixels.
 # A manuscript whose line 5 has three rungs: the line, its paragraph (lines 4-6) and the abstract round it (lines 3-9).
 LADDER_TEX = (
@@ -357,15 +354,6 @@ class SegmentKeys(BrowserBase):
         self.assertEqual(page.evaluate("EDITOR.current.assignee"), bob)
         self.assert_one_stop_each(page)
 
-    def three_pins(self):
-        """Three open pins whose orders all differ: newest first [c, b, a], by place [b, c, a], by number [a, b, c]."""
-        at = (
-            {"lo": 30, "hi": 30, "page": 2, "note": "가"},
-            {"lo": 4, "hi": 4, "page": 1, "note": "나"},
-            {"lo": 20, "hi": 20, "page": 2, "note": "다"},
-        )
-        return [add_pin(dict(p, file=str(self.main)), actor(ALICE)).record["id"] for p in at]
-
     def walk(self, page, group, steps, check):
         """From the focused word of group, press each (key, word) of steps: the focus is on that word, checked, and
         check(word) holds; a key onto the word already chosen presses nothing. Returns the presses counted."""
@@ -382,34 +370,6 @@ class SegmentKeys(BrowserBase):
                 check(word)
             was = word
         return presses
-
-    def test_the_list_order_is_one_stop_and_the_arrows_sort_the_list_again(self):
-        """[최신순 | 위치순 | 번호순] over three pins whose orders differ: one stop, on 최신순; → 위치순 and the cards go by
-        place, → 번호순 by number, → wraps to 최신순, End, Home, ← (wrapping) and ↑/↓ the same, the choice saved for this
-        browser; a second End presses nothing. The focus stays on the same words: the control is not drawn again."""
-        a, b, c = self.three_pins()
-        page = self.open(3, viewport={"width": 1440, "height": 900})
-        rows = {"new": [c, b, a], "page": [b, c, a], "id": [a, b, c]}
-        self.assertEqual(page.evaluate(ROWS), rows["new"])
-        self.assert_one_stop_each(page)
-        page.focus("#list-order [aria-checked=true]")
-        words = page.evaluate_handle("[...document.querySelectorAll('#list-order [role=radio]')]")
-
-        def sorted_again(order):
-            self.assertEqual(page.evaluate(ROWS), rows[order])
-            self.assertEqual(page.evaluate("[ORDER, prefs().order]"), [order, order])
-
-        steps = [("ArrowRight", "page"), ("ArrowRight", "id"), ("ArrowRight", "new"), ("End", "id"), ("Home", "new")]
-        steps += [("ArrowLeft", "id"), ("ArrowUp", "page"), ("ArrowDown", "id"), ("End", "id")]
-        self.assertEqual(self.walk(page, "list-order", steps, sorted_again), 8)
-        self.assertTrue(page.evaluate("ws => ws.every(w => document.contains(w))", words))  # the same words throughout
-        self.assert_one_stop_each(page)
-        self.tab_leaves(page, "list-order")
-        page.reload()  # the order saved comes back with the page, and with it the one stop
-        page.wait_for_function(booted(3), timeout=20000)
-        settle(page)
-        self.assertEqual(page.evaluate(ROWS), rows["id"])
-        self.assert_one_stop_each(page)
 
     def test_panel_size_is_controlled_directly_at_the_separator(self):
         for width, grip in ((1440, "#grip"), (768, "#grip"), (390, "#sheet-grip")):
@@ -577,15 +537,10 @@ class SegmentKeys(BrowserBase):
                     self.assertTrue(page.evaluate(WHOLE), name)
                 self.tab_leaves(page, group)
 
-    def test_a_disabled_word_is_passed_over_in_the_order_the_width_and_the_ladder(self):
-        """With the middle word disabled, → from the first passes over it: 최신순 to 번호순 and 문단 to the line."""
+    def test_a_disabled_rung_of_the_ladder_is_passed_over(self):
+        """With the last rung disabled, → from 문단 wraps past it to the line."""
         self.main.write_text(LADDER_TEX, encoding="utf-8")
-        self.three_pins()
-        page = self.open(3, viewport={"width": 1440, "height": 900})
-        page.evaluate("document.querySelector('#list-order [data-order=page]').disabled = true")
-        page.focus("#list-order [aria-checked=true]")
-        self.assertEqual(self.key(page, "ArrowRight")["at"], "id")
-        self.assertEqual(self.key(page, "ArrowLeft")["at"], "new")
+        page = self.open(0, viewport={"width": 1440, "height": 900})
         page.locator("#btn-settings").click()
         page.wait_for_selector("#more[open]")
         settle(page)

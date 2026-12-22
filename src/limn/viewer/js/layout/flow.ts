@@ -927,36 +927,16 @@ function inkDrops(labelDescent: number, versionDescent: number) {
 // [더보기]'s foot on one ink line (docs/handbook/viewer.md §모바일 레이아웃): Hangul reaches below the Latin baseline
 // the row shares, so on one baseline [도움말] reads lower than "limn" and the version. From the fonts in use - canvas
 // metrics of the very strings, read at 64 times the size because the canvas rounds them to whole pixels - the wordmark
-// and the version drop until their ink bottoms meet the label's Hangul (inkDrops), and the chevron moves to the centre
-// of the label's ink.
+// and the version drop until their ink bottoms meet the label's Hangul (inkDrops).
 function footInk() {
   const foot = $('#more-foot'),
     help = foot && foot.querySelector('[data-act=help]'),
     version = foot && foot.querySelector('.m-ver');
   if (!help || !version) return;
-  const labelText = [...help.childNodes].find((node): node is Text => node instanceof Text && node.data.trim() !== ''),
-    chevron = help.querySelector('svg');
-  if (!labelText) return;
-  const label = labelText.data.trim(),
-    hangul = hangulOf(label),
-    labelInk = inkMetrics(help, label);
+  const hangul = hangulOf(help.textContent.trim());
   const drops = inkDrops(hangul ? inkMetrics(help, hangul).d : 0, inkMetrics(version, version.textContent.trim()).d);
   foot.style.setProperty('--ink-word', drops.word + 'px');
   foot.style.setProperty('--ink-ver', drops.ver + 'px');
-  foot.style.setProperty('--help-chev', '0px');
-  if (!chevron) return;
-  const wrapper = document.createElement('span'),
-    // The label's baseline: an empty inline-block on it.
-    marker = document.createElement('span');
-  marker.style.cssText = 'display:inline-block;width:0;height:0';
-  help.insertBefore(wrapper, labelText);
-  wrapper.append(labelText, marker);
-  const base = marker.getBoundingClientRect().bottom;
-  help.insertBefore(labelText, wrapper);
-  wrapper.remove();
-  const inkMiddle = base - (labelInk.a - labelInk.d) / 2,
-    chevronRect = chevron.getBoundingClientRect();
-  foot.style.setProperty('--help-chev', inkMiddle - (chevronRect.top + chevronRect.height / 2) + 'px');
 }
 // inkMetrics()'s canvas context, made on first use.
 let INK_CONTEXT: CanvasRenderingContext2D | null = null;
@@ -1061,6 +1041,17 @@ function restoreAnchor(anchor: ReturnType<typeof topAnchor> | { page: number; fr
   scroller.scrollTop += rect.top - scrollerTop + anchor.frac * rect.height - (('gap' in anchor && anchor.gap) || 0);
 }
 
+// The wide outline folded for a split the reader opened (foldOutlineForSplit): on screen only, never saved.
+let outlineYields = false;
+const SPLIT_PANE_READS = 640; // px a pane needs for a page of text at about 80%
+/** Give the outline's width to the two panes when they would be too narrow to read, and take it back when the split
+ * closes. The saved choice stays as it was; [목차 펼치기] brings the outline back at any time. */
+function foldOutlineForSplit(open: boolean) {
+  const yields = open && LAYOUT === LAYOUT_MODE.WIDE && $('#left').getBoundingClientRect().width / 2 < SPLIT_PANE_READS;
+  if (yields === outlineYields) return;
+  outlineYields = yields;
+  applyOutlineState();
+}
 // Draws the outline's open/collapsed state and width for the layout (the overlay of mid and the tablet sheet keeps its
 // own, unsaved) and syncs the back layer. The wide outline follows pinPrefs.outlineClosed; until one is saved it starts
 // open with a mouse and collapsed on touch. The phone has no outline (CSS), so it draws no width.
@@ -1068,9 +1059,8 @@ function applyOutlineState() {
   const preferences = prefs(),
     closed = outlineOverlay()
       ? !OUTLINE_MID_OPEN
-      : typeof preferences.outlineClosed === 'boolean'
-        ? preferences.outlineClosed
-        : COARSE_POINTER_QUERY.matches;
+      : outlineYields ||
+        (typeof preferences.outlineClosed === 'boolean' ? preferences.outlineClosed : COARSE_POINTER_QUERY.matches);
   document.body.classList.toggle('outline-collapsed', closed);
   const toggle = $('#nav-toc-toggle');
   toggle.setAttribute('aria-expanded', String(!closed));
@@ -1087,7 +1077,10 @@ function toggleOutline() {
   if (outlineOverlay()) {
     setOutlineMidOpen(!closed);
     if (!closed) setSide(false);
-  } else savePrefs({ outlineClosed: closed });
+  } else {
+    outlineYields = false;
+    savePrefs({ outlineClosed: closed });
+  }
   applyOutlineState();
   relayout();
   restoreAnchor(anchor);
@@ -1166,5 +1159,6 @@ export {
   restoreAnchor,
   applyOutlineState,
   toggleOutline,
+  foldOutlineForSplit,
   closeTopLayer,
 };

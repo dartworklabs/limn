@@ -1,6 +1,6 @@
 """Reading the done pins as result rows (docs/handbook/viewer.md §보관함).
 
-[결과로 읽기] in the done section's head turns its archive rows into result rows: for every done pin, what was asked
+[결과로 읽기] in the list's row of tools turns its archive rows into result rows: for every done pin, what was asked
 (whole), what the agent said, the reference and the changed lines, all at once and read only. DoneReadFlows drives it in
 the real viewer against the in-process server as a person (Alice); DoneReadLayout measures the rows against the design
 system on the four device classes.
@@ -166,8 +166,15 @@ class DoneReadFlows(DoneReadBase):
         self.assertFalse(page.evaluate("DONE_READ"))
 
     def test_esc_inside_the_section_ends_the_reading_and_gives_the_focus_to_the_button(self):
-        """Esc pressed on a row's control ends the reading, archive rows again, and the focus goes to [결과로 읽기]."""
+        """Esc pressed on a row's control ends the reading, archive rows again, and the focus goes to [결과로 읽기]. So does
+        one pressed on that button itself, which stands in the row of tools over the section."""
         page = self.done_page()
+        self.read(page)
+        page.evaluate("hideTip()")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "done-read")
+        page.keyboard.press("Escape")
+        settle(page)
+        self.assertFalse(page.evaluate("DONE_READ"))
         self.read(page)
         page.keyboard.press("Shift")
         page.focus('#done-list .rv-row[data-id="%d"] .rv-chg' % self.p1)
@@ -359,8 +366,7 @@ GEOMETRY = """() => {
     cx: b.left + b.width / 2, cy: b.top + b.height / 2};};
   const q = s => document.querySelector(s), hitH = e => {const h = __m.hit(e); return h.t + h.b;};
   const read = q('#done-read');
-  const out = {chev: R(q('#done-toggle .ic')), read: R(read), readHit: hitH(read), head: R(q('#sec-done>.sec-head')),
-    toggle: R(q('#done-toggle')), list: R(q('#done-list')), scroll: {sw: q('#list').scrollWidth, cw: q('#list').clientWidth}, rows: []};
+  const out = {read: R(read), readHit: hitH(read), tools: R(q('#list-tools')), list: R(q('#done-list')), scroll: {sw: q('#list').scrollWidth, cw: q('#list').clientWidth}, rows: []};
   for (const row of document.querySelectorAll('#done-list .rv-row')) {
     const c = row.querySelector('.ck.rv-done'), h = row.querySelector('.rv-h'), chg = row.querySelector('.rv-chg');
     row.scrollIntoView({block: 'end'});
@@ -372,9 +378,8 @@ GEOMETRY = """() => {
 
 class DoneReadLayout(DoneReadBase):
     """The result rows of the done section against the design system (docs/handbook/viewer.md §컴포넌트 규격, §글자 가운데,
-    §한 겹 담기) on a desktop, a tablet, an unfolded foldable and a phone, in the bundled font: one check column centred
-    under the head's chevron, the rows' text on one line under #N, '요청' and '설명' on one column, [변경 보기] on the
-    head's right edge, every control centred on its line's cap height, whole-pixel heights, press areas of 24px (mouse)
+    §한 겹 담기) on a desktop, a tablet, an unfolded foldable and a phone, in the bundled font: one check column, the
+    rows' text on one line under #N, '요청' and '설명' on one column, [변경 보기] on one right edge, every control centred on its line's cap height, whole-pixel heights, press areas of 24px (mouse)
     or 44px (touch), and nothing wider than the panel."""
 
     def test_the_rows_line_up_on_every_device(self):
@@ -383,10 +388,10 @@ class DoneReadLayout(DoneReadBase):
             with self.subTest(device=name):
                 page = self.done_page(**device)
                 self.assertEqual(fonts_ready(page), "loaded")
-                line = "document.querySelector('#done-read').getBoundingClientRect().top-document.querySelector('#sec-done>.sec-head').getBoundingClientRect().top"
+                line = "document.querySelector('#done-read').getBoundingClientRect().top-document.querySelector('#list-tools').getBoundingClientRect().top"
                 before = page.evaluate(line)
                 self.read(page)
-                self.assertEqual(page.evaluate(line), before, name + ": the head's first line moved")
+                self.assertEqual(page.evaluate(line), before, name + ": the row of tools moved")
                 page.evaluate(MEASURE)
                 page.mouse.move(1, 1)
                 settle(page)
@@ -395,14 +400,12 @@ class DoneReadLayout(DoneReadBase):
                 g = page.evaluate(GEOMETRY)
                 self.assertEqual(len(g["rows"]), 5)
                 self.assertGreaterEqual(g["readHit"], need - TOL, name + ": [결과로 읽기]'s press area")
-                sheet = page.is_visible("#sheet-tabs")
-                centre = g["head"]["cy"] if sheet else g["toggle"]["cy"]
-                self.assertAlmostEqual(g["read"]["cy"], centre, delta=TOL, msg=name + ": on the head's line")
+                self.assertAlmostEqual(g["read"]["cy"], g["tools"]["cy"], delta=TOL, msg=name + ": on the tools' line")
                 for row in g["rows"]:
                     where = "%s row #%d" % (name, row["id"])
                     self.assertAlmostEqual(
                         row["check"]["cx"],
-                        g["rows"][0]["check"]["cx"] if sheet else g["chev"]["cx"],
+                        g["rows"][0]["check"]["cx"],
                         delta=TOL,
                         msg=where + ": aligned checks",
                     )
@@ -410,7 +413,9 @@ class DoneReadLayout(DoneReadBase):
                     self.assertAlmostEqual(row["keys"][0]["x"], row["h"]["x"], delta=TOL, msg=where + ": text under #N")
                     self.assertAlmostEqual(row["keys"][1]["x"], row["h"]["x"], delta=TOL, msg=where)
                     self.assertAlmostEqual(row["ask"]["x"], row["ans"]["x"], delta=TOL, msg=where + ": 요청 and 설명")
-                    self.assertAlmostEqual(row["chg"]["r"], g["read"]["r"], delta=TOL, msg=where + ": right edge")
+                    self.assertAlmostEqual(
+                        row["chg"]["r"], g["rows"][0]["chg"]["r"], delta=TOL, msg=where + ": right edge"
+                    )
                     self.assertAlmostEqual(abs(row["ink"]["cap"]), 0, delta=TOL, msg=where + ": #N's caps on the check")
                     self.assertAlmostEqual(abs(row["chgInk"]["cap"]), 0, delta=TOL, msg=where + ": [변경 보기]")
                     self.assertEqual((row["lead"]["h"], row["chg"]["h"]), (24, 24), where + ": the first line is 24px")

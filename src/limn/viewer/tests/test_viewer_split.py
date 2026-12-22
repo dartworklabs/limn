@@ -489,6 +489,36 @@ class OpenAndClose(SplitBase):
         self.assertEqual(round(box(page, "#pdf-center")["width"]), round(whole["width"]))
         self.assertEqual(page.evaluate("document.activeElement.id"), "split-open")
 
+    def test_the_outline_gives_its_width_to_two_panes_too_narrow_to_read(self):
+        """1440px with the outline open leaves each pane 460px: the outline folds while the split is open and comes back
+        when it closes. That is on screen only - the saved choice does not change - and [목차 펼치기] opens it meanwhile."""
+        page = self.view(device={"viewport": {"width": 1440, "height": 900}})
+        folded = "document.body.classList.contains('outline-collapsed')"
+        saved = "JSON.parse(localStorage.getItem('pinPrefs')).outlineClosed"
+        self.assertFalse(page.evaluate(folded))
+        before = page.evaluate(saved)
+        self.open_split(page)
+        self.assertTrue(page.evaluate(folded))
+        self.assertGreater(box(page, "#split")["width"], 500)
+        self.assertEqual(page.evaluate(saved), before)
+        page.click("#split-close")
+        settle(page)
+        self.assertFalse(page.evaluate(folded))
+        self.assertEqual(page.evaluate(saved), before)
+        self.open_split(page)
+        page.click("#nav-toc-toggle")
+        settle(page)
+        self.assertFalse(page.evaluate(folded))
+        page.click("#split-close")
+        settle(page)
+        self.assertFalse(page.evaluate(folded))
+
+    def test_a_wide_screen_keeps_the_outline_beside_two_panes(self):
+        """2200px: a page reads in each half as it is, so the outline stays."""
+        page = self.view(device={"viewport": {"width": 2200, "height": 1000}})
+        self.open_split(page)
+        self.assertFalse(page.evaluate("document.body.classList.contains('outline-collapsed')"))
+
     def test_the_main_pane_keeps_its_page(self):
         page = self.view()
         page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
@@ -577,8 +607,11 @@ class SidePages(SplitBase):
         self.assertEqual(page.inner_text("#split-page"), "2 / 2")
 
     def test_a_narrow_pane_drops_its_zoom_first(self):
+        """With the outline opened again beside the two panes."""
         page = self.view()
         self.open_split(page, "rv")
+        page.click("#nav-toc-toggle")
+        settle(page)
         page.focus("#split-grip")
         page.keyboard.press("Home")
         settle(page)

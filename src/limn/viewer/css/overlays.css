@@ -100,6 +100,12 @@ body.selmode .pdf-ref{pointer-events:none}
 .ref-body{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;background:var(--card)}
 .ref-page{position:relative;isolation:isolate;margin-inline:auto}
 .ref-page canvas{display:block;width:100%}
+/* A citation's card: the entry's own lines on the paper's white, in the interface's reading size. */
+.ref-card{background:var(--paper);max-width:none}
+.ref-card .ref-head{cursor:default;touch-action:auto;background:var(--popover)}
+.ref-card .ref-head::before,.ref-card .ref-highlight{display:none}
+.ref-card .ref-crop{box-sizing:content-box;overflow:hidden;padding:0;margin:var(--space-3)}
+.ref-card .ref-page{margin-right:0}
 .ref-highlight{position:absolute;pointer-events:none;background:color-mix(in srgb,var(--search-hit) 48%,transparent);mix-blend-mode:multiply}
 @media(pointer:coarse){.ref-head .btn-icon{width:var(--control-h-touch);height:var(--control-h-touch)}}
 .ref-head{flex:none;cursor:grab;user-select:none;touch-action:none}

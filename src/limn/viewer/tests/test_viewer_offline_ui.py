@@ -304,9 +304,9 @@ class QueuedPinsScreen(BrowserBase):
         page.mouse.move(x + box[2] * 0.3, y + box[3] * 0.05, steps=6)
         page.mouse.up()
         page.wait_for_function("!!COMPOSE.current", timeout=8000)
-        self.assertEqual(page.input_value("#note"), "다시 찍을 메모")
+        self.assertEqual(page.input_value("#sel-pop textarea"), "다시 찍을 메모")
         # a note being written now: the other record is not taken back over it
-        page.fill("#note", "쓰는 중")
+        page.fill("#sel-pop textarea", "쓰는 중")
         page.click("#queue-rows>.qrow [data-q=redo]")
         settle(page)
         self.assertEqual(page.evaluate(QUEUE), ["남는 메모"])
@@ -367,7 +367,7 @@ class QueuedPinsScreen(BrowserBase):
         page.mouse.move(x + box[2] * 0.3, y + box[3] * 0.05, steps=6)
         page.mouse.up()
         page.wait_for_function("!!COMPOSE.current&&COMPOSE.current.offline===true", timeout=8000)
-        page.fill("#note", "pressed twice")
+        page.fill("#sel-pop textarea", "pressed twice")
         kept = page.evaluate(
             "async () => { const one = savePin(), two = savePin(); await Promise.all([one, two]); return (await offAll()).length; }"
         )

@@ -41,7 +41,14 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 .sg-diff .rd-code,#revision-other.wrap .rd-code,#revision-diff.wrap .rd-code{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 #revision-other .rd-file,#revision-diff .rd-file{background:var(--muted);font-weight:600}
 #revision-other .rd-meta,#revision-diff .rd-meta{color:var(--muted-foreground)}
-#revision-other .rd-hunk,#revision-diff .rd-hunk{background:color-mix(in srgb,var(--primary) 8%,var(--sidebar));color:var(--primary)}
+/* A break between two places of a file: the line numbers on each side say how far apart they are. */
+#revision-other .rd-hunk,#revision-diff .rd-hunk{min-height:var(--space-2);background:var(--muted)}
+:is(#revision-other,#revision-diff) .rd-file+.rd-hunk{display:none}
+:is(#revision-other,#revision-diff) .rd-sign{display:inline-block;flex:none;width:var(--space-4);user-select:none}
+/* The words that changed carry the colour; the rest of a long source line stays plain to read. */
+:is(#revision-other,#revision-diff) mark{color:inherit;background:color-mix(in srgb,var(--success) 26%,transparent)}
+:is(#revision-other,#revision-diff) .rd-del mark{background:color-mix(in srgb,var(--destructive) 22%,transparent)}
+:is(#revision-other,#revision-diff) :is(.rd-add,.rd-del) .rd-code:has(mark){color:var(--foreground)}
 .sg-diff .rd-add,#revision-other .rd-add,#revision-diff .rd-add{background:color-mix(in srgb,var(--success) 9%,var(--sidebar));
   color:color-mix(in srgb,var(--success) 75%,var(--foreground))}
 .sg-diff .rd-del,#revision-other .rd-del,#revision-diff .rd-del{background:color-mix(in srgb,var(--destructive) 8%,var(--sidebar));
@@ -216,3 +223,7 @@ body.lay-narrow #revision-view[data-format=source] #revision-source{flex:none;ov
 .review-change-pair [translate=no]{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
 .review-change-pair mark{color:inherit;background:color-mix(in srgb,var(--success) 18%,transparent)}
 .review-change-before mark{background:color-mix(in srgb,var(--destructive) 16%,transparent)}
+/* The same comparison in a review card, between what was said and what to do about it. */
+.card-changes{margin-top:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--muted);border-radius:var(--radius)}
+.card-changes>.review-change-pair:first-child{margin-top:0}
+.card-changes .review-change-detail{margin-left:calc(-1 * var(--space-2));color:var(--muted-foreground)}

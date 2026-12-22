@@ -1,12 +1,13 @@
-"""The note popover by the selection box (issue #192, variant A): desktop and mouse layouts only.
+"""The note popover by the selection box (issue #192, variant A).
 
-When a mouse drag ends, a popover anchors under the dashed box with the location, a note field, [자세히] and [저장]
-(docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모'). Its note field is the composer's note - one value both ways - and
-[저장] and Cmd/Ctrl+Enter take the existing save path, so the chip with its 6 s undo follows unchanged. [자세히] hands over
-to the full composer in the panel. Esc and a short click off the box cancel the selection as before; a press on the popover
-is a press inside the box. The popover flips above the box when there is no room below, shifts left at the right edge, and
-stays in the part of the PDF area nothing covers (never over the select mode's bar or the panel and its save row). Touch
-picks keep the composer alone.
+When a mouse drag ends, a popover anchors under the dashed box with the selection modes, the location, a note field,
+[자세히], [질문] and [핀 저장] (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모'). While it is open it holds the only note
+field on the screen (ADR-0078): the panel keeps showing the pin list. The text is the composer's note - one value both
+ways - and [핀 저장] and Cmd/Ctrl+Enter take the existing save path, so the chip with its 6 s undo follows unchanged.
+[자세히] hands over to the full composer in the panel. Esc and a short click off the box cancel the selection as before; a
+press on the popover is a press inside the box. The popover flips above the box when there is no room below, shifts left
+at the right edge, stays in the part of the PDF area nothing covers (never over the select mode's bar or the panel), and
+stays at the edge when the selection scrolls away.
 
 Typing '@' in its field offers the @-list of the composer's note (docs/handbook/viewer.md §@태그), beside the field and
 clear of its action row (in a short window cut to the room it has, and scrolling); a pick writes '@name ' there and
@@ -29,7 +30,7 @@ from urllib.parse import urlparse
 from limn.viewer.tests.test_viewer_search import PDF_READY, build_dir, put_build
 from limn.viewer.tests.test_viewer_selection_translation import PASSAGE_ENDPOINTS, selection_pdf, translator_script
 
-from helpers import extract_js_fn, ps, records, run_node
+from helpers import add_pin, extract_js_fn, ps, records, run_node
 from helpers_access import ALICE, BOB, CAROL, actor
 from helpers_browser import BrowserBase, caret_to_start, fonts_ready, line_to_end, nothing_follows, settle
 
@@ -52,7 +53,7 @@ ALIGN = """() => {const p = document.querySelector('#sel-pop'), b = e => e.getBo
   const loc = p.querySelector('.sp-loc'), close = p.querySelector('[data-act=cancel]'), f = p.querySelector('textarea');
   const more = p.querySelector('[data-act=pop-more]'), save = p.querySelector('[data-act=pop-save]');
   const label = e => ink(e.querySelector('.lbl') || e);
-  return {pop: b(p), loc: ink(loc), close: b(close), icon: b(close.querySelector('svg')), field: b(f), more: b(more), moreText: label(more),
+  return {pop: b(p), modes: b(p.querySelector('#pick-tools')), loc: ink(loc), close: b(close), icon: b(close.querySelector('svg')), field: b(f), more: b(more), moreText: label(more),
     save: b(save), saveText: label(save), pad: parseFloat(getComputedStyle(p).paddingLeft)};}"""
 
 
@@ -106,10 +107,20 @@ class PopoverLogic(unittest.TestCase):
         got = self.place([100, 20, 300, 790], [0, 0, 1000, 800])
         self.assertEqual((got["top"], got["side"]), (652, "below"))
 
-    def test_a_box_off_the_area_hides_the_popover(self):
-        """Scrolled off the free area (above it or below it), the box has no popover to anchor."""
-        self.assertFalse(self.place([100, -200, 300, -10], [0, 50, 1000, 800])["shown"])
-        self.assertFalse(self.place([100, 810, 300, 900], [0, 0, 1000, 800])["shown"])
+    def test_a_box_off_the_area_leaves_the_popover_at_the_edge_it_went_over(self):
+        """Scrolled off the free area, above it, below it or far to a side: the popover is whole inside it, by that edge,
+        and says that its box is not in view."""
+        for box, left, top in (
+            ([100, -200, 300, -10], 100, 58),
+            ([100, 810, 300, 900], 100, 652),
+            ([100, 2000, 300, 2100], 100, 652),
+            ([1400, 100, 1500, 140], 672, 148),
+            ([-900, 100, -800, 140], 8, 148),
+        ):
+            with self.subTest(box=box):
+                got = self.place(box, [0, 50, 1000, 800])
+                self.assertEqual((got["left"], got["top"]), (left, top))
+                self.assertEqual(got["shown"], box[3] > 50 and box[1] < 800)
 
     def span(self, pieces, area):
         """shownSpan for pieces and an area given as [left, top, right, bottom]; None when no piece is in the area."""
@@ -165,7 +176,7 @@ class PopoverLogic(unittest.TestCase):
         self.assertEqual(json.loads(run_node(js)), [])
 
     def test_a_list_too_tall_for_every_spot_is_cut_to_the_roomiest(self):
-        """A 400px window, the field at 180-240 and [자세히][저장] at 248-272, a 226px list: no spot holds it, and
+        """A 400px window, the field at 180-240 and [자세히][핀 저장] at 248-272, a 226px list: no spot holds it, and
         mentionTop's last resort (170) would cover the field and the whole row. The list goes above the field instead,
         cut to the 172px there. With the field near the top of a 380px window it goes below the row, cut to the 224px
         left; a list that fits takes mentionTop's spot, uncut."""
@@ -204,6 +215,11 @@ class PopoverLogic(unittest.TestCase):
             ]
         )
         self.assertEqual(json.loads(run_node(js)), [])
+
+
+# Holds the pick's answer back until window.releasePick() runs: the place of the selection is still being found.
+HOLD_PICK = """() => {const whole = window.fetch; window.fetch = (...call) => String(call[0]).includes('/api/pick')
+  ? new Promise(resolve => {window.releasePick = () => resolve(whole(...call));}) : whole(...call);}"""
 
 
 class PopoverDrag:
@@ -264,17 +280,97 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                 self.assertEqual(style["accent"], "none")
 
     def test_the_note_is_one_value_with_the_composer_both_ways(self):
-        """Typing in the popover writes the composer's note (and its draft); typing in the composer shows in the popover."""
+        """Typing in the popover writes the composer's note (and its draft); a change of the composer's note shows in the
+        popover."""
         page = self.open(0, **DESK)
         self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
         page.keyboard.type("문장을 나눠 주세요")
         self.assertEqual(page.evaluate(GEOMETRY)["note"], "문장을 나눠 주세요")
-        page.locator("#note").fill("다르게 고친 메모")
+        page.evaluate(
+            "() => {const n = document.querySelector('#note'); n.value = '다르게 고친 메모'; n.dispatchEvent(new Event('input'));}"
+        )
         g = page.evaluate(GEOMETRY)
         self.assertEqual((g["field"], g["note"]), ("다르게 고친 메모", "다르게 고친 메모"))
 
+    def test_the_popover_is_the_only_note_field_and_the_panel_keeps_the_pin_list(self):
+        """While a note is written by the selection the panel shows the pins, with neither a second field nor a second save
+        button; [자세히] turns the panel into the composer, and the end of the selection gives the list back."""
+        add_pin({"file": str(self.main), "page": 1, "lo": 12, "hi": 12, "note": "읽을 핀"}, actor(ALICE))
+        shown = """() => [...document.querySelectorAll('textarea,#btn-save,[data-act=pop-save]')].filter(e => e.checkVisibility()
+          && getComputedStyle(e).visibility !== 'hidden').map(e => e.id || e.dataset.act || e.className)"""
+        page = self.open(1, **DESK)
+        card = page.locator("#pins .pin").first
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        self.assertEqual(sorted(page.evaluate(shown)), ["pop-save", "sp-note"])
+        self.assertTrue(card.is_visible())
+        page.click("#sel-pop [data-act=pop-more]")
+        settle(page)
+        self.assertEqual(sorted(page.evaluate(shown)), ["btn-save", "note"])
+        page.keyboard.press("Escape")
+        page.wait_for_function(NO_SELECTION, timeout=5000)
+        self.assertEqual(page.evaluate(shown), [])
+        self.assertTrue(card.is_visible())
+
+    def test_it_stays_at_the_edge_when_the_selection_scrolls_away_and_comes_back_to_it(self):
+        """Reading another page while writing: the field stays whole in the PDF area, keeps its focus and text, takes what
+        is typed on, and stands by the selection again once that is back."""
+        page = self.open(0, **DESK)
+        before = self.drag_on(page, 0.3, 0.1, 0.6, 0.14)["pop"]
+        page.keyboard.type("앞 ")
+        for scroll, edge in ((1e6, "top"), (0, None)):
+            page.evaluate("y => {document.querySelector('#left').scrollTop = y;}", scroll)
+            settle(page)
+            g = page.evaluate(GEOMETRY)
+            self.assertIsNotNone(g["pop"], scroll)
+            self.assertTrue(inside(g["pop"], g["area"]), g)
+            page.keyboard.type("뒤")
+            if edge:
+                self.assertFalse(overlaps(g["box"], g["area"]))
+                self.assertAlmostEqual(g["pop"]["top"], g["area"]["top"] + 8, delta=1)
+        self.assertEqual(g["pop"], before)
+        self.assertEqual(page.input_value("#sel-pop textarea"), "앞 뒤뒤")
+
+    def test_question_turns_the_pin_into_a_question_and_keeps_the_caret_in_the_note(self):
+        """[질문] is a toggle: pressed, the pin is saved as a question; pressed again, as a request. The mouse goes back to
+        the note, the keyboard stays on the button."""
+        for presses, kind in ((1, "question"), (2, "fix")):
+            with self.subTest(presses=presses):
+                page = self.open(0, **DESK)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                button = page.locator("#sel-pop").get_by_role("button", name="질문", exact=True)
+                for n in range(presses):
+                    button.click()
+                    self.assertEqual(button.get_attribute("aria-pressed"), str(n % 2 == 0).lower())
+                page.keyboard.type("표본이 몇인가요 %d" % presses)
+                self.assertEqual(page.input_value("#sel-pop textarea"), "표본이 몇인가요 %d" % presses)
+                page.keyboard.press("Control+Enter")
+                page.wait_for_function(NO_SELECTION, timeout=5000)
+                saved = [r for r in records(ps.APP.snapshot_pins()) if r.get("note") == "표본이 몇인가요 %d" % presses]
+                self.assertEqual([r.get("kind_req") or "fix" for r in saved], [kind])
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        button = page.locator("#sel-pop").get_by_role("button", name="질문", exact=True)
+        button.focus()
+        page.keyboard.press("Space")
+        self.assertEqual(button.get_attribute("aria-pressed"), "true")
+        self.assertTrue(button.evaluate("b => b === document.activeElement"))
+
+    def test_a_description_in_the_action_row_opens_under_it_clear_of_the_note(self):
+        """The box that explains a button of the row stands under the button, not over the text being written."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        for act in ("pop-more", "pop-question", "pop-save"):
+            with self.subTest(act=act):
+                button = page.locator("#sel-pop [data-act=%s]" % act)
+                button.hover()
+                page.wait_for_selector("#tip:popover-open", timeout=5000)
+                tip, row = page.locator("#tip").bounding_box(), button.bounding_box()
+                self.assertGreaterEqual(tip["y"], row["y"] + row["height"])
+                page.mouse.move(5, 5)
+                page.wait_for_selector("#tip:popover-open", state="hidden", timeout=5000)
+
     def test_save_in_the_popover_saves_the_pin_with_the_chip_and_its_undo(self):
-        """[저장] is [핀 저장]: the pin is stored with the note, the popover goes with the selection, the mark's chip offers
+        """The pin is stored with the note, the popover goes with the selection, the mark's chip offers
         [되돌리기], and the undo drops the pin and brings the selection and note back."""
         page = self.open(0, **DESK)
         self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
@@ -291,6 +387,195 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         settle(page)
         self.assertEqual(page.evaluate("document.querySelector('#note').value"), "팝오버에서 저장")
         self.assertEqual([r for r in records(ps.APP.snapshot_pins()) if r.get("note") == "팝오버에서 저장"], [])
+
+    def test_a_failed_save_from_the_popover_is_said_and_keeps_the_note(self):
+        """The server refuses the save: the popover stays with the note, and the status line says so, since the panel shows
+        the pin list. The next press saves the pin."""
+        for name, device in (("desktop", DESK), ("mid", MOUSE_MID)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                page.keyboard.type("단위를 적어 주세요")
+                page.route("**/api/pin", lambda route: route.fulfill(status=429, json={"error": "잠시 뒤에"}), times=1)
+                page.click("#sel-pop [data-act=pop-save]")
+                page.wait_for_function("!COMPOSE.saving", timeout=5000)
+                settle(page)
+                self.assertIn("저장", page.locator("#status .st-tx").inner_text())
+                self.assertEqual(page.input_value("#sel-pop textarea"), "단위를 적어 주세요")
+                before = len(ps.APP.snapshot_pins())
+                page.click("#sel-pop [data-act=pop-save]")
+                page.wait_for_function(NO_SELECTION, timeout=5000)
+                self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                page.context.close()
+
+    def test_the_servers_reason_for_a_failed_save_stays_until_the_save_or_the_note_ends(self):
+        """A 500 that says why keeps its words on the status line: the answer that no pin came of it does not replace them
+        with an unreachable server. The save that goes through ends the message, and so does giving the note up; the dot
+        it put on the closed panel's button goes with it."""
+        dotted = "document.body.classList.contains('dot-side')"
+        for end in ("save", "discard"):
+            with self.subTest(end=end):
+                page = self.open(0, **DESK)
+                page.evaluate("setSide(false)")
+                settle(page)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                page.keyboard.type("이유를 남길 메모")
+                page.route(
+                    "**/api/pin",
+                    lambda route: route.fulfill(status=500, json={"error": "디스크가 찼습니다"}),
+                    times=1,
+                )
+                page.click("#sel-pop [data-act=pop-save]")
+                page.wait_for_function("!COMPOSE.saving", timeout=8000)
+                settle(page)
+                self.assertIn("디스크가 찼습니다", page.locator("#status .st-tx").inner_text())
+                self.assertTrue(page.evaluate(dotted))
+                if end == "save":
+                    page.click("#sel-pop [data-act=pop-save]")
+                else:
+                    page.locator("#sel-pop").get_by_role("button", name="선택 취소").click()
+                page.wait_for_function(NO_SELECTION, timeout=8000)
+                settle(page)
+                self.assertFalse(page.evaluate("[...NOTICES.values()].some(notice => notice.save)"))
+                self.assertFalse(page.evaluate(dotted))
+                page.context.close()
+
+    def test_another_pins_save_does_not_take_a_failed_saves_reason_away(self):
+        """A pin queued while cut off goes through by the same request the note was refused by, once while the server is
+        asked whether the refused pin came of it and once after: the note is still there, and so is its reason."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        page.keyboard.type("아직 저장되지 않은 메모")
+        page.evaluate("""() => {const whole = window.fetch; window.fetch = async (url, init) => {
+          if (!String(url).endsWith('/api/pin')) return whole(url, init);
+          const answer = (status, body) => new Response(JSON.stringify(body), {status}), body = JSON.parse(init.body);
+          if (body.note === '쌓인 핀') return answer(200, {id: 990001});
+          if (!body.replay_only) return answer(500, {error: '디스크가 찼습니다'});
+          await window.sendQueued();
+          return answer(409, {error: '그 키의 핀이 없습니다', reason: 'idem_unknown'});
+        }; window.sendQueued = () => api('POST /api/pin', {body: {note: '쌓인 핀'}, what: '핀 저장', silent: true});}""")
+        page.click("#sel-pop [data-act=pop-save]")
+        page.wait_for_function("!COMPOSE.saving", timeout=8000)
+        for order in ("while asked", "after"):
+            with self.subTest(order=order):
+                settle(page)
+                self.assertIn("디스크가 찼습니다", page.locator("#status .st-tx").inner_text(timeout=3000))
+                self.assertEqual(page.input_value("#sel-pop textarea"), "아직 저장되지 않은 메모")
+                page.evaluate("window.sendQueued()")
+
+    def test_each_failed_save_says_its_own_reason(self):
+        """The server refuses a press with a reason, a full queue refuses the next one that timed out, the server refuses
+        again in the same words, and the connection drops: the message on show is each time the last press's, in the
+        popover and in the panel's composer. The same reason twice in a row is one message, not said again."""
+        newest = "Math.max(...[...NOTICES.values()].filter(notice => notice.save).map(notice => notice.n))"
+        refused, full, lost = "디스크가 찼습니다", "쌓아 둘 수 있는 핀은", "서버에 닿지 않습니다"
+        answers = {
+            refused: lambda route: route.fulfill(status=500, json={"error": refused}),
+            full: lambda route: None,  # no answer: the request runs out its wait
+            lost: lambda route: route.abort(),
+        }
+        for surface, press, said in (
+            ("popover", "#sel-pop [data-act=pop-save]", "#status .st-tx"),
+            ("panel", "#btn-save", "#c-actions .nt-banner"),
+        ):
+            with self.subTest(surface=surface):
+                page = self.open(0, **DESK)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                page.keyboard.type("다시 누를 메모")
+                if surface == "panel":
+                    page.click("#sel-pop [data-act=pop-more]")
+                page.evaluate("() => {API_WAIT.SAVE=400;OFF.n=OFF_MAX;}")
+                before = None
+                for step, reason in enumerate((refused, refused, full, full, refused, full, lost)):
+                    page.unroute("**/api/pin")
+                    page.route("**/api/pin", answers[reason])
+                    page.click(press)
+                    page.wait_for_function("!COMPOSE.saving", timeout=8000)
+                    settle(page)
+                    self.assertIn(reason, page.locator(said).inner_text(), step)
+                    said_as = page.evaluate(newest)
+                    if before and before[0] == reason:
+                        self.assertEqual(said_as, before[1], step)
+                    before = (reason, said_as)
+                self.assertEqual(page.input_value("#note"), "다시 누를 메모")
+                page.context.close()
+
+    def test_a_save_pressed_before_the_place_is_found_shows_that_it_waits(self):
+        """[핀 저장] pressed while the pick runs reads as waiting on the popover's own button and saves once the place comes;
+        a second press takes the wait back."""
+        for name, device in (("desktop", DESK), ("phone", PHONE)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                page.evaluate(HOLD_PICK)
+                page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
+                page.wait_for_function("typeof window.releasePick==='function'&&COMPOSE.picking", timeout=5000)
+                page.locator("#sel-pop textarea").fill("기다리는 메모")
+                save = page.locator("#sel-pop [data-act=pop-save]")
+                label = save.inner_text()
+                save.click()
+                self.assertEqual(save.inner_text().strip(), "저장 대기")
+                self.assertTrue(page.evaluate("() => {const p=$('#sel-pop'); return p.scrollWidth<=p.clientWidth;}"))
+                save.click()
+                self.assertEqual((save.inner_text(), page.evaluate("COMPOSE.pendingSave")), (label, False))
+                save.click()
+                before = len(ps.APP.snapshot_pins())
+                page.evaluate("window.releasePick()")
+                page.wait_for_function(NO_SELECTION, timeout=8000)
+                self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                self.assertEqual(save.text_content().strip(), label.strip())
+                page.context.close()
+
+    def test_the_note_waits_with_its_selection_while_the_changes_are_read(self):
+        """[변경사항] covers the manuscript: the popover is not drawn over it, resized or not, and is back by its selection
+        with the note when the manuscript is."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        page.keyboard.type("이어 쓸 메모")
+        before = page.evaluate(GEOMETRY)["pop"]
+        page.evaluate("setViewMode('revisions')")
+        page.wait_for_selector("body.revision-open", timeout=5000)
+        settle(page)
+        self.assertIsNone(page.evaluate(GEOMETRY)["pop"])
+        page.set_viewport_size({"width": 1390, "height": 850})
+        settle(page)
+        self.assertIsNone(page.evaluate(GEOMETRY)["pop"])
+        page.set_viewport_size(DESK["viewport"])
+        page.evaluate("setViewMode('manuscript')")
+        page.wait_for_function("!document.body.classList.contains('revision-open')", timeout=5000)
+        settle(page)
+        g = page.evaluate(GEOMETRY)
+        self.assertEqual((g["pop"], g["field"]), (before, "이어 쓸 메모"))
+
+    def test_esc_in_the_changes_returns_to_the_note_instead_of_discarding_it(self):
+        """The popover is out of sight while the changes are read, so Esc closes the changes, the thing on top: the note is
+        back by its selection, whether or not its place was found, and a touch screen's select mode is as it was. The
+        next Esc is the note's own."""
+        for found, device in ((True, DESK), (False, DESK), (True, PHONE)):
+            with self.subTest(found=found, width=device["viewport"]["width"]):
+                page = self.open(0, **device)
+                if not found:
+                    page.evaluate(HOLD_PICK)
+                if device is PHONE:
+                    page.evaluate("setSelectMode(true)")
+                selecting = page.evaluate("SELMODE")
+                page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
+                page.wait_for_function(
+                    "!!COMPOSE.current" if found else "typeof window.releasePick==='function'&&COMPOSE.picking",
+                    timeout=8000,
+                )
+                page.locator("#sel-pop textarea").fill("읽고 이어 쓸 메모")
+                page.evaluate("setViewMode('revisions')")
+                page.wait_for_selector("body.revision-open", timeout=5000)
+                settle(page)
+                page.keyboard.press("Escape")
+                page.wait_for_function("!document.body.classList.contains('revision-open')", timeout=5000)
+                settle(page)
+                self.assertTrue(page.is_visible("#sel-pop"))
+                self.assertEqual(page.input_value("#sel-pop textarea"), "읽고 이어 쓸 메모")
+                self.assertEqual(page.evaluate("SELMODE"), selecting)
+                page.keyboard.press("Escape")
+                page.wait_for_function(NO_SELECTION, timeout=5000)
+                page.context.close()
 
     def test_ctrl_enter_in_the_popover_saves_like_the_composer(self):
         """Ctrl+Enter in the popover's field is the composer's ⌘/Ctrl+Enter: one pin with the typed note."""
@@ -384,8 +669,8 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         self.assertGreaterEqual(g["pop"]["top"], g["bar"]["bottom"] + 8 - 0.5)
 
     def test_the_dragged_text_stays_in_the_panel_and_out_of_the_popover(self):
-        """A drag with text: the composer's quote line (#185) shows it under the location line while the popover, right
-        under the box that holds that text, shows only the location; neither covers the other."""
+        """A drag with text: the popover, right under the box that holds that text, shows only the location. The composer
+        that [자세히] opens shows the text on its quote line (#185)."""
         self.PICK = {"quote": "Each meter reports hourly load, outdoor temperature and a calendar index."}
         page = self.open(0, **DESK)
         g = self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
@@ -396,12 +681,12 @@ class SelectionPopover(PopoverDrag, BrowserBase):
             " document.querySelector('#sel-pop').textContent.includes('Each meter')]"
         )
         self.assertEqual(got, [False, self.PICK["quote"], 0, False])
-        q = page.locator("#c-quote").bounding_box()
-        line = {"left": q["x"], "top": q["y"], "right": q["x"] + q["width"], "bottom": q["y"] + q["height"]}
-        self.assertFalse(overlaps(g["pop"], line))
+        page.click("#sel-pop [data-act=pop-more]")
+        self.assertTrue(page.locator("#c-quote").is_visible())
 
     def test_long_translation_keeps_the_note_and_pick_modes_clickable_in_landscape(self):
-        """The left edge of the note must accept a click, even when the mode buttons cannot fit above or below it."""
+        """In a short window the translation gives way: the note and the modes in the popover's head stay pressable, and
+        the popover stays in the PDF area."""
         from playwright.sync_api import expect
 
         doc = ps.APP.docs[0]
@@ -432,7 +717,6 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                 tools = page.locator("#pick-tools")
                 bounds = tools.evaluate("el => el.getBoundingClientRect()")
                 geometry = page.evaluate(GEOMETRY)
-                self.assertFalse(overlaps(bounds, geometry["pop"]))
                 self.assertTrue(inside(bounds, geometry["area"]))
                 self.assertTrue(inside(geometry["pop"], geometry["area"]))
                 result.hover()
@@ -452,7 +736,7 @@ class SelectionPopover(PopoverDrag, BrowserBase):
 
     def test_its_edges_and_text_centres_line_up_within_half_a_pixel(self):
         """Light and dark, Korean: the location's ink, the field's box and [자세히]'s ink share the left edge at the padding;
-        [저장], the field and cancel share the right edge; each row's text centres agree; the hits are 24px or more."""
+        [핀 저장], the field and cancel share the right edge; each row's text centres agree; the hits are 24px or more."""
         for theme in ("light", "dark"):
             with self.subTest(theme=theme):
                 page = self.open(0, **DESK)
@@ -463,7 +747,7 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                 left = a["pop"]["left"] + a["pad"]
                 right = a["pop"]["right"] - a["pad"]
                 for what, x in (
-                    ("loc", a["loc"]["left"]),
+                    ("location", a["loc"]["left"]),
                     ("field", a["field"]["left"]),
                     ("more", a["moreText"]["left"]),
                 ):
@@ -489,7 +773,7 @@ class SelectionPopover(PopoverDrag, BrowserBase):
             "[...document.querySelectorAll('#sel-pop .sp-acts [data-act]:not([hidden])')].map(b=>b.textContent.trim())"
             ".concat([document.querySelector('#sel-pop textarea').placeholder])"
         )
-        self.assertEqual(texts[:2], ["Details", "Save"])
+        self.assertEqual(texts[:3], ["Details", "Question", "Save pin"])
         self.assertEqual(page.get_attribute("#sel-pop [data-act=cancel]", "aria-label"), "Cancel selection")
         self.assertNotRegex(" ".join(texts), "[가-힣]")
 
@@ -505,7 +789,11 @@ CREW = [
 ]
 # The @-list as drawn, the field it stands by (the popover's or the panel's) and that field's action row, and the
 # composer's note: its text, the hints a save sends (mentionHints) and its tags, the preview line and the assignee row.
-MENTIONS = """() => {const r = e => {if (!e || !e.getClientRects().length || getComputedStyle(e).visibility === 'hidden')
+# The panel's own note and line stay hidden while the popover holds the note, so the line is read word by word from its
+# text nodes and not from the layout.
+MENTIONS = """() => {const words = function*(e) {const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) {const t = w.currentNode.data.trim().replace(/\\s+/g, ' '); if (t) yield t;}};
+  const r = e => {if (!e || !e.getClientRects().length || getComputedStyle(e).visibility === 'hidden')
     return null; const b = e.getBoundingClientRect(); return {left: b.left, top: b.top, right: b.right, bottom: b.bottom};};
   const q = s => document.querySelector(s), list = q('#mention-pop'), f = q('#sel-pop textarea'), n = q('#note');
   const box = q('#note-mentions'), row = q('#c-assign [aria-checked=true]');
@@ -513,7 +801,7 @@ MENTIONS = """() => {const r = e => {if (!e || !e.getClientRects().length || get
     field: f.value, fieldBox: r(f), acts: r(q('#sel-pop .sp-acts')), caret: f.selectionStart, inField: document.activeElement === f,
     note: n.value, noteBox: r(n), saveRow: r(q('#c-actions')), inNote: document.activeElement === n,
     hints: mentionHints(n), tags: (n._tags || []).map(t => [t.login, t.at]),
-    line: box.hidden ? '' : box.innerText.replace(/\\s+/g, ' ').trim(), assignee: row ? row.dataset.v : null,
+    line: box.hidden ? '' : [...words(box)].join(' '), assignee: row ? row.dataset.v : null,
     view: {left: 0, top: 0, right: innerWidth, bottom: innerHeight}};}"""
 
 
@@ -524,7 +812,7 @@ def inside(a, b):
 
 class PopoverMentions(PopoverDrag, BrowserBase):
     """The @-list in the popover's field as Alice, with Bob and Carol known: '@' there offers the people the composer's
-    note offers, with the same keys and clicks, beside the field and never over [자세히]/[저장] or off the window; a
+    note offers, with the same keys and clicks, beside the field and never over [자세히]/[핀 저장] or off the window; a
     pick writes '@name ' in the field and keeps its hint on the composer's note, so the panel's line, row and draft
     follow and a save from the popover sends it, and a pick in the panel's note shows in the field at once. The list
     follows the caret in either field. The composer in the panel keeps its own list. Every POST /api/pin body is
@@ -630,7 +918,7 @@ class PopoverMentions(PopoverDrag, BrowserBase):
         self.assertEqual((m["line"], m["assignee"]), ("담당 Bob Park 알림 Carol Lee", B))
 
     def test_a_save_from_the_popover_sends_the_picked_hint(self):
-        """Two Sam Jungs, sam2 picked in the popover: [저장] and Ctrl+Enter both send her hint, and the server, which
+        """Two Sam Jungs, sam2 picked in the popover: [핀 저장] and Ctrl+Enter both send her hint, and the server, which
         cannot tell the two apart from the text, stores the pin as sam2's."""
         for person in (SAM1, SAM2):
             ps.APP.people_directory.record(actor(person))
@@ -660,7 +948,7 @@ class PopoverMentions(PopoverDrag, BrowserBase):
 
     def test_the_list_stays_clear_of_the_action_row_and_inside_the_window(self):
         """Six rows, the popover near the area's top (no room above its field), in the middle, near the foot (above the
-        box) and at the right edge: the list never covers [자세히]/[저장] and stays in the window, by the field. When
+        box) and at the right edge: the list never covers [자세히]/[핀 저장] and stays in the window, by the field. When
         the PDF scrolls the popover moves and the list goes with it; when the box leaves the area the list goes too."""
         for person in CREW:
             ps.APP.people_directory.record(actor(person))
@@ -689,12 +977,15 @@ class PopoverMentions(PopoverDrag, BrowserBase):
         self.assertFalse(overlaps(s["list"], s["acts"]))
         page.evaluate("document.querySelector('#left').scrollTop+=2000")
         settle(page)
-        self.assertIsNone(page.evaluate(GEOMETRY)["pop"])
-        self.assertIsNone(page.evaluate(MENTIONS)["list"])
+        s = page.evaluate(MENTIONS)
+        self.assertIsNotNone(page.evaluate(GEOMETRY)["pop"])
+        self.assertFalse(overlaps(s["list"], s["acts"]), s)
+        self.assertFalse(overlaps(s["list"], s["fieldBox"]), s)
+        self.assertTrue(inside(s["list"], s["view"]), s)
 
     def test_in_a_short_window_the_list_is_cut_beside_the_action_row_and_scrolls(self):
         """A window 420px tall, the popover near the area's top: no spot by the field holds six rows, so the list takes
-        the roomiest one, cut to it - off the field and [자세히]/[저장], inside the window - and scrolls. It used to
+        the roomiest one, cut to it - off the field and [자세히]/[핀 저장], inside the window - and scrolls. It used to
         drop over the field and the whole action row. ArrowUp to the last row scrolls that row into view, the wheel
         scrolls the list, and Enter picks the row."""
         for person in CREW:
@@ -741,7 +1032,7 @@ class PopoverMentions(PopoverDrag, BrowserBase):
 
     def test_tags_follow_edits_from_either_field(self):
         """Bob picked in the popover, then words typed before his tag there: the note's tag moves with them and keeps
-        his hint. Two letters of his name deleted in the panel's note then drop it, and the popover shows that text."""
+        his hint. [자세히] hands the note to the panel, where two letters of his name deleted drop it."""
         page = self.popover()
         self.typed(page, "@Bo")
         page.keyboard.press("Enter")
@@ -751,38 +1042,37 @@ class PopoverMentions(PopoverDrag, BrowserBase):
         settle(page)
         m = page.evaluate(MENTIONS)
         self.assertEqual((m["note"], m["hints"], m["tags"]), ("먼저 @Bob Park ", [B], [[B, 3]]))
-        page.click("#note")
+        page.click("#sel-pop [data-act=pop-more]")
+        settle(page)
+        self.assertEqual(page.evaluate(MENTIONS)["hints"], [B])
         page.keyboard.press("End")
         page.keyboard.press("Backspace")
         page.keyboard.press("Backspace")
         settle(page)
         m = page.evaluate(MENTIONS)
-        self.assertEqual((m["note"], m["field"], m["hints"]), ("먼저 @Bob Par", "먼저 @Bob Par", []))
+        self.assertEqual((m["note"], m["hints"]), ("먼저 @Bob Par", []))
 
-    def test_a_pick_in_the_panel_shows_in_the_open_popover(self):
-        """The popover open, 'x ' typed in it, then Bob picked with Enter in the panel's note: the popover's field shows
-        the note's text at once, as typing in the panel does (it used to keep 'x @Bo' until it took the focus). Words
-        typed on in the popover keep his hint and tag on the note, and [저장] sends them."""
+    def test_a_tag_picked_in_the_popover_goes_on_in_the_panel(self):
+        """'x ' typed and Bob picked with Enter in the popover, then [자세히]: the panel's note has the same text, hint
+        and tag, words typed on there keep them, and [핀 저장] sends them."""
         page = self.popover()
         page.keyboard.type("x ")
-        page.click("#note")
-        page.keyboard.press("End")
-        self.assertTrue(self.typed(page, "@Bo")["inNote"])
+        self.assertTrue(self.typed(page, "@Bo")["inField"])
         page.keyboard.press("Enter")
         settle(page)
+        page.click("#sel-pop [data-act=pop-more]")
+        settle(page)
         m = page.evaluate(MENTIONS)
-        self.assertIsNotNone(page.evaluate(GEOMETRY)["pop"])
-        self.assertEqual(
-            (m["field"], m["note"], m["hints"], m["tags"]), ("x @Bob Park ", "x @Bob Park ", [B], [[B, 2]])
-        )
-        page.click("#sel-pop textarea")
+        self.assertIsNone(page.evaluate(GEOMETRY)["pop"])
+        self.assertTrue(m["inNote"])
+        self.assertEqual((m["note"], m["hints"], m["tags"]), ("x @Bob Park ", [B], [[B, 2]]))
         page.keyboard.press("End")
         page.keyboard.type("봐 주세요")
         settle(page)
         m = page.evaluate(MENTIONS)
         text = "x @Bob Park 봐 주세요"
-        self.assertEqual((m["field"], m["note"], m["hints"], m["tags"]), (text, text, [B], [[B, 2]]))
-        page.click("#sel-pop [data-act=pop-save]")
+        self.assertEqual((m["note"], m["hints"], m["tags"]), (text, [B], [[B, 2]]))
+        page.click("#btn-save")
         page.wait_for_selector(".mark .nt-chip", timeout=8000)
         settle(page)
         self.assertEqual((self.sent[-1]["note"], self.sent[-1].get("mentions")), (text, [B]))

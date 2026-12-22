@@ -31,6 +31,10 @@ function saveButtonLabel() {
     ? html`${label}`
     : html`${label} <span class="kh">${IS_MAC ? '⌘ Enter' : 'Ctrl+Enter'}</span>`;
 }
+/** The note popover's own [핀 저장]. */
+function popoverSaveButtons() {
+  return findAll(document, '[data-act="pop-save"]', HTMLButtonElement);
+}
 // docs/handbook/viewer.md §패널 정리 (드래그 직후 저장): [핀 저장] pressed right after a drag, before the pick has
 // answered, finds no COMPOSE.current to save, so the press is queued and the save runs once the pick succeeds - the
 // note is read from #note at that moment, with whatever was typed meanwhile. A failed pick or a cancelled selection
@@ -45,6 +49,14 @@ function togglePendingSave() {
   const button = $('#btn-save');
   button.dataset.pending = '1';
   setHtml(button, html`${translate('위치 찾는 중… 저장 대기')} <span class="spin" aria-hidden="true"></span>`);
+  // The popover's head already says that the place is being found.
+  popoverSaveButtons().forEach((save) => {
+    save.dataset.pending = '1';
+    setHtml(
+      save,
+      html`<span class="lbl">${translate('저장 대기')}</span> <span class="spin" aria-hidden="true"></span>`,
+    );
+  });
 }
 function clearPendingSave() {
   if (!COMPOSE.pendingSave) return;
@@ -52,6 +64,10 @@ function clearPendingSave() {
   const button = $('#btn-save');
   delete button.dataset.pending;
   setHtml(button, saveButtonLabel());
+  popoverSaveButtons().forEach((save) => {
+    delete save.dataset.pending;
+    setHtml(save, html`<span class="lbl">${translate('핀 저장')}</span>`);
+  });
 }
 
 export { clearPendingSave, togglePendingSave, saveButtonLabel, syncComposeSaveButtons };

@@ -46,7 +46,9 @@ class TypstBrowser(BrowserBase):
             page.mouse.up()
         result = picked.value.json()
         self.assertEqual((result["via"], result["file"], result["lo"], result["hi"]), ("typst", str(part), 2, 2))
-        page.locator("#note").fill("Specify the sensor.")
+        page.locator("#sel-pop textarea").fill("Specify the sensor.")
+        page.locator("#sel-pop [data-act=pop-more]").click()  # the suggestion is in the panel, with the note kept
+        expect(page.locator("#note")).to_have_value("Specify the sensor.")
         page.locator("#c-sg-tg").click()
         proposal = page.locator("#c-sg-text")
         expect(proposal).to_have_value("The measured temperature.")

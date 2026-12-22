@@ -127,7 +127,6 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 #update-panel a{color:var(--primary);margin-right:auto;font-size:var(--text-sm);display:inline-flex;align-items:center;min-height:var(--hit)}
 #update-panel button{font-size:var(--text-base);padding-inline:var(--space-2)}
 #more .more-foot button{gap:var(--space-1)}
-#more .more-foot [data-act=help] .ic{transform:translateY(var(--help-chev,0px))}   /* on [도움말]'s ink centre (footInk) */
 @media (hover:hover){#more .seg button:not(.on):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 @media (pointer:coarse){
 
@@ -181,7 +180,8 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   .rg-cap .loc::after{content:'';position:absolute;left:50%;top:50%;width:max(100%,var(--hit));height:var(--hit);transform:translate(-50%,-50%)}
   .pin .go-all{min-height:var(--hit)}
   .pin .head .b-fold{position:relative}   /* above the preview line that the head's -6px margin lets overlap its bottom (it answered 44x38) */
-  .mark button.mark-jump,.sel i{width:var(--pin-badge-size);height:var(--pin-badge-size);left:-28px;font-size:var(--text-base)}
+  .sel i{width:var(--pin-badge-size);height:var(--pin-badge-size);left:-28px;font-size:var(--text-base)}
+  .mark button.mark-jump::after{--reach-out:calc((var(--mark-hit) - var(--mark-badge)) / 2);--reach-in:var(--reach-out)}
   #tip{max-width:min(300px,calc(100vw - 16px))}
   #more .m-c .btn-icon{width:var(--control-h-lg);min-width:var(--control-h-lg);height:var(--control-h-lg);min-height:0}   /* icons drawn at 36px, 8px apart: their 44px hits (.hit) meet */
   #more #m-actual{height:var(--control-h-lg);min-height:0}   /* drawn as tall as the icons beside it, answering 44px (.hit) */
@@ -433,6 +433,7 @@ body.compact #list{overflow:visible;padding-bottom:calc(var(--space-5) + env(saf
    name, an archive row's icon and text - starts on --ink. They were spread over 8, 12, 13, 16 and 25px (UX audit P8). */
 body.compact :is(#bar2,#build-err,#banner,#composer,#list){padding-left:var(--edge);padding-right:var(--edge)}
 body.compact .sec-head{margin-left:calc(-1 * var(--edge));margin-right:calc(-1 * var(--edge));padding-left:var(--ink);padding-right:var(--edge)}
+body.compact #list-tools{margin-inline:calc(-1 * var(--edge));padding-inline:var(--edge)}
 body.compact .arc-row{padding-left:var(--space-3)}
 /* The bottom action row (docs/handbook/viewer.md §패널 정리 동작 줄): in compact, #right is the scroll box and a flex column whose
    bottom is the screen's (the sheet's bottom: var(--kb)) or the panel's, on the action row. The save row is stuck to that bottom
@@ -561,8 +562,7 @@ body.lay-mid #right>#sheet-tabs{position:sticky;top:var(--space-2);z-index:3;mar
 #list:not([data-section="open"]) :is(#empty,#sec-queue,#sec-lag),
 #list:not([data-section="review"]) #sec-review,
 #list:not([data-section="done"]) #sec-done,
-body.lay-narrow #list #sec-open>.sec-head:not(:has(> :not(.sec-tg,.sp,.sec,[hidden]))),
-#list :is(#sec-review,#sec-done)>.sec-head:not(:has(> :not(.sec-tg,.sp,[hidden]))){display:none}
+#list :is(#sec-open,#sec-review,#sec-done)>.sec-head:not(:has(> :not(.sec-tg,.sp,[hidden]))){display:none}
 #sheet-empty{padding:var(--space-4);text-align:center}
 body.lay-narrow #bar1{padding-top:var(--space-3);padding-bottom:var(--space-3);--tb-h:var(--control-h)}   /* 12px around single buttons, 8px around the segmented control */
 body.lay-narrow #bar1 #sheet-grip{position:absolute;grid-column:2/3;left:calc(50% - var(--hit) / 2);top:0;height:var(--hit);padding-top:var(--space-1)}   /* its bar in the inset, its 44px box the empty middle column, centred by its offset (no transform: see the hit areas above) */
@@ -996,10 +996,6 @@ body.band-phone{--sheet-gap:calc(var(--hit) + var(--phone-top-inset))}
   #more .more-foot{gap:var(--space-1)}
   body.compact #more .more-foot .more-brand{padding-left:0}
   body.compact #more .more-foot [data-act=help]{padding-inline:var(--space-1)}
-}
-
-@media (max-width:420px){
-  .mark button.mark-jump.long-id{font-size:var(--text-xs);letter-spacing:-.06em}
 }
 
 @media (pointer:coarse){

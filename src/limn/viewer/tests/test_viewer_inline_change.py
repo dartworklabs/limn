@@ -4,9 +4,9 @@ import json
 import subprocess
 import unittest
 
-from helpers import add_pin, extract_js_fn, jreq, js_const, js_esc, js_hidden_chars, js_markup, ps, run_node
+from helpers import add_pin, extract_js_fn, jreq, js_const, js_esc, js_hidden_chars, js_i18n, js_markup, ps, run_node
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase
+from helpers_browser import VIEWPORTS, BrowserBase, settle
 
 
 class InlineChange(unittest.TestCase):
@@ -123,9 +123,11 @@ class InlineChange(unittest.TestCase):
             console.log(JSON.stringify(String(inlinePassages([
               {before: "평균 10% <img> 였다.", after: "평균 12% <img> 였다."},
               {before: "", after: "\\textbf{새 문장}\u202e"},
+              {before: "예전 설명 그대로", after: "새로 쓴 글 그대로"},
             ], true))));
             """,
             "inlinePassages",
+            "joinAcrossSpace",
             "markedPassage",
             "commonSubsequence",
             extra="\n".join((js_const("MAX_DIFF_CELLS"), js_esc(), js_markup(), js_hidden_chars())),
@@ -136,19 +138,69 @@ class InlineChange(unittest.TestCase):
         self.assertIn(r"\textbf{새 문장}", markup)
         self.assertIn("U+202E", markup)
         self.assertIn("핀 자리로 추정", markup)
+        # words changed side by side read as one run, the spaces between them marked too
+        self.assertIn("<mark>예전 설명</mark> 그대로", markup)
+        self.assertIn("<mark>새로 쓴 글</mark> 그대로", markup)
+
+
+class AssigneeWords(unittest.TestCase):
+    """A thread's record of an assignee change is stored in Korean, as pins.md needs it, and read in the screen's language."""
+
+    def test_the_record_is_read_in_the_screens_language_with_the_name_as_it_is(self):
+        """The label and the agent are translated; a person's name is not, one that contains the word included. A reply that
+        happens to start with the same words is somebody's text and stays whole."""
+        entries = [
+            {"ev": "assign", "text": "담당: 에이전트"},
+            {"ev": "assign", "text": "담당: @에이전트 Kim"},
+            {"ev": "reply", "text": "담당: 에이전트"},
+            {"ev": "assign"},
+        ]
+        for lang, want in (
+            ("en", ["Assignee: Agent", "Assignee: @에이전트 Kim", "담당: 에이전트", None]),
+            ("ko", ["담당: 에이전트", "담당: @에이전트 Kim", "담당: 에이전트", None]),
+        ):
+            with self.subTest(lang=lang):
+                out = run_node(
+                    "\n".join(
+                        [
+                            js_i18n(lang),
+                            extract_js_fn("eventWords"),
+                            "console.log(JSON.stringify(%s.map(e=>eventWords(e).text??null)));"
+                            % json.dumps(entries, ensure_ascii=False),
+                        ]
+                    )
+                )
+                if out is None:
+                    self.skipTest("node not available")
+                self.assertEqual(json.loads(out), want)
 
 
 class ScopedPassages(BrowserBase):
-    """Read a real two-place commit from a badge with just its short reference."""
+    """Read a real two-place commit from a badge, and from its card, with just its short reference."""
 
-    def test_the_popover_shows_only_the_pins_own_edit(self):
-        def git(*args):
-            return subprocess.check_output(
-                ["git", "-c", "user.name=Alice", "-c", "user.email=alice@example.com", *args],
-                cwd=self.main.parent,
-                text=True,
-            ).strip()
+    def git(self, *args):
+        """Run git in the manuscript's folder as Alice and return what it printed."""
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Alice", "-c", "user.email=alice@example.com", *args],
+            cwd=self.main.parent,
+            text=True,
+        ).strip()
 
+    def close_again(self, pin):
+        """Another client reopens the pin and closes it with a second edit of its line (12% to 14%)."""
+        status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/reopen", {}))
+        self.assertEqual(status, 200, body)
+        text = self.main.read_text(encoding="utf-8")
+        self.main.write_text(text.replace("차이는 12%", "차이는 14%"), encoding="utf-8")
+        self.git("commit", "-qam", "Correct the rate again")
+        close = {"ref": self.git("rev-parse", "--short=8", "HEAD"), "changes": [{"file": "main.tex", "lo": 4, "hi": 4}]}
+        status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", close))
+        self.assertEqual(status, 200, body)
+
+    def reviewed_pin(self, line=4, changed=4) -> int:
+        """A pin on line, closed with a commit that changed line 4 and one far from it and named changed as the pin's edit;
+        its id."""
+        git = self.git
         git("init", "-q")
         lines = self.main.read_text(encoding="utf-8").splitlines(keepends=True)
         lines[3] = "두 경로의 차이는 10%였다.\n"
@@ -162,12 +214,25 @@ class ScopedPassages(BrowserBase):
         author = actor(ALICE)
         ps.APP.people_directory.record(author)
         pin = add_pin(
-            {"file": str(self.main), "page": 1, "lo": 4, "hi": 4, "note": "Check rate", "frac": [0.2, 0.22, 0.6, 0.04]},
+            {
+                "file": str(self.main),
+                "page": 1,
+                "lo": line,
+                "hi": line,
+                "note": "Check rate",
+                "frac": [0.2, 0.22, 0.6, 0.04],
+            },
             author,
         ).record["id"]
-        close = {"ref": git("rev-parse", "--short=8", "HEAD"), "changes": [{"file": "main.tex", "lo": 4, "hi": 4}]}
+        changes = [{"file": "main.tex", "lo": changed, "hi": changed}]
+        close = {"ref": git("rev-parse", "--short=8", "HEAD"), "changes": changes}
         status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", close))
         self.assertEqual(status, 200, body)
+        return pin
+
+    def test_the_popover_shows_only_the_pins_own_edit(self):
+        """[변경 보기] in a mark's note: the changed words of this pin's place alone, and the full comparison one press on."""
+        pin = self.reviewed_pin()
         page = self.open(0)
         page.click(f'.mark-jump[data-id="{pin}"]', timeout=5000)
         page.click(".mark-change", timeout=5000)
@@ -179,3 +244,119 @@ class ScopedPassages(BrowserBase):
         page.click(".review-change-detail", timeout=5000)
         page.wait_for_selector("body.revision-open", timeout=5000)
         self.assertFalse(page.is_visible(".mark-review"))
+
+    def test_a_card_shows_its_pins_own_edit_and_keeps_it_through_a_redraw(self):
+        """[변경 보기] on a review card opens this pin's edit under the thread, on a mouse and on a phone; the manuscript stays
+        on screen. The list's own redraw keeps it without reading again, a second press folds it, and the full comparison is
+        one press on."""
+        pin = self.reviewed_pin()
+        for name in ("desktop 1440x900", "phone 390x844"):
+            with self.subTest(device=name):
+                page = self.open(0, **VIEWPORTS[name])
+                reads = []
+                page.on("request", lambda request, seen=reads: seen.append(request.url))
+                page.evaluate("setSide(true); selectSection('review'); drawPins()")
+                settle(page)
+                card = page.locator(f'#review-pins .pin[data-id="{pin}"]')
+                if name.startswith("phone"):
+                    card.locator(".sum").click(timeout=5000)
+                    settle(page)
+                button = card.locator("[data-act=card-change]")
+                self.assertEqual(button.get_attribute("aria-expanded"), "false")
+                button.click(timeout=5000)
+                card.locator(".card-changes .review-change-detail").wait_for(timeout=5000)
+                self.assertEqual(card.locator(".review-change-pair mark").all_text_contents(), ["10", "12"])
+                self.assertNotIn("separate edit", card.locator(".card-changes").inner_text())
+                self.assertEqual(button.get_attribute("aria-expanded"), "true")
+                self.assertFalse(page.evaluate("document.body.classList.contains('revision-open')"))
+                read = len([url for url in reads if "/api/revision" in url])
+                self.assertGreater(read, 0)
+                page.evaluate("async () => {await loadPins(); drawPins();}")
+                settle(page)
+                self.assertEqual(card.locator(".review-change-pair mark").all_text_contents(), ["10", "12"])
+                self.assertEqual(len([url for url in reads if "/api/revision" in url]), read)
+                button.click(timeout=5000)
+                self.assertEqual(card.locator(".card-changes").count(), 0)
+                button.click(timeout=5000)
+                card.locator(".review-change-detail").click(timeout=5000)
+                page.wait_for_selector("body.revision-open", timeout=5000)
+                page.context.close()
+
+    def test_a_card_never_keeps_the_change_of_an_earlier_close(self):
+        """Another client reopened the pin and closed it with another edit between two list reads: the open comparison becomes
+        the new close's, which is the one [확인] confirms. The first read may be over or still running when that comes."""
+        pin = self.reviewed_pin()
+        marks = "#review-pins .review-change-pair mark"
+        hold = """() => {const whole = window.fetch; let held = false;
+          window.fetch = (...call) => {
+            if (held || !String(call[0]).includes('/api/revision')) return whole(...call);
+            held = true;
+            return new Promise((resolve) => {window.releaseChange = () => resolve(whole(...call));});
+          };}"""
+        for running, words in ((False, ["12", "14"]), (True, ["12", "14"])):
+            with self.subTest(running=running):
+                page = self.open(0)
+                page.evaluate("clearInterval(LIGHT_TIMER); setSide(true); selectSection('review'); drawPins()")
+                settle(page)
+                if running:
+                    page.evaluate(hold)
+                page.click(f'#review-pins .pin[data-id="{pin}"] [data-act=card-change]', timeout=5000)
+                if running:
+                    page.wait_for_function("typeof window.releaseChange === 'function'", timeout=5000)
+                    status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/reopen", {}))
+                    self.assertEqual(status, 200, body)
+                    close = {
+                        "ref": self.git("rev-parse", "--short=8", "HEAD"),
+                        "changes": [{"file": "main.tex", "lo": 4, "hi": 4}],
+                    }
+                    status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", close))
+                    self.assertEqual(status, 200, body)
+                else:
+                    page.wait_for_selector("#review-pins .review-change-detail", timeout=5000)
+                    self.assertEqual(page.locator(marks).all_text_contents(), ["10", "12"])
+                    self.close_again(pin)
+                page.evaluate("async () => {await loadPins(); drawPins();}")
+                if running:
+                    page.evaluate("window.releaseChange()")
+                page.wait_for_function(
+                    "([sel, words]) => JSON.stringify([...document.querySelectorAll(sel)].map(e => e.textContent)) === words",
+                    arg=[marks, json.dumps(words, separators=(",", ":"))],
+                    timeout=5000,
+                )
+                page.context.close()
+
+    def test_the_full_comparison_opens_when_the_commit_did_not_touch_the_pins_line(self):
+        """The commit changed a place far from the pin's line: the comparison is drawn and stands at the nearest line."""
+        pin = self.reviewed_pin(line=9, changed=15)
+        page = self.open(0)
+        page.evaluate("id => {showChange(id);}", pin)
+        page.wait_for_function(
+            "REVISION_VIEW.sourceCommit&&document.querySelectorAll('#revision-diff .rd-line').length>0", timeout=8000
+        )
+        settle(page)
+        self.assertIn("A separate edit elsewhere", page.inner_text("#revision-diff .rd-add"))
+        self.assertNotIn("읽지 못했습니다", page.inner_text("#revision-diff"))
+
+    def test_a_change_read_while_its_card_was_away_is_read_again(self):
+        """The comparison is still being read when the list shows another section: it is not painted into a card nobody sees,
+        and is read when the card is back, rather than staying at 'reading'."""
+        pin = self.reviewed_pin()
+        page = self.open(0)
+        page.evaluate("setSide(true); selectSection('review'); drawPins()")
+        settle(page)
+        page.evaluate(
+            """() => {const whole = window.fetch; let held = false;
+              window.fetch = (...call) => {
+                if (held || !String(call[0]).includes('/api/revision')) return whole(...call);
+                held = true;
+                return new Promise((resolve) => {window.releaseChange = () => resolve(whole(...call));});
+              };}"""
+        )
+        page.click(f'#review-pins .pin[data-id="{pin}"] [data-act=card-change]', timeout=5000)
+        page.wait_for_function("typeof window.releaseChange === 'function'", timeout=5000)
+        page.evaluate("selectSection('done'); drawPins()")
+        page.evaluate("window.releaseChange()")
+        settle(page)
+        page.evaluate("selectSection('review'); drawPins()")
+        page.wait_for_selector("#review-pins .card-changes .review-change-detail", timeout=5000)
+        self.assertEqual(page.locator("#review-pins .review-change-pair mark").all_text_contents(), ["10", "12"])

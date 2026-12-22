@@ -1,3 +1,5 @@
+import type { ReviewClose } from '../app/rules-pins.ts';
+
 // ------------------------------------------------ The pin actions in flight, and this tab's own
 // What a deferred action keeps while its undo row stands, and the actions this tab made itself, which the pin-change
 // messages leave out (pins/flow-actions.ts, pins/flow-changes.ts).
@@ -19,4 +21,7 @@ function markMine(id: number | null) {
   MY_ACTIONS.set(id, Date.now() + 10000);
 }
 
-export { CONFIRMING, CONFIRMING_PIN, PURGING, MY_ACTIONS, markMine };
+// The comparisons open in cards (pin id -> its element and the close it was read for). A list redraw makes the cards anew,
+// so the element is kept here and put back in its card's slot (flow-inline-change.ts seatCardChanges), as an open reply is.
+const CARD_CHANGES = new Map<number, { element: HTMLElement; close: ReviewClose | null }>();
+export { CARD_CHANGES, CONFIRMING, CONFIRMING_PIN, PURGING, MY_ACTIONS, markMine };

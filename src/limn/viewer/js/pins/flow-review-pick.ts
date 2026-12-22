@@ -1,8 +1,8 @@
 // ------------------------------------------- Confirming several pins awaiting review from their result rows (ADR-0035)
-// The review section's [골라서 확인] (#review-pick) turns its cards into result rows: a box with #N and the place, the
+// [골라서 확인] (#review-pick, in the list's row of tools) turns the review section's cards into result rows: a box with #N and the place, the
 // badges, what was asked, what the agent said (its explanation, reference and changed lines) and [변경 보기]. A person
-// ticks the rows whose result they have read and confirms them together with [N건 확인] in the section head's second
-// line (#rv-bar). Each confirm is the one-pin route with the close the row showed when it was ticked, so a pin closed
+// ticks the rows whose result they have read and confirms them together with [N건 확인] in the section's pick line
+// (#rv-bar). Each confirm is the one-pin route with the close the row showed when it was ticked, so a pin closed
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
 import { DONE_ALL, MENTION_ONLY, OPEN_ALL, OPEN_CARDS, REVIEW_ALL, setReviewAll } from '../app/state.ts';

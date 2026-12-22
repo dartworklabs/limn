@@ -368,8 +368,9 @@ class ActualSize(BrowserBase):
 
     def test_each_page_keeps_its_own_line_badge_and_zoom_anchor(self):
         """On a phone the figure opens fitted: its 528pt page fills the column and its 252pt page is centred, narrower.
-        Each page verdict line is as wide as its own page; a mark at a page's left edge has its badge inside on the wide
-        page (12px margin, short of the 28px reach) and outside on the narrow one (its centring margin); a zoom on the
+        Each page verdict line is as wide as its own page; a mark at a page's left edge has its badge on its
+        corner on both, and a four-digit one inside the wide page (12px margin, short of its reach) and outside the narrow
+        one (its centring margin); a zoom on the
         narrow page keeps the point under the fingers; and the page list's jump brings the narrow page into view when the
         zoomed pages scroll sideways."""
         self.size_figure((1100, 700), (525, 900))
@@ -407,7 +408,18 @@ class ActualSize(BrowserBase):
         badges = page.evaluate(
             "[...document.querySelectorAll('.mark')].map(m=>[+m.parentElement.dataset.page,m.classList.contains('in')])"
         )
-        self.assertEqual(sorted(badges), [[1, True], [2, False]])
+        self.assertEqual(sorted(badges), [[1, False], [2, False]])
+        # A long number is wider than the wide page's margin and stays on the page there.
+        page.evaluate("() => {OPEN_ALL.forEach((pin) => {pin.id += 1200;}); marks();}")
+        self.assertEqual(
+            sorted(
+                page.evaluate(
+                    "[...document.querySelectorAll('.mark')].map(m=>[+m.parentElement.dataset.page,m.classList.contains('in')])"
+                )
+            ),
+            [[1, True], [2, False]],
+        )
+        page.evaluate("() => {OPEN_ALL.forEach((pin) => {pin.id -= 1200;}); marks();}")
         # A two-finger zoom over the narrow page keeps that spot under the fingers.
         p2 = page.evaluate(
             "(()=>{const r=document.getElementById('p2').getBoundingClientRect();return [r.left+r.width*0.4,r.top+r.height*0.5];})()"

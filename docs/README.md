@@ -8,7 +8,7 @@ Limn shows a manuscript in your browser. Select a passage and write a note: Limn
 - **Hosting a review?** [Install Limn](../README.md#install), [open your manuscript](../README.md#run-one-server) and [share it](../README.md#share-a-manuscript). To look around first, [try Limn without TeX](#try-limn-without-tex).
 - **Handing pins to an AI agent?** [Set up the agent](../README.md#work-with-an-agent).
 
-**On desktop**, select the **1** beside “The trip took 15.” to see the note on the right. On the card, **#1** is the pin number and **L3** points to line 3 of `notes.md`.
+**On desktop**, select the **1** beside “The trip took 15.” to see the note on the right. On the card, **No. 1** is the pin number and **L3** points to line 3 of `notes.md`.
 
 <img src="assets/walkthrough/overview.en.png" width="760" alt="Pin 1 marks the sentence on the left. The card on the right asks for the missing unit.">
 
@@ -24,9 +24,9 @@ Then follow the steps for a [PDF](#pdf) or a [Markdown](#markdown) document.
 
 ### PDF
 
-**With a mouse**, drag over the passage. Type a note in the box that appears and choose **Save**. For a question, open **Details**, select **Question** and choose **Save pin**.
+**With a mouse**, drag over the passage. Type a note in the box that appears and choose **Save pin**. For a question, turn on **Question** in the same box first.
 
-<img src="assets/walkthrough/pdf.en.png" width="376" alt="The note box below the selected text shows notes.tex L4, Details and Save.">
+<img src="assets/walkthrough/pdf.en.png" width="376" alt="The note box below the selected text shows notes.tex L4, Question, Details and Save pin.">
 
 **On a touchscreen**, long-press a paragraph or turn on **Select** (the dashed square) and drag with one finger. Write your note and tap **Save pin**.
 
@@ -34,9 +34,9 @@ Then follow the steps for a [PDF](#pdf) or a [Markdown](#markdown) document.
 
 To read an English passage in Korean, drag over its text and choose **Translate to Korean**. The button appears when your browser can use its built-in translator. The first translation may need a language model download. Choose **Close translation** to hide the result. Your browser translates the selected text on your device, and Limn keeps the result only while you work with that selection.
 
-To translate offline, prepare the manuscript and viewer files in **More** under **Keep offline** while you have a connection. Complete one English-to-Korean translation to prepare the browser’s language pack, and leave the PDF open. Once offline, drag across another English passage and choose **Translate to Korean** in the note panel. On a narrow screen, tap the pin button at the bottom to open the panel after dragging. A long press or an area-only selection does not offer translation.
+To translate offline, prepare the manuscript and viewer files while you have a connection: open **Settings** (the gear button), choose the **Document** tab and select **Keep offline**. Complete one English-to-Korean translation to prepare the browser’s language pack, and leave the PDF open. Once offline, drag across another English passage and choose **Translate to Korean** in the note panel. On a narrow screen, tap the pin button at the bottom to open the panel after dragging. A long press or an area-only selection does not offer translation.
 
-Select the number beside the passage to read the note. Choose **Reply** to continue the discussion.
+Select the number on the passage to read the note. If the pin panel is folded, the note appears in a small box beside the number. Select the pin number in that box, such as **No. 1**, to open the card. On the card, choose **Reply** to continue the discussion.
 
 ### Markdown
 
@@ -46,17 +46,17 @@ Click or tap a paragraph. The steps below show a phone, but you can follow along
 
    <img src="assets/walkthrough/step-1.en.png" width="376" alt="The sentence to tap is just below the Results heading.">
 
-2. **Save an edit request.** Check the highlighted line. With **Edit request** selected, type “Please change 15 to 15 minutes.” Choose **Save pin**. For a question, select **Question** before saving.
+2. **Save an edit request.** Check the highlighted line. Type “Please change 15 to 15 minutes.” in the note box and choose **Save pin**. For a question, turn on **Question** before saving.
 
-   <img src="assets/walkthrough/step-2.en.png" width="376" alt="The note is filled in for line 3, with Save pin at the bottom of the panel.">
+   <img src="assets/walkthrough/step-2.en.png" width="376" alt="The note is filled in for line 3, with Save pin at the bottom right of the note box.">
 
 3. **Open the saved pin.** Tap the numbered mark beside the sentence. In this example, tap **1** to read your note.
 
    <img src="assets/walkthrough/step-3.en.png" width="376" alt="A green mark numbered 1 sits to the left of the highlighted sentence.">
 
-4. **Add a reply.** Choose **Reply**, type a message and choose **Send**. The conversation stays with the pin.
+4. **Add a reply.** Tap **No. 1** above the note to open the pin’s card. Choose **Reply**, type a message and choose **Send**. The conversation stays with the pin.
 
-   <img src="assets/walkthrough/step-4.en.png" width="376" alt="Pin #1 with the Reply box open and the Send button below it.">
+   <img src="assets/walkthrough/step-4.en.png" width="376" alt="Pin No. 1 with the Reply box open and the Send button below it.">
 
 Saving shows **Undo** beside the new mark for a few seconds, in case you pinned the wrong spot.
 
@@ -74,16 +74,16 @@ A pin records your request. You, a co-author or an agent then edits the source f
 | --- | --- | --- |
 | **Open** | Waiting for someone to act on it. Its mark and dot are green. | Edit the note or reply. If you made the edit yourself, choose **Done**. |
 | **In progress** | An open pin that an agent is working on. The badge shows its estimate. | Wait for the agent. **Release** clears the badge if the agent stopped. |
-| **Awaiting review** | An agent finished and is waiting for a person to check. Its mark and dot are purple. | [Check the change](#check-an-agents-change), then **Confirm** or **Reply**. |
-| **Done** | Confirmed by a person or closed by one. | Find it under **Done** at the bottom of the list. A plain reply to a finished edit request reopens it. The line under the reply box says what your reply will do. |
+| **Awaiting review** | An agent finished and is waiting for a person to check. Its mark and dot are blue. | [Check the change](#check-an-agents-change), then **Confirm** or **Reply**. |
+| **Done** | Confirmed by a person or closed by one. | Find it under the **Done** tab of the pin panel. A plain reply to a finished edit request reopens it. The line under the reply box says what your reply will do. |
 
 ### Check an agent's change
 
-When an agent closes an edit request, the pin moves to **Awaiting review**. The pin panel counts these pins (**Awaiting review 1**), and on phones the bottom bar shows **Review 1**. Select the count to jump to them in the list.
+When an agent closes an edit request, the pin moves to **Awaiting review**. The **Review** tab in the pin panel and the blue number on the pin button show how many there are. Select the tab to see just these pins. In a PDF document, the **Review** row above the page also lists their numbers in page order. Choose a number, or the arrow buttons at the end of the row, to open them one by one and reply or confirm with the pin panel closed. A number with a question mark is a pin Limn couldn't place in the current PDF. Open it to see why.
 
 1. Read the agent's reply on the card. It says what changed and names the commit.
 2. Look at the revised passage on the page. If a PDF still shows the old text, choose **Rebuild PDF**. Markdown and text documents update on their own.
-3. To compare the source before and after, choose **Changes** on the card. It opens the commit the agent named when it closed the pin, with the pin's lines highlighted. The line above the diff says which commit you're looking at. If Limn can't find the named commit, it shows a recent commit that changed lines near the pin, or the latest commit, so check that it is the right change. Press Esc or choose **Manuscript** in the toolbar to go back.
+3. To see what changed, choose **Changes** on the card. The card shows the removed and added words. Choose the button again to close them. For the source before and after, choose **Open detailed comparison** below them. It opens the commit the agent named when it closed the pin, with the pin's lines highlighted. The line above the diff says which commit you're looking at. A pin that marks an area of the page rather than source lines opens this comparison straight away. If Limn can't find the named commit, it shows a recent commit that changed lines near the pin, or the latest commit, so check that it is the right change. Press Esc or choose **Manuscript** in the toolbar to go back.
 4. If the change is right, choose **Confirm**. The pin moves to **Done**.
 5. If something is still wrong, choose **Reply**, describe what remains and choose **Send**. A plain reply reopens the pin for the agent. If you @mention a person, the pin stays closed and the reply becomes a conversation with them. The line under the reply box tells you which will happen.
 
@@ -95,7 +95,7 @@ Anyone with edit access can confirm. The person who asked usually does.
 - Type **@** in a note or reply to mention someone. **Pins that mention me** at the top of the list shows the open pins assigned to you and the questions that tag you.
 - **Assignee** hands a pin to a person. Agents skip pins assigned to people.
 - **Question** pins ask rather than request an edit. An agent answers in the thread without changing the manuscript.
-- **Browser notifications** (in **More**, the **⋯** button) tell you when someone assigns you a pin, mentions you, replies to your pin, reopens or deletes it, or when your pin is awaiting review. They work while a Limn tab is open on the tailnet address. When that tab is in front, the status line shows the news instead.
+- **Browser notifications** (in **Settings**, the gear button) tell you when someone assigns you a pin, mentions you, replies to your pin, reopens or deletes it, or when your pin is awaiting review. They work while a Limn tab is open on the tailnet address. When that tab is in front, the status line shows the news instead.
 
 ### Suggest the exact wording
 
@@ -103,7 +103,7 @@ For a small change you can write yourself, turn on **Suggested edit** before sav
 
 ### Give a verdict
 
-Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** under the note box. The document's repository defines the words and what each one means. Selecting a word saves your selection and note as a verdict pin right away.
+Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** under the note field. After selecting with a mouse, open **Details** to see them. The document's repository defines the words and what each one means. Selecting a word saves your selection and note as a verdict pin right away.
 
 - Some figure documents and view-only PDFs also put a row of verdict buttons under the page. It gives a verdict on the whole page. The keys **1**, **2**, **3**… press the buttons in order.
 - Some buttons need a second press to confirm.
@@ -122,18 +122,18 @@ While the link is on, Limn also notes the paragraphs whose source changed after 
 
 - **Edit** changes the note or the line range.
 - To move an open pin, choose **Edit**, then **Relocate**, select the new spot and choose **Change to this location**. On desktop you can also drag its number to the new spot, except in figure documents. Verdict pins, and pins that are done or awaiting review, keep their place.
-- **Delete** moves the pin to **Trash**, where it stays for 30 days. To bring it back, open **Trash** in **More** and choose **Restore**.
+- **Delete** moves the pin to **Trash**, where it stays for 30 days. To bring it back, open **Trash** under the **Pin** tab in **Settings** and choose **Restore**.
 - **Done**, **Confirm**, **Delete** and **Send** each show **Undo** for a few seconds.
 
 ## The viewer at a glance
 
 <img src="assets/walkthrough/viewer.en.png" width="760" alt="The viewer with six numbered regions: 1 the toolbar, 2 the outline, 3 the page, 4 the summary, 5 the pin list and 6 a pin card.">
 
-1. **Toolbar.** Switch between **Manuscript** and **Changes** (the history of edits), search the text, rebuild the PDF and zoom. **More** (**⋯**) holds the theme, language, notifications, **Trash**, **Download PDF** and **Help**.
+1. **Toolbar.** At the top, switch between **Manuscript** and **Changes** (the history of edits), and open the pin panel or **Settings** (the gear button). Just above the page, search the text, rebuild the PDF and zoom. **Settings** holds the theme, language, notifications, **Trash**, **Download PDF** and **Help**.
 2. **Outline.** Jump to a chapter or section.
-3. **Page.** Drag to select a passage. Each pin's number sits beside its passage, in the color of its state.
-4. **Summary.** The source file, page count, commit and build time, how many pins await review, and who you are signed in as.
-5. **Pin list.** On desktop, click the right edge once to reopen the collapsed list. Open pins sorted by **Newest**, **Position** or **Number**. Pins awaiting review and **Done** pins follow. **All documents** adds open pins from the other documents.
+3. **Page.** Drag to select a passage. Each pin's number sits at the corner of its passage, in the color of its state.
+4. **Summary.** The source file, page count, commit and build time, and who you are signed in as.
+5. **Pin list.** On desktop, click the right edge once to reopen the collapsed list. Tabs hold the open pins, the pins awaiting review and the **Done** pins. The menu below the tabs sorts open pins by **Newest**, **Position** or **Number**. **All documents** adds open pins from the other documents.
 6. **Pin card.** The number, source line and page, badges, the note and its thread, and actions. **View** scrolls the page to the passage.
 
 ### Find your way
@@ -172,10 +172,10 @@ Press **Esc** or release outside the panes to cancel a drag. Closing the split o
 
 ### On a phone or tablet
 
-- The pin list is a sheet at the bottom of the screen. **Pin 3** opens and closes it, and **Review 1** jumps to pins awaiting review.
+- The pin list is a sheet at the bottom of the screen. The pin button at the bottom right opens it. Its orange number counts open pins, and its blue number counts pins awaiting review.
 - Long-press a paragraph to select it, or turn on **Select** (the dashed square) and drag. Pinch to zoom the page.
 - The page number in the bottom bar (such as **1/1**) opens a sheet for searching the text, switching documents, choosing a page and the outline.
-- **More** holds the same settings as on desktop. Drag the top edge of the sheet to change its height.
+- **Settings** holds the same items as on desktop. Drag the top edge of the sheet to change its height.
 - Long-press a button to see what it does.
 
 ### Keyboard shortcuts

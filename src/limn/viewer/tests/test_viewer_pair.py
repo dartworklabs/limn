@@ -1338,9 +1338,12 @@ class PairSide(PairDocsBase):
                     self.assertEqual(widths[0], widths[1], widths)
 
     def test_a_name_longer_than_the_widest_chooser_keeps_the_zoom(self):
-        """A side document's name longer than the chooser at its widest (its max-width): [짝 자리로] gives up its words,
-        which widens the chooser to that width, and [−][+] stay, since their going would not widen it more."""
+        """A side document's name longer than the chooser at its widest (its max-width), with the outline opened again
+        beside the two panes: [짝 자리로] gives up its words, which widens the chooser to that width, and [−][+] stay,
+        since their going would not widen it more."""
         page = self.opened()
+        page.click("#nav-toc-toggle")
+        settle(page)
         long_name = "English translation of the manuscript, revised for the second round of review"
         widest = page.evaluate(
             """(name) => {docInfo('en').name = name; document.querySelector('#split-doc option[value=en]').textContent = name;

@@ -211,7 +211,7 @@ function restoreRowFocus(kept: { sel: string; i: number } | null, fallbacks: HTM
   to.focus({ preventScroll: true });
 }
 
-// Draws the review section's rows while it picks, and its head's button and bar either way; drawPins calls it with the
+// Draws the review section's rows while it picks, and [골라서 확인] and the pick line either way; drawPins calls it with the
 // pins the section lists. A pick that cannot go on (one pin left, no row with a result, no right to confirm) or whose
 // rows are folded away (the section collapsed) ends here, and a tick on a pin that left the list or lost its result
 // goes. Returns whether it drew rows (else drawPins draws the cards).

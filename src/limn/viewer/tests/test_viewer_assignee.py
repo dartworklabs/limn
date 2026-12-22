@@ -44,6 +44,7 @@ from helpers_browser import (
     fonts_ready,
     hangul_ink_holds,
     off_centre,
+    open_details,
     settle,
     touch_drag,
     touch_line,
@@ -312,10 +313,11 @@ class ComposerBase(BrowserBase):
             )
         return self.open(n_open, lang=lang, init=init, **device)
 
-    def select(self, page, device, pace=TOUCH_STEP):
+    def select(self, page, device, pace=TOUCH_STEP, panel=True):
         """Select a region of page 1 as the device's person does - a mouse drags over it, a finger turns [선택] on and
         drags - and wait for the pick. The fixture answers every pick with the manuscript's one paragraph, so a
-        selection made after a pin was saved overlaps that pin and the composer offers [덧붙이기].
+        selection made after a pin was saved overlaps that pin and the composer offers [덧붙이기]. The panel then takes the
+        note over ([자세히]), as its assignee row and that offer are there; panel=False leaves it in the popover.
 
         The finger is helpers_browser's touch_drag: its touches carry their own times and it rests at the far corner
         before it lifts, as a person's does when a box is drawn - a finger lifted while moving flings, and the tap into
@@ -336,8 +338,8 @@ class ComposerBase(BrowserBase):
             page.mouse.up()
         page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo&&!COMPOSE.picking", timeout=8000)
         settle(page)
-        if device.get("has_touch") and page.evaluate("LAYOUT === 'narrow' && !SIDE_OPEN"):
-            self.press(page, device, "[data-act=pop-more]")
+        if panel:
+            open_details(page)
 
     def press(self, page, device, selector):
         """Press the control as the device's person does: a tap, or a mouse click."""
@@ -619,20 +621,26 @@ class PickLifetime(ComposerBase):
 
     def test_typing_in_the_popover_by_the_box_redraws_the_row_and_the_line(self):
         """A mouse drag opens the note popover by the box with the focus in it; a note typed there tagging Bob and
-        Carol is the panel's note, and the panel's assignee row and preview line follow every key: Bob checked,
-        '담당 Bob Park · 알림 Carol Lee'. The popover's [저장] then sends Bob."""
-        page = self.view(DESKTOP)
-        self.select(page, DESKTOP)
-        self.assertTrue(page.is_visible("#sel-pop"))
-        page.keyboard.type("@Bob Park 그리고 @Carol Lee")
-        settle(page)
-        self.assertEqual(page.input_value("#note"), "@Bob Park 그리고 @Carol Lee")
-        self.assertEqual(page.evaluate(ASSIGN_ROW), {"options": [AGENT, B, C], "checked": [B]})
-        self.assertEqual(page.evaluate(PREVIEW)["groups"], [["담당", ["Bob Park"]], ["알림", ["Carol Lee"]]])
-        page.click('#sel-pop [data-act="pop-save"]')
-        page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
-        settle(page)
-        self.assertEqual(self.sent[-1]["assignee"], B)
+        Carol is the composer's note. The popover's [핀 저장] sends Bob, and [자세히] shows the panel's assignee row and
+        preview line that followed every key: Bob checked, '담당 Bob Park · 알림 Carol Lee'."""
+        for end in ("details", "save"):
+            with self.subTest(end=end):
+                page = self.view(DESKTOP)
+                self.select(page, DESKTOP, panel=False)
+                self.assertTrue(page.is_visible("#sel-pop"))
+                self.assertFalse(page.is_visible("#composer"))
+                page.keyboard.type("@Bob Park 그리고 @Carol Lee")
+                settle(page)
+                self.assertEqual(page.input_value("#note"), "@Bob Park 그리고 @Carol Lee")
+                if end == "save":
+                    page.click('#sel-pop [data-act="pop-save"]')
+                    page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
+                    settle(page)
+                    self.assertEqual(self.sent[-1]["assignee"], B)
+                    continue
+                open_details(page)
+                self.assertEqual(page.evaluate(ASSIGN_ROW), {"options": [AGENT, B, C], "checked": [B]})
+                self.assertEqual(page.evaluate(PREVIEW)["groups"], [["담당", ["Bob Park"]], ["알림", ["Carol Lee"]]])
 
     def test_a_save_before_the_people_list_arrives_sends_what_the_line_says(self):
         """Carol picked over Bob, then the page reloads while GET /api/people fails: nobody can be looked up, so the

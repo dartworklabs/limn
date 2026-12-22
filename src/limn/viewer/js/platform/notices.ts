@@ -332,6 +332,13 @@ function sourceEntry(source: string): Notice | null {
   for (const notice of NOTICES.values()) if (notice.source === source) return notice;
   return null;
 }
+// A pin's failed saves (options.save) are over: the composer's banner goes, and so do the status line's messages, where
+// they are said while the note popover stands in for the composer (bannerNote), with the dot of the closed panel's chip.
+function endFailedSaves() {
+  NOTICES.forEach((notice) => {
+    if (notice.save) endNotice(notice, true);
+  });
+}
 // Source succeeded - its request was answered, or a build of its document came: its error is no longer true and goes.
 function sourceOk(source: string) {
   if (source)
@@ -357,7 +364,8 @@ function bannerNote(
   const screen = {
       sideOpen: noticePanel().sideOpen(),
       trashOpen: $('#trash').open,
-      composerOpen: !$('#composer').hidden,
+      // the note popover stands in for the composer, which is not drawn then (body.noting)
+      composerOpen: !$('#composer').hidden && !document.body.classList.contains('noting'),
     },
     shownHost = bannerHost(host, screen);
   if (!bannerShown(shownHost, screen))
@@ -1423,11 +1431,13 @@ function syncSaveButton() {
     setHtml(button, noticeComposer().saveButtonLabel());
   }
 }
-// A composer's banner belongs to its selection: when the composer closes (saved, cancelled), it goes with it.
+// A composer's banner belongs to its selection: when the composer closes (saved, cancelled), it goes with it, and so does
+// a failed save said on the status line.
 new MutationObserver(() => {
   if ($('#composer').hidden) {
     const notice = BANNERS.get(NOTICE_HOST.COMPOSER);
     if (notice) endNotice(notice, false);
+    endFailedSaves();
   }
 }).observe($('#composer'), { attributes: true, attributeFilter: ['hidden'] });
 
@@ -1760,6 +1770,7 @@ export {
   drawTrashOffers,
   drawnBefore,
   dropStaleReview,
+  endFailedSaves,
   endNotice,
   endTopic,
   changesDeferred,

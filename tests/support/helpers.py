@@ -311,6 +311,26 @@ def js_esc() -> str:
     return js_const("esc")
 
 
+def js_source_diff() -> str:
+    """The changes view's source comparison (js/revisions/view-source-diff.ts) and what it draws with, for a node harness
+    that calls changedWords(), renderRevisionDiff() or revisionFiles()."""
+    return "\n".join(
+        [js_esc(), js_markup(), js_hidden_chars(), js_const("MAX_DIFF_CELLS"), js_const("DIFF_WORD_STEPS")]
+        + [
+            extract_js_fn(name)
+            for name in (
+                "commonSubsequence",
+                "patchFileName",
+                "revisionFiles",
+                "changedWords",
+                "markedDiffLine",
+                "diffLine",
+                "renderRevisionDiff",
+            )
+        ]
+    )
+
+
 def js_thread() -> str:
     """The native thread and card context renderers; callers supply actors, icons, and viewer state."""
     ev, st, mo = js_const("EVENT_LABEL"), js_const("CARD_STATE_NAME"), js_const("MESSAGE_OPEN")
@@ -342,6 +362,7 @@ def js_thread() -> str:
                 "allMentions",
                 "replyCount",
                 "entryText",
+                "eventWords",
                 "messageHtml",
                 "nodeAvatar",
                 "whoWhen",

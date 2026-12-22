@@ -614,7 +614,7 @@ class PinListLoading(unittest.TestCase):
                 function docInfo(k){return k==='b'?{key:k}:null;}
                 function saveView(){} function searchLeave(){} function parkDraft(){} function openDraftDoc(){} function restoreDraft(){}
                 function cancelRepick(){} function savePrefs(){} function setHash(){}
-                function hideTip(){} function showDoc(){} function drawMeta(){}
+                function hideTip(){} function showDoc(){} function drawMeta(){} function drawDocTabs(){}
                 function topAnchor(){return null;} function restoreAnchor(){}
                 function releaseAllVectorPages(){} function $$(){return [];}
                 function openVectorDocument(){} function loadPins(){return Promise.resolve();}
@@ -731,6 +731,52 @@ class ViewerPollingVisits(unittest.TestCase):
             ]
         )
         self.assertEqual(json.loads(run_node(js)), {"seen": [], "booted": False})
+
+    def test_a_build_that_had_failed_opens_its_panel_the_first_time_the_tab_meets_it(self):
+        """A document switched to in a tab that is already open: its failed build opens the panel once, as a freshly opened
+        tab does (it said nothing). Met again, the panel stays as the person left it."""
+        js = "\n".join(
+            [
+                JS_UPDATE_STUBS + extract_js_fn("pollBuildOnce"),
+                """
+                let DOC='b',SWITCHSEQ=1; const BUILD={timer:null,booted:true,lastSeq:3}; const SHOWN_BUILD={};
+                const seen=[],DOC_SEQ=new Map(),BUILD_ERR_BY=new Map(),document={hidden:false};
+                function withDocQuery(u){return u;}
+                function api(){return Promise.resolve({data:{state:'fail',seq:3}});}
+                function $(sel){return {hidden:true,disabled:false};}
+                function showBuildErr(build){seen.push(build.state); BUILD_ERR_BY.set(DOC,build);}
+                (async()=>{
+                  await pollBuildOnce();
+                  const met=seen.length;
+                  await pollBuildOnce();
+                  console.log(JSON.stringify({met,again:seen.length}));
+                })();
+                """,
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), {"met": 1, "again": 1})
+
+    def test_a_failure_kept_for_a_document_ends_with_a_later_build_of_it(self):
+        """The failure met at build 3 is still the document's on a return while build 3 is its last; once build 4 ended
+        elsewhere, the return shows neither its chip nor its log."""
+        js = "\n".join(
+            [
+                extract_js_fn("resetBuildForDoc"),
+                """
+                let DOC='b',KNOWN={build_seq:3}; const BUILD={timer:null,inflight:null,lastSeq:null,booted:true};
+                const SHOWN_BUILD={error:null},BUILD_ERR_BY=new Map([['b',{state:'fail',seq:3}]]),nodes=new Map();
+                function $(sel){if(!nodes.has(sel))nodes.set(sel,{hidden:false,disabled:false}); return nodes.get(sel);}
+                function knownMeta(){return KNOWN;} function setCurrentBuild(){} function setBuildUnchanged(){}
+                function setBuildError(build){SHOWN_BUILD.error=build;} function hideBuildErr(){} function pollBuild(){}
+                resetBuildForDoc();
+                const same=SHOWN_BUILD.error&&SHOWN_BUILD.error.seq;
+                KNOWN={build_seq:4};
+                resetBuildForDoc();
+                console.log(JSON.stringify({same,later:SHOWN_BUILD.error,kept:BUILD_ERR_BY.has('b'),chip:$('#build-err-chip').hidden}));
+                """,
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), {"same": 3, "later": None, "kept": False, "chip": True})
 
     def test_build_completion_from_previous_visit_is_not_said_after_refresh(self):
         """A document switch during build refresh suppresses the old visit's completion message."""

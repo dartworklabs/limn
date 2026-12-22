@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.97 — 2026-12-22
+
+- Read the passage under a pin. On PDF pages the pin number is a small tag at
+  the corner of its mark instead of a badge over the first words.
+- Write a note in one place. After a mouse drag, the note box beside the
+  selection is the only note field, and the pin panel keeps showing the list.
+  The box also holds **Question** and the selection modes, and it stays at the
+  edge when the selection scrolls out of view. Assignee, range, verdicts and
+  overlapping pins open with **Details**.
+- Go through the pins awaiting review in page order. The **Review** row above a
+  PDF lists their numbers and opens each one with the pin panel closed.
+- A pin that can't be placed in the current PDF says why, and **Find location
+  again** retries it.
+- See what changed inside the card. **Changes** marks the removed and added
+  words in place. **Open detailed comparison** opens the full source view.
+- Preview a citation as a small card with just its reference entry at reading
+  size. **Show page** opens the surrounding page.
+- Keep the pin list compact. Sorting and **All documents** share one line.
+- Side by side folds the outline when the two panes would be too narrow to read,
+  and brings it back when you close the second pane.
+- Switching to a document whose build already failed opens the build error the
+  first time. Page counts on document tabs follow the latest build.
+- The user guide has new screenshots and matches the current screens.
+- The HTTP API and the `pins.md` format are unchanged.
+
 ## 0.4.96 — 2026-12-22
 
 - Find pending PDF reviews before opening a card, even after a sentence or
