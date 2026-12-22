@@ -2,17 +2,52 @@
 
 English · [한국어](README.ko.md)
 
-Limn shows a manuscript in your browser. Select a passage and write a note: Limn finds the source file and lines behind the passage and keeps them with your note as a **pin**. Whoever makes the edit, whether a co-author, you or an AI agent, sees which passage you mean and replies in the same place.
+Select what needs fixing as you read and leave a note. Limn finds the source file and lines behind the passage and keeps them with your note as a **pin**, so a co-author or an AI agent edits exactly those lines.
 
-- **Got a review link?** [Leave your first pin](#your-first-pin), then [review and discuss](#review-and-discuss) the changes. You need only a browser, plus Tailscale if the address ends in `.ts.net`.
-- **Hosting a review?** [Install Limn](../README.md#install), [open your manuscript](../README.md#run-one-server) and [share it](../README.md#share-a-manuscript). To look around first, [try Limn without TeX](#try-limn-without-tex).
-- **Handing pins to an AI agent?** [Set up the agent](../README.md#work-with-an-agent).
+- **[I got a review link](#your-first-pin)**
 
-**On desktop**, select the **1** beside “The trip took 15.” to see the note on the right. On the card, **No. 1** is the pin number and **L3** points to line 3 of `notes.md`.
+  Leave your first pin in the browser. There is no Limn to install.
+- **[I want my manuscript reviewed](../README.md#install)**
 
-<img src="assets/walkthrough/overview.en.png" width="760" alt="Pin 1 marks the sentence on the left. The card on the right asks for the missing unit.">
+  Install Limn and open the manuscript, then share it with your co-authors.
+- **[I want an AI agent to make the edits](../README.md#work-with-an-agent)**
+
+  The agent reads the pins and edits the source. You check the result.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/static/film/film-desk.en.dark.jpg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="site/static/film/film-desk.en.light.jpg">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/walkthrough/scene.dark.en.gif">
+  <img src="assets/walkthrough/scene.en.gif" width="880" alt="A sentence is selected in the PDF and a note is typed. A pin with its source lines appears, an agent edits those lines, and a person confirms the result.">
+</picture>
+
+1. Select the sentence to fix.
+2. Write a note and save it.
+3. A pin appears with its source lines.
+4. An agent edits those lines.
+5. Read the result and confirm.
 
 ## Your first pin
+
+Open the address you were sent and the manuscript appears. Four steps leave your first pin. The pictures show a phone, and a computer takes the same steps. If the address doesn't open, start with [Open the review link](#open-the-review-link).
+
+1. **Select the sentence.** In a PDF, drag over it with a mouse, or long-press its paragraph on a phone. In Markdown, click or tap the paragraph. The sentence in the picture is missing a unit after 15.
+
+   <img src="assets/walkthrough/step-1.en.png" width="376" alt="The sentence to pick is just below the Results heading.">
+
+2. **Write a note and save it.** Say what to change and choose **Save pin**. To ask something instead, turn on **Question** before saving.
+
+   <img src="assets/walkthrough/step-2.en.png" width="376" alt="The note is filled in for line 3, with Save pin at the bottom right of the note box.">
+
+3. **Open the saved pin.** Tap the number beside the sentence to read the note you just left.
+
+   <img src="assets/walkthrough/step-3.en.png" width="376" alt="A green mark numbered 1 sits to the left of the highlighted sentence.">
+
+4. **Talk in replies.** Tap **No. 1** above the note to open the pin's card. Choose **Reply**, type a message and choose **Send**.
+
+   <img src="assets/walkthrough/step-4.en.png" width="376" alt="Pin No. 1 with the Reply box open and the Send button below it.">
+
+Saving shows **Undo** beside the new mark for a few seconds, in case you pinned the wrong spot.
 
 ### Open the review link
 
@@ -20,13 +55,11 @@ Open the address the document's owner sent you. An address ending in `.ts.net` w
 
 Most reviewers can leave pins and replies. If the panel says **View-only access**, you can read the document and its pins but not add your own. Ask the owner for edit access.
 
-Then follow the steps for a [PDF](#pdf) or a [Markdown](#markdown) document.
-
 ### PDF
 
 **With a mouse**, drag over the passage. Type a note in the box that appears and choose **Save pin**. For a question, turn on **Question** in the same box first.
 
-<img src="assets/walkthrough/pdf.en.png" width="376" alt="The note box below the selected text shows notes.tex L4, Question, Details and Save pin.">
+<img src="assets/walkthrough/pdf.en.png" width="376" alt="The note box below the selected sentence shows main.tex L19-L20, Details, Question and Save pin.">
 
 **On a touchscreen**, long-press a paragraph or turn on **Select** (the dashed square) and drag with one finger. Write your note and tap **Save pin**.
 
@@ -40,25 +73,7 @@ Select the number on the passage to read the note. If the pin panel is folded, t
 
 ### Markdown
 
-Click or tap a paragraph. The steps below show a phone, but you can follow along on your computer with the [short Markdown example](#try-limn-without-tex).
-
-1. **Pick the sentence.** The sentence under **Results** is missing a unit. Tap “The trip took 15.”
-
-   <img src="assets/walkthrough/step-1.en.png" width="376" alt="The sentence to tap is just below the Results heading.">
-
-2. **Save an edit request.** Check the highlighted line. Type “Please change 15 to 15 minutes.” in the note box and choose **Save pin**. For a question, turn on **Question** before saving.
-
-   <img src="assets/walkthrough/step-2.en.png" width="376" alt="The note is filled in for line 3, with Save pin at the bottom right of the note box.">
-
-3. **Open the saved pin.** Tap the numbered mark beside the sentence. In this example, tap **1** to read your note.
-
-   <img src="assets/walkthrough/step-3.en.png" width="376" alt="A green mark numbered 1 sits to the left of the highlighted sentence.">
-
-4. **Add a reply.** Tap **No. 1** above the note to open the pin’s card. Choose **Reply**, type a message and choose **Send**. The conversation stays with the pin.
-
-   <img src="assets/walkthrough/step-4.en.png" width="376" alt="Pin No. 1 with the Reply box open and the Send button below it.">
-
-Saving shows **Undo** beside the new mark for a few seconds, in case you pinned the wrong spot.
+Click or tap a paragraph. The whole paragraph is selected and the note box opens. To practise on your computer, open the [sample document](#try-limn-without-tex).
 
 ### Review figures and diagrams
 
@@ -80,6 +95,8 @@ A pin records your request. You, a co-author or an agent then edits the source f
 ### Check an agent's change
 
 When an agent closes an edit request, the pin moves to **Awaiting review**. The **Review** tab in the pin panel and the blue number on the pin button show how many there are. Select the tab to see just these pins. In a PDF document, the **Review** row above the page also lists their numbers in page order. Choose a number, or the arrow buttons at the end of the row, to open them one by one and reply or confirm with the pin panel closed. A number with a question mark is a pin Limn couldn't place in the current PDF. Open it to see why.
+
+<img src="assets/walkthrough/review.en.png" width="322" alt="Pin No. 1 awaiting review: the agent's reply and commit, the sentence before and after, and the Changes, Reply and Confirm buttons.">
 
 1. Read the agent's reply on the card. It says what changed and names the commit.
 2. Look at the revised passage on the page. If a PDF still shows the old text, choose **Rebuild PDF**. Markdown and text documents update on their own.
@@ -140,6 +157,7 @@ While the link is on, Limn also notes the paragraphs whose source changed after 
 
 - **Search the text** (⌘F or Ctrl+F) highlights each match on the page. Enter goes to the next match.
 - Select the **page count** above the document to see which sections start on each page. Choose a page or type its number at the top of the list and press Enter.
+- Hover over a linked citation, figure, table or equation to preview it without leaving your place. On a touchscreen, tap the link.
 - Select a pin's number on the page to open its card. Select the number on a card to go to the passage.
 - **H** hides pin marks so you can read the page. Press it again or choose **Show again**.
 - **Read results** in the **Done** section lists every finished request with the agent's explanation and the changed lines.
@@ -182,36 +200,37 @@ Press **Esc** or release outside the panes to cancel a drag. Closing the split o
 
 | Key | What it does |
 | --- | --- |
-| ⌘ Enter or Ctrl+Enter | Save the pin, the edit or the reply |
-| Esc | Close the newest thing: help, a menu, editing, then the selection |
-| ⌘F or Ctrl+F | Search the text. Enter and Shift+Enter move between matches |
-| ⌘ or Ctrl with the wheel, **=**, **−** or **0** | Zoom the page. **0** fits it to the width |
-| **H** | Hide or show pin marks. Hold to hide them only while pressed |
-| **1**, **2**, **3**… | Give that verdict on the current page of a figure document or view-only PDF |
-| Ctrl+PgUp, Ctrl+PgDn, Alt+1…9 | Switch documents |
-| ⌘\ or Ctrl+\ | Open or close the pin panel |
-| **?** | Open the viewer's help |
+| <kbd>⌘</kbd> <kbd>Enter</kbd> or <kbd>Ctrl</kbd> <kbd>Enter</kbd> | Save the pin, the edit or the reply |
+| <kbd>Esc</kbd> | Close the newest thing: help, a menu, editing, then the selection |
+| <kbd>⌘</kbd> <kbd>F</kbd> or <kbd>Ctrl</kbd> <kbd>F</kbd> | Search the text. Enter and Shift+Enter move between matches |
+| <kbd>⌘</kbd> or <kbd>Ctrl</kbd> with the wheel, <kbd>=</kbd>, <kbd>−</kbd> or <kbd>0</kbd> | Zoom the page. <kbd>0</kbd> fits it to the width |
+| <kbd>H</kbd> | Hide or show pin marks. Hold to hide them only while pressed |
+| <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>… | Give that verdict on the current page of a figure document or view-only PDF |
+| <kbd>Ctrl</kbd> <kbd>PgUp</kbd>, <kbd>Ctrl</kbd> <kbd>PgDn</kbd>, <kbd>Alt</kbd> <kbd>1</kbd>…<kbd>9</kbd> | Switch documents |
+| <kbd>⌘</kbd> <kbd>\\</kbd> or <kbd>Ctrl</kbd> <kbd>\\</kbd> | Open or close the pin panel |
+| <kbd>?</kbd> | Open the viewer's help |
 
 Single-letter keys work when the cursor is not in a text box.
 
 ## Try Limn without TeX
 
-[Install Limn](../README.md#install) first. You can skip TeX and Poppler for this example. Use `--auth local` only on your own single-user computer. Paste this block into a macOS or Linux terminal.
+[Install Limn](../README.md#install), then open its sample from a terminal. The sample needs neither TeX nor Poppler.
 
 ```bash
-demo=$(mktemp -d) &&
-  mkdir "$demo/source" &&
-  printf '%s\n' '# Results' '' 'The trip took 15.' > "$demo/source/notes.md" &&
-  printf '%s\n' "$demo" &&
-  limn serve --manuscript "$demo/source" --doc 'notes=Notes:notes.md' \
-    --state-dir "$demo/state" --auth local
+limn demo
 ```
 
-Leave the terminal open. In a browser on the same computer, open the URL next to `address` and [pin the sentence under “Results”](#markdown).
+Leave the terminal open. In a browser on the same computer, open the address in the last line. A short document appears with three pins. Try these three things:
 
-Press **Ctrl+C** in the terminal to stop. Your document stays in `source/` and your pins in `state/` until the temporary folder printed at startup is removed.
+<img src="assets/walkthrough/demo.en.png" width="376" alt="Pin 2 of the sample is open below its sentence. It shows the agent's reply, “Changed 26 to 24.”, and the Changes, Reply and Confirm buttons, with Confirm framed.">
 
-To resume in the same terminal, rerun just the last two lines starting with `limn serve`. Running the whole block starts fresh.
+1. Select the blue **2**. An agent has already corrected this sentence. Read its reply and choose **Confirm**. The pin moves to **Done**, where the third pin already is.
+2. Select the green **1**. Nobody has acted on this request yet.
+3. Click the sentence under “Next time”, write a note and choose **Save pin**. That is your own first pin.
+
+Press **Ctrl+C** in the terminal to stop. The sample and its pins are deleted. A sample that you start with `limn demo --keep ~/limn-demo` stays in that new folder, and when you stop it, Limn prints the command that opens it again.
+
+To open your own Markdown or text file without TeX, see [review other documents](../README.md#review-other-documents).
 
 ## Troubleshooting
 
@@ -240,6 +259,7 @@ To resume in the same terminal, rerun just the last two lines starting with `lim
 
 ## More help
 
+- **Try it first** · [Try Limn without TeX](#try-limn-without-tex)
 - **Something not working?** · [Troubleshooting](#troubleshooting)
 - **Host a review** · [Install and update](../README.md#install) · [Share a manuscript](../README.md#share-a-manuscript) · [Keep a server running](../README.md#keep-a-server-running) · [Security](../SECURITY.md)
 - **Review other files** · [PDFs, figures, Markdown, text and source code](../README.md#review-other-documents)
