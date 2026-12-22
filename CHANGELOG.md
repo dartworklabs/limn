@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.99 — 2026-12-22
+
+- Find a pin in the list. The magnifier above the pin list, or `/` on the
+  keyboard, opens a field that narrows the three tabs by the words of a note, a
+  reply, the quoted text, the author's name or a pin number (`#12`). Every tab
+  says how many it found. Turn on **All documents** to look in every document.
+- See why a pin was found. The word is marked in the card, and when it is in a
+  folded part the card quotes it; press the quote to open that part.
+- Work through what you found. Opening, answering and confirming pins keeps the
+  find, and **Pick to confirm** lists what it found. Esc clears it.
+- The HTTP API and the `pins.md` format are unchanged.
+
 ## 0.4.98 — 2026-12-22
 
 - Try Limn without a manuscript. `limn demo` serves a sample document with one
