@@ -225,7 +225,9 @@ def _run(state: Path, tools: Tools, version: str) -> None:
 
 def cmd_auto_update(args: Sequence[str], binary: Path, version: str) -> int:
     """Dispatch a single account-level operation. No command implies no action."""
-    if not args or list(args) in (["-h"], ["--help"]):
+    known = ("enable", "disable", "status", "check", "allow-viewer", "deny-viewer")
+    asks_help = not {"-h", "--help"}.isdisjoint(args)
+    if not args or (asks_help and (args[0] in known or args[0] in ("-h", "--help"))):
         print(HELP)
         return 0
     if (args[0] == "allow-viewer" and len(args) < 4) or (

@@ -18,7 +18,7 @@ Limn의 코딩 규칙은 팀 스킬 `code-implement`, `code-testing`, `code-secu
 
 ## R3 경계에서 파싱하고, 안쪽은 HTTP를 모른다
 
-입력은 언어이며(LangSec), 경계에서 완전한 값으로 단 한 번 파싱한다 (`parse, don't validate`). 요청 본문과 쿼리는 기능별 [`input.py`](../../src/limn/pins/lifecycle/input.py)와 공통 [`web/parse.py`](../../src/limn/web/parse.py)가 요청 값이나 `InputRejected`로 바꾼다. 서비스는 파싱된 값만 받고 HTTP 상태 코드를 고르지 않는다. 기능별 [`http.py`](../../src/limn/pins/lifecycle/http.py)가 거절을 [api.md](api.md) §오류 응답의 `reason`과 상태 코드로 바꾼다. 시작 거절은 `StartupRefused` 값이며 프로세스 종료는 `server.main()`이 맡는다. [`test_web_parse.py`](../../src/limn/web/tests/test_web_parse.py)와 [`test_errors.py`](../../src/limn/web/tests/test_errors.py)가 요청 및 오류 경계를 확인한다.
+입력은 언어이며(LangSec), 경계에서 완전한 값으로 단 한 번 파싱한다 (`parse, don't validate`). 요청 본문과 쿼리는 기능별 [`input.py`](../../src/limn/pins/lifecycle/input.py)와 공통 [`web/parse.py`](../../src/limn/web/parse.py)가 요청 값이나 `InputRejected`로 바꾼다. 서비스는 파싱된 값만 받고 HTTP 상태 코드를 고르지 않는다. 기능별 [`http.py`](../../src/limn/pins/lifecycle/http.py)가 거절을 [api.md](api.md) §오류 응답의 `reason`과 상태 코드로 바꾼다. 시작 거절은 `StartupRefused` 값이며 프로세스 종료는 `server.serve()`가 맡는다. [`test_web_parse.py`](../../src/limn/web/tests/test_web_parse.py)와 [`test_errors.py`](../../src/limn/web/tests/test_errors.py)가 요청 및 오류 경계를 확인한다.
 
 ## R4 기계적 규칙은 도구가 집행
 

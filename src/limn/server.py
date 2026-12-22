@@ -29,6 +29,7 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -620,14 +621,14 @@ def _terminate(_signum: int, _frame: object) -> None:
     raise SystemExit(0)
 
 
-def main() -> None:
-    """The composition root: parse the arguments, then start() creates the application, prepares its documents,
-    pin store and builds, starts the watch threads and opens the server; serve until stopped, then close the
-    listening socket and stop the application's watch threads, even if
-    socket closure fails. A serving error retains priority over cleanup errors; secondary cleanup errors are
-    warned on stderr. Explicit fatal connection failures stay nonzero even if warning output fails.
+def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
+    """The composition root: start() creates the application, prepares its documents, pin store and builds, starts the
+    watch threads and opens the server. Then call listening with the server's port and serve until stopped. At the end
+    close the listening socket and stop the application's watch threads, even if socket closure fails. A serving error
+    retains priority over cleanup errors; secondary cleanup errors are warned on stderr. Explicit fatal connection
+    failures stay nonzero even if warning output fails.
     The one place the process exits on a refused start: its message on stderr, its status (1, or its own)."""
-    started = start(build_arg_parser().parse_args())
+    started = start(args)
     if isinstance(started, StartupRefused):
         print(started.message, file=sys.stderr)
         sys.exit(started.status)
@@ -635,6 +636,7 @@ def main() -> None:
     try:
         if started.server.readiness is not None:
             signal.signal(signal.SIGTERM, _terminate)
+        listening(started.server.server_port)
         started.server.serve_forever()
     except BaseException as e:
         serving_error = e
@@ -660,6 +662,11 @@ def main() -> None:
         finally:
             if isinstance(serving_error, FatalConnectionStart):
                 raise serving_error from serving_error.original
+
+
+def main() -> None:
+    """`limn serve`: parse the command line of this process and serve until stopped."""
+    serve(build_arg_parser().parse_args(), lambda _port: None)
 
 
 if __name__ == "__main__":

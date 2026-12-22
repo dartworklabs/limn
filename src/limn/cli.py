@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from limn import __version__
+from limn.administration import command_help
 
 HERE = Path(__file__).resolve().parent
 
@@ -18,6 +19,7 @@ HELP = """\
 limn {version} — pin a spot in a manuscript PDF and get back the source lines
 
   limn serve --manuscript <dir> [server options]  run one server now (limn serve --help)
+  limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn version                                    print the installed version
   limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...] | deny-viewer
   limn auto-update enable|disable|check|status     manage hourly updates for this Linux account
@@ -34,6 +36,8 @@ Access (per instance, or --state-dir <dir> for a plain `limn serve`):
   limn member list <instance>                     people.json: login, role, name, last seen
   limn member remove <instance> <login>
   limn member role <instance> <login> <owner|editor|viewer|agent>
+
+`limn <command> --help` prints the usage of one command.
 
 Instances (one systemd user unit limn@<name> per manuscript):
 """
@@ -74,11 +78,15 @@ def run_instances(args: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, version, migrate, auto-update, token and member run here in Python; every
-    other command execs instances.sh (so this returns only for those). A CliError, bad value, OS or subprocess error
+    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, token and member run here in Python; every
+    other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
+    that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
     of `token` / `member` is one `limn: ...` line on stderr and status 1."""
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
+    if (usage := command_help(args)) is not None:
+        sys.stdout.write(usage)
+        return 0
     if cmd in ("version", "--version", "-V"):
         print("limn %s" % __version__)
         return 0
@@ -88,6 +96,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.argv = ["limn serve", *args[1:]]
         server.main()
         return 0
+    if cmd == "demo":
+        from limn import server
+        from limn.administration import run_demo, temporary_token
+
+        try:
+            return run_demo(
+                args[1:],
+                lambda options, listening: server.serve(server.build_arg_parser().parse_args(options), listening),
+                temporary_token,
+            )
+        except (RuntimeError, ValueError, OSError) as e:
+            print(f"limn: {e}", file=sys.stderr)
+            return 1
     if cmd == "migrate":
         from limn.administration import migrate_main
 
@@ -98,7 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if cmd == "auto-update":
                 return cmd_auto_update(args[1:], Path(limn_bin()), __version__)
-            if "--dry-run" in args or "-n" in args or "--help" in args or "-h" in args:
+            if "--dry-run" in args or "-n" in args:
                 return run_instances(args)
             with manual_update_lock():
                 return run_instances(args)
@@ -116,6 +137,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if cmd in ("", "-h", "--help", "help"):
         sys.stdout.write(HELP.format(version=__version__))
         sys.stdout.flush()
+        if shutil.which("bash") is None:
+            print("  (not listed: these commands need bash, which is not on PATH)")
+            return 0
     return run_instances(args)
 
 

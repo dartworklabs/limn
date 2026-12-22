@@ -70,7 +70,17 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "read_viewer",
         "serve_viewer",
     },
-    "limn.cli": {"cmd_auto_update", "manual_update_lock", "CliError", "cmd_member", "cmd_token", "migrate_main"},
+    "limn.cli": {
+        "cmd_auto_update",
+        "command_help",
+        "manual_update_lock",
+        "CliError",
+        "cmd_member",
+        "cmd_token",
+        "migrate_main",
+        "run_demo",
+        "temporary_token",
+    },
     "limn.__main__": set(),
 }
 
