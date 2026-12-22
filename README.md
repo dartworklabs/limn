@@ -388,9 +388,10 @@ the source, and closes each pin with a note for a person to check.
    where it finds the token.
 4. **Ask it to process the pins**, for example “Process the open Limn pins.”
 5. **To keep it on the review while you read**, add “Keep watching for new pins.” The agent then runs
-   `limn wait paper2`, which ends once a pin is waiting for it and nobody has touched the pins for five minutes, so
-   you can finish marking first. The agent must be one that wakes up when a background command ends, as Claude Code
-   does.
+   `limn wait paper2`, or `limn wait --url <address>` from another computer. The command ends once a pin is
+   waiting for the agent and nobody has touched the pins for five minutes, so the agent doesn't start while you
+   are still adding pins. This works best with an agent that wakes up when a background command ends, as Claude
+   Code does.
 
 The agent follows the skill. Before writing anything, it reads `GET /pins.md` with its token and
 [checks the requester](skill/SKILL.md#authentication) on the `요청자:` (requester) line, stopping if the

@@ -228,7 +228,7 @@ Leave the terminal open. In a browser on the same computer, open the address in 
 2. Select the green **1**. Nobody has acted on this request yet.
 3. Click the sentence under “Next time”, write a note and choose **Save pin**. That is your own first pin.
 
-Press **Ctrl+C** in the terminal to stop. The sample and its pins are deleted. To keep them, name a new folder: `limn demo --keep ~/limn-demo`. When you stop it, Limn prints the command that opens the folder again.
+Press **Ctrl+C** in the terminal to stop. The sample and its pins are deleted. A sample that you start with `limn demo --keep ~/limn-demo` stays in that new folder, and when you stop it, Limn prints the command that opens it again.
 
 To open your own Markdown or text file without TeX, see [review other documents](../README.md#review-other-documents).
 
