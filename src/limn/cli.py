@@ -20,6 +20,10 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
 
   limn serve --manuscript <dir> [server options]  run one server now (limn serve --help)
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
+  limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
+                                                  wait until pins are ready for an agent; also --url <address>
+  limn skill [--lang en|ko] [--install <dir> [--force]]
+                                                  print the agent skill of this version, or write <dir>/SKILL.md
   limn version                                    print the installed version
   limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...] | deny-viewer
   limn auto-update enable|disable|check|status     manage hourly updates for this Linux account
@@ -77,9 +81,20 @@ def run_instances(args: Sequence[str]) -> int:
     return 1  # not reached
 
 
+def own_listener(port: int) -> bool:
+    """Is every socket listening on this loopback port this account's? Answered by own_listener in instances.sh, the
+    one place that decides whether an instance's token may go to a port. Without bash: no."""
+    bash = shutil.which("bash")
+    if not bash:
+        return False
+    script = str(HERE / "administration" / "instances.sh")
+    asked = subprocess.run([bash, script, "_own-listener", str(port)], env=instances_env(), check=False)
+    return asked.returncode == 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, token and member run here in Python; every
-    other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
+    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, wait, skill, token and member run
+    here in Python; every other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
     that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
     of `token` / `member` is one `limn: ...` line on stderr and status 1."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -124,6 +139,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             with manual_update_lock():
                 return run_instances(args)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
+            print(f"limn: {e}", file=sys.stderr)
+            return 1
+    if cmd == "wait":
+        from limn.administration import CliError, cmd_wait
+
+        try:
+            return cmd_wait(args[1:], own_listener)
+        except (CliError, ValueError, OSError) as e:
+            print(f"limn: {e}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            return 130
+    if cmd == "skill":
+        from limn.administration import CliError, cmd_skill
+
+        try:
+            return cmd_skill(args[1:])
+        except (CliError, OSError) as e:
             print(f"limn: {e}", file=sys.stderr)
             return 1
     if cmd in ("token", "member"):
