@@ -81,7 +81,7 @@
 | [ADR-0075](0075-viewer-updates.md) | 지정 소유자의 수동 업데이트 | 계정 운영자가 지정한 소유자가 확인한 버전과 대상만 수동으로 교체한다 | 승인됨 | — | 명료화: [ADR-0076](0076-update-owners.md) D1 |
 | [ADR-0076](0076-update-owners.md) | 소유자별 업데이트 승인 | 운영자가 지정한 소유자들이 각자 승인하고 계정당 한 번에 한 작업을 실행한다 | 승인됨 | 명료화: [ADR-0075](0075-viewer-updates.md) D1의 지정 대상 | — |
 | [ADR-0077](0077-split-pdf-search.md) | 옆 칸은 질의가 생길 때 PDF 본문을 검색한다 | 옆 칸은 비어 있지 않은 질의가 생기면 PDF를 읽고, 두 칸은 검색어·결과 위치를 각각 맡는다 | 승인됨 | 부분 대체: [ADR-0066](0066-side-by-side-read-only-pane.md) D1에서 검색을 주 칸으로 제한하는 범위 중 옆 칸 PDF 본문 검색 | — |
-| [ADR-0078](0078-one-note-field-per-selection.md) | 한 선택의 메모 칸은 화면에 하나다 | 선택 곁 팝오버가 메모를 쥔 동안 패널은 핀 목록을 그대로 보이고, 선택이 화면 밖으로 나가도 팝오버는 가장자리에 남는다 | 제안 | 부분 대체: [ADR-0054](0054-selection-popover-follows-pieces-in-view.md) D2의 "보이는 조각이 하나도 없을 때만 숨는다" | — |
+| [ADR-0078](0078-one-note-field-per-selection.md) | 한 선택의 메모 칸은 화면에 하나다 | 선택 곁 팝오버가 메모를 쥔 동안 패널은 핀 목록을 그대로 보이고, 선택이 화면 밖으로 나가도 팝오버는 가장자리에 남는다 | 승인됨 (2026-12-22) | 부분 대체: [ADR-0054](0054-selection-popover-follows-pieces-in-view.md) D2의 "보이는 조각이 하나도 없을 때만 숨는다" | — |
 
 ## 읽는 법
 
