@@ -112,7 +112,7 @@ function markHitSides() {
   });
   const pane = $('#left');
   const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
-  const end = start + pane.clientWidth;
+  const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
   const printed = new Map<HTMLElement, Box[]>();
   const placed: typeof boxes = [];
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {

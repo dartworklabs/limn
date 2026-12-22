@@ -217,6 +217,11 @@ class PopoverLogic(unittest.TestCase):
         self.assertEqual(json.loads(run_node(js)), [])
 
 
+# Holds the pick's answer back until window.releasePick() runs: the place of the selection is still being found.
+HOLD_PICK = """() => {const whole = window.fetch; window.fetch = (...call) => String(call[0]).includes('/api/pick')
+  ? new Promise(resolve => {window.releasePick = () => resolve(whole(...call));}) : whole(...call);}"""
+
+
 class PopoverDrag:
     """Mouse drags on page 1 that open the popover, for the browser classes below (holds no test)."""
 
@@ -403,16 +408,105 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                 self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
                 page.context.close()
 
+    def test_the_servers_reason_for_a_failed_save_stays_until_the_save_or_the_note_ends(self):
+        """A 500 that says why keeps its words on the status line: the answer that no pin came of it does not replace them
+        with an unreachable server. The save that goes through ends the message, and so does giving the note up; the dot
+        it put on the closed panel's button goes with it."""
+        dotted = "document.body.classList.contains('dot-side')"
+        for end in ("save", "discard"):
+            with self.subTest(end=end):
+                page = self.open(0, **DESK)
+                page.evaluate("setSide(false)")
+                settle(page)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                page.keyboard.type("이유를 남길 메모")
+                page.route(
+                    "**/api/pin",
+                    lambda route: route.fulfill(status=500, json={"error": "디스크가 찼습니다"}),
+                    times=1,
+                )
+                page.click("#sel-pop [data-act=pop-save]")
+                page.wait_for_function("!COMPOSE.saving", timeout=8000)
+                settle(page)
+                self.assertIn("디스크가 찼습니다", page.locator("#status .st-tx").inner_text())
+                self.assertTrue(page.evaluate(dotted))
+                if end == "save":
+                    page.click("#sel-pop [data-act=pop-save]")
+                else:
+                    page.locator("#sel-pop").get_by_role("button", name="선택 취소").click()
+                page.wait_for_function(NO_SELECTION, timeout=8000)
+                settle(page)
+                self.assertFalse(page.evaluate("[...NOTICES.values()].some(notice => notice.save)"))
+                self.assertFalse(page.evaluate(dotted))
+                page.context.close()
+
+    def test_another_pins_save_does_not_take_a_failed_saves_reason_away(self):
+        """A pin queued while cut off goes through by the same request the note was refused by, once while the server is
+        asked whether the refused pin came of it and once after: the note is still there, and so is its reason."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        page.keyboard.type("아직 저장되지 않은 메모")
+        page.evaluate("""() => {const whole = window.fetch; window.fetch = async (url, init) => {
+          if (!String(url).endsWith('/api/pin')) return whole(url, init);
+          const answer = (status, body) => new Response(JSON.stringify(body), {status}), body = JSON.parse(init.body);
+          if (body.note === '쌓인 핀') return answer(200, {id: 990001});
+          if (!body.replay_only) return answer(500, {error: '디스크가 찼습니다'});
+          await window.sendQueued();
+          return answer(409, {error: '그 키의 핀이 없습니다', reason: 'idem_unknown'});
+        }; window.sendQueued = () => api('POST /api/pin', {body: {note: '쌓인 핀'}, what: '핀 저장', silent: true});}""")
+        page.click("#sel-pop [data-act=pop-save]")
+        page.wait_for_function("!COMPOSE.saving", timeout=8000)
+        for order in ("while asked", "after"):
+            with self.subTest(order=order):
+                settle(page)
+                self.assertIn("디스크가 찼습니다", page.locator("#status .st-tx").inner_text(timeout=3000))
+                self.assertEqual(page.input_value("#sel-pop textarea"), "아직 저장되지 않은 메모")
+                page.evaluate("window.sendQueued()")
+
+    def test_each_failed_save_says_its_own_reason(self):
+        """The server refuses a press with a reason, a full queue refuses the next one that timed out, the server refuses
+        again in the same words, and the connection drops: the message on show is each time the last press's, in the
+        popover and in the panel's composer. The same reason twice in a row is one message, not said again."""
+        newest = "Math.max(...[...NOTICES.values()].filter(notice => notice.save).map(notice => notice.n))"
+        refused, full, lost = "디스크가 찼습니다", "쌓아 둘 수 있는 핀은", "서버에 닿지 않습니다"
+        answers = {
+            refused: lambda route: route.fulfill(status=500, json={"error": refused}),
+            full: lambda route: None,  # no answer: the request runs out its wait
+            lost: lambda route: route.abort(),
+        }
+        for surface, press, said in (
+            ("popover", "#sel-pop [data-act=pop-save]", "#status .st-tx"),
+            ("panel", "#btn-save", "#c-actions .nt-banner"),
+        ):
+            with self.subTest(surface=surface):
+                page = self.open(0, **DESK)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                page.keyboard.type("다시 누를 메모")
+                if surface == "panel":
+                    page.click("#sel-pop [data-act=pop-more]")
+                page.evaluate("() => {API_WAIT.SAVE=400;OFF.n=OFF_MAX;}")
+                before = None
+                for step, reason in enumerate((refused, refused, full, full, refused, full, lost)):
+                    page.unroute("**/api/pin")
+                    page.route("**/api/pin", answers[reason])
+                    page.click(press)
+                    page.wait_for_function("!COMPOSE.saving", timeout=8000)
+                    settle(page)
+                    self.assertIn(reason, page.locator(said).inner_text(), step)
+                    said_as = page.evaluate(newest)
+                    if before and before[0] == reason:
+                        self.assertEqual(said_as, before[1], step)
+                    before = (reason, said_as)
+                self.assertEqual(page.input_value("#note"), "다시 누를 메모")
+                page.context.close()
+
     def test_a_save_pressed_before_the_place_is_found_shows_that_it_waits(self):
         """[핀 저장] pressed while the pick runs reads as waiting on the popover's own button and saves once the place comes;
         a second press takes the wait back."""
         for name, device in (("desktop", DESK), ("phone", PHONE)):
             with self.subTest(device=name):
                 page = self.open(0, **device)
-                page.evaluate(
-                    """() => {const whole = window.fetch; window.fetch = (...call) => String(call[0]).includes('/api/pick')
-                      ? new Promise(resolve => {window.releasePick = () => resolve(whole(...call));}) : whole(...call);}"""
-                )
+                page.evaluate(HOLD_PICK)
                 page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
                 page.wait_for_function("typeof window.releasePick==='function'&&COMPOSE.picking", timeout=5000)
                 page.locator("#sel-pop textarea").fill("기다리는 메모")
@@ -451,6 +545,37 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         settle(page)
         g = page.evaluate(GEOMETRY)
         self.assertEqual((g["pop"], g["field"]), (before, "이어 쓸 메모"))
+
+    def test_esc_in_the_changes_returns_to_the_note_instead_of_discarding_it(self):
+        """The popover is out of sight while the changes are read, so Esc closes the changes, the thing on top: the note is
+        back by its selection, whether or not its place was found, and a touch screen's select mode is as it was. The
+        next Esc is the note's own."""
+        for found, device in ((True, DESK), (False, DESK), (True, PHONE)):
+            with self.subTest(found=found, width=device["viewport"]["width"]):
+                page = self.open(0, **device)
+                if not found:
+                    page.evaluate(HOLD_PICK)
+                if device is PHONE:
+                    page.evaluate("setSelectMode(true)")
+                selecting = page.evaluate("SELMODE")
+                page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
+                page.wait_for_function(
+                    "!!COMPOSE.current" if found else "typeof window.releasePick==='function'&&COMPOSE.picking",
+                    timeout=8000,
+                )
+                page.locator("#sel-pop textarea").fill("읽고 이어 쓸 메모")
+                page.evaluate("setViewMode('revisions')")
+                page.wait_for_selector("body.revision-open", timeout=5000)
+                settle(page)
+                page.keyboard.press("Escape")
+                page.wait_for_function("!document.body.classList.contains('revision-open')", timeout=5000)
+                settle(page)
+                self.assertTrue(page.is_visible("#sel-pop"))
+                self.assertEqual(page.input_value("#sel-pop textarea"), "읽고 이어 쓸 메모")
+                self.assertEqual(page.evaluate("SELMODE"), selecting)
+                page.keyboard.press("Escape")
+                page.wait_for_function(NO_SELECTION, timeout=5000)
+                page.context.close()
 
     def test_ctrl_enter_in_the_popover_saves_like_the_composer(self):
         """Ctrl+Enter in the popover's field is the composer's ⌘/Ctrl+Enter: one pin with the typed note."""

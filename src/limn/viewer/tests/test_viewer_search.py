@@ -1560,30 +1560,32 @@ class PinReading(SearchBase):
 
     NUMBER = """() => {
       markBadgeSides();markBadgeSides();   // a second pass keeps the place
-      const page=document.querySelector('#p1').getBoundingClientRect();
+      const sheet=document.querySelector('.mark.rv.quoted').parentElement, pane=document.querySelector('#left');
+      const page=sheet.getBoundingClientRect();
       const mark=document.querySelector('.mark.rv.quoted').getBoundingClientRect();
       const badge=document.querySelector('.mark.rv.quoted button').getBoundingClientRect();
-      const ink=pageInk(1);
+      const ink=pageInk(Number(sheet.id.slice(1)));
       return {
         read:ink.length>0, shown:badge.left>=0 && badge.right<=innerWidth,
+        wide:mark.left+pane.scrollLeft>pane.getBoundingClientRect().left+pane.clientWidth,   // past the pane unscrolled
         dx:mark.left-badge.right, dy:mark.top-badge.bottom, h:badge.height,
         covers:ink.some(([x,y,w,h])=>page.left+x*page.width<badge.right && page.left+(x+w)*page.width>badge.left
           && page.top+y*page.height<badge.bottom && page.top+(y+h)*page.height>badge.top),
       };
     }"""
 
-    def review_number(self, quote):
-        """The page with one pin awaiting review on `quote`, its passage found in the PDF."""
+    def review_number(self, quote, number=1):
+        """The document with one pin awaiting review on `quote`, its passage found on page `number` of the PDF."""
         page = self.view()
         page.evaluate(
-            """(quote) => {
+            """([quote, page]) => {
           const pin = {id:505,doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
-            state:'review',note:'Read',page:1,est:true,frac:[0.1,0.5,0.4,0.3],quote};
+            state:'review',note:'Read',page,est:true,frac:[0.1,0.5,0.4,0.3],quote};
           setReviewAll([pin]);setSide(false);drawPins();marks();
         }""",
-            quote,
+            [quote, number],
         )
-        page.wait_for_selector("#p1 .mark.rv.quoted button", timeout=5000)
+        page.wait_for_selector(f"#p{number} .mark.rv.quoted button", timeout=5000)
         return page
 
     def test_a_mid_line_number_stays_on_its_marks_corner(self):
@@ -1608,6 +1610,21 @@ class PinReading(SearchBase):
                 settle(page)
                 got = page.evaluate(self.NUMBER)
                 self.assertTrue(got["read"] and got["shown"], got)
+                self.assertFalse(got["covers"], got)
+                self.assertLess(got["dx"], got["h"], got)
+
+    def test_a_number_far_to_the_right_of_a_zoomed_page_steps_aside_too(self):
+        """A zoomed page is wider than its pane. Text in its right part has the same room beside it as text at the left,
+        and the number uses it wherever the pane is scrolled."""
+        page = self.review_number("the far lighthouse", 2)
+        page.evaluate("zoomTo(PAGE_SCALE * 3)")
+        settle(page)
+        for part in (0, 1):
+            with self.subTest(part=part):
+                page.evaluate("(part) => {const pane=$('#left');pane.scrollLeft=part*pane.scrollWidth;}", part)
+                settle(page)
+                got = page.evaluate(self.NUMBER)
+                self.assertTrue(got["read"] and got["wide"], got)
                 self.assertFalse(got["covers"], got)
                 self.assertLess(got["dx"], got["h"], got)
 
@@ -2357,6 +2374,28 @@ class SearchFinds(SearchBase):
         link.click()
         page.locator(".ref-card .ref-crop canvas").wait_for()
         self.assertFalse(page.evaluate(inside, ".ref-card"))
+
+    def test_enter_on_a_citation_whose_card_a_hover_opened_moves_the_focus_into_it(self):
+        """The card already shown for the pointer is kept by Enter, and the focus goes into it as for one Enter opened. A
+        press that keeps it leaves the focus where it was."""
+        entries = [(72, 392, [("F1", "[2] Brown. A long article.")]), (72, 377, [("F1", "[3] Next entry.")])]
+        page = self.reference_page(pages=[PAGES[0], entries, *PAGES[2:]])
+        link = page.locator("#p1 .pdf-ref").first
+        inside = "() => !!document.activeElement.closest('.ref-card')"
+        for keyboard in (False, True):
+            with self.subTest(keyboard=keyboard):
+                link.hover()
+                page.locator(".ref-card .ref-crop canvas").wait_for()
+                if keyboard:
+                    link.focus()
+                    page.keyboard.press("Enter")
+                else:
+                    link.click()
+                self.assertEqual(page.evaluate(inside), keyboard)
+                page.keyboard.press("Escape")
+                page.locator(".ref-preview").wait_for(state="detached")
+                self.assertTrue(link.evaluate("e => e === document.activeElement"))
+                page.mouse.move(5, 5)
 
     def test_reference_direct_links_distinguish_compact_type_from_numbered_notes(self):
         """A 7pt bibliography can put the link above the preceding label. A four-digit quantity is not a year."""

@@ -55,7 +55,8 @@ let DOC='a',SWITCHSEQ=1,KIND_NEW='fix',PINS=[],OPEN_ALL=[],META=null,CUT_OFF=fal
 let REVIEW_ALL=[],DONE_ALL=[],DROPPED=[];
 const DEFAULT_DOC='a';
 const COMPOSE={current:null,box:null,saving:false,picking:false,intent:1,retryVerdict:null};
-const SECTION_SEEN={open:null},ASSIGN_NEW={v:'agent'},BANNERS=new Map();
+const SECTION_SEEN={open:null},ASSIGN_NEW={v:'agent'};
+const SAVE_SOURCE='composer-save';function endFailedSaves(){}
 function setComposeSaving(v){COMPOSE.saving=v;} function setComposeBox(v){COMPOSE.box=v;}
 function setComposeRetryVerdict(v){COMPOSE.retryVerdict=v;}
 function offlineNow(){return CUT_OFF;}

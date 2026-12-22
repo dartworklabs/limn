@@ -2,7 +2,7 @@
 import { COMPOSE, REPICK, SELMODE } from '../app/state.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
-import { $, eventElement } from '../platform/dom.ts';
+import { $, eventElement, findMaybe } from '../platform/dom.ts';
 import { readTextPage } from './flow.ts';
 import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
 import { VECTOR_PDF } from './state-vector.ts';
@@ -177,7 +177,7 @@ function drawCitationCard(
   panel.replaceChildren(head, crop);
   document.body.append(panel);
   positionCard(panel, link.source);
-  if (current.fixed && link.source.matches(':focus-visible')) crop.focus({ preventScroll: true });
+  focusReference(current);
 }
 
 /** Draw the single destination page and its optional citation highlights before showing the current preview. */
@@ -289,7 +289,14 @@ async function drawReference(current: Preview) {
   }
   document.body.append(panel);
   fit();
-  if (current.fixed && source.matches(':focus-visible')) body.focus({ preventScroll: true });
+  focusReference(current);
+}
+
+/** Move the focus from a link used with the keyboard into the shown preview it opened or kept. A pointer's press and a
+ * preview still being drawn leave the focus where it is. */
+function focusReference({ link, panel, fixed }: Preview) {
+  if (!fixed || !panel.isConnected || !link.source.matches(':focus-visible')) return;
+  findMaybe(panel, '.ref-crop, .ref-body', HTMLElement)?.focus({ preventScroll: true });
 }
 
 function showReference(link: Reference, fixed: boolean, whole = false) {
@@ -306,7 +313,10 @@ function showReference(link: Reference, fixed: boolean, whole = false) {
     return;
   if (preview?.link === link) {
     if (fixed && preview.fixed) dismissReference();
-    else if (fixed) preview.fixed = true;
+    else if (fixed) {
+      preview.fixed = true;
+      focusReference(preview);
+    }
     return;
   }
   dismissReference();

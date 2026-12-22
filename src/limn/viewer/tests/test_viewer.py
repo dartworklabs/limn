@@ -4349,7 +4349,7 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function figureFields(b){return b;} function figureRung(){return null;}
             function banner(){} function bannerRepick(){} function bannerCompare(){} function revealBox(){}
             async function refreshDoc(){} function setSide(){} function setSelectMode(){} function dropPin(){}
-            function endTopic(){} function undoNote(){return null;} function settleChip(){} function endNotice(){} const BANNERS=new Map();
+            function endTopic(){} function undoNote(){return null;} function settleChip(){} function endNotice(){} const BANNERS=new Map(),SAVE_SOURCE='composer-save'; function endFailedSaves(){}
             function showComposerPanel(){} function releaseComposerPanel(){} function wantsSelectionPopover(){return false;}
             function closeSelectionPopover(){} function drawSelectionPopover(){} function isSelectionPopoverOpen(){return false;}   // the note popover by the box (composer/view-selection-popover.ts)
             function popoverSaveButtons(){return [];}   // ... is not open, so it has no [핀 저장] (composer/view-save.ts)

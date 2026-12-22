@@ -2184,6 +2184,13 @@ function sourceEntry(source) {
   for (const notice of NOTICES.values()) if (notice.source === source) return notice;
   return null;
 }
+// A pin's failed saves (options.save) are over: the composer's banner goes, and so do the status line's messages, where
+// they are said while the note popover stands in for the composer (bannerNote), with the dot of the closed panel's chip.
+function endFailedSaves() {
+  NOTICES.forEach((notice) => {
+    if (notice.save) endNotice(notice, true);
+  });
+}
 // Source succeeded - its request was answered, or a build of its document came: its error is no longer true and goes.
 function sourceOk(source) {
   if (source)
@@ -3250,11 +3257,13 @@ function syncSaveButton() {
     setHtml(button, noticeComposer().saveButtonLabel());
   }
 }
-// A composer's banner belongs to its selection: when the composer closes (saved, cancelled), it goes with it.
+// A composer's banner belongs to its selection: when the composer closes (saved, cancelled), it goes with it, and so does
+// a failed save said on the status line.
 new MutationObserver(() => {
   if ($('#composer').hidden) {
     const notice = BANNERS.get(NOTICE_HOST.COMPOSER);
     if (notice) endNotice(notice, false);
+    endFailedSaves();
   }
 }).observe($('#composer'), { attributes: true, attributeFilter: ['hidden'] });
 
@@ -14306,7 +14315,7 @@ function drawCitationCard(
   panel.replaceChildren(head, crop);
   document.body.append(panel);
   positionCard(panel, link.source);
-  if (current.fixed && link.source.matches(':focus-visible')) crop.focus({ preventScroll: true });
+  focusReference(current);
 }
 
 /** Draw the single destination page and its optional citation highlights before showing the current preview. */
@@ -14418,7 +14427,14 @@ async function drawReference(current) {
   }
   document.body.append(panel);
   fit();
-  if (current.fixed && source.matches(':focus-visible')) body.focus({ preventScroll: true });
+  focusReference(current);
+}
+
+/** Move the focus from a link used with the keyboard into the shown preview it opened or kept. A pointer's press and a
+ * preview still being drawn leave the focus where it is. */
+function focusReference({ link, panel, fixed }) {
+  if (!fixed || !panel.isConnected || !link.source.matches(':focus-visible')) return;
+  findMaybe(panel, '.ref-crop, .ref-body', HTMLElement)?.focus({ preventScroll: true });
 }
 
 function showReference(link, fixed, whole = false) {
@@ -14435,7 +14451,10 @@ function showReference(link, fixed, whole = false) {
     return;
   if (preview?.link === link) {
     if (fixed && preview.fixed) dismissReference();
-    else if (fixed) preview.fixed = true;
+    else if (fixed) {
+      preview.fixed = true;
+      focusReference(preview);
+    }
     return;
   }
   dismissReference();
@@ -17479,7 +17498,7 @@ function markHitSides() {
   });
   const pane = $('#left');
   const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
-  const end = start + pane.clientWidth;
+  const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
   const printed = new Map();
   const placed = [];
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
@@ -40533,6 +40552,9 @@ async function lookupPinSave(
 // Append a note to an existing pin; a late response must leave any newer selection on screen. Its undo is a chip on
 // that pin's mark ('덧붙임 [되돌리기]', docs/handbook/viewer.md §알림 자리), and a failure a banner over the composer's
 // save row. A focus the closed composer took goes to that pin's mark (focusPlace).
+// The source of a failed save's message (platform/notices.ts). Queued pins and the pages' verdicts are written by the
+// same request, and the message of the note still in the composer must not end with one of theirs.
+const SAVE_SOURCE = 'composer-save';
 /**
  * Append once to the displayed pin revision; conflicts keep the draft, and undo can restore only that verified prior
  * note.
@@ -40774,7 +40796,7 @@ async function savePin(verdict) {
         translate('연결이 끊겨 판정은 쌓아 둘 수 없습니다 — 연결되면 판정 버튼을 다시 누릅니다'),
         NOTICE_KIND.ERR,
         null,
-        { save: true, source: 'POST /api/pin' },
+        { save: true, source: SAVE_SOURCE },
       );
       return;
     }
@@ -40787,11 +40809,12 @@ async function savePin(verdict) {
         translate('연결이 끊겨 제안 수정은 쌓아 둘 수 없습니다 — [제안 수정]을 끄면 메모만 쌓아 둡니다'),
         NOTICE_KIND.ERR,
         null,
-        { save: true, source: 'POST /api/pin' },
+        { save: true, source: SAVE_SOURCE },
       );
       return;
     }
     let kept = false;
+    sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
     try {
       kept = await composerQueue().save(
         selection,
@@ -40820,6 +40843,7 @@ async function savePin(verdict) {
       what: verdict ? '판정 저장' : '핀 저장',
       where: NOTICE_HOST.COMPOSER,
       save: true,
+      source: SAVE_SOURCE,
       expect: suggestion ? ([409]) : [],
       wait: API_WAIT.SAVE,
       quietUnreached: true,
@@ -40834,20 +40858,21 @@ async function savePin(verdict) {
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
       if (!got || isRefusal(got)) {
         if (idem && ownsRequest()) setComposeRetrySave({ request, idem, top });
-        if (queue && (await composerQueue().save(selection, note, out, hints, { idem, top }))) {
-          const failed = BANNERS.get(NOTICE_HOST.COMPOSER);
-          if (failed && failed.save) endNotice(failed, false);
-          if (finishDraft()) focusClosed();
-          return null;
+        if (queue) {
+          sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
+          if (await composerQueue().save(selection, note, out, hints, { idem, top })) {
+            endFailedSaves();
+            if (finishDraft()) focusClosed();
+            return null;
+          }
         }
-        if (!BANNERS.get(NOTICE_HOST.COMPOSER)?.save)
-          // the queue said why it would not take it, if it did
-          apiFailed({ ...ask, source: 'POST /api/pin' }, translate('서버에 닿지 않습니다'), true);
+        // The server's own refusal (api()) and the queue's are said already; a request with no answer is said here.
+        if (!queue && !isApiError(error)) apiFailed(ask, translate('서버에 닿지 않습니다'), true);
         throw error;
       }
       status = 200;
       data = got;
-      sourceOk('POST /api/pin');
+      sourceOk(SAVE_SOURCE);
     }
     // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
     if (status === 409 || isRefusal(data)) {
@@ -40875,7 +40900,7 @@ async function savePin(verdict) {
         : dropped
           ? translateTemplate('핀 #{id} 삭제됨', { id })
           : translateTemplate('핀 #{id} 이 없습니다', { id });
-    apiFailed({ ...ask, source: 'POST /api/pin' }, why, false);
+    apiFailed(ask, why, false);
     return null;
   };
   let data = null;
@@ -40883,9 +40908,8 @@ async function savePin(verdict) {
     data = await write(previous);
     if (!data) return;
     setComposeRetrySave(null);
-    const id = data.id,
-      failed = BANNERS.get(NOTICE_HOST.COMPOSER);
-    if (failed && failed.save) endNotice(failed, false); // this save went through: its earlier failure is over
+    const id = data.id;
+    endFailedSaves(); // this save went through: its earlier failure is over
     const closed = finishDraft(),
       after = closed ? focusClosed() : null;
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
@@ -40957,7 +40981,7 @@ async function savePin(verdict) {
 // text and takes that text as its base); any other 409 is said as the failure it is. Either way the save row reads
 // [다시 저장].
 function suggestSaveRefused(selection, data) {
-  const source = 'POST /api/pin',
+  const source = SAVE_SOURCE,
     head = translateTemplate('{what} 실패', { what: translate('핀 저장') });
   if (!(data && data.reason === 'suggest_base_changed')) {
     bannerNote(NOTICE_HOST.COMPOSER, head + ' — ' + (errText(data) || 'HTTP 409'), NOTICE_KIND.ERR, null, {
@@ -52016,12 +52040,15 @@ document.addEventListener('keydown', (event) => {
       cancelEdit();
       return;
     }
-    if (COMPOSE.current || !$('#composer').hidden) {
+    // The changes stand over the note popover: the note and the select mode it was drawn in wait out of sight, and Esc
+    // goes on to what is on screen.
+    const noteWaits = document.body.classList.contains('noting') && document.body.classList.contains('revision-open');
+    if ((COMPOSE.current || !$('#composer').hidden) && !noteWaits) {
       event.preventDefault();
       discardSelection();
       return;
     }
-    if (SELMODE) {
+    if (SELMODE && !noteWaits) {
       event.preventDefault();
       setSelectMode(false);
       return;

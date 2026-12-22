@@ -1477,12 +1477,15 @@ document.addEventListener('keydown', (event) => {
       cancelEdit();
       return;
     }
-    if (COMPOSE.current || !$('#composer').hidden) {
+    // The changes stand over the note popover: the note and the select mode it was drawn in wait out of sight, and Esc
+    // goes on to what is on screen.
+    const noteWaits = document.body.classList.contains('noting') && document.body.classList.contains('revision-open');
+    if ((COMPOSE.current || !$('#composer').hidden) && !noteWaits) {
       event.preventDefault();
       discardSelection();
       return;
     }
-    if (SELMODE) {
+    if (SELMODE && !noteWaits) {
       event.preventDefault();
       setSelectMode(false);
       return;
