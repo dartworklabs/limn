@@ -82,7 +82,7 @@ class ModuleBoundary(unittest.TestCase):
     """The startup modules decide and describe; the composition root (server.py) applies and exits."""
 
     def test_no_server_import_no_run_settings_global_no_exit(self):
-        """Neither imports limn.server, names the global C, or calls sys.exit (R3: only server.main exits)."""
+        """Neither imports limn.server, names the global C, or calls sys.exit (R3: only server.serve exits)."""
         for name in ("runtime/startup.py", "runtime/args.py", "runtime/config.py", "administration/serve_documents.py"):
             tree = ast.parse((SRC / name).read_text(encoding="utf-8"))
             with self.subTest(name):

@@ -831,8 +831,8 @@ class RebuildLogDiet(Base):
 class StartupRefusals(unittest.TestCase):
     """A startup step that cannot go on returns a StartupRefused; main() is the one place the process exits (R3)."""
 
-    def test_only_main_exits(self):
-        """No function of server.py but main() calls sys.exit: every other step hands its refusal back."""
+    def test_only_serve_exits(self):
+        """No function of server.py but serve(), which main() calls, calls sys.exit: every other step hands its refusal back."""
         import ast
 
         tree = ast.parse(Path(ps.__file__).read_text(encoding="utf-8"))
@@ -842,7 +842,7 @@ class StartupRefusals(unittest.TestCase):
                 f = call.func
                 if isinstance(f, ast.Attribute) and f.attr == "exit" and getattr(f.value, "id", None) == "sys":
                     callers.add(fn.name)
-        self.assertEqual(callers, {"main"})
+        self.assertEqual(callers, {"serve"})
 
     def test_main_file_and_port_refusals_are_values(self):
         """No or several top-level .tex files, and no free port, are refusals with the message main() prints."""
