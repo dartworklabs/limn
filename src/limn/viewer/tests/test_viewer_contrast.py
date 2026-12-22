@@ -396,6 +396,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ),
     # inactive or passing: not held
     "button:disabled": (INACTIVE, "a disabled control"),
+    ".review-route button:disabled": (INACTIVE, "the previous or next arrow at the end of the review route"),
     '.vd-btns button[aria-disabled="true"]': (INACTIVE, "a verdict button that cannot be pressed"),
     'body.role-viewer button.pair-switch[aria-disabled="true"]': (
         INACTIVE,

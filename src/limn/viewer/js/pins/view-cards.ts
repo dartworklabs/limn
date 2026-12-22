@@ -16,6 +16,7 @@ import { hideTip, tipFollow } from '../platform/tooltip.ts';
 import { canConfirmReview, confirmAccessText, isAgentRole } from '../documents/view-meta.ts';
 import { showSheet } from '../layout/flow.ts';
 import { viaTag } from '../composer/view-levels.ts';
+import { missingReason } from './view-review-route.ts';
 import { estimatedSentence, recoveredQuote } from '../pdf/view-recovery.ts';
 import {
   currentFigurePage,
@@ -265,9 +266,13 @@ ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" d
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
 ${sum}<div class="tags">${tags}</div>`;
+  const reason =
+    inReview && ((past && !reading) || isElementLost(pin) || (pdoc(pin) !== DOC && !docInfo(pdoc(pin))))
+      ? missingReason(pin)
+      : '';
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
-${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
+${reason ? html`<div class="review-reason">${reason}</div>` : ''}${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
 <div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${pairButton(pair)}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\

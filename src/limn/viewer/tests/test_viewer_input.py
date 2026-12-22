@@ -1463,7 +1463,10 @@ class FoldOverlay(ViewerBase):
                 settle(page)
                 self.assertEqual(page.evaluate(MISSES_44, "#grip"), [])
                 g, p1 = page.locator("#grip").bounding_box(), page.locator("#p1").bounding_box()
-                x, y = g["x"] - 18, p1["y"] + p1["height"] * 0.1  # mid-band, above the grab mark, clear of the marks
+                # The review row can push the page down on a short landscape screen.
+                x = g["x"] - 18
+                y = min(p1["y"] + p1["height"] * 0.1, g["y"] + g["height"] / 2 - 40)
+                self.assertGreater(y, p1["y"])
                 self.assertLess(y, g["y"] + g["height"] / 2 - 30)
                 self.assertEqual(
                     page.evaluate(
@@ -2185,7 +2188,7 @@ class LayoutNotPointer(ViewerBase):
         )
 
     def test_a_mouse_at_1440_keeps_the_desktop_geometry_to_the_pixel(self):
-        """1440x900 with a mouse: the tools share the document header. The pin content keeps its position.
+        """1440x900 with a mouse: the tools share the document header. The review row moves the page and badge down together.
         What CSS lengths, the viewport or the page size is compared to the pixel. What a label or a wrapped note sizes is
         compared by where it starts and ends, how tall it is and its order, never by its width or by the height its text
         makes - those follow the installed fonts (a tool-bar button was 71px wide here and 79px on CI), so desk_shape()
@@ -2265,8 +2268,8 @@ def desk_shape(got: dict[str, Any]) -> dict[str, Any]:
 
 DESK_1440 = {
     "left": ["16px", "16px", "540px", "44px"],
-    "page": [290, 98, 780, 1009],
-    "badge": [386, 300, 22, 22],
+    "page": [290, 135, 780, 1009],
+    "badge": [386, 337, 22, 22],
     "right": [1092, 45, 348, 855],
     "tool": [45, 36, -16],
     "bar": [

@@ -208,6 +208,23 @@ function replayPassage(pin: Pin, page: SearchPage, frac: number[], quote: string
   replayed.set(pin, { page, key, passage });
   return passage;
 }
+// Reuse the same PDF.js rows as the highlight. Cache in page fractions so zoom
+// changes only rescale geometry, and never load an offscreen page for a badge.
+const inkByPage = new WeakMap<SearchPage, number[][]>();
+function pageInk(number: number) {
+  const page = measuredPage(number);
+  if (!page) return [];
+  const existing = inkByPage.get(page);
+  if (existing) return existing;
+  const lines = page.flow.rows.flatMap((row, index) => {
+    if (!row.n) return [];
+    const box = searchPieceBox(page, [index, row.cut, row.cut + row.n]);
+    return box[2] > 0 && box[3] > 0 ? [box] : [];
+  });
+  inkByPage.set(page, lines);
+  return lines;
+}
+
 function measuredPage(number: number) {
   const doc = VECTOR_PDF.doc;
   const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
@@ -358,6 +375,7 @@ function pinQuotePieces(pin: Pin): MarkPiece[] | null {
   return page ? localQuote(page, pin.quote || '', boxes, !!pin.est) : null;
 }
 export {
+  pageInk,
   disputedRow,
   rowQuote,
   inSourceBox,

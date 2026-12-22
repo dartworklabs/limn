@@ -1525,6 +1525,63 @@ class PinReading(SearchBase):
         page.evaluate("()=>{setReviewAll([]);drawPins();marks()}")
         self.assertEqual(page.locator(".review-unplaced").count(), 0)
 
+    def test_document_review_order_survives_redraw_and_missing_locations(self):
+        page = self.view()
+        page.evaluate("""() => {
+          const pin = {doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
+            state:'review',note:'Read',close_reply:'Updated',page:3,est:true,
+            frac:[0.1,0.5,0.4,0.3],quote:'quiet dawn',anchor:{head:'A quiet dawn; the first reading arrives later.'}};
+          setReviewAll([{...pin,id:888,quote:'',anchor:{head:'Deleted'}},
+            {...pin,id:887,doc:'other'}, {...pin,id:889,page:9,quote:'',anchor:{}},
+            {...pin,id:890,page:1,quote:'vanished station',anchor:{}},{...pin,id:891}]);
+          setSide(false);setShowAll(false);selectSection('review');drawPins();marks();
+        }""")
+        page.wait_for_selector('#p1 .mark.rv.sentence button[data-id="891"]', timeout=5000)
+        self.assertEqual(
+            page.locator(".review-stops button").all_text_contents(), ["#891", "#890 ?", "#888 ?", "#889 ?"]
+        )
+        for pin, reason in [(891, ""), (890, "저장된 구절"), (888, "인용문이 없고"), (889, "9쪽")]:
+            page.locator(".review-next").click(timeout=3000)
+            panel = page.locator(f'.mark-review[data-id="{pin}"]')
+            self.assertTrue(panel.locator(".mark-reply").is_visible())
+            self.assertTrue(panel.locator(".mark-confirm").is_visible())
+            if reason:
+                self.assertIn(reason, panel.locator(".review-reason").inner_text())
+                self.assertTrue(panel.locator(".review-locate").is_visible())
+            self.assertFalse(page.evaluate("SIDE_OPEN"))
+            page.evaluate("marks()")
+            self.assertEqual(page.locator(".review-stops [aria-current]").get_attribute("data-id"), str(pin))
+        self.assertTrue(page.is_disabled(".review-next"))
+        page.locator(".review-prev").click(timeout=3000)
+        page.evaluate("()=>{setReviewAll(REVIEW_ALL.filter(pin=>pin.id!==888));drawPins();marks()}")
+        self.assertEqual(page.locator(".review-next").get_attribute("data-id"), "889")
+        page.evaluate("()=>{setReviewAll([]);drawPins();marks()}")
+        self.assertEqual(page.locator(".review-route").count(), 0)
+
+    def test_mid_line_review_number_avoids_printed_text_when_resized(self):
+        page = self.view()
+        page.evaluate("""() => {
+          const pin = {id:505,doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
+            state:'review',note:'Read',page:1,est:true,frac:[0.1,0.5,0.4,0.3],quote:'the Tide table hangs by the door'};
+          setReviewAll([pin]);setSide(false);drawPins();marks();
+        }""")
+        page.wait_for_selector("#p1 .mark.rv.quoted button", timeout=5000)
+        for width in (1440, 320, 390, 1440):
+            page.set_viewport_size({"width": width, "height": 800})
+            settle(page)
+            self.assertTrue(
+                page.evaluate("""()=>{
+              markBadgeSides();markBadgeSides();
+              const page=document.querySelector('#p1').getBoundingClientRect();
+              const badge=document.querySelector('.mark.rv.quoted button').getBoundingClientRect();
+              const ink=pageInk(1);
+              return ink.length>0 && badge.left>=0 && badge.right<=innerWidth &&
+                !ink.some(([x,y,w,h])=>page.left+x*page.width<badge.right && page.left+(x+w)*page.width>badge.left
+                  && page.top+y*page.height<badge.bottom && page.top+(y+h)*page.height>badge.top);
+            }"""),
+                width,
+            )
+
     def test_review_recovery_rejects_competing_passages(self):
         page = self.view()
         result = page.evaluate(r"""()=>{

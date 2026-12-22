@@ -72,6 +72,7 @@ OTHERS = {
     ("offline/flow.ts", "offlinePick"): 1,
     ("markdown/flow-pick.ts", "pickLines"): 2,
     ("pins/view-walk.ts", "revealListRow"): 1,
+    ("pins/view-review-route.ts", "selectReviewStop"): 1,  # Only the row of review numbers scrolls.
     ("pins/flow-list.ts", "gotoReview"): 1,
     ("pins/flow-list.ts", "toggleSection"): 1,
     ("main.ts", "prepareMenuReturn"): 1,
