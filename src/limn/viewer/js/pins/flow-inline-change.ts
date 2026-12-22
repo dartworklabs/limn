@@ -105,19 +105,24 @@ function toggleCardChange(id: number) {
   if (CARD_CHANGES.delete(id)) return;
   const element = document.createElement('div');
   element.className = 'card-changes';
-  CARD_CHANGES.set(id, element);
+  CARD_CHANGES.set(id, { element, close: null });
 }
 /** Put every open comparison in its card's slot and start reading a new one. One whose pin is no longer awaiting
- * review closes. */
+ * review closes, and one read for an earlier close is read again: [확인] on the card confirms the close it shows. */
 function seatCardChanges() {
-  for (const [id, element] of CARD_CHANGES) {
-    const pin = findAnyPin(id);
+  for (const [id, change] of CARD_CHANGES) {
+    const pin = findAnyPin(id),
+      { element } = change;
     if (!pin || pinState(pin) !== PIN_STATE.REVIEW) {
       CARD_CHANGES.delete(id);
       continue;
     }
     document.querySelector('#review-pins .change-slot[data-id="' + id + '"]')?.replaceWith(element);
-    if (element.isConnected && !element.hasChildNodes()) void showInlineChange(element, pin);
+    if (change.close && !sameReviewClose(change.close, pin)) element.replaceChildren();
+    if (element.isConnected && !element.hasChildNodes()) {
+      change.close = reviewClose(pin);
+      void showInlineChange(element, pin);
+    }
   }
 }
 

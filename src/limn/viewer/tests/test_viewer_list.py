@@ -756,6 +756,28 @@ class ViewerPollingVisits(unittest.TestCase):
         )
         self.assertEqual(json.loads(run_node(js)), {"met": 1, "again": 1})
 
+    def test_a_failure_kept_for_a_document_ends_with_a_later_build_of_it(self):
+        """The failure met at build 3 is still the document's on a return while build 3 is its last; once build 4 ended
+        elsewhere, the return shows neither its chip nor its log."""
+        js = "\n".join(
+            [
+                extract_js_fn("resetBuildForDoc"),
+                """
+                let DOC='b',KNOWN={build_seq:3}; const BUILD={timer:null,inflight:null,lastSeq:null,booted:true};
+                const SHOWN_BUILD={error:null},BUILD_ERR_BY=new Map([['b',{state:'fail',seq:3}]]),nodes=new Map();
+                function $(sel){if(!nodes.has(sel))nodes.set(sel,{hidden:false,disabled:false}); return nodes.get(sel);}
+                function knownMeta(){return KNOWN;} function setCurrentBuild(){} function setBuildUnchanged(){}
+                function setBuildError(build){SHOWN_BUILD.error=build;} function hideBuildErr(){} function pollBuild(){}
+                resetBuildForDoc();
+                const same=SHOWN_BUILD.error&&SHOWN_BUILD.error.seq;
+                KNOWN={build_seq:4};
+                resetBuildForDoc();
+                console.log(JSON.stringify({same,later:SHOWN_BUILD.error,kept:BUILD_ERR_BY.has('b'),chip:$('#build-err-chip').hidden}));
+                """,
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), {"same": 3, "later": None, "kept": False, "chip": True})
+
     def test_build_completion_from_previous_visit_is_not_said_after_refresh(self):
         """A document switch during build refresh suppresses the old visit's completion message."""
         js = "\n".join(

@@ -208,8 +208,9 @@ function placePickTools() {
 }
 /**
  * Keep the note by the visible selection pieces, and at the edge when the selection scrolls away: it is the only
- * field of the note. If a translation cannot fit, show the actions first and let the reader scroll back to the
- * location. An open mention list follows the note.
+ * field of the note. While the changes view hides the manuscript, the note waits undrawn with its selection. If a
+ * translation cannot fit, show the actions first and let the reader scroll back to the location. An open mention list
+ * follows the note.
  */
 function placeSelectionPopover() {
   placePickTools();
@@ -218,13 +219,19 @@ function placeSelectionPopover() {
     closeSelectionPopover();
     return;
   }
+  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
+  const away = document.body.classList.contains('revision-open');
+  SELECTION_POPOVER.style.visibility = away ? 'hidden' : '';
+  if (away) {
+    if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionClose();
+    return;
+  }
   const area = popoverFreeArea();
   const viewport = window.visualViewport;
   if (viewport && LAYOUT === LAYOUT_MODE.NARROW) {
     area.top = Math.max(area.top, viewport.offsetTop);
     area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
   }
-  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
   const box = anchor.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);

@@ -52,6 +52,8 @@ function resetBuildForDoc() {
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
+  // A build of it that ended while another document was on screen has replaced the failure kept here.
+  if (BUILD_ERR_BY.get(DOC)?.seq !== BUILD.lastSeq) BUILD_ERR_BY.delete(DOC);
   setBuildError(BUILD_ERR_BY.get(DOC) || null);
   if (SHOWN_BUILD.error) hideBuildErr();
   else {

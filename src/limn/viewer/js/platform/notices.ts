@@ -357,7 +357,8 @@ function bannerNote(
   const screen = {
       sideOpen: noticePanel().sideOpen(),
       trashOpen: $('#trash').open,
-      composerOpen: !$('#composer').hidden,
+      // the note popover stands in for the composer, which is not drawn then (body.noting)
+      composerOpen: !$('#composer').hidden && !document.body.classList.contains('noting'),
     },
     shownHost = bannerHost(host, screen);
   if (!bannerShown(shownHost, screen))

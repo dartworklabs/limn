@@ -2243,8 +2243,34 @@ class SearchFinds(SearchBase):
         # The neighbouring link is within the manuscript's double-tap zoom radius on this phone.
         links.first.focus()
         page.keyboard.press("Enter")
-        preview.locator("canvas").wait_for()
+        page.locator(".ref-card .ref-crop canvas").wait_for()  # the entry was found: a card, not the plain page
         self.assertEqual(preview.locator(".ref-head span").inner_text(), "Reference preview · p. 2")
+
+    def test_a_citation_opened_with_the_keyboard_takes_the_focus_and_gives_it_back(self):
+        """Enter on a citation moves the focus into its card, [쪽 보기] into the whole page, and Esc back to the link. A mouse
+        press leaves the focus where the reader has it."""
+        entries = [(72, 392, [("F1", "[2] Brown. A long article.")]), (72, 377, [("F1", "[3] Next entry.")])]
+        page = self.reference_page(pages=[PAGES[0], entries, *PAGES[2:]])
+        link = page.locator("#p1 .pdf-ref").first
+        link.focus()
+        page.keyboard.press("Enter")
+        page.locator(".ref-card .ref-crop canvas").wait_for()
+        inside = "sel => !!document.activeElement.closest(sel)"
+        self.assertTrue(page.evaluate(inside, ".ref-card"))
+        self.assertEqual(page.evaluate("document.activeElement.getAttribute('aria-label')"), "참고문헌 [2] · 2쪽")
+        for _ in range(2):  # back over [닫기]
+            page.keyboard.press("Shift+Tab")
+        self.assertEqual(page.evaluate("document.activeElement.textContent"), "쪽 보기")
+        page.keyboard.press("Enter")
+        page.locator(".ref-preview:not(.ref-card) .ref-highlight").first.wait_for()
+        self.assertTrue(page.evaluate(inside, ".ref-preview .ref-body"))
+        page.keyboard.press("Escape")
+        page.locator(".ref-preview").wait_for(state="detached")
+        self.assertTrue(link.evaluate("e => e === document.activeElement"))
+        page.mouse.click(5, 5)
+        link.click()
+        page.locator(".ref-card .ref-crop canvas").wait_for()
+        self.assertFalse(page.evaluate(inside, ".ref-card"))
 
     def test_reference_direct_links_distinguish_compact_type_from_numbered_notes(self):
         """A 7pt bibliography can put the link above the preceding label. A four-digit quantity is not a year."""

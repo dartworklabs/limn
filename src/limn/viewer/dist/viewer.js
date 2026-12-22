@@ -2209,7 +2209,8 @@ function bannerNote(
   const screen = {
       sideOpen: noticePanel().sideOpen(),
       trashOpen: $('#trash').open,
-      composerOpen: !$('#composer').hidden,
+      // the note popover stands in for the composer, which is not drawn then (body.noting)
+      composerOpen: !$('#composer').hidden && !document.body.classList.contains('noting'),
     },
     shownHost = bannerHost(host, screen);
   if (!bannerShown(shownHost, screen))
@@ -10679,6 +10680,8 @@ function resetBuildForDoc() {
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
+  // A build of it that ended while another document was on screen has replaced the failure kept here.
+  if (BUILD_ERR_BY.get(DOC)?.seq !== BUILD.lastSeq) BUILD_ERR_BY.delete(DOC);
   setBuildError(BUILD_ERR_BY.get(DOC) || null);
   if (SHOWN_BUILD.error) hideBuildErr();
   else {
@@ -14252,6 +14255,9 @@ function drawCitationCard(
     pageHeight = (pageWidth * view.height) / view.width;
   const crop = document.createElement('div');
   crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
   Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
   Object.assign(paper.style, {
     width: pageWidth + 'px',
@@ -14269,7 +14275,7 @@ function drawCitationCard(
   whole.textContent = translate('쪽 보기');
   whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
   whole.addEventListener('click', () => {
-    dismissReference();
+    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
     showReference(link, true, true);
   });
   head.append(
@@ -14283,6 +14289,7 @@ function drawCitationCard(
   panel.replaceChildren(head, crop);
   document.body.append(panel);
   positionCard(panel, link.source);
+  if (current.fixed && link.source.matches(':focus-visible')) crop.focus({ preventScroll: true });
 }
 
 /** Draw the single destination page and its optional citation highlights before showing the current preview. */
@@ -25483,7 +25490,7 @@ function highlightPinLines(target) {
     drawPinGuide();
     return;
   }
-  const rows = $$('#revision-diff .rd-line');
+  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)');
   let first = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
@@ -26232,6 +26239,10 @@ function noteOtherDocs(list) {
     if (stored.stale_build !== fresh.stale_build || stored.building !== fresh.building) {
       stored.stale_build = fresh.stale_build;
       stored.building = fresh.building;
+      redraw = true;
+    }
+    if (stored.n_pages !== fresh.n_pages) {
+      stored.n_pages = fresh.n_pages;
       redraw = true;
     }
     const src = stored.src_mtime;
@@ -29060,6 +29071,10 @@ function saveButtonLabel() {
     ? html`${label}`
     : html`${label} <span class="kh">${IS_MAC ? '⌘ Enter' : 'Ctrl+Enter'}</span>`;
 }
+/** The note popover's own [핀 저장]. */
+function popoverSaveButtons() {
+  return findAll(document, '[data-act="pop-save"]', HTMLButtonElement);
+}
 // docs/handbook/viewer.md §패널 정리 (드래그 직후 저장): [핀 저장] pressed right after a drag, before the pick has
 // answered, finds no COMPOSE.current to save, so the press is queued and the save runs once the pick succeeds - the
 // note is read from #note at that moment, with whatever was typed meanwhile. A failed pick or a cancelled selection
@@ -29074,6 +29089,14 @@ function togglePendingSave() {
   const button = $('#btn-save');
   button.dataset.pending = '1';
   setHtml(button, html`${translate('위치 찾는 중… 저장 대기')} <span class="spin" aria-hidden="true"></span>`);
+  // The popover's head already says that the place is being found.
+  popoverSaveButtons().forEach((save) => {
+    save.dataset.pending = '1';
+    setHtml(
+      save,
+      html`<span class="lbl">${translate('저장 대기')}</span> <span class="spin" aria-hidden="true"></span>`,
+    );
+  });
 }
 function clearPendingSave() {
   if (!COMPOSE.pendingSave) return;
@@ -29081,6 +29104,10 @@ function clearPendingSave() {
   const button = $('#btn-save');
   delete button.dataset.pending;
   setHtml(button, saveButtonLabel());
+  popoverSaveButtons().forEach((save) => {
+    delete save.dataset.pending;
+    setHtml(save, html`<span class="lbl">${translate('핀 저장')}</span>`);
+  });
 }
 
 // ---------------------- The note popover by the selection box (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모')
@@ -29277,8 +29304,9 @@ function placePickTools() {
 }
 /**
  * Keep the note by the visible selection pieces, and at the edge when the selection scrolls away: it is the only
- * field of the note. If a translation cannot fit, show the actions first and let the reader scroll back to the
- * location. An open mention list follows the note.
+ * field of the note. While the changes view hides the manuscript, the note waits undrawn with its selection. If a
+ * translation cannot fit, show the actions first and let the reader scroll back to the location. An open mention list
+ * follows the note.
  */
 function placeSelectionPopover() {
   placePickTools();
@@ -29287,13 +29315,19 @@ function placeSelectionPopover() {
     closeSelectionPopover();
     return;
   }
+  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
+  const away = document.body.classList.contains('revision-open');
+  SELECTION_POPOVER.style.visibility = away ? 'hidden' : '';
+  if (away) {
+    if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionClose();
+    return;
+  }
   const area = popoverFreeArea();
   const viewport = window.visualViewport;
   if (viewport && LAYOUT === LAYOUT_MODE.NARROW) {
     area.top = Math.max(area.top, viewport.offsetTop);
     area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
   }
-  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
   const box = anchor.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
@@ -30656,8 +30690,8 @@ function markMine(id) {
   MY_ACTIONS.set(id, Date.now() + 10000);
 }
 
-// The comparisons open in cards (pin id -> its element). A list redraw makes the cards anew, so the element is kept here
-// and put back in its card's slot (flow-inline-change.ts seatCardChanges), as an open reply is.
+// The comparisons open in cards (pin id -> its element and the close it was read for). A list redraw makes the cards anew,
+// so the element is kept here and put back in its card's slot (flow-inline-change.ts seatCardChanges), as an open reply is.
 const CARD_CHANGES = new Map();
 
 /** Native active/review cards and archive rows preserve their state-specific actions.
@@ -32327,19 +32361,24 @@ function toggleCardChange(id) {
   if (CARD_CHANGES.delete(id)) return;
   const element = document.createElement('div');
   element.className = 'card-changes';
-  CARD_CHANGES.set(id, element);
+  CARD_CHANGES.set(id, { element, close: null });
 }
 /** Put every open comparison in its card's slot and start reading a new one. One whose pin is no longer awaiting
- * review closes. */
+ * review closes, and one read for an earlier close is read again: [확인] on the card confirms the close it shows. */
 function seatCardChanges() {
-  for (const [id, element] of CARD_CHANGES) {
-    const pin = findAnyPin(id);
+  for (const [id, change] of CARD_CHANGES) {
+    const pin = findAnyPin(id),
+      { element } = change;
     if (!pin || pinState(pin) !== PIN_STATE.REVIEW) {
       CARD_CHANGES.delete(id);
       continue;
     }
     document.querySelector('#review-pins .change-slot[data-id="' + id + '"]')?.replaceWith(element);
-    if (element.isConnected && !element.hasChildNodes()) void showInlineChange(element, pin);
+    if (change.close && !sameReviewClose(change.close, pin)) element.replaceChildren();
+    if (element.isConnected && !element.hasChildNodes()) {
+      change.close = reviewClose(pin);
+      void showInlineChange(element, pin);
+    }
   }
 }
 

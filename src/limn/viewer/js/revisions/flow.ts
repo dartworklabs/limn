@@ -1097,7 +1097,7 @@ function highlightPinLines(target: RevTarget) {
     drawPinGuide();
     return;
   }
-  const rows = $$('#revision-diff .rd-line');
+  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)');
   let first: Element | null = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;

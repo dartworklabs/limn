@@ -383,6 +383,75 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         self.assertEqual(page.evaluate("document.querySelector('#note').value"), "팝오버에서 저장")
         self.assertEqual([r for r in records(ps.APP.snapshot_pins()) if r.get("note") == "팝오버에서 저장"], [])
 
+    def test_a_failed_save_from_the_popover_is_said_and_keeps_the_note(self):
+        """The server refuses the save: the popover stays with the note, and the status line says so, since the panel shows
+        the pin list. The next press saves the pin."""
+        for name, device in (("desktop", DESK), ("mid", MOUSE_MID)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                page.keyboard.type("단위를 적어 주세요")
+                page.route("**/api/pin", lambda route: route.fulfill(status=429, json={"error": "잠시 뒤에"}), times=1)
+                page.click("#sel-pop [data-act=pop-save]")
+                page.wait_for_function("!COMPOSE.saving", timeout=5000)
+                settle(page)
+                self.assertIn("저장", page.locator("#status .st-tx").inner_text())
+                self.assertEqual(page.input_value("#sel-pop textarea"), "단위를 적어 주세요")
+                before = len(ps.APP.snapshot_pins())
+                page.click("#sel-pop [data-act=pop-save]")
+                page.wait_for_function(NO_SELECTION, timeout=5000)
+                self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                page.context.close()
+
+    def test_a_save_pressed_before_the_place_is_found_shows_that_it_waits(self):
+        """[핀 저장] pressed while the pick runs reads as waiting on the popover's own button and saves once the place comes;
+        a second press takes the wait back."""
+        for name, device in (("desktop", DESK), ("phone", PHONE)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                page.evaluate(
+                    """() => {const whole = window.fetch; window.fetch = (...call) => String(call[0]).includes('/api/pick')
+                      ? new Promise(resolve => {window.releasePick = () => resolve(whole(...call));}) : whole(...call);}"""
+                )
+                page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
+                page.wait_for_function("typeof window.releasePick==='function'&&COMPOSE.picking", timeout=5000)
+                page.locator("#sel-pop textarea").fill("기다리는 메모")
+                save = page.locator("#sel-pop [data-act=pop-save]")
+                label = save.inner_text()
+                save.click()
+                self.assertEqual(save.inner_text().strip(), "저장 대기")
+                self.assertTrue(page.evaluate("() => {const p=$('#sel-pop'); return p.scrollWidth<=p.clientWidth;}"))
+                save.click()
+                self.assertEqual((save.inner_text(), page.evaluate("COMPOSE.pendingSave")), (label, False))
+                save.click()
+                before = len(ps.APP.snapshot_pins())
+                page.evaluate("window.releasePick()")
+                page.wait_for_function(NO_SELECTION, timeout=8000)
+                self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                self.assertEqual(save.text_content().strip(), label.strip())
+                page.context.close()
+
+    def test_the_note_waits_with_its_selection_while_the_changes_are_read(self):
+        """[변경사항] covers the manuscript: the popover is not drawn over it, resized or not, and is back by its selection
+        with the note when the manuscript is."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        page.keyboard.type("이어 쓸 메모")
+        before = page.evaluate(GEOMETRY)["pop"]
+        page.evaluate("setViewMode('revisions')")
+        page.wait_for_selector("body.revision-open", timeout=5000)
+        settle(page)
+        self.assertIsNone(page.evaluate(GEOMETRY)["pop"])
+        page.set_viewport_size({"width": 1390, "height": 850})
+        settle(page)
+        self.assertIsNone(page.evaluate(GEOMETRY)["pop"])
+        page.set_viewport_size(DESK["viewport"])
+        page.evaluate("setViewMode('manuscript')")
+        page.wait_for_function("!document.body.classList.contains('revision-open')", timeout=5000)
+        settle(page)
+        g = page.evaluate(GEOMETRY)
+        self.assertEqual((g["pop"], g["field"]), (before, "이어 쓸 메모"))
+
     def test_ctrl_enter_in_the_popover_saves_like_the_composer(self):
         """Ctrl+Enter in the popover's field is the composer's ⌘/Ctrl+Enter: one pin with the typed note."""
         page = self.open(0, **DESK)

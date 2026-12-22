@@ -143,6 +143,9 @@ function drawCitationCard(
     pageHeight = (pageWidth * view.height) / view.width;
   const crop = document.createElement('div');
   crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
   Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
   Object.assign(paper.style, {
     width: pageWidth + 'px',
@@ -160,7 +163,7 @@ function drawCitationCard(
   whole.textContent = translate('쪽 보기');
   whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
   whole.addEventListener('click', () => {
-    dismissReference();
+    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
     showReference(link, true, true);
   });
   head.append(
@@ -174,6 +177,7 @@ function drawCitationCard(
   panel.replaceChildren(head, crop);
   document.body.append(panel);
   positionCard(panel, link.source);
+  if (current.fixed && link.source.matches(':focus-visible')) crop.focus({ preventScroll: true });
 }
 
 /** Draw the single destination page and its optional citation highlights before showing the current preview. */

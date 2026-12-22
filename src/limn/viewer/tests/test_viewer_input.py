@@ -2380,7 +2380,7 @@ class PhoneTouchSizes(ViewerBase):
         self.assertTrue(
             page.evaluate("document.querySelector('#bar1').contains(document.querySelector('#sheet-grip'))")
         )
-        misses = page.evaluate(MISSES_44, "#bar1 button,#list-order button")
+        misses = page.evaluate(MISSES_44, "#bar1 button,#list-order")
         self.assertEqual(misses, [])
 
     def test_the_card_row_is_three_icons_and_two_names_and_the_head_is_one_link(self):
