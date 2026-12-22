@@ -47,12 +47,12 @@ PDF에서 인용·그림·표·수식에 걸린 링크에 마우스를 올리면
   [Markdown과 텍스트 파일](docs/README.ko.md#tex-없이-시작하기)에는 둘 다 필요 없습니다.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.96
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.97
 limn version
 ```
 
 셸이 `limn`을 찾지 못하면 `uv tool update-shell`을 실행하고 새 터미널을 엽니다.
-GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.96`을 써도 됩니다.
+GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.97`을 써도 됩니다.
 
 ### Limn 업데이트
 
@@ -260,7 +260,7 @@ mkdir -p "$base" &&
 | `agent` | API로 핀 처리. 에이전트는 변경을 확인하거나 판정을 남길 수 없습니다 |
 
 역할은 `limn member add`나 `limn member role`로 정합니다. 직접 실행한 `limn serve`에는 `--state-dir`을,
-[인스턴스](#서버-계속-실행하기)에는 인스턴스 이름을 씁니다. 소유자는 뷰어에서 **더보기** → **접근 관리**를 골라
+[인스턴스](#서버-계속-실행하기)에는 인스턴스 이름을 씁니다. 소유자는 뷰어에서 **설정** → **접근 관리**를 골라
 관리 모드로 바꿀 수도 있습니다. 그러면 거기에 적힌 사람만 참여할 수 있고 `--allow`와 `--members-only`는
 더 이상 적용되지 않습니다. Limn이 접근 파일을 읽지 못하면 Tailscale로 로그인해 들어오는 사람은 모두 막습니다.
 토큰이 있는 에이전트는 계속 접속할 수 있습니다.
