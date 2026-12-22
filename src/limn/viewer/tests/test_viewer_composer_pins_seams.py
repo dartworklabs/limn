@@ -389,7 +389,7 @@ class PinListVerdicts(unittest.TestCase):
                         "function pinHasComparison(){return true;}",
                         extract_js_fn("resultRow"),
                         "let REVIEW_PICK=null; const TIP_TEXT={question:'',change:''}; const esc=(text)=>String(text);",
-                        "function pastPlace(){return false;}",
+                        "function pastPlace(){return false;} function foundLine(){return '';}",
                         "function showsResult(){return true;} function pinPlace(){return {page:1};} function isMarkdownPin(){return false;}",
                         "function isQuestion(){return false;} function suggestBadge(){return null;} function fmtText(t){return t;}",
                         "function verdictOf(){return null;} function changedLinesText(){return '';} function messageBody(){return '';}",
