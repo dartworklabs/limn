@@ -35,8 +35,9 @@ person, host or address. The screenshots are three times their displayed width, 
 
 | File | What it shows | Displayed width |
 | --- | --- | --- |
-| `step-1` to `step-4` | selecting, writing, saving and replying on a phone, on the Markdown example of "Try Limn without TeX" | 376 |
+| `step-1` to `step-4` | selecting, writing, saving and replying on a phone, on a Markdown document of one sentence | 376 |
 | `terminal`, `pdf`, `pdf-pin`, `pdf-rebuild` | the first review of one's own manuscript: the address `limn serve` prints, the note box, the saved pin and **Rebuild PDF** | 376, `pdf-rebuild` 322 |
+| `demo` | the sample that `limn demo` opens, with the pin its agent handled | 376 |
 | `review` | the card of a pin awaiting review, with its changes | 322 |
 | `access` | the owner's access list in **Settings** | 640 |
 | `viewer` | the viewer with pins in every state, its six regions framed and numbered | 760 |

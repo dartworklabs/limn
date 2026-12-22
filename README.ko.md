@@ -38,7 +38,7 @@
 </p>
 
 LaTeX, Typst, Markdown, 텍스트, 소스 코드를 열 수 있습니다. PDF에서 고른 대목의 줄은 LaTeX라면 SyncTeX로, Typst라면
-컴파일러의 배치 정보로 찾습니다. TeX를 설치하기 전에 둘러보려면 [Markdown으로 먼저 써 봅니다](docs/README.ko.md#tex-없이-시작하기).
+컴파일러의 배치 정보로 찾습니다. TeX를 설치하기 전에 둘러보려면 `limn demo`로 [예제를 엽니다](docs/README.ko.md#tex-없이-시작하기).
 
 ## 설치
 
@@ -366,16 +366,15 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 <img src="docs/assets/walkthrough/review.ko.png" width="322" alt="에이전트가 닫은 핀입니다. 답글과 커밋, 이전과 이후 문장이 나오고 아래에 변경 보기, 답글, 확인 버튼이 있습니다.">
 
 1. **Limn 스킬을 설치합니다.** 스킬에는 에이전트가 핀을 읽고 닫는 방법이 적혀 있습니다. Claude Code라면
-   설치한 버전의 스킬을 저장합니다.
+   다음 명령을 실행합니다.
 
    ```bash
-   v=$(limn version | cut -d' ' -f2)
-   mkdir -p ~/.claude/skills/limn
-   curl -fsSL "https://raw.githubusercontent.com/dartworklabs/limn/v$v/skill/SKILL.md" \
-     -o ~/.claude/skills/limn/SKILL.md
+   limn skill --install ~/.claude/skills/limn
    ```
 
-   다른 에이전트라면 논문 저장소의 `AGENTS.md`에 [Limn 스킬](skill/SKILL.ko.md)을 읽으라고 적습니다.
+   스킬은 영어로 저장됩니다. `--lang ko`를 붙이면 한국어로 저장합니다. 다른 에이전트라면 그 에이전트가 읽을 수 있는
+   폴더에 저장하고 논문 저장소의 `AGENTS.md`에 파일 위치를 적습니다. Limn을 업데이트한 뒤에는 `--force`를 붙여 다시
+   실행해 이전 스킬을 바꿉니다.
 2. **API 토큰을 만듭니다.** 인스턴스라면 `limn token create paper2 --save`가 서버에서 작업하는 에이전트를 위해
    `~/.config/limn/paper2.token`에 토큰을 저장합니다. 다른 컴퓨터에서 작업하는 에이전트라면 `limn token create paper2`를
    실행합니다. 토큰은 이때 한 번만 표시됩니다. 직접 실행한 `limn serve`라면 `limn token create --state-dir <상태 폴더 경로>`를 씁니다.
@@ -384,6 +383,10 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 3. **검토가 어디에 있는지 에이전트에게 알려 줍니다.** 인스턴스라면 `limn snippet paper2`의 출력을
    논문 저장소의 `AGENTS.md`에 붙여 넣습니다. 직접 실행한 `limn serve`라면 주소와 토큰을 찾을 위치를 에이전트에게 알려 줍니다.
 4. **핀을 처리하라고 요청합니다.** 예를 들어 “열린 Limn 핀을 처리해 줘.”라고 말합니다.
+5. **원고를 읽는 동안 계속 맡기려면** “새 핀이 생기는지 계속 지켜봐 줘.”라고 덧붙입니다. 그러면 에이전트가
+   `limn wait paper2`를 실행합니다. 이 명령은 에이전트를 기다리는 핀이 있고 5분 동안 아무도 핀에 손대지 않으면
+   끝납니다. 그래서 핀을 다 남긴 뒤에 에이전트가 일을 시작합니다. Claude Code처럼 뒤에서 돌린 명령이 끝날 때 다시
+   깨어나는 에이전트여야 합니다.
 
 에이전트는 스킬에 적힌 대로 일합니다. 무엇이든 쓰기 전에 자기 토큰으로 `GET /pins.md`를 읽고
 [`요청자:` 줄](skill/SKILL.ko.md#인증)에서 신원을 확인합니다. 신원이 예상과 다르면 작업을 멈춥니다.

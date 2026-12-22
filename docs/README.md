@@ -73,7 +73,7 @@ Select the number on the passage to read the note. If the pin panel is folded, t
 
 ### Markdown
 
-Click or tap a paragraph. The whole paragraph is selected and the note box opens. To practise on your computer, open the [short Markdown example](#try-limn-without-tex).
+Click or tap a paragraph. The whole paragraph is selected and the note box opens. To practise on your computer, open the [sample document](#try-limn-without-tex).
 
 ### Review figures and diagrams
 
@@ -214,22 +214,23 @@ Single-letter keys work when the cursor is not in a text box.
 
 ## Try Limn without TeX
 
-[Install Limn](../README.md#install) first. You can skip TeX and Poppler for this example. Use `--auth local` only on your own single-user computer. Paste this block into a macOS or Linux terminal.
+[Install Limn](../README.md#install), then open its sample from a terminal. The sample needs neither TeX nor Poppler.
 
 ```bash
-demo=$(mktemp -d) &&
-  mkdir "$demo/source" &&
-  printf '%s\n' '# Results' '' 'The trip took 15.' > "$demo/source/notes.md" &&
-  printf '%s\n' "$demo" &&
-  limn serve --manuscript "$demo/source" --doc 'notes=Notes:notes.md' \
-    --state-dir "$demo/state" --auth local
+limn demo
 ```
 
-Leave the terminal open. In a browser on the same computer, open the URL next to `address` and [pin the sentence under “Results”](#markdown).
+Leave the terminal open. In a browser on the same computer, open the address in the last line. A short document appears with three pins. Try these three things:
 
-Press **Ctrl+C** in the terminal to stop. Your document stays in `source/` and your pins in `state/` until the temporary folder printed at startup is removed.
+<img src="assets/walkthrough/demo.en.png" width="376" alt="Pin 2 of the sample is open below its sentence. It shows the agent's reply, “Changed 26 to 24.”, and the Changes, Reply and Confirm buttons, with Confirm framed.">
 
-To resume in the same terminal, rerun just the last two lines starting with `limn serve`. Running the whole block starts fresh.
+1. Select the blue **2**. An agent has already corrected this sentence. Read its reply and choose **Confirm**. The pin moves to **Done**, where the third pin already is.
+2. Select the green **1**. Nobody has acted on this request yet.
+3. Click the sentence under “Next time”, write a note and choose **Save pin**. That is your own first pin.
+
+Press **Ctrl+C** in the terminal to stop. The sample and its pins are deleted. To keep them, name a new folder: `limn demo --keep ~/limn-demo`. When you stop it, Limn prints the command that opens the folder again.
+
+To open your own Markdown or text file without TeX, see [review other documents](../README.md#review-other-documents).
 
 ## Troubleshooting
 

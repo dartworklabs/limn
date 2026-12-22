@@ -38,7 +38,7 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
 </p>
 
 Limn opens LaTeX, Typst, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for LaTeX and
-layout spans for Typst. To look around before you install TeX, [try it with Markdown](docs/README.md#try-limn-without-tex).
+layout spans for Typst. To look around before you install TeX, [open the sample](docs/README.md#try-limn-without-tex) with `limn demo`.
 
 ## Install
 
@@ -370,16 +370,14 @@ the source, and closes each pin with a note for a person to check.
 <img src="docs/assets/walkthrough/review.en.png" width="322" alt="A pin the agent closed: its reply and commit, the sentence before and after, and the Changes, Reply and Confirm buttons.">
 
 1. **Install the Limn skill.** The skill tells the agent how to read and close pins. For Claude Code,
-   save the skill of the version you installed:
+   run:
 
    ```bash
-   v=$(limn version | cut -d' ' -f2)
-   mkdir -p ~/.claude/skills/limn
-   curl -fsSL "https://raw.githubusercontent.com/dartworklabs/limn/v$v/skill/SKILL.md" \
-     -o ~/.claude/skills/limn/SKILL.md
+   limn skill --install ~/.claude/skills/limn
    ```
 
-   For another agent, tell it to read [`skill/SKILL.md`](skill/SKILL.md) from the paper repository's `AGENTS.md`.
+   For another agent, install it in a folder that agent can read and name the file in the paper repository's
+   `AGENTS.md`. After you update Limn, run the command again with `--force` to replace the old skill.
 2. **Create an API token.** For an instance, `limn token create paper2 --save` writes
    `~/.config/limn/paper2.token` for agents on the server. For a remote agent, `limn token create paper2`
    displays the token once. For a plain `limn serve`, use `limn token create --state-dir <state path>`.
@@ -389,6 +387,10 @@ the source, and closes each pin with a note for a person to check.
    into the paper repository's `AGENTS.md`. For a plain `limn serve`, give the agent the address and
    where it finds the token.
 4. **Ask it to process the pins**, for example “Process the open Limn pins.”
+5. **To keep it on the review while you read**, add “Keep watching for new pins.” The agent then runs
+   `limn wait paper2`, which ends once a pin is waiting for it and nobody has touched the pins for five minutes, so
+   you can finish marking first. The agent must be one that wakes up when a background command ends, as Claude Code
+   does.
 
 The agent follows the skill. Before writing anything, it reads `GET /pins.md` with its token and
 [checks the requester](skill/SKILL.md#authentication) on the `요청자:` (requester) line, stopping if the

@@ -32,3 +32,8 @@
   word-break: normal;
   overflow-wrap: anywhere;
 }
+
+/* A link's underline stops at an inline block, so the code in it draws its own. */
+.yue :is(p, li, td, summary) a code .pre {
+  text-decoration: underline 1px var(--yue-c-link-border);
+}

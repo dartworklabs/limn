@@ -30,6 +30,7 @@ SCREENSHOTS = (
     ("terminal", "start", "address", "address"),
     ("pdf-pin", "start", "number 1", "번호 1"),
     ("pdf-rebuild", "start", "Rebuild", "재빌드"),
+    ("demo", "try", "Changed 26 to 24", "26을 24로 고쳤습니다"),
     ("access", "share", "Manage from the viewer", "화면 관리로 전환"),
 )
 
