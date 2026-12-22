@@ -1464,10 +1464,12 @@ class ARestartedServer(ChromiumTestCase):
         return page.evaluate("VERSION.server")
 
     def test_a_newer_limn_is_said_only_once_a_restart_runs_it_and_a_reload_ends_it(self):
-        """The package files say 0.4.99 while the process still runs the old code: the server answers the old version and
-        the tab says nothing, also after a reload. Restarted, the tab's next poll after the lost connection says
-        'Limn 0.4.99(으)로 바뀌었습니다' with [새로 고침]; a reload gets the new page and the line says nothing."""
+        """The package files say the next version while the process still runs the old code: the server answers the old
+        version and the tab says nothing, also after a reload. Restarted, the tab's next poll after the lost connection says
+        'Limn <next>(으)로 바뀌었습니다' with [새로 고침]; a reload gets the new page and the line says nothing."""
         old = self.served_version()
+        series, patch = old.rsplit(".", 1)
+        newer = "%s.%d" % (series, int(patch) + 1)
         context = self.browser.new_context(viewport={"width": 1440, "height": 900}, extra_http_headers=ALICE)
         self.addCleanup(context.close)
         context.add_init_script(SEEN)
@@ -1479,7 +1481,7 @@ class ARestartedServer(ChromiumTestCase):
         page.evaluate("clearInterval(LIGHT_TIMER)")  # this test drives the polls
         reload_item = "!!document.querySelector('#status [data-act=reload-viewer]')"
 
-        self.set_version("0.4.99")
+        self.set_version(newer)
         self.assertEqual(self.checked(page), old)
         self.assertFalse(page.evaluate(reload_item))
         self.assertEqual(self.served_version(), old)
@@ -1493,16 +1495,16 @@ class ARestartedServer(ChromiumTestCase):
         page.evaluate("(async()=>{await pollLightOnce(); await pollLightOnce();})()")
         until(page, "POLL_FAILS>=2")
         self.start()
-        self.assertEqual(self.served_version(), "0.4.99")
+        self.assertEqual(self.served_version(), newer)
         page.evaluate("pollLightOnce()")
         until(page, reload_item)
-        self.assertIn("Limn 0.4.99(으)로 바뀌었습니다", page.evaluate(LINE_TEXT))
+        self.assertIn("Limn %s(으)로 바뀌었습니다" % newer, page.evaluate(LINE_TEXT))
 
         with page.expect_navigation():
             page.locator("#status [data-act=reload-viewer]").click()
         until(page, "typeof LIGHT_TIMER!=='undefined'&&!!LIGHT_TIMER", 20)
         page.evaluate("clearInterval(LIGHT_TIMER)")
-        self.assertEqual(page.evaluate("document.querySelector('#more-foot .m-ver').textContent.trim()"), "v0.4.99")
-        self.assertEqual(self.checked(page), "0.4.99")
+        self.assertEqual(page.evaluate("document.querySelector('#more-foot .m-ver').textContent.trim()"), "v" + newer)
+        self.assertEqual(self.checked(page), newer)
         self.assertFalse(page.evaluate(reload_item))
         self.assertEqual(errors, [])
