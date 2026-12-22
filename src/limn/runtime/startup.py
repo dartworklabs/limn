@@ -2,7 +2,7 @@
 
 The composition root (server.start) runs the steps in order and makes the run settings (limn.runtime.config.RunConfig) from
 their answers; this module decides and never reads C or imports server.py (src/limn/runtime/tests/test_startup.py checks). A step that cannot go on returns a
-StartupRefused instead of ending the process - server.main() is the one place that exits (coding rule R3).
+StartupRefused instead of ending the process - server.serve() is the one place that exits (coding rule R3).
 
 - Access (a security boundary, docs/adr/0002-access-control.md): access_options() turns the access flags into an
   AccessOptions or the refusal. The rule: bind loopback by default; a non-loopback --bind only with --auth

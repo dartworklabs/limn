@@ -6,11 +6,11 @@
 # A running server is already loaded into memory, so it doesn't die during the install — it switches
 # to the new version only on restart.
 #
-# Exit status (also in `limn update --help` and docs/handbook/instances.md §업데이트와 되돌리기):
+# Exit status (also in `limn update --help`, command_help_parse.py, and docs/handbook/instances.md §업데이트와 되돌리기):
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
 #   1  an error before any restart: bad arguments, no remote tag, the install failed, the unit file could not be written
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
-# A 401 from the readiness check is a warning, not a failure: see update_usage.
+# A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
 
 # auto_ready <name> <MainPID> [version] — use the installed package, including during offline recovery.
@@ -29,39 +29,6 @@ sys.exit(probe_main(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), version, pr
         "$_PKG_ROOT" "$1" "$2" "$C_PORT" "${@:3}"
 }
 
-update_usage() {
-    cat << 'EOF'
-usage: limn update [--ref <tag|branch>] [--from <install source>] [--dry-run] [--force] [--no-restart]
-
-Reinstalls limn with `uv tool install --force` and restarts the instances that were running. State dirs are never
-touched. To roll back, install the previous tag: limn update --ref v<previous version>.
-
-  --ref <tag|branch>   what to install (default: the highest v* tag on the remote)
-  --from <source>      install from this source (a checkout or a git URL) instead; not together with --ref
-  --dry-run, -n        show what would be installed and restarted, and do nothing
-  --force              reinstall even when <ref> is the version that is installed
-  --no-restart         install only; the running servers keep the version they loaded until they restart
-
-What it does and does not do:
-  - When <ref> is the installed version and --force is not given, it prints "already vX — not reinstalling" and exits
-    0 without installing or restarting anything. A server that is still running an older version stays on it; use
-    --force to reinstall and restart. --from has no such check.
-  - Only instances that were active before the install are restarted. A stopped instance stays stopped and starts on
-    the new version when you start it.
-  - Each restarted instance is checked until it answers HTTP 200 (LIMN_WAIT seconds, 240 by default - the first
-    boot waits for the build). A 401 means the server is up but refused the check (no usable token file, or a revoked
-    one): that is a warning and not a failure, the same as in `limn start`.
-  - Every instance is tried even after one failed; the failures are named in one line at the end.
-
-Exit status:
-  0  nothing failed. This includes "already vX", --dry-run, --no-restart and no running instance.
-  1  an error before any instance was restarted: bad arguments, no remote tag, the install failed (limn stays on the
-     current version) or the unit file could not be written.
-  3  limn is installed, but at least one instance that was running did not come back: its restart failed, its unit
-     failed, or it did not answer 200 in time. Look at `limn status <name>` and journalctl; to go back, limn update
-     --ref v<previous version>.
-EOF
-}
 latest_tag() { # the highest v* tag on the remote. Prints nothing on failure.
     local url=${REPO#git+}
     command -v git > /dev/null 2>&1 || return 0
@@ -73,7 +40,6 @@ cmd_update() {
     local ref="" from="" force=0 restart=1 dry=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            -h | --help) update_usage; return 0 ;;
             --ref) ref=${2:-}; shift 2 ;;
             --from) from=${2:-}; shift 2 ;;
             --force) force=1; shift ;;

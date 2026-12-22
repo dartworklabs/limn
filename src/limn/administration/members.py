@@ -22,8 +22,9 @@ def cmd_member(argv: Sequence[str]) -> int:
     if sub == "add":
         state, pos, ns = split_target(
             "limn member add",
+            "Add a person. A running server applies it from the next request.",
             rest,
-            1,
+            ("<login>",),
             [
                 (
                     ("--role",),
@@ -36,7 +37,7 @@ def cmd_member(argv: Sequence[str]) -> int:
         print("added %s as %s (%s) — %s" % (e["login"], e["role"], e["name"], note))
         return 0
     if sub in ("list", "ls"):
-        state, _, _ = split_target("limn member list", rest, 0)
+        state, _, _ = split_target("limn member list", "List people: login, role, name and last visit.", rest)
         rows = member_state.load_people_file(state)
         if not rows:
             print("no members in %s" % state)
@@ -52,13 +53,20 @@ def cmd_member(argv: Sequence[str]) -> int:
             print("* no role recorded — editor by default (set one with `limn member role <instance> <login> <role>`)")
         return 0
     if sub in ("remove", "rm"):
-        state, pos, _ = split_target("limn member remove", rest, 1)
+        state, pos, _ = split_target(
+            "limn member remove", "Remove a person. The last owner cannot be removed.", rest, ("<login>",)
+        )
         if member_state.member_remove(state, pos[0], cli_audit(state)) is None:
             raise CliError("%s is not in %s" % (pos[0], state / "people.json"))
         print("removed %s — %s" % (pos[0], note))
         return 0
     if sub == "role":
-        state, pos, _ = split_target("limn member role", rest, 2)
+        state, pos, _ = split_target(
+            "limn member role",
+            "Change a person's role. The last owner cannot lose that role.",
+            rest,
+            ("<login>", "<%s>" % "|".join(access.ROLES)),
+        )
         changed = member_state.member_set_role(state, pos[0], pos[1], cli_audit(state))
         if changed is None:
             raise CliError("%s is not in %s (add it with `limn member add`)" % (pos[0], state / "people.json"))

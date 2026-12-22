@@ -77,19 +77,30 @@ def instance_state_dir(name: str) -> Path:
 
 
 def split_target(
-    prog: str, argv: Sequence[str], npos: int, extra: Sequence[OptionSpec] | None = None
+    prog: str,
+    description: str,
+    argv: Sequence[str],
+    operands: Sequence[str] = (),
+    extra: Sequence[OptionSpec] | None = None,
 ) -> tuple[Path, list[str], argparse.Namespace]:
     """Parses '<instance> <positionals...> [options]' or '--state-dir DIR <positionals...> [options]'
     -> (state dir, positionals, options namespace). The namespace's `instance` is the instance name, None for
-    --state-dir (a plain `limn serve` has no instance, so no token file). extra adds options (OptionSpec).
+    --state-dir (a plain `limn serve` has no instance, so no token file). operands names the positionals after the
+    instance and description says what the command does, for its usage text. extra adds options (OptionSpec).
 
-    Wrong usage - no instance, or not exactly npos positionals - exits through argparse (usage on stderr, status 2);
+    -h and --help print the usage and exit 0. Wrong usage - no instance, or not one positional per operand - exits through argparse (usage on stderr, status 2);
     an invalid or unconfigured instance name raises CliError."""
-    ap = argparse.ArgumentParser(prog=prog)
-    ap.add_argument("--state-dir", help="state directory of a plain `limn serve` instead of an instance name")
+    after = "".join(f" {operand}" for operand in operands)
+    ap = argparse.ArgumentParser(
+        usage=f"{prog} <instance>{after} [options]\n       {prog} --state-dir <dir>{after} [options]",
+        description=description,
+    )
+    ap.add_argument(
+        "--state-dir", metavar="<dir>", help="state directory of a plain `limn serve` instead of an instance name"
+    )
     for args, kw in extra or []:
         ap.add_argument(*args, **kw)
-    ap.add_argument("args", nargs="*")
+    ap.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     ns = ap.parse_intermixed_args(argv)
     pos = list(ns.args)
     ns.instance = None
@@ -100,8 +111,11 @@ def split_target(
             ap.error("an instance name (or --state-dir <dir>) is required")
         ns.instance = pos.pop(0)
         state = instance_state_dir(ns.instance)
-    if len(pos) != npos:
-        ap.error("expected %d argument(s) after the instance, got %d: %s" % (npos, len(pos), " ".join(pos) or "(none)"))
+    if len(pos) != len(operands):
+        ap.error(
+            "expected %d argument(s) after the instance, got %d: %s"
+            % (len(operands), len(pos), " ".join(pos) or "(none)")
+        )
     return state, pos, ns
 
 

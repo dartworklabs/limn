@@ -2,11 +2,22 @@
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from limn.administration import token_files, token_state
 from limn.administration.targets import CliError, cli_audit, split_target
+
+
+@contextmanager
+def temporary_token(state: Path, name: str) -> Generator[str]:
+    """An agent token of the server on `state`, revoked when the `with` block ends however it ends."""
+    _, plain = token_state.token_create(state, name, cli_audit(state))
+    try:
+        yield plain
+    finally:
+        token_state.token_revoke(state, name, cli_audit(state))
 
 
 def create_saved_token(state: Path, ns: argparse.Namespace) -> int:
@@ -74,15 +85,18 @@ def cmd_token(argv: Sequence[str]) -> int:
     if sub == "create":
         state, _, ns = split_target(
             "limn token create",
+            "Create an API token for an agent. The server stores only its hash. The token itself is printed once, or "
+            "with --save written to the token file of an instance, readable by this account alone.",
             rest,
-            0,
+            (),
             [
                 (("--name",), {"help": "token name (default agent, agent-2, ...)"}),
                 (
                     ("--save",),
                     {
                         "action": "store_true",
-                        "help": "write the token to the instance's token file (limn token path) instead of printing it",
+                        "help": "write the token to the instance's token file (limn token path) instead of printing it; needs "
+                        "an instance name, not --state-dir",
                     },
                 ),
                 (("--force",), {"action": "store_true", "help": "with --save: replace an existing token file"}),
@@ -110,13 +124,16 @@ def cmd_token(argv: Sequence[str]) -> int:
         return 0
     if sub == "path":
         ap = argparse.ArgumentParser(
-            prog="limn token path", description="Print the token file agents on this machine read (it is not read here)"
+            usage="limn token path <instance>",
+            description="Print the path of the token file agents on this machine read. The file is not read here.",
         )
-        ap.add_argument("instance")
+        ap.add_argument("instance", help=argparse.SUPPRESS)
         print(token_files.token_file_path(ap.parse_args(rest).instance))
         return 0
     if sub == "list":
-        state, _, ns = split_target("limn token list", rest, 0)
+        state, _, ns = split_target(
+            "limn token list", "List tokens: id, name and creation time, never the token itself.", rest
+        )
         rows = access.load_tokens(state, strict=True)
         if not rows:
             print("no tokens in %s" % state)
@@ -133,7 +150,12 @@ def cmd_token(argv: Sequence[str]) -> int:
             )
         return 0
     if sub in ("revoke", "rm"):
-        state, pos, ns = split_target("limn token revoke", rest, 1)
+        state, pos, ns = split_target(
+            "limn token revoke",
+            "Revoke a token. A running server refuses it from the next request.",
+            rest,
+            ("<id|name>",),
+        )
         revoked = token_state.token_revoke(state, pos[0], cli_audit(state))
         if revoked is None:
             raise CliError("no token with id or name %r in %s" % (pos[0], state))
