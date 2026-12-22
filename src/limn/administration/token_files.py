@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from limn.administration.targets import check_instance_name, config_dir
+from limn.administration.instance_config_store import check_instance_name, config_dir
 from limn.platform.git import run_git
 
 TOKEN_LINE_RE = re.compile(r"limn_[A-Za-z0-9_-]+")
