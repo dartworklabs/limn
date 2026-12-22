@@ -372,9 +372,9 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
    limn skill --install ~/.claude/skills/limn
    ```
 
-   스킬은 영어로 저장됩니다. `--lang ko`를 붙이면 한국어로 저장합니다. 다른 에이전트라면 그 에이전트가 읽을 수 있는
-   폴더에 저장하고 논문 저장소의 `AGENTS.md`에 파일 위치를 적습니다. Limn을 업데이트한 뒤에는 `--force`를 붙여 다시
-   실행해 이전 스킬을 바꿉니다.
+   스킬은 영어로 쓰여 있습니다. 다른 에이전트라면 그 에이전트가 읽을 수 있는 폴더에 저장하고 논문 저장소의
+   `AGENTS.md`에 그 폴더의 `SKILL.md` 위치를 적습니다. Limn을 업데이트한 뒤에는 `--force`를 붙여 다시 실행해 이전
+   스킬을 바꿉니다.
 2. **API 토큰을 만듭니다.** 인스턴스라면 `limn token create paper2 --save`가 서버에서 작업하는 에이전트를 위해
    `~/.config/limn/paper2.token`에 토큰을 저장합니다. 다른 컴퓨터에서 작업하는 에이전트라면 `limn token create paper2`를
    실행합니다. 토큰은 이때 한 번만 표시됩니다. 직접 실행한 `limn serve`라면 `limn token create --state-dir <상태 폴더 경로>`를 씁니다.
@@ -389,12 +389,12 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
    않습니다. Claude Code처럼 뒤에서 돌린 명령이 끝날 때 다시 깨어나는 에이전트에 가장 잘 맞습니다.
 
 에이전트는 스킬에 적힌 대로 일합니다. 무엇이든 쓰기 전에 자기 토큰으로 `GET /pins.md`를 읽고
-[`요청자:` 줄](skill/SKILL.ko.md#인증)에서 신원을 확인합니다. 신원이 예상과 다르면 작업을 멈춥니다.
+[`요청자:` 줄](skills/limn/SKILL.md#authentication)에서 신원을 확인합니다. 신원이 예상과 다르면 작업을 멈춥니다.
 이미 누군가 맡았거나 사람에게 배정된 핀, 검토를 기다리는 핀은 건너뜁니다. 작업할 수정 요청마다 핀을 맡고,
 원문을 고쳐 커밋하고, 빌드할 PDF가 있는 문서면 PDF를 다시 빌드한 뒤 수정 내용(`reply`), 커밋이나 풀 리퀘스트(`ref`),
 고친 줄(`changes`)을 남기고 핀을 닫습니다. 질문에는 대화에서 답합니다. 그러면 사람이 [바뀐 내용을 확인하고](docs/README.ko.md#에이전트가-고친-내용-확인하기)
 **확인**을 누르거나 **답글**을 보내 핀을 다시 엽니다. **확인**은 사람만 할 수 있습니다.
-[다른 종류의 핀을 처리하는 방법](skill/SKILL.ko.md#핀-처리)은 스킬에서 확인하세요.
+[다른 종류의 핀을 처리하는 방법](skills/limn/SKILL.md#which-file-to-read)은 스킬에서 확인하세요.
 
 **Limn이 읽는 폴더에 커밋합니다.** 변경 내용과 다시 빌드한 PDF는 Limn이 띄운 원고 폴더에서 나옵니다.
 에이전트가 다른 체크아웃이나 브랜치에서 작업한다면 그 커밋을 원고 폴더에 머지하거나, 원고 폴더가 추적하는
@@ -403,7 +403,7 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 ## 문서
 
 - [사용 안내서](https://dartworklabs.github.io/limn/ko/)([Markdown 원본](docs/README.ko.md))와
-  [에이전트 스킬](skill/SKILL.ko.md)
+  [에이전트 스킬](skills/limn/SKILL.md)
 - 사용 안내서를 로컬에서 HTML로 읽으려면 저장소 루트에서 `uv run --locked tools/build_docs.py`를 실행한 뒤
   브라우저에서 `build/docs/ko/index.html`을 여세요.
 - [보안 안내](SECURITY.md), [기여 방법](CONTRIBUTING.md), [릴리스 기록](CHANGELOG.md)

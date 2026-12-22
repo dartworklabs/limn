@@ -34,7 +34,6 @@ from helpers import (
     PKG,
     RULE_CASES,
     SCRIPT_SQ,
-    SKILL_KO,
     SKILL_MD,
     SW_JS,
     UI_EN,
@@ -769,7 +768,7 @@ class FrontendMobileStructure(unittest.TestCase):
         )
         self.assertNotIn("다시 만들기", HTML)
         self.assertNotIn("다시 만들기", Path(ps.__file__).read_text(encoding="utf-8"))
-        for doc in [SKILL_MD, SKILL_KO] + sorted(DOCS_DIR.glob("*.md")):
+        for doc in [*sorted(SKILL_MD.parent.rglob("*.md")), *sorted(DOCS_DIR.glob("*.md"))]:
             self.assertFalse("PDF 다시 만들기" in doc.read_text(encoding="utf-8"), doc.name)
 
     def test_layout_rules_hang_on_band_classes_not_width_queries(self):

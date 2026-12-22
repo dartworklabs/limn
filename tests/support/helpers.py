@@ -54,8 +54,8 @@ from helpers_authority import post_authority
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parent
 PKG = ROOT / "src" / "limn"
-SKILL_MD = ROOT / "skill" / "SKILL.md"
-SKILL_KO = ROOT / "skill" / "SKILL.ko.md"
+SKILL_MD = ROOT / "skills" / "limn" / "SKILL.md"
+SKILL_REFERENCES = SKILL_MD.parent / "references"
 DOCS_DIR = ROOT / "docs" / "handbook"
 # server.py loaded from its file, the way an instance runs it; each Base test binds its own application to this copy.
 spec = importlib.util.spec_from_file_location("limn_server", PKG / "server.py")

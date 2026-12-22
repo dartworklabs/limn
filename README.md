@@ -376,7 +376,7 @@ the source, and closes each pin with a note for a person to check.
    limn skill --install ~/.claude/skills/limn
    ```
 
-   For another agent, install it in a folder that agent can read and name the file in the paper repository's
+   For another agent, install it in a folder that agent can read and name its `SKILL.md` in the paper repository's
    `AGENTS.md`. After you update Limn, run the command again with `--force` to replace the old skill.
 2. **Create an API token.** For an instance, `limn token create paper2 --save` writes
    `~/.config/limn/paper2.token` for agents on the server. For a remote agent, `limn token create paper2`
@@ -394,14 +394,14 @@ the source, and closes each pin with a note for a person to check.
    Code does.
 
 The agent follows the skill. Before writing anything, it reads `GET /pins.md` with its token and
-[checks the requester](skill/SKILL.md#authentication) on the `요청자:` (requester) line, stopping if the
+[checks the requester](skills/limn/SKILL.md#authentication) on the `요청자:` (requester) line, stopping if the
 identity is wrong. `pins.md` uses Korean headings in every viewer language. The agent skips pins
 claimed by others, assigned to a person or awaiting review. For each edit request it works on, it claims
 the pin, edits and commits the source, rebuilds the PDF when the document has one to build, and closes
 the pin with a `reply`, the commit or pull request (`ref`) and the edited lines (`changes`). It answers
 questions in the thread. A person then [checks the change](docs/README.md#check-an-agents-change)
 and chooses **Confirm**, or sends a **Reply** to reopen the pin. Agents never confirm.
-See the skill for [other pin types](skill/SKILL.md#processing-pins).
+See the skill for [other pin types](skills/limn/SKILL.md#which-file-to-read).
 
 **Commit where Limn reads.** Changes and the rebuilt PDF come from the manuscript folder Limn serves.
 If the agent works in another checkout or branch, merge its commits into that folder, or push them to
@@ -410,7 +410,7 @@ the branch the folder tracks and run the server with `--git-pull`, which fast-fo
 ## Documentation
 
 - The [user guide](https://dartworklabs.github.io/limn/) ([Markdown source](docs/README.md)) and the
-  [agent skill](skill/SKILL.md)
+  [agent skill](skills/limn/SKILL.md)
 - To read the HTML guide locally, run `uv run --locked tools/build_docs.py` from the repository root
   and open `build/docs/index.html` in your browser.
 - [Security](SECURITY.md), [contributing](CONTRIBUTING.md) and [release notes](CHANGELOG.md)

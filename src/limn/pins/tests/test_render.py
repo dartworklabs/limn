@@ -45,8 +45,8 @@ from limn.pins.pairing.model import (
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import (
-    SKILL_KO,
     SKILL_MD,
+    SKILL_REFERENCES,
     Base,
     add_pin,
     edit_pin,
@@ -901,76 +901,66 @@ class BadgeWords(unittest.TestCase):
         self.assertEqual(md_render.rel_badge([{"id": 3, "rel": "contains"}], by_id, {"id": 1, "lo": 4, "hi": 9}), "")
 
     def test_skill_symbol_table_uses_words(self):
-        # pins.md markers are a language-stable contract: both procedures quote them verbatim.
-        for path, head, end in (
-            (SKILL_MD, "### Markers in the number column", "### Rules"),
-            (SKILL_KO, "### 번호 칸의 표시", "### 규칙"),
+        """pins.md markers are a language-stable contract: the skill quotes them verbatim and uses no older symbol."""
+        table = skill_markers()
+        for row in (
+            "| `#N 범위 안` |",
+            "| `#N과 같은 범위` |",
+            "| `#N과 일부 겹침` |",
+            "| `처리 중(<이름>, 약 N분)` |",
+            "| `수정됨` |",
+            "| `위치 잃음` |",
+            "| `요소 잃음` |",
         ):
-            skill = path.read_text(encoding="utf-8")
-            table = skill[skill.index(head) : skill.index(end)]
-            for row in (
-                "| `#N 범위 안` |",
-                "| `#N과 같은 범위` |",
-                "| `#N과 일부 겹침` |",
-                "| `처리 중(<이름>, 약 N분)` |",
-                "| `수정됨` |",
-                "| `위치 잃음` |",
-            ):
-                self.assertIn(row, table)
-            self.assertNotRegex(
-                table,
-                r"^\| `[⊂∩⏳✎⚠]",
-            )
+            self.assertIn(row, table)
+        self.assertNotRegex(table, r"(?m)^\| `[⊂∩⏳✎⚠]")
 
     def test_skill_teaches_figure_pins_and_rebuilds_tex_and_typst(self):
-        """Both guides explain figure pin recovery and give the rebuild command for LaTeX and Typst manuscripts."""
-        for path, head, end, words in (
-            (
-                SKILL_MD,
-                "### Markers in the number column",
-                "### Rules",
-                (
-                    "figure repository",
-                    "— 그림(요소 지도)",
-                    "design file",
-                    "could not be read",
-                ),
-            ),
-            (
-                SKILL_KO,
-                "### 번호 칸의 표시",
-                "### 규칙",
-                ("그림 저장소", "— 그림(요소 지도)", "디자인 파일", "읽지 못"),
-            ),
-        ):
-            skill = path.read_text(encoding="utf-8")
-            self.assertIn("| `요소 잃음` |", skill[skill.index(head) : skill.index(end)])
-            for w in words:
-                self.assertIn(w, skill)
-            rules = skill[skill.index(end) : skill.index("\n## ", skill.index(end))]
-            rebuild = next((line for line in rules.splitlines() if "`POST /api/rebuild?async=1" in line), "")
-            self.assertIn('`"tex"`', rebuild, path.name)
-            self.assertIn('`"typst"`', rebuild, path.name)
-            self.assertNotIn("View-only documents have no rebuild.", skill)
-            self.assertNotIn("보기 전용 문서는 재빌드가 없다.", skill)
+        """A figure document's section title leads from SKILL.md to its reference, which explains pins without code
+        lines, and SKILL.md gives the rebuild command for LaTeX and Typst manuscripts."""
+        skill = SKILL_MD.read_text(encoding="utf-8")
+        trigger = next(line for line in skill.splitlines() if "references/figure-pins.md" in line)
+        self.assertIn("— 그림(요소 지도)", trigger)
+        figures = (SKILL_REFERENCES / "figure-pins.md").read_text(encoding="utf-8")
+        for words in ("figure repository", "— 그림(요소 지도)", "design file", "could not be read"):
+            self.assertIn(words, figures)
+        rebuild = next((line for line in skill.splitlines() if "/api/rebuild?async=1" in line), "")
+        self.assertIn('`"tex"`', rebuild)
+        self.assertIn('`"typst"`', rebuild)
 
-    def test_skill_ko_shares_its_figure_literals_with_the_pins_md_guidance(self):
-        """The Korean words pins.md's FIGURE_GUIDANCE teaches (the shared part, the lost marker, the figure repository,
-        asking a person, not closing when the place cannot be found: 닫지 말고, and reporting instead of editing an element
-        from a design tool) also stand in SKILL.ko.md, so the two cannot drift into contradiction unnoticed - a flip
-        from "do not close" to "close" would drop the literal."""
-        skill = SKILL_KO.read_text(encoding="utf-8")
-        for literal in (
-            "공통 부품",
-            "요소 잃음",
-            "그림 저장소",
-            "사람에게 묻",
-            "닫지 말고",
-            "디자인 도구에서 왔으면 고치지 말고 보고한다",
+    def test_the_skill_says_in_english_what_the_figure_guidance_of_pins_md_says(self):
+        """Each thing pins.md's FIGURE_GUIDANCE teaches (the shared part, the lost marker, the figure repository, asking
+        a person, not closing when the place cannot be found, and reporting instead of editing an element from a design
+        tool) has its counterpart in the skill, so the two cannot drift into contradiction unnoticed - a flip from "do
+        not close" to "close" would drop the literal on either side."""
+        figures = (SKILL_REFERENCES / "figure-pins.md").read_text(encoding="utf-8")
+        for korean, english, where in (
+            ("공통 부품", "`공통 부품` would change every figure that uses it - do not patch one figure", figures),
+            ("요소 잃음", "Do not close by guessing; report it", marker_row("요소 잃음")),
+            ("그림 저장소", "Re-render the figure in the figure repository", figures),
+            ("사람에게 묻", "Ask the human: leave the pin open", figures),
+            ("닫지 말고", "If you cannot find the place, do not close the pin", figures),
+            (
+                "디자인 도구에서 왔으면 고치지 말고 보고한다",
+                "if the element comes from a design tool, report instead of editing",
+                figures,
+            ),
         ):
-            with self.subTest(literal=literal):
-                self.assertIn(literal, render.FIGURE_GUIDANCE)
-                self.assertIn(literal, skill)
+            with self.subTest(literal=korean):
+                self.assertIn(korean, render.FIGURE_GUIDANCE)
+                self.assertIn(english, where)
+
+
+def skill_markers():
+    """The skill's table of number-cell markers."""
+    skill = SKILL_MD.read_text(encoding="utf-8")
+    start = skill.index("## Markers in the number column")
+    return skill[start : skill.index("\n## ", start)]
+
+
+def marker_row(marker):
+    """The skill's row for one number-cell marker."""
+    return next(line for line in skill_markers().splitlines() if line.startswith("| `%s` |" % marker))
 
 
 EL7 = {
@@ -1337,8 +1327,7 @@ class FigureGuidance(unittest.TestCase):
         self.assertIn("스크립트나 디자인 파일", render.FIGURE_GUIDANCE)
 
     def test_the_figure_clause_says_an_element_from_a_design_tool_is_reported_not_edited(self):
-        """An element that comes from a design file has no code to edit: the clause tells the agent to report it, in the
-        words SKILL.ko.md uses."""
+        """An element that comes from a design file has no code to edit: the clause tells the agent to report it."""
         self.assertIn("요소가 디자인 도구에서 왔으면 고치지 말고 보고한다", render.FIGURE_GUIDANCE)
 
     def test_a_region_pin_on_a_figure_document_without_an_element_takes_the_figure_clause(self):

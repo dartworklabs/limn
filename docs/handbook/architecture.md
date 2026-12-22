@@ -35,7 +35,7 @@ Limn은 하나의 `dartwork-limn` 배포 안에서 기능 소유권으로 나눈
 | 문서 조회 | `documents/` | 문서 탭·meta·목차 응답과 파싱, 문서 옆 판정 낱말 파일의 읽기·파싱과 응답 필드(`verdicts.py`). 브라우저가 그리는 문서의 원문 읽기(`source.py`, `GET /api/source`)와 그 문서가 보이는 원고 트리의 그림 읽기(`assets.py`, `GET /api/asset`: 경로 규칙·형식 시그니처·바이트와 화소 한도·응답 정책, 보낸 그림의 내용 태그를 파일 정체로 기억하는 실행별 표 `AssetTags`). `needs.py`는 주입받는 핀 수 조회·빌드 사실 조회와 그 답에서 읽는 멤버를 Protocol로 선언한다. 실행별 문서 자원은 `runtime/documents.py`가 소유한다 |
 | 비교 | `revisions/` | Git 이력·원고 diff·격리 비교 PDF·작업 캐시와 응답. `scope.py`가 diff 파싱·핀 범위 귀속·범위 패치와 사본 쓰기 계획을, `macros.py`가 latexdiff에 글 명령으로 넘길 원고 정의 명령의 판정을 소유한다. `needs.py`는 주입받는 핀 조회와 그 답에서 읽는 필드를 Protocol로 선언한다 |
 | 동기화 | `sync/` | 원격 main 감시·fast-forward·문서별 재빌드 선택 |
-| 관리 | `administration/` | 토큰·멤버 명령, 명령 도움말(`command_help_parse.py`), 예제 실행(`demo_service.py`), 핀 기다리기(`wait_{rules,answer_parse,service}.py`), 스킬 꺼내기(`skill_service.py`. 원본은 저장소의 `skill/` 하나이고 휠을 만들 때 `administration/skill/`로 담는다), 문서 실행 인자, 이관, 인스턴스 셸과 `systemd/` 템플릿, 저장소의 문서 담당 선언을 읽고 판단하는 `document_claims_{rules,parse,service}.py`(서버 기동과 인스턴스 셸이 함께 쓴다) |
+| 관리 | `administration/` | 토큰·멤버 명령, 명령 도움말(`command_help_parse.py`), 예제 실행(`demo_service.py`), 핀 기다리기(`wait_{rules,answer_parse,service}.py`), 스킬 꺼내기(`skill_service.py`. 원본은 저장소의 `skills/limn/` 하나(`SKILL.md`와 `references/`)이고 휠을 만들 때 `administration/skill/`로 담는다), 문서 실행 인자, 이관, 인스턴스 셸과 `systemd/` 템플릿, 저장소의 문서 담당 선언을 읽고 판단하는 `document_claims_{rules,parse,service}.py`(서버 기동과 인스턴스 셸이 함께 쓴다) |
 | 뷰어 | `viewer/` | HTML·CSS, TypeScript로 쓴 ES 모듈(`js/<기능>/*.ts`와 `js/main.ts`)과 그것을 지은 스크립트(`dist/viewer.js`, `tools/build_viewer.mjs`가 짓고 저장소가 둔다), `ui_en.json`, 마크·브랜드 파일(`brand/`), 페이지 조립과 제공 경로. Markdown 문서를 그리는 화면(`js/markdown/view.ts`)과 그 파싱 worker(`md-parse.mjs`, `GET /md-parse.mjs`), 텍스트 문서를 줄 그대로 보이는 화면(`js/text/view.ts`), 모든 문서의 원문·제안 글에서 숨은 문자를 표시하는 조각(`js/platform/hidden-chars.ts`)도 여기 있다 |
 | 실행 자원 | `runtime/` | 시작 규칙·인자·얼린 설정, 실행별 문서와 잠금, 상태 파일의 고정 위치(`paths.py`), `resources.py`의 자원 수명과 감시 스레드 정리 |
 | 보안 | `security/` | 신원·Host/Origin·역할·권한 발급, 사람 사실, 인증 안내, 감사 파일 |
@@ -109,7 +109,7 @@ Python의 비공개 이름은 런타임 접근을 봉인하지 않는다. 검사
 | 검수 진실원 | **동작 중심 테스트(리팩토링 내성) + 도메인 불변식 PBT + 에이전트 계약 불변 + 화면 실측.** 자동 테스트 녹색은 필요조건일 뿐이며, 구조가 아닌 관찰 가능한 동작 검증(출력 기반, 성질 기반 PBT, Red 단계)이 진실원이다. pytest·셸 테스트·Playwright 레이아웃 테스트가 통과하고, `pins.md`·HTTP API가 호환을 지키며, 화면 규칙은 실측 스크린샷으로 확인한다 | [verification.md](verification.md) |
 | 검수 시점 | **머지 전 게이트.** CI가 막는다 | [verification.md](verification.md) |
 | HARD-GATE | **행동 계약 변경 전.** 에이전트 계약·보안 경계·저장 형식을 바꾸는 변경은 설계 승인 뒤 구현한다 | [workflow.md](workflow.md) |
-| 정본 매체 | 동작은 **코드**, 에이전트 계약은 **[api.md](api.md)와 [SKILL.ko.md](../../skill/SKILL.ko.md)**, 데이터는 **상태 디렉터리 파일**. Handbook은 설계 교과서이자 안내판 | [purpose.md](purpose.md) §진실 소스 |
+| 정본 매체 | 동작은 **코드**, 에이전트 계약은 **[api.md](api.md)와 [agent skill](../../skills/limn/SKILL.md)**, 데이터는 **상태 디렉터리 파일**. Handbook은 설계 교과서이자 안내판 | [purpose.md](purpose.md) §진실 소스 |
 | Handbook 책임 구성 | 목적·구조·도메인·뷰어·빌드·API·운영 두 편·검증·변경 흐름·코딩 규칙으로 나눈다 | [index.md](index.md) |
 | 시간축 호환 | **옛 상태 디렉터리와 옛 에이전트를 깨지 않는다.** 옛 레코드는 읽을 때 해석하고 쓰기 마이그레이션을 하지 않는다 | §불변식 3, 6 |
 

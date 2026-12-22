@@ -265,7 +265,7 @@ To open your own Markdown or text file without TeX, see [review other documents]
 - **Something not working?** · [Troubleshooting](#troubleshooting)
 - **Host a review** · [Install and update](../README.md#install) · [Share a manuscript](../README.md#share-a-manuscript) · [Keep a server running](../README.md#keep-a-server-running) · [Security](../SECURITY.md)
 - **Review other files** · [PDFs, figures, Markdown, text and source code](../README.md#review-other-documents)
-- **Work with an agent** · [Setup](../README.md#work-with-an-agent) · [Agent skill](../skill/SKILL.md)
+- **Work with an agent** · [Setup](../README.md#work-with-an-agent) · [Agent skill](../skills/limn/SKILL.md)
 - **Contribute** · [Contribution guide](../CONTRIBUTING.md) · [Release notes](../CHANGELOG.md)
 
 The viewer's own help (**?**) lists every control and term. Technical references for operators and contributors are in Korean: the [System Handbook](handbook/index.md) covers server options, the HTTP API and the `pins.md` format.

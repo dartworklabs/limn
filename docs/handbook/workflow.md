@@ -85,7 +85,7 @@
 - 변경은 작게 유지하고, 동작이 바뀌면 테스트를 더하거나 고친다.
 - PR 템플릿의 체크 항목을 채운다. 테스트 통과, 에이전트 계약 불변(또는 이슈에서 먼저 논의), CLA 동의다.
 - 기여는 [CLA.md](../../CLA.md) 조건에서만 받는다. 커밋마다 `git commit -s`로 서명하고, CLA 동의 줄을 덧붙인다. 정확한 문구는 [CONTRIBUTING.md](../../CONTRIBUTING.md)에 있다.
-- 코드·주석·docstring·테스트 이름·커밋 메시지·CLI 도움말·로그는 영어로 쓴다. Handbook과 [README.ko.md](../../README.ko.md)는 한국어, [README.md](../../README.md)와 [SKILL.md](../../skill/SKILL.md)는 영어다. SKILL은 영어·한국어 두 벌을 함께 고친다.
+- 코드·주석·docstring·테스트 이름·커밋 메시지·CLI 도움말·로그는 영어로 쓴다. Handbook과 [README.ko.md](../../README.ko.md)는 한국어, [README.md](../../README.md)와 에이전트 스킬([SKILL.md](../../skills/limn/SKILL.md)와 `references/`)은 영어다. 스킬은 영어 한 벌만 두고, `pins.md`가 찍는 한국어 표시는 그대로 인용한다.
 
 ## 사용 안내서 게시
 
@@ -97,7 +97,7 @@ PR에서는 안내서 빌드와 검증만 실행한다. 빌드 스크립트가 �
 
 버전의 정본은 [`src/limn/__init__.py`](../../src/limn/__init__.py)의 `__version__`이다. `pyproject.toml`은 hatch로 이 값을 읽는다.
 
-1. `__version__`을 올리고 [CHANGELOG.md](../../CHANGELOG.md)에 날짜와 변경 요약을 적는다. 에이전트 계약이 바뀌지 않았다면 그 사실도 적는다. 같은 커밋에서 [README.md](../../README.md)·[README.ko.md](../../README.ko.md)·[SKILL.md](../../skill/SKILL.md)·[SKILL.ko.md](../../skill/SKILL.ko.md)의 설치 명령 태그(`dartworklabs/limn@vX.Y.Z`)도 새 버전으로 올린다. 사람과 에이전트가 이 명령으로 설치하므로, 남은 태그는 옛 릴리스를 계속 설치시킨다. [`test_install_tag.py`](../../tests/architecture/test_install_tag.py)가 `__version__`과 다른 설치 태그를 거부한다.
+1. `__version__`을 올리고 [CHANGELOG.md](../../CHANGELOG.md)에 날짜와 변경 요약을 적는다. 에이전트 계약이 바뀌지 않았다면 그 사실도 적는다. 같은 커밋에서 [README.md](../../README.md)·[README.ko.md](../../README.ko.md)·[serving.md](../../skills/limn/references/serving.md)의 설치 명령 태그(`dartworklabs/limn@vX.Y.Z`)도 새 버전으로 올린다. 사람과 에이전트가 이 명령으로 설치하므로, 남은 태그는 옛 릴리스를 계속 설치시킨다. [`test_install_tag.py`](../../tests/architecture/test_install_tag.py)가 `__version__`과 다른 설치 태그를 거부한다.
 2. 같은 트리의 [PR 검사 결과를 재사용](verification.md#같은-머지-트리의-검사-결과-재사용)할 때도 머지 커밋의 설치 검사와 전체 워크플로의 성공을 확인한다. 태그 푸시에서는 CI가 돌지 않으므로, 릴리스할 머지 커밋의 `main` 푸시 CI가 끝나고 성공했는지 확인한 뒤 **검사한 SHA에** 태그를 단다. 해당 실행이 없거나 진행 중이거나 실패했으면 멈춘다. 조회 오류도 마찬가지다. 아래 함수는 태그를 달 때와 Release를 게시할 때 같은 셸에서 쓴다. [검증 절차](verification.md)
 
    ```bash

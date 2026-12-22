@@ -15,7 +15,7 @@ import unittest
 from limn.pins.listing.render import DocHeading, PinFacts, PinsMdInput, pins_md_text
 from limn.runtime.documents import Doc
 
-from helpers import SKILL_KO, SKILL_MD, Base, jreq, ps, split_resp
+from helpers import SKILL_MD, SKILL_REFERENCES, Base, jreq, ps, split_resp
 
 MAIN = DocHeading("main", "본문", "main.tex", view_only=False, builds_from_source=True, head=None, built_at=None)
 NOTES = DocHeading(
@@ -150,54 +150,34 @@ class MarkdownSection(unittest.TestCase):
 
 
 class SkillTeachesMarkdownSuggestions(unittest.TestCase):
-    """Both SKILLs say a Markdown line pin carries a suggested edit and count broken Markdown among the obvious errors
-    (docs/adr/0024-suggested-edit-obvious-errors.md, ADR-0025 D8), so the two cannot drift apart unnoticed."""
+    """The agent skill says which documents carry a suggested edit and counts broken Markdown among the obvious errors
+    (docs/adr/0024-suggested-edit-obvious-errors.md, ADR-0025 D8)."""
 
-    def test_both_skills_name_markdown_pins_and_the_three_markdown_errors(self):
-        """The English and the Korean SKILL each name LaTeX, Typst, Markdown and text line pins (ADR-0029 D4) and the table
-        cells, the unclosed emphasis or code and the list indentation; neither still says only a LaTeX line pin carries
-        one."""
-        for path, words, gone in (
-            (
-                SKILL_MD,
-                ("a LaTeX, Typst, Markdown or text document carries one", "cell count", "left unclosed", "indented"),
-                "Only a LaTeX line pin carries one.",
-            ),
-            (
-                SKILL_KO,
-                ("LaTeX·Typst·Markdown·텍스트 문서의 줄 핀만 가진다", "칸 수가 다르", "닫히지 않았", "들여쓰기가 틀려"),
-                "LaTeX 문서의 줄 핀만 가진다.",
-            ),
+    def test_the_skill_names_the_documents_and_the_three_markdown_errors(self):
+        """The API table names LaTeX, Typst, Markdown and text line pins (ADR-0029 D4), and the suggested-edit procedure
+        the table cells, the unclosed emphasis or code and the list indentation."""
+        for name, words in (
+            ("api.md", ("sets a suggested edit on a LaTeX, Typst, Markdown or text line pin",)),
+            ("suggested-edits.md", ("cell count", "left unclosed", "indented")),
         ):
-            skill = path.read_text(encoding="utf-8")
+            text = (SKILL_REFERENCES / name).read_text(encoding="utf-8")
             for word in words:
-                with self.subTest(skill=path.name, word=word):
-                    self.assertIn(word, skill)
-            self.assertNotIn(gone, skill)
+                with self.subTest(reference=name, word=word):
+                    self.assertIn(word, text)
 
-    def test_both_skills_teach_text_pins_and_to_ask_before_a_suggestion_that_adds_hidden_characters(self):
-        """Both SKILLs name a text document's section title and its indent range, and tell the agent not to apply a
-        suggestion whose block carries pins.md's `숨은 문자:` line before a reply asks (ADR-0029 D7)."""
+    def test_the_skill_teaches_text_pins_and_to_ask_before_a_suggestion_that_adds_hidden_characters(self):
+        """A text document's section title leads from SKILL.md to its reference, which names the indent range and the
+        line ends that shift numbers; a suggestion whose block carries pins.md's `숨은 문자:` line is not applied before a
+        reply asks (ADR-0029 D7)."""
         for path, words in (
-            (
-                SKILL_MD,
-                ("`— 텍스트(쪽 없음)`", "`indent`", "`숨은 문자:`", "Do not apply it: reply asking", "`line_ends`"),
-            ),
-            (
-                SKILL_KO,
-                (
-                    "`— 텍스트(쪽 없음)`",
-                    "`indent`",
-                    "`숨은 문자:`",
-                    "넣지 말고, 이름이 적힌 문자마다 필요한지 답글로 묻는다",
-                    "`line_ends`",
-                ),
-            ),
+            (SKILL_MD, ("`— 텍스트(쪽 없음)` | [references/markdown-text-pins.md]",)),
+            (SKILL_REFERENCES / "markdown-text-pins.md", ("`— 텍스트(쪽 없음)`", "`indent`", "`line_ends`")),
+            (SKILL_REFERENCES / "suggested-edits.md", ("`숨은 문자:`", "Do not apply it: reply asking")),
         ):
-            skill = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
             for word in words:
-                with self.subTest(skill=path.name, word=word):
-                    self.assertIn(word, skill)
+                with self.subTest(file=path.name, word=word):
+                    self.assertIn(word, text)
 
 
 class MarkdownPinsMd(Base):

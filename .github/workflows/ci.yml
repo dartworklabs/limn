@@ -365,12 +365,13 @@ jobs:
             echo "packaged: $f"
           done
           # The skill of this version, byte for byte, from the installed package rather than the checkout.
-          limn skill | cmp - skill/SKILL.md
-          limn skill --lang ko | cmp - skill/SKILL.ko.md
+          limn skill | cmp - skills/limn/SKILL.md
+          limn skill --install "$RUNNER_TEMP/skill"
+          diff -r "$RUNNER_TEMP/skill" skills/limn
           # The same from a wheel built out of the sdist, the way pip builds one: `uv build` makes the wheel from the sdist.
           uv build --out-dir "$RUNNER_TEMP/dist"
-          uvx --isolated --from "$RUNNER_TEMP"/dist/*.whl limn skill | cmp - skill/SKILL.md
-          uvx --isolated --from "$RUNNER_TEMP"/dist/*.whl limn skill --lang ko | cmp - skill/SKILL.ko.md
+          uvx --isolated --from "$RUNNER_TEMP"/dist/*.whl limn skill --install "$RUNNER_TEMP/skill-sdist"
+          diff -r "$RUNNER_TEMP/skill-sdist" skills/limn
           # The worker and all its license notices must reach the wheel exactly as built.
           mermaid=$(dirname "$(find "$python_dir" -path "*limn/vendor/mermaid/SHA256SUMS")")
           (cd "$mermaid" && sha256sum --check --quiet SHA256SUMS)

@@ -58,7 +58,6 @@ from helpers import (
     DOCS_DIR,
     MINI_PDF,
     PKG,
-    SKILL_KO,
     SKILL_MD,
     TEX,
     ApplicationFixture,
@@ -1976,33 +1975,18 @@ class ClaimEtaDocs(unittest.TestCase):
     """Whether SKILL.md's pin-handling procedure teaches "claim only that pin right before fixing it, estimate via eta_min"."""
 
     def test_skill_claim_step_teaches_single_pin_and_estimate(self):
-        en, ko = SKILL_MD.read_text(encoding="utf-8"), SKILL_KO.read_text(encoding="utf-8")
-        self.assertIn("claim only that pin, right before you edit it", en)
-        self.assertIn("고치기 직전에 그 핀만 claim", ko)
-        for skill, rows in (
-            (
-                en,
-                (
-                    "| Typo or single word | 5 |",
-                    "| One sentence | 5–10 |",
-                    "| Rewrite a paragraph | 10–20 |",
-                    "| Restructure / several places | 20–40 |",
-                ),
-            ),
-            (
-                ko,
-                (
-                    "| 오타·단어 | 5 |",
-                    "| 문장 하나 | 5–10 |",
-                    "| 문단 다시 쓰기 | 10–20 |",
-                    "| 구조 변경·여러 곳 | 20–40 |",
-                ),
-            ),
+        """The step names the single pin and the moment, and the table an estimate for each size of edit."""
+        skill = SKILL_MD.read_text(encoding="utf-8")
+        self.assertIn("claim only that pin, right before you edit it", skill)
+        self.assertIn('"eta_min"', skill)
+        for row in (
+            "| Typo or single word | 5 |",
+            "| One sentence | 5–10 |",
+            "| Rewrite a paragraph | 10–20 |",
+            "| Restructure / several places | 20–40 |",
         ):
-            self.assertIn('"eta_min"', skill)
-            for row in rows:
-                self.assertIn(row, skill)
-            self.assertNotIn("⏳", skill)
+            self.assertIn(row, skill)
+        self.assertNotIn("⏳", skill)
         api = (DOCS_DIR / "api.md").read_text(encoding="utf-8")
         self.assertIn("`eta_min` | 1..240", api)
         self.assertIn("`ttl_min` | 1..120", api)

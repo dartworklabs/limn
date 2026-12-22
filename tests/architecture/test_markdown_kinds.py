@@ -4,7 +4,7 @@ The viewer saves a Markdown block pin as kind `md:<block>`, the block kinds bein
 (docs/adr/0025-html-document-surface.md D3; `front` and `math` from docs/adr/0032-markdown-front-matter.md D4, D9), and a
 section pin as `md:section`. The server takes any string, so nothing else stops a new block kind from reaching agents
 unexplained: this test keeps the agent contract (docs/handbook/api.md: the Markdown pins' value list and the record
-schema's kind row), the viewer topic and both SKILLs naming every one of them.
+schema's kind row), the viewer topic and the agent skill naming every one of them.
 
 Run: uv run pytest -q tests/architecture/test_markdown_kinds.py
 """
@@ -20,8 +20,7 @@ SURFACE = ROOT / "src" / "limn" / "viewer" / "js" / "markdown" / "view-levels.ts
 API = ROOT / "docs" / "handbook" / "api.md"
 TAUGHT = (
     ROOT / "docs" / "handbook" / "viewer.md",
-    ROOT / "skill" / "SKILL.md",
-    ROOT / "skill" / "SKILL.ko.md",
+    ROOT / "skills" / "limn" / "references" / "markdown-text-pins.md",
 )
 
 
@@ -63,8 +62,8 @@ class MarkdownKinds(unittest.TestCase):
                 self.assertIn("`%s`" % kind, values)
                 self.assertIn(kind, row)
 
-    def test_the_viewer_topic_and_both_skills_name_every_kind(self):
-        """viewer.md, SKILL.md and SKILL.ko.md each name every stored kind."""
+    def test_the_viewer_topic_and_the_skill_name_every_kind(self):
+        """viewer.md and the skill's reference for Markdown pins each name every stored kind."""
         for path in TAUGHT:
             text = path.read_text(encoding="utf-8")
             for kind in stored_kinds():
