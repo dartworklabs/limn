@@ -433,3 +433,23 @@ body.band-phone .pv.pv-lean .pv-cn{visibility:hidden}   /* its place kept: the l
 .mark-review:has(.reply-box,.mark-changes:not([hidden])) .mark-result{display:none}
 body.lay-narrow .mark-review textarea{font-size:var(--text-xl)}
 @media (forced-colors:active){.mark-review{outline:1px solid CanvasText}}
+
+/* Keep the complete reading order independent of the sidebar's filters. */
+.review-route{display:flex;align-items:center;flex:none;gap:var(--space-1);padding:var(--space-1) var(--space-2);
+  background:var(--sidebar);border-bottom:1px solid var(--border);font-size:var(--text-sm);font-variant-numeric:tabular-nums}
+.review-count{padding-inline:var(--space-1);white-space:nowrap;font-weight:600}
+.review-stops{display:flex;align-items:center;position:relative;gap:var(--space-1);flex:1;min-width:0;overflow-x:auto;scrollbar-width:thin}
+.review-stops button.btn-sm{flex:none;min-height:var(--control-h-sm);padding-block:2px;font-size:var(--text-sm);color:var(--status-review);white-space:nowrap;padding-inline:var(--space-2)}
+.review-stops button.uncertain{border:1px dashed currentColor}
+.review-stops button[aria-current]{border-color:transparent;background:var(--status-review);color:var(--status-review-foreground)}
+.review-stops button.uncertain[aria-current]{border-style:solid}
+.review-route button:disabled{opacity:.4}
+body.marks-off .review-route{visibility:hidden}
+body.revision-open .review-route,body.selmode .review-route{display:none}
+body.mid-overlay.side-open:not(.split-open) .review-route{margin-right:var(--panel-end)}
+.review-reason,.review-quote{font-size:var(--text-sm);line-height:1.5;margin-top:var(--space-1);overflow-wrap:anywhere}
+.review-reason{color:var(--status-review);word-break:keep-all;text-wrap:pretty}
+.mark-review .review-reason,.review-quote{max-width:42ch;overflow:auto;max-height:6em}
+.mark.rv.review-current{background:color-mix(in srgb,var(--status-review) 18%,transparent)}
+.mark-review:has(.reply-box,.mark-changes:not([hidden])) :is(.review-reason,.review-quote){display:none}
+.mark-review .review-locate{color:var(--status-review);text-decoration:underline}

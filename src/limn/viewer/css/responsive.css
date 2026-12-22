@@ -997,3 +997,13 @@ body.band-phone{--sheet-gap:calc(var(--hit) + var(--phone-top-inset))}
   body.compact #more .more-foot .more-brand{padding-left:0}
   body.compact #more .more-foot [data-act=help]{padding-inline:var(--space-1)}
 }
+
+@media (max-width:420px){
+  .mark button.mark-jump.long-id{font-size:var(--text-xs);letter-spacing:-.06em}
+}
+
+@media (pointer:coarse){
+  body:is(.lay-wide,.lay-mid).side-open .review-route{padding-right:var(--hit)}
+  .review-route{padding-block:0}
+  .review-stops{height:var(--hit)}
+}
