@@ -98,7 +98,8 @@ interface PageElements {
   'left': HTMLDivElement;
   'list': HTMLDivElement;
   'list-h': HTMLSpanElement;
-  'list-order': HTMLDivElement;
+  'list-order': HTMLSelectElement;
+  'list-tools': HTMLDivElement;
   'm-access-host': HTMLDivElement;
   'm-actual': HTMLButtonElement;
   'm-download': HTMLButtonElement;

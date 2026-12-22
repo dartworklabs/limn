@@ -40,6 +40,7 @@ from helpers_browser import (
     hold_pin_reads,
     ime_compose,
     ime_end_with,
+    open_details,
     settle,
     touch_drag,
     touch_line,
@@ -957,7 +958,7 @@ class ColdDeepLink(BrowserBase):
         )
         page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.1,.1,.4,.15);}")
         page.wait_for_function("typeof window.releasePick==='function'&&COMPOSE.picking&&!!COMPOSE.box", timeout=8000)
-        page.locator("#note").fill("Keep this note")
+        page.locator("#sel-pop textarea").fill("Keep this note")
         page.evaluate("savePin()")
         page.wait_for_function("COMPOSE.pendingSave", timeout=8000)
         page.evaluate("async id=>{openEdit(id);await startRepick();}", pid)
@@ -1377,7 +1378,11 @@ class PastReview(RevisionPins):
                 card.locator(".head .n.go:visible, .head .go-all:visible").click(timeout=3500)
                 settle(page)
                 self.assertFalse(page.is_visible("#revision-view"))
-                card.locator(".b-change").click(timeout=3500)
+                card.locator(".b-change").click(timeout=3500)  # the change in the card itself
+                detail = card.locator(".card-changes .review-change-detail")
+                detail.wait_for(timeout=8000)
+                self.assertFalse(page.is_visible("#revision-view"))
+                detail.click(timeout=3500)
                 page.wait_for_selector("#revision-diff .rd-add", timeout=8000)
                 self.assertIn("blueberries", page.inner_text("#revision-diff"))
                 self.assertNotIn("pears", page.inner_text("#revision-diff"))
@@ -2254,6 +2259,7 @@ class FigureDocuments(BrowserBase):
         at 90%."""
         page = self.open_fig()
         shown, kept = {}, {}
+        page.keyboard.press("h")  # the marks off: both drags start where the first mark would have its number
         for name, drag in (("sure", self.SURE_AROUND_JULY), ("margin", self.AROUND_JULY)):
             pid = self.saved_pin_at(page, drag, "note " + name)
             shown[name] = "위치 불확실" in self.text(page, '.pin[data-id="%d"] .tags' % pid)
@@ -2305,6 +2311,7 @@ class FigureDocuments(BrowserBase):
             rest[5:],
             ["요소 B2/calendar/m07 · 누르면 쪽에서 이 상자를 보입니다", "누르면 쪽에서 고른 요소의 상자를 보입니다"],
         )
+        open_details(page)
         page.hover("#c-path")
         self.assertEqual(page.evaluate(state)[:2], [True, "3px"])
         page.mouse.move(5, 5)
@@ -2355,6 +2362,7 @@ class FigureDocuments(BrowserBase):
         """Pressing strip, figure, then cell moves '새 핀', the path and the lines each time, and no pick is requested."""
         page = self.open_fig()
         self.drag(page, helpers_figure.CELL_DRAG)
+        open_details(page)
         page.evaluate(
             """()=>{window.pickCalls=0; const f=window.fetch; window.fetch=function(u,o){
               if(String(u).startsWith('/api/pick'))window.pickCalls++; return f.call(this,u,o);};}"""
@@ -2444,8 +2452,8 @@ class FigureDocuments(BrowserBase):
     def saved_pin_at(self, page, frac, note) -> int:
         """Drag across frac on page 1, write note, press [핀 저장], and return the new pin's id once the list shows it."""
         self.drag(page, frac)
-        page.locator("#note").fill(note)
-        page.click("#btn-save")
+        page.locator("#sel-pop textarea").fill(note)
+        page.click("#sel-pop [data-act=pop-save]")
         page.wait_for_function("n=>OPEN_ALL.some(p=>p.note===n)", arg=note, timeout=8000)
         settle(page)
         return page.evaluate("n=>OPEN_ALL.find(p=>p.note===n).id", note)
@@ -2472,7 +2480,8 @@ class FigureDocuments(BrowserBase):
         )
         self.assert_frac(rec["el"]["frac"], helpers_figure.JULY)
         self.assert_frac(rec["frac"], helpers_figure.JULY)
-        self.drag(page, helpers_figure.CELL_DRAG)
+        self.drag(page, (0.49, 0.22, 0.03, 0.06))  # in the same cell, clear of the first mark's number at its corner
+        open_details(page)
         page.click('#c-levels [data-level="el2"]')
         settle(page)
         page.locator("#note").fill("달력 줄 간격")

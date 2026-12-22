@@ -62,7 +62,7 @@ import { pinState, verdictOf, lineRange } from '../app/rules-pins.ts';
 import { who, isMe, isOwner } from '../app/state-people.ts';
 import { avatar } from '../app/view-people.ts';
 import { pinVerdicts } from './state-seams.ts';
-import { PURGING } from './state.ts';
+import { CARD_CHANGES, PURGING } from './state.ts';
 import { relSpan, stampSpan, relTime, stampText } from './view-time.ts';
 import { timeParts } from '../app/rules-time.ts';
 import { multiDoc } from '../documents/view-tabs.ts';
@@ -268,7 +268,7 @@ ${sum}<div class="tags">${tags}</div>`;
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
 ${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
-<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${pairButton(pair)}\
+${CARD_CHANGES.has(pin.id) ? html`<div class="change-slot" data-id="${pin.id}"></div>` : ''}<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm tg b-change" data-act="${isRegion(pin) ? 'change' : 'card-change'}"${isRegion(pin) ? '' : html` aria-expanded="${CARD_CHANGES.has(pin.id)}"`} data-tip="${isRegion(pin) ? TIP_TEXT.change : TIP_TEXT.cardChange}">변경 보기</button>` : ''}${pairButton(pair)}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;

@@ -4,7 +4,7 @@
 import { syncReadingMark } from './view-walk.ts';
 import { pageNoSides } from '../pdf/view-pages.ts';
 import { $, findAll } from '../platform/dom.ts';
-import { markBadgeRoom, markBadgeIn, markHitSides } from '../pdf/view-badges.ts';
+import { markBadgeRoom, markBadgeReach, markBadgeIn, markHitSides } from '../pdf/view-badges.ts';
 import { pendingBadgeSide } from '../pdf/input-selection.ts';
 import { MARK_HIDDEN, TIP_AT, armedTipElement, hideTip, keyInput } from '../platform/tooltip.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
@@ -16,18 +16,13 @@ function markBadgeSides() {
   pageNoSides();
   syncReadingMark();
   const rooms = new Map<HTMLElement | null, ReturnType<typeof markBadgeRoom>>();
-  const reach = new Map(
-    findAll(document, '.mark .long-id', HTMLElement).map((badge) => [badge.parentElement, badge.offsetWidth + 2]),
-  );
-  findAll(document, '.mark', HTMLElement).forEach((mark) => {
+  const marks = findAll(document, '.mark', HTMLElement),
+    reach = new Map(marks.map((mark) => [mark, markBadgeReach(mark)])); // every width before any class changes
+  marks.forEach((mark) => {
     const page = mark.parentElement;
     if (!rooms.has(page)) rooms.set(page, markBadgeRoom(page));
     const room = rooms.get(page);
-    if (room)
-      mark.classList.toggle(
-        'in',
-        markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, reach.get(mark) ?? room.reach),
-      );
+    if (room) mark.classList.toggle('in', markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, reach.get(mark) ?? 0));
   });
   findAll(document, '.sel.pending', HTMLElement).forEach(pendingBadgeSide);
   markHitSides();

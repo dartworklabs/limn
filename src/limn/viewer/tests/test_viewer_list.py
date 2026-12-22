@@ -614,7 +614,7 @@ class PinListLoading(unittest.TestCase):
                 function docInfo(k){return k==='b'?{key:k}:null;}
                 function saveView(){} function searchLeave(){} function parkDraft(){} function openDraftDoc(){} function restoreDraft(){}
                 function cancelRepick(){} function savePrefs(){} function setHash(){}
-                function hideTip(){} function showDoc(){} function drawMeta(){}
+                function hideTip(){} function showDoc(){} function drawMeta(){} function drawDocTabs(){}
                 function topAnchor(){return null;} function restoreAnchor(){}
                 function releaseAllVectorPages(){} function $$(){return [];}
                 function openVectorDocument(){} function loadPins(){return Promise.resolve();}
@@ -731,6 +731,30 @@ class ViewerPollingVisits(unittest.TestCase):
             ]
         )
         self.assertEqual(json.loads(run_node(js)), {"seen": [], "booted": False})
+
+    def test_a_build_that_had_failed_opens_its_panel_the_first_time_the_tab_meets_it(self):
+        """A document switched to in a tab that is already open: its failed build opens the panel once, as a freshly opened
+        tab does (it said nothing). Met again, the panel stays as the person left it."""
+        js = "\n".join(
+            [
+                JS_UPDATE_STUBS + extract_js_fn("pollBuildOnce"),
+                """
+                let DOC='b',SWITCHSEQ=1; const BUILD={timer:null,booted:true,lastSeq:3}; const SHOWN_BUILD={};
+                const seen=[],DOC_SEQ=new Map(),BUILD_ERR_BY=new Map(),document={hidden:false};
+                function withDocQuery(u){return u;}
+                function api(){return Promise.resolve({data:{state:'fail',seq:3}});}
+                function $(sel){return {hidden:true,disabled:false};}
+                function showBuildErr(build){seen.push(build.state); BUILD_ERR_BY.set(DOC,build);}
+                (async()=>{
+                  await pollBuildOnce();
+                  const met=seen.length;
+                  await pollBuildOnce();
+                  console.log(JSON.stringify({met,again:seen.length}));
+                })();
+                """,
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), {"met": 1, "again": 1})
 
     def test_build_completion_from_previous_visit_is_not_said_after_refresh(self):
         """A document switch during build refresh suppresses the old visit's completion message."""

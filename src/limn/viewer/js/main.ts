@@ -1,5 +1,6 @@
 // ------------------------------------------------ Viewer startup and page-wide input
 import {
+  KIND_NEW,
   DOCS,
   LAYOUT,
   MENTION_ONLY,
@@ -240,7 +241,9 @@ import { actOnReason, afterComposition } from './verdict/input-reason.ts';
 import { focusLine, holdReasonFocus, restoreReasonFocus } from './verdict/view-reason.ts';
 import { watchPanelNavigation, setBuildReadingPage, pageUnderReadingLine } from './verdict/view-panel.ts';
 import {
+  drawSelectionPopover,
   handPopoverToComposer,
+  resumePopoverNote,
   openSelectionPopover,
   isSelectionPopoverOpen,
   SELECTION_POPOVER,
@@ -277,7 +280,7 @@ import { setAssignNewValue, setAssignNewTouched } from './composer/state-assigne
 import { watchMentions, mentionApply, renderAssignEdit, renderAssignNew } from './composer/input-mentions.ts';
 import { renderReplyOutcome, replyNote } from './pins/view-reply.ts';
 import { reviewAt, openMarkReview, dismissMarkReview } from './pins/view-mark-review.ts';
-import { showInlineChange } from './pins/flow-inline-change.ts';
+import { showInlineChange, toggleCardChange } from './pins/flow-inline-change.ts';
 import { closeReply, openReply, sendReply } from './pins/flow-reply.ts';
 import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip } from './pins/flow-edit.ts';
 import { setComposerPins, setComposerQueue, setComposerVerdict, setPinFields } from './composer/state-seams.ts';
@@ -795,6 +798,11 @@ document.addEventListener('click', (event) => {
     case 'pv-undo':
       undoFromLine(control);
       break; // a take-back's [되돌리기] on its line (verdict/flow-cancel.ts)
+    case 'pop-question':
+      setKind(KIND_NEW === REQUEST_KIND.QUESTION ? REQUEST_KIND.FIX : REQUEST_KIND.QUESTION);
+      drawSelectionPopover();
+      if (event.detail) resumePopoverNote();
+      break;
     case 'pop-more':
       handPopoverToComposer();
       if (COMPOSE.current) renderComposer();
@@ -1023,9 +1031,6 @@ document.addEventListener('click', (event) => {
     case 'rv-card':
       if (id != null) goToReviewCard(id);
       break; // confirming from result rows (pins/flow-review-pick.ts)
-    case 'list-order':
-      setListOrder(control.dataset.order);
-      break;
     case 'mention-pick':
       mentionApply(Number(control.dataset.i));
       break;
@@ -1141,6 +1146,11 @@ document.addEventListener('click', (event) => {
     case 'change':
       if (id != null) showChange(id);
       break;
+    case 'card-change':
+      if (id == null) break;
+      toggleCardChange(id);
+      drawPins();
+      break;
     case 'goto-review':
       gotoReview();
       break;
@@ -1229,6 +1239,7 @@ $('#doc-select').addEventListener('change', (event: Event) => {
   if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
 $('#revision-file').addEventListener('change', renderRevisionFile);
+$('#list-order').addEventListener('change', () => setListOrder($('#list-order').value));
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
 // stop, the arrows move inside it and Home/End go to its ends. The one stop is a roving tabindex - the chosen word is
 // the one Tab reaches - set wherever a group is drawn or its choice changes (roveSegment), and the key that moves
@@ -1471,16 +1482,16 @@ document.addEventListener('keydown', (event) => {
       setSelectMode(false);
       return;
     } // a keyboard ends the select mode as [끝내기] does
-    if (REVIEW_PICK && target && target.closest && target.closest('#sec-review')) {
+    if (REVIEW_PICK && target && target.closest && target.closest('#sec-review,#list-tools')) {
       event.preventDefault();
       setReviewPicking(false);
       return;
-    } // the review section's pick, from inside it (pins/flow-review-pick.ts)
-    if (DONE_READ && target && target.closest && target.closest('#sec-done')) {
+    } // the review section's pick, from inside it or from the tools over it (pins/flow-review-pick.ts)
+    if (DONE_READ && target && target.closest && target.closest('#sec-done,#list-tools')) {
       event.preventDefault();
       setDoneReading(false);
       return;
-    } // the done section's reading, from inside it (pins/flow-done-read.ts)
+    } // the done section's reading, from inside it or from the tools over it (pins/flow-done-read.ts)
     // The 701-900px overlay panel covers the document: Esc collapses it (a selection above is cancelled first).
     if (LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN) {
       event.preventDefault();

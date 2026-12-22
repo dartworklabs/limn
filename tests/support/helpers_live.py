@@ -401,8 +401,11 @@ class LiveTab:
         )
 
     # ------------------------------------------------------------------------------------------------ pinning
+    NOTE_FIELD = ":is(#sel-pop textarea, #note) >> visible=true"
+
     def drag(self, box=OVER_WORDS, page_no=1):
-        """Drag a region on a page with the mouse, as page fractions (x0, y0, x1, y1), and wait for the composer."""
+        """Drag a region on a page with the mouse, as page fractions (x0, y0, x1, y1), and wait for its note field: in the
+        popover beside it, or in the panel for a drag made while the tab knows it is cut off."""
         rect = self.page.locator("#p%d" % page_no).bounding_box()
         x0, y0, x1, y1 = box
         mouse = self.page.mouse
@@ -411,7 +414,7 @@ class LiveTab:
         mouse.move(rect["x"] + rect["width"] * (x0 + x1) / 2, rect["y"] + rect["height"] * (y0 + y1) / 2, steps=4)
         mouse.move(rect["x"] + rect["width"] * x1, rect["y"] + rect["height"] * y1, steps=4)
         mouse.up()
-        self.page.wait_for_selector("#composer:not([hidden])")
+        self.page.wait_for_selector(self.NOTE_FIELD)
 
     def drag_over_words(self):
         """Drag over the words of page 1 -> the selection (see composer)."""
@@ -427,10 +430,10 @@ class LiveTab:
         )
 
     def write_note(self, text):
-        """Type text in the composer's note and save the pin ([핀 저장]); returns when the composer has closed."""
-        self.page.fill("#note", text)
+        """Type text in the selection's note and save the pin ([핀 저장]); returns when the selection has closed."""
+        self.page.fill(self.NOTE_FIELD, text)
         self.page.evaluate("savePin()")
-        self.wait_for("document.querySelector('#composer').hidden")
+        self.wait_for("!COMPOSE.current")
 
     def pin_offline(self, note, box=OVER_WORDS):
         """Drag, write the note and save while cut off; waits until the pin is in the queue. -> the selection the drag made."""

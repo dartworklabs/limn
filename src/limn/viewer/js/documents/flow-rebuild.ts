@@ -26,7 +26,8 @@ import { setBuildError, SHOWN_BUILD } from './state-build.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
 import { $, findAll, findElement } from '../platform/dom.ts';
 import { BUILD_STATE } from '../app/rules-tables.ts';
-import { withDocQuery } from './state.ts';
+import { docInfo, withDocQuery } from './state.ts';
+import { drawDocTabs } from './view-tabs.ts';
 import { changesView, documentPins, documentWork, markdownSurface, pageSurface, verdictHold } from './state-seams.ts';
 import { topAnchor, restoreAnchor } from '../layout/flow.ts';
 // The manuscript's reading spot (topAnchor) at the moment the changes view hid it, with its document, kept for the way
@@ -98,6 +99,11 @@ async function refreshDoc(meta?: Meta) {
   }
   rebuildSources(visitDoc).forEach(sourceOk);
   META_BY.set(visitDoc, snapshot);
+  const listed = docInfo(visitDoc);
+  if (listed && listed.n_pages !== snapshot.pages.length) {
+    listed.n_pages = snapshot.pages.length;
+    drawDocTabs();
+  }
   const same = META && snapshot.pages.length === META.pages.length;
   const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);

@@ -81,6 +81,7 @@ import { recomputeOverlap, renderOverlapBanner } from '../composer/view-overlap.
 import { mentionsMe } from './view-card-parts.ts';
 import { doneCard, drawTrash, openTrash, listDropped } from './view-cards.ts';
 import { syncMarkReview } from './view-mark-review.ts';
+import { seatCardChanges } from './flow-inline-change.ts';
 import { drawReviewPick } from './view-review-pick.ts';
 import { drawDoneRead } from './view-done-read.ts';
 import { marksShow } from './input-hide-marks.ts';
@@ -470,6 +471,7 @@ function drawPins() {
       } catch (error) {}
     }
   }
+  seatCardChanges();
   drawOffers(keptNoticeFocus);
   drawBanners();
   syncPinWalk();

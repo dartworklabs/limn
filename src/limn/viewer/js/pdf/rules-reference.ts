@@ -114,3 +114,4 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
 }
 
 export { citationLines, mayCite };
+export type { LineBox };

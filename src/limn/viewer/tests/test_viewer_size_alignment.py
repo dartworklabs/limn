@@ -355,7 +355,7 @@ class LabelInkCentre(CardFixture):
         ".pin .acts button.btn-sm",
         ".pin .tags .badge",
         ".mark button.mark-jump",
-        "#btn-reload",
+        ".order-pick",
     )
 
     def assert_centred(self, page, hangul: bool, required: tuple[str, ...]):
@@ -453,13 +453,13 @@ class MarkHitSplit(SizeAlignmentBase):
         return got
 
     def test_two_marks_30px_apart_split_the_gap_and_keep_the_rest_of_their_44px(self):
-        """Touch, two 26px badges 30px apart: a press on either centre and anywhere on either circle reaches that
-        badge; the 4px between the circles is split in half, so each answers half the distance (15px) toward the other,
+        """Touch, two 15px badges 30px apart: a press on either centre and anywhere on either circle reaches that
+        badge; the 15px between the circles is split in half, so each answers half the distance (15px) toward the other,
         the whole 22px away from it and the whole 44px across."""
         page, upper, lower, apart = self.marks_apart(PHONE, 30)
-        self.assertEqual((upper["size"], lower["size"]), (26, 26))
+        self.assertEqual((upper["size"], lower["size"]), (15, 15))
         for m in (upper, lower):
-            for dy in (-12, 0, 12):  # the circle's top, centre and bottom
+            for dy in (-7, 0, 7):  # the circle's top, centre and bottom
                 self.assertEqual(page.evaluate(PRESSED, [m["x"], m["y"] + dy]), m["id"], (m, dy))
         middle = (upper["y"] + lower["y"]) / 2
         self.assertEqual(page.evaluate(PRESSED, [upper["x"], middle - 1]), upper["id"])
@@ -498,18 +498,16 @@ class MarkHitSplit(SizeAlignmentBase):
             self.assertAlmostEqual(got[toward], apart / 2, delta=1, msg=got)
 
     def test_a_mouse_press_on_a_circle_never_reaches_the_circle_next_to_it(self):
-        """Mouse, two 22px badges 22px apart (their circles touch): the 24px press areas overlapped by 2px, so the last
-        pixel row of the upper circle pressed the lower badge and the first row of the lower one the upper. Every whole
-        pixel row inside a circle's box answers that circle's badge (the browser hit-tests whole pixels), and each keeps
-        its 1px on the side away from the other."""
-        page, upper, lower, _ = self.marks_apart(DESK, 22)
-        self.assertEqual((upper["size"], lower["size"]), (22, 22))
+        """Mouse, two 15px badges 15px apart (their circles touch): the lower one's 24px press area grows upward, over
+        the whole upper circle. Every whole pixel row inside a circle's box answers that circle's badge (the browser
+        hit-tests whole pixels), and the upper one keeps the 9px over it."""
+        page, upper, lower, _ = self.marks_apart(DESK, 15)
+        self.assertEqual((upper["size"], lower["size"]), (15, 15))
         for m in (upper, lower):
             rows = range(math.ceil(m["top"]), math.floor(m["bottom"]))
             owners = {page.evaluate(PRESSED, [round(m["x"]), y]) for y in rows}
             self.assertEqual(owners, {m["id"]}, (m, lower))
-        self.assertEqual(page.evaluate(PRESSED, [round(upper["x"]), math.floor(upper["top"]) - 1]), upper["id"])
-        self.assertEqual(page.evaluate(PRESSED, [round(lower["x"]), math.ceil(lower["bottom"])]), lower["id"])
+        self.assertEqual(page.evaluate(PRESSED, [round(upper["x"]), math.ceil(upper["top"]) - 8]), upper["id"])
 
 
 # The first page's drawn width (its style, which holds while the page is hidden), whether the PDF column is drawn, and how

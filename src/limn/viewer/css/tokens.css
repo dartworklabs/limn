@@ -20,7 +20,7 @@
   --status-review:#95c5eb;--status-review-foreground:#102838;
   --tooltip:#09090b;--tooltip-foreground:#fafafa;--tooltip-edge:#27272a;   /* the box's edge (= --border): a dark box on the dark page needs one */
   --shadow-color:#00000088;--shadow-page:0 2px 18px var(--shadow-color);
-  --search-hit:#f2c200;--search-hit-current:#f76707;   /* a search hit's wash and the current hit's: on the page, paper in both themes, so both blocks agree */
+  --paper:#ffffff;--search-hit:#f2c200;--search-hit-current:#f76707;   /* the page's own white, a search hit's wash and the current hit's: the page is paper in both themes, so both blocks agree */
   --mark-tile:var(--limn-ink);--mark-stroke:var(--limn-cream);
   --image-plate:#fafafa}   /* behind a Markdown image (md-surface.css): dark ink on a transparent figure stays legible on the dark card */
 :root[data-theme=light]{color-scheme:light;
@@ -37,7 +37,7 @@
   --status-review:#285a80;--status-review-foreground:#ffffff;
   --tooltip:#18181b;--tooltip-foreground:#fafafa;--tooltip-edge:#18181b;   /* no edge on the light page: the box's own colour */
   --shadow-color:#30261f1c;--shadow-page:0 1px 4px var(--shadow-color),0 5px 18px -6px var(--shadow-color);
-  --search-hit:#f2c200;--search-hit-current:#f76707;
+  --paper:#ffffff;--search-hit:#f2c200;--search-hit-current:#f76707;
   --mark-tile:var(--limn-bone);--mark-stroke:var(--limn-ink);
   --image-plate:transparent}
 /* Theme-independent scales: radius in 3 steps (only circular dots/avatars use 50%), text in 5 steps, spacing in
@@ -72,7 +72,8 @@
      its magnifier; its width while it is open (touch widens it) and the least width of the query it shows then - about six
      Hangul letters at the field's 12px (touch: seven at 16px) - which a long count widens the open field to keep. */
   --search-w:168px;--search-min:136px;--search-open:240px;--search-q-min:80px;
-  --pin-badge-size:22px;   /* native mark buttons retain the existing round badge geometry; touch changes this to 26px */
+  --pin-badge-size:22px;   /* a badge beside what it numbers: a Markdown line's, a queued pin's, a pending box's '+'; touch changes this to 26px */
+  --mark-badge:15px;   /* a mark's number on its corner, on touch too: small, so it covers no words of the page */
   --mark-hit:24px;   /* a mark badge's press area with a mouse (WCAG 2.5.8); touch changes this to --hit */
   --foot-word:16px;   /* [더보기]'s foot wordmark height (the owner's pick); its x-height reads about 1.7 times the version's */
   --shadow-note:0 2px 6px var(--shadow-color),0 8px 28px -4px var(--note-shade);

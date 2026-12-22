@@ -153,8 +153,12 @@ async function pollBuildOnce() {
     } else if (build.state === BUILD_STATE.OK_ERRORS || build.state === BUILD_STATE.FAIL) showBuildErr(build, true);
     // a failed build left the pages as they were
     if (build.state !== BUILD_STATE.FAIL) checkDocUpdate(visitDoc || '', { mine });
-  } else if (!booted && (build.state === BUILD_STATE.FAIL || build.state === BUILD_STATE.OK_ERRORS)) {
-    // a freshly opened tab - a build that already failed just opens the panel/chip (leaves a way to look at it again)
+  } else if (
+    (!booted || !BUILD_ERR_BY.has(visitDoc)) &&
+    (build.state === BUILD_STATE.FAIL || build.state === BUILD_STATE.OK_ERRORS)
+  ) {
+    // The first time this tab meets a build that already failed - a freshly opened tab, or a switch to that document -
+    // the panel opens. A later return to it has the chip alone (resetBuildForDoc).
     showBuildErr(build);
   }
 }

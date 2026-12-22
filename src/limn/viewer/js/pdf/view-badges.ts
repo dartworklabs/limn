@@ -1,18 +1,26 @@
 // ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
 import { $, findAll } from '../platform/dom.ts';
 import { COARSE_POINTER_QUERY } from '../app/state.ts';
-// Whether a mark's number badge goes inside the mark (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the mark's
+// Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
 // left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
-// margin) and reach how far the badge hangs left of the mark (the measured width plus 2px for longer numbers). Only when the margin
-// and the offset together are short of the reach would the badge be clipped, and only then does it sit in the mark's
-// top-left corner - inside, it covers the text the mark points at. Pure.
+// margin) and reach how far the badge hangs left of the box (markBadgeReach for a mark's number). Only when the margin
+// and the offset together are short of the reach would the badge be clipped, and only then does it move in, over the
+// text the box points at. Pure.
 function markBadgeIn(markLeft: number, pageWidth: number, pad: number, reach: number) {
   return markLeft * pageWidth + pad < reach;
 }
+// How far a mark's number hangs left of the mark: its drawn width less what lies over the mark (components.css
+// --badge-over), so a longer number needs more room than a short one.
+const MARK_BADGE_OVER = 6;
+/** The room a mark's number needs left of the mark, in px. Without a number (a mark's later pieces) it is 0. */
+function markBadgeReach(mark: Element): number {
+  const badge = mark.querySelector('button.mark-jump');
+  return badge instanceof HTMLElement ? Math.max(0, badge.offsetWidth - MARK_BADGE_OVER) : 0;
+}
 // A page's room: the room left of it in the PDF scroller, in scroll coordinates (a horizontal scroll does not count),
-// its width, and the badge's reach for the primary pointer: {pad, w, reach}. Pages have their own widths and a narrower
-// page is centred, so each page has its own margin. null for a page that is not laid out (the changes view hides the
-// pages).
+// its width, and the reach of a pending box's '+' for the primary pointer: {pad, w, reach}. Pages have their own widths
+// and a narrower page is centred, so each page has its own margin. null for a page that is not laid out (the changes
+// view hides the pages).
 function markBadgeRoom(page: Element | null) {
   const pane = $('#left');
   if (!pane || !page || !page.getClientRects().length) return null;
@@ -106,4 +114,4 @@ function markHitSides() {
     badge.style.setProperty('--room-l', px(room.l));
   });
 }
-export { markBadgeRoom, markBadgeIn, markHitSides };
+export { markBadgeRoom, markBadgeReach, markBadgeIn, markHitSides };

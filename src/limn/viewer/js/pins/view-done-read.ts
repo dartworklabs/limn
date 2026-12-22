@@ -14,7 +14,7 @@ function setDoneRead(value: boolean) {
   DONE_READ = value;
 }
 
-// Draws the done section's head button and, while it reads, its rows; drawPins calls it with the pins the section lists
+// Draws [결과로 읽기] (in the list's row of tools) and, while it reads, its rows; drawPins calls it with the pins the section lists
 // (in the order it draws them) and whether the section is expanded. Reading ends when the section is collapsed or lists
 // no pin, so a row is never left reading out of sight, and when a reply box is open on a pin it lists (an undone reply
 // comes back into its box), as a result row has no place for it - starting to read parks such a reply first

@@ -445,9 +445,9 @@ class BadgeDragOnScreen(BrowserBase):
         settle(page)
         self.assertIsNone(page.evaluate("()=>REPICK"))
         self.assertEqual(page.locator("#banner:visible").count(), 0)
-        # the drawn rectangle it would have been: a new selection, with the composer open on it
+        # the drawn rectangle it would have been: a new selection, with the note's popover open on it
         self.assertTrue(page.evaluate("()=>!!COMPOSE.current && !!COMPOSE.box"))
-        self.assertTrue(page.locator("#composer").is_visible())
+        self.assertTrue(page.locator("#sel-pop").is_visible())
 
     def test_a_drag_past_the_page_asks_about_a_place_on_that_page(self):
         """The badge dragged far below the page: the probe clamps to the page the badge stands on, so the candidate is

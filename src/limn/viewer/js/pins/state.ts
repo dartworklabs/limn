@@ -19,4 +19,7 @@ function markMine(id: number | null) {
   MY_ACTIONS.set(id, Date.now() + 10000);
 }
 
-export { CONFIRMING, CONFIRMING_PIN, PURGING, MY_ACTIONS, markMine };
+// The comparisons open in cards (pin id -> its element). A list redraw makes the cards anew, so the element is kept here
+// and put back in its card's slot (flow-inline-change.ts seatCardChanges), as an open reply is.
+const CARD_CHANGES = new Map<number, HTMLElement>();
+export { CARD_CHANGES, CONFIRMING, CONFIRMING_PIN, PURGING, MY_ACTIONS, markMine };

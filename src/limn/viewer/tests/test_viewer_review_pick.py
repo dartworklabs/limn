@@ -693,12 +693,13 @@ class ReviewPickFlows(ReviewPickBase):
         self.assertEqual(page.evaluate("CONFIRMS.length"), 0)
 
     def test_a_jump_to_the_section_leaves_its_first_card_or_row_under_its_head_on_a_phone(self):
-        """[검토 M] (gotoReview) and [골라서 확인] bring the review section to the top of the phone's sheet with its head
-        under the stuck tool bar and the first card - or the first row - wholly under the head, not behind it."""
+        """[검토 M] (gotoReview) and [골라서 확인] bring the review section to the top of the phone's sheet with the row of
+        tools under the stuck tool bar, the pick line under that while picking, and the first card - or the first row -
+        wholly under them, not behind them."""
         page = self.review_page(**DEVICES["phone"])
-        under = """sel => {const h = document.querySelector('#sec-review>.sec-head').getBoundingClientRect(),
-          f = document.querySelector(sel).getBoundingClientRect(), bar = document.querySelector('#bar1').getBoundingClientRect();
-          return [h.top >= bar.bottom - 0.5, f.top >= h.bottom - 0.5];}"""
+        under = """sel => {const R = s => document.querySelector(s).getBoundingClientRect(), bar = R('#bar1'), tools = R('#list-tools');
+          const head = document.querySelector('#sec-review>.sec-head'), h = head.offsetHeight ? head.getBoundingClientRect() : tools;
+          return [tools.top >= bar.bottom - 0.5 && (h === tools || h.top >= tools.bottom - 0.5), R(sel).top >= h.bottom - 0.5];}"""
         page.evaluate("document.querySelector('#right').scrollTop = 0; gotoReview()")
         settle(page)
         self.assertEqual(page.evaluate(under, "#review-pins .pin.card"), [True, True])
@@ -770,7 +771,10 @@ class ReviewPickFlows(ReviewPickBase):
         the description and the pick stays; the next ends the pick."""
         page = self.review_page()
         self.pick(page)
-        page.keyboard.press("Shift+Tab")  # from [모두 고르기] back to [골라서 확인], by keyboard
+        for _ in range(4):  # from [모두 고르기] back over the tools after it to [골라서 확인], by keyboard
+            page.keyboard.press("Shift+Tab")
+            if page.evaluate("document.activeElement.id") == "review-pick":
+                break
         self.assertEqual(page.evaluate("document.activeElement.id"), "review-pick")
         page.wait_for_selector("#tip:not([hidden])", timeout=5000)
         page.keyboard.press("Escape")
@@ -870,23 +874,23 @@ NESTED = """() => {const four = e => {const s = getComputedStyle(e);
 class ReviewPickLayout(ReviewPickBase):
     """The pick line and the result rows against the design system (docs/handbook/viewer.md §컴포넌트 규격, §글자 가운데,
     §한 겹 담기) on a desktop, a tablet, an unfolded foldable and a phone, in the bundled font: one box column centred
-    under the head's chevron, the rows' text on one line under #N, '요청' and '답' on one column, one right edge for the
-    head's buttons and the rows' [변경 보기], every control centred on its line's cap height, whole-pixel heights, press
+    under the head's chevron, the rows' text on one line under #N, '요청' and '답' on one column, one right edge for
+    [N건 확인] and the rows' [변경 보기], every control centred on its line's cap height, whole-pixel heights, press
     areas of 24px (mouse) or 44px (touch), nothing wider than the panel, no box in a box, and boxes whose edge and tick
     read at 3:1 in both themes."""
 
     def picked(self, device):
-        """The viewer on device picking, one row ticked and MEASURE installed. The head's first line stands where it
-        stood before the pick: the pick line under it does not move the toggle or the button that started it."""
+        """The viewer on device picking, one row ticked and MEASURE installed. The row of tools stands where it stood
+        before the pick: the pick line under it does not move the button that started it."""
         page = self.review_page(**device)
         self.assertEqual(fonts_ready(page), "loaded")
         line = (
-            "['#review-toggle','#review-pick'].filter(s=>document.querySelector(s).offsetWidth).map(s=>document.querySelector(s).getBoundingClientRect().top-"
-            "document.querySelector('#sec-review>.sec-head').getBoundingClientRect().top)"
+            "['#list-order','#review-pick'].map(s=>document.querySelector(s).getBoundingClientRect().top-"
+            "document.querySelector('#list-tools').getBoundingClientRect().top)"
         )
         before = page.evaluate(line)
         self.pick(page)
-        self.assertEqual(page.evaluate(line), before, "the head's first line moved")
+        self.assertEqual(page.evaluate(line), before, "the row of tools moved")
         self.tick(page, self.p4)
         page.evaluate(MEASURE)
         page.mouse.move(1, 1)
@@ -947,7 +951,7 @@ class ReviewPickLayout(ReviewPickBase):
                         self.assertGreaterEqual(
                             row["card"]["hit"], need - TOL, where + ": [카드에서 확인]'s press area"
                         )
-                self.assertAlmostEqual(g["go"]["r"], g["pick"]["r"], delta=TOL, msg=name + ": the head's right edge")
+                self.assertAlmostEqual(g["go"]["r"], g["pins"]["r"], delta=TOL, msg=name + ": the cards' right edge")
                 self.assertAlmostEqual(abs(g["allInk"]["cap"]), 0, delta=TOL, msg=name + ": [모두 고르기] on its box")
                 self.assertAlmostEqual(abs(g["allInk"]["hangul"]), 0, delta=TOL, msg=name + ": its Hangul")
                 self.assertAlmostEqual(

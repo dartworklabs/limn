@@ -78,6 +78,11 @@ class ReviewRoleAndKeyboard(BrowserBase):
         )
         return pid
 
+    def open_comparison(self, page):
+        """Open the card's own change and go on from it to the full comparison."""
+        page.locator("#review-pins [data-act=card-change]").click()
+        page.locator("#review-pins .card-changes [data-act=change]").click()
+
     def assert_read_only_review(self, role, headerless=False):
         """Neither review surface offers a refused confirmation; the unchanged server still refuses direct attempts."""
         pid = self.reviewed_pin()
@@ -88,7 +93,7 @@ class ReviewRoleAndKeyboard(BrowserBase):
         self.assertEqual(page.evaluate("META.me.role"), role)
         self.assertEqual(page.locator("#review-pins [data-act=confirm]").count(), 0)
         self.assertTrue(page.locator("#review-pins .review-access").is_visible())
-        page.locator("#review-pins [data-act=change]").click()
+        self.open_comparison(page)
         page.wait_for_selector("#revision-pin:not([hidden])")
         settle(page)
         self.assertEqual(page.locator("#revision-pin [data-act=confirm],#revision-acts [data-act=confirm]").count(), 0)
@@ -114,7 +119,7 @@ class ReviewRoleAndKeyboard(BrowserBase):
         pid = self.reviewed_pin()
         page = self.open(0, lang="en")
         self.assertTrue(page.locator("#review-pins [data-act=confirm]").is_visible())
-        page.locator("#review-pins [data-act=change]").click()
+        self.open_comparison(page)
         page.wait_for_selector("#revision-pin [data-act=confirm]")
         page.locator("#revision-pin [data-act=confirm]").click()
         page.wait_for_function("!document.body.classList.contains('revision-open')")
@@ -145,7 +150,7 @@ class ReviewRoleAndKeyboard(BrowserBase):
         self.assertEqual(page.evaluate("document.activeElement.dataset.act"), "mark-jump")
         badge = page.get_by_role("button", name=f"Go to pin #{pid}")
         self.assertTrue(badge.is_visible())
-        self.assertEqual(badge.evaluate("e=>e.getBoundingClientRect().width"), 22)
+        self.assertEqual(badge.evaluate("e=>e.getBoundingClientRect().width"), 15)
         for key in ("Enter", "Space"):
             page.locator("#sheet-tabs [data-sec=done]").click()
             badge.focus()

@@ -221,7 +221,7 @@ MONO_FALLBACK = (
 # What the viewer measured from text: the sheet bar's step and [더보기]'s foot ink line (layout/flow.ts fitBarWords, footInk).
 MEASURED = """() => {const f = document.querySelector('#more-foot').style;
   return {bar: ['bar-sel-icon', 'bar-snug', 'bar-tight'].filter(c => document.querySelector('#bar1').classList.contains(c)),
-    foot: ['--ink-word', '--ink-ver', '--help-chev'].map(k => f.getPropertyValue(k))};}"""
+    foot: ['--ink-word', '--ink-ver'].map(k => f.getPropertyValue(k))};}"""
 # A line of Hangul and Latin as long as a document name, and its width in the sans stack at the interface's 12px and at a
 # hundred times that, where rounding an advance to a pixel changes the line by less than a part in a thousand.
 ADVANCE_TEXT = "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본 Response to reviewers"

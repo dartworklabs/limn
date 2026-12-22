@@ -6,6 +6,7 @@ import { api } from '../platform/api.ts';
 import { translate } from '../platform/i18n.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import { matchRevision, REVISION_RECENT } from '../revisions/flow.ts';
+import { CARD_CHANGES } from './state.ts';
 import { inlinePairs } from './rules-inline-change.ts';
 import { inlinePassages } from './view-inline-change.ts';
 
@@ -87,7 +88,11 @@ async function showInlineChange(container: HTMLElement, pin: Pin) {
   } catch {
     // The document may not have accessible history. Keep the regular comparison action available.
   }
-  if (!current()) return;
+  if (!current()) {
+    // Its card left the list, or the pin closed anew, while this was read: emptied, it is read again when next shown.
+    if (container.contains(status)) container.replaceChildren();
+    return;
+  }
   setHtml(
     container,
     html`${preview || html`<div role="status">${translate('이 핀의 변경 구간을 확인할 수 없습니다.')}</div>`}
@@ -95,4 +100,25 @@ async function showInlineChange(container: HTMLElement, pin: Pin) {
   );
 }
 
-export { showInlineChange, readPinEdit };
+/** Open or close the change in pin's card. The caller draws the list again (drawPins), which seats the element. */
+function toggleCardChange(id: number) {
+  if (CARD_CHANGES.delete(id)) return;
+  const element = document.createElement('div');
+  element.className = 'card-changes';
+  CARD_CHANGES.set(id, element);
+}
+/** Put every open comparison in its card's slot and start reading a new one. One whose pin is no longer awaiting
+ * review closes. */
+function seatCardChanges() {
+  for (const [id, element] of CARD_CHANGES) {
+    const pin = findAnyPin(id);
+    if (!pin || pinState(pin) !== PIN_STATE.REVIEW) {
+      CARD_CHANGES.delete(id);
+      continue;
+    }
+    document.querySelector('#review-pins .change-slot[data-id="' + id + '"]')?.replaceWith(element);
+    if (element.isConnected && !element.hasChildNodes()) void showInlineChange(element, pin);
+  }
+}
+
+export { showInlineChange, readPinEdit, toggleCardChange, seatCardChanges };

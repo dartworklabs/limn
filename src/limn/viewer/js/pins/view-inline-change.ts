@@ -18,6 +18,13 @@ function markedPassage(words: string[], changed: Set<number>) {
   return runs;
 }
 
+/** Mark the space between two changed words too, so a changed phrase reads as one. */
+function joinAcrossSpace(words: string[], changed: Set<number>) {
+  words.forEach((word, index) => {
+    if (!word.trim() && changed.has(index - 1) && changed.has(index + 1)) changed.add(index);
+  });
+}
+
 /** Read in document order even in a phone-sized popover. Keep the author's commands and mathematical notation
  * literal. Guessing at TeX markup here could make a real change disappear from the review. */
 function inlinePassages(edits: InlineEdit[], inferred: boolean) {
@@ -32,6 +39,8 @@ function inlinePassages(edits: InlineEdit[], inferred: boolean) {
       if (step.a < 0) added.add(step.b);
       if (step.b < 0) gone.add(step.a);
     }
+    joinAcrossSpace(left, gone);
+    joinAcrossSpace(right, added);
     return html`<div class="review-change-pair">
       ${before ? html`<div class="review-change-before"><strong>${translate('이전 버전')}</strong><div translate="no">${markedPassage(left, gone)}</div></div>` : ''}
       ${after ? html`<div class="review-change-after"><strong>${translate('이후 버전')}</strong><div translate="no">${markedPassage(right, added)}</div></div>` : ''}

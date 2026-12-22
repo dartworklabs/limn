@@ -1331,8 +1331,8 @@ function searchHide(destination: Element | null = null) {
   searchInk();
   searchCover();
 }
-// Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - a
-// popover that is hidden that way keeps its boxes.
+// Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - an
+// element hidden that way keeps its boxes.
 function searchShown(element: HTMLElement) {
   return (
     document.contains(element) &&
@@ -1340,8 +1340,9 @@ function searchShown(element: HTMLElement) {
     getComputedStyle(element).visibility !== 'hidden'
   );
 }
-// Brings what the search was opened from back into view when it went out of it meanwhile: the note popover with its
-// selection box (scrolled back to where [보기] puts a mark) or the composer's field in its panel.
+// Brings what the search was opened from back into view when it went out of it meanwhile: the note popover's selection
+// box, scrolled back to where [보기] puts a mark while the note itself waits at the edge, or the composer's field in its
+// panel.
 function searchBringBack(to: HTMLElement) {
   // the box the note popover stands by, read only when the popover holds `to`
   const popoverBox = $('#sel-pop').contains(to) ? pageSelection().popoverBox() : null;
@@ -1374,7 +1375,7 @@ function searchClose(back: boolean) {
   // Clearing disables the arrows: one that had the focus loses it there, and the field folds at once.
   searchHide();
   if (!back || !had) return;
-  if (to && !searchShown(to) && to.closest('#sel-pop,#composer')) searchBringBack(to);
+  if (to && (to.closest('#sel-pop') || (!searchShown(to) && to.closest('#composer')))) searchBringBack(to);
   const next = to
     ? searchShown(to)
       ? to

@@ -429,7 +429,7 @@ function pullDown(
       if (
         event.touches.length !== 1 ||
         !ok(event) ||
-        eventElement(event)?.closest('textarea,input,select,pre,.seg:not(#list-order)')
+        eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
       )
         return;
       pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [] };

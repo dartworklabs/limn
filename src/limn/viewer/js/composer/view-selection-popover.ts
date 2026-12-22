@@ -13,7 +13,7 @@ import { applySide, setSide, showComposerPanel } from '../layout/flow.ts';
 import { saveDraftSoon } from './flow-draft.ts';
 import { MENTION, mentionClose, mentionEdited, mentionPlace, renderAssignNew } from './input-mentions.ts';
 import { $, findElement } from '../platform/dom.ts';
-import { LAYOUT_MODE } from '../app/rules-tables.ts';
+import { LAYOUT_MODE, REQUEST_KIND } from '../app/rules-tables.ts';
 import { lineRange } from '../app/rules-pins.ts';
 import { isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
@@ -62,8 +62,9 @@ function shownSpan(pieces: readonly Rect[], area: Rect): Rect | null {
 }
 // Where a popover of width x height goes for a box in the free area (rectangles {left, top, right, bottom}), gap px
 // from the box and from the area's edges: below the box with its left edge, above it when below has no room, at the
-// area's foot when neither side has room; moved left to stay inside the area's right edge, never past its left. Not
-// shown when the box is outside the area (scrolled away). Whole pixels, so its text is drawn crisp. Pure.
+// area's foot when neither side has room; moved left to stay inside the area's right edge, never past its left. A box
+// scrolled out of the area leaves the popover at the edge it went over; shown says whether the box is in the area, for
+// a caller that hides then. Whole pixels, so its text is drawn crisp. Pure.
 function popPlace(
   box: { left: number; top: number; right: number; bottom: number },
   area: { left: number; top: number; right: number; bottom: number },
@@ -76,7 +77,7 @@ function popPlace(
   const top =
     below || !above
       ? Math.max(area.top + gap, Math.min(box.bottom + gap, area.bottom - gap - height))
-      : box.top - gap - height;
+      : Math.min(box.top - gap - height, area.bottom - gap - height);
   const left = Math.max(area.left + gap, Math.min(box.left, area.right - gap - width));
   return {
     left: Math.round(left),
@@ -96,9 +97,26 @@ function openSelectionPopover(box: HTMLElement) {
   drawSelectionPopover();
   if (!SELECTION_POPOVER.hidden && LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
 }
+/** Puts the caret back in the note after a press on one of the popover's own buttons; a touch keeps its keyboard as it was. */
+function resumePopoverNote() {
+  if (LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
+}
+/** While the popover holds the note, the panel keeps showing the pin list: one note field, not two (body.noting,
+ * composer.css). The selection modes stand in the popover's head instead of over the text. */
+function holdNote(on: boolean) {
+  document.body.classList.toggle('noting', on);
+  const tools = $('#pick-tools'),
+    head = findElement(SELECTION_POPOVER, '.sp-head', HTMLElement);
+  if (head.contains(tools) === on) return;
+  tools.removeAttribute('style');
+  tools.classList.toggle('docked', on);
+  if (on) head.prepend(tools);
+  else SELECTION_POPOVER.before(tools);
+}
 function closeSelectionPopover() {
   SELECTION_POPOVER_BOX = null;
   SELECTION_POPOVER.hidden = true;
+  holdNote(false);
   if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionClose();
 }
 function isSelectionPopoverOpen() {
@@ -126,18 +144,27 @@ function drawSelectionPopover() {
       ? translateTemplate('쪽 {page} 영역', { page: selection.page })
       : selection.name + ' ' + lineRange(selection.lo, selection.hi);
   SELECTION_POPOVER_FIELD.placeholder = $('#note').placeholder;
+  findElement(SELECTION_POPOVER, '[data-act=pop-question]', HTMLElement).setAttribute(
+    'aria-pressed',
+    String(KIND_NEW === REQUEST_KIND.QUESTION),
+  );
   SELECTION_POPOVER.hidden = false;
+  holdNote(true);
   placeSelectionPopover();
 }
-// Keep the mode switch at the release point across zoom, scroll and panel reflow.
-// The note reserves this strip even while the lookup is still in flight.
+// Keep the mode switch at the release point across zoom, scroll and panel reflow, unless the note popover holds it.
 function placePickTools() {
   const tools = $('#pick-tools');
-  if (tools.hidden) return null;
+  if (tools.hidden || tools.classList.contains('docked')) return;
+  // The composer in the panel carries the same modes.
+  if (LAST_POINTER === 'mouse' && SIDE_OPEN) {
+    tools.style.visibility = 'hidden';
+    return;
+  }
   const drag = releasedDrag(COMPOSE.box);
   if (!drag || !drag.pg.isConnected || !COMPOSE.box?.isConnected) {
     tools.hidden = true;
-    return null;
+    return;
   }
   const page = drag.pg.getBoundingClientRect(),
     area = popoverFreeArea();
@@ -154,7 +181,7 @@ function placePickTools() {
     area.right - area.left >= width &&
     area.bottom - area.top >= height;
   tools.style.visibility = visible ? '' : 'hidden';
-  if (!visible) return null;
+  if (!visible) return;
   const pieces = [COMPOSE.box, ...selectionParts('compose')];
   const span = shownSpan(
     pieces.map((piece) => piece.getBoundingClientRect()),
@@ -178,15 +205,14 @@ function placePickTools() {
   const inset = Math.min(gap, (area.right - area.left - width) / 2);
   tools.style.left = Math.round(Math.max(area.left + inset, Math.min(area.right - inset - width, left))) + 'px';
   tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
-  return tools.getBoundingClientRect();
 }
 /**
- * Keep the note by the visible selection pieces and clear of the mode buttons. A phone keeps the note even
- * when the selection scrolls away. If a translation cannot fit, show the actions first and let the reader
- * scroll back to the location. An open mention list follows the note and closes when the note hides.
+ * Keep the note by the visible selection pieces, and at the edge when the selection scrolls away: it is the only
+ * field of the note. If a translation cannot fit, show the actions first and let the reader scroll back to the
+ * location. An open mention list follows the note.
  */
 function placeSelectionPopover() {
-  const tools = placePickTools();
+  placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
   if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) {
     closeSelectionPopover();
@@ -202,10 +228,6 @@ function placeSelectionPopover() {
   const box = anchor.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
-  if (span && tools) {
-    span.top = Math.min(span.top, tools.top);
-    span.bottom = Math.max(span.bottom, tools.bottom);
-  }
   const gap = SELECTION_POPOVER_GAP;
   const room = area.bottom - area.top - 2 * gap;
   const popover = SELECTION_POPOVER;
@@ -215,48 +237,20 @@ function placeSelectionPopover() {
   const followActions =
     popover.dataset.compact !== content || popover.scrollTop + popover.clientHeight >= popover.scrollHeight - 1;
   delete popover.dataset.compact;
-  popover.style.maxHeight = tools || !translation.hidden ? room + 'px' : '';
-  const noteWidth = SELECTION_POPOVER.offsetWidth,
-    noteHeight = SELECTION_POPOVER.offsetHeight;
-  const place = popPlace(span || box, area, noteWidth, noteHeight, gap);
-  if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
-    const above = tools.top - noteHeight - gap;
-    if (above >= area.top) place.top = Math.round(above);
-    else if (tools.bottom + noteHeight + gap <= area.bottom) place.top = Math.round(tools.bottom + gap);
-    else if (place.left < tools.right && place.left + noteWidth > tools.left) {
-      // A long translation may fit only beside the tools. If neither side has room, stack the two
-      // against opposite edges, shrinking the scrollable translation before the note or actions.
-      const right = tools.right + gap,
-        left = tools.left - gap - noteWidth;
-      if (right + noteWidth <= area.right - gap) place.left = Math.round(right);
-      else if (left >= area.left + gap) place.left = Math.round(left);
-      else {
-        const toolsFirst = tools.top - area.top <= area.bottom - tools.bottom;
-        const strip = tools.height + gap;
-        $('#pick-tools').style.top = Math.round(toolsFirst ? area.top : area.bottom - tools.height) + 'px';
-        SELECTION_POPOVER.style.maxHeight = room - tools.height + 'px';
-        place.top = Math.round(toolsFirst ? area.top + strip : area.top + gap);
-      }
-    }
-  }
+  popover.style.maxHeight = room + 'px';
+  const place = popPlace(span || box, area, popover.offsetWidth, popover.offsetHeight, gap);
   if (
     popover.scrollHeight > popover.clientHeight &&
     popover.querySelector('[data-act=translate-selection]:not([hidden])')
   ) {
     popover.dataset.compact = content;
-    // With the mode buttons stacked there may be room for just the result and note. Keep the result in view.
+    // There may be room for just the result and note. Keep the result in view.
     if (followActions) popover.scrollTop = translation.hidden ? popover.scrollHeight : translation.offsetTop;
   }
-  // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
-  const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;
-  SELECTION_POPOVER.style.left = place.left + 'px';
-  SELECTION_POPOVER.style.top = place.top + 'px';
-  SELECTION_POPOVER.dataset.side = place.side;
-  SELECTION_POPOVER.style.visibility = shown ? '' : 'hidden';
-  if (MENTION.ta === SELECTION_POPOVER_FIELD) {
-    if (shown) mentionPlace();
-    else mentionClose();
-  }
+  popover.style.left = place.left + 'px';
+  popover.style.top = place.top + 'px';
+  popover.dataset.side = place.side;
+  if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionPlace();
 }
 // One note: what is typed here is the composer's note (its @-tag preview, assignee row, question hint and draft
 // follow), and what is typed in the composer shows here (a name picked there from the @-list too:
@@ -290,6 +284,7 @@ function handPopoverToComposer() {
   }
   setSide(true);
   applySide();
+  autoGrow($('#note'));
   $('#note').focus();
 }
 window.visualViewport?.addEventListener('resize', placeSelectionPopover);
@@ -299,6 +294,7 @@ selectionSize.observe($('#doc'));
 selectionSize.observe($('#right'));
 
 export {
+  resumePopoverNote,
   SELECTION_POPOVER,
   SELECTION_POPOVER_BOX,
   SELECTION_POPOVER_FIELD,

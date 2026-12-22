@@ -656,7 +656,8 @@ class TimelineRail(TimelineFixture):
 
 
 class OrderControl(TimelineFixture):
-    """[최신순 | 위치순 | 번호순] over the list: what it does to both sections and what follows the order drawn."""
+    """The order menu (최신순, 위치순, 번호순) in the list's row of tools: what it does to both sections and what follows the
+    order drawn."""
 
     ROWS = """box => [...document.querySelector(box).children].map(e => e.matches('.pin') ? Number(e.dataset.id)
       : e.matches('.nt-row') ? 'row' + (e.textContent.match(/#(\\d+)/) || ['', ''])[1] : e.matches('.day-line') ? e.textContent : e.className)"""
@@ -673,24 +674,32 @@ class OrderControl(TimelineFixture):
         self.age(**{"p%d" % a: ago(days=1), "p%d" % b: ago(hours=0), "p%d" % c: "2025-09-25 00:01:00"})
         return a, b, c
 
-    def press(self, page, name):
-        """Press the control's word (a radio) by its words."""
-        page.get_by_role("radio", name=name, exact=True).click()
+    def choose(self, page, name):
+        """Choose an order of the menu by its words."""
+        page.locator("#list-order").select_option(label=name)
+
+    def order(self, page):
+        """The order the menu names, on its face and as its value."""
+        face, value = page.evaluate(
+            "(() => {const s = document.querySelector('#list-order'); return [s.parentElement.querySelector('.lbl').innerText, s.selectedOptions[0].textContent];})()"
+        )
+        self.assertEqual(face, value)
+        return face
 
     def test_the_list_starts_newest_first_with_a_line_per_day(self):
-        """Nothing saved: 최신순 pressed, the newest first, a line over each day's first card."""
+        """Nothing saved: 최신순 chosen, the newest first, a line over each day's first card."""
         a, b, c = self.three()
         page = self.show(3)
         self.assertEqual(self.rows(page), ["오늘", b, "어제", a, "2025년 9월 25일", c])
-        self.assertEqual(page.locator("#list-order button[aria-checked=true]").inner_text(), "최신순")
+        self.assertEqual(self.order(page), "최신순")
 
     def test_by_page_and_by_number_have_no_day_lines(self):
         """위치순 goes by page then line, 번호순 back to the list as the server gives it, neither with a day line."""
         a, b, c = self.three()
         page = self.show(3)
-        self.press(page, "위치순")
+        self.choose(page, "위치순")
         self.assertEqual(self.rows(page), [c, a, b])
-        self.press(page, "번호순")
+        self.choose(page, "번호순")
         self.assertEqual(self.rows(page), [a, b, c])
 
     def test_the_review_section_goes_in_the_same_order(self):
@@ -701,22 +710,22 @@ class OrderControl(TimelineFixture):
         self.pin()
         page = self.show(1)
         self.assertEqual(self.rows(page, "#review-pins"), ["오늘", b, "어제", a, "2025년 9월 25일", c])
-        self.press(page, "위치순")
+        self.choose(page, "위치순")
         self.assertEqual(self.rows(page, "#review-pins"), [c, a, b])
 
     def test_the_choice_is_remembered_in_this_browser(self):
-        """A press is saved in pinPrefs and comes back with the page; a stale saved value is the default."""
+        """A choice is saved in pinPrefs and comes back with the page; a stale saved value is the default."""
         a, b, c = self.three()
         page = self.show(3)
-        self.press(page, "위치순")
+        self.choose(page, "위치순")
         self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('pinPrefs')).order"), "page")
         page.reload()
         page.wait_for_function(booted(3))
         settle(page)
         self.assertEqual(self.rows(page), [c, a, b])
-        self.assertEqual(page.locator("#list-order button[aria-checked=true]").inner_text(), "위치순")
+        self.assertEqual(self.order(page), "위치순")
         stale = self.show(3, prefs={"order": "sideways"})
-        self.assertEqual(stale.locator("#list-order button[aria-checked=true]").inner_text(), "최신순")
+        self.assertEqual(self.order(stale), "최신순")
 
     def test_the_order_holds_across_documents_and_with_all_documents_on(self):
         """One choice for every document; with [모든 문서] 위치순 keeps each document together, and the filter still filters."""
@@ -734,7 +743,7 @@ class OrderControl(TimelineFixture):
             "id => DOC==='rv' && !!document.querySelector('#pins .pin[data-id=\"' + id + '\"]')", arg=second
         )
         self.assertEqual(self.rows(page), [second])
-        self.assertEqual(page.locator("#list-order button[aria-checked=true]").inner_text(), "위치순")
+        self.assertEqual(self.order(page), "위치순")
         page.locator("#all-docs").click()
         self.assertEqual(self.rows(page), [first, second])
 
@@ -759,30 +768,29 @@ class OrderControl(TimelineFixture):
         page.evaluate("() => {const t = Date.now() + 86400000; Date.now = () => t; drawPins();}")
         self.assertEqual(self.rows(page), ["어제", pid])
 
-    def test_the_control_is_a_labelled_radio_group_the_keyboard_reaches(self):
-        """A named radio group of native buttons with aria-checked (issue #438); Tab reaches the chosen word, → chooses the
-        next one with the focus on it, and the next Tab leaves the group. The walk itself: test_viewer_segment_keys.py."""
-        self.three()
-        page = self.show(3)
-        group = page.locator("#list-order")
-        self.assertEqual(group.get_attribute("role"), "radiogroup")
-        self.assertEqual(group.get_attribute("aria-label"), "목록 순서")
-        self.assertEqual(
-            group.locator("button[role=radio]").evaluate_all("b => b.map(x => x.textContent)"),
-            ["최신순", "위치순", "번호순"],
-        )
+    def test_the_control_is_a_named_menu_the_keyboard_reaches_with_a_visible_ring(self):
+        """The platform's own menu, named; Tab reaches it, a letter key (in English) chooses with the focus kept, and its face carries
+        the ring the transparent menu cannot show. The next Tab leaves it."""
+        a, b, c = self.three()
+        page = self.show(3, lang="en")
+        menu = page.get_by_role("combobox", name="List order")
+        self.assertEqual(menu.count(), 1)
         page.locator("#sheet-tabs [data-sec=open]").focus()
         for _ in range(12):
             page.keyboard.press("Tab")
-            if page.evaluate("document.activeElement.dataset.order==='new'"):
+            if page.evaluate("document.activeElement.id") == "list-order":
                 break
-        self.assertEqual(page.evaluate("document.activeElement.dataset.order"), "new")
-        page.keyboard.press("ArrowRight")
-        self.assertEqual(group.locator("[aria-checked=true]").inner_text(), "위치순")
-        self.assertEqual(page.evaluate("document.activeElement.dataset.order"), "page")
-        self.assertEqual(group.locator("[aria-checked=false]").count(), 2)
+        self.assertEqual(page.evaluate("document.activeElement.id"), "list-order")
+        ring = page.locator(".order-pick").evaluate(
+            "e => [getComputedStyle(e).outlineStyle, getComputedStyle(e).outlineWidth]"
+        )
+        self.assertEqual(ring, ["solid", "2px"])
+        page.keyboard.press("p")
+        self.assertEqual(self.order(page), "Position")
+        self.assertEqual(self.rows(page), [c, a, b])
+        self.assertEqual(page.evaluate("document.activeElement.id"), "list-order")
         page.keyboard.press("Tab")
-        self.assertIsNone(page.evaluate("document.activeElement.closest('#list-order')"))
+        self.assertNotEqual(page.evaluate("document.activeElement.id"), "list-order")
 
     def test_the_control_shows_while_a_section_it_orders_has_a_card(self):
         """No card in the open or review sections, nothing to order; a collapsed open section keeps the control for the other."""
@@ -804,8 +812,8 @@ class OrderControl(TimelineFixture):
         """Tab from the control meets the cards as drawn in each order, and Shift+Tab meets them backwards."""
         a, b, c = self.three()
         page = self.show(3)
-        self.press(page, "위치순")
-        page.locator("#list-order [data-order=id]").focus()
+        self.choose(page, "위치순")
+        page.locator("#list-order").focus()
 
         def walk(key, want):
             """The cards the focus passes pressing key, in order, until it has met want of them."""
@@ -968,23 +976,30 @@ class OrderControl(TimelineFixture):
             arg=far,
         )
 
-    def test_the_control_stays_under_the_pointer_when_the_order_changes(self):
-        """Pressing it with the list a little scrolled keeps it where it stood: a card kept in place would carry it away."""
-        for i in range(12):
-            self.pin(note="메모 %d" % i)
-        page = self.show(12)
-        page.evaluate("listScroller().scrollTop = 20")
-        before = page.locator("#list-order").bounding_box()["y"]
-        # The sticky heading covers the radio's centre at this scroll offset. Press the visible part without
-        # Playwright scrolling the list to expose the centre before pointerdown.
-        button = page.get_by_role("radio", name="위치순", exact=True)
-        rect = button.bounding_box()
-        page.mouse.click(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] - 4)
-        self.assertEqual(button.get_attribute("aria-checked"), "true")
-        self.assertAlmostEqual(page.locator("#list-order").bounding_box()["y"], before, delta=0.5)
+    def test_the_row_of_tools_stays_at_the_top_of_a_scrolled_list_and_covers_no_card_it_reveals(self):
+        """However far the list is scrolled the row stands at its top edge, under the panel's own bar where that is stuck
+        there too, and a card brought into view stands under the row."""
+        lag = """() => {const L = listScroller(); return document.querySelector('#list-tools').getBoundingClientRect().top
+          - L.getBoundingClientRect().top - L.clientTop - (parseFloat(getComputedStyle(L).getPropertyValue('--stick-top')) || 0);}"""
+        ids = [self.pin(note="메모 %d" % i) for i in range(12)]
+        for name, device in FOUR_SIZES.items():
+            with self.subTest(size=name):
+                page = self.show(12, device, prefs={"order": "id"})
+                page.evaluate("listScroller().scrollTop = 600")
+                settle(page)
+                self.assertAlmostEqual(page.evaluate(lag), 0, delta=0.5)
+                self.choose(page, "최신순")
+                self.assertAlmostEqual(page.evaluate(lag), 0, delta=0.5)
+                self.choose(page, "번호순")
+                page.evaluate("listScroller().scrollTop = 1e6")
+                page.evaluate("id => jumpToCard(id)", ids[3])
+                clear = """id => {const T = document.querySelector('#list-tools').getBoundingClientRect(),
+                  C = document.querySelector('#pins .pin[data-id="' + id + '"]').getBoundingClientRect();
+                  return C.top >= T.bottom - 0.5;}"""
+                page.wait_for_function(clear, arg=ids[3])
 
     def test_it_fits_at_the_four_sizes_in_either_language_with_touch_targets_of_44px(self):
-        """No band scrolls sideways, the track stays in the panel and every segment answers 44px on touch; the cards too."""
+        """No band scrolls sideways, the row of tools stays in the panel and each of its tools answers 44px on touch; the cards too."""
         a, b, c = self.three()
         self.reply(a, "답글")
         self.close(b, ref="paper PR #236; code PR #412")
@@ -996,11 +1011,11 @@ class OrderControl(TimelineFixture):
                     page.evaluate("ids => {ids.forEach(i => OPEN_CARDS.add(i)); drawPins();}", [a, b, c])
                     settle(page)
                     got = page.evaluate(
-                        """() => {const L = document.querySelector('#list'), t = document.querySelector('#list-order'), T = t.getBoundingClientRect(), R = L.getBoundingClientRect();
+                        """() => {const L = document.querySelector('#list'), t = document.querySelector('#list-tools'), T = t.getBoundingClientRect(), R = L.getBoundingClientRect();
                           const clipped = e => {for (let a = e.parentElement; a && !a.matches('.pin'); a = a.parentElement) if (getComputedStyle(a).overflowX !== 'visible') return true; return false;};
                           const overflow = [...document.querySelectorAll('#list .pin')].flatMap(c => {const C = c.getBoundingClientRect();
                             return [...c.querySelectorAll('*')].filter(e => e.getClientRects().length && !clipped(e) && e.getBoundingClientRect().right > C.right + 0.5).map(e => c.dataset.id + ' ' + e.className);});
-                          const bs = [...t.querySelectorAll('button')].map(b => {const r = b.getBoundingClientRect(), mid = r.left + r.width / 2, y = r.top + r.height / 2;
+                          const bs = [...t.querySelectorAll('button,select')].filter(b => b.getClientRects().length).map(b => {const r = b.getBoundingClientRect(), mid = r.left + r.width / 2, y = r.top + r.height / 2;
                             const at = d => document.elementFromPoint(mid, y + d), hit = d => at(d) === b; return {right: r.right, h: r.height, up: hit(-21), down: hit(21), over: String((at(-21) || {}).className || (at(-21) || {}).id)};});
                           return {doc: document.documentElement.scrollWidth - innerWidth, list: L.scrollWidth - L.clientWidth, track: [T.left - R.left, R.right - T.right], last: Math.max(...bs.map(b => b.right)) - T.right, bs, overflow};}"""
                     )
@@ -1040,10 +1055,8 @@ class OrderControl(TimelineFixture):
         a, b, c = self.three()
         self.reply(a, "reply")
         page = self.show(3, lang="en")
-        self.assertEqual(
-            page.locator("#list-order button").evaluate_all("b => b.map(x => x.textContent)"),
-            ["Newest", "Position", "Number"],
-        )
+        self.assertEqual(page.locator("#list-order option").all_text_contents(), ["Newest", "Position", "Number"])
+        self.assertEqual(self.order(page), "Newest")
         self.assertEqual(page.locator("#list-order").get_attribute("aria-label"), "List order")
         self.assertEqual(
             page.locator("#pins .day-line").evaluate_all("l => l.map(x => x.textContent)"),
