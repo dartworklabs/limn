@@ -75,6 +75,7 @@ OTHERS = {
     ("pins/view-review-route.ts", "selectReviewStop"): 1,  # Only the row of review numbers scrolls.
     ("pins/flow-list.ts", "gotoReview"): 1,
     ("pins/flow-list.ts", "toggleSection"): 1,
+    ("pins/flow-list.ts", "listsFromTop"): 1,
     ("main.ts", "prepareMenuReturn"): 1,
     ("main.ts", "boot"): 1,
     ("markdown/view-figures.ts", "inspectFigures"): 2,

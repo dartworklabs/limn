@@ -436,8 +436,18 @@ function cardQuote(pin: Pin): Html | null {
 const MESSAGE_OPEN = new Set<string>();
 // A thread entry's text (user text, translate="no") clamped at 6 lines with [더 보기]/[접기] when long; key
 // ('id:index') keeps it open across redraws (MESSAGE_OPEN), and without a key it is drawn whole with no button.
+/** Whether a message is cut until [더 보기]. */
+function longMessage(text: string) {
+  return text.length > 280 || text.split('\n').length > 6;
+}
+/** Whether a message shows its text at an offset while it is cut: in its first six lines, on the narrowest card too. */
+function messageShows(text: string, from: number) {
+  if (!longMessage(text)) return true;
+  const lines = text.slice(0, from + 1).split('\n'); // with the letter at the offset: it may begin a line
+  return lines.reduce((count, line) => count + Math.max(1, Math.ceil(line.length / 24)), 0) <= 6;
+}
 function messageBody(entry: Pick<ThreadEntry, 'text' | 'mentions'>, key: string) {
-  const long = String(entry.text || '').length > 280 || String(entry.text || '').split('\n').length > 6,
+  const long = longMessage(String(entry.text || '')),
     open = !key || MESSAGE_OPEN.has(key);
   const more =
     long && key
@@ -499,6 +509,17 @@ function timelineEntry(entry: ThreadEntry, key: string): Html {
 // The thread of a pin as Html (empty without entries): the last 3 entries in wide, the last 1 elsewhere, unless
 // THREAD_OPEN holds the pin; the button that shows the rest or folds them, in a row the timeline passes (.th-row); and
 // the reply slot when the pin's reply box is open.
+/** Whether an open card draws a place the find names (pins/rules-find.ts) at that offset as it stands now: the note whole,
+ * the quote and a long message only up to where they are cut, an older message only once the thread is unfolded. */
+function placeInView(pin: Pin, key: string, from: number, wide: boolean): boolean {
+  if (key === 'quote') return QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id) || from < 24;
+  if (key === 'reply') return false;
+  if (!key.startsWith('t:')) return true;
+  const index = Number(key.slice(2)),
+    text = String(threadOf(pin)[index]?.text || '');
+  if (!THREAD_OPEN.has(pin.id) && index < threadOf(pin).length - (wide ? 3 : 1)) return false;
+  return messageShows(text, from) || MESSAGE_OPEN.has(pin.id + ':' + index);
+}
 function threadHtml(pin: Pin, wide: boolean) {
   const thread = threadOf(pin),
     keep = wide ? 3 : 1,
@@ -531,6 +552,8 @@ function reviewerLabel(pin: Pin) {
 }
 
 export {
+  placeInView,
+  messageShows,
   MESSAGE_OPEN,
   addressedTag,
   assigneeOf,

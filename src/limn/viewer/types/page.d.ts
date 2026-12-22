@@ -84,6 +84,11 @@ interface PageElements {
   'done-read': HTMLButtonElement;
   'done-toggle': HTMLButtonElement;
   'empty': HTMLDivElement;
+  'find-close': HTMLButtonElement;
+  'find-field': HTMLLabelElement;
+  'find-none': HTMLDivElement;
+  'find-open': HTMLButtonElement;
+  'find-q': HTMLInputElement;
   'grip': HTMLDivElement;
   'help': HTMLDialogElement;
   'help-guide': HTMLAnchorElement;
@@ -97,6 +102,7 @@ interface PageElements {
   'lag-toggle': HTMLButtonElement;
   'left': HTMLDivElement;
   'list': HTMLDivElement;
+  'list-find': HTMLDivElement;
   'list-h': HTMLSpanElement;
   'list-order': HTMLSelectElement;
   'list-tools': HTMLDivElement;

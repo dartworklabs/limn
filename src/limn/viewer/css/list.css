@@ -47,6 +47,41 @@ button.sec-tg{display:inline-flex;align-items:center;gap:var(--space-1);min-widt
 .order-pick:has(select:focus-visible){outline:2px solid var(--ring);outline-offset:-1px}
 :root[data-input=pointer] .order-pick:has(select:focus-visible){outline:none}
 @media (pointer:coarse){#list-tools{min-height:var(--hit)} .order-pick{height:var(--hit);font-size:var(--text-base)} #list-tools button.btn-sm{padding-inline:var(--space-2)}}
+/* The list's find (docs/handbook/viewer.md §핀 찾기; pins/flow-find.ts). At rest it is a magnifier among the row's icons. Open, its field
+   takes the place of the order and the icons in the same row; what narrows or gathers the list stays beside it. The box's
+   border is the one outline, as the page search's is, and the focus ring is the box's. */
+#list-tools.finding>:is(.order-pick,#btn-reload,.sp){display:none}
+#list-find{--find-h:var(--control-h);display:flex;align-items:center;flex:1 1 140px;min-width:0;height:var(--find-h);
+  border:1px solid var(--input);border-radius:var(--radius);background:var(--field);color:var(--foreground)}
+#list-find[hidden]{display:none}
+#list-find:has(#find-q:focus-visible){outline:2px solid var(--ring);outline-offset:-1px}
+#find-field{display:flex;align-items:center;align-self:stretch;flex:1;gap:var(--space-2);min-width:0;padding-left:var(--space-2);cursor:text}
+#find-field .ic{flex:none;width:14px;height:14px;color:var(--muted-foreground)}
+#find-q{flex:1;min-width:0;min-height:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;outline:none;
+  font-size:var(--text-sm);line-height:var(--line-field);appearance:none;-webkit-appearance:none}
+#list-tools #find-close{flex:none;margin-right:1px}
+/* 16px on touch: iOS zooms the page on a smaller field. */
+@media (pointer:coarse){#list-find{--find-h:var(--ctl-touch)} #find-q{font-size:var(--text-xl)} #list-tools #find-close{min-width:0;width:var(--hit);height:100%;min-height:0;padding:0}}
+/* On the narrowest screens the field has the row to itself while it is typed in. */
+@media (max-width:359.98px){body.find-typing #list-tools.finding>:not(#list-find){display:none}}
+/* The phone's sheet stands as high as the keyboard leaves room for while the find is typed in: its results are what is read. */
+@media (pointer:coarse){body.lay-narrow.side-open.find-typing #right{height:calc(var(--vvh,100dvh) - var(--sheet-gap))}}
+/* A tab with nothing found stands back. */
+#sheet-tabs button.none b{color:var(--subtle-foreground);font-weight:400}
+#sheet-tabs b[hidden]{display:none}
+#list:has(>#list-tools.finding) #sec-lag{display:none}   /* paragraphs, not pins: no result of a find */
+#find-none{padding:var(--space-4) var(--space-3);text-align:center}
+#find-none[hidden]{display:none}
+#find-none p{margin:0 0 var(--space-3);color:var(--foreground);overflow-wrap:anywhere}
+.find-ways{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--space-2)}
+/* The words found, wherever a card draws them, in the page search's colour; muted text would not read on it. */
+#list ::highlight(limn-pin-find){color:var(--foreground);background-color:color-mix(in srgb,var(--search-hit) 48%,transparent)}
+.find-in mark{background:color-mix(in srgb,var(--search-hit) 48%,transparent);color:var(--foreground)}
+/* What a card holds out of sight: whose words, and the words. */
+.find-in{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:100%;height:auto;min-height:0;margin:var(--space-1) 0;
+  padding:0;border:0;background:transparent;color:var(--muted-foreground);font-size:var(--text-sm);font-weight:400;line-height:var(--line-label);text-align:left;white-space:normal;overflow-wrap:anywhere}
+.find-where{font-weight:600}
+@media (hover:hover){button.find-in:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent;color:var(--foreground)}}
 #list:not([data-section=review]) #review-pick,#list:not([data-section=done]) #done-read{display:none}
 #list>#list-tools:not(:has(>:not(.sp,[hidden]))){display:none}
 #sec-review>.sec-head{border-top:0}

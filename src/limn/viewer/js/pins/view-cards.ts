@@ -50,11 +50,13 @@ import {
   reopenedTurn,
   replyCount,
   stateDot,
+  placeInView,
   threadHtml,
   threadOf,
   reviewerLabel,
 } from './view-card-parts.ts';
 import type { PairPress } from './view-card-parts.ts';
+import { foundLine } from './view-find.ts';
 import type { Html } from '../platform/markup.ts';
 import { NOTICE_PLACE, UI_LANG } from '../platform/tables.ts';
 import { $, TABBABLE, isTabStop, findAll, findMaybe, focusedElement } from '../platform/dom.ts';
@@ -71,6 +73,10 @@ import { multiDoc } from '../documents/view-tabs.ts';
 /** Native active/review cards and archive rows preserve their state-specific actions.
  * Notes and participant names use escaping Html templates and disable browser translation;
  * UI words inside those regions are translated before rendering. */
+// How far into a folded card's preview, and into an archive row's one line, a word is surely in view at every width: past
+// it the line may be cut, and the found line says the word again.
+const SUM_SURE = 40,
+  ARC_SURE = 24;
 /** Render a pin's request, status and available actions; confirmation is offered only to a person with write access. */
 function card(pin: Pin) {
   pin = pinVerdicts().dropOverlaps(pin); // no overlap badge between two verdicts about one page target (verdict/flow-line.ts)
@@ -259,13 +265,19 @@ function card(pin: Pin) {
     body: Html | string,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
+  const found = foundLine(pin, (place, from) =>
+    folded
+      ? place.key === 'id' ||
+        (place.key === 'note' && !hasNote && from < SUM_SURE && !place.text.slice(0, from).includes('\n'))
+      : placeInView(pin, place.key, from, LAYOUT === LAYOUT_MODE.WIDE),
+  );
   const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="${translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
-${sum}<div class="tags">${tags}</div>`;
+${sum}${found}<div class="tags">${tags}</div>`;
   const reason =
     inReview && ((past && !reading) || isElementLost(pin) || (pdoc(pin) !== DOC && !docInfo(pdoc(pin))))
       ? missingReason(pin)
@@ -420,6 +432,16 @@ function doneCard(pin: Pin) {
   const thread = threadOpen
     ? html`<div class="arc-thread"><div class="thread">${entries.map((entry, index) => messageHtml(entry, pin.id + ':' + index))}${replying ? html`<div class="reply-slot"></div>` : ''}</div></div>`
     : '';
+  const found = foundLine(
+    pin,
+    (place, from) =>
+      place.key === 'id' ||
+      (place.key === 'note' && originalOpen) ||
+      (place.text.trim() === String(pin.close_reply || '').trim() &&
+        (from < ARC_SURE || ARC_OPEN.has('r:' + pin.id))) ||
+      (place.key.startsWith('t:') && threadOpen && placeInView(pin, place.key, from, true)),
+    (place) => place.key !== 'quote' && place.key !== 'author',
+  );
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
     numberTag = html`${lucideIcon('check')}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`;
@@ -427,7 +449,7 @@ function doneCard(pin: Pin) {
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
 ${oldMarker ? html`<div class="arc-l1"><span class="arc-head">${numberTag}${pinVerdicts().badge(pin)}${oldMarker}${targetTag}</span>${replyButton}</div><div class="arc-l1b">${where}</div>` : html`<div class="arc-l1">${numberTag}${where}${replyButton}</div>`}\
-<div class="arc-l2">${reply}${originalToggle}${pinHasComparison(pin) ? html`<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${threadToggle}</div>${original}${thread}</div>`;
+<div class="arc-l2">${reply}${originalToggle}${pinHasComparison(pin) ? html`<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${threadToggle}</div>${found}${original}${thread}</div>`;
 }
 // A Trash row (docs/handbook/viewer.md §휴지통): who deleted it and when, how many days are left before it is purged,
 // [되살리기], and - for the owner only - [영구 삭제] (sent after its undo row goes away, like a reply). The buttons

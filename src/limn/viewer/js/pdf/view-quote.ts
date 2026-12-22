@@ -4,7 +4,8 @@ import { META, buildsFromSource, isFigureKind } from '../app/state.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { pageMarks } from './state-seams.ts';
 import { isFrac, isPiece } from './rules-geometry.ts';
-import { readTextPage, searchFind, searchFold, searchPattern, searchPieceBox } from './flow.ts';
+import { searchFold } from '../platform/text-fold.ts';
+import { readTextPage, searchFind, searchPattern, searchPieceBox } from './flow.ts';
 import { passageChoices, type Passage } from './view-passage.ts';
 import type { SearchPage } from './flow.ts';
 

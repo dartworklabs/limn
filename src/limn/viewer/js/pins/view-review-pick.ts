@@ -8,7 +8,8 @@ import { canConfirmReview } from '../documents/view-meta.ts';
 import { pastPlace, pinPlace } from '../pdf/view-figure.ts';
 import { pinHasComparison, isMarkdownPin, pdoc } from '../documents/state.ts';
 import { suggestBadge } from '../composer/flow-suggest.ts';
-import { docChip, fmtText, isQuestion, locText, messageBody } from './view-card-parts.ts';
+import { MESSAGE_OPEN, docChip, fmtText, isQuestion, locText, messageBody, messageShows } from './view-card-parts.ts';
+import { foundLine, isFound } from './view-find.ts';
 import type { Html } from '../platform/markup.ts';
 import { $, findElement, focusedElement, findClosest } from '../platform/dom.ts';
 import { verdictOf, lineRange, reviewClose, type ReviewClose } from '../app/rules-pins.ts';
@@ -60,7 +61,7 @@ function canPickReviews(list: Pin[]): boolean {
 function reviewCandidates(list: Pin[]) {
   const groups = new Map<string, Pin[]>();
   for (const pin of list) {
-    const key = pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
+    const key = isFound(pin) && pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
     if (!key) continue;
     const group = groups.get(key);
     if (group) group.push(pin);
@@ -74,12 +75,13 @@ function reviewCandidates(list: Pin[]) {
     });
 }
 
-/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions. */
+/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions, and a pin the find did not find but
+ * that was gone to: its own box is there to tick. */
 function bulkReviews(list: Pin[]) {
   const separate = new Set(
     reviewCandidates(list).flatMap((group) => (!group.edit || group.edit.separate ? group.pins : [])),
   );
-  return list.filter((pin) => showsResult(pin) && !separate.has(pin));
+  return list.filter((pin) => isFound(pin) && showsResult(pin) && !separate.has(pin));
 }
 
 /** Paint one verified replacement and keep each original request and individual checkbox below it. */
@@ -148,9 +150,17 @@ ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, in
 ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
   const note = String(pin.note || '').trim(),
     request = (read || grouped) && note ? fmtText(note, pin.mentions) : ask;
+  const found = foundLine(
+    pin,
+    (place, from) =>
+      place.key === 'id' ||
+      (place.key === 'note' && (read || grouped || (from < 60 && !place.text.slice(0, from).includes('\n')))) ||
+      (place.text.trim() === reply && (messageShows(reply, from) || MESSAGE_OPEN.has('rv:' + pin.id))),
+    (place) => place.text.trim() === reply,
+  );
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
 <div class="rv-l1">${lead}${card}${pinHasComparison(pin) ? html`<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button>` : ''}</div>\
-<div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
+${found}<div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
 <span class="rv-k">${translate('요청')}</span><span class="rv-ask${read || grouped ? ' rv-whole' : ''}" translate="no">${request}</span>\
 <span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;
 }
@@ -215,8 +225,9 @@ function restoreRowFocus(kept: { sel: string; i: number } | null, fallbacks: HTM
 // pins the section lists. A pick that cannot go on (one pin left, no row with a result, no right to confirm) or whose
 // rows are folded away (the section collapsed) ends here, and a tick on a pin that left the list or lost its result
 // goes. Returns whether it drew rows (else drawPins draws the cards).
-function drawReviewPick(list: Pin[], open: boolean): boolean {
-  const can = canPickReviews(list),
+/** @param whole the pins the section lists without the find: a find that leaves one row does not end the pick */
+function drawReviewPick(list: Pin[], open: boolean, whole = list): boolean {
+  const can = canPickReviews(whole),
     keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
   if (REVIEW_PICK && (!can || !open)) {
     setReviewPick(null);

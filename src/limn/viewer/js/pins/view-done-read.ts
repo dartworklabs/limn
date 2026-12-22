@@ -19,17 +19,18 @@ function setDoneRead(value: boolean) {
 // no pin, so a row is never left reading out of sight, and when a reply box is open on a pin it lists (an undone reply
 // comes back into its box), as a result row has no place for it - starting to read parks such a reply first
 // (setDoneReading). Returns whether it drew rows (else drawPins draws archive rows).
-function drawDoneRead(list: Pin[], open: boolean): boolean {
+/** @param listed how many the section lists without the find: a find that leaves none does not end the reading */
+function drawDoneRead(list: Pin[], open: boolean, listed = list.length): boolean {
   const replying = !!REPLY && list.some((pin) => pin.id === REPLY?.id),
     keep = DONE_READ ? findRowFocus($('#sec-done')) : null,
     button = $('#done-read');
   // A reading that ends here while a row has the focus gives it to [결과로 읽기], which stays while the section lists a pin.
-  if (DONE_READ && (!open || !list.length || replying)) {
+  if (DONE_READ && (!open || !listed || replying)) {
     DONE_READ = false;
-    if (keep && list.length) button.focus({ preventScroll: true });
+    if (keep && listed) button.focus({ preventScroll: true });
   }
   // The head's toggle keeps its name, as [골라서 확인] does: pressed, it is filled and leads with a check.
-  button.hidden = !list.length;
+  button.hidden = !listed;
   button.setAttribute('aria-pressed', String(DONE_READ));
   setHtml(button, html`${DONE_READ ? lucideIcon('check') : ''}${translate('결과로 읽기')}`);
   $('#sec-done').classList.toggle('rv-reading', DONE_READ);

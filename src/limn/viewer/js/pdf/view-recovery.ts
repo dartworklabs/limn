@@ -6,7 +6,8 @@ import { DOC, META } from '../app/state.ts';
 import { pdoc } from '../documents/state.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { isFrac, isPiece } from './rules-geometry.ts';
-import { SEARCH_BREAK, searchFold, searchPieceBox, type SearchPage } from './flow.ts';
+import { searchFold } from '../platform/text-fold.ts';
+import { SEARCH_BREAK, searchPieceBox, type SearchPage } from './flow.ts';
 import { dragPage, inSourceBox, isTextSelection } from './view-quote.ts';
 
 interface QuoteHit {
