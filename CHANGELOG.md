@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.100 — 2026-12-23
+
+- Your installed agent skill keeps up by itself. When a server starts, it
+  updates the skill in `~/.claude/skills/limn`, `~/.codex/skills/limn` and
+  `~/.agents/skills/limn` to its own version, whichever earlier version is
+  there. A skill you edited or linked is left alone, and none is installed where
+  there was none.
+- `limn skill --install <dir>` replaces an earlier version's files without
+  `--force`. The option is now only for files somebody edited.
+- The agent skill is one English text, split by situation: `SKILL.md` for every
+  pin and `references/` for the kinds that need more. Its folder in the
+  repository is `skills/limn/`. `limn skill references/<name>.md` prints one of
+  them, and `--lang` is accepted and ignored.
+- Version numbers say what changed from here on. The first part rises when
+  something you use stops working as it did, the middle part for new features
+  and visible changes, and the last part for fixes only.
+- The HTTP API, the `pins.md` format and the viewer are unchanged.
+
 ## 0.4.99 — 2026-12-22
 
 - Find a pin in the list. The magnifier above the pin list, or `/` on the
