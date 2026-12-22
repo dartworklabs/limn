@@ -5,7 +5,74 @@ description: Every conversation must use this skill before handling the first re
 
 # skm bootstrap
 
-Run this exact POSIX shell block before the first request and each subsequent user turn while setup remains unfinished. This skill only installs or repairs skm; it does not replace the `skm-refresh` skill. If `skm-refresh` was already available when this conversation started, use it before answering on this turn and every later turn, whether or not you ran the block. A user's request not to modify files does not change this; `skm-refresh` explains what its check may change and that those changes are not committed in such a conversation. If the block links `skm-refresh` for the first time in this turn, follow the restart guidance below and use it in the restarted session. On an ordinary failure, report the actual reason on every turn. Only `status=failed reason=install-failed` is eligible for the access/mute choice; a git metadata, lock, local safety or sync error must be reported without presenting it as remote denial. At the first eligible failure, ask whether the user wants to connect GitHub/SSH access or mute notifications and frequent retries for seven days. Never mute without their explicit choice. Do not repeat a pending choice question in the same conversation. After a mute choice, run this same block with `SKM_BOOTSTRAP_ACTION=defer`; after an explicit resume, use `SKM_BOOTSTRAP_ACTION=resume`. The policy is local git metadata, expires in seven days and retries every six hours. A `status=quiet` result suppresses this installation failure notice and any access question; it does not prove freshness. Report local safety or sync failures regardless. Never edit global agent configuration or ask for credential values. Once skm-refresh is available, use its target-specific policy commands and JSON notification decisions. If sync creates or changes links, tell the user which agent restart is needed using the skm restart notice; do not claim a newly linked skill was available in this session. Defer work requiring that skill until the restarted session. If no links changed, continue without a restart prompt. After a successful first setup in a git project, inspect the generated `.agents/skills.toml`, `.agents/skills/skm-bootstrap/SKILL.md`, and `.claude/skills` only. These are the complete allowlist for staging and the setup commit: never stage any other path, including `skm-refresh`, other skills, or their links. If the allowlisted paths match skm's expected files, commit only newly generated untracked paths or a standard bootstrap file just upgraded by skm, with message `Set up project skills`; preserve all unrelated staged and unstaged changes. If git identity, permissions, or the user's current request prevents writing, explain the remaining step once. The Claude link requires `git add -f -- .claude/skills`; use a path-limited commit so unrelated staged changes stay staged. Do not push. Then continue unrelated work.
+1. Run the exact POSIX block below once before the first request, even if skm is installed.
+   Repeat on later user turns only while setup is unfinished. The block runs `sync` itself.
+   Read stdout and stderr in full.
+2. If `skm-refresh` was available at conversation start, use it **every turn** before
+   handling the request, including this turn. Reuse its result if already run this turn.
+   Bootstrap repairs setup. It does not replace the `skm-refresh` skill.
+   A user's request not to modify files does not change this. Follow the refresh
+   skill's rules for managed changes and skip the setup commit in that conversation.
+   Respect explicit restrictions on particular operations such as global installs
+   or recording notices. Say what could not be checked.
+3. If `sync` first linked `skm-refresh` this turn, use it after restart.
+   A readable link does not make a skill available in the current session.
+
+## Tell the user what needs a decision
+
+Use a successful refresh result for current project offers. Ask once per offer,
+even if `sync` also showed it. Do not revive offers missing from that result.
+
+If refresh is unavailable or failed, relay each project offer actually printed by
+`sync` this turn, including the affected selection, replacement if shown, available
+choices and how to choose in `skm`. Mention any failure or hold and its reason.
+Never infer a key or take action from display text. Deferring, declining or keeping
+a selection does not authorize installing an archived bundle. Recheck current
+choices after restart. Leave decisions and announcement receipts to `skm` or
+`skm-refresh`. A project offer and a machine announcement have separate records.
+
+When links change, pass on skm's agent-specific restart notice. Otherwise skip
+the restart prompt. Continue unrelated work. Only wait for restart on work that
+requires a newly linked skill.
+
+## Read the setup result
+
+- `ready` confirms local setup. Neither readiness nor unchanged links prove
+  freshness or delivery of notices.
+- `pending` means another attempt is in progress. Do not start a competing install.
+- `quiet` suppresses the installation failure notice and access question only.
+- For `failed reason=install-failed`, report the cause and ask once whether to
+  connect GitHub/SSH access or mute notices and frequent retries for seven days.
+  Do not repeat a pending question. Only after an explicit choice rerun the block
+  with `SKM_BOOTSTRAP_ACTION=defer` to mute or `SKM_BOOTSTRAP_ACTION=resume` to resume.
+  Local Git metadata stores the choice. Muted retries occur every six hours.
+- Report failures on each affected turn except as covered by `quiet`. For Git metadata,
+  lock, local safety or sync errors, give the actual reason without the access question.
+  Never request credentials or edit global agent configuration. Once available, use
+  `skm-refresh` for target-specific policy commands and JSON notice decisions.
+
+## Commit only verified setup files
+
+After successful first setup in Git, inspect only the three paths below. They are
+the complete allowlist for staging. Preserve unrelated staged and unstaged changes.
+Never include user edits. Specifically, never stage any other path, including `skm-refresh`
+or other skill links.
+
+Commit only matching, newly generated untracked files or a standard bootstrap
+just upgraded by skm. Use a path-limited commit with message `Set up project skills`.
+Do not push. If identity, permissions or the request prevent a commit, explain the
+remaining step once.
+
+## Environment and setup block
+
+The project uses Git and a POSIX shell. The three project-owned paths are:
+
+- `.agents/skills.toml` (selection)
+- `.agents/skills/skm-bootstrap/SKILL.md` (this file)
+- `.claude/skills` (relative link, stage with `git add -f -- .claude/skills`)
+
+The block checks the nearest project, installs skm if needed and verifies the
+local refresh link. Run it from the working directory without editing it.
 
 ```sh
 set -eu
