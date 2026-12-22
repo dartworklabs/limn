@@ -11946,7 +11946,9 @@ function popoverFreeArea() {
 // A page's lines from PDF.js text items: the items up to one marked hasEOL are one line, whatever their fonts, so a
 // query may span them. A line that jumps across a gap wider than its font's size - a table's cells, a centred row, an
 // \hfill, a line TeX had to stretch - is cut there into pieces that are never joined to each other or to the lines
-// around them (searchJoin: only a line in one piece is plain). Each piece is {t, at, parts, end, plain, box}: its text
+// around them (searchJoin: only a line in one piece is plain). So is a line that jumps back to an item ending before
+// where its piece began: the lineno package writes a left-column line's number after the line's text, in the margin
+// to its left, and without the cut the piece would hold text that does not run left to right (passageLines). Each piece is {t, at, parts, end, plain, box}: its text
 // folded (searchFold: at maps into the piece's unfolded text), per item with text the item's index i and where its text
 // starts in the unfolded piece (from), the last character of its own text (end: a line-final hyphen is told from a dash
 // by it), whether its line is in one piece, and where it stands in PDF units measured in its own direction - {x0, x1
@@ -12014,13 +12016,13 @@ function searchLines(items) {
     };
     rowItems.forEach((rowItem) => {
       if (rowItem.it.str.trim()) {
-        // A gap wider than the font: another piece.
+        // A gap wider than the font, or a jump back to before the piece: another piece.
         if (
           pieceBox &&
           pieceBox.ok &&
           rowItem.ok &&
           rowItem.ang === pieceBox.ang &&
-          rowItem.x - pieceBox.x1 > pieceBox.size
+          (rowItem.x - pieceBox.x1 > pieceBox.size || rowItem.x + rowItem.w < pieceBox.x0)
         )
           end();
         if (!pieceBox)

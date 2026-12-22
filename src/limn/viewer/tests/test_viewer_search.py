@@ -343,6 +343,24 @@ class SearchLogic(unittest.TestCase):
             ],
         )
 
+    def test_a_line_jumping_back_before_its_piece_is_cut_there(self):
+        """The lineno package writes a left-column line's number after the line's text, in the margin to its left: an
+        item that ends before the piece began starts a piece of its own, so the text keeps running left to right. An
+        item that steps back only within the piece - an accent set over the letter before it - stays in it."""
+
+        def item(text, x, width, eol=False):
+            return {"str": text, "transform": [10, 0, 0, 10, x, 700], "width": width, "hasEOL": eol}
+
+        items = [item("tide height", 72, 55), item("297", 50, 15, True)]
+        items += [item("re", 72, 10), item("'", 80, 3), item("sume", 82, 20, True)]
+        js = fns("searchFold", "searchLines") + (
+            "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));" % json.dumps(items)
+        )
+        self.assertEqual(
+            node_json(self, js),
+            [["tide height", False, 72], ["297", False, 50], ["re'sume", True, 72]],
+        )
+
     def found(self, lines, queries):
         """What each query finds in a page of these lines: each line is its text - a full line of a 12pt paragraph at
         x 72-500, each 14pt below the one before - or (text, x0, x1, baseline y[, size, plain]) standing there. The hits
