@@ -25,6 +25,9 @@ name = "design-tokens"
 name = "figma"
 
 [[repo]]
+name = "skills"
+
+[[repo]]
 name = "ui-review"
 remote = "git@github.com:dartworklabs/skills-ui-review.git"
 
