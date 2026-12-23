@@ -29,6 +29,7 @@ import {
   setVectorOpenedAt,
   setVectorLibrary,
   isVectorCached,
+  trackVectorOpening,
 } from './state-vector.ts';
 const PDFJS_VERSION = '__PDFJS_VERSION__';
 // Multiple documents: holds up to VECTOR_CACHE_MAX recently opened PDF document objects keyed by 'document|build', so
@@ -114,7 +115,7 @@ async function bootVector() {
     return;
   }
   try {
-    const library = await importPdfLibrary();
+    const library = await trackVectorOpening(importPdfLibrary());
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);
@@ -152,7 +153,9 @@ async function openVectorDocument() {
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
     try {
-      const opened = await loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen);
+      const opened = await trackVectorOpening(
+        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+      );
       if (!opened) return;
       doc = opened;
     } catch (error) {
@@ -171,7 +174,11 @@ async function openVectorDocument() {
       return;
     }
     cacheVectorDocument(key, doc);
-  } else cacheVectorDocument(key, doc); // promoted as most recently used
+  } else {
+    cacheVectorDocument(key, doc); // promoted as most recently used
+    // Open already: whoever reads this document waits for no other one still on its way (vectorSettled).
+    void trackVectorOpening(Promise.resolve());
+  }
   if (gen !== VECTOR_PDF.gen) return;
   const old = VECTOR_PDF.doc;
   setVectorDocument(doc);

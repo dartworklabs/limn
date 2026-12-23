@@ -98,14 +98,15 @@ class SwitchAndShow(unittest.TestCase):
         """Skip without node."""
         node_or_skip(self)
 
-    def switch(self, setup):
+    def switch(self, setup, options="{}"):
+        """The calls of a switch from a to b after setup, with switchDoc's options as a JavaScript literal."""
         # the stand-ins after the served functions, whose setters (setPageScale ...) they replace with recording ones
         return run(
             JS_UPDATE_STUBS,
             *(extract_js_fn(n) for n in ("switchDoc", "showDoc", "applyViewWidth", "viewScale")),
             SWITCH_SCOPE,
             setup,
-            "switchDoc('b'); console.log(JSON.stringify(LOG));",
+            "switchDoc('b',%s); console.log(JSON.stringify(LOG));" % options,
         )
 
     def test_a_switch_leaves_then_shows_in_the_old_order(self):
@@ -139,6 +140,12 @@ class SwitchAndShow(unittest.TestCase):
                 ["checkDocUpdate"],
             ],
         )
+
+    def test_the_place_asked_for_comes_after_the_draft_of_the_document(self):
+        """The draft restored scrolls to its own box below the wide layout, so the arrival runs after it, once."""
+        calls = self.switch("", "{arrive(){LOG.push(['arrive']);}}")
+        self.assertEqual(calls[-3:], [["openDraft"], ["arrive"], ["checkDocUpdate"]])
+        self.assertEqual(calls.count(["arrive"]), 1)
 
     def test_a_kept_view_takes_its_width_over_the_widest_page(self):
         """A view kept with a page width in this layout: the widest page is asked, its answer divides the width, and

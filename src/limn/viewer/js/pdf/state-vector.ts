@@ -79,6 +79,24 @@ function setVectorCurrent(value: typeof VECTOR_PDF.cur) {
 function setVectorFirstDrawn(value: number | null) {
   VECTOR_PDF.tFirst = value;
 }
+// The last step of opening a PDF that was started: the library's import at boot, or a build's fetch and parse.
+let VECTOR_OPENING: Promise<unknown> = Promise.resolve();
+/** Notes work as the step the open PDF now waits for (vectorSettled) and returns it: its caller must await it at once,
+ * so that what the caller does with the result is done before anyone waiting for it goes on. */
+function trackVectorOpening<Result>(work: Promise<Result>): Promise<Result> {
+  VECTOR_OPENING = work;
+  return work;
+}
+/** Resolves once no PDF is on its way: the newest one asked for is open (VECTOR_PDF.doc), or could not be opened and
+ * the pages stay PNG (doc null). Until then a null doc says nothing about the document's text. Never rejects; a fetch
+ * the server never answers keeps it waiting. */
+async function vectorSettled(): Promise<void> {
+  let step: Promise<unknown> | null = null;
+  while (step !== VECTOR_OPENING) {
+    step = VECTOR_OPENING;
+    await step.catch(() => {}); // said by the opener (failVector)
+  }
+}
 // Whether a PDF document object is one the cache still holds (and so must not be closed).
 function isVectorCached(doc: PdfDocument | null) {
   for (const cachedDoc of VECTOR_PDF.cache.values()) if (cachedDoc === doc) return true;
@@ -120,4 +138,6 @@ export {
   setVectorOpenedAt,
   isVectorCached,
   forgetVectorDocument,
+  trackVectorOpening,
+  vectorSettled,
 };

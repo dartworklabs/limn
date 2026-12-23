@@ -1,0 +1,136 @@
+"""limn.builds.tex_sessions_service with tex_image/serve.pl, and limn.platform.tool_route - tools asked many times
+through sessions that stay open.
+
+A session here is serve.pl started directly, without Docker: what lies between the two is the pipe of `docker exec -i`.
+test_tex_container.py runs the same route into a real container.
+
+Run: uv run pytest -q src/limn/builds/tests/test_tex_sessions.py
+"""
+
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from limn.builds.tex_container_service import IMAGE_DIR
+from limn.builds.tex_sessions_service import IDLE_MAX, Sessions
+from limn.platform import tool_route
+
+from helpers_process import process_gone
+
+pytestmark = pytest.mark.skipif(shutil.which("perl") is None, reason="perl not available")
+ECHO = "import sys; sys.stdout.write('\\0'.join(sys.argv[1:])); sys.stderr.write('warned'); sys.exit(3)"
+
+
+def python(code, *args):
+    """The command that runs code with args."""
+    return [sys.executable, "-c", code, *args]
+
+
+@pytest.fixture
+def opened(tmp_path):
+    """Sessions of serve.pl, and the file that gets one line for each session opened."""
+    log = tmp_path / "opened"
+    log.touch()
+    sessions = Sessions(["sh", "-c", 'echo $$ >>"$0"; exec perl "$1"', str(log), str(IMAGE_DIR / "serve.pl")])
+    yield sessions, log
+    sessions.close()
+
+
+def test_a_route_answers_as_a_tool_started_here_does(opened):
+    """Whoever asks cannot tell the route from PATH: arguments, both outputs, status, and text decoding."""
+    sessions, _log = opened
+    asked = python(ECHO, "", "a b", "줄\nbreak", "$HOME'\"", "12 34\n", "", "")
+    here, here_text = tool_route.run_tool(asked, 20), tool_route.run_text_tool(asked, 20)
+    tool_route.set_route([sys.executable], sessions.run)
+    try:
+        there, there_text = tool_route.run_tool(asked, 20), tool_route.run_text_tool(asked, 20)
+    finally:
+        tool_route.drop_route(sessions.run)
+    assert here.returncode == 3
+    assert (there.returncode, there.stdout, there.stderr) == (here.returncode, here.stdout, here.stderr)
+    assert (there_text.stdout, there_text.stderr) == (here_text.stdout, here_text.stderr)
+
+
+def test_calls_one_after_another_share_a_session(opened):
+    """The point of a session: the second call costs no new client. A page image's size comes through whole."""
+    sessions, log = opened
+    code = "import sys; sys.stdout.buffer.write(bytes(range(256)) * int(sys.argv[1]))"
+    for times in (1, 20000, 0, 3):
+        assert sessions.run(python(code, str(times)), 20).stdout == bytes(range(256)) * times
+    assert len(log.read_text().split()) == 1
+
+
+def test_calls_at_the_same_time_do_not_wait_for_each_other(opened, tmp_path):
+    """Each of two calls ends only once the other has started."""
+    sessions, log = opened
+    code = (
+        "import pathlib, sys, time\nmine, other = map(pathlib.Path, sys.argv[1:])\nmine.touch()\n"
+        "while not other.exists(): time.sleep(0.01)\n"
+    )
+    a, b = str(tmp_path / "a"), str(tmp_path / "b")
+    done = []
+    calls = [
+        threading.Thread(target=lambda pair=pair: done.append(sessions.run(python(code, *pair), 20).returncode))
+        for pair in ((a, b), (b, a))
+    ]
+    for call in calls:
+        call.start()
+    for call in calls:
+        call.join(30)
+    assert done == [0, 0]
+    assert len(log.read_text().split()) == 2
+
+
+def test_a_tool_out_of_time_is_killed_and_the_session_goes_on(opened, tmp_path):
+    """The tool's children end too, and the next call gets its own answer, not what is left of the last one."""
+    sessions, log = opened
+    code = (
+        "import subprocess, sys, time\nprint('late', flush=True)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\ntime.sleep(60)\n"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        sessions.run(python(code, str(tmp_path / "pid")), 3)
+    child = int((tmp_path / "pid").read_text())
+    deadline = time.monotonic() + 10
+    while not process_gone(child) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert process_gone(child)
+    assert sessions.run(python("print('mine')"), 20).stdout == b"mine\n"
+    assert len(log.read_text().split()) == 1
+
+
+def test_a_session_that_ended_while_idle_is_replaced(opened):
+    """An idle client may be killed or lose its container's daemon: the next call opens another and is answered."""
+    sessions, log = opened
+    sessions.run(python(""), 20)
+    first = int(log.read_text())
+    subprocess.run(["kill", "-9", str(first)], check=True)
+    assert sessions.run(python("print('again')"), 20).stdout == b"again\n"
+    assert len(log.read_text().split()) == 2
+
+
+def test_a_tool_that_cannot_be_reached_is_a_missing_tool(opened, tmp_path):
+    """Callers answer FileNotFoundError with "not found": no such tool, a container that is gone, no docker."""
+    sessions, _log = opened
+    for route in (sessions, Sessions(["false"]), Sessions([str(tmp_path / "no-docker")])):
+        with pytest.raises(FileNotFoundError):
+            route.run(["no-such-tool"], 5)
+
+
+def test_no_session_stays_open_after_close(opened):
+    """close() ends the idle ones, and a call that was still running ends its own."""
+    sessions, log = opened
+    late = threading.Thread(target=lambda: sessions.run(python("import time; time.sleep(1)"), 20))
+    late.start()
+    while not log.read_text():
+        time.sleep(0.01)
+    sessions.run(python(""), 20)
+    sessions.close()
+    late.join(30)
+    assert len(log.read_text().split()) == 2 <= IDLE_MAX
+    assert all(process_gone(int(pid)) for pid in log.read_text().split())
