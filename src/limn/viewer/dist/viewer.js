@@ -11947,14 +11947,16 @@ function popoverFreeArea() {
 // query may span them. A line that jumps across a gap wider than its font's size - a table's cells, a centred row, an
 // \hfill, a line TeX had to stretch - is cut there into pieces that are never joined to each other or to the lines
 // around them (searchJoin: only a line in one piece is plain). So is a line that jumps back to an item ending before
-// where its piece began: the lineno package writes a left-column line's number after the line's text, in the margin
-// to its left, and without the cut the piece would hold text that does not run left to right (passageLines). Each piece is {t, at, parts, end, plain, box}: its text
-// folded (searchFold: at maps into the piece's unfolded text), per item with text the item's index i and where its text
-// starts in the unfolded piece (from), the last character of its own text (end: a line-final hyphen is told from a dash
-// by it), whether its line is in one piece, and where it stands in PDF units measured in its own direction - {x0, x1
-// along the line, y: across it, up being +, size: font size, ang: the line's angle in whole degrees}, so a page set
-// sideways reads as an upright one - or null for text that is skewed, mirrored or of mixed directions. Blank pieces are
-// left out. Pure.
+// its piece began: the lineno package writes a line's number after the line's text, in the margin to its left, and
+// without the cut the piece would hold text that does not run left to right (passageLines). In a line that holds an item
+// PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as a jump ahead is:
+// LuaLaTeX writes such text from right to left, and a word may be several items.
+// Each piece is {t, at, parts, end, plain, box}: its text folded (searchFold: at maps into the piece's unfolded text),
+// per item with text the item's index i and where its text starts in the unfolded piece (from), the last character of
+// its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece, and where it
+// stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up being +, size: font
+// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one - or null for text that
+// is skewed, mirrored or of mixed directions. Blank pieces are left out. Pure.
 function searchLines(items) {
   const rows = [];
   let row = [];
@@ -11992,6 +11994,7 @@ function searchLines(items) {
   const lines = [];
   rows.forEach((rowItems) => {
     const mine = [];
+    const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
     let raw = '',
       parts = [],
       pieceBox = null;
@@ -12016,13 +12019,15 @@ function searchLines(items) {
     };
     rowItems.forEach((rowItem) => {
       if (rowItem.it.str.trim()) {
-        // A gap wider than the font, or a jump back to before the piece: another piece.
+        // A gap wider than the font, or a jump back to before the piece - in a line that holds a right-to-left item, one
+        // wider than the font: another piece.
         if (
           pieceBox &&
           pieceBox.ok &&
           rowItem.ok &&
           rowItem.ang === pieceBox.ang &&
-          (rowItem.x - pieceBox.x1 > pieceBox.size || rowItem.x + rowItem.w < pieceBox.x0)
+          (rowItem.x - pieceBox.x1 > pieceBox.size ||
+            pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0))
         )
           end();
         if (!pieceBox)

@@ -157,8 +157,8 @@ def test_spaced_table_rows_keep_the_column_across_every_pointer_step(passage):
 
 
 def test_lines_numbered_in_the_left_margin_after_their_text_stay_selectable(passage):
-    """The lineno package writes a left-column line's number after the line's text, in the margin to its left. The
-    number is a piece of its own, so the drag follows the text and the quote leaves the numbers out."""
+    """The lineno package writes a line's number after the line's text, in the margin to its left. The number is a
+    piece of its own, so the drag follows the text and the quote leaves the numbers out."""
     result = passage("""(() => {
       const p = page(run('ABCDEFGHIJ', 20, 82, false), run('1', 10, 82),
                      run('klmnopqrst', 20, 70, false), run('2', 10, 70));
