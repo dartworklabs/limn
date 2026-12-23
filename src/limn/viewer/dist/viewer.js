@@ -8616,14 +8616,21 @@ function rangeRelation(first, last, pinFirst, pinLast) {
 }
 // Only lines overlap: a selection on a view-only PDF has none, and a pin record without its lines (a broken stored
 // record that keeps its file) has none to compare.
+// Lines of two versions of a file are never compared. A selection keeps the version it was made in (src_mtime) while the
+// list's pins follow the source, so once the source changes under an open selection a pin counted in a later version
+// (synced_at) is known only by the lines it was last found to overlap at, and is left out when it was not: the same
+// numbers may be other text by then, and [메모에 덧붙이기] would write the note there.
 function overlapsFor(selection, pins) {
   const out = [];
   if (!selection || !selection.file || selection.lo == null || selection.hi == null) return out;
-  const { file, lo: first, hi: last } = selection;
+  const { file, lo: first, hi: last, src_mtime: version, overlaps: found } = selection;
   (pins || []).forEach((pin) => {
-    if (pinState(pin) !== PIN_STATE.OPEN || pin.file !== file || pin.lo == null || pin.hi == null) return;
-    const rel = rangeRelation(first, last, pin.lo, pin.hi);
-    if (rel) out.push({ id: pin.id, lo: pin.lo, hi: pin.hi, rel: rel });
+    if (pinState(pin) !== PIN_STATE.OPEN || pin.file !== file) return;
+    const later = version !== undefined && pin.synced_at !== undefined && pin.synced_at > version;
+    const lines = later ? found?.find((overlap) => overlap.id === pin.id) : pin;
+    if (!lines || lines.lo == null || lines.hi == null) return;
+    const rel = rangeRelation(first, last, lines.lo, lines.hi);
+    if (rel) out.push({ id: pin.id, lo: lines.lo, hi: lines.hi, rel: rel });
   });
   return out;
 }
@@ -22354,6 +22361,53 @@ function locateSourceLines(pin, source, index = sourceIndex(source)) {
   return contextLine(lines, head);
 }
 
+/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
+ * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
+ * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
+ * vouch for. */
+function linesWhere(source, want) {
+  const text = String(want.text).split('\n'),
+    lineCount = text.length;
+  const same = (start) => {
+    for (let i = 0; i < lineCount; i++) if (source[start - 1 + i] !== text[i]) return false;
+    return true;
+  };
+  if (want.lo >= 1 && want.lo - 1 + lineCount <= source.length && same(want.lo))
+    return { lo: want.lo, hi: want.lo + lineCount - 1 };
+  let hit = 0,
+    count = 0;
+  for (let start = 1; start + lineCount - 1 <= source.length; start++)
+    if (same(start)) {
+      count++;
+      hit = start;
+      if (count > 1) return null;
+    }
+  return count === 1 ? { lo: hit, hi: hit + lineCount - 1 } : null;
+}
+
+/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
+function snippetLines(snippet) {
+  const lines = new Map();
+  for (const row of String(snippet || '').split('\n')) {
+    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
+    if (match) lines.set(Number(match[1]), match[2] || '');
+  }
+  return lines;
+}
+
+/** Where lines first..last of an earlier version stand in the source now (linesWhere), by the text a snippet of that version
+ * holds of them. Null too when it lacks one of them: a long range is cut short in it. */
+function movedLines(source, first, last, snippet) {
+  const known = snippetLines(snippet),
+    text = [];
+  for (let line = first; line <= last; line++) {
+    const kept = known.get(line);
+    if (kept === undefined) return null;
+    text.push(kept);
+  }
+  return linesWhere(source, { lo: first, text: text.join('\n') });
+}
+
 // A reading hint never owns the source coordinates. All offsets refer to the input
 // text (PDF.js compact flow, or a source line), even when markup is discarded.
 
@@ -22583,18 +22637,27 @@ function shownChoice() {
   const candidate = REPICK && REPICK.cand;
   if (!candidate) return COMPOSE.current;
   const level = levelOf(candidate, candidate.default_level) || candidate;
-  return { file: candidate.file, lo: level.lo, hi: level.hi, kind: candidate.kind };
+  const { file, kind, src_mtime } = candidate;
+  return { file, lo: level.lo, hi: level.hi, kind, src_mtime, snippet: level.snippet };
+}
+// Chosen lines, the version their numbers are counted in, and their text in it.
+// The lines of the drawing the chosen ones stand on. They keep the numbers of the version they were chosen in, so on a
+// drawing of another version they are found by their text (movedLines), as a save finds them. Null when that cannot
+// tell - the text was edited, or a newer source is being drawn - since the numbers alone would name other text.
+function chosenPlace(chosen, first, last) {
+  if (chosen.src_mtime === undefined || chosen.src_mtime === MARKDOWN_VIEW.drawn) return { lo: first, hi: last };
+  if (MARKDOWN_VIEW.drawn !== MARKDOWN_VIEW.mtime) return null;
+  return movedLines(MARKDOWN_VIEW.lines, first, last, chosen.snippet);
 }
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
-function markChosenLines(
-  chosen,
-) {
+function markChosenLines(chosen) {
   $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
   const low = chosen && chosen.lo,
     high = chosen && chosen.hi;
   let passage = null;
   if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
-    const leaves = lineLeaves(low, high);
+    const place = chosenPlace(chosen, low, high);
+    const leaves = place ? lineLeaves(place.lo, place.hi) : [];
     const pick = COMPOSE.current;
     if (
       chosen === pick &&
@@ -29592,15 +29655,10 @@ function excerptLines(owner) {
   }
   return lines;
 }
-// Reads a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) into the owner's line cache.
+// Reads a numbered snippet into the owner's line cache.
 function excerptTake(owner, snip) {
   const lines = excerptLines(owner);
-  String(snip || '')
-    .split('\n')
-    .forEach((snippetLine) => {
-      const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(snippetLine);
-      if (match) lines.set(+match[1], match[2] || '');
-    });
+  for (const [line, text] of snippetLines(snip)) lines.set(line, text);
 }
 // Fetches the lines the excerpt shows that the owner's cache lacks - its ends and their neighbours - in at most two
 // windows of /api/snippet, then redraws the owner's panel. A line the server did not give is cached as null ('…'), so a
@@ -44320,30 +44378,6 @@ function offlineKey() {
       .toString(16)
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
-}
-// Where the kept lines of a Markdown or text document stand in its source now, or null when they no longer do. The
-// same lines at the same numbers are that place. Else the one place in the source where those very lines stand
-// together - text was added or removed above them, the common change - is. Lines that changed, or that stand in two
-// places, have no place this can vouch for. Pure.
-/** @param lines the source now @param want the kept lines */
-function linesWhere(lines, want) {
-  const text = String(want.text).split('\n'),
-    lineCount = text.length;
-  const same = (start) => {
-    for (let i = 0; i < lineCount; i++) if (lines[start - 1 + i] !== text[i]) return false;
-    return true;
-  };
-  if (want.lo >= 1 && want.lo - 1 + lineCount <= lines.length && same(want.lo))
-    return { lo: want.lo, hi: want.lo + lineCount - 1 };
-  let hit = 0,
-    count = 0;
-  for (let start = 1; start + lineCount - 1 <= lines.length; start++)
-    if (same(start)) {
-      count++;
-      hit = start;
-      if (count > 1) return null;
-    }
-  return count === 1 ? { lo: hit, hi: hit + lineCount - 1 } : null;
 }
 // Where a kept Markdown or text record's lines stand now (offlinePlaceLines), in the shape offlineBody takes.
 // The place a record is written at: its lines found again (LinePlace), or pick's answer for its drag (POST /api/pick).

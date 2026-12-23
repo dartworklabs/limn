@@ -11,6 +11,7 @@ import { api } from '../platform/api.ts';
 import { onLines, refetchSnip, sameVersion } from './view-levels.ts';
 import type { LineOwner, RangeOwner } from './view-levels.ts';
 import { recomputeOverlap } from './view-overlap.ts';
+import { snippetLines } from '../markdown/rules-location.ts';
 import { $, focusedElement } from '../platform/dom.ts';
 import { withDocQuery, isRegion } from '../documents/state.ts';
 
@@ -58,15 +59,10 @@ function excerptLines(owner: RangeOwner) {
   }
   return lines;
 }
-// Reads a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) into the owner's line cache.
+// Reads a numbered snippet into the owner's line cache.
 function excerptTake(owner: RangeOwner, snip: string | undefined) {
   const lines = excerptLines(owner);
-  String(snip || '')
-    .split('\n')
-    .forEach((snippetLine) => {
-      const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(snippetLine);
-      if (match) lines.set(+match[1], match[2] || '');
-    });
+  for (const [line, text] of snippetLines(snip)) lines.set(line, text);
 }
 // Fetches the lines the excerpt shows that the owner's cache lacks - its ends and their neighbours - in at most two
 // windows of /api/snippet, then redraws the owner's panel. A line the server did not give is cached as null ('…'), so a

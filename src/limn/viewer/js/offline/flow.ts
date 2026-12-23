@@ -35,6 +35,7 @@ import { VECTOR_PDF } from '../pdf/state-vector.ts';
 import { pageText } from '../pdf/flow.ts';
 import { kindFor, wireScope } from '../composer/view-levels.ts';
 import { figureFields } from '../pdf/view-figure.ts';
+import { linesWhere } from '../markdown/rules-location.ts';
 import { MARKDOWN_VIEW } from '../markdown/state.ts';
 import { lookupPinSave, savedPin } from '../composer/api-save.ts';
 import { renderComposer } from '../composer/flow-selection.ts';
@@ -1598,30 +1599,6 @@ function offlineKey() {
       .toString(16)
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
-}
-// Where the kept lines of a Markdown or text document stand in its source now, or null when they no longer do. The
-// same lines at the same numbers are that place. Else the one place in the source where those very lines stand
-// together - text was added or removed above them, the common change - is. Lines that changed, or that stand in two
-// places, have no place this can vouch for. Pure.
-/** @param lines the source now @param want the kept lines */
-function linesWhere(lines: string[], want: { lo: number; text: string }): { lo: number; hi: number } | null {
-  const text = String(want.text).split('\n'),
-    lineCount = text.length;
-  const same = (start: number) => {
-    for (let i = 0; i < lineCount; i++) if (lines[start - 1 + i] !== text[i]) return false;
-    return true;
-  };
-  if (want.lo >= 1 && want.lo - 1 + lineCount <= lines.length && same(want.lo))
-    return { lo: want.lo, hi: want.lo + lineCount - 1 };
-  let hit = 0,
-    count = 0;
-  for (let start = 1; start + lineCount - 1 <= lines.length; start++)
-    if (same(start)) {
-      count++;
-      hit = start;
-      if (count > 1) return null;
-    }
-  return count === 1 ? { lo: hit, hi: hit + lineCount - 1 } : null;
 }
 // Where a kept Markdown or text record's lines stand now (offlinePlaceLines), in the shape offlineBody takes.
 interface LinePlace {

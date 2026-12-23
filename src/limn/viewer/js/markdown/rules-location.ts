@@ -110,5 +110,52 @@ function locateSourceLines(pin: Pin, source: string[], index = sourceIndex(sourc
   return contextLine(lines, head);
 }
 
-export { locateSourceLines, sourceIndex };
+/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
+ * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
+ * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
+ * vouch for. */
+function linesWhere(source: string[], want: { lo: number; text: string }): { lo: number; hi: number } | null {
+  const text = String(want.text).split('\n'),
+    lineCount = text.length;
+  const same = (start: number) => {
+    for (let i = 0; i < lineCount; i++) if (source[start - 1 + i] !== text[i]) return false;
+    return true;
+  };
+  if (want.lo >= 1 && want.lo - 1 + lineCount <= source.length && same(want.lo))
+    return { lo: want.lo, hi: want.lo + lineCount - 1 };
+  let hit = 0,
+    count = 0;
+  for (let start = 1; start + lineCount - 1 <= source.length; start++)
+    if (same(start)) {
+      count++;
+      hit = start;
+      if (count > 1) return null;
+    }
+  return count === 1 ? { lo: hit, hi: hit + lineCount - 1 } : null;
+}
+
+/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
+function snippetLines(snippet: string | undefined): Map<number, string> {
+  const lines = new Map<number, string>();
+  for (const row of String(snippet || '').split('\n')) {
+    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
+    if (match) lines.set(Number(match[1]), match[2] || '');
+  }
+  return lines;
+}
+
+/** Where lines first..last of an earlier version stand in the source now (linesWhere), by the text a snippet of that version
+ * holds of them. Null too when it lacks one of them: a long range is cut short in it. */
+function movedLines(source: string[], first: number, last: number, snippet: string | undefined) {
+  const known = snippetLines(snippet),
+    text: string[] = [];
+  for (let line = first; line <= last; line++) {
+    const kept = known.get(line);
+    if (kept === undefined) return null;
+    text.push(kept);
+  }
+  return linesWhere(source, { lo: first, text: text.join('\n') });
+}
+
+export { locateSourceLines, sourceIndex, linesWhere, snippetLines, movedLines };
 export type { ReadingLines };

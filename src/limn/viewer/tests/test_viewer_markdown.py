@@ -1220,6 +1220,54 @@ class EditingAndSuggestions(MarkdownBase):
         )
         self.assertNotIn("page", rec)
 
+    def test_the_highlight_stays_on_the_picked_text_when_the_source_changes(self):
+        """The highlight says what the note will be pinned to, and a save follows the picked text. So when lines are
+        added above, a picked block, a dragged passage and the candidate of a re-place keep their marks on their own
+        text, not on what now has their numbers; and when the picked text itself is edited no other text is marked."""
+        marked = """() => ({
+          lines: [...document.querySelectorAll('#md .md-sel')].map(e => e.textContent.trim()),
+          passage: [...(CSS.highlights.get('limn-md-choice') || [])].map(r => r.toString().replace(/\\s+/g, ' ')),
+        })"""
+        drag = """() => {
+          const first = document.querySelector('#md [data-line="3"]').firstChild;
+          const last = document.querySelector('#md [data-line="4"] strong').firstChild;
+          getSelection().setBaseAndExtent(first, 0, last, last.length);
+          first.parentElement.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+        }"""
+        pid = self.save_via_api(3, 5, scope="block", kind="md:paragraph")
+        item = fixture_line("첫째 항목")
+
+        def block(page):
+            self.pick_line(page, 4)
+
+        def passage(page):
+            page.evaluate(drag)
+            page.wait_for_function("COMPOSE.current && COMPOSE.current.scope === 'raw'")
+
+        def candidate(page):
+            page.evaluate("openEdit(%d)" % pid)
+            page.wait_for_function("EDITOR.current&&EDITOR.current.levels.length>1")
+            page.evaluate("startRepick()")
+            page.wait_for_function("!!REPICK")
+            self.line_el(page, item).click()
+            page.wait_for_function("REPICK&&REPICK.cand")
+
+        for pick in (block, passage, candidate):
+            with self.subTest(pick=pick.__name__):
+                self.write(self.MD_TEXT)
+                page = self.open_md(1)
+                page.set_default_timeout(6000)
+                pick(page)
+                before = page.evaluate(marked)
+                self.assertTrue(before["lines"])
+                self.assertEqual(bool(before["passage"]), pick is passage)
+                self.write("앞에 더한 문단.\n\n둘째로 더한 문단.\n\n" + self.MD_TEXT)
+                self.redraw(page)
+                self.assertEqual(page.evaluate(marked), before)
+                self.write(self.MD_TEXT.replace("문단 둘째 줄", "고쳐 쓴 줄").replace("첫째 항목", "고친 항목"))
+                self.redraw(page)
+                self.assertEqual(page.evaluate(marked), {"lines": [], "passage": []})
+
     def test_a_replace_candidate_is_marked_on_the_document_and_one_line_reads_as_one(self):
         """During [위치 다시 잡기] the candidate's lines are marked on the document as chosen lines (as the PDF surface draws
         its box), the banner names a one-line candidate as L9 - not L9-L9 - and Esc takes the mark away with the re-place."""

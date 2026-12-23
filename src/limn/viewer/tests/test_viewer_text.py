@@ -559,6 +559,25 @@ class Redrawing(PickBase):
         settle(page)
         self.assertLessEqual(abs(page.evaluate("readingLine()") - before), 1)
 
+    def test_the_highlight_stays_on_the_picked_line_when_the_source_changes(self):
+        """Lines added above a picked one move its highlight with it, and an edit of the line takes the highlight off:
+        the number it was picked at is another line's by then."""
+        marked = "[...document.querySelectorAll('#md .md-sel')].map(e=>e.textContent.trim())"
+        draw = "window.__mdBefore=document.querySelector('#md'); pollLightOnce()"
+        drawn = "document.querySelector('#md')!==window.__mdBefore&&" + DRAWN
+        page = self.open_tx()
+        self.pick_line(page, 5)
+        self.assertEqual(page.evaluate(marked), ["line_005 = 5"])
+        for text, expected in (
+            ("added = 0\n\n" + self.TEXT, ["line_005 = 5"]),
+            (self.TEXT.replace("line_005 = 5", "line_005 = 'edited'"), []),
+        ):
+            self.write(text)
+            page.evaluate(draw)
+            page.wait_for_function(drawn, timeout=8000)
+            settle(page)
+            self.assertEqual(page.evaluate(marked), expected)
+
 
 def ax_name(page, selector):
     """Chromium's accessibility role and name of the first element matching selector, as a screen reader gets them (CDP

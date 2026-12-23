@@ -202,6 +202,35 @@ class FrontendLogic(unittest.TestCase):
         )
         self.assertEqual(json.loads(run_node(js)), [[{"id": 1, "lo": 4, "hi": 9, "rel": "equal"}], [], []])
 
+    def test_a_pin_counted_in_a_later_version_is_not_compared_by_its_new_lines(self):
+        """The source changed while a selection was open: pin 1 moved down two lines and pin 2 came to stand on the
+        selection's numbers. The selection's lines are of the version it was made in, so pin 1 keeps the lines it was
+        announced with and pin 2, which holds other text, is not offered to append to. A pin of the same version is
+        compared as before, and so is every pin for a selection that names no version."""
+        js = "\n".join(
+            [
+                extract_js_fn("rangeRelation"),
+                extract_js_fn("pinState"),
+                extract_js_fn("overlapsFor"),
+                r"""
+            const PINS=[{id:1,file:'/a.tex',lo:6,hi:11,synced_at:12},{id:2,file:'/a.tex',lo:4,hi:9,synced_at:12},
+                        {id:3,file:'/a.tex',lo:4,hi:4,synced_at:10}];
+            const said=[{id:1,lo:4,hi:9,rel:'equal'}];
+            const selection=more=>({file:'/a.tex',lo:4,hi:9,overlaps:said,...more});
+            console.log(JSON.stringify([selection({src_mtime:10}),selection({src_mtime:10,hi:5}),selection({})]
+              .map(s=>overlapsFor(s,PINS).map(o=>[o.id,o.lo,o.hi,o.rel]))));
+            """,
+            ]
+        )
+        self.assertEqual(
+            json.loads(run_node(js)),
+            [
+                [[1, 4, 9, "equal"], [3, 4, 4, "contains"]],
+                [[1, 4, 9, "inside"], [3, 4, 4, "contains"]],
+                [[1, 6, 11, "partial"], [2, 4, 9, "equal"], [3, 4, 4, "contains"]],
+            ],
+        )
+
     def test_pick_overlap_priority_equal_inside_contains_partial(self):
         js = "\n".join(
             [

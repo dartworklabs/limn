@@ -71,14 +71,21 @@ function rangeRelation(first: number, last: number, pinFirst: number, pinLast: n
 }
 // Only lines overlap: a selection on a view-only PDF has none, and a pin record without its lines (a broken stored
 // record that keeps its file) has none to compare.
+// Lines of two versions of a file are never compared. A selection keeps the version it was made in (src_mtime) while the
+// list's pins follow the source, so once the source changes under an open selection a pin counted in a later version
+// (synced_at) is known only by the lines it was last found to overlap at, and is left out when it was not: the same
+// numbers may be other text by then, and [메모에 덧붙이기] would write the note there.
 function overlapsFor(selection: ComposerSelection, pins: Pin[] | null | undefined) {
   const out: PickOverlap[] = [];
   if (!selection || !selection.file || selection.lo == null || selection.hi == null) return out;
-  const { file, lo: first, hi: last } = selection;
+  const { file, lo: first, hi: last, src_mtime: version, overlaps: found } = selection;
   (pins || []).forEach((pin) => {
-    if (pinState(pin) !== PIN_STATE.OPEN || pin.file !== file || pin.lo == null || pin.hi == null) return;
-    const rel = rangeRelation(first, last, pin.lo, pin.hi);
-    if (rel) out.push({ id: pin.id, lo: pin.lo, hi: pin.hi, rel: rel });
+    if (pinState(pin) !== PIN_STATE.OPEN || pin.file !== file) return;
+    const later = version !== undefined && pin.synced_at !== undefined && pin.synced_at > version;
+    const lines = later ? found?.find((overlap) => overlap.id === pin.id) : pin;
+    if (!lines || lines.lo == null || lines.hi == null) return;
+    const rel = rangeRelation(first, last, lines.lo, lines.hi);
+    if (rel) out.push({ id: pin.id, lo: lines.lo, hi: lines.hi, rel: rel });
   });
   return out;
 }

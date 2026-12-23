@@ -1,6 +1,6 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 import { paintPassages, quotedPassage } from './view-passages.ts';
-import { locateSourceLines, sourceIndex, type ReadingLines } from './rules-location.ts';
+import { locateSourceLines, movedLines, sourceIndex, type ReadingLines } from './rules-location.ts';
 import { lineNote } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { revealDiagramSource } from './view-diagrams.ts';
@@ -23,22 +23,40 @@ let PENDING_PIN_JUMP: { id: number; doc: string | null; seq: number; change?: Re
 let readingJump = 0;
 // What the document marks as chosen: a re-place's candidate while there is one - the lines of the rung its banner names
 // (bannerCompare), as the PDF surface draws its box - else the composer's selection (null: nothing).
-function shownChoice(): { file?: string; lo?: number | null; hi?: number | null; kind?: string } | null {
+function shownChoice(): ShownChoice | null {
   const candidate = REPICK && REPICK.cand;
   if (!candidate) return COMPOSE.current;
   const level = levelOf(candidate, candidate.default_level) || candidate;
-  return { file: candidate.file, lo: level.lo, hi: level.hi, kind: candidate.kind };
+  const { file, kind, src_mtime } = candidate;
+  return { file, lo: level.lo, hi: level.hi, kind, src_mtime, snippet: level.snippet };
+}
+// Chosen lines, the version their numbers are counted in, and their text in it.
+interface ShownChoice {
+  file?: string;
+  lo?: number | null;
+  hi?: number | null;
+  kind?: string;
+  pdf?: string;
+  src_mtime?: number;
+  snippet?: string;
+}
+// The lines of the drawing the chosen ones stand on. They keep the numbers of the version they were chosen in, so on a
+// drawing of another version they are found by their text (movedLines), as a save finds them. Null when that cannot
+// tell - the text was edited, or a newer source is being drawn - since the numbers alone would name other text.
+function chosenPlace(chosen: ShownChoice, first: number, last: number) {
+  if (chosen.src_mtime === undefined || chosen.src_mtime === MARKDOWN_VIEW.drawn) return { lo: first, hi: last };
+  if (MARKDOWN_VIEW.drawn !== MARKDOWN_VIEW.mtime) return null;
+  return movedLines(MARKDOWN_VIEW.lines, first, last, chosen.snippet);
 }
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
-function markChosenLines(
-  chosen: { file?: string; lo?: number | null; hi?: number | null; kind?: string; pdf?: string } | null,
-) {
+function markChosenLines(chosen: ShownChoice | null) {
   $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
   const low = chosen && chosen.lo,
     high = chosen && chosen.hi;
   let passage: Range | null = null;
   if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
-    const leaves = lineLeaves(low, high);
+    const place = chosenPlace(chosen, low, high);
+    const leaves = place ? lineLeaves(place.lo, place.hi) : [];
     const pick = COMPOSE.current;
     if (
       chosen === pick &&
