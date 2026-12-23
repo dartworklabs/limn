@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 from typing import TypeAlias
@@ -298,6 +299,15 @@ def by_synctex(
             if r:
                 hits.append(r)
     return synctex_range(hits)
+
+
+def middle_lines(answers: PointAnswers, name: str) -> list[int]:
+    """The line of the file name (SyncTeX's spelling) that SyncTeX names for each point in the middle row of the points
+    a box was sampled at (answers, as by_synctex fills them), or in the two rows about its middle when they are even in
+    number. The rows at the edges of a box drawn a few points too large are in the texts above and below."""
+    rows = sorted({y for _x, y in answers})
+    middle = rows[(len(rows) - 1) // 2 : len(rows) // 2 + 1]
+    return [hit[1] for (_x, y), hit in answers.items() if y in middle and hit is not None and hit[0] == name]
 
 
 WORDS_BESIDE = 2  # the printed words asked on each side of a box (hits_beside)
@@ -664,13 +674,24 @@ def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1:
     return " ".join(w.text for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom)
 
 
+ROW_REACH = 1.2  # how much further than the page's usual row a row above or below may be, to be the next (text_beside)
+
+
 def text_beside(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
     """The words of a page printed in the rows of text the rectangle touches, across the page, and in the row right
-    above and below them, one space apart: those less than a word's height away. "" when it touches no word."""
+    above and below them, one space apart; "" when it touches no word.
+
+    The next row is less than a word's height away, or as far as rows usually are over and under the rectangle
+    (ROW_REACH): a manuscript set with double spacing leaves more than a word's height between the rows of one
+    paragraph, and a page's header stands further off than that."""
     touched = [w for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom]
     if not touched:
         return ""
-    reach = min(w.bottom - w.top for w in touched)
+    height = min(w.bottom - w.top for w in touched)
+    tops = sorted(w.top for w in words if w.left < x1 and x0 < w.right)
+    steps = sorted(low - high for high, low in pairwise(tops) if low - high >= height)
+    usual = ROW_REACH * steps[(len(steps) - 1) // 2] - height if steps else 0.0
+    reach = max(height, min(usual, 2 * height))
     top, bottom = min(w.top for w in touched) - reach, max(w.bottom for w in touched) + reach
     return " ".join(w.text for w in words if w.top < bottom and top < w.bottom)
 

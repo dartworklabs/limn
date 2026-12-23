@@ -5,8 +5,8 @@ definition, not on the line that calls it, so the definition took the drag: a pr
 macro file for an equation. And TeX sets a tabularx's X columns when the page is put out, so SyncTeX names the line and
 file it is reading by then: the main file's \\end{document} for a table of another file.
 
-MacroWords and HeldShare pin the pure rules; MacroFile, HitsBeside and PlacedElsewhere the choice of a file, with SyncTeX
-stubbed; RealSplitManuscript and RealMacros run a real build.
+MacroWords, HeldShare and MiddleLines pin the pure rules; MacroFile, HitsBeside and PlacedElsewhere the choice of a file,
+with SyncTeX stubbed; RealSplitManuscript and RealMacros run a real build.
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_macros_and_inputs.py
 """
@@ -130,6 +130,15 @@ class MacroWords(unittest.TestCase):
         found = traced(self.SENTENCE, "Heron Marsh Pilot Plant", (4, 6))
         self.assertEqual((found.via, found.lo, found.hi, found.weak), ("synctex", 6, 6, False))
 
+    def test_no_text_is_at_the_middle_of_a_drag_whose_points_are_unread(self):
+        """A caller that knows only SyncTeX's range has every text of it stand on its own words and macros."""
+        lines = (*self.LONE[:6], r"The visit to \plantname{} ended early.", *self.LONE[7:])
+        found = mapping.calling_lines(lines, (5, 9))
+        self.assertEqual(
+            {number: (caller.stands, caller.middle) for number, caller in found.items()},
+            {5: ("alone", False), 7: ("prose", False), 9: ("alone", False)},
+        )
+
     def test_a_macro_on_a_source_line_of_its_own_within_a_sentence_is_a_word_of_the_sentence(self):
         """What stands alone is a text, not a line: a paragraph broken over lines, one of which is the macro."""
         lines = (*self.LONE[:4], "Measurements at the", r"\plantname", "started early in the season.", "")
@@ -137,6 +146,58 @@ class MacroWords(unittest.TestCase):
             with self.subTest(text=text):
                 found = traced(lines, text, (6, 6))
                 self.assertEqual((found.via, found.lo <= 6 <= found.hi, found.weak), ("synctex", True, False))
+
+    def test_a_text_ends_at_a_break_set_after_or_within_its_group(self):
+        """A title page sets each of its lines in a group of its own and breaks it with \\par or \\\\ before or after the
+        closing brace. The name on one of them stands alone, however its neighbors are worded."""
+        for line in (
+            r"{\Large \plantname \par}",
+            r"{\Large \plantname}\par",
+            r"{\Large\bfseries{\plantname\par}} % the site",
+            r"{\Large \plantname}\\",
+            r"{\Large \plantname \\[2mm]}",
+            r"{\Large \plantname}\\*[2mm]",
+        ):
+            ending = line[line.index("plantname") + 9 :].removesuffix(" % the site")
+            lines = (
+                self.LONE[0],
+                r"\begin{titlepage}",
+                r"{\Large Notes on the brine" + ending,
+                line,
+                r"{\large kept by Alice Kim" + ending,
+                r"\end{titlepage}",
+            )
+            for synctex in ((4, 4), (4, 5)):
+                with self.subTest(line=line, synctex=synctex):
+                    found = traced(lines, "Heron Marsh Pilot Plant", synctex)
+                    self.assertEqual((found.via, found.raw_lo, found.raw_hi, found.weak), ("text", 1, 1, False))
+        broken = (self.LONE[0], "", r"Measurements at the \& \verb|\\|", r"\plantname", "started early.", "")
+        found = traced(broken, "Heron Marsh Pilot Plant", (4, 4))
+        self.assertEqual((found.via, found.raw_lo), ("synctex", 4), "no break ends the line above")
+
+    def test_a_macro_stands_alone_only_where_no_letter_or_digit_is_printed_beside_it(self):
+        """A short word, a number or a run-in label makes the line that calls the macro the text to edit. A key, a file,
+        a length or a color is an argument that nothing prints."""
+        for line, alone in (
+            (r"\noindent\textbf{Keywords:} \plantname", False),
+            (r"\section{The \plantname}", False),
+            (r"\caption{\plantname{} 2024}", False),
+            (r"No. 7, \plantname", False),
+            (r"\item[A] \plantname", False),
+            (r"가 \plantname", False),
+            (r"\hspace{1cm}at \plantname", False),
+            (r"\section{\plantname}\label{plant}", True),
+            (r"\hyperref[plant]{\plantname}\label{sec:plant}", True),
+            (r"\textbf{\plantname}, % the site", True),
+            (r"\includegraphics[width=.4\linewidth]{plan.pdf} \plantname", True),
+            (r"\vspace{1.5cm}\vskip 2pt plus 1pt \plantname", True),
+            (r"{\color{blue}\fontsize{14}{17}\selectfont \plantname}", True),
+            (r"\setlength{\parindent}{0pt}\textcolor{gray}{\plantname}", True),
+        ):
+            lines = (self.LONE[0], "Copper pipes carry the brine.", "", line, "", "Another remark.")
+            with self.subTest(line=line):
+                found = traced(lines, "Heron Marsh Pilot Plant", (4, 4))
+                self.assertEqual((found.via, found.raw_lo), ("text", 1) if alone else ("synctex", 4))
 
     def test_a_table_kept_in_a_macro_is_picked_where_it_is_written(self):
         """A short macro that holds a whole table, called on a line with a caption or a word before it: a drag on a row
@@ -169,8 +230,20 @@ class MacroWords(unittest.TestCase):
             r"\begin{equation}",
             r"  \Mhdr = 3 \text{limit}",
             r"\end{equation}",
+            "",
+            "The margin is given by",
+            r"\[",
+            r"  \Mhdr = 3 \text{limit}",
+            r"\]",
+            r"$$ \Mhdr = 3 \text{limit} $$",
+            "over the winter.",
         )
         for lo, hi, beside, told in (
+            (9, 11, "Heron Marsh", True),
+            (11, 11, "Heron Marsh", True),
+            (12, 12, "Heron Marsh", True),
+            (8, 11, "Heron Marsh limit", False),
+            (8, 11, "margin Heron Marsh", True),
             (1, 1, "Measurements at the Heron Marsh", True),
             (1, 1, "Heron Marsh SPRING", True),
             (1, 1, "Heron Marsh 12", False),
@@ -205,6 +278,24 @@ class MacroWords(unittest.TestCase):
                 found = traced(lines, printed, (end, end), defined)
                 self.assertEqual((found.via, found.lo, found.hi, found.weak), ("synctex", end - 2, end, False))
                 self.assertEqual(found.score, 1.0)
+
+    def test_a_formula_between_brackets_is_a_display_as_an_environment_is(self):
+        """SyncTeX names \\[ ... \\] and $$ ... $$ by the line that closes them, whose body calls the symbols; on one
+        line of the source, that line. A formula prints no letter of its own and is the place to edit all the same."""
+        body = r"  \OracleMargin(s) = \max \Mhdr(s) - \Tref"
+        printed = "Moracle (s) = max Mhdr (s) - Tref"
+        for opened, closed in ((r"\[", r"\]"), ("$$", "$$,"), (r"\[ \quad", r"\quad \]")):
+            lines = [*self.MACROS, "The margin is given by", opened, body, closed, "over the winter.", ""]
+            for synctex in ((7, 7), (6, 8), (5, 5)):
+                with self.subTest(opened=opened, synctex=synctex):
+                    found = traced(lines, printed, synctex)
+                    self.assertEqual((found.via, found.lo <= 6 <= found.hi, found.weak), ("synctex", True, False))
+                    self.assertEqual(found.score, 1.0)
+            self.assertEqual([mapping.formula_spans(lines, n, n) for n in (4, 6, 8)], [[], [(5, 7)], []])
+        for line in (r"\[ \OracleMargin = \Mhdr \]", r"$$ \OracleMargin = \Mhdr $$. % the bound"):
+            with self.subTest(line=line):
+                found = traced([*self.MACROS, "", line, "", "Nothing else was seen."], "Moracle = Mhdr", (5, 5))
+                self.assertEqual((found.via, found.raw_lo, found.raw_hi, found.score), ("synctex", 5, 5, 1.0))
 
     def test_a_macro_that_holds_text_of_the_manuscript_is_told_from_a_name(self):
         """Rows, items, a paragraph or a sentence written in a macro are read at the definition; a name, a symbol and a
@@ -309,16 +400,31 @@ class MacroFile(Base):
         "}\n"
     )
 
-    def picked(self, line, text, main=MAIN, macros=MACROS, words=()):
+    BOX = (10.0, 20.0, 150.0, 60.0)
+
+    def picked(self, line, text, main=MAIN, macros=MACROS, words=(), box=BOX):
         """The file name, via and default lines of a drag that printed text on a page of words, SyncTeX naming line, or
-        the first and last line of a range, of main.tex for it; score and split keep the answer's."""
-        lo, hi = line if isinstance(line, tuple) else (line, line)
+        the first and last line of a range, of main.tex for it; a list gives the line it names for each of the box's
+        four rows of points, or for each of the five points of a row. score and split keep the answer's."""
         self.main.write_text(main, encoding="utf-8")
         (self.src / "macros.tex").write_text(macros, encoding="utf-8")
         D = ps.APP.docs[0]
-        request = location_input.PickRequest(D.dir / "pages", 1, (10.0, 20.0, 150.0, 60.0), (600.0, 800.0), None)
+        named = str(D.build / "main.tex")
+
+        def point(_pdf, _page, x, y):
+            """The line of the point at x in the row at y."""
+            row = line[int(4 * (y - box[1]) / (box[3] - box[1]))]
+            return named, row[int(5 * (x - box[0]) / (box[2] - box[0]))] if isinstance(row, tuple) else row
+
+        lo, hi = line if isinstance(line, tuple) else (line, line)
+        asked = (
+            mock.patch.object(pick_source, "synctex_edit", point)
+            if isinstance(line, list)
+            else mock.patch.object(pick_source, "by_synctex", return_value=(named, lo, hi))
+        )
+        request = location_input.PickRequest(D.dir / "pages", 1, box, (600.0, 800.0), None)
         with (
-            mock.patch.object(pick_source, "by_synctex", return_value=(str(D.build / "main.tex"), lo, hi)),
+            asked,
             mock.patch.object(pick_source, "region_text", return_value=text),
             mock.patch.object(pick_source.PageWordsCache, "read", return_value=tuple(words)),
         ):
@@ -431,10 +537,11 @@ class MacroFile(Base):
         got = self.picked((5, 7), "Heron Marsh Plant", main)
         self.assertEqual((got[:2], self.split), (("main.tex", "text"), None))
 
-    def row(self, top, text):
-        """The words of text on one row of the page, from the left of the box."""
+    def row(self, top, text, left=20.0):
+        """The words of text on one row of the page, from the left of the box when left is not given."""
         return [
-            pick_source.PageWord(20.0 + 45 * k, top, 60.0 + 45 * k, top + 10, w) for k, w in enumerate(text.split())
+            pick_source.PageWord(left + 45 * k, top, left + 40 + 45 * k, top + 10, w)
+            for k, w in enumerate(text.split())
         ]
 
     def test_a_title_kept_in_a_macro_is_picked_there_though_the_drag_takes_in_the_author(self):
@@ -477,6 +584,100 @@ class MacroFile(Base):
         ):
             with self.subTest(answer=answer, beside=words[-1].text):
                 self.assertEqual(self.picked(line, "Heron Marsh Plant", main, words=words)[:2], answer)
+
+    BESIDE = (
+        "\\documentclass{article}\n\\input{macros}\n\\begin{document}\nAt the \\plantname{} we sat for a day.\n\n"
+        "\\plantname\n\nThe \\plantname{} closed in autumn.\n\n\\sitename\n\\end{document}\n"
+    )
+
+    def test_of_texts_that_call_one_macro_the_drag_is_on_the_one_at_its_middle(self):
+        """The name on a line of its own between two sentences that call it as well, and each sentence. A box drawn a few
+        points too large has its first and last row of points in the texts above and below, and LuaTeX scatters a point
+        of any row."""
+        alone, above, below = ("macros.tex", "text"), ("main.tex", "synctex", 4), ("main.tex", "synctex", 8)
+        for rows, answer in (
+            ([4, 6, 6, 8], alone),
+            ([4, 6, 6, 6], alone),
+            ([6, 6, 6, 8], alone),
+            ([4, 7, 7, 8], alone),
+            ([4, (6, 6, 6, 6, 10), (4, 6, 6, 6, 6), 8], alone),
+            ([4, 4, 4, 6], above),
+            ([6, 8, 8, 8], below),
+            ([6, 9, 9, 10], below),
+        ):
+            with self.subTest(rows=rows):
+                got = self.picked(rows, "Heron Marsh Plant", self.BESIDE)
+                self.assertEqual(got[: len(answer)], answer)
+                self.assertEqual((self.score, self.split), (1.0, None))
+
+    def test_a_heading_and_the_paragraph_right_below_it_are_two_texts_at_the_middle(self):
+        """No blank line ends the heading, so the paragraph's first line is none of it."""
+        main = self.BESIDE.replace("\\plantname\n\nThe", "\\section{\\plantname}\nThe")
+        self.assertEqual(self.picked([6, 7, 7, 7], "Heron Marsh Plant", main)[:3], ("main.tex", "synctex", 7))
+        self.assertEqual(self.picked([6, 6, 6, 7], "Heron Marsh Plant", main)[:2], ("macros.tex", "text"))
+
+    def test_a_drag_over_two_sentences_that_call_other_macros_is_on_both(self):
+        """The middle is on one of them. Only a macro that both call is that one's."""
+        main = self.BESIDE.replace("The \\plantname{} closed", "The \\millname{} closed")
+        macros = self.MACROS + "\\newcommand{\\millname}{Copper Ridge Mill}\n"
+        text = "At the Heron Marsh Plant we sat for a day. The Copper Ridge Mill"
+        got = self.picked([4, 4, 4, 8], text, main.replace("\n\n\\plantname\n", "\n\n"), macros)
+        self.assertEqual((*got, self.score), ("main.tex", "synctex", 4, 7, 1.0))
+
+    def test_the_text_at_the_middle_is_found_again_in_a_file_edited_since_the_build(self):
+        """Lines added above since: the lines SyncTeX names for the middle of the drag move with their text."""
+        pages = ps.APP.docs[0].dir / "pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        record = {"main.tex": built_source.text_lines(self.BESIDE.encode())}
+        (pages / built_source.SOURCE_NAME).write_text(built_source.encode(record), encoding="utf-8")
+        added = "\\begin{document}\nA remark added since.\n\nAnother one.\n\n"
+        now = self.BESIDE.replace("\\begin{document}\n", added)
+        self.assertEqual(self.picked([4, 6, 6, 8], "Heron Marsh Plant", now)[:2], ("macros.tex", "text"))
+        self.assertEqual(self.picked([6, 8, 8, 8], "Heron Marsh Plant", now)[:3], ("main.tex", "synctex", 12))
+
+    def test_a_formula_of_macros_alone_is_kept_beside_a_paragraph_that_writes_its_words(self):
+        """A box a few points taller than the formula reaches the paragraph below it, which writes a word that one of
+        the symbols prints. The formula's own line writes none, and it is the drag's all the same. No environment holds
+        a formula between brackets, so the answer goes on to the paragraph where the range does."""
+        macros = (
+            "\\newcommand{\\Ff}{F_{\\rm feed}}\n\\newcommand{\\Tt}{T_{\\rm tank}}\n"
+            "\\newcommand{\\cpw}{c_{p,\\mathrm{water}}}\n"
+        )
+        for opened, closed, further in (("\\begin{equation}", "\\end{equation}", 8), ("\\[", "\\]", 10)):
+            main = (
+                "\\documentclass{article}\n\\input{macros}\n\\begin{document}\n"
+                "The sparrows started early.\n\n%s\n  \\Ff = \\Tt \\cpw\n%s\n\n"
+                "Cold water leaves the well in spring.\n\\end{document}\n" % (opened, closed)
+            )
+            for rows, last in (([8, 8, 8, 10], further), ([4, 8, 8, 10], further), ([4, 8, 8, 8], 8)):
+                with self.subTest(opened=opened, rows=rows):
+                    got = self.picked(rows, "Ffeed = Ttank cp,water", main, macros)
+                    self.assertEqual((*got, self.score), ("main.tex", "synctex", 6, last, 1.0))
+        main = (
+            "\\documentclass{article}\n\\newcommand{\\cpw}{c_{p,\\mathrm{water}}}\n\\begin{document}\n"
+            "The sparrows started early.\n\n\\begin{equation}\n  F = T \\cpw\n\\end{equation}\n\n"
+            "Cold water leaves the well in spring.\n\\end{document}\n"
+        )
+        got = self.picked([8, 10, 10, 10], "Cold water leaves the well", main)
+        self.assertEqual(got, ("main.tex", "synctex", 10, 10), "the drag is on the paragraph")
+
+    def test_a_row_that_holds_only_the_name_is_told_from_a_header_in_a_widely_spaced_manuscript(self):
+        """A name broken over rows: the row dragged writes nothing but the name, and the sentence goes on in the row
+        below it, further off than a word is tall but no further than the page's rows are. A header stands further off
+        than that, and a page with too few rows to tell is read as one with none beside."""
+        spaced = [self.row(62.0 + 27 * k, "started early in the season") for k in range(4)]
+        right = [self.row(21.5 + 27 * k, "another column", 320.0) for k in range(5)]
+        close = [self.row(top, "started early in the season") for top in (63.0, 75.0, 87.0, 99.0)]
+        for name, top, words, answer in (
+            ("double spacing", 35.0, spaced, ("main.tex", "synctex")),
+            ("double spacing in two columns", 35.0, [*spaced, *right], ("main.tex", "synctex")),
+            ("a gap below the first row", 45.0, close, ("main.tex", "synctex")),
+            ("a header", 35.0, spaced[1:], ("macros.tex", "text")),
+            ("a page of one row", 35.0, [self.row(89.0, "started")], ("macros.tex", "text")),
+        ):
+            words = [*self.row(top, "Heron Marsh Plant"), *(word for row in words for word in row)]
+            with self.subTest(name):
+                self.assertEqual(self.picked(12, "Heron Marsh Plant", words=words)[:2], answer)
 
     def test_a_header_of_one_word_that_no_line_of_the_file_holds_is_a_weak_match(self):
         """One word is too little for the text path to leave SyncTeX's line, so the answer says that it holds nothing
@@ -577,6 +778,21 @@ class HitsBeside(unittest.TestCase):
         x, y, _x, _y = turned.source_rect(150.0, 93.0, 150.0, 93.0)
         self.assertNotEqual((x, y), (150.0, 93.0))
         self.assertEqual(self.asked([word], turned), [(round(x, 3), round(y, 3))])
+
+
+class MiddleLines(unittest.TestCase):
+    """middle_lines: which of the points a box was sampled at say what its middle is on."""
+
+    def test_the_middle_is_one_row_of_an_odd_number_and_two_of_an_even_one(self):
+        """Each row's points in the file, in order; one SyncTeX has no line for, or another file's, is left out."""
+        for rows, lines in ((2, [1, 1, 2, 2]), (3, [2, 2]), (4, [2, 2, 3, 3]), (5, [3, 3]), (6, [3, 3, 4, 4])):
+            with self.subTest(rows=rows):
+                answers: dict[tuple[float, float], tuple[str, int] | None] = {}
+                for row in range(rows, 0, -1):
+                    answers |= {(x, 7.0 * row): ("main.tex", row) for x in (10.0, 50.0)}
+                    answers |= {(90.0, 7.0 * row): ("other.tex", row), (130.0, 7.0 * row): None}
+                self.assertEqual(sorted(pick_source.middle_lines(answers, "main.tex")), lines)
+        self.assertEqual(pick_source.middle_lines({}, "main.tex"), [])
 
 
 class PlacedElsewhere(Base):
@@ -872,7 +1088,8 @@ class RealMacros(Base):
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_name_is_picked_at_its_definition_unless_a_sentence_prints_it(self):
         """The name on a line of its own and in a heading, boxed closely and loosely, and in the page's header, whose
-        line in SyncTeX is one of the sentences that call the same macro: the definition. In a sentence: the sentence."""
+        line in SyncTeX is one of the sentences that call the same macro: the definition. So is the name on a line of
+        its own between two such sentences, which a loose box reaches. In a sentence: the sentence."""
         filler = (
             "The storage tank supplies heat while the pump rests, and each valve opens before the next one closes. "
         )
@@ -881,16 +1098,24 @@ class RealMacros(Base):
             "\\documentclass{article}\n\\newcommand{\\plantname}{Heron Marsh Pilot Plant}\n"
             "\\pagestyle{myheadings}\\markright{\\plantname}\n\\begin{document}\n"
             "Copper pipes carry the brine to the well.\n\n\\plantname\n\nAnother remark ends this part.\n\n"
-            "\\section{\\plantname}\nThe well is deep and the water is cold.\n\n" + visits + "\\end{document}\n",
+            "\\section{\\plantname}\nThe well is deep and the water is cold.\n\n"
+            "The gate of \\plantname{} opens at noon.\n\n\\plantname\n\nThe gate of \\plantname{} closes at dusk.\n\n"
+            + visits
+            + "\\end{document}\n",
             encoding="utf-8",
         )
         on_page = built_page(self, ps.APP.docs[0])
         self.assertEqual([w.text for w in on_page.words[:4]], ["Heron", "Marsh", "Pilot", "Plant"], "no header first")
-        for nth, name in enumerate(("the header", "alone", "a heading")):
+        for nth, name in ((0, "the header"), (1, "alone"), (2, "a heading"), (4, "alone between two that call it")):
             for pad in ((1.0, 0.5), (3.0, 2.0), (4.0, 3.0)):
                 with self.subTest(name=name, pad=pad):
                     answer = on_page.pick("Heron", "Plant", pad, nth)
                     self.assertTrue(answer["raw_lo"] <= 2 <= answer["raw_hi"], answer)
                     self.assertEqual((answer["score"], answer["warn"]), (1.0, ""), answer)
-        answer = on_page.pick("Heron", "saw", (1.0, 0.5), 3)
-        self.assertEqual((answer["lo"], answer["hi"], answer["warn"]), (14, 14, ""), answer)
+        for nth, line in ((3, 14), (5, 18)):
+            for pad in ((1.0, 0.5), (3.0, 2.0), (4.0, 3.0)):
+                with self.subTest(line=line, pad=pad):
+                    answer = on_page.pick("Heron", "Plant", pad, nth)
+                    self.assertEqual((answer["lo"], answer["hi"], answer["warn"]), (line, line, ""), answer)
+        answer = on_page.pick("Heron", "saw", (1.0, 0.5), 6)
+        self.assertEqual((answer["lo"], answer["hi"], answer["warn"]), (20, 20, ""), answer)
