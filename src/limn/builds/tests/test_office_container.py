@@ -62,6 +62,7 @@ def machine(monkeypatch, tmp_path):
     ("kind", "programs", "enough"),
     [
         ("hwp", ("rhwp", "pdfunite", "sha256sum"), True),
+        ("hwp", ("rhwp", "pdfunite", "shasum"), True),
         ("hwp", ("rhwp", "pdfunite"), False),
         ("hwp", ("pdfunite", "sha256sum"), False),
         ("word", ("soffice", "pdftohtml"), True),

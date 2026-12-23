@@ -56,7 +56,8 @@ def docker_here() -> Docker | None:
 def host_has(kind: OfficeKind) -> bool:
     """Whether the tools for documents of this kind are all on PATH."""
     if kind == "hwp":
-        return all(shutil.which(tool) for tool in ("rhwp", "pdfunite", "sha256sum"))
+        digests = any(shutil.which(tool) for tool in ("sha256sum", "shasum"))  # macOS has the second
+        return digests and all(shutil.which(tool) for tool in ("rhwp", "pdfunite"))
     return shutil.which("pdftohtml") is not None and any(shutil.which(tool) for tool in WRITERS)
 
 
