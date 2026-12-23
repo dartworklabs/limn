@@ -13718,8 +13718,8 @@ function passageTextAt(page, x, y) {
 // Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
 function marginNumber(page, index) {
   const text = page.lines[index - 1]?.box,
-    { box, plain, t } = page.lines[index] || {};
-  return !!text && !!box && !plain && Math.abs(box.y - text.y) < 1 && box.x1 < text.x0 && /^\d+$/.test(t.trim());
+    { box, plain, t: digits } = page.lines[index] || {};
+  return !!text && !!box && !plain && Math.abs(box.y - text.y) < 1 && box.x1 < text.x0 && /^\d+$/.test(digits.trim());
 }
 
 // Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
@@ -13803,11 +13803,15 @@ function passageRows(page, lines, first, last) {
   // the column, and the two ends themselves may not share one.
   if (sameMargin(page, first, last)) {
     const rows = between.filter((line) => shared.includes(line) || sameMargin(page, line, first));
-    if (rows.every((line, i) => sameSize(page, line, first) && (!i || neighbouringRows(page, rows[i - 1], line))))
+    if (
+      rows.every(
+        (line, order) => sameSize(page, line, first) && (!order || neighbouringRows(page, rows[order - 1], line)),
+      )
+    )
       return rows;
   }
   if (right <= left) return [];
-  return shared.every((line, i) => !i || alignedRows(page, shared[i - 1], line)) ? shared : [];
+  return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
 function passageFrom(page, runs) {
