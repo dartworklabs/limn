@@ -52,7 +52,13 @@ hwp)
     grep '글꼴' svg.log | sed 's/: 글꼴 다운로드 실패: [^,]*//g' | tail -c 2000 || true
     number=0
     : > list
+    # by page number: document_1000.svg comes before document_101.svg in a listing
     for page in svg/*.svg; do
+        digits=${page%.svg}
+        digits=${digits##*[!0-9]}
+        echo "${digits:-0} $page"
+    done | sort -n > drawn
+    while read -r _ page; do
         digest=$(digest_of "$page")
         echo "$digest" >> list
         if [ -f "have/$digest.pdf" ]; then
@@ -61,7 +67,7 @@ hwp)
             echo "$number $digest"
         fi
         number=$((number + 1))
-    done > wanted
+    done < drawn > wanted
     fonts=${1:+$2}
     # shellcheck disable=SC2016  # the inner shell expands them
     # an xargs without input may run its command once all the same

@@ -15,6 +15,7 @@ from typing import NamedTuple, TypeAlias
 
 from limn.builds.source_parse import is_list, is_object
 from limn.builds.typst_parse import Mark
+from limn.platform.docx_colours import number_of
 from limn.platform.paragraph_parts import Box, Caption, Cell, Inside, Note, Paragraph, Place
 from limn.platform.values import is_finite_num, is_int
 
@@ -77,6 +78,24 @@ def belongs(printed: Key, paragraph: Key) -> bool:
     return any(said[cut:] in whole for cut in range(1, min(LABEL_MAX, len(said) - 2) + 1))
 
 
+def reach(printed: Key, paragraph: Key, start: int | None = None) -> int | None:
+    """How many of the paragraph's letters are printed up to the end of this line, or None when it is not in them. With
+    start, the line has to go on right behind that many."""
+    said, whole = printed.letters, paragraph.letters
+    if start is not None:
+        return start + len(said) if said and whole.startswith(said, start) else None
+    for cut in range(min(LABEL_MAX, max(0, len(said) - 2)) + 1):
+        if (at := whole.find(said[cut:])) >= 0:
+            return at + len(said) - cut
+    return None
+
+
+def is_whole(printed: Key, paragraph: Key) -> bool:
+    """Whether the line prints all of the paragraph, with or without a number in front."""
+    said, whole = printed.letters, paragraph.letters
+    return bool(whole) and said.endswith(whole) and len(said) - len(whole) <= LABEL_MAX
+
+
 def _box(x: float, y: float, w: float, h: float, width: float, height: float) -> Rect | None:
     """The part of a box that lies on its page, in fractions of the page, or None when nothing does."""
     left, top = max(0.0, x / width), max(0.0, y / height)
@@ -123,6 +142,14 @@ class HwpPlaces:
             self._keys[index] = key_of(self.paragraphs[index].text)
         return self._keys[index]
 
+    def reached(self, number: int, printed: Key, start: int | None = None) -> int | None:
+        """How far into the paragraph the line reaches (see reach)."""
+        return reach(printed, self._key(number - 1), start)
+
+    def printed_out(self, number: int, reached: int) -> bool:
+        """Whether nothing of the paragraph is left to print after `reached` letters."""
+        return reached >= len(self._key(number - 1).letters)
+
     def at(self, place: Place, printed: Key) -> int | None:
         """The number of the paragraph at place that holds the printed text. A control counted differently by the two
         programs still leaves the cell, so the one paragraph that fits without the control's number will do."""
@@ -131,9 +158,13 @@ class HwpPlaces:
                 return index + 1
         return self._only(self._near.get(_any_control(place), ()), printed)
 
-    def loose(self, section: int, printed: Key) -> int | None:
-        """The number of the one paragraph in a box, a note or a caption of the section that holds the text."""
-        return self._only(self._loose.get(section, ()), printed)
+    def loose(self, section: int, printed: Key, done: int | None) -> int | None:
+        """The number of the one paragraph in a box, a note or a caption of the section that holds the text, or of the
+        one that reads so when several hold it. done is a paragraph that is printed to its end already."""
+        among = [index for index in self._loose.get(section, ()) if index + 1 != done]
+        return self._only(among, printed) or self._only(
+            [index for index in among if is_whole(printed, self._key(index))], printed
+        )
 
     def continues(self, number: int, printed: Key) -> bool:
         """Whether the text can also be part of the paragraph the line before it belongs to."""
@@ -172,13 +203,23 @@ def map_hwp(name: str, paragraphs: Sequence[Paragraph], sections: Sequence[int],
     marks: list[Mark] = []
     missed = 0
     for page, (section, raw) in enumerate(zip(sections, trees, strict=True), 1):
-        before: int | None = None  # the paragraph of the line above, when neither line names its place
+        # the paragraph of the line above and how far it is printed, when neither line names its place
+        before: tuple[int, int] | None = None
         for line in _hwp_lines(page, _load(raw)):
             printed = key_of(line.printed.text)
-            number = _number(places, section, line, printed)
-            if number is None and line.place is None and before is not None and places.continues(before, printed):
-                number = before
-            before = number if line.place is None else None
+            follows = before if line.place is None else None
+            number = reached = None
+            if follows is not None and (reached := places.reached(follows[0], printed, follows[1])) is not None:
+                number = follows[0]
+            if number is None:
+                done = follows[0] if follows is not None and places.printed_out(*follows) else None
+                number = _number(places, section, line, printed, done)
+            if number is None and follows is not None and places.continues(follows[0], printed):
+                number, reached = follows
+            if number is None or line.place is not None:
+                before = None
+            else:
+                before = number, places.reached(number, printed) or 0 if reached is None else reached
             if number is None:
                 missed += 1
             else:
@@ -193,14 +234,14 @@ class _Line(NamedTuple):
     place: Place | None
 
 
-def _number(places: HwpPlaces, section: int, line: _Line, printed: Key) -> int | None:
+def _number(places: HwpPlaces, section: int, line: _Line, printed: Key, done: int | None) -> int | None:
     """The number of the paragraph a printed line belongs to. A section can end in the middle of a page, so the next
-    one is asked too."""
+    one is asked too. done: see HwpPlaces.loose."""
     for near in (section, section + 1):
         if line.place is not None:
             number = places.at(Place(near, line.place.para, line.place.inside), printed)
         else:
-            number = places.loose(near, printed)
+            number = places.loose(near, printed, done)
         if number is not None:
             return number
     return None
@@ -307,7 +348,7 @@ def _bbox(node: Mapping[str, object]) -> Rect:
 
 
 class ColouredPiece(NamedTuple):
-    """A printed piece of the marked copy and the number its colour spells."""
+    """A printed piece of the marked copy and the paragraph its colour names, 0 for none."""
 
     printed: Printed
     number: int
@@ -336,7 +377,7 @@ def coloured_pieces(raw: bytes) -> tuple[int, list[ColouredPiece]]:
             if width <= 0 or height <= 0:
                 raise ValueError("pdftohtml gave a page without a size")
         elif found["font"] is not None:
-            colours[found["font"]] = int(found["colour"], 16)
+            colours[found["font"]] = number_of(int(found["colour"], 16)) or 0
         elif page:
             text = html.unescape(_TAG.sub("", found["text"]))
             box = (float(found["left"]), float(found["top"]), float(found["width"]), float(found["height"]))
@@ -349,8 +390,8 @@ def coloured_pieces(raw: bytes) -> tuple[int, list[ColouredPiece]]:
 
 
 def map_word(name: str, texts: Sequence[str], pieces: Iterable[ColouredPiece]) -> MapResult:
-    """The line map of the Word file `name` from the pieces of its marked copy. A colour that is no paragraph's number
-    belongs to a header, a footer or a chart and counts as nothing."""
+    """The line map of the Word file `name` from the pieces of its marked copy. A piece without a paragraph belongs to a
+    header, a footer, a chart or a list's number and counts as nothing."""
     keys: dict[int, Key] = {}
     marks: list[Mark] = []
     found = missed = 0

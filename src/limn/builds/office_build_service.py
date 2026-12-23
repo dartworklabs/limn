@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shutil
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
@@ -43,6 +44,12 @@ def draw_office(kind: OfficeKind, name: str, home: Path, out: Path, root: Path, 
                 return _Drawing(kind, name, home, tools, out, root / name, seconds).run()
     except (OSError, ValueError, RecursionError) as error:  # ValueError: Unreadable among others
         return CompilerRun("", CompilerFailed(str(error)))
+
+
+def page_order(name: str) -> tuple[int, str]:
+    """What puts the files rhwp wrote for the pages (document_001.svg) in the order of the pages, as make.sh does."""
+    digits = re.search(r"(\d+)\.\w+\Z", name, re.ASCII)
+    return int(digits[1]) if digits else 0, name
 
 
 def _files(folder: Path) -> list[Path]:
@@ -125,7 +132,9 @@ class _Drawing:
     def _hwp_map(self, paragraphs: Sequence[Paragraph]) -> tuple[int, MapResult]:
         """The pages rhwp laid out and the map of their lines."""
         sections = page_sections(self._output("layout.json"))
-        names = sorted(entry.name for entry in os.scandir(self._work / "tree") if entry.name.endswith(".json"))
+        # rhwp numbers its files, and a number of four digits sorts before one of three
+        found = [entry.name for entry in os.scandir(self._work / "tree") if entry.name.endswith(".json")]
+        names = sorted(found, key=page_order)
         if len(names) != len(sections) or len(names) > PAGES_LIMIT:
             raise ValueError("rhwp gave %d pages and %d layouts" % (len(sections), len(names)))
         trees = (self._output("tree/" + name) for name in names)
@@ -157,7 +166,10 @@ class _Drawing:
                 shutil.copyfile(page, have / page.name)
 
     def _keep_pages(self) -> None:
-        """Keep this build's page PDFs in place of the last one's. A failure costs the next build time only."""
+        """Keep this build's page PDFs in place of the last one's. A failure costs the next build time only. A link a
+        drawing tool left in the folder's place is not kept: the next build would copy what it leads to."""
+        if (self._work / "pages").is_symlink():
+            return
         kept = self._kept()
         fresh = kept.parent.with_name(".%s.new" % KEPT_PAGES)
         try:

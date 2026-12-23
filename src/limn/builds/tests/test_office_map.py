@@ -25,6 +25,7 @@ from limn.builds.office_parse import (
     page_sections,
 )
 from limn.builds.typst_parse import Mark
+from limn.platform.docx_colours import colour_of
 from limn.platform.paragraphs import read_paragraphs
 
 from helpers_office import Footnote, Para, Table, TextBox, hwp
@@ -169,6 +170,43 @@ def test_the_next_line_of_a_box_follows_the_line_before_it():
     assert (placed(apart), apart.missed) == ([(1, 2), (1, 1)], 1)
 
 
+def test_a_note_that_is_printed_to_its_end_gets_no_more_lines():
+    """The next note can say what the one before it says somewhere."""
+    notes = [Para(("본문",), (Footnote(["같은 책, 12쪽"]), Footnote(["같은 책"])))]
+    result, _ = mapped([notes], page(node("Footnote", line("1) 같은 책, 12쪽", y=900), line("2) 같은 책", y=920))))
+    assert (placed(result), result.missed) == ([(1, 2), (1, 3)], 0)
+
+
+def test_a_note_goes_on_only_where_its_last_line_ended():
+    """A line that repeats words from earlier in the note is the next note."""
+    long = "같은 책을 보라. 그 밖의 문헌은 부록에 있다."
+    notes = [Para(("본문",), (Footnote([long]), Footnote(["같은 책을 보라."])))]
+    first, second = "같은 책을 보라. 그 밖의", "문헌은 부록에 있다."
+    result, _ = mapped([notes], page(node("Footnote", line(first), line(second), line("같은 책을 보라."))))
+    assert placed(result) == [(1, 2), (1, 2), (1, 3)]
+
+
+def test_a_line_that_two_notes_hold_belongs_to_the_one_that_is_not_printed_yet():
+    """The note above has nothing left to print."""
+    notes = [Para(("본문",), (Footnote(["같은 책을 보라."]), Footnote(["같은 책을 보라. 그리고 더 있다."])))]
+    result, _ = mapped([notes], page(node("Footnote", line("같은 책을 보라."), line("2) 같은 책을"))))
+    assert placed(result) == [(1, 2), (1, 3)]
+
+
+def test_a_note_that_goes_on_from_the_page_before_keeps_its_lines():
+    """Its first line here can repeat words from its beginning, so how far it is printed is not known."""
+    notes = [Para(("본문",), (Footnote(["반복 말. 하나. 반복 말. 둘째 글"]), Footnote(["둘째 글도 있다."])))]
+    result, _ = mapped([notes], page(node("Footnote", line("반복 말."), line("둘째 글"))))
+    assert placed(result) == [(1, 2), (1, 2)]
+
+
+def test_two_notes_that_read_the_same_are_told_apart_by_nothing():
+    """A miss is better than a guess."""
+    notes = [Para(("본문",), (Footnote(["같은 책"]), Footnote(["같은 책"])))]
+    result, _ = mapped([notes], page(node("Footnote", line("같은 책"))))
+    assert (result.marks, result.missed) == ([], 1)
+
+
 def test_only_neighbouring_lines_without_a_place_follow_each_other():
     """A line that names its place is judged by that place, and it lends its paragraph to no line after it."""
     body = [Para(("본문 글이다.",), (TextBox(["길게 이어지는 글이다."]), TextBox(["다른 글이다."])))]
@@ -282,8 +320,12 @@ def piece(text, font, *, top=100, left=80, width=100, height=20):
 
 
 def printed_xml(*pages, fonts=(1, 2, 3)):
-    """What pdftohtml writes for these pages; font n has the colour of paragraph fonts[n]."""
-    specs = "".join('<fontspec id="%d" size="10" family="x" color="#%06x"/>\n' % x for x in enumerate(fonts))
+    """What pdftohtml writes for these pages; font n has the colour of paragraph fonts[n], or the colour fonts[n] says."""
+    specs = "".join(
+        '<fontspec id="%d" size="10" family="x" color="%s"/>\n'
+        % (n, colour if isinstance(colour, str) else "#%06x" % colour_of(colour))
+        for n, colour in enumerate(fonts)
+    )
     sheets = [
         '<page number="%d" position="absolute" top="0" left="0" height="1000" width="800">\n%s%s\n</page>'
         % (n, specs if n == 1 else "", "\n".join(body))
@@ -340,7 +382,11 @@ def test_neighbours_of_two_paragraphs_are_not_joined():
 
 def test_a_colour_that_is_no_paragraph_counts_as_nothing_and_a_wrong_text_as_missed():
     """Headers and charts keep colours of their own; a colour that names a paragraph without the text is a miss."""
-    result = word(["하나", "둘"], [piece("머리글", 2), piece("검정", 3), piece("하나", 1)], fonts=(1, 2, 3, 0))
+    result = word(
+        ["하나", "둘"],
+        [piece("머리글", 2), piece("검정", 3), piece("둘", 4), piece("하나", 1)],
+        fonts=(1, 2, 3, "#000000", "#%06x" % (colour_of(2) ^ 1)),
+    )
     assert (result.marks, result.found, result.missed) == ([], 0, 1)
 
 

@@ -3,6 +3,7 @@
 import contextlib
 import io
 import struct
+import time
 import tracemalloc
 import zipfile
 import zlib
@@ -12,7 +13,8 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from limn.platform import paragraph_parts as parts, zip_parts
-from limn.platform.docx_marking import NO_PARAGRAPH, marked_copy
+from limn.platform.docx_colours import NO_PARAGRAPH, colour_of, number_of
+from limn.platform.docx_marking import marked_copy
 from limn.platform.docx_text import read_parts
 from limn.platform.hwp_text import record_text
 from limn.platform.paragraph_parts import Box, Cell, Inside, Note, Place, Unreadable
@@ -130,6 +132,29 @@ def replaced(raw: bytes, name: str, old: bytes, new: bytes) -> bytes:
     return zipped(entries)
 
 
+def test_a_symbol_that_is_half_a_character_reads_as_nothing() -> None:
+    """Text with a lone surrogate could be written nowhere."""
+    start = b'<w:t xml:space="preserve">x</w:t>'
+    symbols = b'<w:sym w:font="A" w:char="D800"/><w:sym w:font="A" w:char="00B1"/><w:sym w:font="A" w:char="zz"/>'
+    assert paragraph_lines("a.docx", replaced(docx("x"), "word/document.xml", start, symbols)) == ["\xb1"]
+
+
+@pytest.mark.parametrize("name", ["a.hwpx", "a.docx"])
+def test_text_in_many_pieces_takes_no_more_than_its_length(name: str) -> None:
+    """The XML reader hands over every entity by itself, so a small file can hold very many."""
+
+    def seconds(count: int) -> float:
+        """How long the reader works on a text with so many entities."""
+        entry = {"a.hwpx": "Contents/section0.xml", "a.docx": "word/document.xml"}[name]
+        raw = replaced(write(name, ["글"]), entry, "글".encode(), "가&amp;".encode() * count)
+        began = time.process_time()
+        assert read_paragraphs(name, raw)[0].text == "가&" * count
+        return time.process_time() - began
+
+    small, large = (min(seconds(count) for _ in range(2)) for count in (25_000, 200_000))
+    assert large < small * 24  # eight times the text: 8 when it grows with the length, 64 with its square
+
+
 class TestRefusals:
     """A document that cannot be read is refused with the reason, never read as an empty one."""
 
@@ -227,6 +252,15 @@ class TestRefusals:
         with pytest.raises(Unreadable, match="deep"):
             read_paragraphs("a.hwpx", raw)
 
+    @pytest.mark.parametrize("name", ["a.hwpx", "a.docx"])
+    def test_an_entry_of_too_many_tags(self, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Empty elements are neither text nor paragraphs, but take their time."""
+        raw = write(name, ["글"])
+        read_paragraphs(name, raw)
+        monkeypatch.setattr(zip_parts, "EVENT_LIMIT", 3)
+        with pytest.raises(Unreadable, match="parts"):
+            read_paragraphs(name, raw + b"")
+
     @pytest.mark.parametrize("name", ["a.hwp", "a.hwpx", "a.docx"])
     def test_the_limits_on_text_paragraphs_and_nesting(self, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
         """Each limit refuses the document one step past it and not at it."""
@@ -306,7 +340,36 @@ class TestMarkedCopy:
             for paragraph in paragraphs
         ]
         assert [len(found) for found in colours] == [4, 1, 2, 1]
-        assert [set(found) for found in colours] == [{b'<w:color w:val="%06X"/>' % n} for n in (1, 2, 3, 4)]
+        assert [set(found) for found in colours] == [{b'<w:color w:val="%06X"/>' % colour_of(n)} for n in (1, 2, 3, 4)]
+
+    def test_tracked_insertions_print_as_ordinary_text(self) -> None:
+        """LibreOffice prints them in the colour of their author, whatever colour the text has."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        body = "<w:p><w:pPr><w:rPr><w:ins w:id='1' w:author='A'/></w:rPr></w:pPr>"
+        body += "<w:ins w:id='2' w:author='a > b'><w:r><w:t>가</w:t></w:r></w:ins>"
+        body += '<w:moveTo w:id="3"><w:r><w:t>나</w:t></w:r></w:moveTo ><w:r><w:t>다</w:t></w:r></w:p>'
+        raw = replaced(docx("x"), "word/document.xml", start, body.encode())
+        copy = marked_copy(raw)
+        assert paragraph_lines("a.docx", copy) == ["가나다"]
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = archive.read("word/document.xml").decode()
+        assert main.count("<w:ins ") == 1 and "<w:ins w:id='1' w:author='A'/>" in main
+        assert "</w:ins" not in main and "moveTo" not in main
+        assert main.count('w:val="%06X"' % colour_of(1)) == 3
+
+    def test_every_number_has_a_colour_and_the_usual_colours_have_no_number(self) -> None:
+        """A list's number or a chart in a colour of the author's must not name a paragraph."""
+        for number in (*range(1, 3000), parts.PARAGRAPH_LIMIT):
+            assert number_of(colour_of(number)) == number and colour_of(number) <= 0xFFFFFF
+        assert len({colour_of(number) for number in range(1, 3000)}) == 2999
+        levels = (0x00, 0x33, 0x66, 0x80, 0x99, 0xC0, 0xCC, 0xFF)
+        usual = {r << 16 | g << 8 | b for r in levels for g in levels for b in levels}
+        usual |= {grey * 0x010101 for grey in range(256)}
+        usual |= {0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x2F5496, 0x1F3763, 0x44546A}
+        usual |= {0x0F4761, 0x156082, 0xE97132, 0x196B24, 0x0F9ED5, 0xA02B93, 0x4EA72E, 0x467886, 0x96607D, 0x0E2841}
+        usual |= {0x1F497D, 0x4F81BD, 0xC0504D, 0x9BBB59, 0x8064A2, 0x4BACC6, 0xF79646, 0x365F91, 0x243F60, 0x0070C0}
+        assert {"%06X" % colour for colour in usual if number_of(colour)} == set()
+        assert number_of(NO_PARAGRAPH) is None
 
     def test_a_page_header_has_the_colour_of_no_paragraph(self) -> None:
         """Its text is on every page and belongs to no number."""

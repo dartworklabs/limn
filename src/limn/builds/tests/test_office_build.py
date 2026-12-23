@@ -5,7 +5,10 @@ The tools stand in as an object that writes what make.sh leaves; test_office_con
 Run: uv run pytest -q src/limn/builds/tests/test_office_build.py
 """
 
+import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,6 +16,7 @@ import pytest
 from limn.builds import office_build_service as service, typst_parse
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, Produced
 from limn.builds.office_container_service import NoOfficeTools, OnHost
+from limn.platform.docx_colours import colour_of
 
 from helpers_office import docx, hwp
 
@@ -59,9 +63,9 @@ def hwp_files(*pages, pdf=b"%PDF-1.7 pages"):
 
 MARKED = (
     b'<page number="1" position="absolute" top="0" left="0" height="1000" width="800">'
-    b'<fontspec id="0" size="10" family="x" color="#000002"/>'
+    b'<fontspec id="0" size="10" family="x" color="#%06x"/>'
     b'<text top="100" left="80" width="100" height="20" font="0">\xeb\x91\x98</text></page>'
-)
+) % colour_of(2)
 WORD_FILES = {"document.pdf": b"%PDF-1.7 clean", "marked.xml": MARKED}
 
 
@@ -214,6 +218,69 @@ def test_without_tools_the_build_says_what_to_do(draw):
     assert draw(NoOfficeTools("`limn para setup`을 실행하세요"), hwp(["하나"])).made == CompilerFailed(
         "`limn para setup`을 실행하세요"
     )
+
+
+def test_the_layouts_are_read_in_the_order_of_their_page_numbers(draw):
+    """rhwp writes three digits, and more from page 1000 on, which a listing puts elsewhere."""
+    files = hwp_files(layout((0, "하나")), layout((1, "둘")), layout((2, "셋")))
+    for number, name in enumerate(("101", "999", "1000")):
+        files["tree/a_%s.json" % name] = files.pop("tree/%04d.json" % number)
+    assert marks(draw(Tools(files), hwp(["하나", "둘", "셋"])).made) == [
+        ("a.hwp", 1, 1),
+        ("a.hwp", 2, 2),
+        ("a.hwp", 3, 3),
+    ]
+
+
+FAKE_RHWP = """#!/bin/sh
+case $1 in
+export-svg) for n in %s; do echo "drawing $n" > "svg/document_$n.svg"; done;;
+dump-pages) echo '{}';;
+export-pdf) echo "page $4" > "$6";;
+esac
+"""
+
+
+def test_the_pages_are_drawn_and_joined_in_the_order_of_their_numbers(tmp_path):
+    """The script puts page 1000 behind page 999, and takes a page drawn before from where it lies."""
+    tools, work = tmp_path / "bin", tmp_path / "work"
+    tools.mkdir()
+    work.mkdir()
+    for name, text in (("rhwp", FAKE_RHWP % "101 999 1000"), ("pdfunite", "#!/bin/sh\ncat $1 $2 $3 > $4\n")):
+        (tools / name).write_text(text)
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "PATH": "%s:%s" % (tools, os.environ["PATH"])}
+    script = Path(service.__file__).parent / "office_image" / "make.sh"
+    subprocess.run(["sh", script, "hwp", work, "60"], env=env, check=True, timeout=60)
+    assert (work / "document.pdf").read_text() == "page 0\npage 1\npage 2\n"
+    kept = {
+        name: (work / "pages" / ("%s.pdf" % hashlib.sha256(b"drawing %s\n" % name).hexdigest())).read_text()
+        for name in (b"101", b"999", b"1000")
+    }
+    assert kept == {b"101": "page 0\n", b"999": "page 1\n", b"1000": "page 2\n"}  # the next build takes them by drawing
+
+
+def test_a_link_in_place_of_the_pages_is_not_kept(draw, tmp_path):
+    """The next build would copy what it leads to into the folder the tools see."""
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / ("%064x.pdf" % 5)).write_bytes(b"secret")
+
+    class Linking(Tools):
+        """Tools that leave a link where the drawn pages belong."""
+
+        def run(self, script, arguments, folder: Path, seconds):
+            """Leave the files, then put the link in the place of the pages."""
+            done = super().run(script, arguments, folder, seconds)
+            (folder / "pages").rename(folder / "moved")
+            (folder / "pages").symlink_to(secret)
+            return done
+
+    files = hwp_files(layout((0, "하나")))
+    draw(Linking(files), hwp(["하나"]))
+    after = Tools(files)
+    draw(after, hwp(["하나"]))
+    assert [name for name in after.seen[0] if name.startswith("have/")] == []
 
 
 def test_a_link_a_tool_left_is_not_followed(draw, tmp_path, monkeypatch):

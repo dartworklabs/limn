@@ -75,7 +75,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 **HWP.** rhwp가 쪽마다 SVG와 배치 정보를 낸다. SVG가 앞 빌드와 같은 쪽은 `<문서 상태 폴더>/drawn/`에 남긴 PDF를 쓰고, 달라진 쪽만 여섯씩 함께 그린 뒤 합친다. 도구나 `fonts/`가 바뀌면 모두 다시 그린다. 배치 정보에는 표, 칸, 글상자의 자리가 있어서 글이 같은 두 문단도 가려낸다.
 
-**Word.** LibreOffice가 문서를 두 번 그린다. 하나는 화면에 쓰고, 다른 하나는 문단마다 다른 글자색을 입힌 사본이다([`docx_marking.py`](../../src/limn/platform/docx_marking.py)). `pdftohtml`이 알려 준 색이 문단 번호가 된다. 두 PDF의 쪽 수가 다르면 빌드가 실패한다.
+**Word.** LibreOffice가 문서를 두 번 그린다. 하나는 화면에 쓰고, 다른 하나는 문단마다 다른 글자색을 입힌 사본이다([`docx_marking.py`](../../src/limn/platform/docx_marking.py)). `pdftohtml`이 알려 준 색이 문단 번호가 된다. 색에는 번호와 검산값이 함께 들어 있어, 목록 번호나 차트에 남은 저자의 색은 문단으로 읽지 않는다([`docx_colours.py`](../../src/limn/platform/docx_colours.py)). 변경 추적으로 넣은 글은 LibreOffice가 작성자의 색으로 찍으므로 사본에서는 보통 글로 바꾼다. 두 PDF의 쪽 수가 다르면 빌드가 실패한다.
 
 **맞지 않을 때.** 문단을 찾지 못한 글줄이 다섯을 넘고 전체의 5%도 넘으면 빌드가 실패한다. 하나도 찾지 못해도 실패한다. 읽을 수 없는 문서도 빈 문서로 치지 않고 이유를 알리며 실패한다. 그동안 핀은 자리를 지킨다. 암호가 걸린 문서, 배포용 문서, DTD가 있는 XML은 받지 않는다.
 
@@ -85,8 +85,9 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 | 압축을 푼 본문 | 64 MiB |
 | 문단의 글 | 4 MiB, 20만 문단 |
 | 표와 글상자의 중첩 | 32단계 |
+| XML 파일 하나의 태그와 글 조각 | 600만 |
 
-값은 [`paragraph_parts.py`](../../src/limn/platform/paragraph_parts.py)에 있다.
+값은 [`paragraph_parts.py`](../../src/limn/platform/paragraph_parts.py)와 [`zip_parts.py`](../../src/limn/platform/zip_parts.py)에 있다.
 
 **글꼴.** 문서 옆의 `fonts/` 폴더를 먼저 찾는다. 한컴과 Microsoft의 글꼴은 배포할 수 없어 이미지에는 나눔·Noto와 치수가 같은 대체 글꼴만 있다. 그래서 줄바꿈과 쪽 나눔이 한글이나 Word와 다를 수 있다.
 
@@ -94,7 +95,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 - 옛 `.doc`는 받지 않는다. Word나 LibreOffice에서 `.docx`로 저장한다.
 - 변경사항 화면과 변경 비교 PDF가 없다.
-- 그림, 도형, 머리말, 꼬리말을 드래그하면 영역 핀이 된다.
+- 그림, 도형, 머리말, 꼬리말을 드래그하면 영역 핀이 된다. HWP에서 글이 똑같은 각주나 글상자가 둘 이상이면 어느 것인지 가릴 수 없어 역시 영역 핀이 된다.
 
 ## 신뢰 가정 — 원고 저장소는 믿는 코드다
 
