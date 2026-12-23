@@ -200,6 +200,29 @@ def test_a_note_that_goes_on_from_the_page_before_keeps_its_lines():
     assert placed(result) == [(1, 2), (1, 2)]
 
 
+def test_notes_that_repeat_a_part_of_the_one_above_are_not_given_to_it():
+    """The one above is printed to its end, and the two below read the same."""
+    notes = [Para(("본문",), (Footnote(["김철수, 위의 책, 12쪽"]), Footnote(["위의 책"]), Footnote(["위의 책"])))]
+    printed = [line("1) 김철수, 위의 책, 12쪽"), line("2) 위의 책"), line("3) 위의 책")]
+    result, _ = mapped([notes], page(node("Footnote", *printed)))
+    assert (placed(result), result.missed) == ([(1, 2)], 2)
+
+
+def test_a_line_that_ends_in_the_text_of_another_box_is_not_that_box():
+    """What stands in front of a paragraph's whole text must look as a label does."""
+    body = [Para(("본문",), (TextBox(["자료 분석 보고서작성"]), TextBox(["분석"])))]
+    result, _ = mapped([body], page(node("TextBox", line("자료 분석"))))
+    assert (result.marks, result.missed) == ([], 1)
+
+
+def test_a_line_of_dots_belongs_to_the_line_above():
+    """It has no letters, so the letters cannot say that the paragraph above is printed to its end."""
+    body = [Para(("본문",), (TextBox(["서명 ........"]), TextBox(["성명 ........"])))]
+    boxes = [node("TextBox", line(word), line("....")) for word in ("서명", "성명")]
+    result, _ = mapped([body], page(*boxes))
+    assert placed(result) == [(1, 2), (1, 2), (1, 3), (1, 3)]
+
+
 def test_two_notes_that_read_the_same_are_told_apart_by_nothing():
     """A miss is better than a guess."""
     notes = [Para(("본문",), (Footnote(["같은 책"]), Footnote(["같은 책"])))]

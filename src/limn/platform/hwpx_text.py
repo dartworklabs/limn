@@ -3,6 +3,7 @@
 import re
 from collections.abc import Mapping
 
+from limn.platform.open_fields import OpenFields
 from limn.platform.paragraph_parts import Box, Caption, Cell, Margin, Meter, Note, Paragraph, Unreadable
 from limn.platform.xml_paragraphs import Fixed, Row, Run, Written, XmlParagraph
 from limn.platform.zip_parts import Package, past, walk
@@ -11,7 +12,7 @@ SECTION_RE = re.compile(r"Contents/section(\d{1,5})\.xml")
 SPACES = ("tab", "lineBreak", "nbSpace", "fwSpace")
 TRACKED = {"insertBegin": 1, "deleteBegin": 1, "insertEnd": -1, "deleteEnd": -1}
 # Fields whose text the author wrote. The text of any other field is computed or has a meaning of its own.
-AUTHORS_FIELDS = ("HYPERLINK", "BOOKMARK", "MEMO")
+AUTHORS_FIELDS = ("CLICK_HERE", "HYPERLINK", "BOOKMARK", "MEMO")
 
 
 def read_hwpx(raw: bytes) -> list[Paragraph]:
@@ -57,7 +58,7 @@ class _Section:
         self._words: list[str] | None = None  # the characters gathered since the last tag inside a text element
         self._arriving: Meter = Meter()  # stops text that is too long before it is put together
         self._tracked: int = 0  # tracked changes open here; they and fields can run over many paragraphs
-        self._fields: list[bool] = []  # for each open field, whether its text is not the author's
+        self._fields: OpenFields[str | None] = OpenFields()
         self._from: int = 0
         self._text_tag: int = 0
 
@@ -96,13 +97,13 @@ class _Section:
         """Note where a field or a tracked change begins or ends."""
         self._tracked = max(0, self._tracked + TRACKED.get(own, 0))
         if own == "fieldBegin":
-            self._fields.append(values.get("type") not in AUTHORS_FIELDS)
-        elif own == "fieldEnd" and self._fields:
-            self._fields.pop()
+            self._fields.begin(values.get("id"), values.get("type") not in AUTHORS_FIELDS)
+        elif own == "fieldEnd":
+            self._fields.end(values.get("beginIDRef"))
 
     def _guarded(self) -> bool:
         """Whether text here belongs to a field or a tracked change."""
-        return self._tracked > 0 or any(self._fields)
+        return self._tracked > 0 or self._fields.computed
 
     def _sublist(self, parent: str, held: XmlParagraph) -> None:
         """Begin a row of paragraphs in the control the walk is in."""

@@ -7,6 +7,7 @@ tracked insertion does, and an edit leaves it alone, as it does the result of a 
 
 import posixpath
 from collections.abc import Mapping
+from string import hexdigits
 
 from limn.platform.paragraph_parts import Box, Cell, Meter, Note, Paragraph, Unreadable
 from limn.platform.xml_paragraphs import Fixed, Row, Run, Written, XmlParagraph
@@ -30,6 +31,8 @@ HOLDERS = (
     "customXml",
     "sdtContent",
     "fldSimple",
+    "bdo",
+    "dir",
 )  # of what is printed
 NOTE_PARTS = ("footnotes", "endnotes")
 
@@ -273,9 +276,6 @@ def _reads_as(own: str, values: Mapping[str, str]) -> str:
         return "-"
     if own == "sym":
         code = values.get("char", "")
-        try:
-            sign = int(code, 16) if len(code) == 4 else 0xD800
-        except ValueError:
-            return ""
+        sign = int(code, 16) if len(code) == 4 and set(code) <= set(hexdigits) else 0xD800
         return "" if 0xD800 <= sign < 0xE000 else chr(sign)
     return ""

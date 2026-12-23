@@ -9,6 +9,7 @@ Run: uv run pytest -q src/limn/paragraph_edit/tests/test_document_edit.py
 
 import struct
 import zipfile
+import zlib
 from io import BytesIO
 
 import pytest
@@ -30,7 +31,7 @@ from limn.platform.ole import Ole
 from limn.platform.paragraph_parts import Unreadable
 from limn.platform.paragraphs import read_paragraphs
 
-from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, hwpx_paragraph
+from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, hwpx_paragraph, ole, record
 
 KINDS = {".hwp": hwp, ".hwpx": hwpx, ".docx": lambda body: docx(*body)}
 KIND = pytest.mark.parametrize("suffix", KINDS)
@@ -162,8 +163,6 @@ def section(raw):
 
 def hwp_with(shapes, text="가나다라마", ranges=()):
     """A .hwp file whose one paragraph has these character shapes [(first unit, shape)], lines and marked ranges."""
-    from helpers_office import ole, record
-
     units = (text + "\r").encode("utf-16-le")
     header = struct.pack("<IIHBBHHHI", len(units) // 2 | 1 << 31, 0, 7, 3, 1, len(shapes), len(ranges), 2, 99) + b"\0\0"
     body = record(66, 0, header) + record(67, 1, units)
@@ -496,15 +495,25 @@ def hwp_field(name):
     return "\3%s\0\0\0\0\3" % name.encode()[::-1].decode("utf-16-le")
 
 
-HWP_END = "\4\0\0\0\0\0\0\4"
+def hwp_end(name):
+    """The units that end a field of this kind: the word processor keeps the last three letters of the name."""
+    return "\4%s\0\0\0\0\4" % ("\0" + name[1:]).encode()[::-1].decode("utf-16-le")
 
 
-def hwpx_field(kind):
+HWP_END = "\4\0\0\0\0\0\0\4"  # an end without a name ends the last field
+
+
+def hwpx_field(kind, number=1):
     """The XML that begins a field of this kind between two texts of a .hwpx run."""
-    return '</hp:t><hp:ctrl><hp:fieldBegin id="1" type="%s"/></hp:ctrl><hp:t>' % kind
+    return '</hp:t><hp:ctrl><hp:fieldBegin id="%d" type="%s"/></hp:ctrl><hp:t>' % (number, kind)
 
 
-HWPX_END = '</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="1"/></hp:ctrl><hp:t>'
+def hwpx_end(number):
+    """The XML that ends the field with this number."""
+    return '</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="%d"/></hp:ctrl><hp:t>' % number
+
+
+HWPX_END = hwpx_end(1)
 
 
 def in_hwpx(*texts):
@@ -523,9 +532,9 @@ WORD_FIELD = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>X</
 WORD_FIELD += '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
 WORD_END = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
 GUARDED = {
-    "field.hwp": hwp_with([(0, 1)], "앞" + hwp_field("%clk") + "안" + HWP_END + "뒤"),
+    "field.hwp": hwp_with([(0, 1)], "앞" + hwp_field("%xrf") + "안" + HWP_END + "뒤"),
     "deletion.hwp": hwp_with([(0, 1)], "앞" + hwp_field("%%*d") + "안" + HWP_END + "뒤"),
-    "field.hwpx": in_hwpx("앞" + hwpx_field("CLICK_HERE") + "안" + HWPX_END + "뒤"),
+    "field.hwpx": in_hwpx("앞" + hwpx_field("CROSSREF") + "안" + HWPX_END + "뒤"),
     "deletion.hwpx": in_hwpx('앞<hp:deleteBegin Id="1" TcId="1"/>안<hp:deleteEnd Id="1" TcId="1"/>뒤'),
     "insertion.hwpx": in_hwpx('앞<hp:insertBegin Id="1" TcId="1"/>안<hp:insertEnd Id="1" TcId="1"/>뒤'),
     "field.docx": in_word("{앞}" + WORD_FIELD + "{안}" + WORD_END + "{뒤}"),
@@ -571,25 +580,27 @@ def test_a_paragraph_with_a_field_or_a_tracked_change_is_not_deleted(name):
     ("name", "raw"),
     [
         ("a.hwp", hwp_with([(0, 1)], "앞" + hwp_field("%hlk") + "안" + HWP_END + "뒤")),
+        ("a.hwp", hwp_with([(0, 1)], "앞" + hwp_field("%clk") + "안" + HWP_END + "뒤")),
         ("a.hwpx", in_hwpx("앞" + hwpx_field("HYPERLINK") + "안" + HWPX_END + "뒤")),
+        ("a.hwpx", in_hwpx("앞" + hwpx_field("CLICK_HERE") + "안" + HWPX_END + "뒤")),
     ],
 )
-def test_the_words_of_a_link_can_be_changed(name, raw):
-    """The author wrote them; where the link leads is kept elsewhere."""
+def test_the_words_of_a_link_or_a_form_field_can_be_changed(name, raw):
+    """The author wrote them. Whole official documents are typed into one form field."""
     new, _ = changed(name, raw, SetWording(1, "앞안뒤", "앞밖뒤"))
     assert texts(name, new) == ["앞밖뒤"]
 
 
 def test_a_hwp_field_at_the_beginning_stays_behind_new_words():
     """There is no character before it that says where they go."""
-    raw = hwp_with([(0, 1)], hwp_field("%clk") + "안" + HWP_END)
+    raw = hwp_with([(0, 1)], hwp_field("%xrf") + "안" + HWP_END)
     new, _ = changed("a.hwp", raw, SetWording(1, "안", "글안"))
-    assert section(new)[1][2].decode("utf-16-le") == "글" + hwp_field("%clk") + "안" + HWP_END + "\r"
+    assert section(new)[1][2].decode("utf-16-le") == "글" + hwp_field("%xrf") + "안" + HWP_END + "\r"
 
 
 OVER = {
-    "a.hwp": hwp(["하나" + hwp_field("%clk"), "둘", HWP_END + "셋", "넷"]),
-    "a.hwpx": in_hwpx("하나" + hwpx_field("CLICK_HERE"), "둘", HWPX_END + "셋", "넷"),
+    "a.hwp": hwp(["하나" + hwp_field("%xrf"), "둘", HWP_END + "셋", "넷"]),
+    "a.hwpx": in_hwpx("하나" + hwpx_field("CROSSREF"), "둘", HWPX_END + "셋", "넷"),
     "b.hwpx": in_hwpx('하나<hp:deleteBegin Id="1" TcId="1"/>', "둘", '<hp:deleteEnd Id="1" TcId="1"/>셋', "넷"),
     "a.docx": in_word("{하나}" + WORD_FIELD, "{둘}", WORD_END + "{셋}", "{넷}"),
 }
@@ -617,9 +628,69 @@ def test_a_field_or_a_tracked_change_can_run_over_paragraphs(name, edit, possibl
     assert isinstance(made := edited(name, OVER[name], edit), tuple) is possible, made
 
 
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("a.hwp", hwp_with([(0, 1)], hwp_field("%bmk") + hwp_field("%xrf") + hwp_end("%bmk") + "안" + hwp_end("%xrf"))),
+        ("a.hwpx", in_hwpx(hwpx_field("BOOKMARK") + hwpx_field("CROSSREF", 2) + HWPX_END + "안" + hwpx_end(2))),
+    ],
+)
+def test_fields_that_overlap_are_told_apart(name, raw):
+    """The bookmark's end does not end the reference that began inside it."""
+    assert isinstance(edited(name, raw, SetWording(1, "안", "X")), CannotChange)
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("a.hwp", hwp(["앞" + hwp_field("%xrf"), "", HWP_END + "뒤", ""])),
+        ("a.hwpx", in_hwpx("앞" + hwpx_field("CROSSREF"), "", HWPX_END + "뒤", "")),
+    ],
+)
+def test_an_empty_paragraph_inside_a_field_stays_empty(name, raw):
+    """It has no character that could say where it is."""
+    assert isinstance(edited(name, raw, SetWording(2, "", "글")), CannotChange)
+    assert texts(name, changed(name, raw, SetWording(4, "", "글"))[0]) == ["앞", "", "뒤", "글"]
+
+
+def test_a_hwp_table_is_inside_a_field_when_it_is_anchored_there():
+    """The text of the paragraph that holds it, end of the field included, stands before the cells in the file."""
+
+    def table(text):
+        """The records of a table of one cell."""
+        cell = record(72, 2, struct.pack("<IIHH", 1, 0, 0, 0)) + record(66, 2, b"\0" * 24)
+        return (
+            record(71, 1, b" lbt") + record(77, 2, b"\0" * 8) + cell + record(67, 3, (text + "\r").encode("utf-16-le"))
+        )
+
+    anchor = "\x0b" + "\0" * 6 + "\x0b"
+    text = anchor + hwp_field("%xrf") + anchor + HWP_END + anchor + "글\r"
+    body = record(66, 0, b"\0" * 24) + record(67, 1, text.encode("utf-16-le"))
+    body += table("앞") + record(71, 1, b"frx%") + table("안") + table("뒤")
+    head = b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000300, 0)
+    raw = ole({"FileHeader": head.ljust(256, b"\0"), "BodyText/Section0": body})
+    assert texts("a.hwp", raw) == ["글", "앞", "안", "뒤"]
+    for number, was, possible in ((2, "앞", True), (3, "안", False), (4, "뒤", True)):
+        assert isinstance(edited("a.hwp", raw, SetWording(number, was, "X")), tuple) is possible, was
+
+
+def test_a_hwp_table_is_inside_a_field_that_began_before_its_paragraph():
+    """The field runs over the paragraph that holds the table, and so over its cells."""
+    raw = hwp(
+        [
+            "앞" + hwp_field("%xrf"),
+            Para(("표",), (Table([[["칸"]]]),)),
+            HWP_END + "뒤",
+            Para(("표",), (Table([[["칸"]]]),)),
+        ]
+    )
+    assert isinstance(edited("a.hwp", raw, SetWording(3, "칸", "X")), CannotChange)
+    changed("a.hwp", raw, SetWording(6, "칸", "X"))
+
+
 def test_a_hwp_field_left_open_guards_what_follows():
     """Real files close a field in its paragraph; one that does not is no reason to write into it."""
-    raw = hwp_with([(0, 1)], "앞" + hwp_field("%clk") + "안")
+    raw = hwp_with([(0, 1)], "앞" + hwp_field("%xrf") + "안")
     for edit in (InsertParagraph(1, "새 글"), SetWording(1, "앞안", "앞안글"), SetWording(1, "앞안", "앞")):
         assert isinstance(edited("a.hwp", raw, edit), CannotChange)
     assert texts("a.hwp", changed("a.hwp", raw, SetWording(1, "앞안", "글안"))[0]) == ["글안"]
@@ -644,7 +715,9 @@ MATH = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/
 @pytest.mark.parametrize(("text", "possible"), [("앞글뒤", True), ("앞", True), ("X", False)])
 def test_an_equation_in_word_stays_between_the_words_around_it(text, possible):
     """It is not in the text the caller sees, so words that take the place of both sides would move it."""
-    assert isinstance(edited("a.docx", in_word("{앞}" + MATH + "{뒤}"), SetWording(1, "앞뒤", text)), tuple) is possible
+    for form in ("%s", "<w:bdo w:val='rtl'>%s</w:bdo>"):
+        raw = in_word("{앞}" + form % MATH + "{뒤}")
+        assert isinstance(edited("a.docx", raw, SetWording(1, "앞뒤", text)), tuple) is possible
 
 
 def test_a_paragraph_that_keeps_two_tables_apart_is_not_deleted():
@@ -652,6 +725,8 @@ def test_a_paragraph_that_keeps_two_tables_apart_is_not_deleted():
     table = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
     raw = word_body("%s\n<w:p><w:r><w:t>글</w:t></w:r></w:p> %s<w:p/>" % (table, table))
     assert isinstance(edited("a.docx", raw, DeleteParagraph(2, "글")), CannotChange)
+    marked = word_body('%s<w:bookmarkEnd w:id="1"/><w:p><w:r><w:t>글</w:t></w:r></w:p>%s<w:p/>' % (table, table))
+    assert isinstance(edited("a.docx", marked, DeleteParagraph(2, "글")), CannotChange)
     changed(
         "a.docx",
         word_body("%s<w:p/><w:p><w:r><w:t>글</w:t></w:r></w:p>%s<w:p/>" % (table, table)),
@@ -663,7 +738,9 @@ def test_the_only_paragraph_of_a_content_control_is_not_deleted():
     """Word calls an empty one damaged."""
     form = "<w:sdt><w:sdtPr/><w:sdtContent>%s</w:sdtContent></w:sdt><w:p/>"
     one, two = "<w:p><w:r><w:t>글</w:t></w:r></w:p>", "<w:p><w:r><w:t>글</w:t></w:r></w:p><w:p/>"
-    assert isinstance(edited("a.docx", word_body(form % one), DeleteParagraph(1, "글")), CannotChange)
+    marks = '<w:bookmarkStart w:id="1" w:name="a"/>', '<w:bookmarkEnd w:id="1"/>'
+    for content in (one, one.join(marks)):
+        assert isinstance(edited("a.docx", word_body(form % content), DeleteParagraph(1, "글")), CannotChange)
     changed("a.docx", word_body(form % two), DeleteParagraph(1, "글"))
     changed("a.docx", word_body(form % ("<w:p/>" + one)), DeleteParagraph(2, "글"))
 
@@ -674,6 +751,15 @@ def test_a_new_word_paragraph_does_not_begin_a_page():
     new, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
     main = parts(new)["word/document.xml"][2].decode()
     assert (main.count("<w:pageBreakBefore/>"), main.count('<w:jc w:val="right"/>')) == (1, 2)
+
+
+@pytest.mark.parametrize(("value", "copies"), [("0", 2), ("false", 2), ("off", 2), ("1", 1), ("true", 1), ("on", 1)])
+def test_a_page_break_that_is_switched_off_stays_so_in_a_new_paragraph(value, copies):
+    """Without the switch the break of the paragraph's style would apply."""
+    for switch in ('<w:pageBreakBefore w:val="%s"/>' % value, "<w:pageBreakBefore w:val='%s' />" % value):
+        raw = word_body("<w:p><w:pPr>%s</w:pPr><w:r><w:t>글</w:t></w:r></w:p>" % switch)
+        new, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
+        assert parts(new)["word/document.xml"][2].decode().count(switch) == copies
 
 
 def test_the_comment_and_the_names_of_a_zipped_document_stay():
@@ -694,6 +780,23 @@ def test_the_comment_and_the_names_of_a_zipped_document_stay():
         assert archive.read("word/media/그x.png") == b"x"
     with pytest.raises(Unreadable, match="name"):
         edited("a.docx", raw.replace(b"NAME", b"\xb1\xd7xx"), SetWording(1, "글", "새 글"))
+
+
+def test_a_name_an_entry_gives_in_utf_8_as_well_is_taken():
+    """Zip programs for Korean Windows write the name in their own alphabet and in a field for UTF-8."""
+    name = "word/media/그림.png"
+    old = name.encode("cp949")
+    more = struct.pack("<BI", 1, zlib.crc32(old)) + name.encode()
+    out = BytesIO(docx("글"))
+    with zipfile.ZipFile(out, "a") as archive:
+        info = zipfile.ZipInfo("word/media/NAME.png")
+        info.extra = struct.pack("<HH", 0x7075, len(more)) + more
+        archive.writestr(info, b"x")
+    raw = out.getvalue().replace(b"word/media/NAME.png", old)
+    if name not in zipfile.ZipFile(BytesIO(raw)).namelist():
+        pytest.skip("this Python does not read the field")
+    new, _ = changed("a.docx", raw, SetWording(1, "글", "새 글"))
+    assert parts(new)[name][2] == b"x"
 
 
 def test_a_result_that_differs_anywhere_else_is_never_given_out(monkeypatch):

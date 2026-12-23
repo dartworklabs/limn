@@ -17,13 +17,18 @@ from limn.platform.xml_paragraphs import Fixed, Written, XmlParagraph
 _NAME = re.compile(rb"<(?!/)(?:[^\s/>:]+:)?([^\s/>]+)")
 _LINES = re.compile(rb"<((?:[^\s/<>:]+:)?linesegarray)\b[^>]*>")
 _TRACKED = re.compile(rb"<(?:[^\s/>:]+:)?(?:ins|del|moveFrom|moveTo|pPrChange|sectPr)\b")
-_PAGE_BREAK = re.compile(rb"""<(?:[^\s/>:]+:)?pageBreakBefore(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*/>""")
-_TABLE_ENDS = re.compile(rb"</(?:[^\s/>:]+:)?tbl\s*>\s*\Z")
-_TABLE_BEGINS = re.compile(rb"\s*<(?:[^\s/>:]+:)?tbl[\s>]")
-_CONTENT_BEGINS = re.compile(rb"<(?:[^\s/>:]+:)?sdtContent\s*>\s*\Z")
-_CONTENT_ENDS = re.compile(rb"\s*</(?:[^\s/>:]+:)?sdtContent\s*>")
+# A page break that is on; one that is off can hold back the break of the paragraph's style
+_PAGE_BREAK = re.compile(
+    rb"""<(?:[^\s/>:]+:)?pageBreakBefore(?:\s+[^\s=/>"']+\s*=\s*(?:"(?!0"|false"|off")[^"]*"|'(?!0'|false'|off')[^']*'))*\s*/>"""
+)
+_MARKS = rb"(?:\s*<(?!(?:[^\s/>:]+:)?p[\s/])[^<>]*/>)*\s*"  # empty elements between paragraphs, such as bookmarks
+_TABLE_ENDS = re.compile(rb"</(?:[^\s/>:]+:)?tbl\s*>" + _MARKS + rb"\Z")
+_TABLE_BEGINS = re.compile(_MARKS + rb"<(?:[^\s/>:]+:)?tbl[\s>]")
+_CONTENT_BEGINS = re.compile(rb"<(?:[^\s/>:]+:)?sdtContent\s*>" + _MARKS + rb"\Z")
+_CONTENT_ENDS = re.compile(_MARKS + rb"</(?:[^\s/>:]+:)?sdtContent\s*>")
 _BREAKS = re.compile(rb"""\b(id|pageBreak|columnBreak|merged)\s*=\s*(?:"[^"]*"|'[^']*')""")
 BETWEEN = "a table, a picture, a note, a field, a tab or a line break lies within the changed words"
+NEAR = 4000  # the bytes around a paragraph in which its neighbours are looked for
 INSIDE = "it lies in a field or a tracked change, which would take the change with it"
 HOLDS_MORE = "the paragraph holds more than text (%s), which would go with it"
 
@@ -152,7 +157,7 @@ def delete_paragraph(
         between = part[before.end : paragraph.start] if before is not None else b""
         if last and between.strip():
             return CannotChange(Reason("Word needs a paragraph behind the table before it"))
-        ahead, behind = part[max(0, paragraph.start - 200) : paragraph.start], part[paragraph.end : paragraph.end + 200]
+        ahead, behind = part[max(0, paragraph.start - NEAR) : paragraph.start], part[paragraph.end :][:NEAR]
         if _TABLE_ENDS.search(ahead) and _TABLE_BEGINS.match(behind):
             return CannotChange(Reason("it keeps the tables before and behind it apart"))
         if _CONTENT_BEGINS.search(ahead) and _CONTENT_ENDS.match(behind):

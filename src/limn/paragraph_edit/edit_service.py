@@ -62,7 +62,8 @@ def change_file(path: Path, edit: Edit) -> Outcome:
     document = path.resolve(strict=True)
     # Word puts "~$" before a short name and in place of the first one or two letters of a longer one
     for mark in (*("~$" + document.name[cut:] for cut in range(3)), ".~lock.%s#" % document.name):
-        if (beside := document.with_name(mark)).is_file():
+        beside = document.with_name(mark)
+        if os.path.isfile(beside):  # False for a name that is too long, where Path.is_file can raise
             return OpenElsewhere(beside)
     if not os.access(document, os.W_OK):
         raise PermissionError(errno.EACCES, "the file is read-only", str(document))

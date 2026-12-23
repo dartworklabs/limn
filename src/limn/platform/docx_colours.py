@@ -9,7 +9,7 @@ NO_PARAGRAPH = 0xFFFFFE  # the colour of page headers and footers, which is no p
 
 def colour_of(number: int) -> int:
     """The colour of the text of paragraph `number`, up to PARAGRAPH_LIMIT: the number, and six bits that check it."""
-    return number << 6 | (number * 13 + (number >> 6) * 16 + 7) & 63
+    return number << 6 | (number * 7 + (number >> 6) * 16 + 17) & 63
 
 
 def number_of(colour: int) -> int | None:

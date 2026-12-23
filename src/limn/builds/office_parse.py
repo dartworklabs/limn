@@ -91,9 +91,10 @@ def reach(printed: Key, paragraph: Key, start: int | None = None) -> int | None:
 
 
 def is_whole(printed: Key, paragraph: Key) -> bool:
-    """Whether the line prints all of the paragraph, with or without a number in front."""
+    """Whether the line prints all of the paragraph, with or without a label in front: a number or one letter."""
     said, whole = printed.letters, paragraph.letters
-    return bool(whole) and said.endswith(whole) and len(said) - len(whole) <= LABEL_MAX
+    label = said[: max(0, len(said) - len(whole))]
+    return bool(whole) and said.endswith(whole) and (len(label) < 2 or label.isdigit())
 
 
 def _box(x: float, y: float, w: float, h: float, width: float, height: float) -> Rect | None:
@@ -211,10 +212,11 @@ def map_hwp(name: str, paragraphs: Sequence[Paragraph], sections: Sequence[int],
             number = reached = None
             if follows is not None and (reached := places.reached(follows[0], printed, follows[1])) is not None:
                 number = follows[0]
+            # a line of dots has no letters to say how far the paragraph is printed
+            out = follows is not None and bool(printed.letters) and places.printed_out(*follows)
             if number is None:
-                done = follows[0] if follows is not None and places.printed_out(*follows) else None
-                number = _number(places, section, line, printed, done)
-            if number is None and follows is not None and places.continues(follows[0], printed):
+                number = _number(places, section, line, printed, follows[0] if follows is not None and out else None)
+            if number is None and follows is not None and not out and places.continues(follows[0], printed):
                 number, reached = follows
             if number is None or line.place is not None:
                 before = None

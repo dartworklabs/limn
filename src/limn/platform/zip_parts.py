@@ -85,8 +85,9 @@ class Package:
 
 def _named(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
     """The entry to write so that its name keeps its bytes. Python writes a name beyond ASCII as UTF-8, and reads one
-    not marked as UTF-8 as code page 437: such a name is taken back to its bytes, which are UTF-8 or refused."""
-    if info.filename.isascii() or info.flag_bits & 0x800:
+    not marked as UTF-8 as code page 437, unless the entry gives it in UTF-8 as well: such a name is taken back to its
+    bytes, which are UTF-8 or refused."""
+    if info.filename.isascii() or info.flag_bits & 0x800 or info.filename != info.orig_filename:
         return info
     out = copy.copy(info)
     try:

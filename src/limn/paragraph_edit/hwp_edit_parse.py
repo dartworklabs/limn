@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice
 from limn.platform.hwp_text import (
+    CONTROL,
     INLINE,
     LIST,
     PARA_HEADER,
@@ -21,6 +22,7 @@ from limn.platform.hwp_text import (
     units_of,
     width,
 )
+from limn.platform.open_fields import OpenFields
 
 SHAPES, LINES, RANGES = 68, 69, 70  # the records of a paragraph besides its text
 OWN = (PARA_TEXT, SHAPES, LINES, RANGES)
@@ -28,7 +30,9 @@ LAST_OF_ROW = 0x80000000  # the bit of the header's length that marks the last p
 END_MARK = 13
 HIGHLIGHT = 2  # the kind of a marked range that only colours the text; a tracked change can be another
 FIELD_BEGINS, FIELD_ENDS = 3, 4
-AUTHORS_FIELDS = (b"%hlk", b"%bmk", b"%%me")  # links, bookmarks and memos: their text is the author's own
+ANCHORS = (1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23)  # the characters that have a control record each
+# Form fields, links, bookmarks and memos: their text is the author's own
+AUTHORS_FIELDS = (b"%clk", b"%hlk", b"%bmk", b"%%me")
 INSIDE = "it lies in a field or a tracked change, which would take the change with it"
 CONTROL_BETWEEN = "a table, a picture, a note or a field lies within the changed words"
 
@@ -57,7 +61,7 @@ class HwpBody:
     def set(self, index: int, splice: Splice) -> CannotChange | None:
         """Change the characters of the section's paragraph `index` (from 0)."""
         found = self._paragraph(index)
-        units = list(units_of(b"".join(r.data for r in self._own(found) if r.tag == PARA_TEXT)))
+        units = self._units(found.first)
         cut = _cut(units, splice, self._fields_before(found.first))
         if isinstance(cut, CannotChange):
             return cut
@@ -76,7 +80,9 @@ class HwpBody:
     def insert(self, index: int, text: str) -> CannotChange | None:
         """Put a paragraph that reads text behind paragraph `index` and everything in it."""
         found = self._paragraph(index)
-        if any(self._fields_before(found.own)):
+        fields = self._fields_before(found.first)
+        self._pass_text(found.first, fields)
+        if fields.computed:
             return CannotChange(Reason(INSIDE))
         header = self._records[found.first]
         shapes = [pair for r in self._own(found) if r.tag == SHAPES for pair in struct.iter_unpack("<II", _pairs(r))]
@@ -104,7 +110,7 @@ class HwpBody:
         text = [unit for r in inside if r.tag == PARA_TEXT for unit in _starts(units_of(r.data))]
         if any(u < 32 and u not in (*INLINE, END_MARK) for u in text):
             return CannotChange(Reason("a table, a picture, a note or a page setting is anchored in the paragraph"))
-        if any(self._fields_before(found.first)) or self._marked(found):
+        if self._fields_before(found.first).computed or self._marked(found):
             return CannotChange(Reason(INSIDE))
         (length,) = struct.unpack_from("<I", inside[0].data)
         if length & LAST_OF_ROW and before is not None:
@@ -140,17 +146,53 @@ class HwpBody:
         """The paragraph's text, shapes, lines and ranges."""
         return self._records[found.first + 1 : found.own]
 
-    def _fields_before(self, end: int) -> list[bool]:
-        """The fields open in front of record `end`, each with whether its text is not the author's."""
-        fields: list[bool] = []
-        for record in self._records[:end]:
-            if record.tag == PARA_TEXT:
-                units = units_of(record.data)
-                at = 0
-                while at < len(units):
-                    _pass(units, at, fields)
-                    at += width(units[at])
+    def _fields_before(self, first: int) -> OpenFields[bytes]:
+        """The fields open where the paragraph with the header record `first` begins: those of the paragraphs before it
+        in its row, and those around the control that holds the row."""
+        level = self._records[first].level
+        row = first
+        while row and (
+            self._records[row - 1].level > level
+            or self._records[row - 1].level == level
+            and self._records[row - 1].tag == PARA_HEADER
+        ):
+            row -= 1
+        holder = row - 1
+        while holder >= 0 and not (self._records[holder].tag == PARA_HEADER and self._records[holder].level < level):
+            holder -= 1
+        fields: OpenFields[bytes] = OpenFields()
+        if holder >= 0:
+            fields = self._fields_before(holder)
+            inner = self._records[holder].level + 1
+            controls = sum(r.tag == CONTROL and r.level == inner for r in self._records[holder:row])
+            self._pass_text(holder, fields, controls)
+        for index in range(row, first):
+            if self._records[index].tag == PARA_HEADER and self._records[index].level == level:
+                self._pass_text(index, fields)
         return fields
+
+    def _pass_text(self, header: int, fields: OpenFields[bytes], control: int = 0) -> None:
+        """Take the text of the paragraph with this header record into account, up to its control number `control` when
+        one is given."""
+        units = self._units(header)
+        at = anchors = 0
+        while at < len(units):
+            anchors += units[at] in ANCHORS
+            if control and anchors == control:
+                return
+            _pass(units, at, fields)
+            at += width(units[at])
+
+    def _units(self, header: int) -> list[int]:
+        """The units of the text of the paragraph with this header record."""
+        out: list[int] = []
+        level = self._records[header].level + 1
+        at = header + 1
+        while at < len(self._records) and self._records[at].tag in OWN and self._records[at].level == level:
+            if self._records[at].tag == PARA_TEXT:
+                out += units_of(self._records[at].data)
+            at += 1
+        return out
 
     def _marked(self, found: _Paragraph) -> list[tuple[int, int]]:
         """The units of the paragraph that a marked range other than a highlight covers."""
@@ -251,23 +293,25 @@ def _starts(units: Sequence[int]) -> list[int]:
     return out
 
 
-def _pass(units: Sequence[int], at: int, fields: list[bool]) -> None:
+def _pass(units: Sequence[int], at: int, fields: OpenFields[bytes]) -> None:
     """Take the character or control at `at` into account for the fields open behind it."""
-    if units[at] == FIELD_BEGINS:
+    if units[at] in (FIELD_BEGINS, FIELD_ENDS):
         name = struct.pack("<%dH" % len(units[at + 1 : at + 3]), *units[at + 1 : at + 3])[::-1]
-        fields.append(name not in AUTHORS_FIELDS)
-    elif units[at] == FIELD_ENDS and fields:
-        fields.pop()
+        # the end repeats the last three letters of the name
+        if units[at] == FIELD_BEGINS:
+            fields.begin(name[1:], name not in AUTHORS_FIELDS)
+        else:
+            fields.end(name[1:])
 
 
-def _cut(units: Sequence[int], splice: Splice, fields: list[bool]) -> tuple[int, int] | CannotChange:
+def _cut(units: Sequence[int], splice: Splice, fields: OpenFields[bytes]) -> tuple[int, int] | CannotChange:
     """The units that the splice's characters are, or why they cannot be replaced. fields are those open in front of
     the paragraph."""
     places: list[tuple[int, int, bool]] = []  # for each character of the text: its units, and whether it is a letter
     guarded: dict[int, bool] = {}  # for each unit a character or control begins with, whether a field holds it
     at = 0
     while at < len(units):
-        guarded[at] = any(fields)
+        guarded[at] = fields.computed
         _pass(units, at, fields)
         step = width(units[at])
         if units[at] >= 32:
@@ -297,7 +341,7 @@ def _cut(units: Sequence[int], splice: Splice, fields: list[bool]) -> tuple[int,
             place -= width(FIELD_BEGINS)
     else:
         place = max(0, len(units) - 1)  # behind the controls, before the mark that ends the paragraph
-    return CannotChange(Reason(INSIDE)) if guarded.get(place) else (place, place)
+    return CannotChange(Reason(INSIDE)) if guarded.get(place, fields.computed) else (place, place)
 
 
 def _moved(place: int, start: int, end: int, fresh: int, within: int) -> int:

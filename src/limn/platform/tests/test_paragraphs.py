@@ -135,7 +135,7 @@ def replaced(raw: bytes, name: str, old: bytes, new: bytes) -> bytes:
 def test_a_symbol_that_is_half_a_character_reads_as_nothing() -> None:
     """Text with a lone surrogate could be written nowhere."""
     start = b'<w:t xml:space="preserve">x</w:t>'
-    symbols = b'<w:sym w:font="A" w:char="D800"/><w:sym w:font="A" w:char="00B1"/><w:sym w:font="A" w:char="zz"/>'
+    symbols = b'<w:sym w:font="A" w:char="D800"/><w:sym w:font="A" w:char="00B1"/><w:sym w:font="A" w:char="zz"/><w:sym w:char="-001"/><w:sym w:char="0_01"/>'
     assert paragraph_lines("a.docx", replaced(docx("x"), "word/document.xml", start, symbols)) == ["\xb1"]
 
 
@@ -367,6 +367,8 @@ class TestMarkedCopy:
         usual |= {grey * 0x010101 for grey in range(256)}
         usual |= {0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x2F5496, 0x1F3763, 0x44546A}
         usual |= {0x0F4761, 0x156082, 0xE97132, 0x196B24, 0x0F9ED5, 0xA02B93, 0x4EA72E, 0x467886, 0x96607D, 0x0E2841}
+        usual |= {0x1F3864, 0x833C0B, 0x525252, 0x7F6000, 0x375623, 0xC45911, 0x7B7B7B, 0xBF8F00, 0x538135, 0x8EAADB}
+        usual |= {0xF4B083, 0xC9C9C9, 0xFFD966, 0x9CC2E5, 0xA8D08D, 0xB4C6E7, 0xF7CAAC, 0xFFE599, 0xBDD6EE, 0xC5E0B3}
         usual |= {0x1F497D, 0x4F81BD, 0xC0504D, 0x9BBB59, 0x8064A2, 0x4BACC6, 0xF79646, 0x365F91, 0x243F60, 0x0070C0}
         assert {"%06X" % colour for colour in usual if number_of(colour)} == set()
         assert number_of(NO_PARAGRAPH) is None
