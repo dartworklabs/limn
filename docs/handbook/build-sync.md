@@ -30,6 +30,32 @@ Limn은 원고를 PDF로 빌드해 쪽 이미지로 보여 주고, 그 위에 �
 
 한 번 배치한 결과에서 PDF와 글자·그림의 원본 줄, 쪽, 정규화한 사각형을 얻는다. PDF 해시·쪽 수와 입력 경로·줄·좌표가 맞아야 PDF, 쪽 이미지, `source.json`, `typst-inputs.json`, `typst.json`을 한 발행본으로 채택한다. 실패하면 이전 발행본과 핀을 유지한다. API는 지도를 직접 내보내지 않는다.
 
+## 컨테이너의 TeX
+
+LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, 서버는 `latexmk`·`synctex`·Poppler를 Docker 컨테이너에서 돌린다([ADR-0082](../adr/0082-tex-container.md) D1·D2). 서버 자신은 호스트에 남으므로 신원, 바인드, Git, 토큰의 경계는 같다. 선택 규칙은 순수 모듈 [`tex_rules.py`](../../src/limn/builds/tex_rules.py)가, 실행은 [`tex_container_service.py`](../../src/limn/builds/tex_container_service.py)가 맡는다.
+
+| `--tex` | 동작 |
+| --- | --- |
+| `auto` (기본) | `latexmk`가 있으면 호스트의 도구를 쓰고 Docker를 부르지 않는다. 없으면 컨테이너를 쓴다. Docker도 없거나 컨테이너를 못 띄우면 경고를 찍고 빌드 없이 뜬다 |
+| `host` | 늘 호스트의 도구를 쓴다 |
+| `docker` | 늘 컨테이너를 쓴다. 못 쓰면 이유를 알리고 시작을 거부한다. TeX가 있는 컴퓨터에서도 원고 코드를 가두는 데 쓸 수 있다 |
+
+**이미지.** 처음 쓸 때 [`tex_image/Dockerfile`](../../src/limn/builds/tex_image/Dockerfile)로 `limn-tex:<Dockerfile 해시>`를 만든다. 몇 분이 걸리고 디스크를 1.3 GB쯤 쓰며, 진행 상황은 터미널에 나온다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 `auto`에서 이미지를 만들지 않는다. 기동 확인이 기다리다 실패로 끝나기 때문이다. 그때는 `limn serve --tex docker`를 터미널에서 한 번 실행한다. 이미지에 없는 패키지가 필요하면 `--tex-image`로 `latexmk`·`synctex`·Perl·Poppler가 든 다른 이미지를 준다.
+
+**격리.** 컨테이너는 둘이다. `build`는 `latexmk`를 돌리고 빌드 사본만 쓰기로 본다. `read`는 SyncTeX와, 호스트에 없는 Poppler 도구를 돌리고 상태 폴더를 읽기 전용으로 본다. 원고의 `latexmkrc`가 상태 폴더의 토큰 해시를 읽지 못하게 나눈 것이다. 둘 다 네트워크와 capability가 없고 홈 폴더를 보지 못한다. 폴더는 호스트와 같은 경로에 마운트한다. SyncTeX와 `latexmk`가 절대 경로를 기록하고 묻기 때문이다.
+
+**명령과 수명.** `~/.cache/limn/tex/<상태 폴더 해시>/`에 도구 이름의 명령을 쓰고 서버 프로세스의 PATH 맨 앞에 둔다. 명령은 인자를 `docker exec`에 그대로 넘긴다. 명령 파일에는 이미지 ID가 적힌다. 이미지가 바뀌면 파일이 바뀌어 다음 빌드가 처음부터 돌고, 재시작만으로는 바뀌지 않아 따뜻한 빌드가 이어진다. 컨테이너는 서버가 쥔 파이프를 읽고 있어서 서버가 강제로 끝나도 함께 사라진다. 시간을 넘긴 도구는 서버가 `docker` 클라이언트를 끝내면, 컨테이너 안의 [`run.pl`](../../src/limn/builds/tex_image/run.pl)이 표준 입력이 닫힌 것을 보고 프로세스 그룹째 끝낸다. 그러지 않으면 남은 `latexmk`가 다음 빌드의 사본을 고쳐 쓴다.
+
+**세션.** 드래그 한 번은 SyncTeX와 Poppler를 여러 번 부른다. 부를 때마다 `docker exec`를 띄우면 답보다 띄우는 시간이 길어서, 이 도구들은 명령을 거치지 않고 `read` 컨테이너에 열어 둔 세션으로 간다. 부르는 쪽은 [`tool_route.py`](../../src/limn/platform/tool_route.py)의 `run_tool`로 도구를 이름으로 부르고, 경로가 등록되지 않았으면 PATH에서 바로 띄운다. 세션([`tex_sessions_service.py`](../../src/limn/builds/tex_sessions_service.py)) 하나는 컨테이너 안의 [`serve.pl`](../../src/limn/builds/tex_image/serve.pl)과 이어져 한 번에 한 호출을 처리한다. 동시에 온 호출은 세션을 더 열고, 쉬는 세션은 네 개까지 남긴다. 시간을 넘긴 도구는 `serve.pl`이 프로세스 그룹째 끝내고 세션은 이어진다. 쉬는 동안 끊긴 세션은 다음 호출이 새로 연다. SyncTeX나 Poppler를 새로 부르는 코드는 `subprocess` 대신 `run_tool`을 쓴다.
+
+**제한.**
+
+- 호스트의 `~/.latexmkrc`, `TEXINPUTS`, 따로 설치한 글꼴과 `.sty`는 보이지 않는다. 필요한 파일은 원고 폴더에 둔다.
+- 원고 밖을 가리키는 심볼릭 링크는 컨테이너에서 끊긴다.
+- 변경 비교 PDF는 호스트의 `bwrap`과 TeX가 있어야 만든다([api.md](api.md) §실행 환경과 격리).
+- Docker 데몬이 다시 시작하면 빌드가 실패한다. Limn을 다시 시작한다.
+- Podman과 다른 기기의 Docker는 지원하지 않는다.
+
 ## 신뢰 가정 — 원고 저장소는 믿는 코드다
 
 본 빌드는 원고를 믿는 코드로 다룬다. 서버는 원고 사본에서 `latexmk -pdf -synctex=1 -interaction=nonstopmode <main>` 을 서버 계정의 권한으로 돌린다. 엔진은 원고의 latexmkrc 가 고를 수 있다. latexmk 가 도는 폴더의 `.latexmkrc`·`latexmkrc` 가 `$pdf_mode` 를 정하면 그 길로 PDF를 만든다. 5면 XeLaTeX, 4면 LuaLaTeX, 2·3이면 DVI를 거친다. main 파일 첫 20줄 안의 편집기 엔진 줄(`% !TEX program = xelatex`, TeXShop 의 `TS-program` 도, `engine.magic_pdf_mode`)도 엔진을 고른다. 이름은 `pdflatex`·`xelatex`·`lualatex` 만 알아듣고, 값 전체(뒤에 붙은 `%` 주석 앞까지)를 이름으로 읽으며(`xelatex-dev` 는 `xelatex` 가 아니다), 첫 줄 하나만 본다. 파일 크기와 관계없이 앞 64 KiB 안의 온전한 줄만 읽고(그 끝에서 잘린 줄은 버린다), latexmk 를 돌리기 전에 사본에서 한 번 읽는다. rc 가 빌드 중에 사본의 main 파일을 고쳐도 스위치와 다이제스트는 같은 엔진을 적는다. rc 가 모드를 정하면 rc 가 이긴다. latexmk는 rc 파일을 명령줄 스위치보다 먼저 읽으므로 `-pdf` 를 그냥 주면 rc가 고른 엔진을 pdfLaTeX로 덮는다. 그래서 원고에 rc 가 있으면 `-pdf` 대신 `-e '<PDF 모드 채우기·출력 위치 되돌리기>'`(`engine.after_rc`)를 주고, 시스템 rc 자리(`LATEXMKRCSYS`)에 Limn의 rc(`builds/limn_latexmkrc.pl`, `engine.latexmk_env`)를 둔다. latexmk 는 이 파일을 다른 rc 와 명령줄보다 먼저 읽는다. 이 파일은 먼저 서버가 latexmk 에 준 `LATEXMKRCSYS`(없었으면 없음)와 시스템 rc 목록을 되돌려 놓아, 기계의 rc 와 그것이 띄우는 도구가 Limn 없이 돌 때와 같은 환경을 보게 한다. 그다음 latexmk 자신의 읽기 루틴으로 기계의 시스템 rc, 사용자 rc, 원고 rc 를 latexmk 와 같은 순서·같은 조건(`$auto_rc_use`)·같은 경고로 읽고, 원고 rc 가 실행되기 바로 앞에서 출력 모드를 latexmk 의 미설정 값 0으로 되돌린다. 원고 rc 가 시스템 rc 나 사용자 rc 자리에서 먼저 읽히면 그 앞에서 되돌리고, 그 뒤에 읽히는 기계의 rc 가 출력 모드를 바꿔도 원고 rc 가 남긴 값으로 되돌린다. 같은 파일을 두 번 읽지 않는다. 이 루틴이 없는 latexmk 에서는 rc 를 하나도 읽지 않고 빌드를 멈춘다. 그래서 기계의 `$pdf_mode` 는 엔진을 고르지 못한다. 시스템 rc 하나(`$pdf_mode = 4`)가 그 기계의 모든 원고를 LuaLaTeX로 바꾸지 않게 하려는 것이다. 원고 rc 가 정한 값은 Perl이 그대로 평가하고(`$pdf_mode ||= 5` 도 XeLaTeX다), 마지막 `-e` 코드가 모드가 비었으면 엔진 줄이 고른 모드나 1로 채우고, PDF가 아닌 출력을 끄고, `$out_dir`·`$aux_dir`·`$out2_dir`·`$jobname` 을 비운다. 빌드는 PDF·SyncTeX·`.aux`·`.fls` 를 latexmk 가 도는 폴더에서 main 파일 이름으로 읽기 때문이다. 원고에 rc 가 없으면 스위치는 예전 그대로 `-pdf -synctex=1 -interaction=nonstopmode` 이고, 엔진 줄이 XeLaTeX·LuaLaTeX 를 고르면 `-pdf` 자리에 `-pdfxe -xdv-`·`-pdflua` 가 선다(`-pdfxe` 는 기계 rc 의 `$xdv_mode` 를 끄지 않는다). XeLaTeX·DVI 길의 중간 파일(`.xdv`·`.dvi`·`.ps`)은 다른 부산물처럼 사본에 남고, latexmk 의 최신 줄이 PDF와 함께 그것을 대상으로 적어도 따뜻한 빌드로 인정한다(§따뜻한 LaTeX와 변경 없는 재빌드). `-norc` 를 주지 않고 격리(bwrap)도 없으므로, 원고 저장소에 든 `latexmkrc`·`.latexmkrc`(Perl)가 그 계정으로 그대로 실행되고, TeX은 배포판 기본값의 shell escape 설정으로 돈다. 원고 사본은 점 폴더도 함께 복사한다(§재빌드 (동기)). 그래서 **원고 저장소에 푸시할 수 있는 사람은 서버에서 코드를 돌릴 수 있다.** `--git-pull` 을 켜면 원격 `main` 에 푸시만 해도 1분 안에 자동 재빌드가 그것을 실행한다(§자동 확인). 끄더라도 editor·agent 의 재빌드 요청이나 다음 빌드에서 실행된다.
@@ -38,6 +64,7 @@ Limn은 원고를 PDF로 빌드해 쪽 이미지로 보여 주고, 그 위에 �
 - 서버 계정에는 원고 빌드에 필요한 것만 둔다. 같은 계정의 다른 저장소 자격 증명이나 토큰 파일은 원고 쪽 코드가 읽을 수 있다.
 - 그림 문서의 빌드 명령도 같은 가정 위에 있다. 인스턴스 소유자가 그림 문서에 빌드 명령을 정하면 서버는 원고 트리 안의 그 실행 파일을 서버 계정으로 격리 없이 돌린다(§그림 문서의 빌드 명령). 원고 저장소에 푸시할 수 있는 사람은 그 파일과 그것이 부르는 코드를 바꿀 수 있다. 명령을 정하지 않은 그림 문서에서는 Limn이 그림 저장소의 코드를 돌리지 않는다.
 - 비교 PDF 빌드(`/api/revision-build`)는 다르다. 과거 커밋의 스냅샷을 `bwrap` 격리 안에서 `latexmk -norc -no-shell-escape` 로 돌려 원고의 `latexmkrc` 를 읽지 않고, 홈 디렉토리·원본 저장소·네트워크도 보이지 않는다([api.md](api.md) §실행 환경과 격리). 스냅샷은 문서를 등록한 경로의 빌드 루트를 Git 객체에서 만들며, 점으로 시작하는 이름 아래의 파일은 blob을 읽기 전에 뺀다. 빌드 사본이 점으로 시작하는 폴더를 건너뛰는 것과 같은 규칙이고, 이름은 원고 폴더 기준으로 본다. 빌드 루트 자체가 그런 이름 아래이면 스냅샷을 만들지 않는다([api.md](api.md) §비교 PDF 실행과 캐시).
+- 컨테이너의 TeX(§컨테이너의 TeX)를 쓰면 본 빌드도 격리된다. `latexmkrc`는 그대로 돌지만 빌드 사본 밖의 파일과 네트워크에 닿지 못한다. 격리가 커널을 공유하므로 믿지 않는 원고를 여는 근거로 삼지는 않는다.
 - 본 빌드도 같은 방식(`-norc`, 격리)으로 돌리는 선택 인자는 나중의 후보다. 약속이 아니고 지금 동작은 그대로다. `latexmkrc` 에 기대는 원고가 있어서 기본값으로 켜면 그런 빌드가 깨진다.
 
 이 가정은 [SECURITY.md](../../SECURITY.md) §The manuscript repository is trusted code 와 [operations.md](operations.md) §보안 제약에도 적었다.

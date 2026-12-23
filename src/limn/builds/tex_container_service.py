@@ -1,0 +1,318 @@
+"""LaTeX tools for a machine that has none: latexmk, SyncTeX and Poppler run in Docker containers while Limn itself
+stays on the machine (docs/handbook/build-sync.md §컨테이너의 TeX, docs/adr/0082-tex-container.md).
+
+start_tex() puts a folder of small commands named latexmk, synctex, ... first on this process's PATH; each hands its
+arguments to a container over `docker exec`. The rest of the server starts the tools by name as always and cannot tell
+the difference. The short tools a drag asks many times skip the command: limn.platform.tool_route hands them to
+sessions kept open in the container (limn.builds.tex_sessions_service). The containers mount folders at the paths they have on the machine, because SyncTeX and latexmk record
+and are asked for absolute paths.
+
+Two containers, because a manuscript is code: `build` runs latexmk and sees only the build copies, `read` runs SyncTeX
+and Poppler and sees the state folder read-only. Neither has a network, a capability or the account's home folder.
+
+Both containers run `cat` on a pipe this process holds. When the process ends, however it ends, the pipe closes and
+Docker removes them.
+"""
+
+import contextlib
+import hashlib
+import os
+import shlex
+import shutil
+import subprocess
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from limn.builds.tex_rules import (
+    ContainerTools,
+    DockerNeeded,
+    HostTools,
+    ImageNotMade,
+    Machine,
+    NoTools,
+    TexMode,
+    choose_tools,
+)
+from limn.builds.tex_sessions_service import Sessions
+from limn.platform.tool_route import drop_route, set_route
+from limn.runtime.startup import StartupRefused
+
+IMAGE_DIR = Path(__file__).with_name("tex_image")
+RC_FILE = Path(__file__).with_name("limn_latexmkrc.pl")  # what engine.latexmk_env names in LATEXMKRCSYS
+RUNNER = "/limn/run.pl"  # tex_image/run.pl inside the containers
+SERVER = "/limn/serve.pl"  # tex_image/serve.pl inside the `read` container
+POPPLER = ("pdfinfo", "pdftoppm", "pdftotext")
+ASK_S = 15.0  # seconds a question to the Docker daemon may take
+START_S = 60.0  # seconds a container may take to run its first command
+STOP_S = 5.0  # seconds a container gets to end by itself once its pipe closed
+
+
+@dataclass(frozen=True)
+class Mount:
+    """One folder or file the containers see: at `at`, writable or not."""
+
+    source: Path
+    at: str
+    writable: bool = False
+
+    def argument(self) -> str:
+        """The --mount value. It is one CSV record, so a path with a comma or a quote is quoted as CSV."""
+        fields = ["type=bind", "src=%s" % self.source, "dst=%s" % self.at]
+        if not self.writable:
+            fields.append("readonly")
+        return ",".join('"%s"' % f.replace('"', '""') if "," in f or '"' in f else f for f in fields)
+
+
+def folder_mounts(folder: Path, writable: bool) -> list[Mount]:
+    """folder at the path it is named by and, when that goes through a link, at its real path too: a tool is started in
+    the real folder and handed paths under the name."""
+    names = dict.fromkeys((str(folder), os.path.realpath(folder)))
+    return [Mount(folder, name, writable) for name in names]
+
+
+def image_name() -> str:
+    """The tag of Limn's own image: named after its Dockerfile, so a changed one is made anew."""
+    return "limn-tex:%s" % hashlib.sha256((IMAGE_DIR / "Dockerfile").read_bytes()).hexdigest()[:12]
+
+
+def time_zone() -> str:
+    r"""The machine's zone for the containers, so \today is its date: $TZ, else the name /etc/localtime links to."""
+    if zone := os.environ.get("TZ"):
+        return zone
+    _, found, name = os.path.realpath("/etc/localtime").partition("/zoneinfo/")
+    return name if found else "UTC"
+
+
+@dataclass(frozen=True)
+class Docker:
+    """The docker command at one path."""
+
+    path: str
+
+    def ask(self, *args: str) -> str | None:
+        """What `docker <args>` prints, stripped, or None when it fails or takes longer than ASK_S."""
+        try:
+            done = subprocess.run(
+                [self.path, *args],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=ASK_S,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    def image_id(self, image: str) -> str | None:
+        """The id of an image on this machine, or None when it is not here."""
+        return self.ask("image", "inspect", "--format", "{{.Id}}", image) or None
+
+    def make_image(self, image: str, own: bool) -> bool:
+        """Build Limn's own image, or pull one the owner named, with Docker's progress on the terminal. The build gets
+        the Dockerfile alone on standard input and no folder. Whether it worked."""
+        if not own:
+            return subprocess.run([self.path, "pull", image], stdin=subprocess.DEVNULL, check=False).returncode == 0
+        with (IMAGE_DIR / "Dockerfile").open("rb") as recipe:
+            return subprocess.run([self.path, "build", "-t", image, "-"], stdin=recipe, check=False).returncode == 0
+
+    def user(self) -> str:
+        """The --user value that makes the containers write as this account. Under rootless Docker that is the
+        container's root; elsewhere it is the account's own ids."""
+        rootless = "name=rootless" in (self.ask("info", "--format", "{{.SecurityOptions}}") or "")
+        return "0:0" if rootless else "%d:%d" % (os.getuid(), os.getgid())
+
+
+@dataclass
+class TexContainers:
+    """The containers of one run and the PATH entry that leads to them; close() ends both."""
+
+    docker: Docker
+    commands: Path
+    running: dict[str, subprocess.Popen[bytes]] = field(default_factory=dict)
+    sessions: Sessions | None = None
+
+    def start(self, name: str, image: str, user: str, mounts: Sequence[Mount]) -> str | None:
+        """Start container `name` and wait until it runs commands; None, or why it does not. A container of that name
+        is one an earlier run of this state folder left behind (the caller holds the folder), so it is removed."""
+        self.docker.ask("rm", "--force", name)
+        command = [self.docker.path, "run", "--rm", "--interactive", "--init", "--name", name]
+        command += ["--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+        command += ["--pids-limit", "512", "--user", user, "--env", "HOME=/tmp", "--env", "TZ=%s" % time_zone()]
+        for mount in mounts:
+            command += ["--mount", mount.argument()]
+        command += ["--entrypoint", "cat", image]
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True
+        )
+        self.running[name] = process
+        deadline = time.monotonic() + START_S
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raw: bytes = process.stderr.read() if process.stderr else b""
+                said = raw.decode("utf-8", "replace").strip()
+                return said[-500:] or "docker run ended with status %s" % process.returncode
+            if self.docker.ask("exec", name, "true") is not None:
+                return None
+            time.sleep(0.1)
+        return "the container did not start within %d seconds" % START_S
+
+    def lead(self, tools: Sequence[str], container: str) -> None:
+        """Put the commands first on this process's PATH, and route the short tools to sessions in container."""
+        self.sessions = Sessions([self.docker.path, "exec", "-i", "-w", "/tmp", container, "perl", SERVER])
+        set_route(tools, self.sessions.run)
+        os.environ["PATH"] = os.pathsep.join(filter(None, (str(self.commands), os.environ.get("PATH", ""))))
+
+    def close(self) -> None:
+        """Take the commands off PATH and the route away, and end the containers. Closing again does nothing."""
+        if self.sessions is not None:
+            drop_route(self.sessions.run)
+            self.sessions.close()
+        entries = os.environ.get("PATH", "").split(os.pathsep)
+        if str(self.commands) in entries:
+            entries.remove(str(self.commands))
+            os.environ["PATH"] = os.pathsep.join(entries)
+        while self.running:
+            name, process = self.running.popitem()
+            with contextlib.suppress(OSError):
+                if process.stdin:
+                    process.stdin.close()
+            try:
+                process.wait(STOP_S)
+            except subprocess.TimeoutExpired:
+                self.docker.ask("rm", "--force", name)
+                process.kill()
+                process.wait()
+            if process.stderr:
+                process.stderr.close()
+
+
+def write_command(folder: Path, tool: str, docker: str, container: str, image_id: str, in_folder: bool) -> None:
+    """Write the command `tool` that runs it in container: in the caller's folder (in_folder), else in /tmp.
+
+    The command replaces itself with the docker client, so a kill of the command is a kill of the client. The client's
+    standard input is a FIFO opened for reading and writing: it never ends while the client lives (run.pl).
+    The text names the image, and an unchanged file is left alone: limn.builds.engine counts the file's stat as part of
+    how a PDF was made, so a new image builds from scratch and a restart does not."""
+    where = '"$PWD"' if in_folder else "/tmp"
+    text = (
+        "#!/bin/sh\n# Written by limn serve; image %s\n"
+        'exec %s exec -i -w %s -e LATEXMKRCSYS -e LIMN_LATEXMKRCSYS %s perl %s %s "$@" 0<>%s\n'
+        % (image_id, shlex.quote(docker), where, container, RUNNER, tool, shlex.quote(str(folder / "hold")))
+    )
+    file = folder / tool
+    if file.is_file() and file.read_text(encoding="utf-8") == text:
+        return
+    fresh = folder / (".%s.new" % tool)
+    fresh.write_text(text, encoding="utf-8")
+    fresh.chmod(0o700)
+    fresh.replace(file)
+
+
+def command_folder(state: Path) -> Path:
+    """The private folder of the commands of the run that holds `state`, made when missing, with its FIFO and without
+    commands an earlier run needed and this one may not."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    folder = cache / "limn" / "tex" / run_name(state)
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    if not (folder / "hold").is_fifo():
+        (folder / "hold").unlink(missing_ok=True)
+        os.mkfifo(folder / "hold", 0o600)
+    return folder
+
+
+def run_name(state: Path) -> str:
+    """A name for the run that holds `state`: the same at every start, different for every state folder."""
+    return hashlib.sha256(os.path.realpath(state).encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def container_name(state: Path, role: str) -> str:
+    """The name of the `build` or `read` container of the run that holds `state`."""
+    return "limn-tex-%s-%s" % (run_name(state), role)
+
+
+def start_containers(docker: Docker, image: str, image_id: str, state: Path, builds: Sequence[Path]) -> TexContainers:
+    """Start both containers and lead this process's tools to them. Raises OSError with a reason when that fails, leaving nothing."""
+    host_poppler = [tool for tool in POPPLER if shutil.which(tool)]
+    commands = command_folder(state)
+    tex = TexContainers(docker, commands)
+    runner = Mount(IMAGE_DIR / "run.pl", RUNNER)
+    for folder in builds:
+        folder.mkdir(parents=True, exist_ok=True)  # Docker refuses to mount a folder that is not there
+    build_mounts = [runner, Mount(RC_FILE, str(RC_FILE)), *(m for b in builds for m in folder_mounts(b, True))]
+    short = ("synctex", *(tool for tool in POPPLER if tool not in host_poppler))
+    read_mounts = [runner, Mount(IMAGE_DIR / "serve.pl", SERVER), *folder_mounts(state, False)]
+    plan = {"build": (build_mounts, ("latexmk",)), "read": (read_mounts, short)}
+    try:
+        user = docker.user()
+        for role, (mounts, tools) in plan.items():
+            name = container_name(state, role)
+            if (why := tex.start(name, image, user, mounts)) is not None:
+                raise OSError(why)
+            for tool in tools:
+                write_command(commands, tool, docker.path, name, image_id, in_folder=role == "build")
+        for tool in host_poppler:
+            (commands / tool).unlink(missing_ok=True)
+        tex.lead(short, container_name(state, "read"))
+    except BaseException:
+        tex.close()
+        raise
+    return tex
+
+
+def start_tex(
+    mode: TexMode, image: str | None, state: Path, builds: Sequence[Path]
+) -> TexContainers | None | StartupRefused:
+    """Give this run its LaTeX tools before its first build. builds are the build copies of its LaTeX documents and
+    state its state folder, which the caller holds; image is --tex-image, or None for Limn's own.
+
+    None: the tools on PATH are used, or there are none and a line on stdout says what to do. A refusal: --tex docker
+    could not be met. Under auto the same failure is a warning, since the server is still of use without a build.
+    Making the image the first time takes minutes and about 1.3 GB of disk; its progress goes to the terminal."""
+    found = shutil.which("docker")
+    docker = Docker(os.path.abspath(found)) if found else None
+    # Docker is asked nothing on the ordinary machine: LaTeX installed, or no LaTeX document.
+    asks = mode == "docker" or (mode == "auto" and shutil.which("latexmk") is None)
+    if not builds or not asks:
+        docker = None
+    answers = docker is not None and docker.ask("version", "--format", "{{.Server.Version}}") is not None
+    name = image or image_name()
+    image_id = docker.image_id(name) if docker is not None and answers else None
+    machine = Machine(
+        latex_served=bool(builds),
+        latexmk_found=shutil.which("latexmk") is not None,
+        docker_answers=answers,
+        image_present=image_id is not None,
+        managed=bool(os.environ.get("NOTIFY_SOCKET")),
+    )
+    match choose_tools(mode, machine):
+        case HostTools():
+            return None
+        case NoTools():
+            print("warning     latexmk not found: install TeX, or start Docker and Limn runs TeX in a container")
+            return None
+        case ImageNotMade():
+            print("warning     latexmk not found and the TeX image is not made yet: run `limn serve --tex docker` once")
+            return None
+        case DockerNeeded():
+            return StartupRefused("--tex docker: no Docker answers; install or start Docker, or use --tex host")
+        case ContainerTools():
+            assert docker is not None, "a container is chosen only when Docker answered"
+            try:
+                if image_id is None:
+                    print("tex         making the TeX image %s (first time only, takes minutes)" % name, flush=True)
+                    image_id = docker.image_id(name) if docker.make_image(name, own=image is None) else None
+                    if image_id is None:
+                        raise OSError("the image %s could not be made" % name)
+                tex = start_containers(docker, name, image_id, state, builds)
+            except OSError as error:
+                if mode == "docker":
+                    return StartupRefused("--tex docker: %s" % error)
+                print("warning     TeX in a container is not available: %s" % error)
+                return None
+            print("tex         Docker image %s" % name)
+            return tex
