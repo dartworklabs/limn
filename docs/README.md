@@ -108,7 +108,7 @@ Anyone with edit access can confirm. The person who asked usually does.
 
 ### Talk in a pin
 
-- **Reply** adds a message to the pin's thread. ⌘ Enter or Ctrl+Enter sends it.
+- **Reply** adds a message to the pin's thread. ⌘ Enter or Ctrl+Enter sends it. If the connection drops before a reply is sent, the browser you wrote it in keeps it. Choose **Open reply** in the status line and send it again.
 - Type **@** in a note or reply to mention someone. **Pins that mention me** at the top of the list shows the open pins assigned to you and the questions that tag you.
 - **Assignee** hands a pin to a person. Agents skip pins assigned to people.
 - **Question** pins ask rather than request an edit. An agent answers in the thread without changing the manuscript.

@@ -616,9 +616,13 @@ function setEditAssignee(card: EditCard, assignee: EditCard['assignee']) {
 function setEditRequestKind(card: EditCard, kind: EditCard['kind_req']) {
   card.kind_req = kind;
 }
-// Sets whether the open reply box (REPLY) flips its pin's state, and the open repick's (REPICK) candidate and box.
+// Sets whether the open reply box (REPLY) flips its pin's state and the unsent reply it holds, and the open repick's
+// (REPICK) candidate and box.
 function setReplyFlip(reply: ReplyBox, flip: boolean) {
   reply.flip = flip;
+}
+function setReplyKept(reply: ReplyBox, kept: string | undefined) {
+  reply.kept = kept;
 }
 function setRepickCandidate(repick: Repick, candidate: Repick['cand']) {
   repick.cand = candidate;
@@ -658,6 +662,7 @@ export {
   setEditAssignee,
   setEditRequestKind,
   setReplyFlip,
+  setReplyKept,
   setRepickCandidate,
   setRepickBox,
   BAND,

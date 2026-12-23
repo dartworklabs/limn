@@ -119,10 +119,13 @@ interface Repick {
 interface ReplyDraft {
   readonly text: string;
   readonly mentions: readonly string[];
+  readonly kept?: string;
 }
 
 // The open reply box (pins/flow-reply.ts REPLY): its pin, its element, and whether the outcome toggle is flipped and which way.
+// kept, here and on a draft, names the stored copy of a reply that could not be sent (pins/state-unsent.ts).
 interface ReplyBox {
+  kept?: string;
   id: number;
   flip: boolean;
   toggle: string | null;
@@ -203,7 +206,7 @@ type GatheredNote = [message: string, kind: string, act: NoticeAct | null | unde
 // A send held back behind its undo (platform/notices.ts deferred()): run sends it now, cancel takes it back unsent; note is its undo.
 interface Deferred {
   note: Notice | null;
-  run: () => void;
+  run: (leaving?: boolean) => void;
   cancel: () => void;
 }
 
