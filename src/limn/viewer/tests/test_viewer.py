@@ -4320,7 +4320,7 @@ class FrontendSaveWhilePicking(unittest.TestCase):
         self.assertIn("clearPendingSave();", pick_body)
         self.assertRegex(
             sq(pick_body),
-            r"catch\(error\)\{if\(seq!==PICKSEQ\)return;setBusy\(false\);if\(!repick\)\{setComposePicking\(false\);clearPendingSave\(\);\}",
+            r"catch\(error\)\{if\(seq!==PICKSEQ\)return;setBusy\(false\);if\(!repick\)clearPendingSave\(\);",
         )
 
     def _harness(self, extra_body):
