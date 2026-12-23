@@ -15,6 +15,9 @@
   a translation in a folder whose name holds one is compared through Git.
 - On a PDF with line numbers in the left margin, in one column or two, dragging
   over the lines next to them marks those lines, and not only a box.
+- A selection made while the server cannot be reached opens its note beside it,
+  as it does online. With the sheet folded on a phone, or the panel folded on a
+  desktop, there was no field to write in.
 - In the user guide, a search result shows what it found when you open it in a
   new tab, also when you open several of them.
 - The HTTP API and the format of `pins.md` are unchanged. In a table row of
