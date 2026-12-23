@@ -1019,6 +1019,11 @@ MATH_REACH = 200
 UNCLOSED = "unclosed"
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
 PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
+# A line of what LaTeX draws a picture with that says a range is on one: an image, or either end of a picture environment,
+# whose nodes may print nothing but symbols (\node {$\delta$}).
+DRAWN_RE = re.compile(
+    PICTURE_RE.pattern + r"|\\(?:begin|end)\{(?:tikzpicture|tikzcd|pgfpicture|pspicture|picture)\*?\}"
+)
 # A command that prints its argument as text, so what looks like a key or path in it is printed: \url{https://...},
 # \path{results/a.csv}, \texttt{src/main.py}, a run-in label \textbf{Baseline:}, \citetext{arXiv:2401.12345}. Other keys
 # (\label{fig:pipeline}, \ref, \cite) print nothing.
@@ -1443,7 +1448,7 @@ def dragged_bodies(
     either, while an equation prints names that no line holds as words (cp, Tin)."""
     code = [strip_comment(line) for line in lines[lo - 1 : hi]]
     ends = [k for k, line in enumerate(code) if BODY_END_RE.fullmatch(line)]
-    if not ends or any(w in printed for held in words for w in held) or any(map(PICTURE_RE.search, code)):
+    if not ends or any(w in printed for held in words for w in held) or any(map(DRAWN_RE.search, code)):
         return frozenset()
     opened = {end - 1: start for start, end, _ in env_spans(code)}
     inside = {end: range(opened.get(end, 0), end) for end in ends}
