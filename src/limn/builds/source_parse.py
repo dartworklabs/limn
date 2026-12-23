@@ -24,7 +24,8 @@ def publication_matches(history: Mapping[str, object], current: str, fingerprint
     return is_object(entry) and not entry.get("seeded") and entry.get("src_hash") == fingerprint
 
 
-def _is_list(value: object) -> TypeGuard[list[object]]:
+def is_list(value: object) -> TypeGuard[list[object]]:
+    """Whether a decoded JSON value is a list."""
     return isinstance(value, list)
 
 
@@ -102,7 +103,7 @@ def _input_entry(value: object) -> InputNames | None:
     if not is_object(value):
         return None
     names = value.get("names")
-    if not _is_list(names) or len(names) > FORWARD_NAMES_MAX:
+    if not is_list(names) or len(names) > FORWARD_NAMES_MAX:
         return None
     # A full list written before the overflow flag might have been silently truncated.
     overflow = value.get("overflow", len(names) == FORWARD_NAMES_MAX)

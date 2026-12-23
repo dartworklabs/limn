@@ -1,0 +1,388 @@
+"""limn.builds.office_parse - the line map of a HWP or Word document.
+
+The layouts are written here in the form rhwp and pdftohtml give them; the container tests (test_office_container.py)
+run the real programs. What matters most is the property at the end of the HWP part: a mark never names a paragraph
+that does not hold the printed text.
+
+Run: uv run pytest -q src/limn/builds/tests/test_office_map.py
+"""
+
+import contextlib
+import json
+
+import pytest
+from hypothesis import given, settings, strategies as st
+
+from limn.builds import typst_parse
+from limn.builds.office_parse import (
+    MapResult,
+    belongs,
+    coloured_pieces,
+    encode_map,
+    key_of,
+    map_hwp,
+    map_word,
+    page_sections,
+)
+from limn.builds.typst_parse import Mark
+from limn.platform.paragraphs import read_paragraphs
+
+from helpers_office import Footnote, Para, Table, TextBox, hwp
+
+WIDE, TALL = 800.0, 1000.0
+
+
+def node(kind, *children, box=(0, 0, WIDE, TALL), **more):
+    """A node of rhwp's layout tree."""
+    return {"type": kind, "bbox": dict(zip("xywh", box, strict=True)), "children": list(children), **more}
+
+
+def line(text, pi=None, *, y=100.0, **more):
+    """A printed line of one run; pi is the paragraph's number, None when the layout names none."""
+    run = node("TextRun", box=(80, y, 400, 20), text=text)
+    return node("TextLine", run, box=(80, y, 640, 20), **({} if pi is None else {"pi": pi}), **more)
+
+
+def page(*nodes):
+    """A page of the layout as the bytes of its file."""
+    return json.dumps(node("Page", *nodes)).encode()
+
+
+def mapped(sections, *pages, starts=None):
+    """The map of a HWP file with these sections, printed as these pages."""
+    paragraphs = read_paragraphs("a.hwp", hwp(*sections))
+    return map_hwp("a.hwp", paragraphs, starts or [0] * len(pages), pages), [p.text for p in paragraphs]
+
+
+def placed(result):
+    """(page, paragraph) of every mark."""
+    return [(mark.page, mark.line) for mark in result.marks]
+
+
+# ---------------------------------------------------------------- comparing text
+
+
+@pytest.mark.parametrize(
+    ("printed", "paragraph", "same"),
+    [
+        ("둘째 줄,", "첫 줄과 둘째  줄, 끝", True),  # spaces and punctuation differ between programs
+        ("1. 서론", "서론", True),  # the program printed the number
+        ("가. 서론", "결론", False),
+        ("a", "b", False),
+        ("·", "·", True),  # a text without a letter is compared as it is
+        ("·", "-", False),
+        (".", "문장이 끝난다.", True),  # printed as a piece of its own, beside the letters
+        (".", "문장이 안 끝난다", False),
+    ],
+)
+def test_a_line_belongs_to_a_paragraph_that_holds_its_text(printed, paragraph, same):
+    """Letters and digits decide, apart from a number printed in front."""
+    assert belongs(key_of(printed), key_of(paragraph)) is same
+
+
+def test_a_short_line_is_not_cut_down_until_it_fits():
+    """Passing over a printed number leaves at least two characters: one alone would fit almost any paragraph."""
+    assert not belongs(key_of("12가"), key_of("가나다"))
+    assert belongs(key_of("12가나"), key_of("가나다"))
+
+
+# ---------------------------------------------------------------- HWP
+
+
+def test_a_line_of_the_body_gets_the_paragraph_its_place_names():
+    """The same text in two paragraphs is told apart by the place, and the box is in fractions of the page."""
+    result, _ = mapped([["같은 글", "다른 글", "같은 글"]], page(line("같은 글", 0, y=100), line("같은 글", 2, y=300)))
+    assert result.marks == [Mark("a.hwp", 1, 1, (0.1, 0.1, 0.5, 0.02)), Mark("a.hwp", 3, 1, (0.1, 0.3, 0.5, 0.02))]
+    assert (result.found, result.missed) == (2, 0)
+
+
+def test_a_line_whose_text_is_not_in_the_paragraph_it_names_gets_no_mark():
+    """Two programs that count differently leave the line without a paragraph, never on a wrong one."""
+    result, _ = mapped([["하나", "둘"]], page(line("둘", 0)))
+    assert (result.marks, result.missed) == ([], 1)
+
+
+def test_a_table_cell_is_found_by_row_and_column_and_a_nested_table_below_it():
+    """Cells hold paragraphs of their own, and the row and column name them."""
+    inner = Table([[["안쪽"], ["안쪽"]]])
+    table = Table([[["값"], ["값"]], [["값"], [Para(("값",), (inner,))]]])
+    body = [Para(("표 앞",), (table,)), "값"]
+    cells = [
+        node("Cell", line("값", 0), row=0, col=1),
+        node(
+            "Cell",
+            line("값", 0),
+            node("Table", node("Cell", line("안쪽", 0), row=0, col=1), pi=0, ci=0),
+            row=1,
+            col=1,
+        ),
+    ]
+    result, texts = mapped([body], page(node("Table", *cells, pi=0, ci=0)))
+    assert texts == ["표 앞", "값", "값", "값", "값", "안쪽", "안쪽", "값"]
+    assert placed(result) == [(1, 3), (1, 5), (1, 7)]
+
+
+def test_a_control_counted_differently_still_leads_to_the_one_cell_that_fits():
+    """rhwp numbers some controls the reader does not count, so the control's number alone never decides."""
+    first, second = Table([[["사과"]]]), Table([[["배"]]])
+    result, _ = mapped(
+        [[Para(("앞",), (first, second))]], page(node("Table", node("Cell", line("배", 0), row=0, col=0), pi=0, ci=5))
+    )
+    assert placed(result) == [(1, 3)]
+    twins = Table([[["사과"]]]), Table([[["사과"]]])
+    result, _ = mapped(
+        [[Para(("앞",), twins)]], page(node("Table", node("Cell", line("사과", 0), row=0, col=0), pi=0, ci=5))
+    )
+    assert (result.marks, result.missed) == ([], 1)
+
+
+@pytest.mark.parametrize("holder", ["TextBox", "FootnoteArea"])
+def test_a_box_or_a_note_is_found_by_its_text_only_when_one_paragraph_fits(holder):
+    """The layout does not say where these are anchored: the text must single one out, and the body does not count."""
+    control = TextBox if holder == "TextBox" else Footnote
+    body = [Para(("본문",), (control(["상자 글"]),)), "상자 글", Para(("끝",), (control(["둘", "둘"]),))]
+    result, texts = mapped([body], page(node(holder, line("상자 글", 0), line("둘", 0, y=200))))
+    assert texts[1] == "상자 글"
+    assert (placed(result), result.missed) == ([(1, 2)], 1)
+
+
+def test_a_table_in_a_text_box_is_found_by_its_text():
+    """Inside a box the numbers of the layout count from the box, so they are not followed."""
+    box = TextBox([Para(("상자",), (Table([[["칸"]]]),))])
+    tree = node("TextBox", node("Table", node("Cell", line("칸", 0), row=0, col=0), pi=0, ci=0))
+    result, _ = mapped([[Para(("칸",), (box,))]], page(tree))
+    assert placed(result) == [(1, 3)]
+    beside = [Para(("앞",), (Table([[["칸"]]]), box))]  # the body's own table has the numbers the box's table gives
+    result, texts = mapped([beside], page(tree))
+    assert (texts, placed(result)) == (["앞", "칸", "상자", "칸"], [(1, 4)])
+
+
+def test_the_next_line_of_a_box_follows_the_line_before_it():
+    """A few characters fit several boxes; right below a line of the same paragraph they are its end."""
+    body = [Para(("본문",), (TextBox(["길게 이어지는 글이다."]), TextBox(["다른 글이다."])))]
+    inside = [line("길게 이어지는", y=100), line("글이다.", y=120)]
+    result, _ = mapped([body], page(node("TextBox", *inside)))
+    assert placed(result) == [(1, 2), (1, 2)]
+    alone, _ = mapped([body], page(node("TextBox", inside[1])))
+    assert (alone.marks, alone.missed) == ([], 1)
+    apart, _ = mapped([body], page(node("TextBox", inside[0]), line("본문", 0), node("TextBox", inside[1])))
+    assert (placed(apart), apart.missed) == ([(1, 2), (1, 1)], 1)
+
+
+def test_only_neighbouring_lines_without_a_place_follow_each_other():
+    """A line that names its place is judged by that place, and it lends its paragraph to no line after it."""
+    body = [Para(("본문 글이다.",), (TextBox(["길게 이어지는 글이다."]), TextBox(["다른 글이다."])))]
+    after_body, _ = mapped([body], page(line("본문", 0), node("TextBox", line("글이다."))))
+    assert (placed(after_body), after_body.missed) == ([(1, 1)], 1)
+    after_box, _ = mapped([body], page(node("TextBox", line("길게 이어지는")), line("이어지는", 0)))
+    assert (placed(after_box), after_box.missed) == ([(1, 2)], 1)
+
+
+def test_headers_and_footers_are_neither_marked_nor_counted():
+    """Their text is not among the paragraphs, so counting it as missed would refuse documents that are fine."""
+    running = [node("Header", line("쪽 머리", 0)), node("Footer", line("하나", 0))]
+    result, _ = mapped([["하나"]], page(*running, line("하나", 0)))
+    assert (placed(result), result.missed) == ([(1, 1)], 0)
+
+
+def test_a_page_that_begins_in_one_section_can_go_on_in_the_next():
+    """The layout names the section of a page's beginning only."""
+    result, _ = mapped(
+        [["하나"], ["둘"], ["셋"]], page(line("둘", 0), line("셋", 0)), page(line("셋", 0)), starts=[0, 2]
+    )
+    assert (placed(result), result.missed) == ([(1, 2), (2, 3)], 1)
+
+
+def test_empty_lines_and_lines_off_the_page_are_passed_over():
+    """Neither is something a person can point at."""
+    off = node("TextLine", node("TextRun", box=(900, 10, 50, 20), text="하나"), box=(900, 10, 50, 20), pi=0)
+    result, _ = mapped([["하나"]], page(line("  ", 0), node("TextLine", pi=0), off))
+    assert (result.marks, result.missed) == ([], 0)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"[]",
+        b"not json",
+        json.dumps({"type": "Page"}).encode(),
+        json.dumps(node("Page", box=(0, 0, 0, 0))).encode(),
+        json.dumps(node("Page", node("TextLine", node("TextRun", text="x") | {"bbox": {"x": "1"}}))).encode(),
+    ],
+)
+def test_a_layout_of_another_form_is_an_error(raw):
+    """A new rhwp that writes something else must fail the build, not publish an empty map."""
+    with pytest.raises(ValueError):
+        mapped([["하나"]], raw)
+
+
+def test_a_layout_that_nests_too_deep_is_an_error():
+    """The tree comes from a program that read an untrusted file."""
+    tree = line("하나", 0)
+    for _ in range(300):
+        tree = node("Group", tree)
+    with pytest.raises(ValueError, match="too deep"):
+        mapped([["하나"]], page(tree))
+
+
+def test_the_sections_of_the_pages_are_read_and_checked():
+    """One section number for each page, else an error."""
+    assert page_sections(b'{"pages": [{"section": 0}, {"section": 2, "more": 1}]}') == [0, 2]
+    for raw in (
+        b"{}",
+        b'{"pages": []}',
+        b'{"pages": [{}]}',
+        b'{"pages": [{"section": -1}]}',
+        b'{"pages": [{"section": true}]}',
+    ):
+        with pytest.raises(ValueError):
+            page_sections(raw)
+
+
+WORDS = st.text(alphabet="가나다ab1 .", min_size=1, max_size=8)
+PLACES = st.tuples(st.integers(0, 6), st.integers(0, 2), st.integers(0, 2), st.integers(0, 2))
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    st.lists(st.tuples(WORDS, st.lists(WORDS, max_size=3)), min_size=1, max_size=5),
+    st.lists(st.tuples(WORDS, PLACES), max_size=12),
+)
+def test_a_mark_always_names_a_paragraph_that_holds_the_printed_text(outline, printed):
+    """Whatever a layout claims about places, right or wrong, a line ends on a paragraph with its text or on none."""
+    body = [Para((text,), (Table([[[cell] for cell in cells]]),) if cells else ()) for text, cells in outline]
+    nodes = []
+    for text, (para, how, row, col) in printed:
+        inner = line(text, para, y=10.0 + len(nodes))
+        if how == 1:
+            inner = node("Table", node("Cell", inner, row=row, col=col), pi=para, ci=row)
+        elif how == 2:
+            inner = node("TextBox", inner)
+        nodes.append(inner)
+    result, texts = mapped([body], page(*nodes))
+    said = {round((10.0 + at) / TALL, 6): text for at, (text, _) in enumerate(printed)}
+    for mark in result.marks:
+        assert belongs(key_of(said[mark.rect[1]]), key_of(texts[mark.line - 1]))
+    assert result.found + result.missed == sum(1 for text, _ in printed if text.strip())
+
+
+# ---------------------------------------------------------------- Word
+
+
+def piece(text, font, *, top=100, left=80, width=100, height=20):
+    """A piece of text as pdftohtml writes it."""
+    return '<text top="%s" left="%s" width="%s" height="%s" font="%d">%s</text>' % (
+        top,
+        left,
+        width,
+        height,
+        font,
+        text,
+    )
+
+
+def printed_xml(*pages, fonts=(1, 2, 3)):
+    """What pdftohtml writes for these pages; font n has the colour of paragraph fonts[n]."""
+    specs = "".join('<fontspec id="%d" size="10" family="x" color="#%06x"/>\n' % x for x in enumerate(fonts))
+    sheets = [
+        '<page number="%d" position="absolute" top="0" left="0" height="1000" width="800">\n%s%s\n</page>'
+        % (n, specs if n == 1 else "", "\n".join(body))
+        for n, body in enumerate(pages, 1)
+    ]
+    return ("<pdf2xml>%s</pdf2xml>" % "\n".join(sheets)).encode()
+
+
+def word(texts, *pages, fonts=(1, 2, 3)):
+    """The map of a Word document with these paragraphs, printed as these pages."""
+    count, pieces = coloured_pieces(printed_xml(*pages, fonts=fonts))
+    assert count == len(pages)
+    return map_word("a.docx", texts, pieces)
+
+
+def test_a_colour_names_the_paragraph_on_every_page():
+    """The font list stands on the first page and holds for the rest."""
+    result = word(["하나", "둘 셋"], [piece("하나", 0)], [piece("둘", 1), piece("셋", 1, top=140)])
+    assert placed(result) == [(1, 1), (2, 2), (2, 2)]
+    assert result.marks[0].rect == (0.1, 0.1, 0.125, 0.02)
+
+
+def test_the_pieces_of_a_printed_line_become_one_mark():
+    """A line is cut where its font changes; two lines, or two columns, stay two marks."""
+    texts = ["하나 둘 셋 넷"]
+    result = word(
+        texts,
+        [
+            piece("하나 ", 0, left=80, width=100),
+            piece("<b>둘</b>", 0, left=181, width=50, top=98, height=24),
+            piece("셋", 0, left=500),
+            piece("넷", 0, left=80, top=140),
+        ],
+    )
+    assert [mark.rect for mark in result.marks] == [
+        (0.1, 0.098, 0.18875, 0.024),
+        (0.625, 0.1, 0.125, 0.02),
+        (0.1, 0.14, 0.125, 0.02),
+    ]
+    assert (result.found, result.missed) == (4, 0)
+
+
+def test_pieces_side_by_side_but_not_on_one_line_are_not_joined():
+    """The last piece of a line can end where the next line, or the next page, begins."""
+    below = word(["하나 둘"], [piece("하나", 0), piece("둘", 0, left=181, top=120)])
+    assert [mark.rect[1] for mark in below.marks] == [0.1, 0.12]
+    assert placed(word(["하나 둘"], [piece("하나", 0)], [piece("둘", 0, left=181)])) == [(1, 1), (2, 1)]
+
+
+def test_neighbours_of_two_paragraphs_are_not_joined():
+    """Two table cells stand side by side as two pieces of one line do."""
+    assert placed(word(["하나", "둘"], [piece("하나", 0), piece("둘", 1, left=181)])) == [(1, 1), (1, 2)]
+
+
+def test_a_colour_that_is_no_paragraph_counts_as_nothing_and_a_wrong_text_as_missed():
+    """Headers and charts keep colours of their own; a colour that names a paragraph without the text is a miss."""
+    result = word(["하나", "둘"], [piece("머리글", 2), piece("검정", 3), piece("하나", 1)], fonts=(1, 2, 3, 0))
+    assert (result.marks, result.found, result.missed) == ([], 0, 1)
+
+
+def test_markup_and_entities_in_the_text_are_read():
+    """pdftohtml escapes the text and wraps bold and links in tags."""
+    _, pieces = coloured_pieces(printed_xml([piece('<a href="x"><b>A &amp; B</b></a> &lt;c&gt;', 0), piece(" ", 0)]))
+    assert [found.printed.text for found in pieces] == ["A & B <c>"]
+
+
+def test_output_without_pages_is_an_error():
+    """An empty answer is not a document without text."""
+    for raw in (
+        b"",
+        b"<pdf2xml></pdf2xml>",
+        b'<page number="1" position="absolute" top="0" left="0" height="0" width="0">',
+    ):
+        with pytest.raises(ValueError):
+            coloured_pieces(raw)
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.binary(max_size=300))
+def test_any_bytes_are_pieces_or_an_error(raw):
+    """The reader never stops with another error."""
+    head = b'<page number="1" position="absolute" top="0" left="0" height="1000" width="800"><fontspec id="0" color="#000001"/>'
+    with contextlib.suppress(ValueError):
+        coloured_pieces(head + raw)
+
+
+# ---------------------------------------------------------------- the result
+
+
+@pytest.mark.parametrize(
+    ("found", "missed", "fits"),
+    [(0, 0, True), (0, 1, False), (1, 5, True), (1, 6, False), (114, 6, True), (113, 6, False)],
+)
+def test_a_document_is_refused_only_when_more_than_a_few_lines_find_no_paragraph(found, missed, fits):
+    """Five lines are free; beyond that a twentieth of all lines may miss. A document with text must find some."""
+    assert MapResult([], found, missed).fits is fits
+
+
+def test_the_map_is_written_in_the_form_the_line_lookup_reads():
+    """The published file goes through the reader of Typst maps."""
+    result, _ = mapped([["하나", "둘"]], page(line("하나", 0)), page(line("둘", 1)))
+    assert typst_parse.parse(typst_parse.decode(encode_map(result, 2).encode())) == (2, result.marks)

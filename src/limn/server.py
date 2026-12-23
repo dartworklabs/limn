@@ -57,6 +57,7 @@ from limn.builds import (
     PageFolderCache,
     TexContainers,
     assemble_builds,
+    start_office,
     start_tex,
 )
 from limn.collaboration import CollaborationSubsystem, assemble_collaboration
@@ -297,8 +298,8 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         maps=lambda: resources().figure_maps,
         pages=lambda: resources().page_folders,
         figure_shown=lambda: pins.commands.refresh_pins_md(),
-        marks=lambda doc, file, built, now, pdf, pages, names, typst_boxes: range_boxes(
-            doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry, typst_boxes=typst_boxes
+        marks=lambda doc, file, built, now, pdf, pages, names, line_boxes: range_boxes(
+            doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry, line_boxes=line_boxes
         ),
         remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
     )
@@ -568,8 +569,8 @@ def hold_state(state: Path) -> FolderHold | StartupRefused:
 def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
-    the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex),
-    the store and builds, the summary, then the listening server. Only a run with a systemd notification address publishes activity from that listener.
+    the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex)
+    and those for HWP and Word documents (limn.builds.start_office), the store and builds, the summary, then the listening server. Only a run with a systemd notification address publishes activity from that listener.
     A refusal or failure after creating the application stops any watch threads it began."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
@@ -606,6 +607,8 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
                 pass
             case TexContainers() as containers:
                 app.environment.RT.closers.append(containers.close)
+        if (reading := start_office([doc.kind for doc in served], run.config.state)) is not None:
+            app.environment.RT.closers.append(reading.close)
         prepared = prepare(app, run.docs, a.no_build)
         if prepared is not None:
             app.environment.RT.stop()

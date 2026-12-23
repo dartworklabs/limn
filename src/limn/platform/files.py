@@ -29,13 +29,17 @@ import re
 import stat
 import tempfile
 import threading
+import time
 from collections.abc import Collection, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
 from limn.platform.effects import require_writer
+from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
+from limn.platform.paragraphs import keep_lines, kept_lines, paragraph_lines
 
+SETTLED_NS = 2_000_000_000  # an identity older than this tells versions apart on a file system with a coarse clock
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
 
 
@@ -422,13 +426,39 @@ class ManuscriptFile:
             return [], 0.0
 
     def snapshot_checked(self) -> tuple[list[str], float]:
-        """Read lines and mtime from one descriptor; raise ManuscriptReadError instead of fabricating empty text."""
+        """Read lines and mtime from one descriptor; raise ManuscriptReadError instead of fabricating empty text.
+
+        In a HWP or Word document a paragraph takes the part of a line (limn.platform.paragraphs)."""
+        if holds_paragraphs(self.path):
+            return self._paragraphs_checked()
         try:
             with self._descriptor() as descriptor:
                 metadata = os.fstat(descriptor)
                 with os.fdopen(descriptor, encoding="utf-8", closefd=False) as stream:
                     return stream.read().splitlines(), metadata.st_mtime
         except (OSError, UnicodeDecodeError, ValueError) as error:
+            raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
+
+    def _paragraphs_checked(self) -> tuple[list[str], float]:
+        """snapshot_checked for a document file. A version whose times have settled is read once and then remembered."""
+        try:
+            with self._descriptor() as descriptor:
+                found = os.fstat(descriptor)
+                identity = FileIdentity.of(self._resolved, found)
+                settled = time.time_ns() - found.st_ctime_ns > SETTLED_NS
+                lines = kept_lines(identity) if settled else None
+                if lines is None:
+                    match _read_bounded(descriptor, self._resolved, FILE_LIMIT):
+                        case OverLimit():
+                            raise Unreadable("it is larger than %d MiB" % (FILE_LIMIT >> 20))
+                        case BoundedBytes(data=data):
+                            lines = paragraph_lines(self.path, data)
+                    if settled:
+                        keep_lines(identity, lines)
+                return lines, found.st_mtime
+        except Unreadable as error:
+            raise ManuscriptReadError("cannot read manuscript: %s (%s)" % (self.path.name, error)) from error
+        except (OSError, ValueError) as error:
             raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
 
     def metadata(self) -> os.stat_result | None:
@@ -612,3 +642,34 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
                 else:
                     os.replace(original, path)
             raise
+
+
+def read_below(root: Path, rel: str, limit: int) -> bytes | None:
+    """The bytes of the plain file at rel ('a/b.tex', POSIX) below the folder root, when it holds at most limit of them.
+
+    Every folder on the way and the file itself are opened by name from the descriptor of the folder above with
+    O_NOFOLLOW, so no symlink below root is followed, and the file is checked on its own descriptor: it must be a
+    regular file. None for an empty or absolute path, a part that is empty, '.', '..' or dot-named (the manuscript
+    tree's rule for dot names), a missing file, a link, a folder, a device, a file over limit (never read) and any
+    read error."""
+    parts = rel.split("/")
+    if not rel or any(not part or part.startswith(".") or "\x00" in part for part in parts):
+        return None
+    opened: list[int] = []
+    try:
+        opened.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+        for part in parts[:-1]:
+            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1])
+        opened.append(leaf)
+        found = os.fstat(leaf)
+        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
+            return None
+        with os.fdopen(leaf, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+    except OSError:
+        return None
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+    return None if len(data) > limit else data

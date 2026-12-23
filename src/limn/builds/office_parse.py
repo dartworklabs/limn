@@ -1,0 +1,391 @@
+"""What rhwp and LibreOffice say about a printed document, turned into the line map of its paragraphs.
+
+rhwp gives the layout of a HWP document: each printed line with the place of its paragraph. A Word document is printed
+twice, once with every paragraph in a colour of its own, and pdftohtml reads the colours back. Either way a line is
+kept only when its text is found in the paragraph it names, so a disagreement of two programs becomes a line without
+a paragraph and never a pin on the wrong one.
+"""
+
+import html
+import json
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import NamedTuple, TypeAlias
+
+from limn.builds.source_parse import is_list, is_object
+from limn.builds.typst_parse import Mark
+from limn.platform.paragraph_parts import Box, Caption, Cell, Inside, Note, Paragraph, Place
+from limn.platform.values import is_finite_num, is_int
+
+LABEL_MAX = 12  # the characters of a number or bullet the program printed before the paragraph's own text
+MISSES_FREE = 5  # lines without a paragraph that no document is refused for
+MISSES_SHARE = 0.05
+TREE_DEPTH = 256
+
+Rect: TypeAlias = tuple[float, float, float, float]
+_load: Callable[[bytes], object] = json.loads
+_NOT_WORD = re.compile(r"\W+")
+_BLANK = re.compile(r"\s+")
+
+
+class Printed(NamedTuple):
+    """One printed line or piece of one: its page, from 1, its box in page fractions, and its text."""
+
+    page: int
+    rect: Rect
+    text: str
+
+
+@dataclass(frozen=True)
+class MapResult:
+    """The marks of a document, and how many of its printed lines have a paragraph's text and how many do not."""
+
+    marks: list[Mark]
+    found: int
+    missed: int
+
+    @property
+    def fits(self) -> bool:
+        """Whether the two programs agree on the document well enough to publish the map."""
+        if self.missed <= MISSES_FREE:
+            return self.found > 0 or self.missed == 0
+        return self.missed <= (self.found + self.missed) * MISSES_SHARE
+
+
+class Key(NamedTuple):
+    """A text as two programs can be expected to agree on it: its letters and digits, and all of it but the spaces."""
+
+    letters: str
+    solid: str
+
+
+def key_of(text: str) -> Key:
+    """The key of a text."""
+    return Key(_NOT_WORD.sub("", text), _BLANK.sub("", text))
+
+
+def belongs(printed: Key, paragraph: Key) -> bool:
+    """Whether a printed line is part of a paragraph. Letters and digits decide where there are any; a full stop that
+    was printed as a piece of its own is looked for as it is. A number the program printed before the paragraph's own
+    text is passed over."""
+    said, whole = printed.letters, paragraph.letters
+    if not said:
+        return printed.solid in paragraph.solid
+    if said in whole:
+        return True
+    return any(said[cut:] in whole for cut in range(1, min(LABEL_MAX, len(said) - 2) + 1))
+
+
+def _box(x: float, y: float, w: float, h: float, width: float, height: float) -> Rect | None:
+    """The part of a box that lies on its page, in fractions of the page, or None when nothing does."""
+    left, top = max(0.0, x / width), max(0.0, y / height)
+    right, bottom = min(1.0, (x + w) / width), min(1.0, (y + h) / height)
+    if right - left <= 0 or bottom - top <= 0:
+        return None
+    return round(left, 6), round(top, 6), round(right - left, 6), round(bottom - top, 6)
+
+
+# ---------------------------------------------------------------- HWP
+
+
+class _Node(NamedTuple):
+    """A node of the layout on the way down: where the paragraphs in it are, None when the layout does not say."""
+
+    node: Mapping[str, object]
+    holder: Place | None
+    loose: bool
+    depth: int
+
+
+@dataclass
+class HwpPlaces:
+    """The paragraphs of a HWP document, found by the place a printed line names."""
+
+    paragraphs: Sequence[Paragraph]
+    _keys: dict[int, Key] = field(default_factory=dict)
+    _exact: dict[Place, list[int]] = field(default_factory=dict)
+    _near: dict[Place, list[int]] = field(default_factory=dict)
+    _loose: dict[int, list[int]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Index the paragraphs."""
+        for index, paragraph in enumerate(self.paragraphs):
+            place = paragraph.place
+            self._exact.setdefault(place, []).append(index)
+            self._near.setdefault(_any_control(place), []).append(index)
+            if any(type(step.part) in (Box, Note, Caption) for step in place.inside):
+                self._loose.setdefault(place.section, []).append(index)
+
+    def _key(self, index: int) -> Key:
+        """The paragraph's text as belongs compares it."""
+        if index not in self._keys:
+            self._keys[index] = key_of(self.paragraphs[index].text)
+        return self._keys[index]
+
+    def at(self, place: Place, printed: Key) -> int | None:
+        """The number of the paragraph at place that holds the printed text. A control counted differently by the two
+        programs still leaves the cell, so the one paragraph that fits without the control's number will do."""
+        for index in self._exact.get(place, ()):
+            if belongs(printed, self._key(index)):
+                return index + 1
+        return self._only(self._near.get(_any_control(place), ()), printed)
+
+    def loose(self, section: int, printed: Key) -> int | None:
+        """The number of the one paragraph in a box, a note or a caption of the section that holds the text."""
+        return self._only(self._loose.get(section, ()), printed)
+
+    def continues(self, number: int, printed: Key) -> bool:
+        """Whether the text can also be part of the paragraph the line before it belongs to."""
+        return belongs(printed, self._key(number - 1))
+
+    def _only(self, among: Iterable[int], printed: Key) -> int | None:
+        """The one of these paragraphs that holds the text, or None when none or several do."""
+        found = [index for index in among if belongs(printed, self._key(index))]
+        return found[0] + 1 if len(found) == 1 else None
+
+
+def _any_control(place: Place) -> Place:
+    """The place without the numbers of its controls."""
+    return Place(place.section, place.para, tuple(Inside(0, step.part, step.para) for step in place.inside))
+
+
+def page_sections(raw: bytes) -> list[int]:
+    """The section each page begins in, from `rhwp dump-pages --json`. Raises ValueError."""
+    data = _load(raw)
+    pages = data.get("pages") if is_object(data) else None
+    if not is_list(pages) or not pages:
+        raise ValueError("rhwp gave no pages")
+    out: list[int] = []
+    for page in pages:
+        section = page.get("section") if is_object(page) else None
+        if not is_int(section) or section < 0:
+            raise ValueError("rhwp gave a page without a section")
+        out.append(section)
+    return out
+
+
+def map_hwp(name: str, paragraphs: Sequence[Paragraph], sections: Sequence[int], trees: Iterable[bytes]) -> MapResult:
+    """The line map of the HWP file `name`: trees are the pages of `rhwp export-render-tree` in order. Raises
+    ValueError for output of another form."""
+    places = HwpPlaces(paragraphs)
+    marks: list[Mark] = []
+    missed = 0
+    for page, (section, raw) in enumerate(zip(sections, trees, strict=True), 1):
+        before: int | None = None  # the paragraph of the line above, when neither line names its place
+        for line in _hwp_lines(page, _load(raw)):
+            printed = key_of(line.printed.text)
+            number = _number(places, section, line, printed)
+            if number is None and line.place is None and before is not None and places.continues(before, printed):
+                number = before
+            before = number if line.place is None else None
+            if number is None:
+                missed += 1
+            else:
+                marks.append(Mark(name, number, page, line.printed.rect))
+    return MapResult(marks, len(marks), missed)
+
+
+class _Line(NamedTuple):
+    """A printed line of a HWP page: the place it names, with section 0, or None when the layout names none."""
+
+    printed: Printed
+    place: Place | None
+
+
+def _number(places: HwpPlaces, section: int, line: _Line, printed: Key) -> int | None:
+    """The number of the paragraph a printed line belongs to. A section can end in the middle of a page, so the next
+    one is asked too."""
+    for near in (section, section + 1):
+        if line.place is not None:
+            number = places.at(Place(near, line.place.para, line.place.inside), printed)
+        else:
+            number = places.loose(near, printed)
+        if number is not None:
+            return number
+    return None
+
+
+def _hwp_lines(page: int, tree: object) -> Iterator[_Line]:
+    """The printed lines of one page that hold text, without its header and footer."""
+    if not is_object(tree):
+        raise ValueError("rhwp gave no layout")
+    _, _, width, height = _bbox(tree)
+    if width <= 0 or height <= 0:
+        raise ValueError("rhwp gave a page without a size")
+    waiting = [_Node(tree, None, False, 0)]
+    while waiting:
+        node, holder, loose, depth = waiting.pop()
+        kind = node.get("type")
+        if kind in ("Header", "Footer"):
+            continue
+        if depth > TREE_DEPTH:
+            raise ValueError("rhwp gave a layout that nests too deep")
+        if kind == "TextLine":
+            line = _hwp_line(page, node, holder, loose, width, height)
+            if line is not None:
+                yield line
+        if kind in ("TextBox", "FootnoteArea"):
+            holder, loose = None, True
+        elif kind == "Table":
+            para, control = node.get("pi"), node.get("ci")
+            if is_int(para) and is_int(control):
+                # the cells below fill in which part of the control they are
+                holder = _inside(holder, para, control)
+            else:
+                holder, loose = None, True
+        elif kind == "Cell" and holder is not None and holder.inside:
+            row, col = node.get("row"), node.get("col")
+            if is_int(row) and is_int(col):
+                last = Inside(holder.inside[-1].control, Cell(row, col), 0)
+                holder = Place(0, holder.para, (*holder.inside[:-1], last))
+        children = node.get("children")
+        if is_list(children):
+            waiting += [_Node(child, holder, loose, depth + 1) for child in reversed(children) if is_object(child)]
+
+
+def _inside(holder: Place | None, para: int, control: int) -> Place:
+    """The first cell of the table that is `control` of paragraph `para` of holder, None for the body itself."""
+    place = Place(0, para) if holder is None else _at(holder, para)
+    return Place(0, place.para, (*place.inside, Inside(control, Cell(0, 0), 0)))
+
+
+def _at(holder: Place, para: int) -> Place:
+    """Paragraph number `para` of the row of paragraphs that holder stands in."""
+    last = holder.inside[-1]
+    return Place(0, holder.para, (*holder.inside[:-1], Inside(last.control, last.part, para)))
+
+
+def _hwp_line(
+    page: int, node: Mapping[str, object], holder: Place | None, loose: bool, width: float, height: float
+) -> _Line | None:
+    """A line node as a printed line, or None for one that prints no text."""
+    runs = node.get("children")
+    pieces = [
+        run
+        for run in (runs if is_list(runs) else [])
+        if is_object(run) and run.get("type") == "TextRun" and _said(run).strip()
+    ]
+    if not pieces:
+        return None
+    _, top, _, tall = _bbox(node)
+    boxes = [_bbox(run) for run in pieces]
+    left, right = min(x for x, _, _, _ in boxes), max(x + w for x, _, w, _ in boxes)
+    rect = _box(left, top, right - left, tall, width, height)
+    if rect is None:
+        return None
+    printed = Printed(page, rect, "".join(_said(run) for run in pieces))
+    para, owner = node.get("pi"), node.get("captionOwner")
+    if is_object(owner):
+        anchor, control = owner.get("paraIdx"), owner.get("controlIdx")
+        if is_int(anchor) and is_int(control) and is_int(para):
+            return _Line(printed, Place(0, anchor, (Inside(control, Caption(), para),)))
+        return _Line(printed, None)
+    if loose or not is_int(para):
+        return _Line(printed, None)
+    return _Line(printed, Place(0, para) if holder is None else _at(holder, para))
+
+
+def _said(run: Mapping[str, object]) -> str:
+    """The text of a run."""
+    text = run.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def _bbox(node: Mapping[str, object]) -> Rect:
+    """A node's box in pixels. Raises ValueError without one."""
+    box = node.get("bbox")
+    if not is_object(box):
+        raise ValueError("rhwp gave a node without a box")
+    x, y, w, h = box.get("x"), box.get("y"), box.get("w"), box.get("h")
+    if not (is_finite_num(x) and is_finite_num(y) and is_finite_num(w) and is_finite_num(h)):
+        raise ValueError("rhwp gave a box that is no box")
+    return float(x), float(y), float(w), float(h)
+
+
+# ---------------------------------------------------------------- Word
+
+
+class ColouredPiece(NamedTuple):
+    """A printed piece of the marked copy and the number its colour spells."""
+
+    printed: Printed
+    number: int
+
+
+_NUMBER = r"-?\d{1,7}(?:\.\d{1,9})?"
+_XML = re.compile(
+    r'<page number="(?P<page>\d{1,6})"[^>]*? height="(?P<tall>%s)" width="(?P<wide>%s)"'
+    r'|<fontspec id="(?P<font>\d{1,9})"[^>]*? color="#(?P<colour>[0-9a-fA-F]{6})"'
+    r'|<text top="(?P<top>%s)" left="(?P<left>%s)" width="(?P<width>%s)" height="(?P<height>%s)"'
+    r' font="(?P<use>\d{1,9})">(?P<text>.*?)</text>' % ((_NUMBER,) * 6),
+    re.DOTALL,
+)
+_TAG = re.compile(r"<[^>]*>")
+
+
+def coloured_pieces(raw: bytes) -> tuple[int, list[ColouredPiece]]:
+    """The number of pages and the pieces with text in what `pdftohtml -xml` wrote. It can hold characters XML does not
+    allow, so it is read line by line and not as XML. Raises ValueError for output of another form."""
+    colours: dict[str, int] = {}
+    pieces: list[ColouredPiece] = []
+    page, width, height = 0, 0.0, 0.0
+    for found in _XML.finditer(raw.decode("utf-8", "replace")):
+        if found["page"] is not None:
+            page, width, height = int(found["page"]), float(found["wide"]), float(found["tall"])
+            if width <= 0 or height <= 0:
+                raise ValueError("pdftohtml gave a page without a size")
+        elif found["font"] is not None:
+            colours[found["font"]] = int(found["colour"], 16)
+        elif page:
+            text = html.unescape(_TAG.sub("", found["text"]))
+            box = (float(found["left"]), float(found["top"]), float(found["width"]), float(found["height"]))
+            rect = _box(*box, width, height)
+            if text.strip() and rect is not None and found["use"] in colours:
+                pieces.append(ColouredPiece(Printed(page, rect, text), colours[found["use"]]))
+    if not page:
+        raise ValueError("pdftohtml gave no pages")
+    return page, pieces
+
+
+def map_word(name: str, texts: Sequence[str], pieces: Iterable[ColouredPiece]) -> MapResult:
+    """The line map of the Word file `name` from the pieces of its marked copy. A colour that is no paragraph's number
+    belongs to a header, a footer or a chart and counts as nothing."""
+    keys: dict[int, Key] = {}
+    marks: list[Mark] = []
+    found = missed = 0
+    for printed, number in pieces:
+        if not 1 <= number <= len(texts):
+            continue
+        if number not in keys:
+            keys[number] = key_of(texts[number - 1])
+        if not belongs(key_of(printed.text), keys[number]):
+            missed += 1
+            continue
+        found += 1
+        joined = _joined(marks[-1], number, printed) if marks else None
+        if joined is None:
+            marks.append(Mark(name, number, printed.page, printed.rect))
+        else:
+            marks[-1] = joined
+    return MapResult(marks, found, missed)
+
+
+def _joined(last: Mark, number: int, printed: Printed) -> Mark | None:
+    """The last mark grown by the next piece when both are of one line of one paragraph, else None: a line is cut into
+    pieces where its font changes."""
+    if (last.line, last.page) != (number, printed.page):
+        return None
+    x, y, w, h = last.rect
+    left, top, width, height = printed.rect
+    shared = min(y + h, top + height) - max(y, top)
+    if shared < 0.5 * min(h, height) or left < x + w - 0.01 or left > x + w + 0.05:
+        return None
+    y0, y1 = min(y, top), max(y + h, top + height)
+    return Mark(last.file, number, last.page, (x, y0, round(left + width - x, 6), round(y1 - y0, 6)))
+
+
+def encode_map(result: MapResult, pages: int) -> str:
+    """The map in the form typst_parse.parse reads."""
+    marks = [[m.file, m.line, m.page, *m.rect] for m in result.marks]
+    return json.dumps({"version": 1, "pages": pages, "marks": marks}, ensure_ascii=False, separators=(",", ":"))

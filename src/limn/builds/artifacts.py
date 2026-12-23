@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol, TypeAlias, TypeGuard, TypeVar
 
-from limn.builds import built_source, typst_parse
+from limn.builds import typst_parse
 from limn.builds.completion import render_progress
 from limn.builds.contracts import MarkPieces
 from limn.builds.figure_map import MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
@@ -53,7 +53,7 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write
+from limn.platform.files import PATH_MAX_CHARS, atomic_write, read_below
 from limn.platform.values import is_finite_num, is_int, is_num
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
 
@@ -67,6 +67,7 @@ BUILDS_KEEP = 200  # number of successful builds kept in builds.json (roughly 20
 SRC_TEX_EXTS = (".tex", ".bib", ".sty", ".cls", ".bst")
 SRC_FIG_EXTS = (".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg")
 TYPST_EXTS = (".typ", ".bib", ".json", ".xml", ".yaml", ".yml", ".toml", ".csv", ".txt", ".webp", ".gif") + SRC_FIG_EXTS
+FONT_EXTS = (".ttf", ".otf", ".ttc")  # the fonts a HWP or Word document brings in fonts/
 SRC_MTIME_EXTS = SRC_TEX_EXTS + SRC_FIG_EXTS
 # Build artifact directories (in case the state directory is placed inside the manuscript) + directories the build rsync excludes.
 BUILD_OUTDIRS = ("build", "out") + BUILD_EXCLUDE_DIRS
@@ -129,7 +130,17 @@ class BuildDoc(BuildStateHolder, Protocol):
 
     @property
     def uses_typst(self) -> bool:
-        """Whether this document has a Typst input set and frame geometry."""
+        """Whether the Typst compiler builds it."""
+        ...
+
+    @property
+    def numbers_paragraphs(self) -> bool:
+        """Whether it is a HWP or Word document, made from one file."""
+        ...
+
+    @property
+    def has_line_map(self) -> bool:
+        """Whether its builds record their inputs and a line map (limn.builds.typst_parse)."""
         ...
 
     @property
@@ -1248,8 +1259,8 @@ def _kept_inputs(D: BuildDoc, name: str | None) -> frozenset[str] | None:
         pages = D.dir / name
     else:
         return None
-    if D.uses_typst:
-        raw = built_source.read_below(pages, typst_parse.INPUT_NAME, RECORDER_MAX_BYTES)
+    if D.has_line_map:
+        raw = read_below(pages, typst_parse.INPUT_NAME, RECORDER_MAX_BYTES)
         try:
             return typst_parse.read_inputs(raw) if raw else None
         except (ValueError, RecursionError):
@@ -1301,6 +1312,22 @@ def set_apart(apart: ApartPaths, parts: tuple[str, ...], reads: frozenset[str]) 
     return apart.is_main(parts) or os.path.splitext(parts[-1])[1].lower() in SRC_FIG_EXTS
 
 
+def _paragraph_sources(D: BuildDoc, root: Path) -> Iterator[tuple[str, os.DirEntry[str]]]:
+    """What a HWP or Word document is made from: its one file, and the fonts in fonts/ beside it. No link is followed."""
+    wanted = D.main_rel.as_posix()
+    folder = D.main_rel.parent
+    for below, suffixes in ((folder, None), (folder / "fonts", FONT_EXTS)):
+        try:
+            entries = sorted(os.scandir(root / below), key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            rel = (below / e.name).as_posix()
+            chosen = rel == wanted if suffixes is None else e.name.lower().endswith(suffixes)
+            if chosen and not e.name.startswith(".") and e.is_file(follow_symlinks=False):
+                yield rel, e
+
+
 def iter_sources(
     D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset(), keep_apart: bool = False
 ) -> Iterator[tuple[str, os.DirEntry[str]]]:
@@ -1313,6 +1340,9 @@ def iter_sources(
     document owns (D.apart, set_apart) - unless the build read them (reads, build_inputs(D)) or keep_apart is
     True, which the build asks for to hash everything once and choose after latexmk has said what it read. The paths of
     D.apart are relative to the build root, so the list is the same over D.src and over the build copy D.build."""
+    if D.numbers_paragraphs:
+        yield from _paragraph_sources(D, root)
+        return
     extensions = TYPST_EXTS if D.uses_typst else SRC_MTIME_EXTS
     main_pdf = D.pdf_name
     # the PDF next to the main .tex (a build artifact / committed copy) is not part of the manuscript
@@ -1414,14 +1444,14 @@ def scan_sources(
     return out
 
 
-def fingerprint_of(scan: Mapping[str, ScannedSource], *, typst: BuildDoc | None = None) -> str:
+def fingerprint_of(scan: Mapping[str, ScannedSource], *, mapped: BuildDoc | None = None) -> str:
     """Manuscript fingerprint - a hash of (relative path, content digest) in the order scan lists them. mtime is not
     included: a file whose content is unchanged but timestamp changed (e.g. via git checkout) should not change the
-    layout. Typst records the main alongside all included files, with no separate recipe. Bind its fingerprint to
+    layout. A build with a line map (mapped: its document) records the main alongside all included files, with no separate recipe. Bind its fingerprint to
     the registered root and entry point so a former include cannot stand in for the main on restart."""
     h = hashlib.sha256()
-    if typst is not None:
-        h.update(b"\0typst\0" + os.fsencode(typst.src) + b"\0" + os.fsencode(typst.main) + b"\0")
+    if mapped is not None:
+        h.update(b"\0typst\0" + os.fsencode(mapped.src) + b"\0" + os.fsencode(mapped.main) + b"\0")
     for rel, f in scan.items():
         h.update(rel.encode("utf-8", "surrogateescape") + b"\0" + f.digest)
     return h.hexdigest()[:32]
@@ -1429,7 +1459,7 @@ def fingerprint_of(scan: Mapping[str, ScannedSource], *, typst: BuildDoc | None 
 
 def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:
     """Manuscript fingerprint over the files iter_sources yields (same arguments): fingerprint_of their scan."""
-    return fingerprint_of(scan_sources(D, root, state_dir, reads), typst=D if D.uses_typst else None)
+    return fingerprint_of(scan_sources(D, root, state_dir, reads), mapped=D if D.has_line_map else None)
 
 
 def without_apart(D: BuildDoc, scan: Mapping[str, ScannedSource], reads: frozenset[str]) -> dict[str, ScannedSource]:

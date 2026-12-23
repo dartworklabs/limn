@@ -18,9 +18,12 @@ from limn.builds.artifacts import (
     BuildStarted,
     Describe,
     FinishedBuild,
+    ScannedSource,
     ViewOnlyNoRebuild,
 )
+from limn.builds.compiler_run import CompilerRun
 from limn.builds.figure import FigureImport
+from limn.builds.office_build_service import draw_office
 from limn.platform.diagnostics import BoundedDiagnostics, diagnostics
 from limn.platform.effects import changed
 from limn.runtime.config import RunConfig
@@ -46,7 +49,7 @@ class BuildRequests:
         """Bind run facts as call-time lookups so a new setting or runtime is seen on the next build, and start this
         run's memo of figure maps. figure_shown is the composition root's hook, called once each time an import puts a
         new build of a figure document on screen (see announce_figure_shown); by default it does nothing."""
-        self.typst_attempts: dict[str, bytes] = {}
+        self.watched_attempts: dict[str, bytes] = {}
         self.settings = settings
         self.pull = pull
         self.docs = docs
@@ -70,14 +73,25 @@ class BuildRequests:
         return BuildConfig(state=c.state, dpi=c.dpi, timeout=c.timeout, remember_geometry=self.remember_geometry)
 
     def compile(self, doc: Doc, force: bool = False) -> FinishedBuild:
-        """Compile one manuscript, pulling first when configured. Typst always uses a fresh snapshot."""
+        """Compile one manuscript, pulling first when configured. A build that writes a line map (Typst,
+        HWP, Word) always uses a fresh snapshot."""
         pull = self.pull if self.settings().git_pull else None
-        if doc.uses_typst:
+        if doc.has_line_map:
 
             def attempted(signature: bytes) -> None:
-                self.typst_attempts[doc.key] = signature
+                self.watched_attempts[doc.key] = signature
 
-            return engine.compile_typst(doc, self.config(), pull, attempted)
+            match doc.kind:
+                case "hwp" | "word" as kind:
+                    config = self.config()
+
+                    def draw(out: Path, root: Path, _scan: dict[str, ScannedSource]) -> CompilerRun:
+                        """Draw the snapshot with the tools for its kind."""
+                        return draw_office(kind, doc.main_rel.as_posix(), doc.dir, out, root, config.timeout)
+
+                    return engine.compile_mapped(doc, config, pull, attempted, kind, draw)
+                case "tex" | "typst" | "pdf" | "figure" | "markdown" | "text":
+                    return engine.compile_typst(doc, self.config(), pull, attempted)
         return engine.compile_tex(doc, self.config(), pull, force)
 
     def tracked(self, doc: Doc, ready: FigureImport | None = None, force: bool = False) -> FinishedBuild:
@@ -276,9 +290,9 @@ class BuildRequests:
             if stop.is_set():
                 return
             try:
-                if doc.uses_typst and not doc.lock.locked():
-                    seen = engine.typst_signature(doc, state)
-                    if self.typst_attempts.setdefault(doc.key, seen) != seen:
+                if doc.has_line_map and not doc.lock.locked():
+                    seen = engine.mapped_signature(doc, state)
+                    if self.watched_attempts.setdefault(doc.key, seen) != seen:
                         self.build_async(doc)
                 build.watch_src_mtime(doc, state)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die

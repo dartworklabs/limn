@@ -7,7 +7,8 @@ caught, by CI's job limits and faulthandler_timeout (docs/handbook/verification.
 
 `limn serve` runs TeX in containers when it finds Docker and no latexmk, as on CI's runners. A test's server would then make
 a gigabyte image, or build with a TeX the test did not give it. So DOCKER_HOST names no daemon for the tests and every
-process they start; test_tex_container.py puts back what LIMN_TEST_DOCKER_HOST kept (empty: it was not set).
+process they start; test_tex_container.py and test_office_container.py put back what LIMN_TEST_DOCKER_HOST kept (empty:
+it was not set).
 
 `--shard i/n` (tests/support/helpers_shards.py) runs part i of n of the selected tests; CI splits the browser suite with it.
 """

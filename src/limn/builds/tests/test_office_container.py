@@ -1,0 +1,339 @@
+"""limn.builds.office_container_service - where the tools for HWP and Word documents come from.
+
+What the choice and startup say is tested with the machine's answers given; the command that starts a container is read
+back through a program in docker's place. The `docker` tests draw real documents in the image LIMN_TEST_OFFICE_IMAGE
+names (CI's office-container job makes Limn's own); without that variable they skip.
+
+Run: uv run pytest -q src/limn/builds/tests/test_office_container.py
+"""
+
+import itertools
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from limn.builds import office_build_service, office_container_service as office, typst_parse
+from limn.builds.compiler_run import CompilerFailed, Produced
+from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
+from limn.builds.tex_container_service import Docker
+
+from helpers_office import Footnote, Para, Table, docx, hwp, hwpx
+
+IMAGE = os.environ.get("LIMN_TEST_OFFICE_IMAGE", "")
+needs_docker = pytest.mark.skipif(not IMAGE, reason="LIMN_TEST_OFFICE_IMAGE names no image")
+
+
+# ---------------------------------------------------------------- the choice
+
+
+def test_the_tools_on_path_come_first_and_the_image_only_with_a_docker_that_answers():
+    """Every combination of what a machine can have, so no case is left to chance."""
+    chosen = {found: choose_office_tools(OfficeMachine(*found)) for found in itertools.product((True, False), repeat=3)}
+    assert chosen == {
+        (True, True, True): UseHost(),
+        (True, True, False): UseHost(),
+        (True, False, True): UseHost(),
+        (True, False, False): UseHost(),
+        (False, True, True): UseContainer(),
+        (False, True, False): MakeImage(),
+        (False, False, True): NeedDocker(),
+        (False, False, False): NeedDocker(),
+    }
+
+
+@pytest.fixture
+def machine(monkeypatch, tmp_path):
+    """A machine whose PATH holds only the programs named: machine('rhwp', …) returns their folder."""
+
+    def make(*programs):
+        """Put stubs of these programs on an otherwise empty PATH."""
+        folder = tmp_path / "bin"
+        folder.mkdir(exist_ok=True)
+        for program in programs:
+            (folder / program).write_text("#!/bin/sh\n")
+            (folder / program).chmod(0o755)
+        monkeypatch.setenv("PATH", str(folder))
+        return folder
+
+    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
+    return make
+
+
+@pytest.mark.parametrize(
+    ("kind", "programs", "enough"),
+    [
+        ("hwp", ("rhwp", "pdfunite", "sha256sum"), True),
+        ("hwp", ("rhwp", "pdfunite"), False),
+        ("hwp", ("pdfunite", "sha256sum"), False),
+        ("word", ("soffice", "pdftohtml"), True),
+        ("word", ("libreoffice", "pdftohtml"), True),
+        ("word", ("soffice",), False),
+        ("word", ("pdftohtml",), False),
+    ],
+)
+def test_the_machine_needs_every_tool_of_the_kind(machine, kind, programs, enough):
+    """A missing one would stop make.sh halfway, so the image is used instead."""
+    machine(*programs)
+    assert office.host_has(kind) is enough
+    assert isinstance(office.find_tools(kind), office.OnHost) is enough
+
+
+def fake_docker(folder: Path, image: str | None, log: Path, status: int = 0) -> Path:
+    """A program in docker's place: it answers `version`, knows the image by the id given (None: not yet made), writes
+    down every other call and ends a `run` with `status`. `build` makes the image known."""
+    program = folder / "docker"
+    program.write_text(
+        "#!%s\nimport json, os, sys\n"
+        "args, image, made = sys.argv[1:], %r, %r\n"
+        "if args[0] == 'version': print('29')\n"
+        "elif args[:2] == ['image', 'inspect']:\n"
+        "    if image is None and not os.path.exists(made): sys.exit(1)\n"
+        "    print(image or 'sha256:made')\n"
+        "elif args[0] == 'info': print('[]')\n"
+        "else:\n"
+        "    open(%r, 'a').write(json.dumps(args) + '\\n')\n"
+        "    if args[0] == 'build': open(made, 'w').write(sys.stdin.read())\n"
+        "    sys.exit(%d if args[0] == 'run' else 0)\n"
+        % (sys.executable, image, str(folder / "made"), str(log), status)
+    )
+    program.chmod(0o755)
+    return program
+
+
+def calls(log: Path) -> list[list[str]]:
+    """The calls a fake docker wrote down."""
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_without_the_tools_the_advice_names_the_next_step(machine, tmp_path):
+    """A person without Docker, one who has not made the image, and one who has: each gets one thing to do."""
+    folder = machine()
+    without = office.find_tools("hwp")
+    assert isinstance(without, office.NoOfficeTools) and "Docker를 설치" in without.advice
+    fake_docker(folder, None, tmp_path / "log")
+    unmade = office.find_tools("hwp")
+    assert isinstance(unmade, office.NoOfficeTools) and "Docker를 설치" not in unmade.advice
+    assert "limn para setup" in without.advice and "limn para setup" in unmade.advice
+    fake_docker(folder, "sha256:1", tmp_path / "log")
+    assert office.find_tools("hwp") == office.InContainer(
+        Docker(str(folder / "docker")), office.image_name(), "sha256:1"
+    )
+
+
+# ---------------------------------------------------------------- one run
+
+
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_container_sees_the_work_folder_alone_and_has_no_network(tmp_path, status):
+    """The document may be anyone's: nothing it makes a tool do reaches the network or the rest of the machine."""
+    log = tmp_path / "log"
+    docker = Docker(str(fake_docker(tmp_path, "sha256:1", log, status)))
+    work = tmp_path / "my work"
+    work.mkdir()
+    done = office.InContainer(docker, "limn-office:x", "sha256:1").run(
+        office.SCRIPT, ["hwp", office.FOLDER, "9"], work, 20
+    )
+    assert (done[0], done[2]) == (status, False)
+    run, *after = calls(log)
+    assert run[-5:] == ["limn-office:x", "/script.sh", "hwp", "/work", "9"]
+    options = run[: run.index("limn-office:x")]
+    assert options[options.index("--network") + 1] == "none"
+    assert options[options.index("--cap-drop") + 1] == "ALL"
+    mounts = [options[at + 1] for at, word in enumerate(options) if word == "--mount"]
+    assert len(mounts) == 2
+    assert str(work) in mounts[0] and "readonly" not in mounts[0]
+    assert str(office.SCRIPT) in mounts[1] and "readonly" in mounts[1]
+    name = options[options.index("--name") + 1]
+    assert after == ([] if status == 0 else [["rm", "--force", name]])  # a run cut short leaves no container
+
+
+def test_the_script_gets_the_folder_as_it_is_on_this_machine(tmp_path):
+    """Outside a container there is no /work."""
+    script = tmp_path / "say.sh"
+    script.write_text('printf "%s|" "$@"; pwd\n')
+    done = office.OnHost().run(script, ["word", office.FOLDER, "9"], tmp_path, 20)
+    assert done == (0, "word|%s|9|%s\n" % (tmp_path, tmp_path), False)
+
+
+# ---------------------------------------------------------------- startup
+
+
+def test_a_server_without_such_documents_asks_nothing(machine, tmp_path, capsys):
+    """LaTeX and Markdown servers never wait for Docker."""
+    fake_docker(machine(), None, tmp_path / "log")
+    assert office.start_office(["tex", "markdown"], tmp_path) is None
+    assert (capsys.readouterr().out, calls(tmp_path / "log")) == ("", [])
+
+
+def test_a_machine_with_every_tool_asks_nothing(machine, tmp_path, capsys):
+    """Nothing of Docker is needed there, so a stopped daemon is no news."""
+    fake_docker(
+        machine("rhwp", "sha256sum", "soffice", "pdfunite", "pdftohtml", *office.POPPLER), None, tmp_path / "log"
+    )
+    assert office.start_office(["hwp", "word"], tmp_path) is None
+    assert (capsys.readouterr().out, calls(tmp_path / "log")) == ("", [])
+
+
+def test_startup_goes_on_without_docker_and_says_so(machine, tmp_path, capsys):
+    """The other documents are served all the same."""
+    machine()
+    assert office.start_office(["tex", "hwp"], tmp_path) is None
+    said = capsys.readouterr().out
+    assert "need Docker" in said and "limn para setup" in said
+
+
+def test_the_first_start_at_a_terminal_makes_the_image(machine, tmp_path, capfd):
+    """One recipe on standard input and no folder: nothing of the machine goes into the image."""
+    folder = machine(*office.POPPLER)
+    fake_docker(folder, None, tmp_path / "log")
+    assert office.start_office(["word"], tmp_path) is None
+    assert calls(tmp_path / "log") == [["build", "-t", office.image_name(), "-"]]
+    assert (folder / "made").read_bytes() == (office.IMAGE_DIR / "Dockerfile").read_bytes()
+    assert "first time only" in capfd.readouterr().out
+
+
+def test_a_managed_server_does_not_make_the_image(machine, tmp_path, monkeypatch, capsys):
+    """Its log is where nobody looks while a start takes minutes: it names the command instead."""
+    fake_docker(machine(), None, tmp_path / "log")
+    monkeypatch.setenv("NOTIFY_SOCKET", "/run/notify")
+    assert office.start_office(["hwp"], tmp_path) is None
+    assert calls(tmp_path / "log") == []
+    assert "limn para setup" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- real tools
+
+
+@pytest.fixture(scope="module")
+def docker_reached():
+    """The machine's Docker, which the root conftest.py keeps from every other test."""
+    with pytest.MonkeyPatch.context() as patch:
+        if host := os.environ["LIMN_TEST_DOCKER_HOST"]:
+            patch.setenv("DOCKER_HOST", host)
+        else:
+            patch.delenv("DOCKER_HOST")
+        yield
+
+
+def in_image(folder: Path, *command: str) -> None:
+    """Run a command of the image on folder, which it sees as its working folder."""
+    user = "%d:%d" % (os.getuid(), os.getgid())
+    run = ["docker", "run", "--rm", "--network", "none", "--user", user, "-v", "%s:/work" % folder, "-w", "/work"]
+    done = subprocess.run([*run, "-e", "HOME=/tmp", IMAGE, *command], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.fixture
+def drawn(docker_reached, tmp_path, monkeypatch):
+    """Draw a document in a container of the image, each time as a new build of the same document."""
+    image_id = Docker("docker").image_id(IMAGE)
+    assert image_id is not None, IMAGE
+    tools = office.InContainer(Docker("docker"), IMAGE, image_id)
+    monkeypatch.setattr(office_build_service, "find_tools", lambda kind: tools)
+    (tmp_path / "home").mkdir()
+    turn = itertools.count()
+
+    def draw(kind, name, raw, seconds=120):
+        """The CompilerRun, and the folder it was left in."""
+        out = tmp_path / ("build%d" % next(turn))
+        (out / "src").mkdir(parents=True)
+        (out / "src" / name).write_bytes(raw)
+        ran = office_build_service.draw_office(kind, name, tmp_path / "home", out, out / "src", seconds)
+        return ran, out
+
+    return draw
+
+
+def mapped(ran, name):
+    """{paragraph text: pages it is printed on} as the map says, for paragraphs that hold text."""
+    assert isinstance(ran.made, Produced), (ran.made, ran.log)
+    pages, marks = typst_parse.parse(typst_parse.decode(ran.made.lines.encode()))
+    assert pages == ran.made.pages
+    texts = ran.made.sources[name]
+    out: dict[str, set[int]] = {text: set() for text in texts if text.strip()}
+    for mark in marks:
+        out[texts[mark.line - 1]].add(mark.page)
+    return out
+
+
+def printed(folder, texts):
+    """{text: pages of document.pdf that hold it}, as Poppler reads the pages people see."""
+    in_image(folder, "pdftotext", "-layout", "document.pdf", "document.txt")
+    pages = (folder / "document.txt").read_text(encoding="utf-8").split("\f")
+    assert len(pages) > 2, "one page tells nothing about where a text is"
+    solid = ["".join(page.split()) for page in pages]
+    return {text: {n for n, page in enumerate(solid, 1) if "".join(text.split()) in page} for text in texts}
+
+
+LINES = ["%03d번째 문단은 이 문서에서 한 번만 나오는 글이다." % n for n in range(1, 81)]
+REST = {"표가 뒤에 온다", "왼쪽 칸", "오른쪽 칸", "둘째 글", "각주가 달린 글", "각주 글"}
+OUTLINE = [
+    *LINES,
+    Para(("표가 ", "뒤에 온다"), (Table([[["왼쪽 칸"], ["오른쪽 칸", "둘째 글"]]]),)),
+    Para(("각주가 달린 글",), (Footnote(["각주 글"]),)),
+]
+
+
+@pytest.fixture(scope="module")
+def written(docker_reached, tmp_path_factory):
+    """OUTLINE as {suffix: file}: the .hwpx of the helper, and the .hwp that rhwp makes of it."""
+    folder = tmp_path_factory.mktemp("written")
+    (folder / "out.hwpx").write_bytes(hwpx(OUTLINE))
+    in_image(folder, "rhwp", "convert", "out.hwpx", "out.hwp")
+    return {suffix: (folder / ("out." + suffix)).read_bytes() for suffix in ("hwp", "hwpx")}
+
+
+@needs_docker
+@pytest.mark.parametrize("suffix", ["hwp", "hwpx"])
+def test_every_paragraph_of_a_real_hwp_document_is_found_where_it_is_printed(drawn, written, suffix):
+    """rhwp and Limn's reader agree in both formats: body, cells and notes are found, each on its page."""
+    ran, out = drawn("hwp", "a." + suffix, written[suffix])
+    found = mapped(ran, "a." + suffix)
+    assert set(found) == {*LINES, *REST}
+    assert found == printed(out, found)
+
+
+@needs_docker
+def test_a_second_build_takes_unchanged_pages_from_the_first(drawn, written):
+    """Drawing is what takes the time, so the same page is not drawn twice; the result is the same document."""
+    raw = written["hwp"]
+    first, one = drawn("hwp", "a.hwp", raw)
+    kept = one.parent / "home" / "drawn"
+    before = {path.name: path.read_bytes() for path in kept.rglob("*.pdf")}
+    assert len(before) == first.made.pages
+    for path in kept.rglob("*.pdf"):
+        path.write_bytes(path.read_bytes() + b"\n%% kept\n")
+    second, _ = drawn("hwp", "a.hwp", raw)
+    assert second.made == first.made
+    assert all(path.read_bytes().endswith(b"%% kept\n") for path in kept.rglob("*.pdf"))
+
+
+@needs_docker
+def test_every_paragraph_of_a_real_word_document_is_found_where_it_is_printed(drawn):
+    """LibreOffice prints the marked copy, and the colours lead back to body, cells and notes."""
+    ran, out = drawn("word", "a.docx", docx(*OUTLINE))
+    found = mapped(ran, "a.docx")
+    assert set(found) == {*LINES, *REST}
+    assert found == printed(out, found)
+
+
+@needs_docker
+def test_a_damaged_document_fails_with_what_the_tool_said(drawn):
+    """Limn's reader takes the file and rhwp does not: the build fails and nothing is published."""
+    ran, _ = drawn("hwp", "a.hwp", hwp(["하나"]))  # no style tables, which rhwp needs
+    assert isinstance(ran.made, CompilerFailed)
+
+
+@needs_docker
+def test_a_run_that_takes_too_long_ends_and_leaves_no_container(docker_reached, tmp_path):
+    """A document can keep a program busy for ever; the container goes with the run that gave up on it."""
+    docker = Docker("docker")
+    script = tmp_path / "long.sh"
+    script.write_text("echo started; sleep 300\n")
+    status, said, late = office.InContainer(docker, IMAGE, "").run(script, [], tmp_path, 3)
+    assert status != 0 and late and said.startswith("started\n")
+    assert docker.ask("ps", "-aq", "--filter", "name=limn-office-", "--filter", "volume=%s" % tmp_path) == ""

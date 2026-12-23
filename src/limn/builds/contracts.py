@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from limn.builds.values import Json
 from limn.platform.text import PageNumber, SourceLine, SyncTeXInputName
@@ -16,7 +16,8 @@ if TYPE_CHECKING:
 
 Frac: TypeAlias = tuple[float, float, float, float]
 SourceLines: TypeAlias = tuple[str, int, int]
-TypstBoxes: TypeAlias = Callable[[Path, SourceLine, SourceLine], tuple[tuple[PageNumber, Frac], ...]]
+LineVia: TypeAlias = Literal["typst", "hwp", "word"]  # what wrote a build's line map
+LineBoxes: TypeAlias = Callable[[Path, SourceLine, SourceLine], tuple[tuple[PageNumber, Frac], ...]]
 
 
 @dataclass(frozen=True)
@@ -64,8 +65,9 @@ class Publication:
     latex_running: bool
     built_lines: Callable[[Path], Sequence[str] | None]
     input_names: Callable[[Path], Sequence[SyncTeXInputName]]
-    typst_hit: Callable[[PageNumber, Frac], tuple[Path, SourceLine, SourceLine] | None] | None = None
-    typst_boxes: TypstBoxes | None = None
+    line_hit: Callable[[PageNumber, Frac], tuple[Path, SourceLine, SourceLine] | None] | None = None
+    line_boxes: LineBoxes | None = None
+    line_via: LineVia = "typst"
 
 
 @dataclass(frozen=True)
@@ -164,7 +166,7 @@ MarkComputation: TypeAlias = Callable[
         Path,
         Sequence[tuple[float, float]],
         Sequence[str],
-        TypstBoxes | None,
+        LineBoxes | None,
     ],
     MarkBinding,
 ]

@@ -41,11 +41,13 @@ from limn.builds.artifacts import (
     PagesDrawn,
     PagesNotRendered,
 )
+from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
+from limn.builds.values import LineMapPhase
 from limn.platform import synctex
-from limn.platform.files import atomic_write
+from limn.platform.files import atomic_write, read_below
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
-from limn.platform.process import end_group
+from limn.platform.process import run_logged
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
 
@@ -73,44 +75,6 @@ def latex_errors(text: str) -> list[dict[str, Any]]:
         if len(out) >= 5:
             break
     return out
-
-
-def run_logged(
-    cmd: list[str],
-    cwd: Path,
-    timeout: int,
-    *,
-    env: Mapping[str, str] | None = None,
-    stdin: int | None = None,
-) -> tuple[int | None, str, bool]:
-    """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk); the
-    output left after the kill is read for a bounded time only (limn.platform.process.end_group), so a process that
-    left the group cannot hold the build open.
-
-    env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
-    inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
-    None, combined output, timed out). A program that is not there answers None and a sentence; any other failure to
-    start it (no permission, not an executable format) raises OSError."""
-    try:
-        p = subprocess.Popen(
-            cmd,
-            cwd=str(cwd),
-            stdin=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=True,
-            env=env,
-        )
-    except FileNotFoundError:
-        return None, "%s 를 찾지 못했습니다." % cmd[0], False
-    try:
-        out, _ = p.communicate(timeout=timeout)
-        return p.returncode, out or "", False
-    except subprocess.TimeoutExpired:
-        out, _ = end_group(p)
-        return None, out + "\n[시간 초과 %d초 — 빌드를 중단했습니다]" % timeout, True
 
 
 def _rsync_literal(name: str) -> str:
@@ -698,7 +662,7 @@ def _matches_registration(doc: Manuscript, pages: Path, state: Path) -> bool:
         digest = _file_digest(doc.main)
         return digest is not None and digest == _file_digest(pages / doc.pdf_name)
     main = doc.main_rel.as_posix()
-    if doc.uses_typst:
+    if doc.has_line_map:
         return main in build.build_reads(doc, pages.name) and source_parse.publication_matches(
             build.load_builds(doc), pages.name, build.doc_fingerprint(doc, state)
         )
@@ -1299,13 +1263,13 @@ def refresh_pdf_doc(D: Doc, start: Callable[[Doc], BuildStarted | BuildBusy]) ->
     return isinstance(start(D), BuildStarted)
 
 
-# Offline Typst builds
+# Builds that write a line map
 SNAPSHOT_LIMIT = 256 * 1024 * 1024
 PDF_LIMIT = 256 * 1024 * 1024
 INSTALL = "Install the matching limn-typst on PATH with cargo install --locked --path typst"
 
 
-def typst_signature(doc: Manuscript, state: Path) -> bytes:
+def mapped_signature(doc: Manuscript, state: Path) -> bytes:
     """Names and stat signatures detect edits, replacements, additions and removals without hashing contents."""
     digest = hashlib.sha256()
     for name, entry in build.iter_sources(doc, doc.src, state, keep_apart=True):
@@ -1314,10 +1278,10 @@ def typst_signature(doc: Manuscript, state: Path) -> bytes:
     return digest.digest()
 
 
-def _typst_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build.ScannedSource]:
+def _mapped_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build.ScannedSource]:
     """Read through the registered root, refusing symlinks even if a parent changed after startup."""
     if doc.registered_manuscript.resolve() != doc.registered_manuscript or doc.src.resolve() != doc.registered_src:
-        raise ValueError("Typst source root changed")
+        raise ValueError("The source root changed")
     scan: dict[str, build.ScannedSource] = {}
     remaining = SNAPSHOT_LIMIT
     for name, entry in build.iter_sources(doc, doc.src, state, keep_apart=True):
@@ -1325,9 +1289,9 @@ def _typst_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build
             continue
         rel = (doc.registered_src / name).relative_to(doc.registered_manuscript)
         when = entry.stat(follow_symlinks=False).st_mtime
-        raw = built_source.read_below(doc.registered_manuscript, rel.as_posix(), remaining)
+        raw = read_below(doc.registered_manuscript, rel.as_posix(), remaining)
         if raw is None:
-            raise ValueError(f"Unreadable or oversized Typst input: {name}")
+            raise ValueError(f"Unreadable or oversized input: {name}")
         remaining -= len(raw)
         path = dest / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1336,12 +1300,10 @@ def _typst_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build
     return scan
 
 
-def _typst_companions(
-    out: Path, root: Path, scan: dict[str, build.ScannedSource], main: str
-) -> tuple[dict[str, str], int, frozenset[str]]:
+def _typst_companions(out: Path, root: Path, scan: dict[str, build.ScannedSource], main: str) -> Produced:
     """Check the helper protocol, source coordinates and PDF identity before rendering."""
-    raw = built_source.read_below(out, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
-    pdf = built_source.read_below(out, "document.pdf", PDF_LIMIT)
+    raw = read_below(out, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
+    pdf = read_below(out, "document.pdf", PDF_LIMIT)
     if raw is None or not pdf or not pdf.startswith(b"%PDF-"):
         raise ValueError("Missing or oversized Typst output. " + INSTALL)
     data = typst_parse.decode(raw)
@@ -1355,24 +1317,53 @@ def _typst_companions(
     if names != files.keys():
         raise ValueError("Typst sources exceed the source record limit")
     pages, _ = typst_parse.parse(data, files)
-    record = built_source.encode(files)
-    if len(record.encode()) > built_source.RECORD_MAX_BYTES:
-        raise ValueError("Oversized Typst source record")
-    return (
-        {
-            typst_parse.MAP_NAME: raw.decode(),
-            built_source.SOURCE_NAME: record,
-            typst_parse.INPUT_NAME: json.dumps(sorted(inputs)),
-        },
-        pages,
-        frozenset(inputs),
-    )
+    return Produced(raw.decode(), files, pages, frozenset(inputs))
+
+
+# Compile the snapshot in folder `root` into `out`, whose files outlive the call: (out, root, scan) -> the run.
+MapCompiler: TypeAlias = Callable[[Path, Path, dict[str, build.ScannedSource]], CompilerRun]
 
 
 def compile_typst(
     doc: Manuscript, cfg: build.BuildConfig, pull: Checkout | None, attempted: Callable[[bytes], None]
 ) -> FinishedBuild:
-    """Called under the normal document build lock. Only the snapshot step holds the checkout."""
+    """Build a Typst document with the limn-typst helper (compile_mapped)."""
+
+    def helper_run(out: Path, root: Path, scan: dict[str, build.ScannedSource]) -> CompilerRun:
+        """Run the helper on the snapshot and check what it wrote."""
+        tail = ""
+        try:
+            helper = shutil.which("limn-typst")
+            if not helper or not Path(helper).is_absolute():
+                raise ValueError(INSTALL)
+            main = doc.main_rel.as_posix()
+            rc, log, timed_out = run_logged(
+                [helper, "--protocol=1", main, str(out)], root, cfg.timeout, stdin=subprocess.DEVNULL
+            )
+            tail = log[-8000:]
+            if timed_out:
+                return CompilerRun(tail, CompilerLate())
+            if rc != 0:
+                raise ValueError(INSTALL if rc is None or "usage: limn-typst" in log else f"exit {rc}")
+            return CompilerRun(tail, _typst_companions(out, root, scan, main))
+        except (OSError, ValueError, OverflowError, RecursionError) as exc:
+            return CompilerRun(tail, CompilerFailed(str(exc)))
+
+    return compile_mapped(doc, cfg, pull, attempted, "typst", helper_run)
+
+
+def compile_mapped(
+    doc: Manuscript,
+    cfg: build.BuildConfig,
+    pull: Checkout | None,
+    attempted: Callable[[bytes], None],
+    phase: LineMapPhase,
+    compiler: MapCompiler,
+) -> FinishedBuild:
+    """The build of a document whose compiler writes a line map: snapshot, compile, check, draw, publish at once.
+
+    Called under the normal document build lock. Only the snapshot step holds the checkout. A failure keeps the pages
+    on screen and carries the kind `phase`."""
     start = time.monotonic()
     doc.dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=doc.dir) as folder:
@@ -1386,32 +1377,31 @@ def compile_typst(
             head = checked_out_head(doc)
             try:
                 # Sample after pulling, before reading. An edit during the copy must trigger another build.
-                attempted(typst_signature(doc, cfg.state))
-                scan = _typst_snapshot(doc, cfg.state, root)
+                attempted(mapped_signature(doc, cfg.state))
+                scan = _mapped_snapshot(doc, cfg.state, root)
             except (OSError, ValueError) as exc:
-                return BuildFailed("typst", str(exc), None, [], round(time.monotonic() - start, 1), pulled, None, None)
+                return BuildFailed(phase, str(exc), None, [], round(time.monotonic() - start, 1), pulled, None, None)
         when = max((f.mtime for f in scan.values()), default=0.0)
-        src_hash = build.fingerprint_of(scan, typst=doc)
-        tail = ""
-        build.state_update(doc, phase="typst")
-        try:
-            helper = shutil.which("limn-typst")
-            if not helper or not Path(helper).is_absolute():
-                raise ValueError(INSTALL)
-            main = doc.main_rel.as_posix()
-            rc, log, timed_out = run_logged(
-                [helper, "--protocol=1", main, str(out)], root, cfg.timeout, stdin=subprocess.DEVNULL
-            )
-            tail = log[-8000:]
-            if timed_out:
+        src_hash = build.fingerprint_of(scan, mapped=doc)
+        build.state_update(doc, phase=phase)
+        ran = compiler(out, root, scan)
+        tail = ran.log
+        match ran.made:
+            case Produced(pages=count, reads=reads) as produced:
+                notes = {
+                    typst_parse.MAP_NAME: produced.lines,
+                    built_source.SOURCE_NAME: built_source.encode(produced.sources),
+                    typst_parse.INPUT_NAME: json.dumps(sorted(reads)),
+                }
+            case CompilerLate():
                 return BuildFailed("timeout", "", tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
-            if rc != 0:
-                raise ValueError(INSTALL if rc is None or "usage: limn-typst" in log else f"exit {rc}")
-            notes, count, reads = _typst_companions(out, root, scan, main)
-        except (OSError, ValueError, OverflowError, RecursionError) as exc:
-            return BuildFailed("typst", str(exc), tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+            case CompilerFailed(why=why):
+                return BuildFailed(phase, why, tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+        if len(notes[built_source.SOURCE_NAME].encode()) > built_source.RECORD_MAX_BYTES:
+            late = round(time.monotonic() - start, 1)
+            return BuildFailed(phase, "Oversized source record", tail, [], late, pulled, when, src_hash)
         kept = build.without_apart(doc, scan, reads)
-        src_hash = build.fingerprint_of(kept, typst=doc)
+        src_hash = build.fingerprint_of(kept, mapped=doc)
         when = max((f.mtime for f in kept.values()), default=0.0)
         new = render_pages(doc, out / "document.pdf", [], cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
         elapsed = round(time.monotonic() - start, 1)
@@ -1422,6 +1412,6 @@ def compile_typst(
                 return BuildFailed(kind, detail, tail, [], elapsed, pulled, when, src_hash)
         if len(list(new.glob("page-*.png"))) != count:
             shutil.rmtree(new)
-            return BuildFailed("typst", "PDF page count mismatch", tail, [], elapsed, pulled, when, src_hash)
+            return BuildFailed(phase, "PDF page count mismatch", tail, [], elapsed, pulled, when, src_hash)
         short = commit_pages(doc, new, lambda: build.expire_src_mtime(doc), head=head)
         return BuildOk(tail, elapsed, pulled, when, src_hash, short, new.name, count)

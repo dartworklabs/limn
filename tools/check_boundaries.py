@@ -47,6 +47,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "assemble_builds",
         "TexContainers",
         "start_tex",
+        "start_office",
         "CollaborationSubsystem",
         "assemble_collaboration",
         "DocumentsSubsystem",
