@@ -56,6 +56,46 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 - Docker 데몬이 다시 시작하면 빌드가 실패한다. Limn을 다시 시작한다.
 - Podman과 다른 기기의 Docker는 지원하지 않는다.
 
+## HWP·Word 문서
+
+`.hwp`·`.hwpx`(종류 `hwp`)와 `.docx`(종류 `word`)는 외부 도구로 PDF를 만들고, 어느 글줄이 몇 번째 문단인지를 담은 지도를 함께 발행한다([ADR-0083](../adr/0083-office-documents.md)). 문단은 파일 순서로 1부터 세며 표 칸, 글상자, 각주의 문단도 센다. HWP는 머리말과 꼬리말의 문단도 세고 Word는 세지 않는다. 번호와 글은 서버가 파일을 직접 읽어서 정하고([`paragraphs.py`](../../src/limn/platform/paragraphs.py)), 도구의 출력은 자리에만 쓴다. 지도와 원고 지문의 형식, 발행 순서는 Typst와 같다(§Typst 빌드).
+
+**도구.** 빌드할 때마다 고른다([`office_rules.py`](../../src/limn/builds/office_rules.py)).
+
+| 이 컴퓨터에 있는 것 | 동작 |
+| --- | --- |
+| HWP면 `rhwp`·`pdfunite`·`sha256sum`(또는 `shasum`), Word면 `soffice`(또는 `libreoffice`)·`pdftohtml`이 모두 PATH에 | 그 도구를 쓴다 |
+| 하나라도 없고, Docker와 Limn의 이미지가 있다 | 빌드마다 컨테이너를 하나 띄운다 |
+| 이미지가 없다 | 빌드가 실패하고 `limn para setup`을 실행하라고 알린다 |
+| Docker도 없다 | 빌드가 실패하고 Docker를 설치하라고 알린다 |
+
+이미지는 [`office_image/Dockerfile`](../../src/limn/builds/office_image/Dockerfile)로 만드는 `limn-office:<Dockerfile 해시>` 하나다. rhwp, LibreOffice Writer, Poppler, 한글 글꼴이 들어 있고 디스크를 0.7 GB쯤 쓴다. `limn serve`를 터미널에서 띄우면 처음 한 번 만든다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 만들지 않고 명령만 알린다. 이미지를 만든 뒤에는 서버를 다시 띄우지 않고 재빌드하면 된다. 다만 호스트에 Poppler가 없으면 쪽 이미지와 드래그한 글도 이 이미지의 컨테이너가 읽는데, 이 연결은 기동할 때만 만든다. 이미지를 나중에 만들었다면 그때는 서버를 다시 띄운다. 이 컨테이너는 상태 폴더를 읽기 전용으로 본다.
+
+**격리.** 그리는 컨테이너는 네트워크와 capability가 없고 이번 빌드의 임시 폴더만 본다. 원고 폴더, 상태 폴더, 홈 폴더는 보이지 않는다. 호스트에 설치한 rhwp는 문서에 필요한 웹 글꼴을 내려받으려 할 수 있다. 막으려면 컨테이너를 쓴다.
+
+**HWP.** rhwp가 쪽마다 SVG와 배치 정보를 낸다. SVG가 앞 빌드와 같은 쪽은 `<문서 상태 폴더>/drawn/`에 남긴 PDF를 쓰고, 달라진 쪽만 여섯씩 함께 그린 뒤 합친다. 도구나 `fonts/`가 바뀌면 모두 다시 그린다. 배치 정보에는 표, 칸, 글상자의 자리가 있어서 글이 같은 두 문단도 가려낸다.
+
+**Word.** LibreOffice가 문서를 두 번 그린다. 하나는 화면에 쓰고, 다른 하나는 문단마다 다른 글자색을 입힌 사본이다([`docx_marking.py`](../../src/limn/platform/docx_marking.py)). `pdftohtml`이 알려 준 색이 문단 번호가 된다. 두 PDF의 쪽 수가 다르면 빌드가 실패한다.
+
+**맞지 않을 때.** 문단을 찾지 못한 글줄이 다섯을 넘고 전체의 5%도 넘으면 빌드가 실패한다. 하나도 찾지 못해도 실패한다. 읽을 수 없는 문서도 빈 문서로 치지 않고 이유를 알리며 실패한다. 그동안 핀은 자리를 지킨다. 암호가 걸린 문서, 배포용 문서, DTD가 있는 XML은 받지 않는다.
+
+| 한도 | 값 |
+| --- | --- |
+| 파일 | 256 MiB |
+| 압축을 푼 본문 | 64 MiB |
+| 문단의 글 | 4 MiB, 20만 문단 |
+| 표와 글상자의 중첩 | 32단계 |
+
+값은 [`paragraph_parts.py`](../../src/limn/platform/paragraph_parts.py)에 있다.
+
+**글꼴.** 문서 옆의 `fonts/` 폴더를 먼저 찾는다. 한컴과 Microsoft의 글꼴은 배포할 수 없어 이미지에는 나눔·Noto와 치수가 같은 대체 글꼴만 있다. 그래서 줄바꿈과 쪽 나눔이 한글이나 Word와 다를 수 있다.
+
+**제한.**
+
+- 옛 `.doc`는 받지 않는다. Word나 LibreOffice에서 `.docx`로 저장한다.
+- 변경사항 화면과 변경 비교 PDF가 없다.
+- 그림, 도형, 머리말, 꼬리말을 드래그하면 영역 핀이 된다.
+
 ## 신뢰 가정 — 원고 저장소는 믿는 코드다
 
 본 빌드는 원고를 믿는 코드로 다룬다. 서버는 원고 사본에서 `latexmk -pdf -synctex=1 -interaction=nonstopmode <main>` 을 서버 계정의 권한으로 돌린다. 엔진은 원고의 latexmkrc 가 고를 수 있다. latexmk 가 도는 폴더의 `.latexmkrc`·`latexmkrc` 가 `$pdf_mode` 를 정하면 그 길로 PDF를 만든다. 5면 XeLaTeX, 4면 LuaLaTeX, 2·3이면 DVI를 거친다. main 파일 첫 20줄 안의 편집기 엔진 줄(`% !TEX program = xelatex`, TeXShop 의 `TS-program` 도, `engine.magic_pdf_mode`)도 엔진을 고른다. 이름은 `pdflatex`·`xelatex`·`lualatex` 만 알아듣고, 값 전체(뒤에 붙은 `%` 주석 앞까지)를 이름으로 읽으며(`xelatex-dev` 는 `xelatex` 가 아니다), 첫 줄 하나만 본다. 파일 크기와 관계없이 앞 64 KiB 안의 온전한 줄만 읽고(그 끝에서 잘린 줄은 버린다), latexmk 를 돌리기 전에 사본에서 한 번 읽는다. rc 가 빌드 중에 사본의 main 파일을 고쳐도 스위치와 다이제스트는 같은 엔진을 적는다. rc 가 모드를 정하면 rc 가 이긴다. latexmk는 rc 파일을 명령줄 스위치보다 먼저 읽으므로 `-pdf` 를 그냥 주면 rc가 고른 엔진을 pdfLaTeX로 덮는다. 그래서 원고에 rc 가 있으면 `-pdf` 대신 `-e '<PDF 모드 채우기·출력 위치 되돌리기>'`(`engine.after_rc`)를 주고, 시스템 rc 자리(`LATEXMKRCSYS`)에 Limn의 rc(`builds/limn_latexmkrc.pl`, `engine.latexmk_env`)를 둔다. latexmk 는 이 파일을 다른 rc 와 명령줄보다 먼저 읽는다. 이 파일은 먼저 서버가 latexmk 에 준 `LATEXMKRCSYS`(없었으면 없음)와 시스템 rc 목록을 되돌려 놓아, 기계의 rc 와 그것이 띄우는 도구가 Limn 없이 돌 때와 같은 환경을 보게 한다. 그다음 latexmk 자신의 읽기 루틴으로 기계의 시스템 rc, 사용자 rc, 원고 rc 를 latexmk 와 같은 순서·같은 조건(`$auto_rc_use`)·같은 경고로 읽고, 원고 rc 가 실행되기 바로 앞에서 출력 모드를 latexmk 의 미설정 값 0으로 되돌린다. 원고 rc 가 시스템 rc 나 사용자 rc 자리에서 먼저 읽히면 그 앞에서 되돌리고, 그 뒤에 읽히는 기계의 rc 가 출력 모드를 바꿔도 원고 rc 가 남긴 값으로 되돌린다. 같은 파일을 두 번 읽지 않는다. 이 루틴이 없는 latexmk 에서는 rc 를 하나도 읽지 않고 빌드를 멈춘다. 그래서 기계의 `$pdf_mode` 는 엔진을 고르지 못한다. 시스템 rc 하나(`$pdf_mode = 4`)가 그 기계의 모든 원고를 LuaLaTeX로 바꾸지 않게 하려는 것이다. 원고 rc 가 정한 값은 Perl이 그대로 평가하고(`$pdf_mode ||= 5` 도 XeLaTeX다), 마지막 `-e` 코드가 모드가 비었으면 엔진 줄이 고른 모드나 1로 채우고, PDF가 아닌 출력을 끄고, `$out_dir`·`$aux_dir`·`$out2_dir`·`$jobname` 을 비운다. 빌드는 PDF·SyncTeX·`.aux`·`.fls` 를 latexmk 가 도는 폴더에서 main 파일 이름으로 읽기 때문이다. 원고에 rc 가 없으면 스위치는 예전 그대로 `-pdf -synctex=1 -interaction=nonstopmode` 이고, 엔진 줄이 XeLaTeX·LuaLaTeX 를 고르면 `-pdf` 자리에 `-pdfxe -xdv-`·`-pdflua` 가 선다(`-pdfxe` 는 기계 rc 의 `$xdv_mode` 를 끄지 않는다). XeLaTeX·DVI 길의 중간 파일(`.xdv`·`.dvi`·`.ps`)은 다른 부산물처럼 사본에 남고, latexmk 의 최신 줄이 PDF와 함께 그것을 대상으로 적어도 따뜻한 빌드로 인정한다(§따뜻한 LaTeX와 변경 없는 재빌드). `-norc` 를 주지 않고 격리(bwrap)도 없으므로, 원고 저장소에 든 `latexmkrc`·`.latexmkrc`(Perl)가 그 계정으로 그대로 실행되고, TeX은 배포판 기본값의 shell escape 설정으로 돈다. 원고 사본은 점 폴더도 함께 복사한다(§재빌드 (동기)). 그래서 **원고 저장소에 푸시할 수 있는 사람은 서버에서 코드를 돌릴 수 있다.** `--git-pull` 을 켜면 원격 `main` 에 푸시만 해도 1분 안에 자동 재빌드가 그것을 실행한다(§자동 확인). 끄더라도 editor·agent 의 재빌드 요청이나 다음 빌드에서 실행된다.
