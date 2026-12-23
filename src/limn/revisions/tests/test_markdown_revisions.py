@@ -84,6 +84,15 @@ class MarkdownHistory(AccessBase):
         self.assertEqual(self.subjects("nt"), ["mixed edit", "markdown edit", "initial"])
         self.assertEqual(self.subjects("ms"), ["mixed edit", "latex edit", "initial"])
 
+    def test_a_commit_whose_subject_or_author_holds_a_line_separator_is_listed(self):
+        """git ends a row of its log with LF alone, so a commit whose subject or author's name holds U+2028, U+2029 or
+        U+0085 is one row of the history, its text as written."""
+        self.git("config", "user.name", "Alice\u2028Kim")
+        for mark in "\u2028\u2029\x85":
+            self.md.write_text("line %x\n" % ord(mark), encoding="utf-8")
+            self.commit("before%safter" % mark, ".")
+        self.assertEqual(self.subjects("nt")[:3], ["before\x85after", "before\u2029after", "before\u2028after"])
+
     def test_the_source_diff_of_a_markdown_commit_and_no_other_documents_commit(self):
         """The Markdown commit's diff names plan.md and its new lines and nothing of main.tex; each document's commit is
         not read through the other document (404 commit_not_recent)."""

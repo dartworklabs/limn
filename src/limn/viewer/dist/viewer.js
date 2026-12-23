@@ -11547,11 +11547,10 @@ function restoreView(view) {
 // cached meta meanwhile: the refresh asked later, so the answer may be of the build before. A document that cannot be
 // opened says so on the status line, with [다시 시도] when the server could not be reached. A focus in the pages (a
 // line's control, the PDF area) stays on the PDF area: the new pages take the focused element away, and from nothing
-// (body) the next Tab would go to the first
-// page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
-// document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
-// document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
+// (body) the next Tab would go to the first page's line and scroll there. A history traversal (the browser's back or
+// forward) ends a switch still waiting for its document's meta (NAVGEN): the address already names where the traversal
+// went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
+// draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
@@ -41556,18 +41555,24 @@ async function pick(region, downhill) {
   } catch (error) {
     if (seq !== PICKSEQ) return;
     setBusy(false);
-    if (!repick) {
-      setComposePicking(false);
-      clearPendingSave();
-    }
+    if (!repick) clearPendingSave();
     // The server could not be reached (a refusal carries a status): the drag is not lost. Its box stays and the
     // composer opens on a selection with no lines, which [핀 저장] keeps in the queue until the connection is back
-    // (offline/flow.ts).
+    // (offline/flow.ts). The pick goes on until that selection stands, and offlinePick ends it: with neither a pick
+    // nor a selection the note popover closes (drawSelectionPopover), and a folded sheet leaves no other field to
+    // write in. A save pressed while the server was still being asked is cancelled above, like any failed pick's; one
+    // pressed from here on waits for the selection.
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
       await composerQueue().pick(region);
-      if (seq === PICKSEQ && downhill !== undefined) void recoverSelectionTranslation(region, downhill);
+      if (seq !== PICKSEQ) return;
+      if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
+      if (COMPOSE.pendingSave) {
+        clearPendingSave();
+        savePin();
+      }
       return;
     }
+    if (!repick) setComposePicking(false);
     if (repick) {
       bannerRepick();
     } else {

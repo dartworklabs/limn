@@ -17,7 +17,7 @@ import shutil
 import unittest
 
 from helpers import extract_js_fn, run_node
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, Finger, settle
 
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
@@ -352,6 +352,50 @@ class QueuedPinsScreen(BrowserBase):
         self.assertIn("연결이 끊겨 줄은 뒤에 찾습니다", said)
         self.assertEqual([t for t in said if "실패" in t], [], said)
         self.assertNotIn("실패", page.inner_text("#right"))  # nor as a banner in the composer
+
+    def test_a_selection_made_while_known_cut_off_opens_its_note_with_the_panel_folded(self):
+        """The server is known to be out of reach, so the pick asks nothing and ends at once. The note still opens by the
+        box, as it does online: with the sheet or the panel folded it is the only field there is. A long press on a
+        phone, a mouse drag on a desktop."""
+        for name, device in (("phone", PHONE), ("desktop", DESKTOP)):
+            with self.subTest(name):
+                page = self.view(**device)
+                page.evaluate("setSide(false)")
+                settle(page)
+                page.context.set_offline(True)
+                page.wait_for_function("offlineNow()", timeout=8000)
+                box = page.locator("#p1").bounding_box()
+                x, y = box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.1
+                if name == "phone":
+                    finger = Finger(page.context.new_cdp_session(page)).down(x, y)
+                    page.wait_for_function("LONG_PRESS===null&&LONG_PRESS_PICKED!==null", timeout=8000)
+                    finger.up()
+                else:
+                    page.mouse.move(x, y)
+                    page.mouse.down()
+                    page.mouse.move(x + box["width"] * 0.3, y + 40, steps=6)
+                    page.mouse.up()
+                page.wait_for_function("!!COMPOSE.current&&COMPOSE.current.offline===true", timeout=8000)
+                settle(page)
+                self.assertFalse(page.evaluate("SIDE_OPEN"), "the panel stays folded, as it does online")
+                self.assertTrue(page.is_visible("#sel-pop textarea"))
+                self.assertEqual(page.inner_text("#sel-pop .sp-loc"), "쪽 1 영역")
+                self.assertFalse(page.evaluate("COMPOSE.picking"))
+
+    def test_a_save_pressed_before_the_cut_off_selection_stands_is_kept(self):
+        """[핀 저장] pressed while the words under the box are still being read waits for the selection, as it waits for
+        the server's answer online, and then keeps the pin."""
+        page = self.view()
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()", timeout=8000)
+        waited = page.evaluate(
+            """()=>{document.getElementById('note').value='pressed early';
+              pick({page:1,x0:60,y0:60,x1:300,y1:90,frac:[0.1,0.1,0.4,0.04],pdf_build:META.pages_build,doc:DOC});
+              savePin(); return !!COMPOSE.pendingSave;}"""
+        )
+        self.assertTrue(waited)
+        page.wait_for_function("OFF.n===1", timeout=8000)
+        self.assertEqual(page.evaluate(QUEUE), ["pressed early"])
 
     def test_two_presses_of_save_while_cut_off_keep_one_pin(self):
         """[핀 저장] pressed again before the queue has answered the first press: one record, not two under two keys
