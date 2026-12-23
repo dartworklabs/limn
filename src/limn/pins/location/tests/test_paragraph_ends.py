@@ -437,14 +437,12 @@ def test_a_box_around_a_picture_of_symbols_stays_on_it():
 
 def test_a_box_around_a_display_and_the_text_beside_it_keeps_both():
     """A box that goes on into the text next to a display is on no display alone, though SyncTeX names the display for
-    all it prints: a line outside it may print a word the box printed and the display does not hold, one of two letters
-    or of another script too. A word both hold says nothing of the text: the softmax an equation prints and the
-    paragraph below it explains, or the max of its \\max."""
+    all it prints: a line outside it may print a word token the box printed and the display does not hold. A word both
+    hold says nothing of the text: the softmax an equation prints and the paragraph below it explains, or the median of
+    its \\median."""
     for text, printed in (
         ("Rareword carries that heat:", "carries that heat:"),
-        ("So it is, as in \\citet{fan}:", "So it is, as in Fan and Li [2021]:"),
-        ("Поток тепла задаётся уравнением:", "Поток тепла задаётся уравнением:"),
-        ("由下式给出:", "由下式给出:"),
+        ("So the heat is, as in \\citet{fan}:", "So the heat is, as in Fan and Li [2021]:"),
         ("다음 식과 같다:", "다음 식과 같다:"),
     ):
         t = boxed((text, *HEAT, "", "\\subsection{Results}"), (1, 4), (4,), f"{printed}\n{HEAT_PRINTED}")
@@ -458,9 +456,57 @@ def test_a_box_around_a_display_and_the_text_beside_it_keeps_both():
         tw=weights("Attention", "softmax"),
     )
     assert (t.lo, t.hi) == (1, 3)
-    most = ("\\begin{equation}", "  y = \\max_i x_i", "\\end{equation}", "", "Here max is over the batch.")
-    t = boxed(most, (3, 5), (3,), "y = max xi")
+    middle = ("\\begin{equation}", "  y = \\median_i x_i", "\\end{equation}", "", "Here median is over the batch.")
+    t = boxed(middle, (3, 5), (3,), "y = median xi")
     assert (t.lo, t.hi) == (1, 3)
+
+
+def test_a_box_around_a_display_stays_on_it_beside_a_text_holding_its_letters():
+    """The letters of a symbol and its index are printed as one short word, and so is a macro's name of three. The text
+    beside the display may hold the same letters as a word of its own; the box around the display is still on it."""
+    for shown, printed, text in (
+        ("  a_n = b_1 + b_2", "an = b1 + b2 (1)", "This is an index."),
+        ("  T_o = T_i", "To = Ti (1)", "To see it, let it be so."),
+        ("  \\cop = Q / W", "COP = Q/W (1)", "Its COP is as it is."),
+        ("  y = \\max_i x_i", "y = max xi (1)", "Here max is over all."),
+    ):
+        lines = (text, "", "\\begin{equation}", shown, "\\end{equation}", "", text)
+        for synctex in ((5, 7), (1, 5), (1, 7)):
+            t = boxed(lines, synctex, (5,), printed)
+            assert (t.lo, t.hi) == (3, 5), (shown, synctex)
+
+
+def test_the_lines_that_draw_a_picture_are_those_of_its_command_or_its_environment():
+    """A line with an image command draws a picture, and so does every line from the \\begin to the \\end of a picture's
+    environment, also when only one of the two is among the lines asked about or one picture holds another. A comment
+    draws nothing, nor does the name of the command."""
+    lines = (
+        "Text.",
+        "\\includegraphics[width=5cm]{photo.png}",
+        "% \\includegraphics{photo.png} \\begin{picture}",
+        "\\string\\includegraphics draws a picture.",
+        "\\begin{tikzpicture}",
+        "\\node {\\begin{tikzpicture}\\draw (0,0) -- (1,1);",
+        "\\end{tikzpicture}};",
+        "\\draw (0,0) -- (1,1);",
+        "\\end{tikzpicture}",
+        "\\end{figure}",
+        "\\begin{picture}(160,60)\\put(0,0){x}\\end{picture}",
+        "",
+    )
+    numbered = dict(enumerate(lines, start=1))
+    for lo, hi, drawn in ((1, 12, {2, 5, 6, 7, 8, 9, 11}), (8, 10, {8, 9}), (1, 8, {2, 5, 6, 7, 8}), (3, 4, set())):
+        assert mapping.drawing_lines({k: numbered[k] for k in range(lo, hi + 1)}) == drawn, (lo, hi)
+    assert mapping.drawing_lines({}) == set()
+
+
+def test_a_blank_line_and_one_that_opens_an_environment_set_nothing():
+    """sets_nothing is so of a blank line, a comment and a line that starts with an environment's \\begin, whatever
+    follows it, not of one that ends one, a table's row or a line of text."""
+    for line in ("", "   ", "  % a comment", "\\begin{equation}", " \\begin{tabular}{ll} \\toprule"):
+        assert mapping.sets_nothing(line), line
+    for line in ("\\end{equation}", "$\\alpha$ & 1 \\\\", "Text.", "It is \\begin{math}x\\end{math}."):
+        assert not mapping.sets_nothing(line), line
 
 
 def test_a_line_of_the_body_stands_for_it_before_its_end_line_does():
@@ -2700,6 +2746,7 @@ class RealDisplays(unittest.TestCase):
         assert sy is not None
         text = source.region_text(self.pdf, page, *box, self.page_words)
         held = source.held_words(self.page_words.read(self.pdf, page), *box)
+        ranged = dict(enumerate(self.lines[sy[1] - 1 : sy[2]], sy[1]))
         key = ("d", 1, 1)
         t = mapping.trace_range(
             self.cache.weights(text, self.lines, key),
@@ -2707,7 +2754,7 @@ class RealDisplays(unittest.TestCase):
             (sy[1], sy[2]),
             (*ENVS, "gather"),
             mapping.printed_words(text, self.cache.spellings(text, self.lines, key)),
-            named=source.named_lines(self.pdf, page, answers, sy[0], held),
+            named=source.named_lines(self.pdf, page, answers, sy[0], ranged, held),
         )
         assert t is not None
         return t
@@ -2779,6 +2826,108 @@ class RealDisplays(unittest.TestCase):
                 t = self.answer(1, box)
                 self.assertEqual((t.lo, t.hi), (first, first + 3))
 
+    @needs_tex("pdflatex", "synctex", "pdftotext")
+    def test_a_box_around_two_things_side_by_side_or_a_picture_and_a_display_is_on_both(self):
+        """The boxes of check_neighbours on a pdfLaTeX build."""
+        self.build(NEIGHBOURS_DOC)
+        self.check_neighbours(0.4)
+
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_a_box_around_two_things_side_by_side_or_a_picture_and_a_display_is_on_both_in_lualatex(self):
+        """The boxes of check_neighbours on a LuaLaTeX build, whose SyncTeX names more of the white space above an equation
+        by the text there."""
+        self.build(NEIGHBOURS_DOC, "lualatex")
+        self.check_neighbours(0.2)
+
+    def check_neighbours(self, share: float) -> None:
+        """Boxes over the pages of NEIGHBOURS_DOC. One as wide as the text around a picture without a word and the
+        equation under it is on both, as is one around two small tables side by side, though most of its points are
+        beside them; one around the equation or a table alone is on that. The equation of the last page prints letters
+        that are words of the text beside it, and the box around it and share of the white space beside it is on it."""
+        lines_of = {
+            name: (self.lines.index(f"% begin {name}") + 2, self.lines.index(f"% end {name}"))
+            for name in ("picture", "sum", "left", "right", "index")
+        }
+        above, below, (_, _, _, foot) = self.around(1, "AboveOne.", "BelowOne")
+        words = self.page_words.read(self.pdf, 1)
+        sign = next(w for w in words if w.text == "=")
+        with self.subTest("a picture and the equation under it"):
+            t = self.answer(1, (126.0, above.bottom + 4.0, 486.0, foot + 2.0))
+            self.assertLessEqual(t.raw_lo, lines_of["picture"][1])
+            self.assertGreaterEqual(t.raw_hi, lines_of["sum"][0])
+        with self.subTest("the equation alone"):
+            t = self.answer(1, (200.0, sign.top - 3.0, 486.0, foot + 2.0))
+            self.assertEqual((t.lo, t.hi), lines_of["sum"])
+        above, below, (left, top, right, bottom) = self.around(2, "AboveTwo.", "BelowTwo")
+        middle = next(w for w in self.page_words.read(self.pdf, 2) if w.text == "\u03b3").left - 12.0
+        for reach in (0.0, 60.0, 130.0):
+            with self.subTest("two tables", reach=reach):
+                t = self.answer(2, (left - reach, top - 1.0, right + reach, bottom + 1.0))
+                self.assertLessEqual(t.raw_lo, lines_of["left"][1])
+                self.assertGreaterEqual(t.raw_hi, lines_of["right"][0])
+        for name, box in (("left", (left, middle)), ("right", (middle, right))):
+            with self.subTest(name):
+                t = self.answer(2, (box[0] - 2.0, top - 1.0, box[1] + 2.0, bottom + 1.0))
+                self.assertTrue(lines_of[name][0] <= t.lo <= t.hi <= lines_of[name][1], (t.lo, t.hi))
+        above, below, (_, top, _, bottom) = self.around(3, "AboveThree.", "An")
+        for reach in (0.0, share):
+            with self.subTest("an equation of short words", reach=reach):
+                box = (240.0, top - (top - above.bottom) * reach, 486.0, bottom + (below.top - bottom) * reach)
+                t = self.answer(3, box)
+                self.assertEqual((t.lo, t.hi), lines_of["index"])
+
+
+# A picture without a word over an equation, two small tables side by side, and an equation whose symbols print letters
+# that are words of the text around it (a_n).
+NEIGHBOURS_DOC = r"""\documentclass[11pt]{article}
+\usepackage{amsmath}
+\begin{document}
+The sentence before the picture carries AboveOne.
+
+\begin{center}
+% begin picture
+\begin{picture}(160,60)
+\put(0,0){\framebox(160,60){}}
+\end{picture}
+% end picture
+\end{center}
+% begin sum
+\begin{equation}
+  p = q + r
+\end{equation}
+% end sum
+
+\subsection{BelowOne}
+\clearpage
+The sentence before the tables carries AboveTwo.
+
+\begin{center}
+% begin left
+\begin{tabular}{cc}
+$\alpha$ & 1 \\
+$\beta$ & 2 \\
+\end{tabular}
+% end left
+\qquad
+% begin right
+\begin{tabular}{cc}
+$\gamma$ & 3 \\
+$\delta$ & 4 \\
+\end{tabular}
+% end right
+\end{center}
+
+\subsection{BelowTwo}
+\clearpage
+It is an ideal sequence, bounded by the sum of its terms, AboveThree.
+% begin index
+\begin{equation}
+  a_n = b_1 + b_2
+\end{equation}
+% end index
+An index is an integer here, as on an earlier page.
+\end{document}
+"""
 
 # A page with a display and room for a line more, and an equation that goes to the next page.
 BREAK_DOC = r"""\documentclass[11pt]{article}

@@ -355,9 +355,10 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Whether the box is on a display or a table that ends in SyncTeX's range is told by the lines of what it prints.
     # Asking for them starts tools too, so it is done here, by the lines SyncTeX numbers.
     named: set[int] = set()
-    if sy and any(map(ends_body, (tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]])):
+    ranged = dict(enumerate((tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
+    if sy and any(map(ends_body, ranged.values())):
         held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
-        named = source.named_lines(pdf, page, answers, sy[0], held)
+        named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)
