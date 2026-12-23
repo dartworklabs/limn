@@ -4,7 +4,7 @@
 | --- | --- |
 | **번호** | ADR-0043 |
 | **제목** | 뷰어 모듈을 TypeScript로 쓰고, 빌드가 타입만 걷어 낸다 |
-| **상태** | 제안 |
+| **상태** | 승인됨 |
 | **결정일** | 2026-11-16 |
 | **결정자** | Limn 소유자가 작업 지시로 정함(원본의 언어, 지울 수 있는 문법, 타입 검사와 빌드의 분리, 검사의 수준). 타입을 걷는 도구와 주석 처리는 지시가 이 변경에 맡겼다 |
 | **출처** | 이 변경의 변환 도구가 센 값, 지은 파일의 정규형 비교(아래 결과), 전체 검사 |
@@ -20,11 +20,11 @@
 
 | | | |
 | --- | --- | --- |
-| D1 | **뷰어 모듈은 TypeScript다.** 57개 모듈은 같은 자리, 같은 이름의 `js/*.ts`이고 타입은 코드에 쓴다. JSDoc 주석에는 설명만 남는다(`limn/no-jsdoc-type`). 모듈 사이 import는 `./core.ts`처럼 파일 이름 그대로 쓴다. 번들 밖에서 제 경로로 내보내는 서비스 워커 `sw.js`와 Markdown 파싱 worker `md-parse.mjs`는 JavaScript로 둔다. 바꾸면 파일마다 지은 산출물과 그 검사가 따로 필요하다 | 제안 |
-| D2 | **지울 수 있는 문법만 쓴다.** `erasableSyntaxOnly`(`enum`·`namespace`·매개변수 속성·데코레이터 없음)와 `verbatimModuleSyntax`(타입만 가져오는 import는 `import type`)를 켠다. 닫힌 값 표는 지금처럼 얼린 객체다. 클래스 필드는 `declare`로 적어 지은 파일에 필드 정의가 생기지 않게 한다 | 제안 |
-| D3 | **타입 검사와 빌드를 나눈다.** 타입은 `tsc --noEmit`(TypeScript 7)이 검사한다. 지은 파일은 `tsc`의 출력이 아니라 원본에서 타입만 지운 글이다. 지우는 단계 `tools/strip_types.mjs`는 typescript-eslint를 위해 이미 고정한 TypeScript 6.0.3의 파서로 타입인 조각(타입 주석, `as`·`satisfies`·`!`, 타입 인자, 타입만 있는 문과 import 항목)만 지우고 코드·주석·배치는 그대로 둔다. 문법을 낮추지 않고 다시 찍지 않으며, 지울 수 없는 TypeScript와 파싱되지 않는 모듈은 거부한다. 주석은 남긴다. 지은 파일은 전처럼 모듈의 글을 주석째 담고, 설명이 디버깅에 남는다. `npm test`가 모든 모듈에서 이 단계의 결과를 `ts.transpileModule`의 출력과 프로그램(노드 종류와 이름·리터럴, 괄호와 주석 제외) 단위로 대조한다 | 제안 |
-| D4 | **검사는 지금보다 느슨해지지 않는다.** 엄격하지 않은 `tsconfig.json`은 오류 0을 지키고, `tsconfig.strict.json`은 파일마다 줄기만 하는 기준선이다. ESLint는 `no-jsdoc-any`를 `no-explicit-any`로, `no-jsdoc-cast`를 `consistent-type-assertions`(`assertionStyle: never`, `as const`는 세지 않는다)와 `no-non-null-assertion`으로 바꾸고, `ban-ts-comment`와 `limn/no-jsdoc-type`을 더한다. `no-imported-state-write`는 타입 단언을 거친 쓰기도 본다. 타입 정보는 `tsconfig.strict.json`으로 읽는다. TypeScript는 `noImplicitAny`가 켜져야 타입 없는 `let x;`와 `[]`를 JavaScript 때처럼 대입한 값으로 추론하기 때문이다. `no-undef`는 `types/`의 선언을 보지 못해 돌리지 않고, 없는 이름은 `tsc`가 오류로 거절한다 | 제안 |
-| D5 | **시험은 빌드가 읽는 글을 읽는다.** 모듈의 글을 직접 읽거나 node에서 돌리는 파이썬 시험은 같은 단계로 타입을 걷은 글을 읽는다(`tests/support/helpers_js.py`의 `module_texts`). 그래서 그 시험에는 node와 `npm ci --ignore-scripts`가 필요하고, Node를 둔 CI 작업은 개발 도구도 설치한다. 없으면 건너뛰고, `LIMN_TEST_REQUIRE_NODE=1`이면 실패한다 | 제안 |
+| D1 | **뷰어 모듈은 TypeScript다.** 57개 모듈은 같은 자리, 같은 이름의 `js/*.ts`이고 타입은 코드에 쓴다. JSDoc 주석에는 설명만 남는다(`limn/no-jsdoc-type`). 모듈 사이 import는 `./core.ts`처럼 파일 이름 그대로 쓴다. 번들 밖에서 제 경로로 내보내는 서비스 워커 `sw.js`와 Markdown 파싱 worker `md-parse.mjs`는 JavaScript로 둔다. 바꾸면 파일마다 지은 산출물과 그 검사가 따로 필요하다 | 승인됨 |
+| D2 | **지울 수 있는 문법만 쓴다.** `erasableSyntaxOnly`(`enum`·`namespace`·매개변수 속성·데코레이터 없음)와 `verbatimModuleSyntax`(타입만 가져오는 import는 `import type`)를 켠다. 닫힌 값 표는 지금처럼 얼린 객체다. 클래스 필드는 `declare`로 적어 지은 파일에 필드 정의가 생기지 않게 한다 | 승인됨 |
+| D3 | **타입 검사와 빌드를 나눈다.** 타입은 `tsc --noEmit`(TypeScript 7)이 검사한다. 지은 파일은 `tsc`의 출력이 아니라 원본에서 타입만 지운 글이다. 지우는 단계 `tools/strip_types.mjs`는 typescript-eslint를 위해 이미 고정한 TypeScript 6.0.3의 파서로 타입인 조각(타입 주석, `as`·`satisfies`·`!`, 타입 인자, 타입만 있는 문과 import 항목)만 지우고 코드·주석·배치는 그대로 둔다. 문법을 낮추지 않고 다시 찍지 않으며, 지울 수 없는 TypeScript와 파싱되지 않는 모듈은 거부한다. 주석은 남긴다. 지은 파일은 전처럼 모듈의 글을 주석째 담고, 설명이 디버깅에 남는다. `npm test`가 모든 모듈에서 이 단계의 결과를 `ts.transpileModule`의 출력과 프로그램(노드 종류와 이름·리터럴, 괄호와 주석 제외) 단위로 대조한다 | 승인됨 |
+| D4 | **검사는 지금보다 느슨해지지 않는다.** 엄격하지 않은 `tsconfig.json`은 오류 0을 지키고, `tsconfig.strict.json`은 파일마다 줄기만 하는 기준선이다. ESLint는 `no-jsdoc-any`를 `no-explicit-any`로, `no-jsdoc-cast`를 `consistent-type-assertions`(`assertionStyle: never`, `as const`는 세지 않는다)와 `no-non-null-assertion`으로 바꾸고, `ban-ts-comment`와 `limn/no-jsdoc-type`을 더한다. `no-imported-state-write`는 타입 단언을 거친 쓰기도 본다. 타입 정보는 `tsconfig.strict.json`으로 읽는다. TypeScript는 `noImplicitAny`가 켜져야 타입 없는 `let x;`와 `[]`를 JavaScript 때처럼 대입한 값으로 추론하기 때문이다. `no-undef`는 `types/`의 선언을 보지 못해 돌리지 않고, 없는 이름은 `tsc`가 오류로 거절한다 | 승인됨 |
+| D5 | **시험은 빌드가 읽는 글을 읽는다.** 모듈의 글을 직접 읽거나 node에서 돌리는 파이썬 시험은 같은 단계로 타입을 걷은 글을 읽는다(`tests/support/helpers_js.py`의 `module_texts`). 그래서 그 시험에는 node와 `npm ci --ignore-scripts`가 필요하고, Node를 둔 CI 작업은 개발 도구도 설치한다. 없으면 건너뛰고, `LIMN_TEST_REQUIRE_NODE=1`이면 실패한다 | 승인됨 |
 
 ## Trade-off
 

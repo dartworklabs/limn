@@ -35,13 +35,21 @@ from helpers_csp import allow_page_scripts
 if TYPE_CHECKING:
     from playwright.sync_api import Page, Request, Route
 
+# The family name the page registers the face under: the one the font stacks under test ask for.
 FONT_FAMILY = "Noto Sans CJK KR"
+# The family name in the font file, which Chromium reports for the glyphs it draws (CSS.getPlatformFontsForNode). It
+# differs from FONT_FAMILY, so a Noto Sans CJK KR installed on the machine is not taken for the page's face.
+FONT_FILE_FAMILY = "Noto Sans KR"
+# Upstream's own Korean build of the same font, not the 16 MB one with every CJK region: its Hangul and ASCII glyphs and
+# its line metrics are the same. The size matters. A route's answer travels as one message, and Playwright's driver
+# copies all it has received of a message again for every 64 KB that arrives, so the work grows with the square of the
+# size: 3.7 GB copied for the 16 MB font, 0.3 GB for this one. On a busy runner the large one took over 30 s.
 FONT_COMMIT = "f8d157532fbfaeda587e826d4cd5b21a49186f7c"
 FONT_URL = (
-    "https://raw.githubusercontent.com/notofonts/noto-cjk/" + FONT_COMMIT + "/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf"
+    "https://raw.githubusercontent.com/notofonts/noto-cjk/" + FONT_COMMIT + "/Sans/SubsetOTF/KR/NotoSansKR-Regular.otf"
 )
-FONT_SHA256 = "6bcb2a0703aa137e874fc2dffa85f6c21ba9a67fa329e81b8c801663af7e992a"
-FONT_BYTES = 16_433_112
+FONT_SHA256 = "69975a0ac8472717870aefeab0a4d52739308d90856b9955313b2ad5e0148d68"
+FONT_BYTES = 4_644_748
 FONT_ROUTE = "/__limn-test-font.otf"
 DOWNLOAD_SECONDS = 60
 SOCKET_SECONDS = 15
@@ -275,7 +283,7 @@ _TRACES: "weakref.WeakKeyDictionary[Page, list[str]]" = weakref.WeakKeyDictionar
 
 def install_test_font(page: "Page", font: VerifiedTestFont, viewer_route: Callable[..., object]) -> None:
     """Serve verified bytes only to this page and prepare its root viewer response. Open the page with
-    `wait_until="domcontentloaded"` and then wait_test_font: the load event waits on the face's 16 MB, and a stalled
+    `wait_until="domcontentloaded"` and then wait_test_font: the load event waits on the face, and a stalled
     load said only "Page.goto: Timeout", never which step of the face stalled."""
     began = time.monotonic()
     trace = _TRACES.setdefault(page, [])
