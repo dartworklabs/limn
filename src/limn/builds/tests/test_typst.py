@@ -245,7 +245,8 @@ class Typst(Base):
     )
     def test_a_typst_edit_made_while_the_server_was_down_is_built_at_startup(self):
         """The watch only sees edits from its first look on, so startup builds an earlier one, with --no-build too,
-        and shows the last pages until that build is done."""
+        and shows the last pages until that build is done. A file whose name no build takes is no edit."""
+        (self.src / "odd\\name.csv").write_text("1\n")
         self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
         self.assertIsInstance(self.builds.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
         before = split_resp(self.talk(req("GET", "/pdf?doc=paper")))[2]

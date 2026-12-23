@@ -288,3 +288,11 @@ class StartupPublication(Base):
         self.assertIsInstance(refusal, StartupRefused)
         self.assertEqual((state, shown), ("fail", None))
         self.assertNotIn(warning, self.warned)
+        # Pages in the unversioned folder name no manuscript, so they may be another one's: they carry no start.
+        published = build.published_pages(ps.APP.docs[0])
+        state_dir = ps.APP.docs[0].dir
+        published.rename(state_dir / "pages")
+        for name in ("pages.cur", "builds.json"):
+            (state_dir / name).unlink()
+        self.assertIsInstance(prepare(False)[0], StartupRefused)
+        self.assertNotIn(warning, self.warned)
