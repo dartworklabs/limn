@@ -22,7 +22,7 @@
 
 ## 컨테이너의 TeX 확인
 
-`src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다.
+`src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다. 다른 테스트가 띄운 서버는 Docker에 닿지 않는다. 루트 `conftest.py`가 `DOCKER_HOST`를 없는 주소로 두고, 실제 컨테이너 테스트만 원래 값을 되돌린다.
 
 ## 합격의 뜻
 

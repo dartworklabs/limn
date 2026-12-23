@@ -185,6 +185,14 @@ def test_docker_is_not_asked_when_latexmk_is_installed(private_env, monkeypatch)
     assert not (private_env / "asked").exists()
 
 
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not available")
+def test_a_server_of_another_test_reaches_no_docker(private_env):
+    """CI's runners have Docker and no latexmk: without conftest.py's DOCKER_HOST, any test's server starts containers."""
+    refused = tex.start_tex("docker", None, private_env / "state", [private_env / "state" / "build"])
+    assert isinstance(refused, StartupRefused)
+    assert "no Docker answers" in refused.message
+
+
 # ---------------------------------------------------------------- real containers
 
 
@@ -195,7 +203,16 @@ def names_running(state: Path) -> str:
 
 
 @pytest.fixture
-def running(private_env):
+def docker_reached(monkeypatch):
+    """The machine's Docker, which the root conftest.py keeps from every other test."""
+    if host := os.environ["LIMN_TEST_DOCKER_HOST"]:
+        monkeypatch.setenv("DOCKER_HOST", host)
+    else:
+        monkeypatch.delenv("DOCKER_HOST")
+
+
+@pytest.fixture
+def running(docker_reached, private_env):
     """A state folder with a secret in it, its build folder, and started containers."""
     state = private_env / "state, one"
     build = state / "build"
@@ -263,7 +280,7 @@ def test_a_build_that_runs_out_of_time_stops_in_the_container(running):
 
 
 @needs_docker
-def test_the_containers_end_with_the_server(private_env):
+def test_the_containers_end_with_the_server(docker_reached, private_env):
     """A server that is killed outright cleans nothing up: the closed pipe alone must end its containers."""
     state = private_env / "state"
     code = (
