@@ -5,7 +5,7 @@ import html
 import re
 import subprocess
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from math import isfinite
@@ -312,10 +312,15 @@ def hits_beside(
     y1: float,
     words: Sequence["PageWord"],
     turned: TurnedPage | None,
+    own: Collection[tuple[str, int]],
 ) -> list[tuple[str, int]]:
-    """What SyncTeX names the words printed right beside a box for: the WORDS_BESIDE nearest above and below it, among
-    those over or under it, and to its left and right, among those level with it. words is the page's words
-    (PageWordsCache.read), each asked at its middle, one SyncTeX run a word."""
+    """What SyncTeX names the words printed beside a box for: the WORDS_BESIDE nearest to its left and right, among
+    those level with it, and above and below it, among those over or under it. words is the page's words
+    (PageWordsCache.read), each asked at its middle, one SyncTeX run a word.
+
+    Above and below, a word named for a line the box's own points are named for (own) says no more than they do: TeX
+    named that line for all of a tabularx's cells, and the box is on an inner row. The side is then asked further out,
+    twice as far each time and at last at its end, until a word is named for another line."""
     over = [w for w in words if w.left < x1 and x0 < w.right]
     level = [w for w in words if w.top < y1 and y0 < w.bottom]
     sides = (
@@ -324,15 +329,23 @@ def hits_beside(
         sorted((w for w in level if w.right <= x0), key=lambda w: x0 - w.right),
         sorted((w for w in level if w.left >= x1), key=lambda w: w.left - x1),
     )
-    hits: list[tuple[str, int]] = []
-    for word in dict.fromkeys(word for side in sides for word in side[:WORDS_BESIDE]):
-        x, y = (word.left + word.right) / 2, (word.top + word.bottom) / 2
-        if turned is not None:
-            x, y = turned.source_rect(x, y, x, y)[:2]
-        hit = synctex_edit(pdf, page, x, y)
-        if hit is not None:
-            hits.append(hit)
-    return hits
+    hits: dict[PageWord, tuple[str, int] | None] = {}
+    for side, reach in zip(sides, (True, True, False, False), strict=True):
+        at = 0
+        while at < len(side):
+            word = side[at]
+            if word not in hits:
+                x, y = (word.left + word.right) / 2, (word.top + word.bottom) / 2
+                if turned is not None:
+                    x, y = turned.source_rect(x, y, x, y)[:2]
+                hits[word] = synctex_edit(pdf, page, x, y)
+            if at + 1 < WORDS_BESIDE:
+                at += 1
+            elif reach and at + 1 < len(side) and (hits[word] is None or hits[word] in own):
+                at = min(2 * at + 1, len(side) - 1)
+            else:
+                break
+    return [hit for hit in hits.values() if hit is not None]
 
 
 # ---------------------------------------------------------------- Forward mapping: where a range prints
@@ -649,6 +662,17 @@ def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1:
     """The words of a page that the rectangle overlaps at all, one space apart in pdftotext's order (words, as
     PageWordsCache.read answers them); "" when there are none."""
     return " ".join(w.text for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom)
+
+
+def text_beside(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
+    """The words of a page printed in the rows of text the rectangle touches, across the page, and in the row right
+    above and below them, one space apart: those less than a word's height away. "" when it touches no word."""
+    touched = [w for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom]
+    if not touched:
+        return ""
+    reach = min(w.bottom - w.top for w in touched)
+    top, bottom = min(w.top for w in touched) - reach, max(w.bottom for w in touched) + reach
+    return " ".join(w.text for w in words if w.top < bottom and top < w.bottom)
 
 
 @dataclass
