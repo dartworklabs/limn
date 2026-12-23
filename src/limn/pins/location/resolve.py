@@ -2,7 +2,7 @@
 
 import os
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol, TypeAlias
@@ -22,6 +22,7 @@ from limn.pins.location.mapping import (
     bibliography_commands,
     built_ranges,
     carry_range,
+    ends_body,
     input_names,
     input_spans,
     norm,
@@ -330,7 +331,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
     geometry = ctx.geometry.read(pdf)
     turned = source.rendered_turn(geometry, page, request.size)
-    sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned)
+    answers: source.PointAnswers = {}
+    sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
 
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
@@ -347,22 +349,30 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # by the file's identity read after them (_text_traced), so pdftotext must not run between the two while the file
     # may be saved.
     rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+    # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
+    # the region's words placed the drag.
+    built = publication.built_lines(found.path)
+    # Whether the box is on a display or a table that ends in SyncTeX's range is told by the lines of what it prints.
+    # Asking for them starts tools too, so it is done here, by the lines SyncTeX numbers.
+    named: set[int] = set()
+    if sy and any(map(ends_body, (tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]])):
+        held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
+        named = source.named_lines(pdf, page, answers, sy[0], held)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)
     # SyncTeX numbers the lines that build read; everything below works on the file as it is now.
     synctex = (sy[1], sy[2]) if sy else None
     stands = False
-    # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
-    # the region's words placed the drag.
-    built = publication.built_lines(found.path)
     command = None if synctex is None else bibliography_command(built if built is not None else lines, synctex)
     if command is not None:
         synctex = command
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
-        synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
+        # A range that stands whole moved as one piece; the lines of any other are not those SyncTeX named.
+        named = {line + carried.lo - synctex[0] for line in named} if carried and carried.whole else set()
+        synctex = None if carried is None else (carried.lo, carried.hi)
     # What survives of a print command's lines must still hold one: a \label left between two deleted commands is no
     # entry. A command that outlived the other's deletion answers alone, but only commands the build had: one inserted
     # since with other code, or one above the carried lines, printed other entries.
@@ -375,7 +385,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         ):
             kept = None
         synctex = kept
-    traced = _text_traced(rtext, found, lines, synctex, ctx, by_words=command is None)
+    traced = _text_traced(rtext, found, lines, synctex, ctx, by_words=command is None, named=named)
     if traced is None:
         return NoSourceHere()
     # What SyncTeX's lines print without words of their own (\maketitle, an externalized picture's \end) may be
@@ -490,14 +500,15 @@ def _text_traced(
     ctx: PickContext,
     *,
     by_words: bool = True,
+    named: Collection[int] = (),
 ) -> Traced | None:
     """trace_range over found's lines for the region's printed text rtext, its words weighed in that file (the
     process's token cache, keyed by the file's identity) and SyncTeX's range in that file, or None for the text path
-    alone. None when neither path gives a range."""
+    alone, with the lines SyncTeX names for what the box prints (named). None when neither path gives a range."""
     key = source.file_key(found)
     tw = ctx.tokens.weights(rtext, lines, key)
     printed = printed_words(rtext, ctx.tokens.spellings(rtext, lines, key))
-    return trace_range(tw, lines, synctex, ctx.envs, printed, by_words=by_words)
+    return trace_range(tw, lines, synctex, ctx.envs, printed, by_words=by_words, named=named)
 
 
 def _weighed(rtext: str, found: ManuscriptFile, lines: Sequence[str], ctx: PickContext) -> Weighed:

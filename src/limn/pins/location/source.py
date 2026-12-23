@@ -261,21 +261,33 @@ class PageGeometryCache:
             return self._keep(key, report.stdout)
 
 
+# What SyncTeX answered at each point asked of one page: (input file, line), or None (synctex_edit).
+PointAnswers: TypeAlias = dict[tuple[float, float], tuple[str, int] | None]
+
+
 def by_synctex(
-    pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float, turned: TurnedPage | None = None
+    pdf: Path,
+    page: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    turned: TurnedPage | None = None,
+    answers: PointAnswers | None = None,
 ) -> tuple[str, int, int] | None:
     """The SyncTeX candidate for a box: (file, lo, hi), or None when no sample point maps anywhere.
 
     Samples a grid over the box (2-5 columns, 2-6 rows by its size); mapping.synctex_range chooses
     the file most samples land in and the densest cluster of their lines. Samples at one place - every sample of a
     box with no width and no height (a point, as GET /api/pair-place asks), the columns of a box with no width - start
-    SyncTeX once for that place, and each sample still counts its answer in the choice."""
+    SyncTeX once for that place, and each sample still counts its answer in the choice. answers, when given, is filled
+    with what each place answered, for a caller that asks where the box's points are (resolve)."""
     if turned is not None:
         x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
     w, h = x1 - x0, y1 - y0
     nx = max(2, min(5, int(w / 40) + 2))
     ny = max(2, min(6, int(h / 14) + 2))
-    answers: dict[tuple[float, float], tuple[str, int] | None] = {}
+    answers = {} if answers is None else answers
     hits = []
     for i in range(nx):
         for j in range(ny):
@@ -602,6 +614,54 @@ def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1:
     """The words of a page that the rectangle overlaps at all, one space apart in pdftotext's order (words, as
     PageWordsCache.read answers them); "" when there are none."""
     return " ".join(w.text for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom)
+
+
+def held_words(
+    words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float, turned: TurnedPage | None = None
+) -> list[PageWord]:
+    """The words of a page (PageWordsCache.read) that a box holds at their middle height: those of a line it is drawn
+    around, not of the next line, whose edge it cuts. On a page shown turned (turned) they, and the box, are put where
+    SyncTeX has them: in a frame whose lines of text are level."""
+    if turned is not None:
+        x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
+        words = [PageWord(*turned.source_rect(w.left, w.top, w.right, w.bottom), w.text) for w in words]
+    return [w for w in words if w.left < x1 and x0 < w.right and y0 <= (w.top + w.bottom) / 2 <= y1]
+
+
+def named_lines(pdf: Path, page: int, answers: PointAnswers, name: str, held: Sequence[PageWord]) -> set[int]:
+    """The lines of the input file name that SyncTeX names for what a box prints, empty when it does not say what the
+    box begins or ends on; answers is what it answered at each of the box's points (by_synctex), held the words the box
+    holds (held_words).
+
+    A point tells when it is level with a held word and between the outermost of those at that height: SyncTeX names
+    white space for the text or the display on one side of it, not for what the box is around. SyncTeX is asked at the
+    middle of the box's highest and lowest word as well, where no point level with them told, so a short line at the
+    edge of the box tells too.
+
+    One kind of white space reaches between words. SyncTeX names the page's blank places by the line TeX had read when
+    it put the page out, wherever that line prints: a \\clearpage, or an equation that no longer fitted and is on the
+    next page. The page's corner is such a place, so SyncTeX is asked for its line, and that line tells nothing. LuaTeX
+    has some words named by it too. So is the page's number, which says nothing of what the box is around: a word of
+    digits alone is no highest or lowest word while the box holds another."""
+    if not held:
+        return set()
+    blank = synctex_edit(pdf, page, 0.0, 0.0)
+    told = {at: hit for at, hit in answers.items() if hit is not None and hit != blank and _in_print(*at, held)}
+    edges = [w for w in held if not w.text.isdigit()] or held
+    for word in (min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)):
+        if not any(word.top <= y <= word.bottom for _, y in told):
+            middle = ((word.left + word.right) / 2, (word.top + word.bottom) / 2)
+            hit = synctex_edit(pdf, page, *middle)
+            if hit is None or hit == blank:
+                return set()
+            told[middle] = hit
+    return {line for file, line in told.values() if file == name}
+
+
+def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
+    """Whether a point is level with one of the words and between the outermost of those level with it."""
+    level = [w for w in words if w.top <= y <= w.bottom]
+    return bool(level) and min(w.left for w in level) <= x <= max(w.right for w in level)
 
 
 @dataclass

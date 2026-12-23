@@ -9,7 +9,7 @@ themselves are described in docs/handbook/domain.md.
 """
 
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
@@ -23,8 +23,9 @@ FLOAT_KINDS = ("figure", "table", "algorithm")
 ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
 # A word token worth weighting: a Hangul word of 2+ syllables, a Latin word of 4+ letters, or a decimal number.
 TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
-# A word too short for a word token: two or three letters of any script but Hangul, whose two syllables are one.
-SHORT_WORD_RE = re.compile(r"(?<![^\W\d_])(?![가-힣])[^\W\d_]{2,3}(?![^\W\d_])")
+# A run of two letters or more of Latin or of any other script: a word too short for a word token (of, so, cp) or in a
+# script TOKEN_RE does not read, which no weight counts and only dragged_body asks about.
+LETTERS_RE = re.compile(r"[A-Za-z]{2,}|[^\W\d_A-Za-z]{2,}")
 # A LaTeX command's name (\item, \textbf, \nrfbox): it prints no word, so a line's words are read without it.
 COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
@@ -968,14 +969,16 @@ MATH_RE = re.compile(r"\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\)")
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A displayed or inline math environment's \begin or \end (math_spans): what stands between them sits in math.
-MATH_ENVS = r"(?:equation|align|alignat|flalign|gather|multline|eqnarray|math|displaymath|dmath|dgroup|darray)"
+DISPLAY_ENVS = r"(?:equation|align|alignat|flalign|gather|multline|eqnarray|displaymath|dmath|dgroup|darray)"
+MATH_ENVS = r"(?:math|" + DISPLAY_ENVS + r")"
 MATH_ENV_RE = re.compile(r"\\(begin|end)\s*\{\s*" + MATH_ENVS + r"\*?\s*\}")
-# A line that ends a display or a table and does nothing else. TeX sets a display where it closes and tabularx reads all
-# of its rows before it sets the first, so SyncTeX names this line for the whole body (dragged_bodies).
+# The environment of a displayed equation or a table (dragged_body), and the \end of one that a line starts with, with
+# the punctuation after it.
 TABLE_ENVS = r"(?:(?:x|xl|super|long)?tabular[xy]?|longtable|(?:long)?tabu|(?:long|tall)?tblr|NiceTabularX?|array)"
-BODY_END_RE = re.compile(
-    r"\s*\\end\s*\{\s*(?:" + MATH_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?\s*\}[\s.,;]*"
-)
+BODY_ENV_RE = re.compile(r"(?:" + DISPLAY_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
+BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]*")
+# A space of a given height or width, whose length is no text: \vspace{-1mm}.
+SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
 # \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
 # too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
@@ -1019,11 +1022,6 @@ MATH_REACH = 200
 UNCLOSED = "unclosed"
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
 PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
-# A line of what LaTeX draws a picture with that says a range is on one: an image, or either end of a picture environment,
-# whose nodes may print nothing but symbols (\node {$\delta$}).
-DRAWN_RE = re.compile(
-    PICTURE_RE.pattern + r"|\\(?:begin|end)\{(?:tikzpicture|tikzcd|pgfpicture|pspicture|picture)\*?\}"
-)
 # A command that prints its argument as text, so what looks like a key or path in it is printed: \url{https://...},
 # \path{results/a.csv}, \texttt{src/main.py}, a run-in label \textbf{Baseline:}, \citetext{arXiv:2401.12345}. Other keys
 # (\label{fig:pipeline}, \ref, \cite) print nothing.
@@ -1062,16 +1060,21 @@ def word_counts(text: str) -> dict[str, int]:
     return counts
 
 
+def letter_runs(text: str) -> set[str]:
+    """Every run of two letters or more of a text (LETTERS_RE), of any script."""
+    return {m.group(0) for m in LETTERS_RE.finditer(text)}
+
+
 def printed_words(text: str, spellings: Mapping[str, str] | None = None) -> dict[str, int]:
     """Every word token of a drag's printed text with how often it was printed (word_counts), the common ones its
-    weights leave out included, and every word too short for one (SHORT_WORD_RE: of, so, cp), which only
-    dragged_bodies asks about. spellings maps a word printed in capitals to the spelling the file writes it in
+    weights leave out included, and every other run of letters (letter_runs) once, which only dragged_body asks about.
+    spellings maps a word printed in capitals to the spelling the file writes it in
     (limn.pins.location.source.TokenCache.spellings): the spelling counts the word's printings on top of its own, so a
     line holding the word as the file writes it holds a word the drag printed, as the drag's weights already say, and
     AMBER and Amber printed together are two printings that one line holding Amber does not account for."""
     counts = word_counts(text)
-    for m in SHORT_WORD_RE.finditer(text):
-        counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+    for letters in letter_runs(text):
+        counts.setdefault(letters, 1)
     for word, spelling in (spellings or {}).items():
         counts[spelling] = counts.get(spelling, 0) + counts.get(word, 0)
     return counts
@@ -1435,35 +1438,62 @@ def sure_words_below(text: str, opened: bool) -> dict[str, int]:
     )
 
 
-def dragged_bodies(
-    printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int, words: Sequence[Mapping[str, int]]
-) -> frozenset[int]:
-    """The lines of lo..hi (1-based, inclusive) that stand for a display or a table when the drag is on one, for
-    drop_closing_lines: the lines of its body in the range that hold more than commands (BARE_RE), or the \\end line
-    itself (BODY_END_RE) when the range holds none of them. A body of symbols prints no word that could tell so.
+def ends_body(line: str) -> bool:
+    """Whether a source line ends a display or a table (BODY_END_RE) and prints nothing after it: a comment, a \\label,
+    a \\noindent, a space or the brace of a group around the table may follow, text may not."""
+    code = strip_comment(line)
+    end = BODY_END_RE.match(code)
+    return end is not None and BARE_RE.fullmatch(printable(SPACE_RE.sub(" ", code[end.end() :]))) is not None
 
-    Empty when the range has no such \\end line, or when something in it says that the drag is on another line: a word
-    the drag printed (printed_words) among those each line may print (words, own_words by line), a picture, or short
-    words that all stand on lines outside the bodies. A drag on "so it is" below an equation prints no longer word
-    either, while an equation prints names that no line holds as words (cp, Tin)."""
-    code = [strip_comment(line) for line in lines[lo - 1 : hi]]
-    ends = [k for k, line in enumerate(code) if BODY_END_RE.fullmatch(line)]
-    if not ends or any(w in printed for held in words for w in held) or any(map(DRAWN_RE.search, code)):
-        return frozenset()
-    opened = {end - 1: start for start, end, _ in env_spans(code)}
-    inside = {end: range(opened.get(end, 0), end) for end in ends}
-    texts = [printable(strip_options(line)) for line in code]
-    body = {k for rows in inside.values() for k in rows}
-    short = {w for w in printed if SHORT_WORD_RE.fullmatch(w)}
-    prose = {m.group(0) for k, text in enumerate(texts) if k not in body for m in SHORT_WORD_RE.finditer(text)}
-    if short and short <= prose:
-        return frozenset()
-    own = {end: [k for k in rows if BARE_RE.fullmatch(texts[k]) is None] for end, rows in inside.items()}
-    return frozenset(lo + k for end, rows in own.items() for k in rows or [end])
+
+def dragged_body(
+    printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int, named: Collection[int]
+) -> tuple[int, int] | None:
+    """The part of SyncTeX's range lo..hi (1-based, inclusive) in the display or table the drag is on, the innermost of
+    nested ones, or None when it is on none or no \\end line of one is in the range.
+
+    TeX sets a display when it reads its \\end line, and a tabularx after all of its rows, so SyncTeX names that line
+    (ends_body) for all of the body, and a body of symbols prints no word that says so. Where the box lies does: it is
+    on the body when every line of the range that SyncTeX names for what the box prints is the body's. named is those
+    lines (limn.pins.location.source.named_lines); a box around the text, a picture or another display beside the body
+    has one that is not. Nor is the \\begin line the body's: TeX has set nothing of it there, and a macro that ends the
+    text above may have read on to that line.
+
+    A box that goes on into the text is on no body alone. That is so when a line of the range outside the body may print
+    a word that the drag printed (printed_words: of any length and script) and the body holds neither as a word nor as a
+    command (\\max prints one)."""
+    within = [k for k in named if lo <= k <= hi]
+    if not within or not any(ends_body(lines[k - 1]) for k in range(lo, hi + 1)):
+        return None
+    bodies = [
+        (first, last)
+        for first, last, name in env_spans(lines)
+        if lo <= last <= hi
+        and BODY_ENV_RE.fullmatch(name)
+        and ends_body(lines[last - 1])
+        and all(first < k <= last for k in within)
+    ]
+    if not bodies:
+        return None
+    first, last = max(bodies)
+    body = keyless("\n".join(strip_comment(line) for line in lines[first - 1 : last]))
+    held = own_words(body).keys() | letter_runs(body)
+    for k in range(lo, hi + 1):
+        if not first <= k <= last:
+            text = source_of(lines, k)
+            prints = own_words(text).keys() | letter_runs(printable(text))
+            if any(w in printed and w not in held for w in prints):
+                return None
+    return max(first, lo), last
 
 
 def drop_closing_lines(
-    tw: TokenWeights, printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int
+    tw: TokenWeights,
+    printed: Mapping[str, int],
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
+    named: Collection[int] = (),
 ) -> tuple[int, int]:
     """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
 
@@ -1473,18 +1503,20 @@ def drop_closing_lines(
     came back with that line too, and the paragraph rung widened from it ran on into the next block (observed: a
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
 
-    printed is every word of the drag's printed text with its count (printed_words). A line drawing a picture
-    (PICTURE_RE) never goes, nor one holding a weighed word (tw), nor one that stands for the display or table the drag
-    is on (dragged_bodies): SyncTeX names the \\end line for a body of symbols, and dropping it left a box around an
-    equation on the heading below. An end line with nothing printable but options
+    named is the lines SyncTeX names for what the drag prints, empty when nobody says. When they put the drag on a
+    display or a table (dragged_body), the lines outside it go first, on that alone, and the rest of this is about the
+    lines left.
+
+    printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
+    (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
     (printable, BARE_RE: blank, a comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag
     printed. A line with something in math prints symbols though its commands print no word (math_spans: \\alpha in an
     equation, opened in the range or above it): as the range's last line it stays, the drag having gone on into the
     equation, and as its first line it goes like any such line, as SyncTeX may name a drag on the paragraph below an
     equation for the equation. A line goes otherwise only on three counts together: it holds a word the drag did not
     print, every word the drag printed that it holds is accounted for by the rest of the range, and another line of
-    the range is the drag's - it holds a weighed word, stands for the body the drag is on, or every word it has was
-    printed. The lines that ended the drag's paragraph follow it, so the range's first line goes on these counts only when it holds no word
+    the range is the drag's - it holds a weighed word, or every word it has was printed. The lines
+    that ended the drag's paragraph follow it, so the range's first line goes on these counts only when it holds no word
     the drag printed: one that does is where the drag begins, though a line below repeats the word (a caption the
     paragraph under the figure quotes). A blank or \\end line (WITHOUT_TEXT_RE) stays when the line above it holds,
     outside options and a heading's title (HEADING_RE: no paragraph, though a run-in \\paragraph's body after it is), a
@@ -1517,6 +1549,7 @@ def drop_closing_lines(
     caption's second line stays when the drag printed only the first."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
+    lo, hi = dragged_body(printed, lines, lo, hi, named) or (lo, hi)
     texts = [printable(line) for line in lines[lo - 1 : hi]]
     counts = [word_counts(text) for text in texts]
     # What SyncTeX names each line for: the line with the argument it closes (source_of).
@@ -1594,9 +1627,7 @@ def drop_closing_lines(
 
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]
-    # The lines of a display or table the drag is on, which its symbols cannot tell (dragged_bodies).
-    bodies = frozenset[int]() if any(holds) else dragged_bodies(printed, lines, lo, hi, loose)
-    drags = [holds[k] or lo + k in bodies or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
+    drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
     # What each line is on its own (closes, stays, bare), by its number: the loop below asks again about a line it keeps
     # at one end while it trims the other, and a line is read once in this call.
     found_closes: dict[int, bool] = {}
@@ -1610,11 +1641,11 @@ def drop_closing_lines(
         return found_closes[i]
 
     def stays(i: int) -> bool:
-        """Whether line i of the range never goes: it holds a weighed word, what SyncTeX names it for draws a
-        picture (PICTURE_RE), or it stands for the display or table the drag is on (bodies)."""
+        """Whether line i of the range never goes: it holds a weighed word, or what SyncTeX names it for draws a
+        picture (PICTURE_RE)."""
         if i not in found_stays:
             k = i - lo
-            found_stays[i] = holds[k] or i in bodies or PICTURE_RE.search(strip_comment(sources[k])) is not None
+            found_stays[i] = holds[k] or PICTURE_RE.search(strip_comment(sources[k])) is not None
         return found_stays[i]
 
     def bare(i: int) -> bool:
@@ -2196,6 +2227,7 @@ def trace_range(
     printed: Mapping[str, int] | None = None,
     *,
     by_words: bool = True,
+    named: Collection[int] = (),
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
@@ -2211,6 +2243,8 @@ def trace_range(
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
+    named, for that, is the lines SyncTeX names for what the drag prints (named_lines); without it a box around a
+    display of symbols may be answered with the text beside it.
 
     by_words=False leaves SyncTeX alone in the contest, for a range the caller knows the drag's words cannot be in
     (a generated bibliography's print command, bibliography_command): a sentence elsewhere that repeats them would
@@ -2221,7 +2255,7 @@ def trace_range(
     if synctex:
         # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
         words = printed if printed is not None else {t: 1 for t, _ in tw}
-        trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
+        trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1], named)
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
     codes: list[str] = []

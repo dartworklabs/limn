@@ -308,74 +308,202 @@ def test_a_line_of_math_commands_at_the_ranges_first_line_goes():
     assert trace(figure, (2, 6), tw, {"Calibration": 1, "converged": 1}) == (6, 6, "env", 5, 7)
 
 
+# ---------------------------------------------------------------- a box around a display or a table of symbols
+
+# The equation the boxes below are drawn around or beside, and what its box prints: no word of four letters.
+HEAT = ("\\begin{equation}", "  Q = m c_p (T_{in} - T_{out})", "\\end{equation}")
+HEAT_PRINTED = "Q = m cp (Tin \u2212 Tout ) (3)"
+
+
+def boxed(
+    lines: tuple[str, ...],
+    synctex: tuple[int, int],
+    named: tuple[int, ...],
+    printed: str = "",
+    *,
+    tw: mapping.TokenWeights = (),
+) -> mapping.Traced:
+    """trace_range for a box that printed printed, whose points SyncTeX puts on the lines of the range synctex and what
+    it prints on the lines named."""
+    envs = (*ENVS, "gather", "tabular", "tabularx")
+    t = mapping.trace_range(tw, lines, synctex, envs, mapping.printed_words(printed), named=named)
+    assert t is not None
+    return t
+
+
 def test_a_box_around_a_display_or_table_of_symbols_stays_on_it():
     """SyncTeX names the \\end line for all of a display and for all of a tabularx, whose symbols are no words to weigh.
-    A box around one that reaches the white space beside it comes back with the text next to it as well: the text goes,
-    the \\end line stays, and the default is the display or the table."""
+    A box around one that reaches the white space above or below it comes back with the text there as well: the text
+    goes, and the default is the display or the table."""
     for env, rows in (
         ("equation", ["  Q = m c_p (T_{in} - T_{out})"]),
         ("gather*", ["  a = b \\\\", "  c = d"]),
         ("align", ["  \\alpha &= \\beta"]),
         ("tabularx", ["$\\checkmark$ & $\\times$ \\\\", "\\bottomrule"]),
     ):
-        body = [f"\\begin{{{env}}}", *rows, f"\\end{{{env}}}"]
-        lines = ["Rareword before it.", "", *body, "", "\\subsection{Measured Results}", "", "Other words follow."]
-        end = 2 + len(body)
-        for printed in ({}, mapping.printed_words("Q = m cp (Tin \u2212 Tout ) (3)")):
-            for synctex in ((end, end + 2), (end, end + 4)):
-                t = mapping.trace_range([], lines, synctex, (*ENVS, "gather", "tabularx"), printed)
-                assert t is not None
-                assert (t.raw_lo, t.raw_hi, t.lo, t.hi) == (end, end, 3, end), (env, synctex)
+        lines = ("Rareword before.", "", f"\\begin{{{env}}}", *rows, f"\\end{{{env}}}", "", "\\subsection{Results}", "")
+        end = 4 + len(rows)
+        for printed in ("", HEAT_PRINTED):
+            for synctex in ((end, end + 2), (end, end + 3), (2, end), (1, end + 2)):
+                t = boxed((*lines, "Other words."), synctex, (end,), printed)
+                assert (t.default_level, t.lo, t.hi) == ("env", 3, end), (env, synctex)
 
 
-def test_the_line_ending_a_display_goes_when_the_drag_printed_text_beside_it():
-    """A drag on the text next to a display that SyncTeX names the display's \\end line for too is on that text: by a
-    word it printed, a common one that weighs nothing included, by a picture, or by words of two and three letters
-    that the text holds."""
-    display = ["\\begin{align}", "  a_{in} &= b \\\\", "  c &= d", "\\end{align}"]
-    below = [*display, "where results follow and it is so."]
-    for printed in ("where", "it is so.", "is", "and it"):
-        assert mapping.drop_closing_lines([], mapping.printed_words(printed), below, 4, 5) == (5, 5), printed
-    picture = [*display, "", "\\includegraphics{plot.pdf}"]
-    assert mapping.drop_closing_lines([], {}, picture, 4, 6) == (6, 6)
+def test_what_prints_nothing_after_an_end_line_leaves_it_the_end_of_its_body():
+    """A comment, a \\noindent, a \\label, a \\par, a space or the brace of a group around a table after \\end is no text:
+    a box around the display stays on it. Text after \\end is, so the box is answered as when nothing says what line it
+    prints."""
+    for after in ("", ".", " % the balance", "\\noindent", "\\label{eq:heat}", "\\par", "}", "\\vspace{-1mm}"):
+        lines = ("The balance is", *HEAT[:2], HEAT[2] + after, "", "\\subsection{Results}")
+        for synctex in ((4, 6), (1, 4)):
+            t = boxed(lines, synctex, (4,), HEAT_PRINTED)
+            assert (t.lo, t.hi) == (2, 4), (after, synctex)
+    lines = ("", *HEAT[:2], HEAT[2] + " so $c_p$ is that of air.", "", "\\subsection{Results}")
+    assert boxed(lines, (4, 6), (4,), "cp") == boxed(lines, (4, 6), (), "cp")
 
 
-def test_a_picture_of_symbols_stays_when_the_drag_reaches_the_table_below_it():
-    """A drag on a picture whose nodes print only symbols, reaching the table under it, comes back with the picture's
-    lines and the table's. The table's \\end line does not make the drag the table's: the pin stays on the picture."""
-    lines = [
-        "\\begin{figure}[h]",
-        "\\begin{tikzpicture}",
-        "\\node at (0.0,0) {$\\delta$};",
-        "\\node at (1.1,0) {$\\sigma$};",
-        "\\end{tikzpicture}",
-        "\\end{figure}",
-        "",
-        "\\begin{table}[h]",
-        "\\begin{tabular}{lr}",
-        "Unshady & 90.011 \\\\",
+def test_a_box_is_on_the_display_whose_lines_are_all_it_prints():
+    """Of two displays in SyncTeX's range the box is on the one whose lines SyncTeX names for all that the box prints,
+    first or second. When it prints something of both, or of the heading below, no display is taken for the box's, as
+    when nothing says what lines it prints. Of nested ones the innermost that has all of the lines is the box's."""
+    two = (*HEAT, "", "\\begin{align}", "  a &= b \\\\", "  c &= d", "\\end{align}", "", "\\subsection{Results}")
+    for named, display in (((3,), (1, 3)), ((8,), (5, 8)), ((7, 8), (5, 8)), ((3, 8), None), ((8, 10), None)):
+        t = boxed(two, (3, 10), named, HEAT_PRINTED)
+        if display is None:
+            assert t == boxed(two, (3, 10), (), HEAT_PRINTED), named
+        else:
+            assert (t.lo, t.hi) == display, named
+    far = boxed(two, (8, 10), (8, 900), HEAT_PRINTED)  # a line that SyncTeX's range left out
+    assert (far.lo, far.hi) == (5, 8)
+    matrix = ("\\begin{equation}", "  M =", "\\begin{array}{cc}", "a & b", "\\end{array}", "\\end{equation}")
+    for named in ((5,), (5, 6)):
+        t = boxed((*matrix, "", "\\subsection{Results}"), (5, 8), named, "M = a b")
+        assert (t.lo, t.hi) == (1, 6), named
+    cell = (
+        "\\begin{tabular}{ll}",
+        "$a$ & $b$ \\\\",
+        "\\begin{tabular}{l}",
+        "$c$ \\\\",
         "\\end{tabular}",
-        "\\end{table}",
-    ]
-    t = mapping.trace_range([], lines, (3, 12), ENVS, {})
-    assert t is not None
-    assert (t.lo, t.hi) == (1, 6)
+        "& $d$",
+        "\\end{tabular}",
+    )
+    for synctex, named, printed, table in (((2, 9), (2, 5), "a b c", (1, 7)), ((5, 9), (5,), "c", (3, 5))):
+        t = boxed((*cell, "", "\\subsection{Results}"), synctex, named, printed)
+        assert (t.lo, t.hi) == table, named
+
+
+def test_a_box_around_the_text_beside_a_display_stays_on_the_text():
+    """A box around the end of the line above a display, or the start of the one below, reaches the white space that
+    SyncTeX names for the display. It stays on the text whatever it printed: words too common or too short to weigh, a
+    citation or a reference, whose text the source does not hold, symbols, or a script without word tokens."""
+    for text, printed in (
+        ("where results follow and it is so.", "where"),
+        ("It is so.", "is"),
+        ("The balance is that of \\citet{fan}:", "Fan and Li [2021]"),
+        ("It is the balance of \\cref{eq:heat}:", "is eq. (1)"),
+        ("It holds for $\\alpha > 0$ here:", "\u03b1 > 0"),
+        ("Здесь $c_p$ теплоёмкость, расход $m$ постоянен.", "Здесь cp теплоёмкость, расход m постоянен."),
+        ("其中$c_p$为比热容,而$m$为质量流量。", "其中cp为比热容,而m为质量流量。"),
+        ("Εδώ $c_p$ είναι η θερμότητα.", "Εδώ cp είναι η θερμότητα."),
+        ("이 값 $m$은 그 식 $c_p$의 것임.", "m은"),
+    ):
+        below = ("Rareword before.", "", *HEAT, "", text)
+        t = boxed(below, (5, 7), (7,), printed)
+        assert t.lo <= 7 <= t.hi, printed
+        above = (text, *HEAT, "", "\\subsection{Results}")
+        t = boxed(above, (1, 4), (1,), printed)
+        assert t.lo <= 1 <= t.hi, printed
+
+
+def test_a_box_around_a_picture_of_symbols_stays_on_it():
+    """A box around a picture or an algorithm that prints only symbols, reaching the table or the equation under it, comes
+    back with the lines of both. The \\end line below does not take the box, whatever package draws the picture."""
+    table = ("\\begin{table}[h]", "\\begin{tabular}{lr}", "Unshady & 90.011 \\\\", "\\end{tabular}", "\\end{table}")
+    for env, rows in (
+        ("tikzpicture", ("\\node at (0.0,0) {$\\delta$};", "\\node at (1.1,0) {$\\sigma$};")),
+        ("circuitikz", ("\\draw (0.0,0) to[R=$R_1$] (2.5,0);", "\\draw (2.5,0) to[C=$C_2$] (2.5,2.5);")),
+        ("overpic", ("\\put(10.5,20){$\\alpha$}", "\\put(30.5,40){$\\beta$}")),
+        ("algorithmic", ("\\STATE $x \\gets 1.25 y$", "\\STATE $z \\gets x$")),
+    ):
+        figure = ("\\begin{figure}[h]", f"\\begin{{{env}}}", *rows, f"\\end{{{env}}}", "\\end{figure}", "")
+        for under in (table, HEAT):
+            lines = (*figure, *under)
+            last = lines.index("\\end{tabular}" if under is table else HEAT[2]) + 1
+            for named in ((4, 5), (4, 5, last)):
+                t = boxed(lines, (4, len(lines)), named, "\u03b1 \u03b2")
+                assert (t.lo, t.hi) == (1, 6), (env, under[0], named)
+
+
+def test_a_box_around_a_display_and_the_text_beside_it_keeps_both():
+    """A box that goes on into the text next to a display is on no display alone, though SyncTeX names the display for
+    all it prints: a line outside it may print a word the box printed and the display does not hold, one of two letters
+    or of another script too. A word both hold says nothing of the text: the softmax an equation prints and the
+    paragraph below it explains, or the max of its \\max."""
+    for text, printed in (
+        ("Rareword carries that heat:", "carries that heat:"),
+        ("So it is, as in \\citet{fan}:", "So it is, as in Fan and Li [2021]:"),
+        ("Поток тепла задаётся уравнением:", "Поток тепла задаётся уравнением:"),
+        ("由下式给出:", "由下式给出:"),
+        ("다음 식과 같다:", "다음 식과 같다:"),
+    ):
+        t = boxed((text, *HEAT, "", "\\subsection{Results}"), (1, 4), (4,), f"{printed}\n{HEAT_PRINTED}")
+        assert (t.lo, t.hi) == (1, 4), text
+    shown = ("\\begin{equation}", "  \\mathrm{Attention}(Q) = \\mathrm{softmax}(Q)", "\\end{equation}", "")
+    t = boxed(
+        (*shown, "Attention weighs values by a softmax."),
+        (3, 5),
+        (3,),
+        "Attention(Q) = softmax(Q)",
+        tw=weights("Attention", "softmax"),
+    )
+    assert (t.lo, t.hi) == (1, 3)
+    most = ("\\begin{equation}", "  y = \\max_i x_i", "\\end{equation}", "", "Here max is over the batch.")
+    t = boxed(most, (3, 5), (3,), "y = max xi")
+    assert (t.lo, t.hi) == (1, 3)
 
 
 def test_a_line_of_the_body_stands_for_it_before_its_end_line_does():
-    """Where SyncTeX names a line of the display or table itself, that line is the drag's: the \\end line and the text
-    around it go, and the pin stays on the row."""
-    lines = [
+    """Where SyncTeX names the rows of a table themselves, the raw answer is those rows, without the \\end line and the
+    text around the table that the box reached."""
+    lines = (
         "Rareword before it.",
         "\\begin{tabular}{ll}",
         "$\\checkmark$ & $\\times$ \\\\",
         "$\\times$ & $\\times$ \\\\",
         "\\end{tabular}",
         "",
-        "\\subsection{Measured Results}",
-    ]
-    assert mapping.drop_closing_lines([], {}, lines, 4, 7) == (4, 4)
-    assert mapping.drop_closing_lines([], {}, lines, 1, 5) == (2, 4)
+        "\\subsection{Results}",
+    )
+    for synctex, named, raw in (((4, 7), (4, 5), (4, 4)), ((1, 5), (3, 4), (2, 4))):
+        t = boxed(lines, synctex, named)
+        assert (t.raw_lo, t.raw_hi, t.lo, t.hi) == (*raw, 2, 5), named
+
+
+def test_the_line_beginning_a_display_is_not_the_displays():
+    """A macro that ends the text above a display reads on to its \\begin line, and SyncTeX names that line for what the
+    macro printed: a box that prints it is answered as when nothing says what lines it prints."""
+    lines = ("So it is by \\ours:", *HEAT, "", "\\subsection{Results}")
+    for named in ((2,), (2, 4)):
+        assert boxed(lines, (2, 6), named, "[2]:") == boxed(lines, (2, 6), (), "[2]:"), named
+
+
+def test_a_math_environment_in_a_line_of_text_is_no_display():
+    """\\begin{math} sets its symbols in the line of text, so a box that reaches that text from what stands above it is
+    not on a display: the line above stays in the answer."""
+    lines = (
+        "\\begin{verbatim}",
+        "a",
+        "\\end{verbatim}",
+        "for",
+        "\\begin{math}",
+        "  a = b",
+        "\\end{math}",
+        "",
+        "It is so.",
+    )
+    t = boxed(lines, (2, 7), (7,), "a")
+    assert t.raw_lo <= 2
 
 
 def test_what_prints_nothing_in_math_or_only_looks_like_math_keeps_no_line():
@@ -2547,51 +2675,145 @@ class RealLuaLatex(unittest.TestCase):
                         self.assertEqual((t.default_level, t.lo, t.hi), ("env", 8, 13), (sy, text))
 
 
-class RealPdfLatex(unittest.TestCase):
-    """Boxes around displays and tables of symbols, traced through a real pdfLaTeX build."""
+class RealDisplays(unittest.TestCase):
+    """Boxes around displays and tables of symbols and the text beside them, traced through a real build."""
 
-    @needs_tex("pdflatex", "synctex", "pdftotext")
-    def test_a_box_around_a_display_or_table_reaching_into_the_space_below_stays_on_it(self):
-        """A box around each display and table of BODY_DOC, from its ink to 48% into the white space above the heading
-        or paragraph below it, is answered with lines of that display or table and none of the text beside it."""
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            (folder / "d.tex").write_text(BODY_DOC, encoding="utf-8")
+    def build(self, text: str, engine: str = "pdflatex") -> None:
+        """The PDF of a document (self.pdf) in a folder of the test, its source lines (self.lines) and fresh caches."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "d.tex").write_text(text, encoding="utf-8")
+        for _ in range(2):  # the second run prints a reference's number
             subprocess.run(
-                ["pdflatex", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "d.tex"],
+                [engine, "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "d.tex"],
                 cwd=folder,
                 check=True,
                 capture_output=True,
                 timeout=300,
             )
-            pdf, lines = folder / "d.pdf", BODY_DOC.splitlines()
-            cache, page_words = source.TokenCache(), source.PageWordsCache()
-            for number, name in enumerate(("One", "Two", "Three", "Four"), start=1):
-                words = page_words.read(pdf, number)
-                above = next(w for w in words if w.text == "Above" + name + ".")
-                below = next(w for w in words if w.text == "Below" + name)
-                ink = [w for w in words if w.top > above.bottom - 1.0 and w.bottom < below.top + 1.0]
-                first, last = (lines.index("%% %s %s" % (edge, name)) + 1 for edge in ("begin", "end"))
-                left, right = min(w.left for w in ink), max(w.right for w in ink)
-                top, bottom = min(w.top for w in ink), max(w.bottom for w in ink)
-                for share in (0.0, 0.2, 0.4, 0.48):
-                    with self.subTest(name=name, share=share):
-                        box = (left, top, right, bottom + (below.top - bottom) * share)
-                        sy = source.by_synctex(pdf, number, *box)
-                        text = source.region_text(pdf, number, *box, page_words)
-                        assert sy is not None
-                        t = mapping.trace_range(
-                            cache.weights(text, lines, ("d", 1, 1)),
-                            lines,
-                            (sy[1], sy[2]),
-                            ENVS,
-                            mapping.printed_words(text),
-                        )
-                        assert t is not None
-                        self.assertTrue(first < t.lo <= t.hi < last, ((t.lo, t.hi), sy, text))
+        self.pdf, self.lines = folder / "d.pdf", text.splitlines()
+        self.cache, self.page_words = source.TokenCache(), source.PageWordsCache()
+
+    def answer(self, page: int, box: tuple[float, float, float, float]) -> mapping.Traced:
+        """trace_range of a box on a page, asked as a pick asks it: SyncTeX's range and points, and pdftotext's words."""
+        answers: source.PointAnswers = {}
+        sy = source.by_synctex(self.pdf, page, *box, answers=answers)
+        assert sy is not None
+        text = source.region_text(self.pdf, page, *box, self.page_words)
+        held = source.held_words(self.page_words.read(self.pdf, page), *box)
+        key = ("d", 1, 1)
+        t = mapping.trace_range(
+            self.cache.weights(text, self.lines, key),
+            self.lines,
+            (sy[1], sy[2]),
+            (*ENVS, "gather"),
+            mapping.printed_words(text, self.cache.spellings(text, self.lines, key)),
+            named=source.named_lines(self.pdf, page, answers, sy[0], held),
+        )
+        assert t is not None
+        return t
+
+    def around(self, page: int, over: str, under: str) -> tuple[source.PageWord, source.PageWord, list[float]]:
+        """The first printed word over and the first printed word under on a page, and the box (left, top, right, bottom)
+        around the ink between their lines."""
+        words = self.page_words.read(self.pdf, page)
+        above, below = (next(w for w in words if w.text == text) for text in (over, under))
+        ink = [w for w in words if w.top > above.bottom - 1.0 and w.bottom < below.top + 1.0]
+        corners = [min(w.left for w in ink), min(w.top for w in ink), max(w.right for w in ink)]
+        return above, below, [*corners, max(w.bottom for w in ink)]
+
+    @needs_tex("pdflatex", "synctex", "pdftotext")
+    def test_a_box_reaching_into_the_space_beside_it_stays_on_what_it_is_around(self):
+        """The boxes of check_boxes on a pdfLaTeX build."""
+        self.build(BODY_DOC)
+        self.check_boxes()
+
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_a_box_reaching_into_the_space_beside_it_stays_on_what_it_is_around_in_lualatex(self):
+        """The boxes of check_boxes on a LuaLaTeX build, whose SyncTeX names the white space under the text above a
+        display by the display's \\end line, from the foot of the text on. It names most of an align or a gather by
+        \\begin{document}, so a box around one is not asked."""
+        self.build(BODY_DOC, "lualatex")
+        self.check_boxes(unasked=("Two", "Six"))
+
+    def check_boxes(self, unasked: tuple[str, ...] = ()) -> None:
+        """Three kinds of box over each page of BODY_DOC: around the display or table and some of the white space above
+        and below it, whose answer holds that body's lines and none of the text or display beside it; around the word
+        next to the body and up to all of the white space between them, whose answer holds that word's line; and from
+        the word above the body to the right edge of the body and down to its middle or foot, whose answer holds the
+        line of the word, though the points of the box may miss it. The boxes on a display named in unasked are left
+        out, not those on the text beside it."""
+        for number, (name, tallest, over_it, under_it) in enumerate(BODY_PAGES, start=1):
+            above, below, (left, top, right, bottom) = self.around(number, over_it[0], under_it[0])
+            over, under = top - above.bottom, below.top - bottom
+            first, last = (self.lines.index("%% %s %s" % (edge, name)) + 1 for edge in ("begin", "end"))
+            reaches = ((0.0, 0.0), (0.0, 0.45), (0.45, 0.0), (0.3, 0.3), (0.45, 0.45), (tallest, 0.0))
+            for up, down in () if name in unasked else reaches:
+                with self.subTest(name=name, up=up, down=down):
+                    t = self.answer(number, (left, top - over * up, right, bottom + under * down))
+                    self.assertTrue(first < t.lo <= t.hi < last, (t.lo, t.hi, t.raw_lo, t.raw_hi))
+            for share in (0.0, 0.4, 0.8, 1.0):
+                with self.subTest(name=name, share=share):
+                    t = self.answer(number, (above.left, above.top, above.right, above.bottom + over * share))
+                    line = next(k for k, text in enumerate(self.lines, start=1) if over_it[1] in text)
+                    self.assertTrue(t.lo <= line <= t.hi, (t.lo, t.hi, t.raw_lo, t.raw_hi))
+                    t = self.answer(number, (below.left, below.top - under * share, below.right, below.bottom))
+                    line = next(k for k, text in enumerate(self.lines, start=1) if under_it[1] in text)
+                    self.assertTrue(t.lo <= line <= t.hi, (t.lo, t.hi, t.raw_lo, t.raw_hi))
+            for foot in () if name in unasked else ((top + bottom) / 2, bottom):
+                with self.subTest(name=name, foot=foot):
+                    t = self.answer(number, (above.left, above.top - 1.0, right, foot))
+                    line = next(k for k, text in enumerate(self.lines, start=1) if over_it[1] in text)
+                    self.assertTrue(t.lo <= line <= t.hi, (t.lo, t.hi, t.raw_lo, t.raw_hi))
+
+    @needs_tex("pdflatex", "synctex", "pdftotext")
+    def test_a_box_stays_on_its_display_when_an_equation_of_the_next_page_put_the_page_out(self):
+        """SyncTeX names the blank places of BREAK_DOC's first page, among them the space around the symbols of its
+        display, by the \\end line of the equation that no longer fitted on it: the box around the display is answered
+        with the display, not with that equation or with all from the one to the other."""
+        self.build(BREAK_DOC)
+        above, below, (left, top, right, bottom) = self.around(1, "Above.", "Below")
+        first = self.lines.index("\\begin{gather}") + 1
+        for share in (0.0, 0.3, 0.45):
+            with self.subTest(share=share):
+                box = (left, top - (top - above.bottom) * share, right, bottom + (below.top - bottom) * share)
+                t = self.answer(1, box)
+                self.assertEqual((t.lo, t.hi), (first, first + 3))
 
 
-# A display or table of symbols a page, each between a sentence and a heading or paragraph with white space between.
+# A page with a display and room for a line more, and an equation that goes to the next page.
+BREAK_DOC = r"""\documentclass[11pt]{article}
+\usepackage{amsmath}
+\begin{document}
+The sentence before the equations carries Above.
+\begin{gather}
+  a = b + c \\
+  d = e + f
+\end{gather}
+Below it the text goes on for a line.
+\vspace{0.9\textheight}
+
+Then it is so by the balance of heat:
+\begin{equation}
+  x = y + z
+\end{equation}
+\end{document}
+"""
+
+# The pages of BODY_DOC: the name its body stands under, the share of the white space above it that the tallest box takes,
+# and the printed word above and below it with the text the source writes it by.
+BODY_PAGES = (
+    ("One", 0.7, ("AboveOne.", "AboveOne."), ("BelowOne", "BelowOne")),
+    ("Two", 0.7, ("AboveTwo.", "AboveTwo."), ("BelowTwo", "BelowTwo")),
+    ("Three", 0.7, ("AboveThree.", "AboveThree."), ("BelowThree", "BelowThree")),
+    ("Four", 0.7, ("AboveFour.", "AboveFour."), ("BelowFour", "BelowFour")),
+    ("Five", 0.9, ("AboveFive.", "AboveFive."), ("BelowFive", "BelowFive")),
+    ("Six", 0.7, ("[Fan(2021)]", "\\cite{fan}"), ("(8),", "\\eqref{eq:above}")),
+    ("Seven", 0.7, ("\u03b1:", "$\\alpha$:"), ("BelowSeven", "BelowSeven")),
+)
+
+# A display or table of symbols a page, each between a sentence and a heading or paragraph with white space between. On
+# the fifth page another display is above it, on the sixth a citation and a reference stand next to it, and on the last a
+# lone symbol ends the sentence above it.
 BODY_DOC = r"""\documentclass[11pt]{article}
 \usepackage{amsmath,amssymb,booktabs,tabularx}
 \begin{document}
@@ -2643,6 +2865,39 @@ $\times$ & $\checkmark$ & $\checkmark$ \\
 
 \medskip
 BelowFour and what follows explain how the methods differ in practice.
+\clearpage
+The sentence before the equation is this.
+\begin{align}
+  x &= y + z \\
+  u &= v \text{ AboveFive.}
+\end{align}
+% begin Five
+\begin{equation}
+  Q = m\, c_p \left( T_{\mathrm{in}} - T_{\mathrm{out}} \right)
+\end{equation}
+% end Five
+BelowFive and what follows explain how the methods differ in practice.
+\clearpage
+\noindent\cite{fan} gives the balance of heat:
+% begin Six
+\begin{align}
+  x &= y + z \\
+  u &= v \label{eq:above}
+\end{align}
+% end Six
+\eqref{eq:above}, and what follows explain how the methods differ in practice.
+\clearpage
+The heat that is given to the air is then that of the balance of $\alpha$:
+% begin Seven
+\begin{equation}
+  Q = m\, c_p \left( T_{\mathrm{in}} - T_{\mathrm{out}} \right)
+\end{equation}
+% end Seven
+BelowSeven and what follows explain how the methods differ in practice.
+\clearpage
+\begin{thebibliography}{9}
+\bibitem[Fan(2021)]{fan} A source.
+\end{thebibliography}
 \end{document}
 """
 
