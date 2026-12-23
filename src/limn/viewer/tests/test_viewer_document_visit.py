@@ -309,6 +309,24 @@ class NewestBuildStays(BrowserBase):
         self.poll(page)
         self.shows(page, "pages-20260926120000", 1)
 
+    def test_a_rebuild_that_kept_the_pages_says_so_when_its_build_is_processed_late(self):
+        """Back on ms from a server that lost its history, the first poll is lost and this tab's rebuild changes nothing.
+        The poll that processes that build says it is unchanged, not that a rebuild is done."""
+        page = self.view()
+        self.to(page, "sup")
+        settle(page)
+        self.finish_build(seq=1)
+        self.lost_polls = 1
+        self.to(page, "ms")
+        settle(page)
+        with self.ms.bstate_lock:
+            self.ms.bstate.update(unchanged=True)
+        page.evaluate("BUILD.asked=true")
+        self.poll(page)
+        self.shows(page, BUILD2, 1)
+        self.assertEqual(page.evaluate("[!!SHOWN_BUILD.unchanged,BUILD.asked]"), [True, False])
+        self.assertFalse(any(self.DONE in text for text in self.said(page)), self.said(page))
+
     def test_a_return_to_a_server_that_lost_its_history_ends_the_failure_shown_before(self):
         """The fifth build of ms failed. While the reader is on sup the server comes back without its build history and
         its first build is good. Back on ms the first poll is lost; the next processes that build, so the failure is

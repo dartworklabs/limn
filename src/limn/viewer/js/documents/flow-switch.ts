@@ -568,8 +568,9 @@ async function switchDoc(
         META_BY.set(doc, fresh);
         if (changed) {
           // A lower count is the copy kept in this browser, of an earlier build than the cached one, when there is no
-          // connection, or a server that lost its history. Neither build has been processed here: the poll brings the
-          // server's once it answers, and with it the end of a failure shown for the cached one.
+          // connection, or a server that lost its history. Which of the server's builds this tab has processed is no
+          // longer known: the poll processes its last one once it answers, a second time if need be, and with it ends
+          // a failure shown for the cached one.
           if (BUILD.lastSeq !== null && fresh.build_seq < BUILD.lastSeq) processNextBuild();
           await refreshDoc(fresh);
         } else {

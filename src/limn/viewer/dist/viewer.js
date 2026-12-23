@@ -10774,7 +10774,8 @@ async function pollBuildOnce() {
     // This tab's own rebuild that pulled nothing new is an answer to it (the 6 s line below); any other new build on
     // screen - a merge pulled, another session's rebuild, a figure or PDF that came again - is the document's update
     // (documents/flow-updates.ts).
-    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK);
+    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK),
+      unchanged = BUILD.asked && build.unchanged === true;
     DOC_SEQ.set(visitDoc, seq);
     try {
       await refreshDoc();
@@ -10790,7 +10791,9 @@ async function pollBuildOnce() {
       // This tab's rebuild asked for before the first meta came, whose refresh failed too, has no document to word its
       // end by: it ends here and says nothing, as the build's next poll finds it already seen.
       if (mine && !META) return;
-      if (mine)
+      if (unchanged)
+        buildUnchanged(build); // the build processed late (processNextBuild) is one this tab's rebuild kept
+      else if (mine)
         lineNote(
           translate(!buildsFromSource(knownMeta().kind) ? 'PDF가 바뀌어 쪽을 새로 그렸습니다' : 'PDF 재빌드 완료') +
             ' · ' +
@@ -11633,8 +11636,9 @@ async function switchDoc(
         META_BY.set(doc, fresh);
         if (changed) {
           // A lower count is the copy kept in this browser, of an earlier build than the cached one, when there is no
-          // connection, or a server that lost its history. Neither build has been processed here: the poll brings the
-          // server's once it answers, and with it the end of a failure shown for the cached one.
+          // connection, or a server that lost its history. Which of the server's builds this tab has processed is no
+          // longer known: the poll processes its last one once it answers, a second time if need be, and with it ends
+          // a failure shown for the cached one.
           if (BUILD.lastSeq !== null && fresh.build_seq < BUILD.lastSeq) processNextBuild();
           await refreshDoc(fresh);
         } else {
