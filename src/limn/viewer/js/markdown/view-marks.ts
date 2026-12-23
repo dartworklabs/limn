@@ -1,7 +1,7 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 import { paintPassages, quotedPassage } from './view-passages.ts';
 import { locateSourceLines, sourceIndex, type ReadingLines } from './rules-location.ts';
-import { lineNote } from '../platform/notices.ts';
+import { drawChips, lineNote } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { revealDiagramSource } from './view-diagrams.ts';
 import { lineMarks } from './state-seams.ts';
@@ -137,6 +137,7 @@ function drawPinMarks() {
   }
   paintPassages('limn-md-open', open);
   paintPassages('limn-md-review', review, 1);
+  drawChips(); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes

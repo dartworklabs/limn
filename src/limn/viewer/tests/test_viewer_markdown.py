@@ -1615,6 +1615,97 @@ class KeptDraft(MarkdownBase):
         self.assertEqual((rec["lo"], rec["hi"], rec["scope"], rec["note"]), (4, 4, "raw", "남긴 메모"))
 
 
+class SaveUndoPlace(MarkdownBase):
+    """A save's [되돌리기] stands at the new pin's number badge, on a desktop and on a phone, as it stands at a mark on a
+    PDF page - not in the status line, which a phone folds to an icon."""
+
+    SCREENS = {
+        "desktop": {"viewport": {"width": 1440, "height": 900}},
+        "phone": {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True},
+    }
+    # The chip's and its badge's boxes, whether the chip's button takes a press at its middle, and the description box.
+    PLACE = """() => {
+      const chip = document.querySelector('#md .md-badges>.nt-chip');
+      if (!chip) return null;
+      const box = (e) => { const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, r: r.right, b: r.bottom}; };
+      const badges = chip.parentElement.querySelectorAll('.md-badge'), undo = chip.querySelector('[data-act=notice-act]'),
+        at = undo.getBoundingClientRect(), tip = document.getElementById('tip'), left = document.getElementById('left');
+      return {chip: box(chip), badge: box(badges[badges.length - 1]), pane: box(left), under: chip.classList.contains('nt-under'),
+        pressed: undo.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2)),
+        tip: tip.hidden ? null : box(tip)};
+    }"""
+
+    def save_line(self, page, screen, line, by_key=False):
+        """Pick line, type a note in the box beside it and save, by its button or by the keyboard."""
+        at = self.line_el(page, line)
+        at.scroll_into_view_if_needed()
+        at.tap() if screen == "phone" else at.click()
+        page.wait_for_function("COMPOSE.current&&!COMPOSE.picking", timeout=5000)
+        field = page.locator("textarea:visible").first
+        field.fill("되돌릴 메모")
+        if by_key:
+            field.press("Control+Enter")
+        else:
+            page.click("#sel-pop [data-act=pop-save]" if screen == "phone" else "#btn-save", timeout=5000)
+        page.wait_for_selector("#md .md-badge", state="attached", timeout=8000)
+        settle(page)
+
+    def test_the_undo_stands_at_the_badge_and_takes_the_pin_back(self):
+        """After a save the chip is over the badge, whole in the document area and pressable; a redraw of the marks
+        keeps it there; its press takes the pin back and reopens the note."""
+        for screen, device in self.SCREENS.items():
+            with self.subTest(screen=screen):
+                self.tearDown()
+                self.setUp()
+                page = self.open_md(**device)
+                self.save_line(page, screen, fixture_line("둘째 항목"))
+                for _ in range(2):
+                    place = page.evaluate(self.PLACE)
+                    self.assertIsNotNone(place)
+                    self.assertTrue(place["pressed"])
+                    self.assertLess(0, place["badge"]["y"] - place["chip"]["b"])
+                    self.assertLess(place["badge"]["y"] - place["chip"]["b"], 12)
+                    self.assertGreaterEqual(place["chip"]["x"], place["pane"]["x"])
+                    self.assertLessEqual(place["chip"]["r"], place["pane"]["r"])
+                    page.evaluate("drawPinMarks()")
+                page.locator("#md .nt-chip [data-act=notice-act]").click()
+                page.wait_for_function("COMPOSE.current&&!PINS.length", timeout=8000)
+                self.assertEqual(page.locator("textarea:visible").first.input_value(), "되돌릴 메모")
+
+    def test_on_the_first_line_the_undo_stands_under_the_badge(self):
+        """No room over the first line's badge: the chip stands under it, not cut at the document's top edge."""
+        for screen, device in self.SCREENS.items():
+            with self.subTest(screen=screen):
+                self.tearDown()
+                self.setUp()
+                self.write("첫 문단이다.\n\n둘째 문단이다.\n")
+                page = self.open_md(**device)
+                self.save_line(page, screen, 1)
+                place = page.evaluate(self.PLACE)
+                self.assertTrue(place["pressed"])
+                self.assertGreaterEqual(place["chip"]["y"], place["pane"]["y"])
+
+    def test_a_save_by_the_keyboard_leaves_the_undo_uncovered(self):
+        """The focus goes to the badge and its description shows: under the badge, clear of the chip over it."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"), by_key=True)
+        page.wait_for_function("!document.getElementById('tip').hidden", timeout=5000)
+        place = page.evaluate(self.PLACE)
+        self.assertTrue(place["pressed"])
+        self.assertGreaterEqual(place["tip"]["y"], place["badge"]["b"])
+
+    def test_the_undo_stays_pressable_with_the_marks_off(self):
+        """H takes the badges off; the chip on one keeps its place and its button."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"))
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press("h")
+        page.wait_for_function("document.body.classList.contains('marks-off')", timeout=5000)
+        settle(page)
+        self.assertFalse(page.locator("#md .md-badge").is_visible())
+        self.assertTrue(page.evaluate(self.PLACE)["pressed"])
+
+
 class Zoom(MarkdownBase):
     """No pages to scale: two fingers and a trackpad gesture are the browser's on a Markdown document, the viewer's own zoom
     on a PDF document."""
