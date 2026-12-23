@@ -21,6 +21,7 @@ from limn.pins.location.mapping import (
     bibliography_command,
     bibliography_commands,
     built_ranges,
+    calls_text,
     carry_range,
     held_share,
     input_names,
@@ -384,9 +385,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     traced = _text_traced(rtext, found, lines, synctex, ctx, by_words=command is None)
     # What SyncTeX's lines print without words of their own (\maketitle, an externalized picture's \end) may be
     # written in a file read there; a print command's entries are no file's words. A macro those lines call may be
-    # defined in such a file as well, and its text is then the calling line's words, not the definition's.
+    # defined in such a file as well: a name's text is then the calling line's words, and rows or a sentence are picked
+    # where they are written (calls_text).
     wordless = synctex is not None and prints_no_word(lines, *synctex)
-    calling = traced is not None and traced.via == "text" and synctex is not None and bool(macro_calls(lines, synctex))
+    calling = (
+        traced is not None
+        and (traced.via == "text" or traced.weak)
+        and synctex is not None
+        and bool(macro_calls(lines, synctex))
+    )
     if command is None and synctex is not None and traced is not None and (wordless or calling):
         match _inputs_read(D, found, lines, synctex, ctx):
             case NotAllRead():
@@ -395,7 +402,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
                 if read:
                     defined = [text for _file, text in read]
                     traced = _text_traced(rtext, found, lines, synctex, ctx, defined=defined) or traced
-                weighed = [_weighed(rtext, file, text, ctx) for file, text in read] if wordless else []
+                written = wordless or calls_text(lines, synctex, [text for _file, text in read])
+                weighed = [_weighed(rtext, file, text, ctx) for file, text in read] if written else []
                 match other_file(traced, lines, synctex, weighed, rtext):
                     case InOtherFile(index=index, traced=there):
                         found, lines = read[index]

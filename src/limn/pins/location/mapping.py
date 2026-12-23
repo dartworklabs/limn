@@ -2231,6 +2231,11 @@ _BRACE_RE = re.compile(r"\\[\s\S]|[{}]")
 DISPLAY_ENV_RE = re.compile(r"(?:" + MATH_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
 # What stands between a symbol and its subscript or superscript, which print as one word (glued).
 SCRIPT_RE = re.compile(r"\s*[_^]\s*(?:\\[A-Za-z@]+\s*|\{\s*)*")
+# What a macro's text opens, closes or breaks (Macro.holds_text): an environment, a group, a row or cell of the
+# environment that calls the macro, an item, a paragraph.
+_TEXT_PART_RE = re.compile(r"\\(begin|end)(?![A-Za-z@])|\\(item|par)(?![A-Za-z@])|(\\\\|&)|\\[\s\S]|([{}])")
+_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+NAME_WORDS = 12  # a name, a term or a symbol has at most this many words; longer text is the manuscript's own
 
 
 @dataclass(frozen=True)
@@ -2242,6 +2247,23 @@ class Macro:
     text: str
     lo: int
     hi: int
+
+    def holds_text(self) -> bool:
+        """Whether the macro's text is text of the manuscript kept in a macro, to be edited where it is written, and no
+        name or symbol: it holds an item, a paragraph's end or, outside its own groups and environments (a matrix), a
+        row or cell of the table that calls it, or more than NAME_WORDS words."""
+        depth = 0
+        for m in _TEXT_PART_RE.finditer(self.text):
+            edge, block, row, brace = m.groups()
+            if block or (row and depth <= 0):
+                return True
+            if edge or brace:
+                depth += 1 if edge == "begin" or brace == "{" else -1
+        # Command names and keys count at first, which is cheap and settles a name.
+        return (
+            len(_WORD_RE.findall(self.text)) > NAME_WORDS
+            and len(_WORD_RE.findall(unnamed(keyless(self.text)))) > NAME_WORDS
+        )
 
 
 def macros_of(codes: Sequence[str]) -> list[Macro]:
@@ -2275,7 +2297,7 @@ def macros_of(codes: Sequence[str]) -> list[Macro]:
 
 def macros_called(source: str, macros: Sequence[Macro]) -> list[Macro]:
     """The macros that source calls and those they call in turn, every definition of each once: any of a name's may be
-    the one that printed."""
+    the one that printed. What a macro that holds text of the manuscript (Macro.holds_text) calls is that text's."""
     by_name: dict[str, list[Macro]] = {}
     for macro in macros:
         by_name.setdefault(macro.name, []).append(macro)
@@ -2285,14 +2307,20 @@ def macros_called(source: str, macros: Sequence[Macro]) -> list[Macro]:
         for call in COMMAND_RE.finditer(waiting.pop()):
             called = by_name.pop(call.group(), [])
             found += called
-            waiting += [macro.text for macro in called]
+            waiting += [macro.text for macro in called if not macro.holds_text()]
     return found
 
 
 def macro_words(called: Sequence[Macro]) -> str:
-    """What the macros called print, on one line: each one's text, and that text with its subscripts and superscripts set
-    against their symbols, as the page's words are read (M_{\\rm hdr} prints Mhdr)."""
-    return norm(" ".join(part for macro in called for part in (macro.text, SCRIPT_RE.sub("", macro.text))))
+    """What the names and symbols among the macros called print, on one line: each one's text, and that text with its
+    subscripts and superscripts set against their symbols, as the page's words are read (M_{\\rm hdr} prints Mhdr). Text
+    of the manuscript (Macro.holds_text) is left out: a drag on it belongs to its definition, not to the line that calls
+    it (observed: a list of symbols whose rows are one macro)."""
+    return norm(
+        " ".join(
+            part for macro in called if not macro.holds_text() for part in (macro.text, SCRIPT_RE.sub("", macro.text))
+        )
+    )
 
 
 def macro_calls(lines: Sequence[str], synctex: tuple[int, int]) -> dict[int, str]:
@@ -2317,6 +2345,14 @@ def macro_calls(lines: Sequence[str], synctex: tuple[int, int]) -> dict[int, str
         if COMMAND_RE.search(source):
             calls[number] = source
     return calls
+
+
+def calls_text(lines: Sequence[str], synctex: tuple[int, int], there: Sequence[Sequence[str]]) -> bool:
+    """Whether SyncTeX's range synctex of lines calls a macro that holds text of the manuscript (Macro.holds_text),
+    defined in one of the files there, each given by its lines."""
+    called = "\n".join(macro_calls(_codes(lines), synctex).values())
+    macros = macros_of([line for file in there for line in _codes(file)])
+    return any(macro.holds_text() for macro in macros_called(called, macros))
 
 
 def trace_range(
@@ -2373,10 +2409,10 @@ def trace_range(
         if calls:
             others = [code for other in defined for _, code, _ in text_candidate_lines(other)]
             macros = macros_of([*codes, *others])
+            prints = {source: " " + macro_words(macros_called(source, macros)) for source in set(calls.values())}
             for number, source in calls.items():
-                prints = macro_words(macros_called(source, macros))
-                codes[number - 1] += " " + prints
-                texts[number - 1] += " " + prints
+                codes[number - 1] += prints[source]
+                texts[number - 1] += prints[source]
     if synctex and trimmed:
         sync_score = score_range(tw, texts, *synctex)
         cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
@@ -2602,28 +2638,30 @@ def _place_lines(lines: Sequence[str], fold: bool) -> list[str]:
 def other_file(
     here: Traced, home: Sequence[str], synctex: tuple[int, int], there: Sequence[Weighed], text: str
 ) -> Traced | InOtherFile:
-    """The answer for a SyncTeX range that prints no word of its own (prints_no_word): here, the answer in SyncTeX's
-    file, whose lines are home, as it is or with the split warning, or the answer in one of the files read where that
-    range lies (input_names over input_spans), each in there. text is the region's printed text.
+    """The answer for a SyncTeX range that prints no word of its own (prints_no_word) or calls text kept in a macro
+    (calls_text): here, the answer in SyncTeX's file, whose lines are home, as it is or with the split warning, or the
+    answer in one of the files read where that range lies (input_names over input_spans), each in there. text is the
+    region's printed text.
 
-    An answer there counts when it is not weak and is no definition of a macro that range calls (macro_calls): what the
-    macro prints is the calling line's, and an equation of symbols from a macro file is no edit of that file. The best
-    of them is the pick when its score beats here's and every other file's by SPLIT_MARGIN or more, and no other place
-    holds its words about as well (text_rival, with its weights, over each line's code without reference keys, so a
-    label key that spells them is none): no line of another file read there, whatever its own answer - a file that
-    writes the words twice weighs them as common and may answer nothing - and no line of home outside SyncTeX's range.
-    When text holds a word printed in capitals, places are sought in any case: a class that prints the title in
+    An answer there counts when it is not weak and is no definition of a name or symbol that range calls (macro_calls):
+    what such a macro prints is the calling line's, and an equation of symbols from a macro file is no edit of that
+    file. The best of them is the pick when its score beats here's and every other file's by SPLIT_MARGIN or more, and
+    no other place holds its words about as well (text_rival, with its weights, over each line's code without reference
+    keys, so a label key that spells them is none): no line of another file read there, whatever its own answer - a file
+    that writes the words twice weighs them as common and may answer nothing - and no line of home outside SyncTeX's
+    range. When text holds a word printed in capitals, places are sought in any case: a class that prints the title in
     capitals prints a title written in lower case as well, whatever spelling the chosen file's weights gave the word.
-    here is then SyncTeX's line holding none of the words, or a sentence holding fewer of them. Short of that, the
-    words are about as much in two places, and the answer does not move: a text answer here - a sentence that repeats a
-    title its preamble input defines - names its first line and SyncTeX's as split, unless it has a split already or
-    holds SyncTeX's line; SyncTeX's weak answer keeps its warning."""
+    here is then SyncTeX's line holding none of the words, or a sentence holding fewer of them. Short of that, the words
+    are about as much in two places, and the answer does not move: a text answer here - a sentence that repeats a title
+    its preamble input defines - names its first line and SyncTeX's as split, unless it has a split already or holds
+    SyncTeX's line; SyncTeX's weak answer keeps its warning."""
     codes = [_codes(w.lines) for w in there]
     called = "\n".join(macro_calls(_codes(home), synctex).values())
-    names = {macro.name for macro in macros_called(called, macros_of([line for file in codes for line in file]))}
+    macros = macros_called(called, macros_of([line for file in codes for line in file]))
+    names = {macro.name for macro in macros if not macro.holds_text()}
 
     def defines(index: int, lo: int, hi: int) -> bool:
-        """Whether lines lo..hi of the index-th file hold a line of a definition of a macro the range calls."""
+        """Whether lines lo..hi of the index-th file hold a line of a definition of a name or symbol the range calls."""
         return any(m.name in names and m.lo <= hi and lo <= m.hi for m in macros_of(codes[index]))
 
     sure = sorted(

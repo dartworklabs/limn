@@ -94,6 +94,24 @@ class MacroWords(unittest.TestCase):
                 self.assertEqual((found.via, found.lo, found.hi, found.weak), ("synctex", end - 2, end, False))
                 self.assertEqual(found.score, 1.0)
 
+    def test_a_macro_that_holds_text_of_the_manuscript_is_told_from_a_name(self):
+        """Rows, items, a paragraph or a sentence written in a macro are read at the definition; a name, a symbol and a
+        matrix, whose rows are its own environment's or argument's, are words of the line that calls the macro."""
+        for text, held in (
+            (r"$\Qt$ & Heat transfer rate \\ $\Tr$ & Return temperature \\", True),
+            (r"Heat & Power", True),
+            (r"\item First finding \item Second finding", True),
+            (r"First.\par Second.", True),
+            ("The tank keeps the outlet within a narrow band while the pump rests for the whole night.", True),
+            ("Heron Marsh Pilot Plant", False),
+            (r"\mathbf{K}_{\mathrm{cond}}", False),
+            (r"\begin{pmatrix} k_a & k_b \\ k_c & k_d \end{pmatrix}", False),
+            (r"\sum_{\substack{a \\ b}} x \& y", False),
+            (r"\textbf{#1}} & \end{pmatrix}", True),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(mapping.Macro("\\m", text, 1, 1).holds_text(), held)
+
     def test_every_way_to_define_a_macro_is_read(self):
         """The commands that define one, a name in braces or bare, arguments with a default, a text over two lines, and
         the lines the definition takes; what is commented out or left open defines nothing."""
@@ -160,10 +178,19 @@ class MacroFile(Base):
         "\\newcommand{\\plantname}{Heron Marsh Plant}\n"
     )
 
-    def picked(self, line, text):
-        """The file name, via and default lines of a drag that printed text, SyncTeX naming line of main.tex for it."""
-        self.main.write_text(self.MAIN, encoding="utf-8")
-        (self.src / "macros.tex").write_text(self.MACROS, encoding="utf-8")
+    ROWS = (
+        "\\newcommand{\\Qt}{Q_{\\rm t}}\n"
+        "\\newcommand{\\symbolrows}{%\n"
+        "  $\\Qt$ & Transfer rate of the exchanger & kilowatt \\\\\n"
+        "  $\\dot m$ & Circulation through the borehole & gram \\\\\n"
+        "}\n"
+    )
+
+    def picked(self, line, text, main=MAIN, macros=MACROS):
+        """The file name, via and default lines of a drag that printed text, SyncTeX naming line of main.tex for it;
+        score keeps the answer's."""
+        self.main.write_text(main, encoding="utf-8")
+        (self.src / "macros.tex").write_text(macros, encoding="utf-8")
         D = ps.APP.docs[0]
         request = location_input.PickRequest(D.dir / "pages", 1, (10.0, 20.0, 150.0, 60.0), (600.0, 800.0), None)
         with (
@@ -172,6 +199,7 @@ class MacroFile(Base):
         ):
             got = pick_resolve.pick(D, request, ps.APP.location_service.context())
         assert isinstance(got, pick_resolve.Picked), got
+        self.score = got.traced.score
         return got.file.name, got.traced.via, got.traced.lo, got.traced.hi
 
     def test_an_equation_of_symbols_from_the_file_is_picked_at_the_equation(self):
@@ -182,6 +210,49 @@ class MacroFile(Base):
     def test_a_sentence_with_a_name_from_the_file_is_picked_at_the_sentence(self):
         """The name's words are in no line of main.tex, and another sentence shares the words around it."""
         self.assertEqual(self.picked(12, "Heron Marsh Plant started early"), ("main.tex", "synctex", 12, 12))
+        self.assertEqual(self.picked(12, "Heron Marsh Plant"), ("main.tex", "synctex", 12, 12))
+        self.assertEqual(self.score, 1.0)
+
+    def test_a_row_written_in_a_macro_is_picked_where_it_is_written(self):
+        """A table whose body is one macro: a drag on a row is a drag on the row's words, which stand in the macro's
+        file, however the calling lines are laid out - on one line, alone in the table, under a header row, or in a
+        float with a heading of its own. The header row is the calling table's."""
+        table = "\\begin{tabular}{@{}lp{0.5\\columnwidth}l@{}}"
+        head = "\\documentclass{article}\n\\input{macros}\n\\begin{document}\n"
+        for name, body, line in (
+            ("one line", table + "\\symbolrows\\end{tabular}\n", 4),
+            ("a group", "\\begingroup\\small" + table + "\\symbolrows\\end{tabular}\\endgroup\n", 4),
+            ("alone", "\\noindent" + table + "\n\\symbolrows\n\\end{tabular}\n", 6),
+            ("a header", table + "\nSymbol & Meaning & Unit \\\\\n\\symbolrows\n\\end{tabular}\n", 7),
+            (
+                "a float",
+                "\\begin{table*}[t]\n\\small\n\\noindent\\textbf{Nomenclature}\\par\n"
+                + table
+                + "\n\\symbolrows\n\\end{tabular}\n\\end{table*}\n",
+                9,
+            ),
+        ):
+            with self.subTest(name=name):
+                main = head + body + "\\end{document}\n"
+                got = self.picked(line, "m Circulation through the borehole gram", main, self.ROWS)
+                self.assertEqual(got[:2], ("macros.tex", "text"))
+                self.assertTrue(got[2] <= 4 <= got[3], got)
+        main = f"{head}{table}\nSymbol & Meaning & Unit \\\\\n\\symbolrows\n\\end{{tabular}}\n\\end{{document}}\n"
+        got = self.picked(7, "Symbol Meaning Unit", main, self.ROWS)
+        self.assertEqual(got[:3], ("main.tex", "text", 5))
+
+    def test_a_sentence_written_in_a_macro_is_picked_where_it_is_written(self):
+        """An abstract kept in a macro and called after a heading on the same line: the words are the macro's."""
+        main = (
+            "\\documentclass{article}\n\\input{macros}\n\\begin{document}\n"
+            "\\textbf{Summary.} \\summarytext\n\\end{document}\n"
+        )
+        macros = (
+            "\\newcommand{\\summarytext}{The tank keeps the outlet within a narrow band\n"
+            "while the pump rests for the whole night and starts again before dawn.}\n"
+        )
+        got = self.picked(4, "while the pump rests for the whole night", main, macros)
+        self.assertEqual(got[:2], ("macros.tex", "text"))
 
 
 class HeldShare(unittest.TestCase):
