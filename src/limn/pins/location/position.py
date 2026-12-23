@@ -233,11 +233,15 @@ SIMILAR_MIN_WORDS = 3
 REFLOW_MIN_WORDS = 2
 # How far outside a range a run of paired lines may reach for a line that occurs once.
 RUN_REACH = 2
-# The most line comparisons settling two copies makes for one pin; past it the pin is lost.
+# The most line comparisons settling two copies makes for one pin, and the most telling whose rewording a line is
+# (_Rewordings) makes; past either the pin is lost.
 SETTLE_CELLS = 250_000
 
 _OPTION_RE = re.compile(r"\[[^\]]*\]")
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
+# What two versions of a line are compared by (_Rewordings): every word, short ones and numbers too. The digits on
+# either side of a decimal point count apart, so 41.0 edited to 41.5 still says which row it was.
+_PIECE_RE = re.compile(r"\w+")
 
 
 @dataclass(frozen=True)
@@ -308,13 +312,15 @@ def follow_by_diff(
     last lines go to their pairs; an unpaired one goes to the first (or last) line of the range still there when its
     stretch was deleted, and, when the stretch was replaced, to the line as far from the range's paired lines as it was
     - lines that arrived beyond the range's edge stay outside it - unless the line as far from the stretch's other end
-    keeps most of its words: lost (_edge_in_doubt). When the answer holds two copies of the range's lines, the range
+    keeps most of its words, or the line it would go to is a line outside the range reworded, not one of the range's
+    (_Rewordings.of_another): lost (_edge_in_doubt). When the answer holds two copies of the range's lines, the range
     goes where its lines stand whole, or is lost (_settled). The answer counts only when it holds something of the
     range's own (LineDiff.kept: a line that occurs once, paired with a line that occurs once now): (1) the pair of such
-    a line, (2) a line of mostly the same words that replaced a line occurring once, or (3) the diff's own answer,
-    every line of the range paired and each one's run of paired neighbours, reaching at most RUN_REACH lines past the
-    range, holding such a line. A figure replaced in place pairs only its structure lines, which every figure holds,
-    and is lost. The caller can share line_diff(prev, now) and now's normalised lines across a file's pins."""
+    a line, (2) a line of mostly the same words that replaced a line occurring once and is no line outside the range
+    reworded, or (3) the diff's own answer, every line of the range paired and each one's run of paired neighbours,
+    reaching at most RUN_REACH lines past the range, holding such a line. A figure replaced in place pairs only its
+    structure lines, which every figure holds, and is lost. The caller can share line_diff(prev, now) and now's
+    normalised lines across a file's pins."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff
@@ -380,7 +386,8 @@ def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
     range's own: what vouches for a place is checked on the place the range goes to, not on the span the diff gave
     before _settled chose between two copies."""
     pairs = diff.pairs
-    start, end = _start(prev, now, pairs, first, last), _end(prev, now, pairs, last, first)
+    rewordings = _Rewordings(prev, now, pairs, (first, last))
+    start, end = _start(prev, now, pairs, rewordings), _end(prev, now, pairs, rewordings)
     if start is None or end is None or end < start:
         return None
     settled = _settled(prev, now, pairs, (first, last), (start, end))
@@ -389,7 +396,7 @@ def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
     s, e = settled
     lines = range(first, last + 1)
     trusted = any(diff.kept(i) and (pair := pairs[i]) is not None and s <= pair <= e for i in lines) or any(
-        diff.once[i] and _replaced_alike(prev, now, pairs, i, settled) for i in lines
+        diff.once[i] and _replaced_alike(prev, now, pairs, i, settled, rewordings) for i in lines
     )
     if not trusted and settled == (start, end) and all(pairs[i] is not None for i in lines):
         trusted = _runs_anchored(diff, first, last)
@@ -467,11 +474,83 @@ def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, 
     return a + 1, b - 1, 0 if left is None else left + 1, size - 1 if right is None else right - 1
 
 
-def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, last: int) -> int | None:
+@final
+class _Rewordings:
+    """Whose rewording each new line of a replaced stretch is: a line of the pin's range, or one of the lines outside it
+    that were replaced in the same stretch. A table row, a list item or a sentence of one kind keeps half the words of
+    the row next to it, so being like the pin's old line is not enough to be it: when a row is deleted and the next one
+    edited, or two rows change places and both are edited, the new line is more like its own old self. The answers of
+    one pin share the word sets and one bound of SETTLE_CELLS comparisons: the search runs under the pin lock."""
+
+    def __init__(
+        self, prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], own: tuple[int, int]
+    ) -> None:
+        """The diff's two versions and pairs, and the pin's range own (0-based first and last line of prev)."""
+        self.own = own
+        self._prev, self._now, self._pairs = prev, now, pairs
+        self._old_pieces: dict[int, set[str]] = {}
+        self._new_pieces: dict[int, set[str]] = {}
+        self._left = SETTLE_CELLS
+
+    def of_another(self, i: int, j: int) -> bool:
+        """Whether line j of now, in the stretch that replaced line i of the range, is a line outside the range
+        reworded: an unpaired line of the same stretch keeps SIMILAR_WORDS of j or more, no less than any line of the
+        range does, and is not more like another new line of the stretch. Not so when a line of the range still has
+        there more than half of what sets it apart from that line: the two were joined into j. When the range and that
+        line are equally like j, a stretch that kept its length leaves j to the line that stood there, and one that
+        did not cannot tell: True. True as well once the comparisons run out."""
+        first, last = self.own
+        start, end, first_now, last_now = _stretch(self._pairs, i, len(self._now))
+        others = [k for k in range(start, end + 1) if not first <= k <= last]
+        if not others:
+            return False
+        mine = range(max(start, first), min(end, last) + 1)
+        own = max(self._alike(k, j) for k in mine)
+        in_place = end - start == last_now - first_now
+        for k in others:
+            alike = self._alike(k, j)
+            if alike < SIMILAR_WORDS or alike < own or (alike == own and in_place):
+                continue
+            if any(self._joined(n, k, j) for n in mine):
+                continue
+            if all(self._alike(k, m) <= alike for m in range(first_now, last_now + 1)):
+                return True
+        return self._left < 0
+
+    def _alike(self, i: int, j: int) -> float:
+        """The share of the pieces either line i of prev or line j of now holds that both do; 0 once the comparisons
+        run out."""
+        self._left -= 1
+        if self._left < 0:
+            return 0.0
+        old, new = self._pieces(self._old_pieces, self._prev, i), self._pieces(self._new_pieces, self._now, j)
+        return len(old & new) / len(old | new) if old or new else 0.0
+
+    def _joined(self, i: int, k: int, j: int) -> bool:
+        """Whether line j of now holds more than half of the pieces line i of prev has and line k of prev has not."""
+        self._left -= 1
+        if self._left < 0:
+            return False
+        apart = self._pieces(self._old_pieces, self._prev, i) - self._pieces(self._old_pieces, self._prev, k)
+        held = apart & self._pieces(self._new_pieces, self._now, j)
+        return 2 * len(held) > len(apart)
+
+    @staticmethod
+    def _pieces(kept: dict[int, set[str]], lines: Sequence[str], n: int) -> set[str]:
+        """The words, numbers and command names of lines[n], read once (kept). Every one counts, unlike _similar's
+        words: two rows of one kind may differ in a whole number alone."""
+        pieces = kept.get(n)
+        if pieces is None:
+            pieces = kept[n] = set(_PIECE_RE.findall(lines[n]))
+        return pieces
+
+
+def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], rewordings: _Rewordings) -> int | None:
     """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
     when its stretch was deleted, or the line of the stretch that replaced it as far from the stretch's end - from the
     range's paired lines after it - as i was: lines that arrived above the range stay outside it. None when the line
-    as far from the stretch's start keeps most of i's words (_edge_in_doubt)."""
+    as far from the stretch's start keeps most of i's words, or the line i goes to is a neighbour's (_edge_in_doubt)."""
+    i, last = rewordings.own
     pair = pairs[i]
     if pair is not None:
         return pair
@@ -479,12 +558,14 @@ def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None],
     if last_now < first_now:
         return next((p for p in pairs[i : last + 1] if p is not None), None)
     usual = max(first_now, last_now - (end - i))
-    return None if _edge_in_doubt(prev[i], now, usual, min(last_now, first_now + (i - start))) else usual
+    return None if _edge_in_doubt(prev, now, i, usual, min(last_now, first_now + (i - start)), rewordings) else usual
 
 
-def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, first: int) -> int | None:
+def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], rewordings: _Rewordings) -> int | None:
     """The line of now (0-based) the range's last line i goes to, as _start does from the other end: as far from the
-    stretch's start as i was, or None when the line as far from its end may be i reworded (_edge_in_doubt)."""
+    stretch's start as i was, or None when the line as far from its end may be i reworded, or the line i goes to is a
+    neighbour's (_edge_in_doubt)."""
+    first, i = rewordings.own
     pair = pairs[i]
     if pair is not None:
         return pair
@@ -492,16 +573,19 @@ def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i
     if last_now < first_now:
         return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
     usual = min(last_now, first_now + (i - start))
-    return None if _edge_in_doubt(prev[i], now, usual, max(first_now, last_now - (end - i))) else usual
+    return None if _edge_in_doubt(prev, now, i, usual, max(first_now, last_now - (end - i)), rewordings) else usual
 
 
-def _edge_in_doubt(old: str, now: Sequence[str], usual: int, other: int) -> bool:
-    """Whether the range's edge line old, replaced in a stretch that changed length, may have gone to other rather
-    than usual (lines of now): other keeps most of old's words (_similar). Then old was either reworded with lines
-    added on the range's side of it, or a neighbour was reworded into its words - two sentences that differ in their
-    subject keep half their words - and words cannot tell which, nor which of the two is old when usual keeps them
-    too."""
-    return usual != other and _similar(old, now[other])
+def _edge_in_doubt(
+    prev: Sequence[str], now: Sequence[str], i: int, usual: int, other: int, rewordings: _Rewordings
+) -> bool:
+    """Whether the range's edge line i of prev, replaced by other lines, may not be usual, the line of now as far from
+    the range's paired lines as i was. In a stretch that changed length, other - as far from its other end - keeps
+    most of i's words (_similar): i was either reworded with lines added on the range's side of it, or a neighbour was
+    reworded into its words - two sentences that differ in their subject keep half their words - and words cannot tell
+    which, nor which of the two is i when usual keeps them too. In any stretch, usual is a line outside the range
+    reworded (_Rewordings.of_another): i was deleted, or the two changed places."""
+    return (usual != other and _similar(prev[i], now[other])) or rewordings.of_another(i, usual)
 
 
 def _once(lines: Sequence[str]) -> list[bool]:
@@ -514,19 +598,27 @@ def _once(lines: Sequence[str]) -> list[bool]:
 
 
 def _replaced_alike(
-    prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, answer: tuple[int, int]
+    prev: Sequence[str],
+    now: Sequence[str],
+    pairs: Sequence[int | None],
+    i: int,
+    answer: tuple[int, int],
+    rewordings: _Rewordings,
 ) -> bool:
     """Whether unpaired line i of prev was replaced by a line of mostly its words (_similar) inside answer (0-based
     first and last lines of now): the line of the stretch that replaced it as far from the stretch's start as i was,
-    or as far from its end. A line left outside the answer vouches for nothing in it - two sentences that differ in
-    their subject keep half their words, and words cannot tell a rewording from its neighbour."""
+    or as far from its end - and not a line outside the range reworded (_Rewordings.of_another). A line left outside
+    the answer vouches for nothing in it - two sentences that differ in their subject keep half their words, and words
+    cannot tell a rewording from its neighbour."""
     if pairs[i] is not None:
         return False
     first, last, first_now, last_now = _stretch(pairs, i, len(now))
     if last_now < first_now:
         return False
     near = {min(last_now, first_now + (i - first)), max(first_now, last_now - (last - i))}
-    return any(answer[0] <= j <= answer[1] and _similar(prev[i], now[j]) for j in near)
+    return any(
+        answer[0] <= j <= answer[1] and _similar(prev[i], now[j]) and not rewordings.of_another(i, j) for j in near
+    )
 
 
 def _words(line: str) -> set[str]:

@@ -490,6 +490,72 @@ def run_restart(sync: Sync, chains: int, k: int, mix: str, seed0: int, warm: int
     return tally
 
 
+# The edits one save makes to a block of alike rows (run_alike): what happens to a row, and to the row next to it.
+ALIKE_OPS = ["change", "change_both", "delete", "delete_change_next", "swap", "swap_change_both", "insert"]
+
+
+def alike_rows(corpus: Corpus, n: int) -> list[Line]:
+    """A block of n rows of one kind - list items, table rows or sentences - that all say the same but for a subject
+    of two words and a number each, so that each keeps at least half the words of any other."""
+    rng = corpus.rng
+    shape = rng.choice(["  \\item The %s %s %s %d.", "  %s %s & %s & %d \\\\", "%s %s %s %d."])
+    said = rng.sample(corpus.words, 5)
+    bid = corpus.new_id()
+    rows = []
+    for _ in range(n):
+        first, second = rng.sample(corpus.words, 2)
+        rows.append(Line(shape % (first, second, " ".join(said), rng.randint(100, 9999)), corpus.new_id(), bid))
+    return rows
+
+
+def _change_row(corpus: Corpus, row: Line) -> Line:
+    """The row with its number changed or one of the words it shares with the others replaced; its subject stays."""
+    if corpus.rng.random() < 0.5:
+        text = re.sub(r"\d+", lambda _: str(corpus.rng.randint(100, 9999)), row.text)
+    else:
+        words = [m for m in re.finditer(r"[a-z]{4,}", row.text)][-5:]
+        at = corpus.rng.choice(words)
+        text = row.text[: at.start()] + corpus.rng.choice(corpus.words) + row.text[at.end() :]
+    return Line(text, row.lid, row.bid)
+
+
+def run_alike(sync: Sync, blocks_: int, op: str, seed0: int) -> collections.Counter[str]:
+    """A live server and one save: blocks_ manuscripts, each with a block of two to six alike rows (alike_rows) between
+    paragraphs, a pin on every row and one on every two rows, and the edit op (ALIKE_OPS) made to a row and the one next
+    to it; every pin classified."""
+    tally: collections.Counter[str] = collections.Counter()
+    for c in range(blocks_):
+        corpus = Corpus.seeded(seed0 + c)
+        rng = corpus.rng
+        above = [*corpus.block("para"), Line("", corpus.new_id(), 0)]
+        rows = alike_rows(corpus, rng.randint(2, 6))
+        below = [Line("", corpus.new_id(), 0), *corpus.block("para")]
+        doc = [*above, *rows, *below]
+        lines = [line.text for line in doc]
+        spans = [(i, i) for i in range(len(rows))] + [(i, i + 1) for i in range(len(rows) - 1)]
+        pins, truths = [], []
+        for n, (a, b) in enumerate(spans, start=1):
+            lo, hi = len(above) + a + 1, len(above) + b + 1
+            pins.append({"id": n, "file": PATH, "lo": lo, "hi": hi, "anchor": anchor_of(lines, lo, hi)})
+            pins[-1].update({"synced_at": 1, "rev": 0})
+            truths.append(TruePin(frozenset(row.lid for row in rows[a : b + 1]), ""))
+        i = rng.randrange(len(rows))
+        j = i + 1 if i == 0 or (i + 1 < len(rows) and rng.random() < 0.5) else i - 1
+        if "change" in op:
+            rows[j] = _change_row(corpus, rows[j])
+        if op in ("change_both", "swap_change_both"):
+            rows[i] = _change_row(corpus, rows[i])
+        if op.startswith("swap"):
+            rows[i], rows[j] = rows[j], rows[i]
+        elif op.startswith("delete"):
+            del rows[i]
+        elif op == "insert":
+            rows.insert(i, alike_rows(corpus, 1)[0])
+        chain = Chain(corpus, [*above, *rows, *below], 2, pins, truths, [False] * len(pins), {1: lines})
+        tally.update(chain.sync(sync, keep=True))
+    return tally
+
+
 def table(tally: collections.Counter[str]) -> str:
     """One line of shares per category, with counts and the total."""
     n = sum(tally.values()) or 1

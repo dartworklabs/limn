@@ -11,6 +11,7 @@ import ast
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from limn.builds.queries import position_basis
 from limn.pins.location import position
@@ -279,6 +280,23 @@ FILLER = ["Filler sentence number %d keeps the lines apart." % i for i in range(
 ALPHA = figure("alpha-1", "Measured coefficient of performance over the winter season.")
 BETA = figure("beta-2", "Defrost cycles counted per night during the cold spell.")
 MIDDLE = "The second figure shows the defrost cycles recorded at night."
+# Four table rows, and four list items, that keep half of each other's words, between two lines of their own.
+ROWS = [
+    "The buildings under study.",
+    *(
+        "| %s office tower | air source heat pump | %s |" % row
+        for row in (("Seoul", "1420 | 34.1"), ("Busan", "1450 | 41.0"), ("Daegu", "940 | 47.5"), ("Jeju", "480 | 24.9"))
+    ),
+    "The table ends here.",
+]
+ITEMS = [
+    "The buildings under study.",
+    *(
+        "- The %s building uses a heat pump with a supply temperature of %d degrees." % item
+        for item in (("office", 34), ("school", 40), ("hotel", 45), ("clinic", 48))
+    ),
+    "The list ends here.",
+]
 # 1-2 paragraph, 4-8 alpha, 10 middle paragraph, 12-16 beta, 18 closing paragraph.
 DOC = (
     ["Heat pumps move heat from a cold source to a warm sink.", "Their efficiency depends on the lift between them."]
@@ -401,6 +419,102 @@ class DiffFollow(unittest.TestCase):
         now = [FILLER[0], "Trial results", "Treatment group showed improvement", "Controls remained stable", FILLER[1]]
         self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
         self.assertIsNone(position.follow_by_diff(prev, now, 3, 4))
+
+    def test_a_deleted_row_does_not_go_to_the_reworded_row_beside_it(self):
+        """A row is deleted and the row next to it, which holds half its words, is edited in the same save: the line
+        left is the neighbour's, so the deleted row's pin is lost and the neighbour's follows its own row."""
+        for rows in (ROWS, ITEMS):
+            for gone, kept in ((1, 2), (2, 1), (2, 3), (3, 2)):
+                now = [r for n, r in enumerate(rows) if n != gone]
+                now[now.index(rows[kept])] = rows[kept].replace("4", "7")
+                with self.subTest(row=rows[gone], beside=rows[kept]):
+                    self.assertIsNone(position.follow_by_diff(rows, now, gone + 1, gone + 1))
+
+    def test_rows_that_change_places_and_are_both_reworded_do_not_swap_their_pins(self):
+        """Two rows change places and a number changes in each: neither pin stays where the other row now stands."""
+        for rows in (ROWS, ITEMS):
+            now = [rows[0], rows[2].replace("4", "7"), rows[1].replace("4", "7"), *rows[3:]]
+            for lo in (2, 3):
+                with self.subTest(row=rows[lo - 1]):
+                    self.assertIsNone(position.follow_by_diff(rows, now, lo, lo))
+
+    def test_a_range_whose_last_row_is_deleted_does_not_take_in_the_row_after_it(self):
+        """A range of two rows loses its last one while the row after it is edited: the line where the range would
+        end is that row, not the range's, so the pin is lost; the same above the range's first row."""
+        now = [ROWS[0], ROWS[1], ROWS[3].replace("4", "7"), *ROWS[4:]]
+        self.assertIsNone(position.follow_by_diff(ROWS, now, 2, 3))
+        now = [ROWS[0], ROWS[1].replace("4", "7"), ROWS[3], *ROWS[4:]]
+        self.assertIsNone(position.follow_by_diff(ROWS, now, 3, 4))
+
+    def test_a_neighbour_reworded_into_the_middle_of_a_range_does_not_vouch_for_it(self):
+        """The three pinned rows are replaced by other text around the row that followed them, edited: that row holds
+        half the words of the pinned one it stands in for, but it is not the range's, so nothing vouches for it."""
+        reworded = ROWS[4].replace("4", "7")
+        now = [ROWS[0], "Everything here is new.", reworded, "Nothing above remains.", "All of it is gone.", ROWS[5]]
+        self.assertIsNone(position.follow_by_diff(ROWS, now, 2, 4))
+
+    def test_alike_rows_all_reworded_in_place_keep_their_pins(self):
+        """A number changes in every row and no row moves: each pin stays on its own row, however alike the rows are
+        - also when the rows differ in that number alone and nothing but their place tells them apart."""
+        runs = [ROWS[0], *("| heat pump test bench run | %d |" % n for n in (12, 13, 14)), ROWS[5]]
+        for rows, now in ((ROWS, [r.replace("4", "7") for r in ROWS]), (runs, [r.replace("1", "2") for r in runs])):
+            for lo in range(2, len(rows)):
+                with self.subTest(row=rows[lo - 1]):
+                    self.assertEqual(position.follow_by_diff(rows, now, lo, lo), (lo, lo))
+
+    def test_a_row_left_of_two_that_nothing_tells_apart_takes_no_pin(self):
+        """Two rows that differ in one number become one row with a third number: it may be either of them, so the
+        pin of each is lost."""
+        runs = [ROWS[0], *("| heat pump test bench run | %d |" % n for n in (12, 13)), ROWS[5]]
+        now = [ROWS[0], "| heat pump test bench run | 14 |", ROWS[5]]
+        self.assertIsNone(position.follow_by_diff(runs, now, 2, 2))
+        self.assertIsNone(position.follow_by_diff(runs, now, 3, 3))
+
+    def test_two_lines_joined_into_one_keep_the_pin_of_each(self):
+        """Two sentences that share some words are joined on one line, which is more like the longer one: the line
+        still holds what the shorter one said, so the pins of both go to it."""
+        short = "The heat pump starts early in cold winter weeks."
+        long = "The heat pump stops early once the cold winter sun is warm enough on the roof."
+        prev = [FILLER[0], short, long, FILLER[1]]
+        now = [FILLER[0], short + " " + long, FILLER[1]]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 2), (2, 2))
+        self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (2, 2))
+
+    def test_a_row_left_nearer_its_neighbour_keeps_its_pin_when_the_neighbour_has_its_own(self):
+        """Two rows are edited in place and the first one now holds more of the second's words than of its own: the
+        second row is still more like the line that stands in its own place, so the first keeps its pin."""
+        prev = [
+            ROWS[0],
+            "| Seoul office tower north | heat pump | 14 |",
+            "| Busan office tower south | heat pump | 25 |",
+        ]
+        now = [
+            ROWS[0],
+            "| Busan office tower north | heat pump | 25 |",
+            "| Busan office tower south wing | heat pump | 25 |",
+        ]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 2), (2, 2))
+
+    def test_telling_whose_rewording_a_line_is_is_bounded(self):
+        """A word changes in each of six thousand rows that differ in a number, and the pinned row is rewritten into
+        one that any other row could have become: settling that no other row did would compare each with thousands of
+        lines, so past a bound the pin is lost, quickly."""
+        prev = ["| heat pump test bench run | %d |" % n for n in range(6000)]
+        now = ["| heat pump test bench series | %d |" % n for n in range(6000)]
+        prev[2999] = "| old heat pump test bench run | none |"
+        now[2999] = "| heat pump test bench series | 9999 |"
+        diff = position.line_diff(prev, now)
+        started = time.perf_counter()
+        self.assertIsNone(position.follow_by_diff(prev, now, 3000, 3000, diff))
+        self.assertLess(time.perf_counter() - started, 2.0)
+
+    def test_a_pin_is_lost_when_the_comparisons_run_out_before_an_answer(self):
+        """A row edited in place among other edited rows is followed; with no comparisons left to tell it from them,
+        the same edit is lost rather than guessed."""
+        now = [r.replace("4", "7") for r in ROWS]
+        self.assertEqual(position.follow_by_diff(ROWS, now, 2, 2), (2, 2))
+        with mock.patch.object(position, "SETTLE_CELLS", 2):
+            self.assertIsNone(position.follow_by_diff(ROWS, now, 2, 2))
 
     def test_a_reworded_edge_with_a_line_added_inside_is_lost(self):
         """The first line is reworded and a sentence arrives between it and the \\medskip that vouches for the range:

@@ -5,7 +5,8 @@ docs/handbook/verification.md).
 A wrong answer said to be right - a pin moved onto other text without being marked lost - is the failure this bench
 is for: on a live server, where the run keeps the version each pin was synced at, there is none outside the edits
 nothing can tell from a replacement (a block replaced in place, a copied block rewritten, a block copied and changed
-in place within one save), counted apart with a ceiling. After a restart the re-sync has no copy and searches by the
+in place within one save), counted apart with a ceiling. Rows that keep half of each other's words (a list, a table)
+are edited apart from those, one save each: there too no pin lands on the row beside its own. After a restart the re-sync has no copy and searches by the
 anchor: wrong answers and pins lost while their text is there each stay under a ceiling. The bounds are this code's
 measured shares with a margin; a regression shows as a failed bound. Seeds start at 5000, which no threshold was
 tuned on.
@@ -23,14 +24,25 @@ from limn.pins.location.source import TokenCache
 from limn.pins.model import parse_pin
 
 import helpers_resync
-from helpers_resync import PATH, Chain, Line, classify, run_live, run_restart, table
+from helpers_resync import ALIKE_OPS, PATH, Chain, Line, classify, run_alike, run_live, run_restart, table
 
 SEED = 5000
 LIVE_CHAINS = 30  # 30 saves each
 RESTART_CHAINS = 60
+ALIKE_BLOCKS = 150
 EDITS = 30
 # The share (%) of exact answers a live server keeps at least: measured, less two points.
 LIVE_EXACT = {(1, "real"): 91, (5, "real"): 89, (1, "stress"): 90, (5, "stress"): 89}
+# The same for one save among alike rows, by what it does to a row and the one next to it (helpers_resync.ALIKE_OPS).
+ALIKE_EXACT = {
+    "change": 98,
+    "change_both": 98,
+    "delete": 83,
+    "delete_change_next": 77,
+    "swap": 75,
+    "swap_change_both": 48,
+    "insert": 98,
+}
 AMBIGUOUS_MAX = 0.5  # % of live observations a pin on an ambiguously edited block may be wrong
 RESTART_WRONG_MAX = 1.0  # % of restart observations wrong, ambiguous ones included
 # The share (%) of pins lost after a restart while their text is there: measured, plus two points.
@@ -155,3 +167,15 @@ def test_a_restart_searches_without_a_copy(mix, k):
     print("\nrestart K=%d %-6s" % (k, mix), table(tally))
     assert share(tally, "wrong", "wrong_ambiguous") <= RESTART_WRONG_MAX
     assert share(tally, "lost_false") <= RESTART_LOST_FALSE[(k, mix)]
+
+
+@pytest.mark.parametrize("op", ALIKE_OPS)
+def test_a_live_server_moves_no_pin_onto_the_row_beside_it(op):
+    """One save that edits a row and the one next to it, among rows that keep half of each other's words: no pin of a
+    row or of two lands silently on another row - not when its row was deleted and the next one changed, nor when the
+    two changed places - and as many as before land exactly."""
+    tally = run_alike(sync_now, ALIKE_BLOCKS, op, SEED)
+    print("\nalike %-18s" % op, table(tally))
+    assert tally["wrong"] == 0
+    assert tally["near"] == 0 or op == "swap"  # two rows one of which moved past a third line span all three
+    assert share(tally, "exact") >= ALIKE_EXACT[op]
