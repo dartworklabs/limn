@@ -138,7 +138,7 @@ body.marks-off .md .md-badges{visibility:hidden}
 .md .md-badge::after{content:'';position:absolute;--reach:calc((var(--mark-hit) - var(--pin-badge-size)) / 2);top:calc(-1 * var(--reach));bottom:calc(-1 * var(--reach));
   left:50%;width:max(100%,var(--mark-hit));transform:translateX(-50%)}
 .md .md-badge:not(:first-child)::after{top:-1px}
-.md .md-badge:not(:last-child)::after{bottom:-1px}
+.md .md-badge:has(+.md-badge)::after{bottom:-1px}   /* not :last-child: a save's undo stands after the badges */
 @media (prefers-reduced-motion:reduce){.md .md-flash{animation:none;outline:3px solid var(--primary)}}
 /* Phones: the column fills the width, the gutter narrows (with #left's own padding a badge's 44px press still ends left of
    the text). */

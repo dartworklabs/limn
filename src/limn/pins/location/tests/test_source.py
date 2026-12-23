@@ -11,6 +11,7 @@ import pytest
 
 from limn.pins.location import source
 from limn.pins.location.mapping import BOX_LIMIT
+from limn.pins.location.rotation_values import PageFrame, TurnedPage
 
 SAMPLE = "Output:x.pdf\nPage:2\nx:144.0\ny:218.4\nh:72.0\nv:220.4\nW:228.6\nH:8.86\n"
 
@@ -523,6 +524,158 @@ def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
     started = synctex_edit_tool(monkeypatch, lambda x, y: 3)
     assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0) == ("main.tex", 3, 3)
     assert sorted(started) == [(1, 2.5, 2.5), (1, 2.5, 7.5), (1, 7.5, 2.5), (1, 7.5, 7.5)]
+
+
+def test_a_caller_is_given_what_synctex_answered_at_each_place(monkeypatch):
+    """answers holds the file and line SyncTeX named at each place asked, or None where it named none: here at the lower
+    of a box's two rows, so the range is the upper row's."""
+    synctex_edit_tool(monkeypatch, lambda x, y: 0 if float(y) > 5 else int(float(x)))
+    answers = {}
+    assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 30.0, 10.0, answers=answers) == ("main.tex", 7, 22)
+    assert answers == {
+        (7.5, 2.5): ("main.tex", 7),
+        (22.5, 2.5): ("main.tex", 22),
+        (7.5, 7.5): None,
+        (22.5, 7.5): None,
+    }
+
+
+def test_the_lines_named_are_those_of_the_points_between_a_boxs_words(monkeypatch):
+    """named_lines gives the lines SyncTeX named at the points on or between words level with them: not at one above
+    the words, beside them or level with a word of another line only, nor in another file, nor the line of the page's
+    corner. A box that holds no word has no such point, and SyncTeX is not asked for the corner."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: 40)
+    words = [source.PageWord(*box, "x") for box in ((10, 10, 20, 20), (50, 12, 60, 22), (0, 30, 5, 40))]
+    told = {(15.0, 15.0): 7, (35.0, 15.0): 10, (55.0, 21.0): 8, (2.0, 35.0): 9}
+    white = {(15.0, 5.0): 1, (15.0, 25.0): 2, (5.0, 15.0): 3, (65.0, 15.0): 4, (35.0, 21.0): 5, (35.0, 35.0): 6}
+    answers = {at: ("main.tex", line) for at, line in (told | white).items()}
+    answers |= {(12.0, 15.0): ("other.tex", 11), (13.0, 15.0): ("main.tex", 40), (14.0, 15.0): None}
+    assert source.named_lines(Path("x.pdf"), 1, answers, "main.tex", {}, words) == {7, 8, 9, 10}
+    assert started == [(1, 0.0, 0.0)]
+    assert source.named_lines(Path("x.pdf"), 1, answers, "main.tex", {}, []) == set()
+    assert len(started) == 1
+
+
+def test_the_highest_and_the_lowest_word_of_a_box_are_asked_when_no_point_is_level_with_them(monkeypatch):
+    """The points of a wide box miss a short line at its top or bottom edge, so named_lines asks SyncTeX at the middle
+    of the word there; not at a word that a point is level with, nor at one between the two."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(y)) or 40)
+    words = [source.PageWord(100.0, top, 110.0, top + 10.0, "x") for top in (20.0, 0.0, 60.0, 40.0)]
+
+    def asked(*points):
+        """The lines of the box's words when its points at these heights were named line 99, and where else SyncTeX was
+        asked."""
+        started.clear()
+        answers = {(105.0, y): ("main.tex", 99) for y in points}
+        lines = source.named_lines(Path("x.pdf"), 1, answers, "main.tex", {}, words)
+        return lines, [(x, y) for _, x, y in started if (x, y) != (0.0, 0.0)]
+
+    assert asked(25.0) == ({5, 65, 99}, [(105.0, 5.0), (105.0, 65.0)])
+    assert asked(5.0, 45.0) == ({65, 99}, [(105.0, 65.0)])
+    assert asked(5.0, 65.0) == ({99}, [])
+    assert asked() == ({5, 65}, [(105.0, 5.0), (105.0, 65.0)])
+
+
+def test_a_box_whose_first_or_last_word_is_named_as_a_blank_place_is_on_no_line_known(monkeypatch):
+    """LuaTeX has SyncTeX name some words by the line of the page's blank places. When the box's highest or lowest word is
+    one of them, at the points level with it and at its middle, named_lines gives no line, not those of the other words;
+    a word between the two may be one."""
+    words = [source.PageWord(100.0, top, 110.0, top + 10.0, "x") for top in (0.0, 20.0, 40.0)]
+    answers: source.PointAnswers = {(105.0, top + 5.0): ("main.tex", 7) for top in (0.0, 20.0, 40.0)}
+    for unknown, lines in ((0.0, set()), (20.0, {7}), (40.0, set())):
+        synctex_edit_tool(monkeypatch, lambda x, y: 40)
+        named = answers | {(105.0, unknown + 5.0): ("main.tex", 40)}
+        assert source.named_lines(Path("x.pdf"), 1, named, "main.tex", {}, words) == lines, unknown
+
+
+def test_the_first_and_the_last_word_from_the_left_are_asked_when_no_point_is_as_far_out(monkeypatch):
+    """The points of a wide box miss a narrow table beside another, so named_lines asks SyncTeX at the middle of the
+    box's leftmost and rightmost word when every point that told is further in; not when one is as far out. A line that
+    sets nothing, as SyncTeX names the side of a display by, tells nothing there, nor does a blank place."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(x)) // 100 or 40)
+    words = [source.PageWord(left, 10.0, left + 10.0, 20.0, "x") for left in (500.0, 300.0, 100.0, 700.0)]
+    lines = {1: "$a$ & $b$ \\\\", 3: "\\end{tabular}", 7: "\\end{tabular}"}
+
+    def asked(lines, *points):
+        """The lines of the box's words when its points this far from the left were named line 3, and where else SyncTeX
+        was asked."""
+        started.clear()
+        answers = {(x, 15.0): ("main.tex", 3) for x in points}
+        named = source.named_lines(Path("x.pdf"), 1, answers, "main.tex", lines, words)
+        return named, [x for _, x, y in started if y != 0.0]
+
+    assert asked(lines, 305.0, 505.0) == ({1, 3, 7}, [105.0, 705.0])
+    assert asked(lines, 105.0) == ({3, 7}, [705.0])
+    assert asked(lines, 110.0, 705.0) == ({3}, [])
+    assert asked(lines | {1: "\\begin{tabular}{ll}", 7: "  % a comment"}, 305.0) == ({3}, [105.0, 705.0])
+    words.append(source.PageWord(4010.0, 10.0, 4020.0, 20.0, "x"))
+    assert asked(lines, 305.0) == ({1, 3}, [105.0, 4015.0])
+
+
+def test_a_picture_tells_where_the_box_goes_on_into_it(monkeypatch):
+    """A picture may print no word, and SyncTeX names its line for the white space around it as well. named_lines gives
+    that line when points at two heights above the box's words, or below them, are named so: not for one of a height,
+    for points level with the words, or for one above and one below; nor when the line is a comment, is in another file
+    or is the one of the page's blank places. The numbers on a plot's axes are words of the picture."""
+    words = [source.PageWord(100.0, 50.0, 110.0, 60.0, "x")]
+    lines = {5: "\\includegraphics{photo.png}", 9: "\\end{equation}"}
+
+    def named(heights, name="main.tex", corner=40, lines=lines, words=words):
+        """The lines named for the word on line 9 and for points right of it at some heights on line 5 of a file."""
+        synctex_edit_tool(monkeypatch, lambda x, y: corner)
+        answers: source.PointAnswers = {(300.0, y): (name, 5) for y in heights}
+        answers |= {(301.0, y): (name, 5) for y in heights} | {(105.0, 55.0): ("main.tex", 9)}
+        return source.named_lines(Path("x.pdf"), 1, answers, "main.tex", lines, words)
+
+    for heights in ((20.0, 30.0), (30.0, 40.0, 55.0, 70.0), (70.0, 80.0)):
+        assert named(heights) == {5, 9}, heights
+    for heights in ((40.0,), (52.0, 55.0, 58.0), (45.0, 65.0)):
+        assert named(heights) == {9}, heights
+    ticks = [source.PageWord(250.0, y, 260.0, y + 8.0, "100") for y in (10.0, 40.0)]
+    assert named((20.0, 30.0), words=[*words, *ticks]) == {5, 9}
+    assert named((20.0, 30.0), name="other.tex") == {9}
+    assert named((20.0, 30.0), corner=5) == {9}
+    assert named((20.0, 30.0), lines=lines | {5: "% \\includegraphics{photo.png}"}) == {9}
+
+
+def test_a_page_number_a_box_holds_says_nothing(monkeypatch):
+    """The page's number is named as its blank places are. A box that holds it below an equation at the foot of the page
+    is still on the lines of the words above it; a box that holds numbers only is on theirs."""
+    synctex_edit_tool(monkeypatch, lambda x, y: 40 if float(y) in (0.0, 65.0) else 7)
+    words = [
+        source.PageWord(100.0, top, 110.0, top + 10.0, text) for top, text in ((0.0, "x"), (20.0, "y"), (60.0, "12"))
+    ]
+    assert source.named_lines(Path("x.pdf"), 1, {(105.0, 65.0): ("main.tex", 40)}, "main.tex", {}, words) == {7}
+    assert source.named_lines(Path("x.pdf"), 1, {}, "main.tex", {}, [words[2]]) == set()
+    assert source.named_lines(
+        Path("x.pdf"), 1, {}, "main.tex", {}, [source.PageWord(100.0, 20.0, 110.0, 30.0, "3")]
+    ) == {7}
+
+
+@pytest.mark.parametrize("angle", [90, 180, 270])
+def test_the_words_a_box_holds_on_a_turned_page_are_level(angle):
+    """On a page shown turned, two words of one line are not level; a box around them holds both, put back where SyncTeX
+    has them, and not the word of the next line that it cuts at the edge."""
+    frame = PageFrame(400.0, 600.0, angle)
+    line = [source.PageWord(50.0, 100.0, 80.0, 110.0, "one"), source.PageWord(90.0, 100.0, 130.0, 110.0, "two")]
+    below = source.PageWord(50.0, 112.0, 80.0, 122.0, "cut")
+
+    def shown(left, top, right, bottom):
+        """The box as the turned page shows it, by its corners."""
+        x, y, width, height = frame.display((left, top, right - left, bottom - top))
+        return x, y, x + width, y + height
+
+    words = [source.PageWord(*shown(w.left, w.top, w.right, w.bottom), w.text) for w in (*line, below)]
+    assert source.held_words(words, *shown(45.0, 95.0, 135.0, 116.0), TurnedPage(frame)) == line
+
+
+def test_a_box_holds_the_words_whose_middle_height_is_in_it():
+    """held_words takes a word the box covers from its middle up or down, and none it only touches at the top or the
+    bottom, or that stands beside it."""
+    words = [source.PageWord(0.0, top, 30.0, top + 10.0, str(top)) for top in (0.0, 14.0, 28.0, 42.0)]
+    assert [w.text for w in source.held_words(words, 20.0, 6.0, 60.0, 34.0)] == ["14.0", "28.0"]
+    assert [w.text for w in source.held_words(words, 20.0, 4.0, 60.0, 32.0)] == ["0.0", "14.0"]
+    assert source.held_words(words, 31.0, 0.0, 60.0, 60.0) == []
 
 
 def bbox_report(*words):

@@ -23,6 +23,7 @@ from helpers import TEX, Base, ps
 MAPPING_PY = Path(mapping.__file__)
 PURE_IMPORTS = {
     "__future__",
+    "bisect",
     "re",
     "collections.abc",
     "typing",
