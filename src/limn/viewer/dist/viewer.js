@@ -8633,21 +8633,19 @@ function rangeRelation(first, last, pinFirst, pinLast) {
 }
 // Only lines overlap: a selection on a view-only PDF has none, and a pin record without its lines (a broken stored
 // record that keeps its file) has none to compare.
-// Lines of two versions of a file are never compared. A selection keeps the version it was made in (src_mtime) while the
-// list's pins follow the source, so once the source changes under an open selection a pin counted in a later version
-// (synced_at) is known only by the lines it was last found to overlap at, and is left out when it was not: the same
-// numbers may be other text by then, and [메모에 덧붙이기] would write the note there.
+// Lines of two versions of a file are never compared: the same numbers may be other text in the other one, and
+// [메모에 덧붙이기] would write the note there. A selection keeps the version it was made in (src_mtime) while the list's
+// pins follow the source, a few seconds behind it, so a pin is left out while the version it was last matched with
+// (synced_at) is another one.
 function overlapsFor(selection, pins) {
   const out = [];
   if (!selection || !selection.file || selection.lo == null || selection.hi == null) return out;
-  const { file, lo: first, hi: last, src_mtime: version, overlaps: found } = selection;
+  const { file, lo: first, hi: last, src_mtime: version } = selection;
   (pins || []).forEach((pin) => {
-    if (pinState(pin) !== PIN_STATE.OPEN || pin.file !== file) return;
-    const later = version !== undefined && pin.synced_at !== undefined && pin.synced_at > version;
-    const lines = later ? found?.find((overlap) => overlap.id === pin.id) : pin;
-    if (!lines || lines.lo == null || lines.hi == null) return;
-    const rel = rangeRelation(first, last, lines.lo, lines.hi);
-    if (rel) out.push({ id: pin.id, lo: lines.lo, hi: lines.hi, rel: rel });
+    if (pinState(pin) !== PIN_STATE.OPEN || pin.file !== file || pin.lo == null || pin.hi == null) return;
+    if (version !== undefined && pin.synced_at != null && pin.synced_at !== version) return;
+    const rel = rangeRelation(first, last, pin.lo, pin.hi);
+    if (rel) out.push({ id: pin.id, lo: pin.lo, hi: pin.hi, rel: rel });
   });
   return out;
 }
@@ -22378,6 +22376,14 @@ function locateSourceLines(pin, source, index = sourceIndex(source)) {
   return contextLine(lines, head);
 }
 
+/** The first two places (their first lines) where lines of text stand in source, whole and together. */
+function placesOf(source, text) {
+  const places = [];
+  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
+    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
+  return places;
+}
+
 /** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
  * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
  * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
@@ -22385,21 +22391,14 @@ function locateSourceLines(pin, source, index = sourceIndex(source)) {
 function linesWhere(source, want) {
   const text = String(want.text).split('\n'),
     lineCount = text.length;
-  const same = (start) => {
-    for (let i = 0; i < lineCount; i++) if (source[start - 1 + i] !== text[i]) return false;
-    return true;
-  };
-  if (want.lo >= 1 && want.lo - 1 + lineCount <= source.length && same(want.lo))
+  if (
+    want.lo >= 1 &&
+    want.lo - 1 + lineCount <= source.length &&
+    text.every((line, index) => source[want.lo - 1 + index] === line)
+  )
     return { lo: want.lo, hi: want.lo + lineCount - 1 };
-  let hit = 0,
-    count = 0;
-  for (let start = 1; start + lineCount - 1 <= source.length; start++)
-    if (same(start)) {
-      count++;
-      hit = start;
-      if (count > 1) return null;
-    }
-  return count === 1 ? { lo: hit, hi: hit + lineCount - 1 } : null;
+  const [only, another] = placesOf(source, text);
+  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
 }
 
 /** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
@@ -22412,17 +22411,26 @@ function snippetLines(snippet) {
   return lines;
 }
 
-/** Where lines first..last of an earlier version stand in the source now (linesWhere), by the text a snippet of that version
- * holds of them. Null too when it lacks one of them: a long range is cut short in it. */
-function movedLines(source, first, last, snippet) {
-  const known = snippetLines(snippet),
-    text = [];
-  for (let line = first; line <= last; line++) {
-    const kept = known.get(line);
-    if (kept === undefined) return null;
-    text.push(kept);
-  }
-  return linesWhere(source, { lo: first, text: text.join('\n') });
+/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
+ * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
+ * where the same text stands more than once. Between the changes only text that stands once in both versions is known
+ * again: a line like 'enabled = true' that several sections write names none of them. */
+function carriedLines(before, after, first, last) {
+  if (first < 1 || last > before.length) return null;
+  const shift = after.length - before.length,
+    shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  const above = last <= top,
+    below = first > before.length - bottom;
+  if (above && (!below || shift === 0)) return { lo: first, hi: last };
+  if (below && !above) return { lo: first + shift, hi: last + shift };
+  const text = before.slice(first - 1, last),
+    [place, another] = placesOf(after, text);
+  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
+  return { lo: place, hi: place + last - first };
 }
 
 // A reading hint never owns the source coordinates. All offsets refer to the input
@@ -22655,16 +22663,26 @@ function shownChoice() {
   if (!candidate) return COMPOSE.current;
   const level = levelOf(candidate, candidate.default_level) || candidate;
   const { file, kind, src_mtime } = candidate;
-  return { file, lo: level.lo, hi: level.hi, kind, src_mtime, snippet: level.snippet };
+  return { file, lo: level.lo, hi: level.hi, kind, src_mtime, of: candidate };
 }
-// Chosen lines, the version their numbers are counted in, and their text in it.
+// Chosen lines, the version their numbers are counted in, and the pick they are a rung of when they are not the pick
+// itself.
+// The whole source of the version each pick was made in, for as long as the pick is held.
+const chosenFrom = new WeakMap();
 // The lines of the drawing the chosen ones stand on. They keep the numbers of the version they were chosen in, so on a
-// drawing of another version they are found by their text (movedLines), as a save finds them. Null when that cannot
-// tell - the text was edited, or a newer source is being drawn - since the numbers alone would name other text.
+// drawing of another version they are followed from that version's source (carriedLines). Null when that cannot tell -
+// the text was edited, a newer source is being drawn, or the page was loaded again since, so that the version's source
+// is gone - as the numbers alone would name other text.
 function chosenPlace(chosen, first, last) {
-  if (chosen.src_mtime === undefined || chosen.src_mtime === MARKDOWN_VIEW.drawn) return { lo: first, hi: last };
-  if (MARKDOWN_VIEW.drawn !== MARKDOWN_VIEW.mtime) return null;
-  return movedLines(MARKDOWN_VIEW.lines, first, last, chosen.snippet);
+  if (chosen.src_mtime === undefined) return { lo: first, hi: last };
+  const pick = chosen.of || chosen,
+    isSettled = MARKDOWN_VIEW.drawn === MARKDOWN_VIEW.mtime; // else MARKDOWN_VIEW.lines are not the ones on screen
+  if (chosen.src_mtime === MARKDOWN_VIEW.drawn) {
+    if (isSettled) chosenFrom.set(pick, MARKDOWN_VIEW.lines);
+    return { lo: first, hi: last };
+  }
+  const before = chosenFrom.get(pick);
+  return before && isSettled ? carriedLines(before, MARKDOWN_VIEW.lines, first, last) : null;
 }
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(chosen) {
@@ -42310,7 +42328,9 @@ function saveRefused(selection, data, what) {
 async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
-  endTopic(NOTICE_TOPIC.PICK); // the first-visit hint on how to pick has been done
+  // The first-visit hint on how to pick has been done, and a refused save's message to pick again. A re-place leaves
+  // both: the composer's selection is still the one that could not be saved.
+  if (!repick) endTopic(NOTICE_TOPIC.PICK);
   // When a new selection (not a re-place) starts, the previous COMPOSE.current is cleared at once, so a [핀 저장] while
   // the pick runs never saves the stale COMPOSE.current - the old place - and instead goes through the
   // COMPOSE.pendingSave queue (docs/handbook/viewer.md §패널 정리) to save the place just chosen.

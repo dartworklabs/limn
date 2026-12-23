@@ -113,6 +113,7 @@ FUNCTIONS = (
     "offWrote",
     "offWroteAdd",
     "offWroteKeep",
+    "placesOf",
     "linesWhere",
     "offlinePlaceLines",
     "savedPin",

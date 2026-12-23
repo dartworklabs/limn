@@ -562,10 +562,10 @@ class ManuscriptChangedSincePick(BrowserBase):
         super().setUp()
         self.main.write_text(MANUSCRIPT, encoding="utf-8")
 
-    def picked(self, lang="ko"):
-        """The viewer in lang with the paragraph picked, its excerpt read and a note typed. No poll runs, so the save
-        meets a change this tab has not heard of."""
-        page = self.open(0, lang=lang)
+    def picked(self, lang="ko", pins=0):
+        """The viewer in lang, listing as many pins as given, with the paragraph picked, its excerpt read and a note
+        typed. No poll runs, so the save meets a change this tab has not heard of."""
+        page = self.open(pins, lang=lang)
         page.evaluate("clearInterval(LIGHT_TIMER)")
         self.open_composer(page)
         settle(page)
@@ -636,6 +636,19 @@ class ManuscriptChangedSincePick(BrowserBase):
         self.open_composer(page)
         settle(page)
         self.assertEqual(page.evaluate(BANNER), said)
+
+    def test_a_refused_save_is_still_said_while_another_pin_is_placed_again(self):
+        """Choosing a new place for another pin is not the pick the refusal asks for: the selection that could not be
+        saved is still in the composer, so its message stays."""
+        pin = add_pin({"file": str(self.main), "lo": 9, "hi": 9, "page": 1, "note": "n"}, actor(ALICE)).core.id
+        page = self.picked(pins=1)
+        self.rewrite(MANUSCRIPT.replace(PARAGRAPH, ""))
+        self.save(page)
+        self.assertEqual(page.evaluate(SAID), GONE)
+        page.evaluate("id=>{repickFromBadge(id);pick({page:1,x0:10,y0:10,x1:200,y1:60});}", pin)
+        page.wait_for_function("REPICK&&REPICK.cand", timeout=8000)
+        settle(page)
+        self.assertEqual(page.evaluate(SAID), GONE)
 
     def test_the_english_screen_says_the_text_is_gone_in_english(self):
         """The refusal at the save's usual place, on the English screen."""

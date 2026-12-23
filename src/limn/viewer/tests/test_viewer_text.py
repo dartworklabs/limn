@@ -577,6 +577,36 @@ class Redrawing(PickBase):
             page.wait_for_function(drawn, timeout=8000)
             settle(page)
             self.assertEqual(page.evaluate(marked), expected)
+        self.write("added = 0\n\n" + self.TEXT)
+        page.evaluate(draw)
+        page.wait_for_function(drawn, timeout=8000)
+        page.click('#c-xp .xp-row.ctx[data-line="6"]')  # widened after the source changed
+        settle(page)
+        self.assertEqual(page.evaluate(marked), ["line_005 = 5", "line_006 = 6"])
+
+    def test_the_highlight_never_moves_to_a_like_line_of_another_section(self):
+        """The picked line reads as a line of two other sections does. It is followed while it stands below everything
+        that changed; when it is edited itself, a like line - left alone by the edit, or now at its number - is not
+        marked."""
+        marked = "[...document.querySelectorAll('#md .md-sel')].map(e=>Number(e.dataset.line))"
+        draw = "window.__mdBefore=document.querySelector('#md'); pollLightOnce()"
+        drawn = "document.querySelector('#md')!==window.__mdBefore&&" + DRAWN
+        section = "[%s]\nenabled = %s\n\n"
+        source = "".join(section % (name, "true") for name in "abc")
+        self.write(source)
+        page = self.open_tx()
+        self.pick_line(page, 5)
+        for text, expected in (
+            (section % ("new", "true") + source, [8]),
+            (section % ("a", "maybe") + section % ("b", "false") + section % ("c", "true"), []),
+            (section % ("b", "false") + section % ("c", "true"), []),
+            (source, [5]),
+        ):
+            self.write(text)
+            page.evaluate(draw)
+            page.wait_for_function(drawn, timeout=8000)
+            settle(page)
+            self.assertEqual(page.evaluate(marked), expected, text)
 
 
 def ax_name(page, selector):

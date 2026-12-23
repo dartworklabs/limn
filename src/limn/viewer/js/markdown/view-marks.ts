@@ -1,6 +1,6 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 import { paintPassages, quotedPassage } from './view-passages.ts';
-import { locateSourceLines, movedLines, sourceIndex, type ReadingLines } from './rules-location.ts';
+import { carriedLines, locateSourceLines, sourceIndex, type ReadingLines } from './rules-location.ts';
 import { drawChips, lineNote, noticeFocus } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { revealDiagramSource } from './view-diagrams.ts';
@@ -28,9 +28,10 @@ function shownChoice(): ShownChoice | null {
   if (!candidate) return COMPOSE.current;
   const level = levelOf(candidate, candidate.default_level) || candidate;
   const { file, kind, src_mtime } = candidate;
-  return { file, lo: level.lo, hi: level.hi, kind, src_mtime, snippet: level.snippet };
+  return { file, lo: level.lo, hi: level.hi, kind, src_mtime, of: candidate };
 }
-// Chosen lines, the version their numbers are counted in, and their text in it.
+// Chosen lines, the version their numbers are counted in, and the pick they are a rung of when they are not the pick
+// itself.
 interface ShownChoice {
   file?: string;
   lo?: number | null;
@@ -38,15 +39,24 @@ interface ShownChoice {
   kind?: string;
   pdf?: string;
   src_mtime?: number;
-  snippet?: string;
+  of?: object;
 }
+// The whole source of the version each pick was made in, for as long as the pick is held.
+const chosenFrom = new WeakMap<object, string[]>();
 // The lines of the drawing the chosen ones stand on. They keep the numbers of the version they were chosen in, so on a
-// drawing of another version they are found by their text (movedLines), as a save finds them. Null when that cannot
-// tell - the text was edited, or a newer source is being drawn - since the numbers alone would name other text.
+// drawing of another version they are followed from that version's source (carriedLines). Null when that cannot tell -
+// the text was edited, a newer source is being drawn, or the page was loaded again since, so that the version's source
+// is gone - as the numbers alone would name other text.
 function chosenPlace(chosen: ShownChoice, first: number, last: number) {
-  if (chosen.src_mtime === undefined || chosen.src_mtime === MARKDOWN_VIEW.drawn) return { lo: first, hi: last };
-  if (MARKDOWN_VIEW.drawn !== MARKDOWN_VIEW.mtime) return null;
-  return movedLines(MARKDOWN_VIEW.lines, first, last, chosen.snippet);
+  if (chosen.src_mtime === undefined) return { lo: first, hi: last };
+  const pick = chosen.of || chosen,
+    isSettled = MARKDOWN_VIEW.drawn === MARKDOWN_VIEW.mtime; // else MARKDOWN_VIEW.lines are not the ones on screen
+  if (chosen.src_mtime === MARKDOWN_VIEW.drawn) {
+    if (isSettled) chosenFrom.set(pick, MARKDOWN_VIEW.lines);
+    return { lo: first, hi: last };
+  }
+  const before = chosenFrom.get(pick);
+  return before && isSettled ? carriedLines(before, MARKDOWN_VIEW.lines, first, last) : null;
 }
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(chosen: ShownChoice | null) {
