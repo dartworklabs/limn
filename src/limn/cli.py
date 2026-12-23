@@ -22,6 +22,8 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
                                                   wait until pins are ready for an agent; also --url <address>
+  limn para show|set|insert|delete <document> ... | setup
+                                                  show or change one paragraph of a HWP or Word document
   limn skill [references/<name>.md] | --install <dir> [--force]
                                                   print the agent skill of this version, or write it into <dir>
   limn version                                    print the installed version
@@ -93,8 +95,8 @@ def own_listener(port: int) -> bool:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, wait, skill, token and member run
-    here in Python; every other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
+    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, wait, para, skill, token and member
+    run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
     that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
     of `token` / `member` is one `limn: ...` line on stderr and status 1."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -151,6 +153,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         except KeyboardInterrupt:
             return 130
+    if cmd == "para":
+        from limn.builds import set_up_office
+        from limn.paragraph_edit import cmd_para
+
+        return cmd_para(args[1:], set_up_office)
     if cmd == "skill":
         from limn.administration import CliError, cmd_skill
 

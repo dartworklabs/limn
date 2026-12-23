@@ -9,8 +9,6 @@ Run: uv run pytest -q src/limn/builds/tests/test_office_container.py
 
 import itertools
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -22,10 +20,7 @@ from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseCo
 from limn.builds.tex_container_service import Docker
 
 from helpers_office import Footnote, Para, Table, docx, hwp, hwpx
-
-IMAGE = os.environ.get("LIMN_TEST_OFFICE_IMAGE", "")
-needs_docker = pytest.mark.skipif(not IMAGE, reason="LIMN_TEST_OFFICE_IMAGE names no image")
-
+from helpers_office_image import IMAGE, docker_reached as docker_reached, in_image, needs_docker
 
 # ---------------------------------------------------------------- the choice
 
@@ -206,25 +201,6 @@ def test_a_managed_server_does_not_make_the_image(machine, tmp_path, monkeypatch
 
 
 # ---------------------------------------------------------------- real tools
-
-
-@pytest.fixture(scope="module")
-def docker_reached():
-    """The machine's Docker, which the root conftest.py keeps from every other test."""
-    with pytest.MonkeyPatch.context() as patch:
-        if host := os.environ["LIMN_TEST_DOCKER_HOST"]:
-            patch.setenv("DOCKER_HOST", host)
-        else:
-            patch.delenv("DOCKER_HOST")
-        yield
-
-
-def in_image(folder: Path, *command: str) -> None:
-    """Run a command of the image on folder, which it sees as its working folder."""
-    user = "%d:%d" % (os.getuid(), os.getgid())
-    run = ["docker", "run", "--rm", "--network", "none", "--user", user, "-v", "%s:/work" % folder, "-w", "/work"]
-    done = subprocess.run([*run, "-e", "HOME=/tmp", IMAGE, *command], capture_output=True, text=True, check=False)
-    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.fixture

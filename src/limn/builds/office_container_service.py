@@ -158,6 +158,18 @@ def make_office_image(docker: Docker) -> str | None:
     return docker.image_id(image) if done.returncode == 0 else None
 
 
+def set_up_office() -> str | None:
+    """Make the image now, for `limn para setup`: None, or why there is none, for a person."""
+    docker = docker_here()
+    if docker is None:
+        return "Docker does not answer: install it or start it, then try again"
+    print("making the image %s (takes minutes the first time)" % image_name(), flush=True)
+    if make_office_image(docker) is None:
+        return "the image %s could not be made" % image_name()
+    print("the image %s is ready" % image_name())
+    return None
+
+
 def start_office(served: Iterable[DocKind], state: Path) -> TexContainers | None:
     """Get this run ready for its HWP and Word documents before the first build; served are the kinds of its
     documents and state its state folder, which the caller holds.
