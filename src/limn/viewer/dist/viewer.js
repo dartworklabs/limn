@@ -41537,7 +41537,8 @@ async function pick(region, downhill) {
     // composer opens on a selection with no lines, which [핀 저장] keeps in the queue until the connection is back
     // (offline/flow.ts). The pick goes on until that selection stands, and offlinePick ends it: with neither a pick
     // nor a selection the note popover closes (drawSelectionPopover), and a folded sheet leaves no other field to
-    // write in. A save pressed meanwhile waits for the selection, as it does for the server's answer.
+    // write in. A save pressed while the server was still being asked is cancelled above, like any failed pick's; one
+    // pressed from here on waits for the selection.
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
       await composerQueue().pick(region);
       if (seq !== PICKSEQ) return;
