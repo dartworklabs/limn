@@ -241,18 +241,19 @@ function sendReply() {
     },
     () => back(null),
   );
+  const cutOff = API_OUT || offlineNow();
   const note = deferredNote(
     pendingSend,
     anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.CARD,
     translateTemplate(
-      API_OUT || offlineNow()
+      cutOff
         ? '연결이 끊겨 있습니다 — #{id} 답글을 보내 봅니다'
         : reopens
           ? '핀 #{id} 다시 열어 에이전트에게 보냄'
           : '#{id} 에 답글을 남겼습니다',
       { id },
     ),
-    { pin: id, sec: section, anchor },
+    { pin: id, sec: section, anchor, kind: cutOff ? NOTICE_KIND.WARN : NOTICE_KIND.OK },
   );
   // Keyboard users (Ctrl+Enter) land on [되돌리기], so Enter undoes; the reply still goes when its undo does.
   const undoButton = document.querySelector('[data-act="notice-act"][data-n="' + note.n + '"]');

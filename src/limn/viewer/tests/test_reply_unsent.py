@@ -291,4 +291,5 @@ class UnsentReply(BrowserBase):
         page.locator(card + ' [data-act="reply-send"]').click()
         note = page.locator(card + " .nt-note").inner_text()
         self.assertIn("연결이 끊겨 있습니다", note)
+        self.assertEqual(page.locator(".nt-note.nk-warn").count(), 1)
         self.assertIn("#%d 답글을 보내 봅니다" % self.other, note)

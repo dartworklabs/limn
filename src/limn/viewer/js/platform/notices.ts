@@ -403,11 +403,12 @@ function bannerNote(
 // Offers an undo where the action happened (place CHIP, ROW, CARD or TRASH; offerSeen) or, when that place is not on
 // screen, on the status line. options: pin, sec (its list section: 'open', 'review' or 'done') and prev (the pin drawn
 // before it), label (a chip's short text; the whole message is what is read out), life (TIMER: NOTICE_MS, unless given
-// - rule 2, no other press ends it), gone, pending (a chip whose mark comes only with the next list reload:
+// - rule 2, no other press ends it), kind (OK unless given), gone, pending (a chip whose mark comes only with the next list reload:
 // settleChip). act.tip defaults to TIP_TEXT.undo; act.wait = its action sends a request, and the undo stays until that
 // is answered (noticeAct).
 function undoNote(place: string, message: string, act: NoticeAct, options: Partial<Notice>): Notice {
   const action = { tip: TIP_TEXT.undo, ...act },
+    kind = options.kind || NOTICE_KIND.OK,
     life = options.life || NOTICE_LIFE.TIMER;
   if (
     !offerSeen(place, {
@@ -417,7 +418,7 @@ function undoNote(place: string, message: string, act: NoticeAct, options: Parti
     })
   ) {
     // an undo is never gathered (digestHold) and, with no keys, never held back as news (newsDupe)
-    const lined = lineNote(message, NOTICE_KIND.OK, action, { ...options, life, undo: true });
+    const lined = lineNote(message, kind, action, { ...options, life, undo: true });
     if (!lined) throw new Error('an undo on the status line was not said');
     return lined;
   }
@@ -426,7 +427,7 @@ function undoNote(place: string, message: string, act: NoticeAct, options: Parti
     life,
     undo: true,
     msg: translateMessage(message),
-    kind: NOTICE_KIND.OK,
+    kind,
     act: action,
     place,
   });

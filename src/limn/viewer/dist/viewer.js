@@ -2259,11 +2259,12 @@ function bannerNote(
 // Offers an undo where the action happened (place CHIP, ROW, CARD or TRASH; offerSeen) or, when that place is not on
 // screen, on the status line. options: pin, sec (its list section: 'open', 'review' or 'done') and prev (the pin drawn
 // before it), label (a chip's short text; the whole message is what is read out), life (TIMER: NOTICE_MS, unless given
-// - rule 2, no other press ends it), gone, pending (a chip whose mark comes only with the next list reload:
+// - rule 2, no other press ends it), kind (OK unless given), gone, pending (a chip whose mark comes only with the next list reload:
 // settleChip). act.tip defaults to TIP_TEXT.undo; act.wait = its action sends a request, and the undo stays until that
 // is answered (noticeAct).
 function undoNote(place, message, act, options) {
   const action = { tip: TIP_TEXT.undo, ...act },
+    kind = options.kind || NOTICE_KIND.OK,
     life = options.life || NOTICE_LIFE.TIMER;
   if (
     !offerSeen(place, {
@@ -2273,7 +2274,7 @@ function undoNote(place, message, act, options) {
     })
   ) {
     // an undo is never gathered (digestHold) and, with no keys, never held back as news (newsDupe)
-    const lined = lineNote(message, NOTICE_KIND.OK, action, { ...options, life, undo: true });
+    const lined = lineNote(message, kind, action, { ...options, life, undo: true });
     if (!lined) throw new Error('an undo on the status line was not said');
     return lined;
   }
@@ -2282,7 +2283,7 @@ function undoNote(place, message, act, options) {
     life,
     undo: true,
     msg: translateMessage(message),
-    kind: NOTICE_KIND.OK,
+    kind,
     act: action,
     place,
   });
@@ -49231,18 +49232,19 @@ function sendReply() {
     },
     () => back(null),
   );
+  const cutOff = API_OUT || offlineNow();
   const note = deferredNote(
     pendingSend,
     anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.CARD,
     translateTemplate(
-      API_OUT || offlineNow()
+      cutOff
         ? '연결이 끊겨 있습니다 — #{id} 답글을 보내 봅니다'
         : reopens
           ? '핀 #{id} 다시 열어 에이전트에게 보냄'
           : '#{id} 에 답글을 남겼습니다',
       { id },
     ),
-    { pin: id, sec: section, anchor },
+    { pin: id, sec: section, anchor, kind: cutOff ? NOTICE_KIND.WARN : NOTICE_KIND.OK },
   );
   // Keyboard users (Ctrl+Enter) land on [되돌리기], so Enter undoes; the reply still goes when its undo does.
   const undoButton = document.querySelector('[data-act="notice-act"][data-n="' + note.n + '"]');
