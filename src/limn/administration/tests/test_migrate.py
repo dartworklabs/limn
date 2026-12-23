@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from limn.administration import migrate
+
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
 
@@ -162,6 +164,16 @@ def test_migrate_copies_configs_and_keeps_every_value(box):
     assert "symlink" in r.stdout
     # The leftover old app copies are reported, not touched.
     assert str(box["old_root"] / "app") in r.stdout and (box["old_root"] / "app").is_dir()
+
+
+def test_a_value_with_a_line_separator_stays_on_one_line():
+    """A config line ends at LF, as instances.sh reads it: a label pasted with U+2028 is read whole, and neither the copy
+    nor the later STATE_DIR change writes it as two lines."""
+    text = 'PORT=8001\nLABEL="a\u2028b"\nMANUSCRIPT=/x/y\nSTATE_DIR=/old\n'
+    assert migrate.parse(text) == {"PORT": "8001", "LABEL": "a\u2028b", "MANUSCRIPT": "/x/y", "STATE_DIR": "/old"}
+    assert migrate.set_state(text, "/new") == text.replace("/old", "/new")
+    copied = migrate.render("paper", text, "/new", True)
+    assert copied.split("\n")[2:] == text.replace("/old", "/new").split("\n")
 
 
 def test_migrate_is_idempotent(box):

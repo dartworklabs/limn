@@ -244,7 +244,9 @@ TeX 패키지를 제자리에서 업데이트한 경우(같은 경로의 `.sty` 
 끝난 빌드는 `build_seq` 로 센다. 서버가 빌드마다 1씩 올리는 수이고, 재기동 뒤에도 이어진다.
 
 - 뷰어는 자기가 처리한 seq를 기억한다. 라이트 meta의 `build_seq` 가 그와 다르면 상세를 받는다. 그래서 5초 폴링 틈새에 시작부터 끝까지 끝나 `running` 을 한 번도 못 본 빌드도 알아챈다.
-- 완료 처리(화면 교체, 상태 줄의 완료 메시지 또는 오류 패널)는 seq 하나당 한 번이다.
+- 완료 처리(화면 교체, 상태 줄의 완료 메시지 또는 오류 패널)는 seq 하나당 한 번이다. 문서로 돌아올 때 받은 meta의 `build_seq`가 이 탭이 처리한 수보다 작으면(이 브라우저의 옛 사본, 빌드 이력을 잃은 서버) 어느 빌드까지 처리했는지 알 수 없으므로, 다음 폴링이 서버의 마지막 빌드를 한 번 더 처리한다(`processNextBuild`).
+- 화면의 meta가 그 빌드의 것(`build_seq` 가 같다)이 된 뒤에만 처리한 것으로 적고 끝을 알린다(`pollBuildOnce`). 새 meta를 받는 요청이 끊기거나 이 브라우저가 가진 옛 사본이 답하면 처리하지 않은 채로 둔다. 상태 줄에는 읽기 실패만 남고, 다음 라이트 폴링이 다시 받는다. 요청은 폴링 한 번에 하나라 실패가 이어져도 몰리지 않고, 연결이 끊긴 동안에는 라이트 폴링부터 답이 없어 보내지 않는다. 실패한 빌드의 오류 패널도 이때 함께 기다린다.
+- 견주는 것은 크기가 아니라 같은지다. 빌드 이력을 잃은 서버는 1부터 다시 세므로, 작은 수가 옛 빌드라는 뜻은 아니다.
 - `GET /api/build` 조회는 **단일 비행**이다. 1초 타이머, `visibilitychange`, `focus`, 라이트 폴링이 한꺼번에 불러도 요청은 하나만 나간다. 겹친 조회가 같은 완료를 중복 처리하지 않게 하기 위해서다.
 - 새로 연 탭은 마지막 빌드가 `ok_errors`·`fail` 이면 오류 패널을 연다.
 
@@ -303,11 +305,11 @@ TeX 패키지를 제자리에서 업데이트한 경우(같은 경로의 `.sty` 
 2. `git fetch --quiet` 로 업스트림 원격을 받는다(timeout 30초). 실패하면 `error:fetch_failed`, 시간을 넘기면 `error:fetch_timeout`.
 3. 현재 브랜치에 upstream(`@{u}`)이 없으면 `skipped:no_upstream`.
 4. `git status --porcelain --untracked-files=no` 가 비어 있지 않으면 `skipped:dirty`. 이 명령 자체가 실패하면 `error:status_failed`. 자동 확인은 이 앞에서 브랜치를 본다(`skipped:not_main`, §자동 확인).
-5. `git merge --ff-only @{u}` 를 한다. 리베이스나 머지 커밋을 대신 만들지 않는다. 실패하면 까닭을 가른다.
+5. `git merge --ff-only --no-overwrite-ignore @{u}` 를 한다. 리베이스나 머지 커밋을 대신 만들지 않는다. 체크아웃에만 있는 파일은 git이 무시하는 것이라도 덮어쓰거나 지우지 않는다. 당길 커밋이 그 경로를 추적하기 시작했거나, 그 파일을 품은 폴더 자리에 파일을(또는 그 파일 자리에 폴더를) 놓으면 당기지 않는다. 내용이 같아도 그렇다. 사람이 그 파일을 옮기거나 지우면 다음 라운드가 당긴다. 실패하면 까닭을 가른다.
    - 시간을 넘겼거나 git을 띄우지 못했다: `error:merge_timeout`.
    - `git merge-base --is-ancestor HEAD @{u}` 가 1로 끝난다(HEAD가 업스트림의 조상이 아니다): `skipped:diverged`. 정말 갈라졌을 때만 이 사유다.
    - 그 검사가 0으로 끝나고(fast-forward가 가능했다) `git rev-parse --git-path index.lock` 이 가리키는 파일이 있다: `error:locked`. 죽은 git이나 다른 git이 남긴 잠금이다. 연결된 워크트리는 자기 잠금을 본다.
-   - 그 밖(넘어갈 수 있는 이력인데 git이 거절했다 — 덮어쓸 추적 안 된 파일, 권한 — 또는 조상 검사가 실패했다): `error:merge_failed`.
+   - 그 밖(넘어갈 수 있는 이력인데 git이 거절했다 — 덮어쓸 추적 안 된 파일이나 무시된 파일, 권한 — 또는 조상 검사가 실패했다): `error:merge_failed`.
 6. 결과 `{"state": "ok"|"up_to_date"|"skipped"|"error", "reason", "head_before", "head_after"}` 를 빌드 결과의 `pull` 필드에 싣는다. 빌드 결과란 `/api/rebuild` 응답, `/api/build`, `builds.json` 의 마지막 결과다.
 
 `state` 가 `ok` 면 fast-forward로 커밋이 바뀐 것이다. `up_to_date` 는 저장소는 정상이지만 새 커밋이 없었다는 뜻이다. LaTeX 재빌드의 pull이 `ok`·`up_to_date` 로 끝나면 명령이 밀린 그림 문서마다 명령 빌드를 건다(§그림 문서의 빌드 명령). 그 pull이 그림 소스를 함께 당겼어도 그림이 옛것으로 남지 않게 하려는 것이다.

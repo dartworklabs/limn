@@ -130,8 +130,9 @@ class EventLog:
 
     def read(self) -> tuple[list[Row], Signature | None]:
         """(event list, file signature); ([], None) when the file cannot be stat'ed. Since polling reads this often,
-        the cache is used when mtime/size are unchanged. Lines that are not JSON objects with an integer seq are
-        skipped. Returns a new list each time (the records themselves are shared with the cache)."""
+        the cache is used when mtime/size are unchanged. Lines end at LF only: emit() writes U+0085, U+2028 and U+2029
+        in a notice's text as they are. Lines that are not JSON objects with an integer seq are skipped. Returns a new
+        list each time (the records themselves are shared with the cache)."""
         try:
             st = self.path.stat()
         except OSError:
@@ -141,7 +142,7 @@ class EventLog:
         if c and c[0] == sig:
             return list(c[1]), sig
         rows = []
-        for line in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in self.path.read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 e = json.loads(line)
             except ValueError:

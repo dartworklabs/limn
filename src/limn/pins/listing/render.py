@@ -166,11 +166,17 @@ def claim_md(r: Record, now: float) -> str:
     return "처리 중(%s, %s)" % (name, "약 %d분" % ceil5(left) if left > 0 else "예상 초과")
 
 
+# Every line end of str.splitlines(), CRLF first so that it is one.
+_LINE_END = re.compile("\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
 def md_cell(v: object, newline: str = " ") -> str:
-    """One pins.md table cell. '|' would add a column and a newline would break the row - if a record value
-    went in as-is, the table would break (observed: kind 'env:x|y' produced an 8-column row). Every cell goes through this function."""
-    s = str("" if v is None else v).replace("\r\n", "\n").replace("\r", "\n")
-    return s.replace("|", "\\|").replace("\n", newline)
+    """One pins.md table cell. '|' would add a column and a line end would break the row - if a record value
+    went in as-is, the table would break (observed: kind 'env:x|y' produced an 8-column row). Every line end
+    str.splitlines() knows becomes newline, so a row is whole for a reader that splits that way too. Every cell goes
+    through this function."""
+    s = str("" if v is None else v).replace("|", "\\|")
+    return _LINE_END.sub(lambda _end: newline, s)
 
 
 def region_text_of(r: Record) -> str:

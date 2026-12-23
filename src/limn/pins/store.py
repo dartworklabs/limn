@@ -83,7 +83,10 @@ class PreparedPinWrite:
 
 
 def dump_jsonl(rows: Iterable[Row]) -> str:
-    """rows as the stored text: one compact JSON object per line (non-ASCII kept), each ending in a newline."""
+    """rows as the stored text: one compact JSON object per line (non-ASCII kept), each ending in a newline.
+
+    LF ends a line and nothing else does: JSON escapes the control characters, but U+0085, U+2028 and U+2029 inside a
+    note stay as they are. A reader that splits with str.splitlines() ends a line at those too and loses the record."""
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
 
 
@@ -221,8 +224,9 @@ class PinReader:
         """(what each readable line of a JSONL file parses to, broken line numbers); a missing file is ([], []). Takes
         no lock.
 
-        A line that is not JSON, or that parse calls Broken, is skipped with a warning on stderr and its number
-        returned - one bad record must not turn every request into a 500. Blank lines are ignored.
+        Lines end at LF only, as dump_jsonl writes them. A line that is not JSON, or that parse calls Broken, is
+        skipped with a warning on stderr and its number returned - one bad record must not turn every request into a
+        500. Blank lines are ignored.
 
         With kept, a line whose text was in the last read through it is answered with the value kept for it instead
         of being parsed (KeptLines.values), and what is kept becomes this read's lines - none for a missing file.
@@ -239,7 +243,7 @@ class PinReader:
             if kept is not None:
                 kept.values((), fresh)
             return [], []
-        numbered = [(i, t) for i, t in enumerate(text.splitlines(), 1) if t.strip()]
+        numbered = [(i, t) for i, t in enumerate(text.split("\n"), 1) if t.strip()]
         texts = [t for _, t in numbered]
         values = [fresh(t)[0] for t in texts] if kept is None else kept.values(texts, fresh)
         out: list[Parsed] = []
