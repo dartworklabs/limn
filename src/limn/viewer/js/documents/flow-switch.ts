@@ -32,7 +32,7 @@ import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import { drawDocTabs, hashDoc, multiDoc, setHash, drawDocsMenu } from './view-tabs.ts';
 import { drawMeta } from './view-meta.ts';
-import { resetBuildForDoc } from './flow-build.ts';
+import { BUILD, resetBuildForDoc, setBuildLastSeq } from './flow-build.ts';
 import { checkDocUpdate } from './flow-updates.ts';
 import { showSheet, restoreAnchor, topAnchor } from '../layout/flow.ts';
 import { BACK, BACK_SKIP } from '../layout/flow-back.ts';
@@ -478,9 +478,10 @@ function restoreView(view: KeptView | undefined) {
 }
 // Switches documents. Remembers the current view and draft, then opens only the destination document's draft. If a meta
 // cache exists, that document is drawn immediately without waiting, then the latest meta is fetched in the background,
-// and pages are swapped only if the build changed. A document that cannot be opened says so on the status line, with
-// [다시 시도] when the server could not be reached. A focus in the pages (a line's control, the PDF area) stays on the
-// PDF area: the new pages take the focused element away, and from nothing (body) the next Tab would go to the first
+// and pages are swapped only if the build changed. That answer is dropped when a refresh of this visit has replaced the
+// cached meta meanwhile: the refresh asked later, so the answer may be of the build before. A document that cannot be
+// opened says so on the status line, with [다시 시도] when the server could not be reached. A focus in the pages (a
+// line's control, the PDF area) stays on the PDF area: the new pages take the focused element away, and from nothing (body) the next Tab would go to the first
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
@@ -561,12 +562,16 @@ async function switchDoc(
     try {
       const fresh = (await api('GET /api/meta', { query: withDocQuery('', doc), what: '문서 열기', silent: true }))
         .data;
-      if (seq === SWITCHSEQ && DOC === doc) {
+      if (seq === SWITCHSEQ && DOC === doc && META === meta) {
         const shown = knownMeta(),
           changed = fresh.pages_build !== shown.pages_build || fresh.pages.length !== shown.pages.length;
         META_BY.set(doc, fresh);
-        if (changed) await refreshDoc(fresh);
-        else {
+        if (changed) {
+          // Without a connection the answer may be the copy kept in this browser, of an earlier build than the cached
+          // one: that build then counts as the one processed, so the poll brings the server's once it answers again.
+          if (BUILD.lastSeq !== null && fresh.build_seq < BUILD.lastSeq) setBuildLastSeq(fresh.build_seq);
+          await refreshDoc(fresh);
+        } else {
           setMeta(fresh);
           drawMeta();
         }

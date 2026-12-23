@@ -58,7 +58,7 @@ class UnchangedAnswer(unittest.TestCase):
             const DOC_SEQ=new Map(), BUILD_ERR_BY=new Map();
             const chip={hidden:false,textContent:''}, btn={disabled:false}; const $=s=>s==='#build-chip'?chip:btn;
             const withDocQuery=u=>u; const pullSuffix=()=>''; const hideBuildErr=()=>{}; const showBuildErr=()=>{};
-            const api=async()=>REPLY; const refreshDoc=async()=>{REFRESHES++;};
+            const api=async()=>REPLY; const refreshDoc=async()=>{REFRESHES++; META.build_seq=REPLY.data.seq;};
             const lineNote=(m,k,a)=>{SAID.push([m,k,a?a.label:null]);};
             const setInterval=()=>1, clearInterval=()=>{}, pollBuild=()=>{};
             async function poll(reply, asked){REPLY={data:reply}; if(asked)BUILD.asked=true; await pollBuildOnce();}""",
