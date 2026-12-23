@@ -1026,8 +1026,11 @@ function showTipText(element, text) {
       return;
     }
   }
-  // data-tip-at="below": buttons that stand under a field, whose words a box over them would cover.
-  if (top < 4 || element.closest('[data-tip-at="below"]')) top = rect.bottom + 8;
+  // data-tip-at="below": buttons that stand under a field, whose words a box over them would cover. A Markdown
+  // document's number badge with a save's undo over it (platform/notices.ts drawChips) is the same: a save by the
+  // keyboard leaves the focus on the badge, and its description would cover [되돌리기].
+  const under = '[data-tip-at="below"],.md-badges:has(>.nt-chip:not(.nt-under))';
+  if (top < 4 || element.closest(under)) top = rect.bottom + 8;
   if (top > window.innerHeight - tipHeight - 4 && MOUSE_AT) {
     top = MOUSE_AT[1] + 18;
     centerX = MOUSE_AT[0];
@@ -3327,13 +3330,15 @@ function drawChips() {
     const anchor =
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
-      findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement);
+      findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement) ||
+      // a Markdown or text document marks its lines, and the pin's number badge stands in the gutter beside them
+      findMaybe(document, '#md .md-badges:has(>.md-badge[data-pin="' + notice.pin + '"])', HTMLElement);
     if (!anchor) {
       if (!notice.pending) offerToLine(notice);
       return;
     }
     const focused = noticeFocus(),
-      element = noticeElement(notice, 'nt-chip', anchor.classList.contains('mark'));
+      element = noticeElement(notice, 'nt-chip', !anchor.classList.contains('pv'));
     if (element.parentNode !== anchor) anchor.appendChild(element);
     element.style.left = '';
     element.style.right = '';
@@ -3347,12 +3352,14 @@ function drawChips() {
 // the PDF area (the unfolded foldable's overlay panel while composing). Where the room is narrower than the chip its
 // words give way (ellipsis, .nt-t) - never its [되돌리기] - then it moves left until it fits. A page verdict line's
 // chip stands in the line's row (notices.css), which already keeps out of all of that (sizePageLines): nothing to move.
+// On the first lines of a Markdown document there is no room over the badge: the chip stands under it.
 function chipInRoom(chip, anchor) {
   chip.style.translate = '';
   if (anchor.classList.contains('pv')) return;
+  chip.classList.toggle('nt-under', anchor.classList.contains('md-badges') && anchor.offsetTop < chip.offsetHeight);
   const scroller = $('#left'),
     panel = $('#right'),
-    box = (anchor.closest('.pg') || anchor).getBoundingClientRect(),
+    box = (anchor.closest('.pg,#md') || anchor).getBoundingClientRect(),
     scrollerRect = scroller.getBoundingClientRect();
   let right = Math.min(box.right, scrollerRect.left + scroller.clientWidth) - 4;
   const left = Math.max(box.left, scrollerRect.left) + 4,
@@ -22283,6 +22290,7 @@ function drawPinMarks() {
   }
   paintPassages('limn-md-open', open);
   paintPassages('limn-md-review', review, 1);
+  drawChips(); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
@@ -35641,7 +35649,6 @@ function marks() {
   if (isMarkdownDoc()) {
     syncReviewRoute(null);
     drawPinMarks();
-    drawChips();
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
   $$('.mark').forEach((mark) => mark.remove());

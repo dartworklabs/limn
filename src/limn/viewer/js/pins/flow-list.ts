@@ -628,7 +628,6 @@ function marks() {
   if (isMarkdownDoc()) {
     syncReviewRoute(null);
     drawPinMarks();
-    drawChips();
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
   $$('.mark').forEach((mark) => mark.remove());
