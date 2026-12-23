@@ -261,21 +261,33 @@ class PageGeometryCache:
             return self._keep(key, report.stdout)
 
 
+# What SyncTeX answered at each point asked of one page: (input file, line), or None (synctex_edit).
+PointAnswers: TypeAlias = dict[tuple[float, float], tuple[str, int] | None]
+
+
 def by_synctex(
-    pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float, turned: TurnedPage | None = None
+    pdf: Path,
+    page: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    turned: TurnedPage | None = None,
+    answers: PointAnswers | None = None,
 ) -> tuple[str, int, int] | None:
     """The SyncTeX candidate for a box: (file, lo, hi), or None when no sample point maps anywhere.
 
     Samples a grid over the box (2-5 columns, 2-6 rows by its size); mapping.synctex_range chooses
     the file most samples land in and the densest cluster of their lines. Samples at one place - every sample of a
     box with no width and no height (a point, as GET /api/pair-place asks), the columns of a box with no width - start
-    SyncTeX once for that place, and each sample still counts its answer in the choice."""
+    SyncTeX once for that place, and each sample still counts its answer in the choice. answers, when given, is filled
+    with what each place answered, for a caller that asks which other files the box's points are in (resolve)."""
     if turned is not None:
         x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
     w, h = x1 - x0, y1 - y0
     nx = max(2, min(5, int(w / 40) + 2))
     ny = max(2, min(6, int(h / 14) + 2))
-    answers: dict[tuple[float, float], tuple[str, int] | None] = {}
+    answers = {} if answers is None else answers
     hits = []
     for i in range(nx):
         for j in range(ny):
@@ -286,6 +298,41 @@ def by_synctex(
             if r:
                 hits.append(r)
     return synctex_range(hits)
+
+
+WORDS_BESIDE = 2  # the printed words asked on each side of a box (hits_beside)
+
+
+def hits_beside(
+    pdf: Path,
+    page: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    words: Sequence["PageWord"],
+    turned: TurnedPage | None,
+) -> list[tuple[str, int]]:
+    """What SyncTeX names the words printed right beside a box for: the WORDS_BESIDE nearest above and below it, among
+    those over or under it, and to its left and right, among those level with it. words is the page's words
+    (PageWordsCache.read), each asked at its middle, one SyncTeX run a word."""
+    over = [w for w in words if w.left < x1 and x0 < w.right]
+    level = [w for w in words if w.top < y1 and y0 < w.bottom]
+    sides = (
+        sorted((w for w in over if w.bottom <= y0), key=lambda w: y0 - w.bottom),
+        sorted((w for w in over if w.top >= y1), key=lambda w: w.top - y1),
+        sorted((w for w in level if w.right <= x0), key=lambda w: x0 - w.right),
+        sorted((w for w in level if w.left >= x1), key=lambda w: w.left - x1),
+    )
+    hits: list[tuple[str, int]] = []
+    for word in dict.fromkeys(word for side in sides for word in side[:WORDS_BESIDE]):
+        x, y = (word.left + word.right) / 2, (word.top + word.bottom) / 2
+        if turned is not None:
+            x, y = turned.source_rect(x, y, x, y)[:2]
+        hit = synctex_edit(pdf, page, x, y)
+        if hit is not None:
+            hits.append(hit)
+    return hits
 
 
 # ---------------------------------------------------------------- Forward mapping: where a range prints

@@ -9,6 +9,7 @@ themselves are described in docs/handbook/domain.md.
 """
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -25,6 +26,9 @@ ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
 TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
 # A word too short for a word token: two or three letters of any script but Hangul, whose two syllables are one.
 SHORT_WORD_RE = re.compile(r"(?<![^\W\d_])(?![가-힣])[^\W\d_]{2,3}(?![^\W\d_])")
+# A number as a table prints it, and what held_share reads of a drag's text: such a number, or three letters or more.
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_HELD_RE = re.compile(_NUMBER_RE.pattern + r"|[^\W\d_]{3,}")
 # A LaTeX command's name (\item, \textbf, \nrfbox): it prints no word, so a line's words are read without it.
 COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
@@ -1055,6 +1059,22 @@ def word_counts(text: str) -> dict[str, int]:
         w = m.group(0)
         counts[w] = counts.get(w, 0) + 1
     return counts
+
+
+def held_share(text: str, lines: Sequence[str], lo: int, hi: int) -> float | None:
+    """The share of the words and numbers a drag printed (text) that lines lo..hi (1-based, inclusive) of a file hold
+    outside comments and command names, in any case; None when it printed none.
+
+    It asks whether the drag can be on those lines at all, so unlike score_range it weighs nothing and drops nothing: a
+    table's row of numbers that the file does not hold says that the row is in another file, where the weights leave
+    such numbers out and say nothing. A word counts wherever its letters stand, as small capitals print in pieces
+    (S EASONAL), a number only as a number of its own."""
+    asked = {m.group().lower() for m in _HELD_RE.finditer(text)}
+    if not asked:
+        return None
+    blob = COMMAND_RE.sub(" ", "\n".join(strip_comment(line) for line in lines[max(0, lo - 1) : hi])).lower()
+    numbers = {m.group() for m in _NUMBER_RE.finditer(blob)}
+    return sum(1 for word in asked if (word in numbers if word[0].isdigit() else word in blob)) / len(asked)
 
 
 def printed_words(text: str, spellings: Mapping[str, str] | None = None) -> dict[str, int]:
@@ -2183,6 +2203,117 @@ def bibliography_commands(lines: Sequence[str], span: tuple[int, int]) -> list[s
     return commands
 
 
+# ---------------------------------------------------------------- Words printed by a macro
+
+# What gives a macro its text, up to the brace that opens the text (macros_of): \newcommand and its kin with an argument
+# count and a default, \DeclareMathOperator, the document commands with their argument specification, and TeX's \def and
+# its kin with their parameter text. The one group that matched is the macro's name, written in braces or bare.
+_MACRO_NAME = r"\s*(?:\{\s*(\\[A-Za-z@]+)\s*\}|(\\[A-Za-z@]+))"
+MACRO_TEXT_RE = re.compile(
+    r"\\(?:(?:(?:new|renew|provide)command|DeclareRobustCommand|DeclareMathOperator)(?![A-Za-z@])\*?"
+    + _MACRO_NAME
+    + r"(?:\s*"
+    + BRACKETS
+    + r")*\s*"
+    + r"|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand(?![A-Za-z@])"
+    + _MACRO_NAME
+    + r"\s*"
+    + BRACES
+    + r"\s*"
+    + r"|[gex]?def(?![A-Za-z@])\s*(\\[A-Za-z@]+)[^{}\\\n]*)(?=\{)"
+)
+_BRACE_RE = re.compile(r"\\[\s\S]|[{}]")
+DISPLAY_ENV_RE = re.compile(r"(?:" + MATH_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
+# What stands between a symbol and its subscript or superscript, which print as one word (glued).
+SCRIPT_RE = re.compile(r"\s*[_^]\s*(?:\\[A-Za-z@]+\s*|\{\s*)*")
+
+
+@dataclass(frozen=True)
+class Macro:
+    """One definition of a macro (macros_of): its name with its backslash, the text it prints, and the lines (1-based,
+    inclusive) the definition takes in its file."""
+
+    name: str
+    text: str
+    lo: int
+    hi: int
+
+
+def macros_of(codes: Sequence[str]) -> list[Macro]:
+    """The macros that codes, a file's lines without comments (text_candidate_lines), defines (MACRO_TEXT_RE), in source
+    order. A definition whose text does not close is left out. It takes time linear in the file."""
+    text = "\n".join(codes)
+    found = list(MACRO_TEXT_RE.finditer(text))
+    if not found:
+        return []
+    ends: dict[int, int] = {}
+    opened: list[int] = []
+    for m in _BRACE_RE.finditer(text):
+        if m.group() == "{":
+            opened.append(m.start())
+        elif m.group() == "}" and opened:
+            ends[opened.pop()] = m.start()
+    starts = [0]
+    for code in codes:
+        starts.append(starts[-1] + len(code) + 1)
+    return [
+        Macro(
+            next(name for name in m.groups() if name),
+            text[m.end() + 1 : ends[m.end()]],
+            bisect_right(starts, m.start()),
+            bisect_right(starts, ends[m.end()]),
+        )
+        for m in found
+        if m.end() in ends
+    ]
+
+
+def macros_called(source: str, macros: Sequence[Macro]) -> list[Macro]:
+    """The macros that source calls and those they call in turn, every definition of each once: any of a name's may be
+    the one that printed."""
+    by_name: dict[str, list[Macro]] = {}
+    for macro in macros:
+        by_name.setdefault(macro.name, []).append(macro)
+    found: list[Macro] = []
+    waiting = [source]
+    while waiting:
+        for call in COMMAND_RE.finditer(waiting.pop()):
+            called = by_name.pop(call.group(), [])
+            found += called
+            waiting += [macro.text for macro in called]
+    return found
+
+
+def macro_words(called: Sequence[Macro]) -> str:
+    """What the macros called print, on one line: each one's text, and that text with its subscripts and superscripts set
+    against their symbols, as the page's words are read (M_{\\rm hdr} prints Mhdr)."""
+    return norm(" ".join(part for macro in called for part in (macro.text, SCRIPT_RE.sub("", macro.text))))
+
+
+def macro_calls(lines: Sequence[str], synctex: tuple[int, int]) -> dict[int, str]:
+    """The source whose macros print on each line of SyncTeX's range synctex (1-based, inclusive), by line number, for
+    the lines that call a command: for a line in a display or a table (DISPLAY_ENV_RE), the whole of it, as SyncTeX
+    names its \\end line for all of its body; for another line of a range that prints words of its own
+    (prints_no_word), what SyncTeX names the line for (source_of).
+
+    A line that prints nothing else - \\maketitle, a macro alone on its line - calls none here: what is dragged there is
+    the macro's text, and its definition is the place to edit it."""
+    lo, hi = max(1, synctex[0]), min(synctex[1], len(lines))
+    spans = [(a, b) for a, b, name in env_spans(lines) if a <= hi and lo <= b and DISPLAY_ENV_RE.fullmatch(name)]
+    prose = not prints_no_word(lines, lo, hi)
+    calls: dict[int, str] = {}
+    for number in range(lo, hi + 1):
+        around = [(a, b) for a, b in spans if a <= number <= b]
+        if around:
+            first, last = min(a for a, _ in around), max(b for _, b in around)
+            source = "\n".join(lines[first - 1 : last])
+        else:
+            source = source_of(lines, number) if prose else ""
+        if COMMAND_RE.search(source):
+            calls[number] = source
+    return calls
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],
@@ -2191,6 +2322,7 @@ def trace_range(
     printed: Mapping[str, int] | None = None,
     *,
     by_words: bool = True,
+    defined: Sequence[Sequence[str]] = (),
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
@@ -2206,6 +2338,11 @@ def trace_range(
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
+
+    A line of SyncTeX's range that calls a macro is weighed with the macro's text as well as its own (macro_calls): the
+    page prints the text there, while the file holds its words where the macro is defined, and that line took the drag
+    (observed: a plant's name set by \\plantname in a sentence was answered with its \\newcommand). defined is the lines
+    of the other files that may define a macro the range calls.
 
     by_words=False leaves SyncTeX alone in the contest, for a range the caller knows the drag's words cannot be in
     (a generated bibliography's print command, bibliography_command): a sentence elsewhere that repeats them would
@@ -2227,6 +2364,14 @@ def trace_range(
         for index, code, original in text_candidate_lines(lines):
             codes[index] = code
             texts[index] = original
+        calls = macro_calls(codes, synctex) if synctex and by_words else {}
+        if calls:
+            others = [code for other in defined for _, code, _ in text_candidate_lines(other)]
+            macros = macros_of([*codes, *others])
+            for number, source in calls.items():
+                prints = macro_words(macros_called(source, macros))
+                codes[number - 1] += " " + prints
+                texts[number - 1] += " " + prints
     if synctex and trimmed:
         sync_score = score_range(tw, texts, *synctex)
         cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
@@ -2318,6 +2463,10 @@ INPUT_RE = re.compile(
     r"(?:(\\(?:string|noexpand))[ \t]*)?"
     r"\\(input|include)(?![A-Za-z@])[ \t]*\{[ \t]*([^{}\\%\s][^{}\\%]*?)[ \t]*\}"
 )
+# A command that reads another manuscript file, with braces or not (reads_files).
+READS_FILE_RE = re.compile(
+    r"\\(?:input|include|subfile|InputIfFileExists|(?:sub)?(?:import|includefrom|inputfrom))(?![A-Za-z@])"
+)
 INPUTS_SPANS_ENVS = 3  # the environments around SyncTeX's range whose \input files are read, as the ladder climbs
 # A command that sets an image: the words an image prints are in the PDF image, in no manuscript file. Group 1 is the
 # \string or \noexpand that writes the command's name instead, None when absent.
@@ -2338,6 +2487,12 @@ def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
         and all(m.group(1) is not None for m in IMAGE_RE.finditer(strip_comment(lines[n - 1])))
         for n in range(max(1, lo), min(hi, len(lines)) + 1)
     )
+
+
+def reads_files(lines: Sequence[str]) -> bool:
+    """Whether a file's lines read another file (READS_FILE_RE) outside comments: a manuscript whose main file reads
+    none is one file."""
+    return any(READS_FILE_RE.search(strip_comment(line)) for line in lines)
 
 
 def input_spans(lines: Sequence[str], synctex: tuple[int, int]) -> list[tuple[int, int]]:
@@ -2420,6 +2575,14 @@ class Weighed:
     traced: Traced | None
 
 
+def _codes(lines: Sequence[str]) -> list[str]:
+    """Each line's code as the text path reads it (text_candidate_lines), "" for a line TeX skips."""
+    codes = [""] * len(lines)
+    for index, code, _original in text_candidate_lines(lines):
+        codes[index] = code
+    return codes
+
+
 def _place_lines(lines: Sequence[str], fold: bool) -> list[str]:
     """Each line's code as the text path reads it (text_candidate_lines) without the keys and files of reference and
     file commands (keyless) and without command names (COMMAND_RE), "" for a line TeX skips, in lower case when fold:
@@ -2438,22 +2601,34 @@ def other_file(
     file, whose lines are home, as it is or with the split warning, or the answer in one of the files read where that
     range lies (input_names over input_spans), each in there. text is the region's printed text.
 
-    An answer there counts when it is not weak. The best of them is the pick when its score beats here's and every
-    other file's by SPLIT_MARGIN or more, and no other place holds its words about as well (text_rival, with its
-    weights, over each line's code without reference keys, so a label key that spells them is none): no line of
-    another file read there, whatever its own answer - a file that writes the words twice weighs them as common and
-    may answer nothing - and no line of home outside SyncTeX's range. When text holds a word printed in capitals,
-    places are sought in any case: a class that prints the title in capitals prints a title written in lower case as
-    well, whatever spelling the chosen file's weights gave the word. here is then SyncTeX's line
-    holding none of the words, or a sentence holding fewer of them. Short of that, the words are about as much in two
-    places, and the answer does not move: a text answer here - a sentence that repeats a title its preamble input
-    defines - names its first line and SyncTeX's as split, unless it has a split already or holds SyncTeX's line;
-    SyncTeX's weak answer keeps its warning."""
+    An answer there counts when it is not weak and is no definition of a macro that range calls (macro_calls): what the
+    macro prints is the calling line's, and an equation of symbols from a macro file is no edit of that file. The best
+    of them is the pick when its score beats here's and every other file's by SPLIT_MARGIN or more, and no other place
+    holds its words about as well (text_rival, with its weights, over each line's code without reference keys, so a
+    label key that spells them is none): no line of another file read there, whatever its own answer - a file that
+    writes the words twice weighs them as common and may answer nothing - and no line of home outside SyncTeX's range.
+    When text holds a word printed in capitals, places are sought in any case: a class that prints the title in
+    capitals prints a title written in lower case as well, whatever spelling the chosen file's weights gave the word.
+    here is then SyncTeX's line holding none of the words, or a sentence holding fewer of them. Short of that, the
+    words are about as much in two places, and the answer does not move: a text answer here - a sentence that repeats a
+    title its preamble input defines - names its first line and SyncTeX's as split, unless it has a split already or
+    holds SyncTeX's line; SyncTeX's weak answer keeps its warning."""
+    codes = [_codes(w.lines) for w in there]
+    called = "\n".join(macro_calls(_codes(home), synctex).values())
+    names = {macro.name for macro in macros_called(called, macros_of([line for file in codes for line in file]))}
+
+    def defines(index: int, lo: int, hi: int) -> bool:
+        """Whether lines lo..hi of the index-th file hold a line of a definition of a macro the range calls."""
+        return any(m.name in names and m.lo <= hi and lo <= m.hi for m in macros_of(codes[index]))
+
     sure = sorted(
         (
             (w.traced.score, i, w)
             for i, w in enumerate(there)
-            if w.traced is not None and w.traced.score is not None and not w.traced.weak
+            if w.traced is not None
+            and w.traced.score is not None
+            and not w.traced.weak
+            and not defines(i, w.traced.raw_lo, w.traced.raw_hi)
         ),
         key=lambda s: -s[0],
     )
