@@ -1,5 +1,6 @@
 """Pin verified font provision, cache failures, and actual page-scoped preboot glyphs."""
 
+import base64
 import hashlib
 import io
 import json
@@ -127,6 +128,12 @@ def test_checked_in_provenance_matches_the_fixed_download_contract():
     assert source["bytes"] == fonts.FONT_BYTES
     assert source["license"] == "SIL OFL 1.1"
     assert hashlib.sha256((directory / "LICENSE").read_bytes()).hexdigest() == source["license_sha256"]
+
+
+def test_the_font_is_small_enough_to_hand_to_a_page_in_one_message():
+    """The face reaches the page as one Playwright message, whose cost grows with the square of its size (FONT_BYTES'
+    note in the helper): a 16 MB font took over 30 s on a busy runner and failed the tests that wait for it."""
+    assert fonts.FONT_BYTES <= 5_000_000
 
 
 class FontSourceResponse(io.BytesIO):
@@ -329,7 +336,7 @@ class BrowserFontProvision(BrowserBase):
         assert page.evaluate("window.__limnTestFontBeforeViewer === true")
         assert page.evaluate("typeof boot === 'function' && typeof OPEN_ALL !== 'undefined'")
         page.evaluate("document.body.style.fontFamily = '\"Noto Sans CJK KR\"'")
-        assert drawn_faces(page, "body", "본문핀검토선택") == {fonts.FONT_FAMILY}
+        assert drawn_faces(page, "body", "본문핀검토선택") == {fonts.FONT_FILE_FAMILY}
         custom = self.custom_faces(page)
         assert custom and all(font["isCustomFont"] and font["glyphCount"] > 0 for font in custom), custom
         sibling = page.context.new_page()
@@ -366,7 +373,8 @@ class BrowserFontProvision(BrowserBase):
     def test_the_deferred_classic_script_keeps_globals_and_executes_once_after_loading(self):
         """Script preparation keeps original global bindings and runs exactly once with the loaded face: the page's
         script element (`<script src="/viewer.js?v=...">`, as the viewer's page has it) is put back only after the face
-        loads, still a classic script of this origin."""
+        loads, still a classic script of this origin. The browser itself finds the pinned SHA-256 in the bytes the
+        page's font address answers with."""
         font = fonts.provision_test_font()
         assert isinstance(font, fonts.VerifiedTestFont), font
         context = self.browser.new_context()
@@ -396,4 +404,7 @@ class BrowserFontProvision(BrowserBase):
             page.evaluate("[...document.scripts].filter(s => s.src.endsWith('/viewer.js?v=0123456789abcdef')).length")
             == 1
         )
+        pinned = "sha256-" + base64.b64encode(bytes.fromhex(fonts.FONT_SHA256)).decode()
+        verified = "([url, integrity]) => fetch(url, {integrity}).then(r => r.ok, String)"
+        assert page.evaluate(verified, [fonts.FONT_ROUTE, pinned]) is True
         assert errors == []

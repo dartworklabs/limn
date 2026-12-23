@@ -2180,7 +2180,7 @@ PDF 쪽은 캔버스나 쪽 그림으로 보이므로 뷰어가 PDF의 글자를
 
 확인은 `LabelInkCentre`다. 담은 Pretendard와 넓은 한글 폴백 글꼴에서 작은 버튼·배지·마크 배지의 대문자 높이 가운데와 한글 잉크 가운데가 0.5px 안인지, 배지의 아이콘과 글이 0.5px 안인지 잰다.
 
-`LabelInkCentre`의 대체 글꼴과 `HangulInkInClippingBoxes`의 넓은 한글 검사는 고정된 공식 Noto Sans CJK KR을 해당 테스트 페이지에서만 로딩한다. 호스트에 적합한 한글 글꼴이 없어도 기존 잉크·자르기 검사를 실행하기 위해서다. 기존 우선순위를 유지하므로 설치된 WenQuanYi가 먼저 선택되는 경우도 있다. 제품이 제공하는 글꼴은 Pretendard 그대로이며 시스템 폴백 화면을 검사하는 다른 페이지에는 이 준비를 적용하지 않는다. 출처·캐시·시작 전 로딩과 격리 검증은 [verification.md](verification.md#고정된-테스트용-한글-글꼴)에 있다.
+`LabelInkCentre`의 대체 글꼴과 `HangulInkInClippingBoxes`의 넓은 한글 검사는 고정된 공식 Noto Sans CJK KR의 한국어 배포본(Noto Sans KR)을 해당 테스트 페이지에서만 로딩한다. 호스트에 적합한 한글 글꼴이 없어도 기존 잉크·자르기 검사를 실행하기 위해서다. 기존 우선순위를 유지하므로 설치된 WenQuanYi가 먼저 선택되는 경우도 있다. 제품이 제공하는 글꼴은 Pretendard 그대로이며 시스템 폴백 화면을 검사하는 다른 페이지에는 이 준비를 적용하지 않는다. 출처·캐시·시작 전 로딩과 격리 검증은 [verification.md](verification.md#고정된-테스트용-한글-글꼴)에 있다.
 
 ### 한 겹 담기
 

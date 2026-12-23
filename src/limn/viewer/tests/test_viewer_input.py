@@ -627,7 +627,7 @@ class ViewerBase(BrowserBase):
         else:
             page.route("**/*", self.route)
         url = "http://viewer.test/%s%s" % ("" if lang is None else "?lang=" + lang, hash_)
-        # with the test face, the load event waits on its 16 MB: wait_test_font waits on the face itself, and says how far it got
+        # with the test face, the load event waits on the face: wait_test_font waits on the face itself, and says how far it got
         page.goto(url, wait_until="domcontentloaded" if test_font else "load")
         if test_font:
             wait_test_font(page)
