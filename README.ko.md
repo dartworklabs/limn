@@ -71,7 +71,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.99
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.100
 limn version
 ```
 
@@ -79,7 +79,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.4.99
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.4.100
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -373,8 +373,10 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
    ```
 
    스킬은 영어로 쓰여 있습니다. 다른 에이전트라면 그 에이전트가 읽을 수 있는 폴더에 저장하고 논문 저장소의
-   `AGENTS.md`에 그 폴더의 `SKILL.md` 위치를 적습니다. Limn을 업데이트한 뒤에는 `--force`를 붙여 다시 실행해 이전
-   스킬을 바꿉니다.
+   `AGENTS.md`에 그 폴더의 `SKILL.md` 위치를 적습니다. Limn 서버는 시작할 때 자기 계정의 `~/.claude/skills/limn`,
+   `~/.codex/skills/limn`, `~/.agents/skills/limn`에 있는 스킬을 자기 버전으로 바꿉니다. 그래서 `limn update`가 서버를
+   재시작하고 나면 따로 할 일이 없습니다. 직접 고친 스킬은 그대로 둡니다. 다른 폴더나 계정, 다른 컴퓨터에 설치한
+   스킬은 업데이트한 뒤 그곳에서 같은 명령을 다시 실행합니다.
 2. **API 토큰을 만듭니다.** 인스턴스라면 `limn token create paper2 --save`가 서버에서 작업하는 에이전트를 위해
    `~/.config/limn/paper2.token`에 토큰을 저장합니다. 다른 컴퓨터에서 작업하는 에이전트라면 `limn token create paper2`를
    실행합니다. 토큰은 이때 한 번만 표시됩니다. 직접 실행한 `limn serve`라면 `limn token create --state-dir <상태 폴더 경로>`를 씁니다.

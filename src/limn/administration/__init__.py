@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         run_pairs as run_pairs,
         served_files as served_files,
     )
+    from .skill_refresh_service import refresh_installed_skills as refresh_installed_skills
     from .skill_service import cmd_skill as cmd_skill
     from .tokens import cmd_token as cmd_token, temporary_token as temporary_token
     from .update_http import viewer_update_routes as viewer_update_routes
@@ -40,6 +41,7 @@ __all__ = [
     "docs_of",
     "migrate_main",
     "pick_documents",
+    "refresh_installed_skills",
     "run_demo",
     "run_doc_builds",
     "run_pairs",
@@ -60,6 +62,7 @@ _EXPORTS = {
     "cmd_member": ("members", "cmd_member"),
     "cmd_token": ("tokens", "cmd_token"),
     "temporary_token": ("tokens", "temporary_token"),
+    "refresh_installed_skills": ("skill_refresh_service", "refresh_installed_skills"),
     "cmd_skill": ("skill_service", "cmd_skill"),
     "cmd_wait": ("wait_command_service", "cmd_wait"),
     "docs_of": ("serve_documents", "docs_of"),

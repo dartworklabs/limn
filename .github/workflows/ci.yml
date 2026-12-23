@@ -356,7 +356,7 @@ jobs:
           for f in vendor/pdfjs/pdf.min.mjs vendor/pretendard/LICENSE vendor/pretendard/pretendard.css \
                    vendor/pretendard/PretendardVariable.subset.0.woff2 administration/systemd/limn@.service administration/instances.sh \
                    administration/instance_update.sh administration/instance_documents.sh \
-                   administration/instance_lifecycle.sh administration/instance_inspection.sh \
+                   administration/instance_lifecycle.sh administration/instance_inspection.sh administration/skill_editions.txt \
                    vendor/mermaid/SHA256SUMS \
                    viewer/index.html viewer/css/tokens.css viewer/dist/viewer.js \
                    viewer/brand/SHA256SUMS viewer/brand/favicon.ico viewer/brand/favicon-16.png viewer/brand/favicon-32.png viewer/brand/apple-touch-icon.png \

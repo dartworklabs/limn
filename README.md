@@ -71,7 +71,7 @@ terminal so the shell finds `uv`.
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.99
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.100
 limn version
 ```
 
@@ -79,7 +79,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.4.99
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.4.100
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -377,7 +377,10 @@ the source, and closes each pin with a note for a person to check.
    ```
 
    For another agent, install it in a folder that agent can read and name its `SKILL.md` in the paper repository's
-   `AGENTS.md`. After you update Limn, run the command again with `--force` to replace the old skill.
+   `AGENTS.md`. When a Limn server starts, it updates the skill its own account has in `~/.claude/skills/limn`,
+   `~/.codex/skills/limn` or `~/.agents/skills/limn` to its version, so once `limn update` has restarted the server
+   there is nothing to do. A skill you edited is left alone. For a skill in any other folder, account or computer, run
+   the command again there after an update.
 2. **Create an API token.** For an instance, `limn token create paper2 --save` writes
    `~/.config/limn/paper2.token` for agents on the server. For a remote agent, `limn token create paper2`
    displays the token once. For a plain `limn serve`, use `limn token create --state-dir <state path>`.

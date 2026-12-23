@@ -46,6 +46,10 @@ exclude = ["**/tests/**", "**/test_*.py", "src/limn/viewer/types/**"]
 "skills/limn" = "limn/administration/skill"
 
 [tool.hatch.build.targets.sdist]
+# skill/ holds only links to skills/limn/ for its old path. The builder follows links and packs a folder it meets twice
+# once, so it must not even look into this one, or the reference files are missing under their real path.
+exclude = ["/skill"]
+skip-excluded-dirs = true
 include = [
     "package.json", "package-lock.json",
     "src/limn", "typst/Cargo.toml", "typst/Cargo.lock", "typst/src", "tests", "conftest.py", "tools", "docs", "skills/limn",
