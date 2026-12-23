@@ -9074,16 +9074,21 @@ function returnToSpot() {
 // came)
 let REFRESH_GEN = 0;
 /** Apply the latest snapshot for this visit, invalidating work on replaced pages before redrawing them.
- * A failed metadata read leaves the current document in place and rejects. */
+ * A failed metadata read leaves the current document in place and rejects; an answer of an earlier build than the
+ * one another read put on screen meanwhile is dropped. */
 async function refreshDoc(meta) {
   let anchor = topAnchor();
   const visitDoc = DOC,
-    seq = SWITCHSEQ;
+    seq = SWITCHSEQ,
+    asked = META;
   const snapshot =
     meta === undefined
       ? (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data
       : meta;
   if (visitDoc !== DOC || seq !== SWITCHSEQ) return;
+  // Compared only when the meta was replaced during the read: a lone read may rightly count fewer builds (a server that
+  // lost its history).
+  if (META && META !== asked && snapshot.build_seq < META.build_seq) return;
   const gen = ++REFRESH_GEN;
   if (rendersInBrowser(snapshot.kind)) {
     META_BY.set(visitDoc, snapshot);
@@ -10660,12 +10665,14 @@ function watchStatusPlacement() {
 // to do (already settled into idle/ok/fail). There are only three places it starts: this tab pressing rebuild(),
 // pollLight (the 5-second poll) seeing build.state==='running', and catching an already-running build at boot. A
 // finished build is counted via build_seq (the server bumps it by 1 per build). BUILD.lastSeq is the value this tab has
-// already processed - processing (swapping the screen, saying so) happens exactly once per seq. Neither the started_at
-// string nor "was running ever seen" can count: they miss a build that finishes within a 5-second gap, and process one
-// completion twice when a hidden tab comes back through two paths at once. The active document visit owns one poll
-// timer, request and completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last
-// /api/build answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while
-// the status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
+// already processed - processing (swapping the screen, saying so) happens exactly once per seq, and a seq counts as
+// processed only once the meta on screen is that build's. While it is not (its read was lost, or answered with an older
+// copy), the next light poll finds the two apart and tries again. Neither the started_at string nor "was running ever
+// seen" can count: they miss a build that finishes within a 5-second gap, and process one completion twice when a
+// hidden tab comes back through two paths at once. The active document visit owns one poll timer, request and
+// completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last /api/build
+// answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while the
+// status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
 const BUILD = {
   timer: null,
   lastSeq: null,
@@ -10675,6 +10682,11 @@ const BUILD = {
 };
 function setBuildLastSeq(value) {
   BUILD.lastSeq = value;
+}
+// The next poll processes whatever build the server counts last, also one of a count this tab has seen: -1 is no
+// build's (null would take that count as processed instead, as at boot).
+function processNextBuild() {
+  BUILD.lastSeq = -1;
 }
 // Reset the visible build controls and baseline when a different document takes the screen.
 function resetBuildForDoc() {
@@ -10715,9 +10727,11 @@ function pollBuild() {
 // One /api/build poll for the document on screen: shows or hides the progress chip and the 1-second timer, and
 // processes a finished build exactly once per `seq` (refresh the pages; a success says so on the status line for
 // NOTICE_MS, a failure or LaTeX errors open the error panel, and the line's failure item and the chips keep it). A
-// rebuild this tab asked for that kept the pages (unchanged: true, the same seq) gets one "no changes" answer on the
-// status line whose [그래도 빌드] forces a cold rebuild (buildUnchanged). A reply that arrives after a document switch
-// is dropped. Resolves with nothing and never throws; a failed request is ignored (the next poll retries).
+// build whose meta did not come to the screen is not processed and nothing is said of its end: the light poll, which
+// still sees another seq than the one processed, brings this poll again. A rebuild this tab asked for that kept the
+// pages (unchanged: true, the same seq) gets one "no changes" answer on the status line whose [그래도 빌드] forces a
+// cold rebuild (buildUnchanged). A reply that arrives after a document switch is dropped. Resolves with nothing and
+// never throws; a failed request is ignored (the next poll retries).
 async function pollBuildOnce() {
   let build;
   const visitDoc = DOC,
@@ -10760,20 +10774,26 @@ async function pollBuildOnce() {
     // This tab's own rebuild that pulled nothing new is an answer to it (the 6 s line below); any other new build on
     // screen - a merge pulled, another session's rebuild, a figure or PDF that came again - is the document's update
     // (documents/flow-updates.ts).
-    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK);
-    BUILD.lastSeq = seq;
-    BUILD.asked = false; // claimed before the await - so the same completion is never processed twice
+    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK),
+      unchanged = BUILD.asked && build.unchanged === true;
     DOC_SEQ.set(visitDoc, seq);
     try {
       await refreshDoc();
     } catch (error) {}
     if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
+    // The screen may still show another build: the read was lost (refreshDoc said so), or an older copy answered it. A
+    // different seq either way is not this build's - a server that lost its history counts from the start again.
+    if (META && META.build_seq !== seq) return;
+    BUILD.lastSeq = seq; // pollBuild is single-flight, so no other poll processed this completion during the await
+    BUILD.asked = false;
     const seconds = Math.round(build.elapsed_s || 0);
     if (build.state === BUILD_STATE.OK) {
       // This tab's rebuild asked for before the first meta came, whose refresh failed too, has no document to word its
       // end by: it ends here and says nothing, as the build's next poll finds it already seen.
       if (mine && !META) return;
-      if (mine)
+      if (unchanged)
+        buildUnchanged(build); // the build processed late (processNextBuild) is one this tab's rebuild kept
+      else if (mine)
         lineNote(
           translate(!buildsFromSource(knownMeta().kind) ? 'PDF가 바뀌어 쪽을 새로 그렸습니다' : 'PDF 재빌드 완료') +
             ' · ' +
@@ -11526,13 +11546,14 @@ function restoreView(view) {
 }
 // Switches documents. Remembers the current view and draft, then opens only the destination document's draft. If a meta
 // cache exists, that document is drawn immediately without waiting, then the latest meta is fetched in the background,
-// and pages are swapped only if the build changed. A document that cannot be opened says so on the status line, with
-// [다시 시도] when the server could not be reached. A focus in the pages (a line's control, the PDF area) stays on the
-// PDF area: the new pages take the focused element away, and from nothing (body) the next Tab would go to the first
-// page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
-// document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
-// document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
+// and pages are swapped only if the build changed. That answer is dropped when a refresh of this visit has replaced the
+// cached meta meanwhile: the refresh asked later, so the answer may be of the build before. A document that cannot be
+// opened says so on the status line, with [다시 시도] when the server could not be reached. A focus in the pages (a
+// line's control, the PDF area) stays on the PDF area: the new pages take the focused element away, and from nothing
+// (body) the next Tab would go to the first page's line and scroll there. A history traversal (the browser's back or
+// forward) ends a switch still waiting for its document's meta (NAVGEN): the address already names where the traversal
+// went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
+// draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
@@ -11609,12 +11630,18 @@ async function switchDoc(
     try {
       const fresh = (await api('GET /api/meta', { query: withDocQuery('', doc), what: '문서 열기', silent: true }))
         .data;
-      if (seq === SWITCHSEQ && DOC === doc) {
+      if (seq === SWITCHSEQ && DOC === doc && META === meta) {
         const shown = knownMeta(),
           changed = fresh.pages_build !== shown.pages_build || fresh.pages.length !== shown.pages.length;
         META_BY.set(doc, fresh);
-        if (changed) await refreshDoc(fresh);
-        else {
+        if (changed) {
+          // A lower count is the copy kept in this browser, of an earlier build than the cached one, when there is no
+          // connection, or a server that lost its history. Which of the server's builds this tab has processed is no
+          // longer known: the poll processes its last one once it answers, a second time if need be, and with it ends
+          // a failure shown for the cached one.
+          if (BUILD.lastSeq !== null && fresh.build_seq < BUILD.lastSeq) processNextBuild();
+          await refreshDoc(fresh);
+        } else {
           setMeta(fresh);
           drawMeta();
         }
