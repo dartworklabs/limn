@@ -128,7 +128,8 @@ class EarlyReaders(unittest.TestCase):
     def test_a_rebuild_that_ends_before_any_meta_ends_without_a_word(self):
         """pollBuildOnce (documents/flow-build.ts): this tab's rebuild finished while no meta has come (the refresh
         failed too) says nothing and leaves the build error and the update check as they were, where its success line
-        threw; another build's end goes on to clear them, and with a meta this tab's says its line."""
+        threw; another build's end goes on to clear them, and with that build's meta on screen (another read brought
+        it) this tab's says its line."""
         got = self.run_js(
             r"""
             let META = null, DOC = 'a', SWITCHSEQ = 0;
@@ -151,7 +152,7 @@ class EarlyReaders(unittest.TestCase):
             (async () => {
               const run = async (asked) => { start(asked); await pollBuildOnce(); return [said.splice(0), !!SHOWN_BUILD.error, BUILD.lastSeq]; };
               const mine = await run(true), other = await run(false);
-              META = { kind: 'tex', pages: [{}, {}] };
+              META = { kind: 'tex', pages: [{}, {}], build_seq: 2 };
               const known = await run(true);
               console.log(JSON.stringify([mine, other, known]));
             })();

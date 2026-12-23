@@ -596,6 +596,37 @@ class PinListLoading(unittest.TestCase):
         )
         self.assertEqual(json.loads(run_node(js)), {"painted": [], "meta": "new-visit"})
 
+    def test_of_two_reads_of_a_visit_the_later_builds_meta_stays(self):
+        """Two refreshes of one visit are out at once (the build poll's, and a pick's whose build was gone). Whichever is
+        delivered last, the meta of the later build ends on screen."""
+        js = "\n".join(
+            [
+                extract_js_fn("refreshDoc"),
+                "function rendersInBrowser(){return false;}",
+                js_seams_wired(DOCUMENT_SEAMS),  # what documents asks the features above it, wired as js/main.ts does
+                """
+                let DOC='b',SWITCHSEQ=1,META,REFRESH_GEN=0;
+                const META_BY=new Map(); class HTMLElement {} let pending=[];
+                const document={body:{classList:{contains:()=>false}}};
+                function setMeta(v){META=v;} function docInfo(){return null;} function drawDocTabs(){}
+                function topAnchor(){return null;} function withDocQuery(u){return u;} function rebuildSources(){return [];} function sourceOk(){}
+                function api(){return new Promise(resolve=>pending.push(resolve));}
+                function drawMeta(){} function releaseAllVectorPages(){} function findAll(){return [];} function reapplyScale(){}
+                function restoreAnchor(){} function openVectorDocument(){} function loadPins(){return Promise.resolve();}
+                function syncSelectionTranslation(){}
+                const meta=n=>({pages:[{}],pages_build:'v'+n,build_seq:n});
+                async function delivered(order){
+                  META=meta(4); pending=[];
+                  const reads=[refreshDoc(),refreshDoc()],answers=[meta(5),meta(6)];
+                  for(const at of order){pending[at]({data:answers[at]}); await reads[at];}
+                  return [META.pages_build,META_BY.get('b').pages_build];
+                }
+                (async()=>console.log(JSON.stringify([await delivered([0,1]),await delivered([1,0])])))();
+                """,
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), [["v6", "v6"], ["v6", "v6"]])
+
     def test_cached_document_switch_reuses_fetched_meta_for_changed_build(self):
         """A changed cached document applies the meta it fetched without a second request."""
         js = "\n".join(
@@ -606,7 +637,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("refreshDoc"),
                 js_seams_wired(DOCUMENT_SEAMS),  # what documents asks the features above it, wired as js/main.ts does
                 """
-                let DOC='a',SWITCHSEQ=0,NAVGEN=0,META={pages:[{id:'a'}]},COMPOSE={current:null},REFRESH_GEN=0; const EDITOR={current:null,saving:false};
+                let DOC='a',SWITCHSEQ=0,NAVGEN=0,META={pages:[{id:'a'}]},COMPOSE={current:null},REFRESH_GEN=0; const BUILD={lastSeq:1}; const EDITOR={current:null,saving:false};
                 const META_BY=new Map([['b',{pages:[{id:'old'}],pages_build:'v1'}]]);
                 const VIEW_BY=new Map(),requests=[];
                 const document={body:{classList:{contains:()=>false}}};
