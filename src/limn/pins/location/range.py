@@ -19,14 +19,16 @@ RangeBoxes: TypeAlias = Callable[[int, int], tuple[MarkPiece, ...]]
 
 @dataclass(frozen=True, init=False)
 class SourceRange:
-    """An immutable manuscript snapshot with integer endpoints satisfying 1 <= lo <= hi <= len(lines)."""
+    """An immutable manuscript snapshot with integer endpoints satisfying 1 <= lo <= hi <= len(lines). src_mtime is the
+    file's mtime when the lines were read, None for lines no file was read for."""
 
     file: Path
     lines: tuple[str, ...]
     lo: int
     hi: int
+    src_mtime: float | None
 
-    def __init__(self, file: Path, lines: Sequence[str], lo: int, hi: int) -> None:
+    def __init__(self, file: Path, lines: Sequence[str], lo: int, hi: int, src_mtime: float | None = None) -> None:
         """Copy the source lines and freeze the range; invalid integer endpoints or bounds raise ValueError."""
         snapshot = tuple(lines)
         if not is_int(lo) or not is_int(hi) or not 1 <= lo <= hi <= len(snapshot):
@@ -35,6 +37,7 @@ class SourceRange:
         object.__setattr__(self, "lines", snapshot)
         object.__setattr__(self, "lo", lo)
         object.__setattr__(self, "hi", hi)
+        object.__setattr__(self, "src_mtime", src_mtime)
 
 
 def overlaps_api(rng: SourceRange, overlaps: Callable[[str, int, int], list[dict[str, Any]]]) -> dict[str, Any]:
@@ -70,9 +73,10 @@ def snippet_api(
     lines print (`boxes`, the run's asker) when the caller asked for marks (?boxes=1, limn.pins.location.http.snippet):
     the composing box reads this route for every range it settles on, so the mark follows the range with no further
     round trip, while a caller that wants the lines alone runs no process. With text (?text=1), and only for a
-    range of at most SUGGEST_LINES_MAX lines, `text` comes last: the exact lines unnumbered, joined with "\n",
+    range of at most SUGGEST_LINES_MAX lines, `text` follows: the exact lines unnumbered, joined with "\n",
     carriage returns removed - what a suggested edit's base must be (limn.pins.suggestion.lines_text). Every other
-    field is the same.
+    field is the same. `src_mtime` comes last: the version of the file these line numbers were counted in, which a
+    save of them sends back (limn.pins.editing.location.parse_loc).
 
     boxes_build names the build those marks were measured against, as its caller holds it
     (limn.pins.location.service.PinLocationService.snippet). It belongs to the ladder it labels, so it comes with the
@@ -101,6 +105,8 @@ def snippet_api(
     exact = lines_text(lines, lo, hi) if text and hi - lo + 1 <= SUGGEST_LINES_MAX else None
     if exact is not None:
         out["text"] = exact
+    if rng.src_mtime is not None:
+        out["src_mtime"] = rng.src_mtime
     return out
 
 

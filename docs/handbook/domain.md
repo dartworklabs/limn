@@ -358,6 +358,16 @@ LaTeX·Markdown·텍스트·그림 스크립트의 줄 핀에 같은 규칙을 �
 
 실행 정본은 [`src/limn/pins/location/mapping.py`](../../src/limn/pins/location/mapping.py)의 `anchor_of`·`anchor_holds`·`anchor_stands`·`paired_lines`, [`src/limn/pins/location/position.py`](../../src/limn/pins/location/position.py)의 `follow_by_diff`·`find_anchor`·`resync`(순수 계산: 열린 핀 하나를 지금 줄과 맞춰 바뀐 핀을 돌려준다), [`src/limn/pins/location/copies_store.py`](../../src/limn/pins/location/copies_store.py)의 `SyncedCopies`(실행의 판 사본), 그리고 [`src/limn/pins/location/lookup.py`](../../src/limn/pins/location/lookup.py)의 `sync_all`(핀 파일을 찾아 읽고, 파일과 판마다 diff를 한 번 세고(`Previous`), 바뀐 핀으로 바꾼 뒤 읽은 판을 사본에 넣는 쪽)이다. 사본은 그 호출의 읽기가 모두 성공한 뒤에만 넣는다. 저장소는 `server.pin_store()`가 넘긴 `sync_all`을 트랜잭션마다 부른다. 트랜잭션이 줄 맞춤 뒤에 실패해 핀이 저장되지 않아도, 사본이 두 판이므로 다음 동기화는 핀이 실제로 저장된 판을 찾는다.
 
+### 고른 때부터 따라간다
+
+핀은 저장한 때가 아니라 **글을 고른 때부터** 그 글을 따라간다. 사람은 줄을 고르고 메모를 쓴 뒤에 저장한다. 그사이 원고가 고쳐지면 고를 때의 번호는 다른 글의 것이고, 그대로 저장하면 핀은 처음부터 남의 글에 선다. 저장된 뒤의 줄 맞춤은 그 틀린 자리를 충실히 따라갈 뿐이다.
+
+- **번호는 판과 함께 다닌다.** 줄 번호를 주는 답은 그 번호를 센 파일의 mtime(`src_mtime`)을 함께 주고, 저장 요청은 그것을 돌려보낸다([api.md](api.md) §고른 판 (`src_mtime`)). 이 값은 번호를 읽는 법이지 핀의 일부가 아니라서 저장하지 않는다.
+- **실행은 번호를 준 판의 글을 메모리에 둔다**(`RuntimeResources.counted_copies`). 줄 맞춤의 사본(`pin_copies`)과 같은 `SyncedCopies` 이고 한도만 다르다. 파일마다 16판까지 둔다. 고른 채 메모를 쓰는 동안 원고가 여러 번 저장되고, 다른 사람의 고르기도 그때마다 판을 더하기 때문이다.
+- **따라가는 규칙은 저장된 핀과 같다.** 고른 판과 지금 파일을 `follow_by_diff` 로 견준다(위 1의 규칙). 그 답이 고른 글과 한 글자라도 다르면 한 번 더 본다. 고른 글이 지금 파일에 온전히 서 있으면 그 자리가 답이고, 그런 자리가 둘 이상이거나 고른 판에 이미 둘 이상 있었으면 답이 없다. 온전히 선 곳이 없으면 범위 안을 고친 편집이므로 diff의 답을 쓴다(`lookup.followed_from`).
+- **확신하지 못하면 저장하지 않는다.** 저장된 핀은 `lost` 로 남길 자리가 있지만, 아직 없는 핀을 `lost` 로 만들 까닭은 없다. 고른 사람이 화면 앞에 있으므로 `409 source_changed` 로 다시 고르게 한다. 판의 글이 없을 때 앵커로 찾지도 않는다. 그 앵커를 뜰 글이 바로 없는 글이기 때문이다.
+- **옮기기·대조·저장은 한 번 읽은 글로 한다.** 파일을 핀 잠금 안에서 한 번 읽어 그 줄로 옮기고, 제안 수정의 `base` 를 대조하고, anchor를 뜬다. 옮긴 뒤 저장하기 전에 다시 바뀐 원고는 저장된 핀의 줄 맞춤이 맡는다.
+
 ### 그림 핀의 요소 위치 — 읽을 때 계산한다
 
 그림 핀의 줄은 위의 anchor로 따라간다. 다시 렌더해 요소가 쪽 위에서 자리를 옮기는 것은 따로 따라가며, 이것은 저장하지 않고 읽을 때 계산한다. `GET /api/pins`는 `el`이 있는 핀마다 그 문서의 지금 화면 빌드의 지도에서 `el.id`를 찾아(`follow_element`) 필드를 붙인다.

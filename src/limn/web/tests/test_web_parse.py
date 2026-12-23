@@ -70,6 +70,10 @@ class Facts:
         """Read through the real checked sink; missing or non-UTF-8 sources give no lines."""
         return tex_lines(path)
 
+    def snapshot(self, path: ManuscriptFile) -> tuple[list, float]:
+        """Read lines and mtime through the real checked handle."""
+        return path.snapshot()
+
     def page_count(self, build: str | None) -> int:
         """Pages of build (the one on screen for None or a gone build)."""
         return len(self._pages.get(build or self._current, self._pages[self._current]))

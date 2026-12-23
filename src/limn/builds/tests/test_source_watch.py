@@ -679,7 +679,7 @@ class WatchLoop(Watched):
             inside.set()
             release.wait(10)
 
-        runtime = RuntimeResources(*([None] * 10))
+        runtime = RuntimeResources(*([None] * 11))
         with self.at(100):
             self.read()
             self.doc.hook = stuck

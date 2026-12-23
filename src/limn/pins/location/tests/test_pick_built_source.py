@@ -90,6 +90,22 @@ class PickAfterAnEdit(Base):
         self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.raw_hi), ("synctex", 5, 6))
         self.assertEqual(self.lines_of(got), BODY)
 
+    def test_the_answer_names_the_version_it_was_counted_in_and_the_run_keeps_its_lines(self):
+        """src_mtime is the manuscript's as the pick read it - not the build's - and is the last field of the answer;
+        the lines kept under it are the ones the numbers were counted in, after another edit too."""
+        self.keep_built_source()
+        self.edit("\\section{Intro}\n", ADDED)
+        mtime, lines = self.main.stat().st_mtime, self.main.read_text(encoding="utf-8").splitlines()
+        got = self.pick(8, 9)
+        self.edit("\\section{Intro}\n", ADDED)
+        os.utime(self.main, (mtime + 5, mtime + 5))
+        self.assertEqual(got.src_mtime, mtime)
+        answer = location_http.pick_answer(got)
+        self.assertEqual((list(answer)[-1], answer["src_mtime"]), ("src_mtime", mtime))
+        kept = ps.APP.location_service.context().counted.get(str(self.main), mtime)
+        self.assertEqual(list(kept), lines)
+        self.assertEqual(list(kept)[got.traced.raw_lo - 1 : got.traced.raw_hi], BODY)
+
     def test_an_unchanged_file_under_a_newer_manuscript_is_answered_without_the_stale_sentence(self):
         """The manuscript's clock is newer than the build and this file is as the build read it: the lines are the
         build's own, so nothing asks for a rebuild."""

@@ -28,6 +28,7 @@ from limn.builds.figure_map import FigureMap, MapElement, MapPage, SourceRef
 from limn.builds.queries import _element, select_element
 from limn.pins.element import ElementImpl, PinElement
 from limn.pins.location import resolve as pick_resolve, source as pick_source
+from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.figure import (
     FigureFallback,
     PickedElement,
@@ -339,10 +340,11 @@ class ReadSource(unittest.TestCase):
         self.doc = Doc("fig", "그림", "figure", self.figs, self.figs / "out" / "m.json", paths=paths)
 
     def test_a_script_inside_the_folder_is_read_with_its_lines(self):
-        """The checked file and its lines now."""
+        """The checked file, its lines now and the mtime they were read at."""
         got = read_source(self.doc, "src/a.py", self.root, self.state)
         self.assertIsNotNone(got)
-        self.assertEqual((got[0].path, got[1]), (self.figs / "src" / "a.py", ["one", "two"]))
+        script = self.figs / "src" / "a.py"
+        self.assertEqual((got[0].path, got[1], got[2]), (script, ["one", "two"], script.stat().st_mtime))
 
     def test_a_file_that_is_missing_a_directory_or_empty_is_not_read(self):
         """No such file, a directory and a file without lines answer None."""
@@ -401,6 +403,7 @@ class SupplierAnswers(unittest.TestCase):
             lambda file, lo, hi: [],
             False,
             lambda file: None,
+            SyncedCopies(),
         )
 
     def test_the_suppliers_unavailable_answer_falls_back_without_an_element(self):
@@ -514,14 +517,16 @@ class FigurePick(Base):
             return pick(body, doc=self.fig)
 
     def test_a_drag_on_an_element_answers_its_lines_through_the_map(self):
-        """The July cell: the line body in the contract's key order plus el, via map, the cell's call lines, its kind
-        and name, and the ladder cell - strip - figure; pdftotext is never run for a map pick."""
+        """The July cell: the line body in the contract's key order plus el and the script's version, via map, the
+        cell's call lines, its kind and name, and the ladder cell - strip - figure; pdftotext is never run for a map
+        pick."""
         with mock.patch.object(pick_source, "region_text", side_effect=AssertionError("no pdftotext on a map pick")):
             x0, y0, x1, y1 = JULY_BOX
             d = pick(
                 {"doc": "fig", "page": 1, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "pdf_build": BUILD1}, doc=self.fig
             )
-        self.assertEqual(list(d), LATEX_KEYS + ["el", "path_names", "fill", "rival"])
+        self.assertEqual(list(d), LATEX_KEYS + ["el", "path_names", "fill", "rival", "src_mtime"])
+        self.assertEqual(d["src_mtime"], self.script.stat().st_mtime)
         self.assertEqual(
             (d["file"], d["name"], d["lo"], d["hi"], d["raw_lo"], d["raw_hi"], d["n_lines"]),
             (str(self.script), "B2_calendar.py", 88, 95, 88, 95, 140),

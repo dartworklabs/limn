@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, Protocol, TypeAlias, final
 from limn.pins.location import position
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
-from limn.pins.location.position import EstContext, Previous, resync
+from limn.pins.location.position import EstContext, Previous, follow_by_diff, line_diff, resync
 from limn.pins.location.source import TokenCache
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
@@ -43,6 +43,43 @@ NO_RECORDED_FOLDERS: RecordedFolders = MappingProxyType({})
 # The most distinct folders recorded_folders resolves at startup. A manuscript's records name a few folders; the
 # bound keeps a pins file with thousands of made-up folders from holding startup on the file system.
 RECORDED_FOLDERS_MAX = 512
+
+# ---------------------------------------------------------------- Lines counted in an earlier version of a file
+
+
+def followed_from(counted: Sequence[str], now: Sequence[str]) -> Callable[[LineSpan], LineSpan | None]:
+    """How a range counted in counted, the lines a file had in one version, goes to now, the lines it has: by the line
+    diff a stored pin is followed by (limn.pins.location.position.follow_by_diff), counted once for all ranges asked.
+
+    The diff pairs lines one by one, so an edit beside the range can cost it a blank edge or give it a neighbour's
+    copy of one. An answer that does not read as the range did is therefore held against the file: when the range's
+    lines still stand whole, they are the answer if they stood once before and stand once now, and there is no answer
+    if a copy of them could be meant. When they stand whole nowhere, the edit was inside the range and the diff's
+    answer is the range as edited."""
+    diff = line_diff(counted, now)
+
+    def follow(span: LineSpan) -> LineSpan | None:
+        """The lines of now that hold span's text, or None when the diff cannot vouch for any."""
+        found = follow_by_diff(counted, now, span.lo, span.hi, diff)
+        if found is None:
+            return None
+        text = list(counted[span.lo - 1 : span.hi])
+        if list(now[found[0] - 1 : found[1]]) != text:
+            standing = _places_of(text, now)
+            if len(standing) > 1 or (standing and len(_places_of(text, counted)) > 1):
+                return None
+            if standing:
+                found = (standing[0], standing[0] + len(text) - 1)
+        return LineSpan(span.file, *found)
+
+    return follow
+
+
+def _places_of(text: Sequence[str], lines: Sequence[str]) -> list[int]:
+    """The 1-based line of every place in lines where text, at least one line, stands whole."""
+    size = len(text)
+    return [i + 1 for i, line in enumerate(lines) if line == text[0] and list(lines[i : i + size]) == list(text)]
+
 
 # ---------------------------------------------------------------- Where a pin's file is now (ADR-0006)
 

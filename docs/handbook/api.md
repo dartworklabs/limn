@@ -59,7 +59,7 @@ HTTP 전송 입장을 통과한 API 오류 응답은 `{"error": "<한국어 메�
 | 문서 | `400`·`404` | `bad_doc`·`doc_mismatch`·`unknown_doc`·`no_source_lines`(보기 전용 문서나 영역 핀에 줄을 보냄. 판정 핀의 편집이면 `verdict_fixed`)·`view_only_no_rebuild`·`not_rendered_in_browser`(쪽으로 보이는 문서에 원문을 물음) |
 | 원문 | `413`·`422` | `source_too_large`(본문에 `bytes`·`limit`)·`source_not_utf8`·`source_unreadable` — `GET /api/source`. `GET /api/revision-source` 는 같은 이름과 `not_a_file` 을 거절이 아니라 `200` 답의 한 쪽 `reason` 으로 준다(§변경 보기와 비교 PDF) |
 | 그림 | `400`·`413`·`415`·`422` | `bad_asset_path`·`asset_too_large`(본문에 `bytes`·`limit`)·`asset_too_many_pixels`(본문에 `width`·`height`·`limit`)·`asset_not_image`·`asset_unreadable` — `GET /api/asset` |
-| 핀 | `404`·`409` | `pin_not_found`·`not_in_trash`·`pin_exists`, `409` 코드 `done`·`conflict`·`open`·`full`·`claimed`, 제안 수정의 원문 대조 `suggest_base_changed`(`409`, 본문에 `current`), 키만으로 묻기의 `idem_unknown`(`409`, §멱등 키 (`idem`)) |
+| 핀 | `404`·`409` | `pin_not_found`·`not_in_trash`·`pin_exists`, `409` 코드 `done`·`conflict`·`open`·`full`·`claimed`, 제안 수정의 원문 대조 `suggest_base_changed`(`409`, 본문에 `current`), 키만으로 묻기의 `idem_unknown`(`409`, §멱등 키 (`idem`)), 고른 글을 지금 원문에서 찾지 못한 줄 위치의 `source_changed`(`409`, §고른 판 (`src_mtime`)) |
 | 핀 입력 | `400` | `not_integer`·`not_number`·`too_small`·`bad_note`·`note_too_long`·`bad_note_append`·`note_append_empty`·`note_append_too_long`·`bad_reply`·`reply_too_long`·`bad_ref`·`ref_too_long`·`bad_changes`·`too_many_changes`·`change_outside_manuscript`·`bad_pin`·`bad_assignee`·`unknown_assignee`·`bad_kind_req`·`bad_kind`·`bad_via`·`bad_scope`·`bad_el`·`bad_suggest`·`suggest_unsupported`·`suggest_too_long`·`suggest_noop`·`bad_idem`·`verdict_unsupported`·`verdict_unknown`(본문에 `choices`)·`verdict_conflict`·`verdict_page_target`·`verdict_fixed`·`bad_quote`·`bad_loc`·`bad_mentions`·`bad_event_cursor`·`bad_reopen`·`bad_review`·`text_required`·`bad_text`·`text_too_long`·`text_empty`·`base_rev_required`·`bad_done_at`·`bad_close_id`·`nothing_to_change`·`unknown_fields`·`confirm_required` |
 | 위치 | `400` | `bad_file`·`file_outside_manuscript`·`file_not_found`·`range_outside_file`·`pin_outside_manuscript`·`bad_page`·`page_out_of_range`·`bad_frac`·`frac_outside_page`·`bad_pdf_build`·`bad_holder`(`POST /api/hold` 의 `holder`) |
 | pick(`200`) | `200` | `pdf_build_gone`·`generated_file`·`synctex_outside`·`source_unreadable`·`no_source_here` |
@@ -424,15 +424,15 @@ Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=
 | `GET` | `/api/pins/{id}` | 핀 한 건 `{pin}`. `GET /api/pins?all=1` 의 한 항목과 같은 모양이다(스레드 전부와 계산 필드 포함). 없으면 `404` |
 | `GET` | `/api/pins/dropped` | 휴지통 → `{dropped: [...]}`. 잠금 아래 원본과 휴지통을 함께 읽고, `dropped_at` 순으로 유효한 휴지통 항목만 낸다(쓰기 부작용 없음). 살아 있는 원본과 번호가 겹치거나 30일(`TRASH_DAYS`)이 지난 항목은 싣지 않는다(§휴지통). 계산 필드는 `expires_ts`(지워질 시각, epoch 초, 0.2.2+) 하나다. 뷰어의 휴지통이 이것을 쓴다. 열린 목록에서 사라진 핀이 완료인지 삭제인지 가르는 알림도 이것을 쓴다([build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링)) |
 | `GET` | `/pins.md` | 원격 에이전트 진입점. `<state_dir>/pins.md` 와 같은 내용을 `text/markdown; charset=utf-8` 로 낸다. `GET /api/pins`와 같은 저장 레코드에서 렌더한다. HTTP와 디스크 모두 원고 수정 뒤 검사 간격(2초) + 유지 실행 시간만큼 늦을 수 있다. 느린 실행·실패에는 더 늦는다. 안내 줄의 base URL만 요청 `Host` 에 맞춘다. `Host` 가 `*.ts.net` 이면 `https://<Host 그대로>`, `--public-host` 이름이면 `https://<이름>[:<포트>]`, 루프백이면 기존 `http://127.0.0.1:<port>` 다. 디스크의 `<state_dir>/pins.md` 는 항상 루프백 base다. Host·Origin 검사는 다른 `GET` 과 같다 — §원격 에이전트 진입점 (`GET /pins.md`) |
-| `GET` | `/api/snippet?file=&lo=&hi=` | 원문 줄 스니펫(80줄 캡). `&levels=1` 이면 그 범위를 기준으로 한 범위 사다리도 준다(그림 문서에 대한 요청이면 `raw` 단계 하나. §그림 문서의 pick·핀). `&levels=1` 에 `&boxes=1` 을 함께 보내면 LaTeX 빌드가 찍는 문서의 단계마다 그 단계의 줄이 PDF에서 차지하는 영역 `boxes` 가 붙고, 답에 그 상자를 잰 빌드 `boxes_build` 가 붙는다. 상자는 **달라고 해야 온다** — 플래그가 없으면 서버가 재지 않고 `boxes_build` 도 없다(§줄 핀의 상자 (`boxes`)). `&text=1` 이면 범위가 80줄 이하일 때 번호 없는 원문 `text` 를 끝에 더한다. 제안 수정의 `base` 로 보낼 글이다(§제안 수정 (`suggest`)). 원고 트리 밖(점으로 시작하는 이름 아래와 원고 안에 둔 상태 폴더 포함, §요청 형식과 경계)이거나 범위가 틀리면 `400`. 보기 전용 문서면 `400` |
+| `GET` | `/api/snippet?file=&lo=&hi=` | 원문 줄 스니펫(80줄 캡). `&levels=1` 이면 그 범위를 기준으로 한 범위 사다리도 준다(그림 문서에 대한 요청이면 `raw` 단계 하나. §그림 문서의 pick·핀). `&levels=1` 에 `&boxes=1` 을 함께 보내면 LaTeX 빌드가 찍는 문서의 단계마다 그 단계의 줄이 PDF에서 차지하는 영역 `boxes` 가 붙고, 답에 그 상자를 잰 빌드 `boxes_build` 가 붙는다. 상자는 **달라고 해야 온다** — 플래그가 없으면 서버가 재지 않고 `boxes_build` 도 없다(§줄 핀의 상자 (`boxes`)). `&text=1` 이면 범위가 80줄 이하일 때 번호 없는 원문 `text` 를 더한다. 제안 수정의 `base` 로 보낼 글이다(§제안 수정 (`suggest`)). 답의 마지막 필드 `src_mtime` 은 이 줄들을 읽은 파일의 판이다(§고른 판 (`src_mtime`)). 원고 트리 밖(점으로 시작하는 이름 아래와 원고 안에 둔 상태 폴더 포함, §요청 형식과 경계)이거나 범위가 틀리면 `400`. 보기 전용 문서면 `400` |
 | `GET` | `/api/overlaps?file=&lo=&hi=` | 그 범위(저장 전 선택)와 열린 핀의 겹침 `{overlaps}`. 뷰어는 쓰지 않고(§겹친 핀과 덧붙이기), 에이전트 호환용으로 남긴다 |
 
 ### 핀 만들기와 상태 바꾸기
 
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
-| `POST` | `/api/pick` | 드래그 좌표를 원문 위치로 되짚는다. `score` 는 0~1 이고, 잴 낱말이 없으면(그림 위, 모두 흔한 낱말) `null` 이다. `levels` 의 단계마다 자기 범위의 `score` 가 있고, 답의 `score` 는 기본 단계의 값이다. 입력은 `page`, `x0`, `y0`, `x1`, `y1` 이다. 선택 `frac` 은 쪽 대비 비율 숫자 4개 목록 `[x, y, w, h]` 이고, 다른 모양이면 `400`. 선택 `pdf_build` 는 드래그할 때 화면의 빌드 id이며, 그 빌드의 PDF로 되짚는다. 그 빌드가 이미 지워졌으면 `200 {error, pdf_build_gone:true}`, 모양이 틀리면 `400`. 답의 줄 번호(`lo`·`hi`·`raw_lo`·`raw_hi`·`levels`)는 어느 빌드로 되짚었든 **지금 원문**의 줄이다. 그 빌드 뒤에 원고가 고쳐졌으면 서버가 SyncTeX의 범위를 지금 원문으로 옮기고, 드래그한 글이 원문에서 사라졌으면 `200 {error, reason:"no_source_here"}` 이거나 글자 경로의 답(`via:"text"`)이다. `warn` 의 낡은 PDF 문장은 옮긴 범위가 그대로 서 있지 않을 때만 붙는다([domain.md](domain.md) §낡은 PDF와 원고의 어긋남). 응답은 `{file, name, lo, hi, raw_lo, raw_hi, kind, via, score, warn, snippet, frac, levels, default_level, n_lines, quote, overlaps, pdf_build}`. `quote` 는 선택 영역 글자를 공백 정규화해 160자까지 자른 것이다(넘으면 159자 + `…`, 보기 전용 PDF 의 영역 글자와 같은 길이). 뷰어가 이 글자를 한 줄로 보이고 툴팁과 펼침에 전부 보이므로 그 줄의 가장 넓은 폭보다 길게 둔다([viewer.md](viewer.md) §패널 정리). `overlaps` 는 같은 파일의 열린 핀과의 겹침이다(§겹친 핀과 덧붙이기). 입력 오류는 `400`, 되짚기 실패는 `200 {error}`. `levels` 의 기본 단계 하나에는 그 범위가 PDF에서 차지하는 영역 `boxes` 가 붙는다(§줄 핀의 상자 (`boxes`)). `levels`·`via`·`score` 의 뜻은 [domain.md](domain.md) §범위 사다리와 §역변환이 두 경로인 이유. 그림 문서의 답은 §그림 문서의 pick·핀 |
-| `POST` | `/api/pin` | 새 핀 추가 → `{id}`. 같은 멱등 키(`idem`)를 가진 핀이 이미 있으면 아무것도 쓰지 않고 `{id, replay:true}` 다(§멱등 키 (`idem`)). 저장 필드 화이트리스트는 `file, name, page, lo, hi, raw_lo, raw_hi, kind, via, score, fill, rival, frac, note, scope, quote, pdf_build, el, suggest, verdict`. `el` 은 그림 문서에서만 저장한다(§그림 문서의 pick·핀). `suggest` 는 LaTeX·Markdown·텍스트 문서의 줄 핀만 받고, 저장하기 전에 원문과 대조한다(§제안 수정 (`suggest`)). `verdict` 는 그 문서가 선언한 판정 낱말 하나이고, 사람만 보낸다(§판정 핀 (`verdict`)). 선택으로 `kind_req`(§스레드 (답글)), `mentions`(힌트), `assignee`(담당, §@태그·사람·이벤트)를 받는다. `pdf_build` 를 안 보내면(에이전트 `curl`) 지금 빌드로 찍는다. Markdown·텍스트 문서는 `page`·`frac`·`pdf_build` 를 저장하지 않는다(§Markdown 문서의 핀, §텍스트 문서의 핀). 선택 `idem` 은 다시 보내도 핀이 하나만 생기게 하는 멱등 키다. 형식이 틀리면 다른 필드보다 먼저 `400 bad_idem` 이다. `{idem, replay_only: true}` 는 아무것도 만들지 않고 그 키의 핀이 있는지만 답한다(`200 {id, replay:true}` 또는 `409 idem_unknown`, §멱등 키 (`idem`)) |
+| `POST` | `/api/pick` | 드래그 좌표를 원문 위치로 되짚는다. `score` 는 0~1 이고, 잴 낱말이 없으면(그림 위, 모두 흔한 낱말) `null` 이다. `levels` 의 단계마다 자기 범위의 `score` 가 있고, 답의 `score` 는 기본 단계의 값이다. 입력은 `page`, `x0`, `y0`, `x1`, `y1` 이다. 선택 `frac` 은 쪽 대비 비율 숫자 4개 목록 `[x, y, w, h]` 이고, 다른 모양이면 `400`. 선택 `pdf_build` 는 드래그할 때 화면의 빌드 id이며, 그 빌드의 PDF로 되짚는다. 그 빌드가 이미 지워졌으면 `200 {error, pdf_build_gone:true}`, 모양이 틀리면 `400`. 답의 줄 번호(`lo`·`hi`·`raw_lo`·`raw_hi`·`levels`)는 어느 빌드로 되짚었든 **지금 원문**의 줄이다. 그 빌드 뒤에 원고가 고쳐졌으면 서버가 SyncTeX의 범위를 지금 원문으로 옮기고, 드래그한 글이 원문에서 사라졌으면 `200 {error, reason:"no_source_here"}` 이거나 글자 경로의 답(`via:"text"`)이다. `warn` 의 낡은 PDF 문장은 옮긴 범위가 그대로 서 있지 않을 때만 붙는다([domain.md](domain.md) §낡은 PDF와 원고의 어긋남). 응답은 `{file, name, lo, hi, raw_lo, raw_hi, kind, via, score, warn, snippet, frac, levels, default_level, n_lines, quote, overlaps, pdf_build, src_mtime}`. `src_mtime` 은 줄 번호를 센 파일의 판이고, 줄이 없는 영역 답에는 없다(§고른 판 (`src_mtime`)). `quote` 는 선택 영역 글자를 공백 정규화해 160자까지 자른 것이다(넘으면 159자 + `…`, 보기 전용 PDF 의 영역 글자와 같은 길이). 뷰어가 이 글자를 한 줄로 보이고 툴팁과 펼침에 전부 보이므로 그 줄의 가장 넓은 폭보다 길게 둔다([viewer.md](viewer.md) §패널 정리). `overlaps` 는 같은 파일의 열린 핀과의 겹침이다(§겹친 핀과 덧붙이기). 입력 오류는 `400`, 되짚기 실패는 `200 {error}`. `levels` 의 기본 단계 하나에는 그 범위가 PDF에서 차지하는 영역 `boxes` 가 붙는다(§줄 핀의 상자 (`boxes`)). `levels`·`via`·`score` 의 뜻은 [domain.md](domain.md) §범위 사다리와 §역변환이 두 경로인 이유. 그림 문서의 답은 §그림 문서의 pick·핀 |
+| `POST` | `/api/pin` | 새 핀 추가 → `{id}`. 선택 `src_mtime` 은 줄 번호를 센 파일의 판이다. 그 뒤에 파일이 바뀌었으면 고른 글이 옮겨 간 줄에 저장하고 `{id, moved:{lo,hi}}` 로 답하며, 그 글을 찾지 못하면 아무것도 쓰지 않고 `409 source_changed` 다(§고른 판 (`src_mtime`)). 같은 멱등 키(`idem`)를 가진 핀이 이미 있으면 아무것도 쓰지 않고 `{id, replay:true}` 다(§멱등 키 (`idem`)). 저장 필드 화이트리스트는 `file, name, page, lo, hi, raw_lo, raw_hi, kind, via, score, fill, rival, frac, note, scope, quote, pdf_build, el, suggest, verdict`. `el` 은 그림 문서에서만 저장한다(§그림 문서의 pick·핀). `suggest` 는 LaTeX·Markdown·텍스트 문서의 줄 핀만 받고, 저장하기 전에 원문과 대조한다(§제안 수정 (`suggest`)). `verdict` 는 그 문서가 선언한 판정 낱말 하나이고, 사람만 보낸다(§판정 핀 (`verdict`)). 선택으로 `kind_req`(§스레드 (답글)), `mentions`(힌트), `assignee`(담당, §@태그·사람·이벤트)를 받는다. `pdf_build` 를 안 보내면(에이전트 `curl`) 지금 빌드로 찍는다. Markdown·텍스트 문서는 `page`·`frac`·`pdf_build` 를 저장하지 않는다(§Markdown 문서의 핀, §텍스트 문서의 핀). 선택 `idem` 은 다시 보내도 핀이 하나만 생기게 하는 멱등 키다. 형식이 틀리면 다른 필드보다 먼저 `400 bad_idem` 이다. `{idem, replay_only: true}` 는 아무것도 만들지 않고 그 키의 핀이 있는지만 답한다(`200 {id, replay:true}` 또는 `409 idem_unknown`, §멱등 키 (`idem`)) |
 | `POST` | `/api/pins/{id}/edit` | 제자리 수정 — §핀 수정 (`/api/pins/{id}/edit`) |
 | `POST` | `/api/pins/{id}/close` | 핀 한 건을 닫는다(`done: true`, `closed_by`). 에이전트가 닫으면 검토 대기(`review: true`), 사람이 닫으면 완료다 — §검토 대기. 선택 본문 `{"reply", "ref", "changes", "review", "base_rev"}` — §닫을 때 사유 남기기. 레코드는 남는다. `<state_dir>/pins.md` 에서는 열린 표에서 빠지고 머리줄 건수로만 남는다(§pins.md 형식). 응답은 `{ok, pin, state, publication?}`. 그 id가 없으면 `200 {"ok": false, "pin": null}` 이다(reopen도 같다). **이미 닫힌 핀을 다시 닫으면 `{ok: true, pin}` 을 그대로 돌려주고 아무 필드도 바꾸지 않는다.** `rev` 도 그대로다(규칙은 [domain.md](domain.md) §전이에 딸린 규칙) |
 | `POST` | `/api/pins/{id}/reopen` | 닫은 핀을 되돌린다(`reopened_by`). `close_reply`·`close_ref`·`changes`·`review`·`confirmed_*` 가 있었으면 지운다. 다시 닫을 때 새로 남기기 위해서다. 선택 본문 `{"reason", "base_rev"}`을 받는다. `reason`은 스레드에 남고 `base_rev`가 달라졌으면 `409 conflict`로 답한다(§검토 대기). 성공 응답은 `{ok, pin, state}`다. 뷰어에는 [다시 열기] 버튼이 없고 사람의 답글이 규칙으로 다시 연다(§스레드 (답글)). 이 경로는 에이전트와 뷰어의 [완료] 되돌리기가 쓴다 |
@@ -580,6 +580,25 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 이 절의 거부(이 문서의 핀이 아님, 핀의 블록을 다시 읽지 못함·찾지 못함·사본에 쓰지 못함, 허용되지 않는 경로)는 안쪽 코드(`limn/revisions/scope.py`·`revisions/core.py`·`execution.py`)가 경우마다 한 값(`ScopeRefusal`)으로 돌려준다. 상태 코드·한국어 문구·`reason` 은 한 표 `SCOPE_REJECTIONS` 가 정한다(요청은 `revisions/answer.py`의 `revision_answer`, 빌드 상태는 워커가 비교 조립 모듈에서 받은 `revision_failure_text`). 문구는 계약이라 `test_revisions.ScopedErrorBodies` 가 본문을 그대로 고정한다. 커밋 전체 비교를 여러 핀과 `pin` 없는 요청이 함께 쓰기 때문이다.
 
+### 고른 판 (`src_mtime`)
+
+줄을 고른 때와 저장하는 때 사이에 원고가 바뀌면 같은 줄 번호가 다른 글을 가리킨다. 그래서 줄 번호를 주는 답은 그 번호를 센 파일의 판을 `src_mtime`(파일의 mtime, 초 단위 숫자)으로 함께 주고, 저장 요청은 그 값을 돌려보낸다. 서버는 그 판의 글이 지금 파일의 어느 줄에 있는지 찾아 거기에 저장한다.
+
+- **주는 답.** 줄이 있는 `POST /api/pick`(그림 문서의 스크립트 줄 포함)·`GET /api/snippet`·`GET /api/source` 다. 영역 답과 `{error}` 답에는 없다.
+- **받는 요청.** `POST /api/pin` 의 본문과 `/api/pins/{id}/edit` 의 `loc` 이다. 줄 위치(`lo`·`hi`)에만 뜻이 있고, 유한한 수가 아니면 `400 not_number` 다. `null` 은 보내지 않은 것과 같다. 핀 레코드에 적지 않으므로 핀을 읽는 어느 답에도 나오지 않는다.
+- **보내지 않았거나 지금 판과 같으면** 번호를 받은 그대로 쓴다. 답도 저장되는 레코드도 이 필드가 없는 요청과 같다.
+- **다른 판이면 글을 따라간다.** 서버가 그 판의 글을 가지고 있으면 저장된 핀을 따라가는 것과 같은 줄 diff로 `lo`..`hi` 의 글이 지금 선 자리를 찾는다([domain.md](domain.md) §고른 때부터 따라간다). `raw_lo`·`raw_hi` 도 같은 diff로 옮기고, 그 글만 찾지 못하면 옮긴 `lo`·`hi` 를 쓴다. 답에 `moved: {"lo": …, "hi": …}` 가 붙고 값은 저장한 줄이다. 판만 다르고 번호가 그대로여도 붙는다.
+- **글을 찾지 못하면 거절한다.** 고른 글이 지워졌거나, 같은 글이 여러 곳에 있어 어느 것인지 가릴 수 없거나, 서버가 그 판의 글을 가지고 있지 않으면 아무것도 쓰지 않고 번호도 쓰지 않은 채 `409` 다. 본문은 아래와 같고, `/edit` 이어도 `pin` 이 없다. 핀 자신은 바뀌지 않았기 때문이다. 받은 쪽은 자리를 다시 고른다.
+
+```json
+{"error": "원고가 바뀌어 고른 글을 찾지 못했습니다 — 자리를 다시 골라 주세요", "reason": "source_changed"}
+```
+
+- **서버가 가진 판.** 서버는 위 답으로 번호를 준 판의 글을 메모리에만 둔다. 파일마다 최근 16판이고, 한 판 4 Mi 글자와 모두 합쳐 32 Mi 글자를 넘지 않는다. 서버를 다시 시작하면 비므로, 그 앞의 번호는 파일이 그대로일 때만 저장된다. 같은 mtime 에 다른 글이 두 번 읽힌 판은 어느 글인지 알 수 없으므로, 그 mtime 이 지금 파일의 것이어도 `409 source_changed` 다.
+- **다른 검사와의 순서.** 이미 있는 멱등 키는 이 검사보다 먼저 `{id, replay:true}` 로 답한다. `/edit` 에서는 `done`·`conflict` 가 먼저다. 제안 수정의 `base` 는 옮긴 줄의 글과 견준다(§쓸 때의 원문 대조).
+
+에이전트가 `lo`·`hi` 만 스스로 세어 보내는 핀은 이 필드 없이 전과 같이 저장된다.
+
 ## 핀 수정 (`/api/pins/{id}/edit`)
 
 ```json
@@ -587,7 +606,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 ```
 
 - **`base_rev` 는 필수다.** 수정하려는 핀을 읽을 때 받은 `rev` 를 보낸다. 다르면 `409 {"error":"conflict","pin":<최신>}` 이고 아무것도 바뀌지 않는다. 다른 에이전트가 먼저 닫았거나 자동 줄 맞춤이 옮긴 핀을 옛 `lo`·`hi` 로 조용히 덮어쓰지 않기 위해서다. `409` 를 받으면 응답의 최신 `pin` 을 보고 다시 보낸다.
-- **위치를 통째로 바꿀 때는 `loc` 을 보낸다.** 모양은 `loc: {file, page, lo, hi, raw_lo, raw_hi, kind, via, score, fill, rival, frac, scope, quote, pdf_build, el}` 이고, 이것을 "위치 다시 잡기"라 부른다. 필수는 `file`·`lo`·`hi` 다. `loc` 에 없는 `page`·`frac` 은 기존 값을 둔다. Markdown 문서의 핀은 예외다. 보낸 값도 기존 값도 남지 않는다(§Markdown 문서의 핀). `kind` 가 없으면 `lines` 가 되고, 나머지 위치 필드는 지워진다. id, 메모, 작성자는 그대로다. `el` 은 위치 필드다. 그림 문서에서만 받고(다른 문서에서는 모르는 필드처럼 버린다), 다른 위치 필드처럼 `loc` 에 없으면 핀의 `el` 이 지워진다. `lo`·`hi` 만 고치는 편집은 `el` 을 둔다. 영역 핀과 줄 핀은 위치 다시 잡기로 서로 바뀌지 않는다(§그림 문서의 pick·핀).
+- **위치를 통째로 바꿀 때는 `loc` 을 보낸다.** 모양은 `loc: {file, page, lo, hi, raw_lo, raw_hi, kind, via, score, fill, rival, frac, scope, quote, pdf_build, el, src_mtime}` 이고, 이것을 "위치 다시 잡기"라 부른다. `src_mtime` 은 그 줄 번호를 센 판이고 저장하지 않는다. 그 판에서 옮겨 저장했으면 답에 `moved` 가 붙고, 고른 글을 찾지 못하면 `409 source_changed` 다(§고른 판 (`src_mtime`)). 필수는 `file`·`lo`·`hi` 다. `loc` 에 없는 `page`·`frac` 은 기존 값을 둔다. Markdown 문서의 핀은 예외다. 보낸 값도 기존 값도 남지 않는다(§Markdown 문서의 핀). `kind` 가 없으면 `lines` 가 되고, 나머지 위치 필드는 지워진다. id, 메모, 작성자는 그대로다. `el` 은 위치 필드다. 그림 문서에서만 받고(다른 문서에서는 모르는 필드처럼 버린다), 다른 위치 필드처럼 `loc` 에 없으면 핀의 `el` 이 지워진다. `lo`·`hi` 만 고치는 편집은 `el` 을 둔다. 영역 핀과 줄 핀은 위치 다시 잡기로 서로 바뀌지 않는다(§그림 문서의 pick·핀).
 - **`pdf_build` 는 `loc` 에 `frac` 이 있을 때만 바뀐다.** 이때 값은 `loc` 에 담긴 `pdf_build` 다. 뷰어는 여기에 pick 응답 값을 넣는다. 둘 다 없으면 지금 빌드다. 메모, `note_append`, `lo`·`hi` 만 고치는 편집은 `pdf_build` 를 건드리지 않는다.
 - **범위가 바뀌면 `anchor` 를 새로 뜨고 `stale`·`sync` 를 지운다.** 위치를 잃은(`stale`) 핀도 이 경로로 고친다.
 - **닫힌 핀은 메모만 고칠 수 있다.** 범위나 위치, 제안 수정(`suggest`)을 보내면 `409 {"error":"done"}` 이다.
@@ -627,7 +646,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 ### 쓸 때의 원문 대조
 
-`POST /api/pin` 과 `/edit` 은 저장하기 전에 `base` 가 지금 파일의 그 줄과 같은지 본다. `/edit` 은 같은 요청이 범위를 바꾸면(`lo`·`hi`, `loc`) 바뀐 범위로 본다. 다르면 아무것도 쓰지 않고 `409` 로 답한다. 작성자가 본 적 없는 글 위에 제안이 저장되지 않게 하려는 것이다. 출처: [ADR-0020 D2](../adr/0020-suggested-edit-pins.md#결정).
+`POST /api/pin` 과 `/edit` 은 저장하기 전에 `base` 가 지금 파일의 그 줄과 같은지 본다. `/edit` 은 같은 요청이 범위를 바꾸면(`lo`·`hi`, `loc`) 바뀐 범위로 본다. 위치에 `src_mtime` 이 있으면 지금 파일로 옮긴 줄과 견준다(§고른 판 (`src_mtime`)). 다르면 아무것도 쓰지 않고 `409` 로 답한다. 작성자가 본 적 없는 글 위에 제안이 저장되지 않게 하려는 것이다. 출처: [ADR-0020 D2](../adr/0020-suggested-edit-pins.md#결정).
 
 ```json
 {"error": "제안 수정의 base 가 지금 원문과 다릅니다 — 그사이 그 줄들이 바뀌었습니다. current 의 지금 글을 보고 다시 쓰세요.", "reason": "suggest_base_changed", "current": "<지금 그 줄들의 글>"}
@@ -1141,7 +1160,7 @@ LaTeX·Typst 원고의 줄 핀은 그 줄 범위가 PDF에서 차지하는 영�
 
 `kind:"figure"` 문서는 그림 저장소가 낸 PDF와 요소 지도(`limn-figure-map/1`)를 가져온 문서다. 핀은 그림을 그린 코드의 줄 핀이고, 선택 필드 `el` 로 어느 요소인지 적는다. 되짚는 규칙은 [domain.md](domain.md) §그림 문서의 요소 pick 에 있다.
 
-**pick.** 요청 형식은 원고와 같다. 그 빌드(`pdf_build`)의 지도로 줄을 찾으면 원고 pick 과 같은 키를 같은 순서로 주고(`page` 는 드래그한 쪽), 끝에 `el`·`path_names`(0.4.13+)·`fill`·`rival`(0.4.33+)을 이 순서로 더한다.
+**pick.** 요청 형식은 원고와 같다. 그 빌드(`pdf_build`)의 지도로 줄을 찾으면 원고 pick 과 같은 키를 같은 순서로 주고(`page` 는 드래그한 쪽), 끝에 `el`·`path_names`(0.4.13+)·`fill`·`rival`(0.4.33+)과 그 줄을 센 스크립트의 판 `src_mtime`(§고른 판 (`src_mtime`))을 이 순서로 더한다.
 
 | 필드 | 값 |
 | --- | --- |

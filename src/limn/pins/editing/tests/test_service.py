@@ -1,24 +1,37 @@
 """Editing service and HTTP behavior over real pin storage and explicit collaborators."""
 
+import json
+import os
+import unittest
+from pathlib import Path
+
+from hypothesis import given, settings, strategies as st
+
 from limn.pins import mentions
 from limn.pins.editing import service as add_edit
-from limn.pins.editing.rules import AddRequest, EditRequest, LinePlace, NoteTooLong, StaleEdit
+from limn.pins.editing.moved_rules import moved_place
+from limn.pins.editing.rules import AddRequest, EditRequest, LinePlace, NoteTooLong, SourceChanged, StaleEdit
 from limn.pins.editing.values import NOTE_MAX
 from limn.pins.lifecycle.rules import CloseRequest
+from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.lookup import followed_from
 from limn.pins.mentions import NoteTags
-from limn.pins.model import OpenPin, PinNotFound, parse_pin
+from limn.pins.model import LineSpan, OpenPin, PinNotFound, parse_pin
 from limn.pins.thread import pin_reopened_in_round
+from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
 
 from helpers import (
+    TEX,
     Base,
     add_pin,
     edit_pin,
+    fresh_runtime,
     ps,
     record_of,
 )
-from helpers_access import ALICE_ACTOR, BOB_ACTOR
+from helpers_access import ALICE_ACTOR, BOB_ACTOR, AccessBase
 from helpers_authority import post_authority
 from helpers_pin_service import STAMP, ServiceBase
 
@@ -276,3 +289,291 @@ class PinKindAndThread(Base):
         )
         p = record_of(edit_pin(pid, {"kind_req": "fix", "base_rev": self.pin(pid)["rev"]}, dict(self.S)))
         self.assertEqual(p["kind_req"], "fix")
+
+
+class SavedOnTheLinesPicked(AccessBase):
+    """A pin whose request says which version of the file its lines were counted in (src_mtime) is saved on the text
+    that was picked, wherever the manuscript has it by then, or not at all. Driven over HTTP the way a client is: the
+    version comes from the snippet that showed the lines."""
+
+    PARAGRAPH = TEX.splitlines()[3:5]  # lines 4-5
+    BODY = TEX.splitlines()[7:9]  # lines 8-9
+
+    def lines(self):
+        """main.tex's lines now."""
+        return self.main.read_text(encoding="utf-8").splitlines()
+
+    def rewrite(self, *lines):
+        """Save the manuscript with these lines, a second later than it was."""
+        later = self.main.stat().st_mtime + 1
+        self.main.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.utime(self.main, (later, later))
+
+    def shown(self, lo, hi):
+        """The version of the file in which GET /api/snippet shows lines lo..hi: its src_mtime."""
+        code, answer = self.call("GET", "/api/snippet?file=main.tex&lo=%d&hi=%d" % (lo, hi))
+        self.assertEqual(code, 200, answer)
+        return answer["src_mtime"]
+
+    def body(self, lo, hi, **extra):
+        """A POST /api/pin body for lines lo..hi of main.tex."""
+        return {"file": str(self.main), "lo": lo, "hi": hi, "page": 1, "note": "n", **extra}
+
+    def saved(self, body):
+        """POST /api/pin -> (the answer, the stored record); fails the test unless it is a 200."""
+        code, answer = self.call("POST", "/api/pin", body)
+        self.assertEqual(code, 200, answer)
+        return answer, self.pin(answer["id"])
+
+    def state_files(self):
+        """Every file of the state folder with its bytes."""
+        root = Path(self.tmp.name).resolve() / "state"
+        return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+    def assert_not_saved(self, body):
+        """POST /api/pin is 409 source_changed with the sentence a person reads, and no state file changed."""
+        before = self.state_files()
+        code, answer = self.call("POST", "/api/pin", body)
+        self.assertEqual((code, answer.get("reason")), (409, "source_changed"), answer)
+        self.assertEqual(answer["error"], "원고가 바뀌어 고른 글을 찾지 못했습니다 — 자리를 다시 골라 주세요")
+        self.assertEqual(self.state_files(), before)
+
+    def test_lines_added_above_since_the_pick_move_the_pin_with_its_text(self):
+        """Five lines added above the picked paragraph before the save: the pin is on the paragraph, the answer says
+        where, and the dragged lines moved with it."""
+        version = self.shown(8, 9)
+        self.rewrite("% new", "% new", "% new", "% new", "% new", *self.lines())
+        answer, pin = self.saved(self.body(8, 9, raw_lo=9, raw_hi=9, src_mtime=version))
+        self.assertEqual(answer, {"id": pin["id"], "moved": {"lo": 13, "hi": 14}})
+        self.assertEqual((pin["lo"], pin["hi"], pin["raw_lo"], pin["raw_hi"]), (13, 14, 14, 14))
+        self.assertEqual(self.lines()[pin["lo"] - 1 : pin["hi"]], self.BODY)
+        self.assertEqual(pin["anchor"]["head"], self.BODY[0])
+
+    def test_lines_removed_above_since_the_pick_move_the_pin_with_its_text(self):
+        """The first paragraph removed before the save: the pin on the second one moves up with it."""
+        version = self.shown(8, 9)
+        self.rewrite(*self.lines()[:3], *self.lines()[6:])
+        answer, pin = self.saved(self.body(8, 9, src_mtime=version))
+        self.assertEqual(answer["moved"], {"lo": 5, "hi": 6})
+        self.assertEqual(self.lines()[pin["lo"] - 1 : pin["hi"]], self.BODY)
+
+    def test_an_edit_that_leaves_the_numbers_alone_is_answered_with_them(self):
+        """A line added below the range is another version too: moved is there and names the lines that were sent."""
+        version = self.shown(4, 5)
+        self.rewrite(*self.lines(), "% the end")
+        answer, pin = self.saved(self.body(4, 5, src_mtime=version))
+        self.assertEqual((answer["moved"], pin["lo"], pin["hi"]), ({"lo": 4, "hi": 5}, 4, 5))
+
+    def test_a_pick_near_the_end_is_followed_into_a_shorter_file(self):
+        """The numbers are of a longer file than the one there now: they are followed, not refused as out of range."""
+        version = self.shown(19, 19)
+        tail = self.lines()[18]
+        self.rewrite(*self.lines()[7:])
+        answer, pin = self.saved(self.body(19, 19, src_mtime=version))
+        self.assertEqual((answer["moved"], self.lines()[pin["lo"] - 1]), ({"lo": 12, "hi": 12}, tail))
+
+    def test_an_edit_between_the_drag_and_the_edge_of_the_range_leaves_the_drag_on_its_own_line(self):
+        """The person dragged line 9 and kept rung 4-9; a line added at 6 widens the range and moves the drag by one.
+        When the dragged line itself is gone, the drag becomes the range."""
+        version = self.shown(4, 9)
+        self.rewrite(*self.lines()[:5], "% between", *self.lines()[5:])
+        _, pin = self.saved(self.body(4, 9, raw_lo=9, raw_hi=9, src_mtime=version))
+        self.assertEqual([pin[key] for key in ("lo", "hi", "raw_lo", "raw_hi")], [4, 10, 10, 10])
+        version = self.shown(4, 10)
+        self.rewrite(*[line for line in self.lines() if line != self.BODY[0]])
+        _, pin = self.saved(self.body(4, 10, raw_lo=9, raw_hi=9, src_mtime=version))
+        self.assertEqual([pin[key] for key in ("lo", "hi", "raw_lo", "raw_hi")], [4, 9, 4, 9])
+
+    def test_text_that_is_gone_or_rewritten_saves_nothing(self):
+        """The picked paragraph removed, or replaced by other sentences: 409 source_changed, and no pin, id or
+        re-sync is written."""
+        for label, instead in (("removed", []), ("rewritten", ["Another sentence altogether.", "And one more."])):
+            with self.subTest(label=label):
+                self.rewrite(*TEX.splitlines())
+                version = self.shown(4, 5)
+                self.rewrite("% above", *self.lines()[:3], *instead, *self.lines()[5:])
+                self.assert_not_saved(self.body(4, 5, src_mtime=version))
+
+    def test_a_version_the_server_does_not_have_saves_nothing(self):
+        """A version no answer gave, one pushed out by many later ones, and one from before a restart cannot be
+        followed: 409, although the numbers are inside the file."""
+        self.shown(4, 5)
+        self.assert_not_saved(self.body(4, 5, src_mtime=12.5))
+        first = self.shown(4, 5)
+        for i in range(SyncedCopies.COUNTED_VERSIONS):
+            self.rewrite("% edit " + str(i), *self.lines())
+            self.shown(4, 5)
+        self.assert_not_saved(self.body(4, 5, src_mtime=first))
+        version = self.shown(4, 5)
+        self.rewrite("% above", *self.lines())
+        fresh_runtime()
+        self.assert_not_saved(self.body(4, 5, src_mtime=version))
+
+    def test_a_restart_does_not_refuse_a_pick_of_the_file_as_it_is(self):
+        """After a restart the unchanged file needs no kept version: the save goes through as before."""
+        version = self.shown(4, 5)
+        fresh_runtime()
+        answer, _ = self.saved(self.body(4, 5, src_mtime=version))
+        self.assertEqual(list(answer), ["id"])
+
+    def test_two_texts_in_one_clock_tick_save_nothing(self):
+        """The manuscript written twice under one mtime: the version names either text, so the save is 409."""
+        version = self.shown(4, 5)
+        self.rewrite("% above", *self.lines())
+        os.utime(self.main, (version, version))
+        self.assert_not_saved(self.body(4, 5, src_mtime=version))
+
+    def test_without_the_version_or_with_the_current_one_nothing_differs(self):
+        """A request that names no version, null for it, or the version the file has is answered and stored alike,
+        byte for byte, and the record never holds the version."""
+        version = self.shown(4, 5)
+        seen = []
+        for extra in ({}, {"src_mtime": None}, {"src_mtime": version}):
+            with self.subTest(extra=extra):
+                answer, pin = self.saved(self.body(4, 5, raw_lo=4, raw_hi=4, **extra))
+                self.assertEqual(list(answer), ["id"])
+                self.assertNotIn("src_mtime", pin)
+                seen.append(json.dumps({**pin, "id": 0, "at": ""}))
+        self.assertEqual(seen, [seen[0]] * 3)
+
+    def test_without_the_version_a_changed_file_is_taken_by_its_numbers(self):
+        """An agent that names no version gets the lines it sent on the file as it is, as always."""
+        self.rewrite("% above", *self.lines())
+        answer, pin = self.saved(self.body(4, 5))
+        self.assertEqual((list(answer), pin["lo"], pin["hi"]), (["id"], 4, 5))
+
+    def test_a_version_that_is_no_finite_number_is_refused(self):
+        """A string, a boolean, a list and a number too large for a float: 400 not_number, on a new pin and on a
+        re-placement. (NaN and Infinity are no JSON, and are refused with the body.)"""
+        pid = self.add()
+        for value in ("1.5", True, [1], 10**400):
+            with self.subTest(value=value):
+                code, answer = self.call("POST", "/api/pin", self.body(4, 5, src_mtime=value))
+                self.assertEqual((code, answer["reason"]), (400, "not_number"))
+                loc = {"file": str(self.main), "lo": 4, "hi": 5, "page": 1, "src_mtime": value}
+                code, answer = self.call("POST", "/api/pins/%d/edit" % pid, {"base_rev": 0, "loc": loc})
+                self.assertEqual((code, answer["reason"]), (400, "not_number"))
+
+    def test_a_range_no_version_can_have_is_still_refused_as_one(self):
+        """hi before lo, or a line 0, is 400 range_outside_file whichever version it is said to be counted in; so is a
+        range past the end of the version the file has."""
+        version = self.shown(4, 5)
+        for lo, hi, counted in ((5, 4, 12.5), (0, 1, 12.5), (4, 999, version)):
+            with self.subTest(lo=lo, hi=hi):
+                code, answer = self.call("POST", "/api/pin", self.body(lo, hi, src_mtime=counted))
+                self.assertEqual((code, answer["reason"]), (400, "range_outside_file"))
+
+    def test_a_suggestion_is_compared_with_the_lines_the_pin_moved_to(self):
+        """A suggested edit written on the picked text is saved with the moved pin; one whose text was edited inside
+        is told the text now, on the lines the pin would have."""
+        version = self.shown(8, 9)
+        suggest = {"base": "\n".join(self.BODY), "text": "Body."}
+        self.rewrite("% above", *self.lines())
+        answer, pin = self.saved(self.body(8, 9, src_mtime=version, suggest=suggest))
+        self.assertEqual((answer["moved"], pin["suggest"]["base"]), ({"lo": 9, "hi": 10}, suggest["base"]))
+        version = self.shown(9, 10)
+        self.rewrite("% above", *[line.replace("gammaunique", "gammaedited") for line in self.lines()])
+        code, answer = self.call("POST", "/api/pin", self.body(9, 10, src_mtime=version, suggest=suggest))
+        self.assertEqual((code, answer["reason"]), (409, "suggest_base_changed"))
+        self.assertEqual(answer["current"], "\n".join(self.BODY).replace("gammaunique", "gammaedited"))
+
+    def test_a_repeated_save_is_answered_with_its_pin_whatever_happened_to_the_text(self):
+        """The answer of a keyed save was lost and the paragraph was removed since: the repeat is the pin that was
+        saved, not a refusal. Another key is refused."""
+        body = self.body(4, 5, src_mtime=self.shown(4, 5))
+        first, _ = self.saved({**body, "idem": "q-0123456789abcdef"})
+        self.rewrite(*self.lines()[:3], *self.lines()[5:])
+        again, _ = self.saved({**body, "idem": "q-0123456789abcdef"})
+        self.assertEqual(again, {"id": first["id"], "replay": True})
+        self.assert_not_saved({**body, "idem": "q-fedcba9876543210"})
+
+    def test_lines_counted_in_a_drawn_source_are_followed_too(self):
+        """A Markdown document's lines are counted by GET /api/source: its src_mtime follows them the same way."""
+        plan = self.src / "plan.md"
+        plan.write_text("# Plan\n\nThe paragraph.\n", encoding="utf-8")
+        doc = Doc("plan", "Plan", "markdown", self.src, plan, paths=ps.APP.C.paths)
+        ps.APP.set_docs([ps.APP.docs[0], doc])
+        code, source = self.call("GET", "/api/source?doc=plan")
+        self.assertEqual(code, 200, source)
+        plan.write_text("# Plan\n\nBefore it.\n\nThe paragraph.\n", encoding="utf-8")
+        os.utime(plan, (source["src_mtime"] + 1, source["src_mtime"] + 1))
+        body = {"file": str(plan), "lo": 3, "hi": 3, "note": "n", "src_mtime": source["src_mtime"]}
+        code, answer = self.call("POST", "/api/pin?doc=plan", body)
+        self.assertEqual((code, answer.get("moved")), (200, {"lo": 5, "hi": 5}), answer)
+
+    def replace_place(self, pid, base_rev, lo, hi, **loc):
+        """Pick pin pid's place again on lines lo..hi -> (status, answer)."""
+        return self.call(
+            "POST",
+            "/api/pins/%d/edit" % pid,
+            {"base_rev": base_rev, "loc": {"file": str(self.main), "lo": lo, "hi": hi, "page": 1, **loc}},
+        )
+
+    def test_a_place_picked_again_is_saved_on_the_text_picked(self):
+        """The same rule for a pin's place picked again: moved with its text and answered, anchored there. The edit is
+        below the pin's old lines, which a re-sync would otherwise have moved, and that is a changed pin."""
+        pid = self.add(4, 5)
+        version = self.shown(8, 9)
+        self.rewrite(*self.lines()[:6], "% between", "% between", *self.lines()[6:])
+        code, answer = self.replace_place(pid, 0, 8, 9, src_mtime=version)
+        self.assertEqual((code, answer.get("moved")), (200, {"lo": 10, "hi": 11}), answer)
+        pin = self.pin(pid)
+        self.assertEqual((pin["lo"], pin["hi"], pin["anchor"]["head"]), (10, 11, self.BODY[0]))
+        self.assertNotIn("src_mtime", pin)
+
+    def test_a_place_picked_again_whose_text_is_gone_leaves_the_pin_alone(self):
+        """409 source_changed without a pin, and the pin keeps its place and rev; a pin somebody closed or changed is
+        answered as that first."""
+        pid = self.add(4, 5)
+        version = self.shown(8, 9)
+        self.rewrite(*self.lines()[:7], *self.lines()[9:])
+        code, answer = self.replace_place(pid, 0, 8, 9, src_mtime=version)
+        self.assertEqual((code, answer["reason"]), (409, "source_changed"), answer)
+        self.assertNotIn("pin", answer)
+        pin = self.pin(pid)
+        self.assertEqual((pin["lo"], pin["hi"], pin["anchor"]["head"]), (4, 5, self.PARAGRAPH[0]))
+        self.assertEqual(pin["rev"], 0)
+        self.assertNotIn("edited_at", pin)
+        code, answer = self.replace_place(pid, 7, 8, 9, src_mtime=version)
+        self.assertEqual((code, answer["reason"]), (409, "conflict"), answer)
+
+    def test_a_place_picked_again_without_the_version_answers_as_before(self):
+        """No version, or the one the file has: the answer is ok and pin alone."""
+        pid = self.add(4, 5)
+        for rev, extra in enumerate(({}, {"src_mtime": self.shown(8, 9)})):
+            with self.subTest(extra=extra):
+                code, answer = self.replace_place(pid, rev, 8 + rev, 9, **extra)
+                self.assertEqual((code, list(answer)), (200, ["ok", "pin"]), answer)
+
+
+# A manuscript of few distinct lines, blanks and copies among them: where a line diff has the most to confuse.
+_LINES = st.lists(st.sampled_from(["", "a", "b", "c", "\\end{x}", "% note"]), max_size=6)
+
+
+class FollowedText(unittest.TestCase):
+    """moved_place over followed_from, the two lines of the file apart by an edit outside the picked range."""
+
+    @given(_LINES, _LINES.filter(bool), _LINES, _LINES, _LINES)
+    @settings(max_examples=600, deadline=None)
+    def test_an_edit_outside_the_range_never_moves_the_pin_to_other_text(self, above, picked, below, above2, below2):
+        """Whatever was added or removed above and below the picked lines, the place now reads as what was picked, or
+        there is no place: never other lines."""
+        counted, now = above + picked + below, above2 + picked + below2
+        lo, hi = len(above) + 1, len(above) + len(picked)
+        fields = {"file": "/ms/main.tex", "name": "main.tex", "lo": lo, "hi": hi, "page": 1, "raw_lo": lo, "raw_hi": hi}
+        place = LinePlace(fields, frozenset({"file", "lo", "hi"}), counted_in=1.0)
+        moved = moved_place(place, followed_from(counted, now))
+        if not isinstance(moved, SourceChanged):
+            self.assertEqual(now[moved.lo - 1 : moved.hi], picked)
+            self.assertEqual((moved.fields["raw_lo"], moved.fields["raw_hi"]), (moved.lo, moved.hi))
+
+    @given(st.integers(0, 6), st.integers(0, 6), st.integers(0, 6), st.integers(1, 4))
+    def test_text_that_stands_once_is_always_found(self, above, above2, below2, size):
+        """Distinct lines moved by any number of lines added or removed around them are followed, never given up."""
+        picked = ["picked %d" % i for i in range(size)]
+        counted = ["old %d" % i for i in range(above)] + picked
+        now = ["new %d" % i for i in range(above2)] + picked + ["below %d" % i for i in range(below2)]
+        self.assertEqual(
+            followed_from(counted, now)(LineSpan("main.tex", above + 1, above + size)),
+            LineSpan("main.tex", above2 + 1, above2 + size),
+        )
