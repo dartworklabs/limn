@@ -515,7 +515,10 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
 @media (pointer:coarse){
   /* The sheet's tool bar stays --control-h (28px, set below for every pointer): the row itself drags the sheet, so the
      controls are drawn small and only their hit areas reach 44px (docs/handbook/viewer.md §패널 폭과 시트 높이). */
-  body.lay-narrow #bar1 :is(button,#sheet-grip){position:relative;min-height:0;overflow:clip;overflow-clip-margin:var(--space-2)}   /* the label still ellipsizes; the hit area below is not clipped */
+  body.lay-narrow #bar1 :is(button,#sheet-grip){position:relative;min-height:0;overflow-x:clip;overflow-y:visible;overflow-clip-margin:var(--space-2)}   /* the label still ellipsizes; the hit area below is not clipped */
+  /* ^ sideways only: WebKit does not know overflow-clip-margin, and clipped at the box it kept 28px of the 44px hit area
+     and half of the pin button's count. That count stands past the button's right edge too, so this button clips nothing. */
+  body.lay-narrow #bar1 #btn-side{overflow:visible}
   /* The bar's hit areas are placed without a transform, centred by their offsets: a hit test rounds a transformed box to whole
      pixels, so where a box edge falls between pixels (a word's width, a centred column at an odd window width) a 44px hit
      answered 43 - in Firefox [⬚] at 330 and 331px and the grabber at 331. An offset box is tested at its own edges. */
@@ -902,6 +905,11 @@ body #more[data-zoom-only] .more-head>button{width:var(--hit);padding:0}
   content:'';position:absolute;pointer-events:none;z-index:-1;inset:0;margin:auto;
   width:var(--face-width,var(--tool-face));height:var(--tool-face);border-radius:var(--radius);background:var(--face-fill,transparent)}
 #bar1 :is(#btn-actual,#btn-select),body.lay-narrow:not(.md-surface,.revision-open) #btn-more{--face-width:100%}
+/* The manuscript is newer than the PDF: [PDF 재빌드] is the panel's default action. The face carries the fill that
+   .btn-default would give the button, whose own background is transparent here; its white icon needs it. */
+#bar1 #btn-rebuild.btn-default{--face-fill:var(--primary)}
+#bar1 #btn-rebuild.btn-default:where(:not(:disabled,[aria-disabled="true"])):is(:hover,:active){
+  --face-fill:color-mix(in srgb,var(--primary) 88%,var(--background))}
 @media (hover:hover){
   :is(#doc-nav,#bar1) button:where(:not(:disabled,[aria-disabled="true"])):hover{--face-fill:var(--accent)}
   body:is(.lay-narrow,.band-short) #bar1 #btn-select:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent}
