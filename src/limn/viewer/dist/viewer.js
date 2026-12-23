@@ -41532,18 +41532,24 @@ async function pick(region, downhill) {
   } catch (error) {
     if (seq !== PICKSEQ) return;
     setBusy(false);
-    if (!repick) {
-      setComposePicking(false);
-      clearPendingSave();
-    }
+    if (!repick) clearPendingSave();
     // The server could not be reached (a refusal carries a status): the drag is not lost. Its box stays and the
     // composer opens on a selection with no lines, which [핀 저장] keeps in the queue until the connection is back
-    // (offline/flow.ts).
+    // (offline/flow.ts). The pick goes on until that selection stands, and offlinePick ends it: with neither a pick
+    // nor a selection the note popover closes (drawSelectionPopover), and a folded sheet leaves no other field to
+    // write in. A save pressed while the server was still being asked is cancelled above, like any failed pick's; one
+    // pressed from here on waits for the selection.
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
       await composerQueue().pick(region);
-      if (seq === PICKSEQ && downhill !== undefined) void recoverSelectionTranslation(region, downhill);
+      if (seq !== PICKSEQ) return;
+      if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
+      if (COMPOSE.pendingSave) {
+        clearPendingSave();
+        savePin();
+      }
       return;
     }
+    if (!repick) setComposePicking(false);
     if (repick) {
       bannerRepick();
     } else {

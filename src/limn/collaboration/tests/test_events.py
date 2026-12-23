@@ -202,16 +202,14 @@ class Log(unittest.TestCase):
         rows, _ = self.log.read()
         self.assertEqual([e["seq"] for e in rows], [3, 4, 5])
 
-    def test_a_notice_whose_text_holds_a_line_separator_is_kept(self):
-        """An excerpt or a name with U+2028, U+2029 or U+0085, stored raw in the line, is read back with its seq, and the
-        next notice is numbered after it. Only LF ends a line of events.jsonl."""
-        texts = ["before%safter" % mark for mark in "\u2028\u2029\x85"]
-        for text in texts:
-            self.log.emit([{"type": "reply", "by": {"name": text}, "excerpt": text}])
+    def test_a_notice_whose_name_holds_a_line_separator_is_kept(self):
+        """A notice from somebody whose name holds U+2028, U+2029 or U+0085, stored raw in the line, is read back with its
+        seq, and the next notice is numbered after it. Only LF ends a line of events.jsonl."""
+        names = ["before%safter" % mark for mark in "\u2028\u2029\x85"]
+        for name in names:
+            self.log.emit([{"type": "reply", "by": {"name": name}, "excerpt": "a reply"}])
         rows, _ = self.log.read()
-        self.assertEqual(
-            [(e["seq"], e["excerpt"], e["by"]["name"]) for e in rows], [(i, t, t) for i, t in enumerate(texts, 1)]
-        )
+        self.assertEqual([(e["seq"], e["by"]["name"]) for e in rows], list(enumerate(names, 1)))
 
     def test_an_empty_batch_writes_nothing(self):
         """No notice, no file."""

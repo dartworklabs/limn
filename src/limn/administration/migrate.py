@@ -62,10 +62,16 @@ def emit(key: str, val: str) -> str:
     return "%s=%s" % (key, val)
 
 
+def config_lines(text: str) -> list[str]:
+    """The lines of a config's text as instances.sh reads them: they end at LF, and a final LF starts no line of its
+    own. str.splitlines() would also end one inside a value, at U+2028 for example."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 def parse(text: str) -> dict[str, str]:
     """KEY -> value. A repeated key keeps its last value (same rule as systemd and instances.sh)."""
     vals: dict[str, str] = {}
-    for ln in text.splitlines():
+    for ln in config_lines(text):
         m = KEY_RE.match(ln.rstrip("\r"))
         if m:
             vals[m.group(1)] = unquote(m.group(2))
@@ -82,7 +88,7 @@ def render(name: str, text: str, state_dir: str, had_state: bool) -> str:
         % (NEW, name, date.today().isoformat()),
         HEADER_2,
     ]
-    for ln in text.splitlines():
+    for ln in config_lines(text):
         s = ln.rstrip("\r")
         if s.lstrip().startswith("#"):
             if not OLD_WORD_RE.search(s) and s.strip() != HEADER_2:
@@ -100,7 +106,7 @@ def set_state(text: str, state_dir: str) -> str:
     Other lines are kept; the result ends in one newline."""
     out: list[str] = []
     done = False
-    for ln in text.splitlines():
+    for ln in config_lines(text):
         m = KEY_RE.match(ln)
         if m and m.group(1) == "STATE_DIR":
             out.append(emit("STATE_DIR", state_dir))

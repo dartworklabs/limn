@@ -340,6 +340,28 @@ def test_the_line_ending_a_display_goes_when_the_drag_printed_text_beside_it():
     assert mapping.drop_closing_lines([], {}, picture, 4, 6) == (6, 6)
 
 
+def test_a_picture_of_symbols_stays_when_the_drag_reaches_the_table_below_it():
+    """A drag on a picture whose nodes print only symbols, reaching the table under it, comes back with the picture's
+    lines and the table's. The table's \\end line does not make the drag the table's: the pin stays on the picture."""
+    lines = [
+        "\\begin{figure}[h]",
+        "\\begin{tikzpicture}",
+        "\\node at (0.0,0) {$\\delta$};",
+        "\\node at (1.1,0) {$\\sigma$};",
+        "\\end{tikzpicture}",
+        "\\end{figure}",
+        "",
+        "\\begin{table}[h]",
+        "\\begin{tabular}{lr}",
+        "Unshady & 90.011 \\\\",
+        "\\end{tabular}",
+        "\\end{table}",
+    ]
+    t = mapping.trace_range([], lines, (3, 12), ENVS, {})
+    assert t is not None
+    assert (t.lo, t.hi) == (1, 6)
+
+
 def test_a_line_of_the_body_stands_for_it_before_its_end_line_does():
     """Where SyncTeX names a line of the display or table itself, that line is the drag's: the \\end line and the text
     around it go, and the pin stays on the row."""
