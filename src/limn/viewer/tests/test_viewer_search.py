@@ -343,6 +343,63 @@ class SearchLogic(unittest.TestCase):
             ],
         )
 
+    def test_a_line_jumping_back_before_its_piece_is_cut_there(self):
+        """The lineno package writes a line's number after the line's text, in the margin to its left: an item that
+        ends before the piece began starts a piece of its own, so the text keeps running left to right. An item that
+        steps back but ends inside the piece stays in it: an accent over the letter before it, a letter wider than the
+        accent TeX wrote first, and such a letter at the start of a line, which begins left of its accent."""
+
+        def item(text, x, width, eol=False):
+            return {"str": text, "transform": [10, 0, 0, 10, x, 700], "width": width, "hasEOL": eol}
+
+        items = [item("tide height", 72, 55), item("297", 50, 15, True)]
+        items += [item("re", 72, 10), item("'", 80, 3), item("sume", 82, 20, True)]
+        items += [item("of ", 260, 10), item("^", 270.3, 4.98), item("A", 267.7, 7.47, True)]
+        items += [item("`", 134.7, 4.98), item("Ecole", 133.8, 30, True)]
+        js = fns("searchFold", "searchLines") + (
+            "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));" % json.dumps(items)
+        )
+        self.assertEqual(
+            node_json(self, js),
+            [
+                ["tide height", False, 72],
+                ["297", False, 50],
+                ["re'sume", True, 72],
+                ["of ^a", True, 260],
+                ["`ecole", True, 133.8],
+            ],
+        )
+
+    def test_a_line_holding_right_to_left_text_is_cut_only_at_a_wide_jump_back(self):
+        """LuaLaTeX sets Hebrew and Arabic as one item a word or a kern, each left of the last, so a cut at every jump
+        back would take a word apart. Where a line holds an rtl item, a jump back is a cut only when it is wider than the
+        font, as a jump ahead is. PDF.js calls the digits and the full stop in Hebrew text ltr, and a stretched word space
+        comes close to the font's size: neither is a cut. A number further out in the margin than that is one, after an
+        English line that holds a Hebrew word too."""
+
+        def item(text, x, width, direction="ltr", eol=False):
+            transform = [10, 0, 0, 10, x, 700]
+            return {"str": text, "dir": direction, "transform": transform, "width": width, "hasEOL": eol}
+
+        reads = "\u05e7\u05d5\u05e8\u05d0"
+        items = [item(reads[:3], 387.5, 14, "rtl"), item(reads[3:], 381.9, 5, "rtl")]
+        items += [item("12", 362, 10), item(".", 358, 2.5), item("5", 342.9, 5, eol=True)]
+        items += [item("the word ", 72, 40), item(reads[:2], 125, 10, "rtl"), item(reads[2:], 115, 9, "rtl")]
+        items += [item(" stands", 135, 30), item("7", 57, 5, eol=True)]
+        js = fns("searchFold", "searchLines") + (
+            "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));" % json.dumps(items)
+        )
+        self.assertEqual(
+            node_json(self, js),
+            [
+                [reads + "12.", False, 358],
+                ["5", False, 342.9],
+                ["the word ", False, 72],
+                [reads + " stands", False, 115],
+                ["7", False, 57],
+            ],
+        )
+
     def found(self, lines, queries):
         """What each query finds in a page of these lines: each line is its text - a full line of a 12pt paragraph at
         x 72-500, each 14pt below the one before - or (text, x0, x1, baseline y[, size, plain]) standing there. The hits
