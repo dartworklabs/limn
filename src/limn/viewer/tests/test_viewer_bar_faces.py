@@ -1,4 +1,4 @@
-"""What the tool bar's buttons draw and answer, in each bundled engine (docs/handbook/viewer.md §도구 줄 높이).
+"""What the tool bar's buttons draw and answer, in each bundled engine (docs/handbook/viewer.md §패널 정리).
 
 Two of its rules met another rule and lost: the bar gives every icon button a transparent box with a face drawn in ::before,
 so the default action's fill was gone while its white icon stayed (white on white once the manuscript was newer than the
