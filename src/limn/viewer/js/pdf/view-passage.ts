@@ -13,6 +13,8 @@ interface PassageLine {
   glyph: (index: number) => number[];
 }
 type PassageRun = { line: PassageLine; first: number; last: number };
+// The widest first-line or list indent in em, as searchJoin's.
+const PARAGRAPH_INDENT = 2.5;
 const passagePages = new WeakMap<SearchPage, (PassageLine | null)[]>();
 
 // Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
@@ -151,20 +153,34 @@ function passageTextAt(page: SearchPage, x: number, y: number) {
   return !!passagePoint(page, x, y);
 }
 
+// Whether two whole lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last
+// line and the next one's indented first line share no other edge or centre, and may not even overlap. A line in
+// pieces is a table's row, whose cells need their own alignment.
+function sameMargin(page: SearchPage, one: PassageLine, other: PassageLine) {
+  return (
+    page.lines[one.index].plain &&
+    page.lines[other.index].plain &&
+    (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
+      Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
+  );
+}
+
 // PDF.js may emit each row's neighbouring cells before returning to the same column. Search
-// deliberately breaks there. For a directed drag require comparable type, a shared alignment
-// and a single line pitch. This also handles centred and right-aligned table entries.
+// deliberately breaks there. For a directed drag require comparable type, a single line pitch, and a shared
+// alignment or a paragraph's indent. This also handles centred and right-aligned table entries.
 function neighbouringRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
   const [x, , span] = previous.bounds,
     [left, , width] = next.bounds;
-  if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
-  if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
-    return true;
+  const apart = Math.min(x + span, left + width) <= Math.max(x, left),
+    following = previous.index + 1 === next.index;
+  if (!apart && following && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD) return true;
   const aspect = page.w / page.h;
   const pitch = next.centre - previous.centre,
     fontSize = Math.max(previous.fontSize, next.fontSize);
   if (Math.min(previous.fontSize, next.fontSize) < fontSize * 0.8 || pitch < fontSize * 0.65 || pitch > fontSize * 2.25)
     return false;
+  if (following && sameMargin(page, previous, next)) return true;
+  if (apart) return false;
   return [0, 0.5, 1].some(
     (alignment) => Math.abs(x + alignment * span - (left + alignment * width)) * aspect <= fontSize * 0.5,
   );
@@ -174,17 +190,18 @@ function neighbouringRows(page: SearchPage, previous: PassageLine, next: Passage
 // ambiguous row instead of walking sideways into another cell or skipping over it.
 function passageRows(page: SearchPage, lines: (PassageLine | null)[], first: PassageLine, last: PassageLine) {
   if (first === last) return [first];
-  const left = Math.max(first.bounds[0], last.bounds[0]);
-  const right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  if (right <= left || first.centre >= last.centre) return [];
+  if (first.centre >= last.centre) return [];
+  const left = Math.max(first.bounds[0], last.bounds[0]),
+    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  // One of them may end before the other's indent: they share their margin, not a stretch of the column.
+  if (right <= left && !sameMargin(page, first, last)) return [];
   const rows = lines
     .filter(
       (line): line is PassageLine =>
         !!line &&
         line.centre >= first.centre &&
         line.centre <= last.centre &&
-        line.bounds[0] < right &&
-        line.bounds[0] + line.bounds[2] > left,
+        ((line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left) || sameMargin(page, line, first)),
     )
     .sort((previous, next) => previous.centre - next.centre);
   for (let i = 1; i < rows.length; i++) {

@@ -2947,6 +2947,69 @@ class SearchFinds(SearchBase):
         self.assertEqual(page.evaluate("window.__text.asked.filter(n=>n===2).length"), 2)
 
 
+def words_at(y, *words):
+    """One line of a search_pdf page: each word drawn by itself at its own x, as a justified line places them."""
+    return [(x, y, [("F1", word)]) for x, word in words]
+
+
+# Two paragraphs: the first ends in a short line, the second starts with an indent. The spaces after the first line's
+# sentences are twice its others, so an even share of the line puts "We will fill it." left of where it is.
+FIRST_LINE = (
+    *((72, "It"), (82, "is"), (94, "so."), (117, "It"), (127, "is."), (146, "So"), (164, "it"), (173, "is.")),
+    *((192, "We"), (213, "will"), (233, "fill"), (247, "it.")),
+    *((263, "Moss"), (295, "grows"), (330, "on"), (346, "the"), (366, "north"), (396, "wall")),
+)
+PARAGRAPH_LINES = (
+    *words_at(652, *FIRST_LINE),
+    *words_at(637, (72, "and"), (95, "stays.")),
+    *words_at(622, (90, "Then"), (121, "the"), (142, "wind"), (171, "turns")),
+    *words_at(607, (72, "and"), (95, "the"), (115, "tide"), (138, "falls.")),
+)
+
+
+class DraggedLetters(SearchBase):
+    """Drags with the mouse over a real PDF, and the quote and the lines each one asks the server for."""
+
+    def route(self, route):
+        """The lookup answers with the rectangle it was asked for, as the server does."""
+        if "/api/pick" in route.request.url and route.request.method == "POST":
+            asked = route.request.post_data_json
+            (left, right), (top, bottom) = (sorted((asked[a + "0"], asked[a + "1"])) for a in "xy")
+            self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
+        return super().route(route)
+
+    def paper(self):
+        """The viewer with PARAGRAPH_LINES as its first page."""
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([list(PARAGRAPH_LINES), *PAGES[1:]]))
+        page = self.view()
+        page.set_default_timeout(5000)
+        return page
+
+    def drag(self, page, start, end):
+        """Drags from one PDF point to another (from the page's top left): the lookup it asked the server for."""
+        box = page.locator("#p1").bounding_box()
+        points = [(box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792) for x, y in (start, end)]
+        page.evaluate("async () => { const read = dragPage(1); await (read.settled ?? read.ready); }")
+        page.mouse.move(*points[0])
+        page.mouse.down()
+        page.mouse.move(*points[1], steps=12)
+        with page.expect_request("**/api/pick*") as request:
+            page.mouse.up()
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        return request.value.post_data_json
+
+    def test_one_drag_over_two_paragraphs_asks_for_both(self):
+        """The drag ends in the second paragraph's last line: the lines looked up and the quote reach it."""
+        page = self.paper()
+        asked = self.drag(page, (73, 136), (161, 181))
+        self.assertGreater(max(asked["y0"], asked["y1"]), 172)
+        self.assertEqual(
+            page.evaluate("COMPOSE.current.quote"),
+            "It is so. It is. So it is. We will fill it. Moss grows on the north wall and stays. "
+            "Then the wind turns and the tide falls.",
+        )
+
+
 class SearchKeys(SearchBase):
     """The shortcut, Esc, the focus and what typing in the field leaves alone."""
 

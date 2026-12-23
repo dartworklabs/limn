@@ -18,7 +18,7 @@ def passage():
     )
     constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
     source = [helpers_js.module_declaration(flow, name) for name in constants]
-    source.append(helpers_js.module_declaration(selection, "passagePages"))
+    source.extend(helpers_js.module_declaration(selection, name) for name in ("PARAGRAPH_INDENT", "passagePages"))
     for module in (flow, selection, fold):
         source.extend(
             module[fn.start : fn.end] for fn in helpers_js.top_level_functions(module) if fn.name != "searchMeasure"
@@ -167,3 +167,57 @@ def test_lines_numbered_in_the_left_margin_after_their_text_stay_selectable(pass
     choices, over_text = result
     assert choices["text"]["quote"] == "CDEFGHIJ klmnopqr"
     assert over_text is True
+
+
+def test_a_drag_follows_the_indented_paragraph_after_a_short_last_line(passage):
+    """A paragraph's last line ends early and the next one's first line is indented, so the two share no edge and no
+    centre. One drag still reaches from a paragraph through the next ones, in either direction, whether the last line
+    ends beyond the indent or before it."""
+    result = passage("""(() => {
+      const quote = (p, frac, downhill = true) => passageChoices(p, frac, downhill).text?.quote ?? null;
+      const ending = str => page(run('ABCDEFGHIJ', 10, 82), run(str, 10, 70), run('MNOPQRST', 25, 58),
+                                 run('uvw', 10, 46), run('YZABCDEF', 25, 34));
+      return ['klmno', 'kl'].map(str => {
+        const p = ending(str);
+        return [quote(p, [.12, .14, .5, .24]), quote(p, [.32, .14, .2, .24], false), quote(p, [.12, .14, .5, .48]),
+                quote(p, [.12, .26, .32, .12]), quote(p, [.12, .26, .02, .24])];
+      });
+    })()""")
+    for short, (forward, backward, three, from_last, between) in zip(("klmno", "kl"), result, strict=True):
+        assert forward == "ABCDEFGHIJ %s MNOPQRST" % short
+        assert backward == "IJ %s MN" % short
+        assert three == "ABCDEFGHIJ %s MNOPQRST uvw YZABCDEF" % short
+        assert from_last == "%s MNOP" % short
+        assert between == "%s MNOPQRST u" % short
+
+
+def test_an_indent_joins_only_whole_lines_of_one_column_at_one_pitch(passage):
+    """What the indent allows stays inside a column: not a line further in than an indent, a neighbouring column, a line
+    of another size, one across a wide gap, or the cells of a table, written row by row, that an indent would bridge."""
+    result = passage("""[
+      page(run('ABCDEFGHIJ', 10, 82), run('klm', 10, 70), run('NOPQRS', 37, 58)),
+      page(run('ABCDEFGHIJ', 10, 82), run('klm', 10, 70), run('NOPQRS', 60, 58)),
+      page(run('ABCDEFGHIJ', 10, 82), run('klm', 10, 70), {...run('NOPQRS', 25, 58), transform: [7, 0, 0, 7, 25, 58]}),
+      page(run('ABCDEFGHIJ', 10, 82), run('klm', 10, 70), run('NOPQRS', 25, 44)),
+      page(run('ABC', 10, 82, false), run('one', 70, 82), run('DEFGHI', 22, 70, false), run('two', 70, 70)),
+      page(run('ABC', 10, 82), run('one', 70, 82), run('DEFGHI', 22, 70), run('two', 70, 70)),
+    ].map((p, i) => {
+      const [x, y] = [[.385, .37], [.62, .37], [.26, .38], [.27, .51], [.28, .25], [.28, .25]][i];
+      return passageChoices(p, [.12, .14, x - .12, y - .14], true).text?.quote ?? null;
+    })""")
+    assert result == [None] * 6
+
+
+def test_two_columns_of_indented_paragraphs_never_mix(passage):
+    """Each column's paragraphs join without a word of the other, whichever column the PDF wrote first, and a drag from
+    one column down into the other joins nothing."""
+    result = passage("""(() => {
+      const left = [run('ABCDEF', 10, 82), run('gh', 10, 70), run('IJKL', 20, 58)];
+      const right = [run('uvwxyz', 60, 82), run('st', 60, 70), run('opqr', 70, 58)];
+      return [[...left, ...right], [...right, ...left]].map(items => {
+        const p = page(...items);
+        return [[.12, .14, .26, .24], [.62, .14, .26, .24], [.12, .14, .76, .24]]
+          .map(frac => passageChoices(p, frac, true).text?.quote ?? null);
+      });
+    })()""")
+    assert result == [["ABCDEF gh IJKL", "uvwxyz st opqr", None]] * 2
