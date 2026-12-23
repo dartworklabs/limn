@@ -914,7 +914,10 @@ def _read_folder_in_history(repo: Path, source: str, rows: Sequence[Json], merge
     prefix = "" if source == "." else source + "/"
     parents: list[list[str]] = [row["parents"][:1] for row in rows]
     commits = dict.fromkeys([_row_id(row) for row in rows] + [first for old in parents for first in old])
-    cmd = ["rev-list", "--objects", "--no-object-names", "--no-walk", *commits, head, "--"]
+    # --full-history --sparse: git drops a commit whose folder is the same as a parent's, a merge above all, from a list
+    # limited to paths - in some versions (2.34, 2.56) even from one that walks nothing - and its files with it.
+    cmd = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--full-history", "--sparse"]
+    cmd += [*commits, head, "--"]
     cmd += [":(literal)" + source] if prefix else []
     readable = _read_git(cmd + dot_excludes(prefix), repo, GIT_TIMEOUT, READABLE_FILES_MAX)
     if readable is None:
