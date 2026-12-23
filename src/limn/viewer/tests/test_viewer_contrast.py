@@ -44,7 +44,7 @@ from limn.revisions import core as revisions, execution as revision_execution
 from limn.security.access import LOCAL_ACTOR
 
 import helpers_figure
-from helpers import add_pin, minimal_pdf, ps
+from helpers import add_pin, edit_stored, minimal_pdf, ps
 from helpers_access import ALICE, BOB, REPO_NEW, REPO_OLD, actor
 from helpers_authority import post_authority
 from helpers_browser import VIEWPORTS, BrowserBase, search_shortcut, settle
@@ -603,6 +603,8 @@ class ContrastWalk(BrowserBase):
         for path in src.rglob("*"):
             if ".git" not in path.parts:
                 os.utime(path, (old, old))
+        # The pins are counted in the source as it now is: a pin of a later version is not compared with a selection.
+        edit_stored(lambda pins: [pin.update(synced_at=old) for pin in pins])
         patcher = mock.patch.object(revision_execution, "revision_compile", side_effect=fake_compile)
         patcher.start()
         self.addCleanup(patcher.stop)
