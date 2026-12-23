@@ -13,6 +13,8 @@ interface PassageLine {
   glyph: (index: number) => number[];
 }
 type PassageRun = { line: PassageLine; first: number; last: number };
+// The widest first-line or list indent in em, as searchJoin's.
+const PARAGRAPH_INDENT = 2.5;
 const passagePages = new WeakMap<SearchPage, (PassageLine | null)[]>();
 
 // Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
@@ -151,46 +153,123 @@ function passageTextAt(page: SearchPage, x: number, y: number) {
   return !!passagePoint(page, x, y);
 }
 
-// PDF.js may emit each row's neighbouring cells before returning to the same column. Search
-// deliberately breaks there. For a directed drag require comparable type, a shared alignment
-// and a single line pitch. This also handles centred and right-aligned table entries.
-function neighbouringRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
+// Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
+// PDF.js puts it on a line of its own when the text ends in a superscript, and a text that starts with one stands a
+// little higher.
+function marginNumber(page: SearchPage, index: number) {
+  const text = page.lines[index - 1]?.box,
+    { box, t: digits } = page.lines[index] || {};
+  return (
+    !!text && !!box && Math.abs(box.y - text.y) < text.size * 0.5 && box.x1 < text.x0 && /^\d+$/.test(digits.trim())
+  );
+}
+
+// Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
+// need their own alignment, or a formula that PDF.js took apart.
+function wholeLine(page: SearchPage, { index }: PassageLine) {
+  const { box, plain } = page.lines[index],
+    before = page.lines[index - 1]?.box;
+  if (plain) return true;
+  return !!box && marginNumber(page, index + 1) && !(before && Math.abs(before.y - box.y) < box.size * 0.65);
+}
+
+// Whether two whole lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last
+// line and the next one's indented first line share no other edge or centre, and may not even overlap.
+function sameMargin(page: SearchPage, one: PassageLine, other: PassageLine) {
+  return (
+    wholeLine(page, one) &&
+    wholeLine(page, other) &&
+    (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
+      Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
+  );
+}
+
+// The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
+function textSize(page: SearchPage, { index }: PassageLine) {
+  const letters = new Map<number, number>();
+  for (const part of page.lines[index].parts) {
+    const item = page.items[part.i],
+      size = Math.hypot(item.transform[2], item.transform[3]);
+    letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
+  }
+  return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
+}
+
+// Whether two lines are set in one type size, to a rounding.
+function sameSize(page: SearchPage, one: PassageLine, other: PassageLine) {
+  return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
+}
+
+// PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
+// For a directed drag require comparable type and a single line pitch.
+function onePitch(previous: PassageLine, next: PassageLine) {
+  const pitch = next.centre - previous.centre,
+    fontSize = Math.max(previous.fontSize, next.fontSize);
+  return (
+    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 && pitch >= fontSize * 0.65 && pitch <= fontSize * 2.25
+  );
+}
+
+// Whether the next row continues the flow of text, or is at one pitch and shares an edge or the centre. This also
+// handles centred and right-aligned table entries.
+function alignedRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
   const [x, , span] = previous.bounds,
     [left, , width] = next.bounds;
   if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
   if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
-  const aspect = page.w / page.h;
-  const pitch = next.centre - previous.centre,
-    fontSize = Math.max(previous.fontSize, next.fontSize);
-  if (Math.min(previous.fontSize, next.fontSize) < fontSize * 0.8 || pitch < fontSize * 0.65 || pitch > fontSize * 2.25)
-    return false;
-  return [0, 0.5, 1].some(
-    (alignment) => Math.abs(x + alignment * span - (left + alignment * width)) * aspect <= fontSize * 0.5,
+  return (
+    onePitch(previous, next) &&
+    [0, 0.5, 1].some(
+      (alignment) =>
+        (Math.abs(x + alignment * span - (left + alignment * width)) * page.w) / page.h <=
+        Math.max(previous.fontSize, next.fontSize) * 0.5,
+    )
   );
+}
+
+// Whether the next line starts a paragraph after the last line of another. An indent says nothing across a change of
+// type size: a heading or a footnote starts there too.
+function indentedRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
+  const following =
+    previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
+  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+}
+
+function neighbouringRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
+  return alignedRows(page, previous, next) || indentedRows(page, previous, next);
 }
 
 // Read only rows that intersect the two endpoints' common column. Reject a split or
 // ambiguous row instead of walking sideways into another cell or skipping over it.
 function passageRows(page: SearchPage, lines: (PassageLine | null)[], first: PassageLine, last: PassageLine) {
   if (first === last) return [first];
-  const left = Math.max(first.bounds[0], last.bounds[0]);
-  const right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  if (right <= left || first.centre >= last.centre) return [];
-  const rows = lines
-    .filter(
-      (line): line is PassageLine =>
-        !!line &&
-        line.centre >= first.centre &&
-        line.centre <= last.centre &&
-        line.bounds[0] < right &&
-        line.bounds[0] + line.bounds[2] > left,
-    )
+  if (first.centre >= last.centre) return [];
+  const between = lines
+    .filter((line): line is PassageLine => !!line && line.centre >= first.centre && line.centre <= last.centre)
     .sort((previous, next) => previous.centre - next.centre);
-  for (let i = 1; i < rows.length; i++) {
-    if (!neighbouringRows(page, rows[i - 1], rows[i])) return [];
-  }
-  return rows;
+  const left = Math.max(first.bounds[0], last.bounds[0]),
+    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
+  // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
+  // the column, and the two ends themselves may not share one. The margin numbers of this column, or of the next one,
+  // are not in the text.
+  const oneMargin = sameMargin(page, first, last);
+  const rows = between.filter(
+    (line) =>
+      line === first ||
+      line === last ||
+      ((shared.includes(line) || (oneMargin && sameMargin(page, line, first))) && !marginNumber(page, line.index)),
+  );
+  if (
+    (oneMargin || right > left) &&
+    rows.every(
+      (line, order) => sameSize(page, line, first) && (!order || neighbouringRows(page, rows[order - 1], line)),
+    )
+  )
+    return rows;
+  if (right <= left) return [];
+  return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
 function passageFrom(page: SearchPage, runs: PassageRun[]): Passage | null {

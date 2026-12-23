@@ -46,6 +46,10 @@ Install Limn on the computer that will serve the documents. It runs on macOS and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). A LaTeX manuscript also needs a TeX distribution and
 Poppler. [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
+Without TeX, [Docker](https://docs.docker.com/get-started/get-docker/) is enough: skip the TeX and Poppler steps below. When
+`limn serve` finds no `latexmk`, it runs TeX in a container. The first time it makes the image, which takes
+several minutes, longer on a slow connection, and about 1.3 GB of disk; later starts reuse it.
+
 ### macOS
 
 With [Homebrew](https://brew.sh), install uv and Poppler, then TeX.
@@ -71,7 +75,7 @@ terminal so the shell finds `uv`.
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.5.0
+uv tool install git+https://github.com/dartworklabs/limn@v0.5.1
 limn version
 ```
 
@@ -79,7 +83,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.5.0
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.5.1
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and

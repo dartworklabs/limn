@@ -405,20 +405,20 @@ class SelectionTranslation(BrowserBase):
         page, held = self.png_view()
         page.context.set_offline(True)
         page.wait_for_function("!navigator.onLine")
-        panel = self.drag(page, wait_for_text=False, wait_for_idle=False, panel=True)
+        box = self.drag(page, wait_for_text=False, wait_for_idle=False)
         expect(page.locator("#c-page")).to_have_text("Offline")
         note = "Check the wind speed."
-        page.locator("#note").fill(note)
+        box.get_by_role("textbox").fill(note)
         self.forward(held)
         page.locator("#p1.drawn").wait_for()
-        translate = panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
+        translate = box.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
         expect(translate).to_be_visible()
         translate.click()
-        expect(panel.locator(RESULT)).to_have_text("Translating…")
+        expect(box.locator(RESULT)).to_have_text("Translating…")
         self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
         page.evaluate("text => translationTest.finish(text)", TRANSLATION)
-        expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
-        expect(page.locator("#note")).to_have_value(note)
+        expect(box.locator(RESULT)).to_have_text(TRANSLATION)
+        expect(box.get_by_role("textbox")).to_have_value(note)
         self.assertEqual(page.evaluate("COMPOSE.current.quote"), "")
         self.assertEqual(page.evaluate("offAll()"), [])
 
@@ -675,7 +675,8 @@ class OfflineSelectionTranslation(LiveBase):
         self.assertTrue(selection["offline"])
         self.assertTrue(selection["quote"])
         note = "Keep the original measurement."
-        page.locator("#note").fill(note)
+        page.locator("#sel-pop").get_by_role("textbox").fill(note)
+        page.click("#sel-pop [data-act=pop-more]")  # the kind is chosen in the panel, where the note goes on
         panel = page.locator("#composer")
         question = panel.get_by_role("radio", name="Question", exact=True)
         question.click()
@@ -714,19 +715,19 @@ class OfflineSelectionTranslation(LiveBase):
         selection = tab.composer()
         self.assertTrue(selection["offline"])
         self.assertTrue(selection["quote"])
-        panel = page.locator("#composer")
+        box = page.locator("#sel-pop")
         note = "Review the measurements when back online."
-        page.locator("#note").fill(note)
-        panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
-        expect(panel.locator(RESULT)).to_have_text("Translating…")
+        box.get_by_role("textbox").fill(note)
+        box.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        expect(box.locator(RESULT)).to_have_text("Translating…")
         self.assertEqual(page.evaluate("[translationTest.created, translationTest.input]"), [[["en", "ko"]], [PASSAGE]])
         page.evaluate("text => translationTest.finish(text)", TRANSLATION)
-        expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
-        expect(page.locator("#note")).to_have_value(note)
+        expect(box.locator(RESULT)).to_have_text(TRANSLATION)
+        expect(box.get_by_role("textbox")).to_have_value(note)
         self.assertEqual(tab.queued(), 0)
 
-        page.locator("#btn-save").click()
-        expect(panel).to_be_hidden()
+        box.locator("[data-act=pop-save]").click()
+        expect(box).to_be_hidden()
         [saved] = tab.queue()
         self.assertEqual(
             (saved["note"], saved["quote"], saved["page"], saved["build"]), (note, selection["quote"], 1, build.name)
@@ -736,7 +737,7 @@ class OfflineSelectionTranslation(LiveBase):
 
         tab.drag((60 / 612, 166 / 792, 425 / 612, 200 / 792))
         self.assertEqual(tab.composer()["quote"], "")
-        expect(panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)).to_be_hidden()
+        expect(box.get_by_role("button", name=OPEN_TRANSLATION, exact=True)).to_be_hidden()
 
     def test_pdf_tap_over_words_does_not_offer_offline_translation(self):
         """A selection-mode tap still marks a location for a pin; it does not select a passage for translation."""

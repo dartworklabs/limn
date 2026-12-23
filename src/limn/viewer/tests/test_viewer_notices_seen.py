@@ -235,6 +235,7 @@ class SeenFlows(BrowserBase):
                 page = self.view(screen, init="")
                 page.wait_for_function("LINE.length===1")
                 seq = page.evaluate("BUILD.lastSeq")
+                ps.APP.docs[0].bstate.update(state="fail", seq=seq + 1)  # the meta counts the failed build too
                 page.route(
                     "**/api/build*",
                     json_answer(
