@@ -47,6 +47,7 @@ from limn.platform.files import atomic_write
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
 from limn.platform.process import end_group
+from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
 
 # The --git-pull step of a LaTeX build (the sync capability's checkout, injected by the composition root): entering it
@@ -1081,10 +1082,7 @@ def _last_line(err: bytes) -> str:
 def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | None = None) -> int | str:
     """The number of pages pdfinfo reads in pdf, or why there is none (a detail for PagesNotRendered render)."""
     try:
-        if on_report is None:
-            r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, timeout=timeout, check=False)
-        else:
-            r = page_report(pdf, timeout)
+        r = run_tool(["pdfinfo", str(pdf)], timeout) if on_report is None else page_report(pdf, timeout)
     except FileNotFoundError:
         return "pdfinfo not found"
     except subprocess.TimeoutExpired:
@@ -1106,12 +1104,7 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float) -> st
     if left <= 0:
         return "page %d: no time left" % page
     try:
-        r = subprocess.run(
-            ["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", str(pdf)],
-            capture_output=True,
-            timeout=left,
-            check=False,
-        )
+        r = run_tool(["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", str(pdf)], left)
     except FileNotFoundError:
         return "pdftoppm not found"
     except subprocess.TimeoutExpired:

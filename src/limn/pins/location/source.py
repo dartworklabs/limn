@@ -34,6 +34,7 @@ from limn.pins.location.mapping import (
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report
+from limn.platform.tool_route import run_text_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 NUMBER_RE = re.compile(r"\d+\.\d+")
@@ -51,12 +52,9 @@ def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | 
     """The (input file, line) SyncTeX gives for one point of a page (in points), or None when it gives none, is
     missing or times out (10 s)."""
     try:
-        out = subprocess.run(
+        out = run_text_tool(
             ["synctex", "edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+            10,
         ).stdout
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return None
@@ -89,7 +87,7 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     this box. TeX dimensions are bounded, so the real tool prints no such record - and every other number on this
     wire is guarded the same way (limn.platform.values.wire_value for a stored one)."""
     try:
-        out = subprocess.run(
+        out = run_text_tool(
             [
                 "synctex",
                 "view",
@@ -98,10 +96,7 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
                 "-o",
                 str(pdf),
             ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+            10,
         ).stdout
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return []
@@ -625,12 +620,9 @@ class PageWordsCache:
             if kept is not None:
                 return kept
         try:
-            run = subprocess.run(
+            run = run_text_tool(
                 ["pdftotext", "-bbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
+                15,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
             return ()
@@ -665,7 +657,7 @@ def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float
 def cropped_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> str:
     """pdftotext's text of the rectangle (1px = 1pt since -r 72); "" when pdftotext is missing or times out (15 s)."""
     try:
-        return subprocess.run(
+        return run_text_tool(
             [
                 "pdftotext",
                 "-f",
@@ -685,10 +677,7 @@ def cropped_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: floa
                 str(pdf),
                 "-",
             ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
+            15,
         ).stdout
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return ""

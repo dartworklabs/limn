@@ -9074,16 +9074,21 @@ function returnToSpot() {
 // came)
 let REFRESH_GEN = 0;
 /** Apply the latest snapshot for this visit, invalidating work on replaced pages before redrawing them.
- * A failed metadata read leaves the current document in place and rejects. */
+ * A failed metadata read leaves the current document in place and rejects; an answer of an earlier build than the
+ * one another read put on screen meanwhile is dropped. */
 async function refreshDoc(meta) {
   let anchor = topAnchor();
   const visitDoc = DOC,
-    seq = SWITCHSEQ;
+    seq = SWITCHSEQ,
+    asked = META;
   const snapshot =
     meta === undefined
       ? (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data
       : meta;
   if (visitDoc !== DOC || seq !== SWITCHSEQ) return;
+  // Compared only when the meta was replaced during the read: a lone read may rightly count fewer builds (a server that
+  // lost its history).
+  if (META && META !== asked && snapshot.build_seq < META.build_seq) return;
   const gen = ++REFRESH_GEN;
   if (rendersInBrowser(snapshot.kind)) {
     META_BY.set(visitDoc, snapshot);
@@ -10660,12 +10665,14 @@ function watchStatusPlacement() {
 // to do (already settled into idle/ok/fail). There are only three places it starts: this tab pressing rebuild(),
 // pollLight (the 5-second poll) seeing build.state==='running', and catching an already-running build at boot. A
 // finished build is counted via build_seq (the server bumps it by 1 per build). BUILD.lastSeq is the value this tab has
-// already processed - processing (swapping the screen, saying so) happens exactly once per seq. Neither the started_at
-// string nor "was running ever seen" can count: they miss a build that finishes within a 5-second gap, and process one
-// completion twice when a hidden tab comes back through two paths at once. The active document visit owns one poll
-// timer, request and completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last
-// /api/build answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while
-// the status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
+// already processed - processing (swapping the screen, saying so) happens exactly once per seq, and a seq counts as
+// processed only once the meta on screen is that build's. While it is not (its read was lost, or answered with an older
+// copy), the next light poll finds the two apart and tries again. Neither the started_at string nor "was running ever
+// seen" can count: they miss a build that finishes within a 5-second gap, and process one completion twice when a
+// hidden tab comes back through two paths at once. The active document visit owns one poll timer, request and
+// completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last /api/build
+// answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while the
+// status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
 const BUILD = {
   timer: null,
   lastSeq: null,
@@ -10675,6 +10682,11 @@ const BUILD = {
 };
 function setBuildLastSeq(value) {
   BUILD.lastSeq = value;
+}
+// The next poll processes whatever build the server counts last, also one of a count this tab has seen: -1 is no
+// build's (null would take that count as processed instead, as at boot).
+function processNextBuild() {
+  BUILD.lastSeq = -1;
 }
 // Reset the visible build controls and baseline when a different document takes the screen.
 function resetBuildForDoc() {
@@ -10715,9 +10727,11 @@ function pollBuild() {
 // One /api/build poll for the document on screen: shows or hides the progress chip and the 1-second timer, and
 // processes a finished build exactly once per `seq` (refresh the pages; a success says so on the status line for
 // NOTICE_MS, a failure or LaTeX errors open the error panel, and the line's failure item and the chips keep it). A
-// rebuild this tab asked for that kept the pages (unchanged: true, the same seq) gets one "no changes" answer on the
-// status line whose [그래도 빌드] forces a cold rebuild (buildUnchanged). A reply that arrives after a document switch
-// is dropped. Resolves with nothing and never throws; a failed request is ignored (the next poll retries).
+// build whose meta did not come to the screen is not processed and nothing is said of its end: the light poll, which
+// still sees another seq than the one processed, brings this poll again. A rebuild this tab asked for that kept the
+// pages (unchanged: true, the same seq) gets one "no changes" answer on the status line whose [그래도 빌드] forces a
+// cold rebuild (buildUnchanged). A reply that arrives after a document switch is dropped. Resolves with nothing and
+// never throws; a failed request is ignored (the next poll retries).
 async function pollBuildOnce() {
   let build;
   const visitDoc = DOC,
@@ -10760,20 +10774,26 @@ async function pollBuildOnce() {
     // This tab's own rebuild that pulled nothing new is an answer to it (the 6 s line below); any other new build on
     // screen - a merge pulled, another session's rebuild, a figure or PDF that came again - is the document's update
     // (documents/flow-updates.ts).
-    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK);
-    BUILD.lastSeq = seq;
-    BUILD.asked = false; // claimed before the await - so the same completion is never processed twice
+    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK),
+      unchanged = BUILD.asked && build.unchanged === true;
     DOC_SEQ.set(visitDoc, seq);
     try {
       await refreshDoc();
     } catch (error) {}
     if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
+    // The screen may still show another build: the read was lost (refreshDoc said so), or an older copy answered it. A
+    // different seq either way is not this build's - a server that lost its history counts from the start again.
+    if (META && META.build_seq !== seq) return;
+    BUILD.lastSeq = seq; // pollBuild is single-flight, so no other poll processed this completion during the await
+    BUILD.asked = false;
     const seconds = Math.round(build.elapsed_s || 0);
     if (build.state === BUILD_STATE.OK) {
       // This tab's rebuild asked for before the first meta came, whose refresh failed too, has no document to word its
       // end by: it ends here and says nothing, as the build's next poll finds it already seen.
       if (mine && !META) return;
-      if (mine)
+      if (unchanged)
+        buildUnchanged(build); // the build processed late (processNextBuild) is one this tab's rebuild kept
+      else if (mine)
         lineNote(
           translate(!buildsFromSource(knownMeta().kind) ? 'PDF가 바뀌어 쪽을 새로 그렸습니다' : 'PDF 재빌드 완료') +
             ' · ' +
@@ -11526,14 +11546,16 @@ function restoreView(view) {
 }
 // Switches documents. Remembers the current view and draft, then opens only the destination document's draft. If a meta
 // cache exists, that document is drawn immediately without waiting, then the latest meta is fetched in the background,
-// and pages are swapped only if the build changed. A document that cannot be opened says so on the status line, with
-// [다시 시도] when the server could not be reached. A focus in the pages (a line's control, the PDF area) stays on the
-// PDF area: the new pages take the focused element away, and from nothing (body) the next Tab would go to the first
-// page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
-// document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
-// document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
-// translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
+// and pages are swapped only if the build changed. That answer is dropped when a refresh of this visit has replaced the
+// cached meta meanwhile: the refresh asked later, so the answer may be of the build before. A document that cannot be
+// opened says so on the status line, with [다시 시도] when the server could not be reached. A focus in the pages (a
+// line's control, the PDF area) stays on the PDF area: the new pages take the focused element away, and from nothing
+// (body) the next Tab would go to the first page's line and scroll there. A history traversal (the browser's back or
+// forward) ends a switch still waiting for its document's meta (NAVGEN): the address already names where the traversal
+// went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
+// draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw and the
+// destination's draft, while this switch is still the newest: the place asked for (a pin's [보기], the translation
+// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
@@ -11599,22 +11621,29 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
-    changesView().setMode(VIEW_MODE.REVISIONS);
-  else if (arrive && seq === SWITCHSEQ) arrive();
+  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
+  // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
+  if (arrive && !reopensChanges && seq === SWITCHSEQ) arrive();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
   if (cached) {
     try {
       const fresh = (await api('GET /api/meta', { query: withDocQuery('', doc), what: '문서 열기', silent: true }))
         .data;
-      if (seq === SWITCHSEQ && DOC === doc) {
+      if (seq === SWITCHSEQ && DOC === doc && META === meta) {
         const shown = knownMeta(),
           changed = fresh.pages_build !== shown.pages_build || fresh.pages.length !== shown.pages.length;
         META_BY.set(doc, fresh);
-        if (changed) await refreshDoc(fresh);
-        else {
+        if (changed) {
+          // A lower count is the copy kept in this browser, of an earlier build than the cached one, when there is no
+          // connection, or a server that lost its history. Which of the server's builds this tab has processed is no
+          // longer known: the poll processes its last one once it answers, a second time if need be, and with it ends
+          // a failure shown for the cached one.
+          if (BUILD.lastSeq !== null && fresh.build_seq < BUILD.lastSeq) processNextBuild();
+          await refreshDoc(fresh);
+        } else {
           setMeta(fresh);
           drawMeta();
         }
@@ -11751,6 +11780,24 @@ function setVectorCurrent(value) {
 }
 function setVectorFirstDrawn(value) {
   VECTOR_PDF.tFirst = value;
+}
+// The last step of opening a PDF that was started: the library's import at boot, or a build's fetch and parse.
+let VECTOR_OPENING = Promise.resolve();
+/** Notes work as the step the open PDF now waits for (vectorSettled) and returns it: its caller must await it at once,
+ * so that what the caller does with the result is done before anyone waiting for it goes on. */
+function trackVectorOpening(work) {
+  VECTOR_OPENING = work;
+  return work;
+}
+/** Resolves once no PDF is on its way: the newest one asked for is open (VECTOR_PDF.doc), or could not be opened and
+ * the pages stay PNG (doc null). Until then a null doc says nothing about the document's text. Never rejects; a fetch
+ * the server never answers keeps it waiting. */
+async function vectorSettled() {
+  let step = null;
+  while (step !== VECTOR_OPENING) {
+    step = VECTOR_OPENING;
+    await step.catch(() => {}); // said by the opener (failVector)
+  }
 }
 // Whether a PDF document object is one the cache still holds (and so must not be closed).
 function isVectorCached(doc) {
@@ -12505,7 +12552,7 @@ function searchMeasure(text, family) {
 // The box of one piece of a hit - characters from to to of line `line`'s folded text - on a read page, as fractions [x,
 // y, w, h]: the union of its run in each text item of the line. The folded run maps back to the line's own characters
 // through the line's map, to the end of the last character's cluster - both letters of a ligature are the ligature's
-// box.
+// box. Where the item's character edges were read from its glyphs they place the piece; else a generic font's widths do.
 function searchPieceBox(page, [line, from, to]) {
   const textLine = page.lines[line];
   let endUnit = to;
@@ -12521,7 +12568,10 @@ function searchPieceBox(page, [line, from, to]) {
       start = Math.max(rawFrom, part.from) - part.from,
       end = Math.min(rawTo, part.from + item.str.length) - part.from;
     if (end <= start) continue;
-    const box = searchBox(item, page.styles[item.fontName] || {}, page.vt, page.w, page.h, start, end, searchMeasure);
+    const edges = page.edges?.[part.i];
+    // searchBox measures text from the item's start, so a text's length names the edge it ends at.
+    const measure = edges ? (text) => edges[text.length] : searchMeasure;
+    const box = searchBox(item, page.styles[item.fontName] || {}, page.vt, page.w, page.h, start, end, measure);
     x0 = Math.min(x0, box[0]);
     y0 = Math.min(y0, box[1]);
     x1 = Math.max(x1, box[0] + box[2]);
@@ -13306,9 +13356,275 @@ function watchSearchDismissal() {
   );
 }
 
+// Where each character of a page's text items stands, from the glyphs PDF.js draws. A text item gives only its whole
+// width: the words of a justified line, the wider space after a sentence and tracked letters are not in it. The
+// operator list has every glyph's advance and every adjustment between two, so the positions are read, not estimated.
+
+/** One drawn glyph in the page's PDF units: the text it stands for, where it starts and where its advance ends. */
+/** What the text operators change (PDF 32000-1, 9.3 and 9.4). `advance` is a glyph width unit in em. */
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+// How far, in PDF units, a glyph may stand from the start of the text item it opens.
+const SAME_SPOT = 0.05;
+// How far, in em, the glyphs' end may stand from the end of their text item before they are not its glyphs.
+const SAME_END = 0.05;
+
+/** The numbers of an operator's argument, or null when it is anything but `count` finite numbers. */
+function numbers(value, count) {
+  const list = Array.isArray(value)
+    ? value
+    : value instanceof Float32Array || value instanceof Float64Array
+      ? Array.from(value)
+      : null;
+  return list?.length === count &&
+    list.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+    ? list
+    : null;
+}
+
+/** The matrix that applies `inner` first and `outer` after it. */
+function combined(outer, inner) {
+  return [
+    outer[0] * inner[0] + outer[2] * inner[1],
+    outer[1] * inner[0] + outer[3] * inner[1],
+    outer[0] * inner[2] + outer[2] * inner[3],
+    outer[1] * inner[2] + outer[3] * inner[3],
+    outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
+    outer[1] * inner[4] + outer[3] * inner[5] + outer[5],
+  ];
+}
+
+/** Moves the text position along the line by a glyph or an adjustment, both in unstretched text units. */
+function advance(state, distance) {
+  state.x += distance * state.stretch;
+}
+
+/** The text position in the page's PDF units. */
+function pen(state) {
+  const matrix = combined(state.page, state.text);
+  return [
+    matrix[0] * state.x + matrix[2] * (state.y + state.rise) + matrix[4],
+    matrix[1] * state.x + matrix[3] * (state.y + state.rise) + matrix[5],
+  ];
+}
+
+/** Adds the glyphs of one showText argument to `spots` and moves the text position past them. */
+function showGlyphs(state, shown, spots) {
+  if (!Array.isArray(shown)) return;
+  const run = shown;
+  for (const entry of run) {
+    if (typeof entry === 'number') {
+      advance(state, (-entry * state.size) / 1000);
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null || !('width' in entry) || typeof entry.width !== 'number') continue;
+    const [x, y] = pen(state);
+    advance(state, entry.width * state.size * state.advance);
+    const [endX, endY] = pen(state);
+    if ('unicode' in entry && typeof entry.unicode === 'string' && entry.unicode.trim())
+      spots.push({ text: entry.unicode, x, y, endX, endY });
+    advance(state, state.charSpacing + ('isSpace' in entry && entry.isSpace === true ? state.wordSpacing : 0));
+  }
+}
+
+/** Every glyph a page draws, in drawing order, blank ones left out. `codes` are the running build's operator codes and
+ * `glyphUnit` answers a font's width unit in em (0.001 unless the font says otherwise). An operator that is unknown or
+ * malformed is passed over: textEdges takes only glyphs that end where their text item does. Pure. */
+function drawnGlyphs(list, codes, glyphUnit) {
+  const spots = [],
+    saved = [];
+  let state = {
+    page: IDENTITY,
+    text: IDENTITY,
+    x: 0,
+    y: 0,
+    lineX: 0,
+    lineY: 0,
+    leading: 0,
+    size: 0,
+    advance: 0.001,
+    charSpacing: 0,
+    wordSpacing: 0,
+    stretch: 1,
+    rise: 0,
+  };
+  const transform = (matrix) => {
+    if (matrix) state.page = combined(state.page, matrix);
+  };
+  const place = (matrix) => {
+    state.text = matrix;
+    state.x = state.y = state.lineX = state.lineY = 0;
+  };
+  const move = (x, y) => {
+    state.x = state.lineX += x;
+    state.y = state.lineY += y;
+  };
+  const setFont = (name, size) => {
+    if (typeof name !== 'string' || typeof size !== 'number') return;
+    state.size = size;
+    state.advance = glyphUnit(name);
+  };
+  const save = () => {
+    saved.push({ ...state });
+  };
+  const restore = () => {
+    state = saved.pop() ?? state;
+  };
+  // One number argument, or 0 for anything else.
+  const scalar = (args) => numbers(args, 1)?.[0] ?? 0;
+  const actions = {
+    save,
+    restore,
+    transform: (args) => {
+      transform(numbers(args, 6));
+    },
+    beginGroup: save,
+    endGroup: restore,
+    paintFormXObjectBegin: (args) => {
+      save();
+      transform(numbers(args[0], 6));
+    },
+    paintFormXObjectEnd: restore,
+    beginText: () => {
+      place(IDENTITY);
+    },
+    setTextMatrix: (args) => {
+      place(numbers(args[0], 6) ?? IDENTITY);
+    },
+    moveText: (args) => {
+      const offset = numbers(args, 2);
+      if (offset) move(offset[0], offset[1]);
+    },
+    setLeadingMoveText: (args) => {
+      const offset = numbers(args, 2);
+      if (!offset) return;
+      state.leading = offset[1];
+      move(offset[0], offset[1]);
+    },
+    nextLine: () => {
+      move(0, state.leading);
+    },
+    setLeading: (args) => {
+      state.leading = -scalar(args);
+    },
+    setCharSpacing: (args) => {
+      state.charSpacing = scalar(args);
+    },
+    setWordSpacing: (args) => {
+      state.wordSpacing = scalar(args);
+    },
+    setHScale: (args) => {
+      state.stretch = scalar(args) / 100;
+    },
+    setTextRise: (args) => {
+      state.rise = scalar(args);
+    },
+    setFont: (args) => {
+      setFont(args[0], args[1]);
+    },
+    setGState: (args) => {
+      for (const entry of Array.isArray(args[0]) ? args[0] : [])
+        if (Array.isArray(entry) && entry[0] === 'Font' && Array.isArray(entry[1])) setFont(entry[1][0], entry[1][1]);
+    },
+    showText: (args) => {
+      showGlyphs(state, args[0], spots);
+    },
+  };
+  const byCode = new Map(Object.entries(actions).map(([name, action]) => [codes[name], action]));
+  list.fnArray.forEach((code, index) => {
+    const args = list.argsArray[index];
+    byCode.get(code)?.(Array.isArray(args) ? args : []);
+  });
+  return spots;
+}
+
+/** Where each character of `item` starts along the item, in PDF units from its own start, with the end of the last one
+ * after them - `item.str.length + 1` numbers that never go back - read from the glyphs from `first` on, and the glyph
+ * after them; or null when those are not the item's glyphs. A space, which PDF.js makes from a gap, reaches from one
+ * glyph's end to the next one's start. The letters of a ligature share its width evenly. */
+function itemEdges(item, glyphs, first) {
+  const [runX, runY, upX, upY, originX, originY] = item.transform;
+  const run = Math.hypot(runX, runY);
+  const along = (x, y) => ((x - originX) * runX + (y - originY) * runY) / run;
+  const edges = [];
+  let next = first,
+    end = 0;
+  while (edges.length < item.str.length) {
+    const at = edges.length;
+    if (!item.str[at].trim()) {
+      edges.push(end);
+      continue;
+    }
+    if (next >= glyphs.length) return null;
+    const glyph = glyphs[next++];
+    const text = item.str.startsWith(glyph.text, at) ? glyph.text : glyph.text.normalize('NFKC');
+    if (!text || !item.str.startsWith(text, at)) return null;
+    // An accent set over its letter goes back; the letters keep their reading order.
+    const start = Math.max(along(glyph.x, glyph.y), edges[at - 1] ?? 0),
+      stop = Math.max(along(glyph.endX, glyph.endY), start);
+    for (let i = 0; i < text.length; i++) edges.push(start + ((stop - start) * i) / text.length);
+    end = stop;
+  }
+  // A trailing space reaches to the end of the item: the glyph that closes it belongs to the next one.
+  if (item.str !== item.str.trimEnd()) end = Math.max(end, item.width);
+  edges.push(end);
+  return Math.abs(end - item.width) <= SAME_END * Math.hypot(upX, upY) ? { edges, next } : null;
+}
+
+/** The character edges of each text item of a page (itemEdges), or null where the drawn glyphs do not match it: blank or
+ * right-to-left text, vertical fonts, or text PDF.js reads and draws differently. Items and glyphs are both in drawing
+ * order, so each item's glyphs are looked for after the ones before it. Pure. */
+function textEdges(items, glyphs) {
+  let cursor = 0,
+    // Looking past glyphs that belong to no item stays proportional to the page.
+    budget = 8 * (glyphs.length + items.length);
+  return items.map((item) => {
+    if (typeof item.str !== 'string' || !item.str.trim() || ('dir' in item && item.dir === 'rtl')) return null;
+    if (!Array.isArray(item.transform) || !(Math.hypot(item.transform[0], item.transform[1]) > 0)) return null;
+    for (let i = cursor; i < glyphs.length && budget > 0; i++, budget--) {
+      if (
+        Math.abs(glyphs[i].x - item.transform[4]) > SAME_SPOT ||
+        Math.abs(glyphs[i].y - item.transform[5]) > SAME_SPOT
+      )
+        continue;
+      const found = itemEdges(item, glyphs, i);
+      if (!found) continue;
+      cursor = found.next;
+      return found.edges;
+    }
+    return null;
+  });
+}
+
+// Reads where a page's characters are drawn, for a drag that starts or ends inside a line.
+
+/** A glyph width unit of a font PDF.js has loaded, in em: a Type 3 font sets its own. A font without a usable answer
+ * gets the usual thousandth, and textEdges rejects its glyphs if that is wrong. */
+function glyphUnit(page, font) {
+  const loaded = page.commonObjs.has(font) ? page.commonObjs.get(font) : null;
+  const matrix = typeof loaded === 'object' && loaded !== null && 'fontMatrix' in loaded ? loaded.fontMatrix : null;
+  const unit = Array.isArray(matrix) ? matrix[0] : null;
+  return typeof unit === 'number' && Number.isFinite(unit) && unit > 0 ? unit : 0.001;
+}
+
+/** `text`, page `number` of `doc`, with its character edges measured, keeping `text` itself as its estimated page. Null
+ * when no line could be measured. Rejects as PDF.js does when the page cannot be read. */
+async function readGlyphPage(
+  library,
+  doc,
+  number,
+  text,
+) {
+  const page = await doc.getPage(number);
+  const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
+  const edges = textEdges(text.items, glyphs);
+  return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+}
+
 // Selection and search share the PDF text runs, character measurements and column boundaries.
 // Keep the original spelling: a folded unit is only a way to look up its printed cluster.
 
+// The widest first-line or list indent in em, as searchJoin's.
+const PARAGRAPH_INDENT = 2.5;
 const passagePages = new WeakMap();
 
 // Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
@@ -13446,46 +13762,123 @@ function passageTextAt(page, x, y) {
   return !!passagePoint(page, x, y);
 }
 
-// PDF.js may emit each row's neighbouring cells before returning to the same column. Search
-// deliberately breaks there. For a directed drag require comparable type, a shared alignment
-// and a single line pitch. This also handles centred and right-aligned table entries.
-function neighbouringRows(page, previous, next) {
+// Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
+// PDF.js puts it on a line of its own when the text ends in a superscript, and a text that starts with one stands a
+// little higher.
+function marginNumber(page, index) {
+  const text = page.lines[index - 1]?.box,
+    { box, t: digits } = page.lines[index] || {};
+  return (
+    !!text && !!box && Math.abs(box.y - text.y) < text.size * 0.5 && box.x1 < text.x0 && /^\d+$/.test(digits.trim())
+  );
+}
+
+// Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
+// need their own alignment, or a formula that PDF.js took apart.
+function wholeLine(page, { index }) {
+  const { box, plain } = page.lines[index],
+    before = page.lines[index - 1]?.box;
+  if (plain) return true;
+  return !!box && marginNumber(page, index + 1) && !(before && Math.abs(before.y - box.y) < box.size * 0.65);
+}
+
+// Whether two whole lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last
+// line and the next one's indented first line share no other edge or centre, and may not even overlap.
+function sameMargin(page, one, other) {
+  return (
+    wholeLine(page, one) &&
+    wholeLine(page, other) &&
+    (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
+      Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
+  );
+}
+
+// The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
+function textSize(page, { index }) {
+  const letters = new Map();
+  for (const part of page.lines[index].parts) {
+    const item = page.items[part.i],
+      size = Math.hypot(item.transform[2], item.transform[3]);
+    letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
+  }
+  return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
+}
+
+// Whether two lines are set in one type size, to a rounding.
+function sameSize(page, one, other) {
+  return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
+}
+
+// PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
+// For a directed drag require comparable type and a single line pitch.
+function onePitch(previous, next) {
+  const pitch = next.centre - previous.centre,
+    fontSize = Math.max(previous.fontSize, next.fontSize);
+  return (
+    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 && pitch >= fontSize * 0.65 && pitch <= fontSize * 2.25
+  );
+}
+
+// Whether the next row continues the flow of text, or is at one pitch and shares an edge or the centre. This also
+// handles centred and right-aligned table entries.
+function alignedRows(page, previous, next) {
   const [x, , span] = previous.bounds,
     [left, , width] = next.bounds;
   if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
   if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
-  const aspect = page.w / page.h;
-  const pitch = next.centre - previous.centre,
-    fontSize = Math.max(previous.fontSize, next.fontSize);
-  if (Math.min(previous.fontSize, next.fontSize) < fontSize * 0.8 || pitch < fontSize * 0.65 || pitch > fontSize * 2.25)
-    return false;
-  return [0, 0.5, 1].some(
-    (alignment) => Math.abs(x + alignment * span - (left + alignment * width)) * aspect <= fontSize * 0.5,
+  return (
+    onePitch(previous, next) &&
+    [0, 0.5, 1].some(
+      (alignment) =>
+        (Math.abs(x + alignment * span - (left + alignment * width)) * page.w) / page.h <=
+        Math.max(previous.fontSize, next.fontSize) * 0.5,
+    )
   );
+}
+
+// Whether the next line starts a paragraph after the last line of another. An indent says nothing across a change of
+// type size: a heading or a footnote starts there too.
+function indentedRows(page, previous, next) {
+  const following =
+    previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
+  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+}
+
+function neighbouringRows(page, previous, next) {
+  return alignedRows(page, previous, next) || indentedRows(page, previous, next);
 }
 
 // Read only rows that intersect the two endpoints' common column. Reject a split or
 // ambiguous row instead of walking sideways into another cell or skipping over it.
 function passageRows(page, lines, first, last) {
   if (first === last) return [first];
-  const left = Math.max(first.bounds[0], last.bounds[0]);
-  const right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  if (right <= left || first.centre >= last.centre) return [];
-  const rows = lines
-    .filter(
-      (line) =>
-        !!line &&
-        line.centre >= first.centre &&
-        line.centre <= last.centre &&
-        line.bounds[0] < right &&
-        line.bounds[0] + line.bounds[2] > left,
-    )
+  if (first.centre >= last.centre) return [];
+  const between = lines
+    .filter((line) => !!line && line.centre >= first.centre && line.centre <= last.centre)
     .sort((previous, next) => previous.centre - next.centre);
-  for (let i = 1; i < rows.length; i++) {
-    if (!neighbouringRows(page, rows[i - 1], rows[i])) return [];
-  }
-  return rows;
+  const left = Math.max(first.bounds[0], last.bounds[0]),
+    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
+  // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
+  // the column, and the two ends themselves may not share one. The margin numbers of this column, or of the next one,
+  // are not in the text.
+  const oneMargin = sameMargin(page, first, last);
+  const rows = between.filter(
+    (line) =>
+      line === first ||
+      line === last ||
+      ((shared.includes(line) || (oneMargin && sameMargin(page, line, first))) && !marginNumber(page, line.index)),
+  );
+  if (
+    (oneMargin || right > left) &&
+    rows.every(
+      (line, order) => sameSize(page, line, first) && (!order || neighbouringRows(page, rows[order - 1], line)),
+    )
+  )
+    return rows;
+  if (right <= left) return [];
+  return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
 function passageFrom(page, runs) {
@@ -13598,26 +13991,40 @@ function quoteDrag(selection, boxes, build) {
 
 // Keep successful reads, failures and work already in flight scoped to their
 // PDF.js document. The search field and its current hit are never changed.
+// How long `ready` waits for the drawn glyphs once it has the text. They come as fast as the text does, except on a page
+// with a large image, which PDF.js decodes again: that page answers with estimated positions until they arrive.
+const GLYPH_WAIT_MS = 120;
 const quotePages = new WeakMap();
 
 function dragPage(number) {
-  const doc = VECTOR_PDF.doc;
-  if (!doc || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind)) return null;
+  const doc = VECTOR_PDF.doc,
+    library = VECTOR_PDF.lib;
+  if (!doc || !library || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind))
+    return null;
   let cache = quotePages.get(doc);
   if (!cache) quotePages.set(doc, (cache = new Map()));
   const existing = cache.get(number);
   if (existing) return existing;
-  const read = {
-    redraw: false,
-    ready: readTextPage(doc, number, true).then(
-      (page) => {
-        read.page = page;
-        if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
-        return page;
-      },
-      () => null,
-    ),
+  const text = readTextPage(doc, number, true);
+  // Marks drawn before a page was read, or from its estimate, are drawn again from what has arrived.
+  const arrive = (page) => {
+    if (read.page === page) return page;
+    read.page = page;
+    if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+    return page;
   };
+  const settled = text.then(
+    async (page) => arrive((await readGlyphPage(library, doc, number, page).catch(() => null)) ?? page),
+    () => null,
+  );
+  const ready = text.then(
+    async (page) => {
+      await Promise.race([settled, new Promise((resolve) => setTimeout(resolve, GLYPH_WAIT_MS))]);
+      return read.page ?? arrive(page);
+    },
+    () => null,
+  );
+  const read = { redraw: false, ready, settled };
   cache.set(number, read);
   return read;
 }
@@ -13685,30 +14092,40 @@ function changeDragMode(selection, mode) {
   return true;
 }
 
+/** The choice a drag was kept with, by its quote: an area without one, else the mode whose letters it is, or null. */
+function savedChoice(page, frac, downhill, quote) {
+  const choice = initialChoice(page, frac, downhill);
+  if (!quote) choice.mode = 'area';
+  else if (choice.text && passageQuote(choice.text) === quote) choice.mode = 'text';
+  else if (choice.inside && passageQuote(choice.inside) === quote) choice.mode = 'inside';
+  else return null;
+  return choice;
+}
+
 async function prepareDrag(selection, downhill, restore = false, pending) {
   if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
   const read = dragPage(selection.page);
   if (!read) return;
   // A PDF text layer is optional. An unresponsive worker must never hold up a note.
-  const page =
-    read.page ||
-    (await (restore
-      ? read.ready
-      : Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))])));
+  const page = restore
+    ? await read.settled
+    : read.page ||
+      (await Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))]));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
-  const choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
-  const { text, inside } = choice;
-  if (pending) selectMode(choice, pending.mode);
-  let mode = choice.mode;
+  let choice;
   if (restore) {
-    if (!selection.quote) mode = 'area';
-    else if (text && passageQuote(text) === selection.quote) mode = 'text';
-    else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
-    else return;
+    // A draft made before the page's glyphs were read has the letters their estimate gave.
+    choice =
+      savedChoice(page, selection.frac, downhill, selection.quote) ??
+      (page.estimated ? savedChoice(page.estimated, selection.frac, downhill, selection.quote) : null);
+    if (!choice) return;
+  } else {
+    choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
+    if (pending) selectMode(choice, pending.mode);
   }
-  choices.set(selection, { ...choice, mode });
+  choices.set(selection, choice);
   selection.downhill = downhill;
-  if (!restore) changeDragMode(selection, mode);
+  if (!restore) changeDragMode(selection, choice.mode);
 }
 function dragPieces(selection) {
   const choice = dragChoice(selection);
@@ -13717,24 +14134,28 @@ function dragPieces(selection) {
   return pieces?.map((frac) => ({ page: selection.page, frac })) || null;
 }
 
-// A saved rectangle has no direction. Recover its line boxes only when every
-// matching interpretation agrees, including when a long quote has been clipped.
-const replayed = new WeakMap();
-function replayPassage(pin, page, frac, quote) {
-  const key = frac.join(',') + ':' + quote;
-  const previous = replayed.get(pin);
-  if (previous?.page === page && previous.key === key) return previous.passage;
+/** The passage of a page that a saved rectangle and quote stand for. A rectangle has no direction, so its line boxes are
+ * recovered only when every matching interpretation agrees, including when a long quote has been clipped. */
+function matchingPassage(page, frac, quote) {
   const forward = passageChoices(page, frac, true);
   const backward = passageChoices(page, frac, false);
   let passage = null;
   for (const candidate of [forward.text, backward.text, forward.inside]) {
     if (!candidate || passageQuote(candidate) !== quote) continue;
-    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) {
-      passage = null;
-      break;
-    }
+    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) return null;
     passage = candidate;
   }
+  return passage;
+}
+const replayed = new WeakMap();
+/** The passage of a pin's rectangle and quote on its page, kept until either of them or the page changes. */
+function replayPassage(pin, page, frac, quote) {
+  const key = frac.join(',') + ':' + quote;
+  const previous = replayed.get(pin);
+  if (previous?.page === page && previous.key === key) return previous.passage;
+  // A pin saved from estimated positions holds the letters they gave, so its page is read that way too.
+  const passage =
+    matchingPassage(page, frac, quote) ?? (page.estimated ? matchingPassage(page.estimated, frac, quote) : null);
   replayed.set(pin, { page, key, passage });
   return passage;
 }
@@ -16668,7 +17089,7 @@ async function bootVector() {
     return;
   }
   try {
-    const library = await importPdfLibrary();
+    const library = await trackVectorOpening(importPdfLibrary());
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);
@@ -16706,7 +17127,9 @@ async function openVectorDocument() {
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
     try {
-      const opened = await loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen);
+      const opened = await trackVectorOpening(
+        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+      );
       if (!opened) return;
       doc = opened;
     } catch (error) {
@@ -16725,7 +17148,11 @@ async function openVectorDocument() {
       return;
     }
     cacheVectorDocument(key, doc);
-  } else cacheVectorDocument(key, doc); // promoted as most recently used
+  } else {
+    cacheVectorDocument(key, doc); // promoted as most recently used
+    // Open already: whoever reads this document waits for no other one still on its way (vectorSettled).
+    void trackVectorOpening(Promise.resolve());
+  }
   if (gen !== VECTOR_PDF.gen) return;
   const old = VECTOR_PDF.doc;
   setVectorDocument(doc);
@@ -32692,10 +33119,14 @@ function locatePixels(previous, drag, pages) {
 // historical build. Decode one page at a time and retain only its small ink grid.
 async function pageSamples(build, name) {
   const image = new Image();
-  const timer = setTimeout(() => image.removeAttribute('src'), 1800);
+  let timer = 0;
+  // Chromium leaves decode() pending when the source is taken away, so the limit is a promise of its own.
+  const late = new Promise((_resolve, reject) => {
+    timer = window.setTimeout(() => reject(new Error('page image is late')), 1800);
+  });
   try {
     image.src = withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name));
-    await image.decode();
+    await Promise.race([image.decode(), late]);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = gridSize;
     const context = canvas.getContext('2d');
@@ -33091,6 +33522,7 @@ function flashPassage(id, pieces, quoted, place) {
     const mark = document.createElement('div');
     mark.className = 'mark reading-passage flash est' + (quoted ? ' quoted' : '');
     mark.dataset.pin = String(id);
+    mark.dataset.build = META?.pages_build; // a redraw of the marks keeps it on this build alone (marks)
     Object.assign(mark.style, {
       left: frac[0] * 100 + '%',
       top: frac[1] * 100 + '%',
@@ -33104,22 +33536,35 @@ function flashPassage(id, pieces, quoted, place) {
   if (first) place(first);
 }
 
+// How long a reading waits for a PDF on its way - a long manuscript on a slow line, or a fetch the server does not
+// answer - before it tries what needs no PDF, and before it says that the place cannot be told.
+const PDF_PATIENCE_MS = 2000;
+const PDF_WAIT_MS = 10000;
 // Only a requested pin can read Git. A late result cannot take the reader away from a new
 // document, a new selection, a newer pin revision, or a place they have scrolled to.
+/** Shows where pin's passage is on the build on screen, through place, or says on the status line that it cannot be
+ * told. A pin whose place is an estimate or lost waits for the PDF still being opened (a document just switched to, a
+ * boot): a text not read yet is no missing text. Past PDF_PATIENCE_MS its place in the source, its figure element or
+ * its look in the page images is shown if there is one; the PDF opening meanwhile comes before such a guess. Past
+ * PDF_WAIT_MS, whatever request is still out, it says that it cannot tell. It takes that back and reads again if the
+ * PDF opens after all. A hand on the pages meanwhile keeps them. */
 async function readPassage(pin, place) {
   const visit = readingVisit,
     seq = SWITCHSEQ,
     build = META?.pages_build,
-    doc = VECTOR_PDF.doc,
     pane = $('#left');
   const { scrollTop, scrollLeft } = pane;
-  function current() {
+  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  const past = pastPlace(pin),
+    structural = sourceObject(pin),
+    disputed = disputedRow(pin);
+  /** Whether the reading asked for still stands, whatever became of the PDF. */
+  function asked() {
     const live = findAnyPin(pin.id);
     return (
       visit === readingVisit &&
       seq === SWITCHSEQ &&
       build === META?.pages_build &&
-      VECTOR_PDF.doc === doc &&
       !!live &&
       pdoc(live) === DOC &&
       live.rev === pin.rev &&
@@ -33130,53 +33575,129 @@ async function readPassage(pin, place) {
       pane.scrollLeft === scrollLeft
     );
   }
-  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
-  if (lost) {
-    const target = await readFigureElement(pin, current).catch(() => null);
-    if (!current()) return;
-    if (target) {
-      if (target.kind === 'page') arrivePage(target.page);
-      else flashPassage(pin.id, target.pieces, false, place);
-      lineNote(
-        translateTemplate(
-          target.kind === 'element'
-            ? '핀 #{id}의 도형 위치를 추정했습니다.'
-            : '핀 #{id}이 속한 그림입니다. 세부 위치는 확인되지 않았습니다.',
-          { id: pin.id },
-        ),
-        NOTICE_KIND.INFO,
-      );
-      return;
-    }
+  /** Shows the place read from the current source, said to be an estimate. */
+  function showSource(pieces) {
+    // A line is context, not a replacement for a short selection.
+    const [{ page, frac }] = pieces,
+      [x, y, width, height] = frac;
+    flashPassage(pin.id, structural ? pieces : [{ page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
+    lineNote(translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   }
-  const disputed = disputedRow(pin);
+  /** Shows where a lost figure element is now, or the figure it was in; answers false when neither can be told. */
+  async function showElement(still) {
+    const target = await readFigureElement(pin, still).catch(() => null);
+    if (!target || !still()) return false;
+    if (target.kind === 'page') arrivePage(target.page);
+    else flashPassage(pin.id, target.pieces, false, place);
+    lineNote(
+      translateTemplate(
+        target.kind === 'element'
+          ? '핀 #{id}의 도형 위치를 추정했습니다.'
+          : '핀 #{id}이 속한 그림입니다. 세부 위치는 확인되지 않았습니다.',
+        { id: pin.id },
+      ),
+      NOTICE_KIND.INFO,
+    );
+    return true;
+  }
+  /** Shows the part of the pages that looks like the pin's place on its own build; answers false without one. */
+  async function showLikeness(still) {
+    const visual = await readVisualRegion(pin, still).catch(() => null);
+    if (!visual || !still()) return false;
+    flashPassage(pin.id, [visual], false, place);
+    lineNote(translateTemplate('핀 #{id}의 이전 이미지와 비슷한 부분입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+    return true;
+  }
+  const pictured = lost || past || (pin.est && pin.kind === 'region');
+  /** Says that the place cannot be told and returns the message - or lights an estimate that needs no text to check. */
+  function sayUnknown() {
+    if (!disputed && pictured && pin.page > 0 && META?.pages[pin.page - 1])
+      return lineNote(
+        translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+        {
+          label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
+          fn: () => {
+            if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
+          },
+        },
+      );
+    if (!disputed && !lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin)))) {
+      flashPassage(pin.id, pinPieces(pin), false, place);
+      return null;
+    }
+    return lineNote(
+      translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
+      NOTICE_KIND.INFO,
+    );
+  }
+  /** Shows what can be told of the place without the PDF; answers false when that is nothing. */
+  async function showWithoutPdf(still, patience) {
+    // A disputed row's source place is the distant line its printed words are read to check.
+    const readable = !pin.el && !disputed && (structural || (past && pin.kind !== 'region' && !!pin.anchor?.head));
+    const hit = readable && still() ? await readSourcePlace(pin, still).catch(() => null) : null;
+    if (hit?.length && still()) {
+      showSource(hit);
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, patience));
+    if (lost && still() && (await showElement(still))) return true;
+    return pictured && !disputed && still() && (await showLikeness(still));
+  }
+  if (lost || pin.est) {
+    const hand = HAND_SCROLL_AT,
+      waiting = () => hand === HAND_SCROLL_AT && asked(),
+      after = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    let opened = false;
+    const opening = vectorSettled().then(() => {
+        opened = true;
+      }),
+      over = Promise.race([opening, after(PDF_WAIT_MS)]).then(() => false);
+    // An environment past its build is read from the source first, PDF or not.
+    const patience = past && structural && !pin.el && !disputed && pin.kind !== 'region' ? 0 : PDF_PATIENCE_MS;
+    await Promise.race([opening, after(patience)]);
+    if (!opened) {
+      const guess = showWithoutPdf(() => !opened && waiting(), PDF_PATIENCE_MS - patience);
+      const shown = await Promise.race([guess.then((found) => found || over), over]);
+      if (shown || !waiting()) return;
+      if (!opened) {
+        const unknown = sayUnknown();
+        const takeBack = () => {
+          if (unknown) endNotice(unknown, true);
+        };
+        void guess.then((found) => {
+          if (found) takeBack();
+        });
+        void opening.then(() => {
+          if (!VECTOR_PDF.doc || !waiting()) return;
+          takeBack();
+          void readPassage(pin, place);
+        });
+        return;
+      }
+    }
+    if (!waiting()) return;
+  }
+  const doc = VECTOR_PDF.doc;
+  const current = () => VECTOR_PDF.doc === doc && asked();
+  if (lost && ((await showElement(current)) || !current())) return;
   if (disputed) {
     await Promise.all([dragPage(disputed.page)?.ready, dragPage(pin.page)?.ready]);
     if (!current()) return;
     const hit = rowQuote(pin, disputed);
     if (hit) flashPassage(pin.id, hit, true, place);
-    else
-      lineNote(
-        translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
-        NOTICE_KIND.INFO,
-      );
+    else sayUnknown();
     return;
   }
-  const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
   let context = false;
-  const structural = sourceObject(pin);
   if (!pieces && pin.kind === 'region' && pin.est && quote) pieces = await locateReading(pin, quote);
   if (!pieces && !pin.el && (past || pin.est) && structural) {
     const hit = await readSourcePlace(pin, current).catch(() => null);
     if (!current()) return;
     if (hit?.length) {
-      flashPassage(pin.id, hit, false, place);
-      lineNote(
-        translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-        NOTICE_KIND.INFO,
-      );
+      showSource(hit);
       return;
     }
   }
@@ -33203,14 +33724,7 @@ async function readPassage(pin, place) {
       const nearby = await readSourcePlace(pin, current).catch(() => null);
       if (nearby?.length) {
         if (!current()) return;
-        // A line is context, not a replacement for a short selection.
-        const focus = nearby[0];
-        const [x, y, width, height] = focus.frac;
-        flashPassage(pin.id, [{ page: focus.page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
-        lineNote(
-          translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-          NOTICE_KIND.INFO,
-        );
+        showSource(nearby);
         return;
       }
     }
@@ -33220,33 +33734,11 @@ async function readPassage(pin, place) {
     }
   }
   if (!current()) return;
-  if (!pieces && (lost || past || (pin.est && pin.kind === 'region'))) {
-    const visual = await readVisualRegion(pin, current).catch(() => null);
-    if (!current()) return;
-    if (visual) {
-      flashPassage(pin.id, [visual], false, place);
-      lineNote(translateTemplate('핀 #{id}의 이전 이미지와 비슷한 부분입니다.', { id: pin.id }), NOTICE_KIND.INFO);
-      return;
-    }
-  }
+  if (!pieces && pictured && ((await showLikeness(current)) || !current())) return;
   if (pieces && context)
     lineNote(translateTemplate('핀 #{id}의 원문을 바탕으로 추정한 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   if (pieces) flashPassage(pin.id, pieces, true, place);
-  else if ((lost || past || (pin.est && pin.kind === 'region')) && pin.page > 0 && META?.pages[pin.page - 1]) {
-    lineNote(
-      translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
-      NOTICE_KIND.INFO,
-      {
-        label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
-        fn: () => {
-          if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
-        },
-      },
-    );
-  } else if (!lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin))))
-    flashPassage(pin.id, pinPieces(pin), false, place);
-  else
-    lineNote(translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }), NOTICE_KIND.INFO);
+  else sayUnknown();
 }
 
 // [되살리기] (the Trash, a deleted pin's row, a background message): the pin is back as it was. Silent - its card is
@@ -35614,6 +36106,9 @@ function marks() {
     drawChips();
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
+  // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
+  // pins, and would put the light out as it comes on.
+  const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
@@ -35716,6 +36211,15 @@ function marks() {
     });
   markBadgeSides();
   drawChips();
+  // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
+  // for a pin that is gone.
+  for (const { passage, page } of lit)
+    if (
+      page?.isConnected &&
+      passage.getAttribute('data-build') === META?.pages_build &&
+      findAnyPin(Number(passage.getAttribute('data-pin')))
+    )
+      page.appendChild(passage);
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
 // releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the

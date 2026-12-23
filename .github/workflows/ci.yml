@@ -514,13 +514,38 @@ jobs:
           export PATH="$PWD/typst/target/debug:$PATH"
           uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/viewer/tests/test_typst_browser.py
 
+  tex-container:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
+    # Limn's own TeX image from the Dockerfile the package ships, and the tests that run latexmk and SyncTeX in containers
+    # started from it (LIMN_TEST_TEX_IMAGE). The runner has Docker and no TeX. Everywhere else these tests skip.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.23"
+          python-version: "3.12"
+      - name: Install dev dependencies
+        run: uv sync --group dev --locked
+      - name: Make the TeX image
+        timeout-minutes: 15
+        run: docker build -t limn-tex:ci - < src/limn/builds/tex_image/Dockerfile
+      - name: Container tests
+        env:
+          LIMN_TEST_TEX_IMAGE: limn-tex:ci
+        run: uv run pytest -q -rs -n 2 -o faulthandler_timeout=600 src/limn/builds/tests/test_tex_container.py
+
   # GitHub records the checkout tree in a job name, tied to this run and its head SHA.
   # Only the complete PR suite can produce a successful record. The installation
   # smoke test still builds and installs the actual commit on every main push.
   verified:
     name: Verified ${{ needs.tree.outputs.tree }} on ${{ github.event.pull_request.base.sha }}
     if: always() && github.event_name == 'pull_request' && github.base_ref == 'main'
-    needs: [tree, lint, test, browser-result-3-12, macos, macos-browser, instances, install, tex, typst]
+    needs: [tree, lint, test, browser-result-3-12, macos, macos-browser, instances, install, tex, tex-container, typst]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

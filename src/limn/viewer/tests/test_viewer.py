@@ -289,8 +289,8 @@ class FrontendLogic(unittest.TestCase):
             function api(url){calls++; return new Promise(r=>{resolveApi=()=>r({data:nextState});});}
             const said=[], panels=[]; let refreshes=0;
             function lineNote(m,k){said.push(k);} function showBuildErr(b){panels.push(b.state);} function hideBuildErr(){}
-            async function refreshDoc(){refreshes++;}
-            const META={pages:[1,2]};
+            async function refreshDoc(){refreshes++; META.build_seq=nextState.seq;} // the build's meta came
+            const META={pages:[1,2],build_seq:3};
             let timers=0; function setInterval(){timers++; return 1;} function clearInterval(){}
             const BUILD={timer:null,lastSeq:3,booted:false,inflight:null}; const SHOWN_BUILD={error:null};
             // 여러 문서(§Multiple documents) 전역 — 단일 문서 뷰어와 같은 값
@@ -940,7 +940,7 @@ class FrontendVector(unittest.TestCase):
             loader,
         )
         self.assertIn("build=META.pages_build", body)
-        self.assertIn("await loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
+        self.assertIn("loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
         self.assertIn("doc.numPages!==pageCount", body)  # not used if the page count differs
         # close the old document after a rebuild. PDFDocumentProxy has no destroy (observed: 'old.destroy is not a function').
         self.assertIn("closeVectorDocument(old)", body)
@@ -955,7 +955,7 @@ class FrontendVector(unittest.TestCase):
         body = self.fn("openVectorDocument")
         i_if = body.index("if(!doc){")
         i_null = body.index("setVectorDocument(null)")
-        i_fetch = body.index("await loadPdfBuild(")
+        i_fetch = body.index("loadPdfBuild(")
         self.assertLess(i_if, i_null)
         self.assertLess(i_null, i_fetch)
         self.assertIn("if(previousDoc&&!isVectorCached(previousDoc))closeVectorDocument(previousDoc)", body)
@@ -1046,6 +1046,8 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
                 extract_js_fn("loadPdfBuild"),
+                "let VECTOR_OPENING=null;",
+                extract_js_fn("trackVectorOpening"),
                 extract_js_fn("openVectorDocument"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 r"""
@@ -3540,7 +3542,7 @@ class FrontendFigure(unittest.TestCase):
                         const DOC_SEQ=new Map(), BUILD_ERR_BY=new Map(), META_BY=new Map();
                         const chip={hidden:false,textContent:''}, btn={disabled:false}; const $=s=>s==='#build-chip'?chip:btn;
                         const withDocQuery=u=>u; const pullSuffix=()=>''; const hideBuildErr=()=>{}; const showBuildErr=()=>{};
-                        const api=async()=>REPLY; const refreshDoc=async()=>{};
+                        const api=async()=>REPLY; const refreshDoc=async()=>{META.build_seq=REPLY.data.seq;}; // the build's meta came
                         const lineNote=(m,k)=>SAID.push([m,k]); const switchDoc=()=>{}; const drawDocTabs=()=>{};
                         const DOCS=[{key:'b',name:'Fig B',kind:%s}]; const docInfo=k=>DOCS.find(d=>d.key===k)||null;"""
                             % (json.dumps(kind), json.dumps(kind)),

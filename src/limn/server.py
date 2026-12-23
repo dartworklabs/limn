@@ -55,7 +55,9 @@ from limn.builds import (
     BuildMapCache,
     BuildSubsystem,
     PageFolderCache,
+    TexContainers,
     assemble_builds,
+    start_tex,
 )
 from limn.collaboration import CollaborationSubsystem, assemble_collaboration
 from limn.documents import DocumentsSubsystem, MetaSettings, assemble_documents
@@ -79,7 +81,7 @@ from limn.revisions import (
 )
 from limn.runtime import documents as runtime_documents, startup
 from limn.runtime.activity import RequestActivity, StatusReporter
-from limn.runtime.args import doc_build_values, pair_values, serve_parser
+from limn.runtime.args import doc_build_values, pair_values, serve_parser, tex_image, tex_mode
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.paths import SERVE_LOCK_FILE
@@ -466,6 +468,11 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     return ServerAssembly(environment, pins, builds, collaboration, documents_subsystem, revisions, sync, security, web)
 
 
+def single_document(config: RunConfig) -> Doc:
+    """The one document of a run without --doc, over the run's own paths."""
+    return Doc(DEFAULT_DOC_KEY, "본문", legacy=True, paths=config.paths)
+
+
 def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) -> StartupRefused | None:
     """Initialize pin files, builds and watches before rendering markdown and tightening state permissions. The
     watches are the file-document watch (with --doc), the manuscript watch, the remote watch (with --git-pull) and the
@@ -474,7 +481,7 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     (limn.pins.location.lookup.recorded_folders). A figure document with a build command whose map is not there yet
     (a fresh clone) gets a note under its startup line (doc_awaiting_map_line)."""
     environment = app.environment
-    environment.docs[:] = documents or [Doc(DEFAULT_DOC_KEY, "본문", legacy=True, paths=environment.C.paths)]
+    environment.docs[:] = documents or [single_document(environment.C)]
     # Before any build can start: the locks each document's writers hold fence the state folder when the run stops
     # (RuntimeResources.stop), even when a later step of this startup fails.
     environment.RT.write_fences.extend(fence for doc in environment.docs for fence in doc.write_fences())
@@ -561,8 +568,8 @@ def hold_state(state: Path) -> FolderHold | StartupRefused:
 def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
-    the capability assembly with its resources and served viewer, the store and builds, the summary, then the
-    listening server. Only a run with a systemd notification address publishes activity from that listener.
+    the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex),
+    the store and builds, the summary, then the listening server. Only a run with a systemd notification address publishes activity from that listener.
     A refusal or failure after creating the application stops any watch threads it began."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
@@ -589,6 +596,16 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
         raise
     app.environment.RT.folder_holds.append(hold)
     try:
+        served = run.docs or [single_document(run.config)]
+        latex = [doc.build for doc in served if doc.kind == "tex"]
+        match start_tex(tex_mode(a), tex_image(a), run.config.state, latex):
+            case StartupRefused() as refused:
+                app.environment.RT.stop()
+                return refused
+            case None:
+                pass
+            case TexContainers() as containers:
+                app.environment.RT.closers.append(containers.close)
         prepared = prepare(app, run.docs, a.no_build)
         if prepared is not None:
             app.environment.RT.stop()
