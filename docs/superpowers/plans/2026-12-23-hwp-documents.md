@@ -68,7 +68,7 @@
 
 ### Task 5: CI와 문서
 
-**Files:** `.github/workflows/ci.yml`, `docs/handbook/`, `docs/adr/0083-office-documents.md`, `skills/limn/`, `README.md`, `README.ko.md`
+**Files:** `.github/workflows/ci.yml`, `docs/handbook/`, `docs/adr/0089-office-documents.md`, `skills/limn/`, `README.md`, `README.ko.md`
 
 - [x] `office-container` 작업을 더하고 `verified`가 기다리게 한다
 - [x] Handbook, 에이전트 스킬, README 두 벌을 고친다

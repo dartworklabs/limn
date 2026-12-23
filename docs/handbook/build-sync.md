@@ -58,7 +58,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 ## HWP·Word 문서
 
-`.hwp`·`.hwpx`(종류 `hwp`)와 `.docx`(종류 `word`)는 외부 도구로 PDF를 만들고, 어느 글줄이 몇 번째 문단인지를 담은 지도를 함께 발행한다([ADR-0083](../adr/0083-office-documents.md)). 문단은 파일 순서로 1부터 세며 표 칸, 글상자, 각주의 문단도 센다. HWP는 머리말과 꼬리말의 문단도 세고 Word는 세지 않는다. 번호와 글은 서버가 파일을 직접 읽어서 정하고([`paragraphs.py`](../../src/limn/platform/paragraphs.py)), 도구의 출력은 자리에만 쓴다. 지도와 원고 지문의 형식, 발행 순서는 Typst와 같다(§Typst 빌드).
+`.hwp`·`.hwpx`(종류 `hwp`)와 `.docx`(종류 `word`)는 외부 도구로 PDF를 만들고, 어느 글줄이 몇 번째 문단인지를 담은 지도를 함께 발행한다([ADR-0089](../adr/0089-office-documents.md)). 문단은 파일 순서로 1부터 세며 표 칸, 글상자, 각주의 문단도 센다. HWP는 머리말과 꼬리말의 문단도 세고 Word는 세지 않는다. 번호와 글은 서버가 파일을 직접 읽어서 정하고([`paragraphs.py`](../../src/limn/platform/paragraphs.py)), 도구의 출력은 자리에만 쓴다. 지도와 원고 지문의 형식, 발행 순서는 Typst와 같다(§Typst 빌드).
 
 **도구.** 빌드할 때마다 고른다([`office_rules.py`](../../src/limn/builds/office_rules.py)).
 
