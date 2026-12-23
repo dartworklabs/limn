@@ -46,6 +46,7 @@ var OFF={n:0,held:0,flushing:false,prep:false,db:null};
 var QUEUE=[],PICKS=[],PINS_SENT=[],PINS_OK=[],NOTES=[],LOADS=0,OPEN_ALL=[],REVIEW_ALL=[],DONE_ALL=[];
 var NOTICE_KIND={OK:'ok',WARN:'warn',ERR:'err',INFO:'info'},NOTICE_LIFE={TIMER:'timer',CLICK:'click'},NOTICE_PLACE={LINE:'line'};
 var SOURCE={};   // the source of each document as the server would read it now: {<doc>: [lines]}
+var SOURCE_AT=1700000000.5;   // the version of it that is
 var SERVER_IDEM,META_DOWN=false,META_ASKED=0;   // what the server says it can do when asked (undefined: says nothing new)
 var KNOWN={},PROBES=[];   // the pins the server has by key ({<idem>: id}, or 'down'), and the keys it was asked about
 function withDocQuery(u,k){return u+(u.indexOf('?')<0?'?':'&')+'doc='+encodeURIComponent(k);}
@@ -77,7 +78,7 @@ function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
     return Promise.resolve({status:200,data:{pin_idem:OFF.idem}});}
   if(url.indexOf('/api/source?doc=')===0){const k=decodeURIComponent(url.split('doc=')[1]);
     if(SOURCE[k]==='down')return Promise.reject(new TypeError('Failed to fetch'));
-    return Promise.resolve({status:200,data:{file:'notes.md',lines:SOURCE[k]||[]}});}
+    return Promise.resolve({status:200,data:{file:'notes.md',lines:SOURCE[k]||[],src_mtime:SOURCE_AT}});}
   if(url==='/api/pin'&&o.body&&o.body.replay_only){PROBES.push(o.body.idem);
     if(KNOWN==='down')return Promise.reject(new TypeError('Failed to fetch'));
     return Promise.resolve(KNOWN[o.body.idem]?{status:200,data:{id:KNOWN[o.body.idem],replay:true}}
@@ -202,6 +203,16 @@ class OfflineQueueSend(unittest.TestCase):
         self.assertEqual(got[1]["frac"], [0.4, 0.4, 0.1, 0.1])
         self.assertEqual(got[1]["kind"], "el:curve")
         self.assertTrue(got[1]["file"])
+
+    def test_a_kept_drag_is_saved_with_the_version_its_lines_were_found_in(self):
+        """The pick that places a kept drag names the version it counted its lines in, and the save sends it back."""
+        got = self._run(
+            """
+            QUEUE=[rec(1)]; ANSWERS={pick:[Object.assign(found(10),{src_mtime:1700000001.25})],pin:[{id:51}]};
+            offlineFlush().then(function(){console.log(JSON.stringify(PINS_SENT.map(b=>[b.lo,b.src_mtime])));});
+            """
+        )
+        self.assertEqual(got, [[10, 1700000001.25]])
 
     def test_two_region_pins_on_one_page_are_both_written(self):
         """A view-only PDF, two boxes on page 3, the same note on both - which is ordinary. The duplicate judgment
@@ -1155,6 +1166,18 @@ class LinePins(unittest.TestCase):
             """
         )
         self.assertEqual(got, {"lo": 5, "hi": 6, "left": 0})
+
+    def test_the_lines_are_sent_with_the_version_they_were_found_in(self):
+        """The source may change again between the look and the save: the server then follows the lines from the version
+        they were found in."""
+        got = self._run(
+            """
+            SOURCE.notes=['# T','','a new paragraph','','first','second','third'];
+            QUEUE=[mdrec(1,3,'first\\nsecond')]; ANSWERS={pick:[],pin:[{id:15}]};
+            offlineFlush().then(function(){console.log(JSON.stringify(PINS_SENT.map(b=>[b.lo,b.src_mtime])));});
+            """
+        )
+        self.assertEqual(got, [[5, 1700000000.5]])
 
     def test_lines_that_changed_are_held_not_written_at_their_old_numbers(self):
         got = self._run(

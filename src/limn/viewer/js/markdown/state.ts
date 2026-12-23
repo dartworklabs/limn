@@ -10,6 +10,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
+// drawn is the stamp of the source the lines on screen were drawn from; while a newer source is being drawn, lines and
+// mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -19,6 +21,7 @@ interface MarkdownViewState extends RenderContext {
   file: string;
   name: string;
   mtime: number | null;
+  drawn: number | null;
   asked: number | null;
   at: number;
   limit: string | null;
@@ -45,6 +48,7 @@ const MARKDOWN_VIEW: MarkdownViewState = {
   name: '',
   lines: [],
   mtime: null,
+  drawn: null,
   asked: null,
   at: 0,
   limit: null,
@@ -99,6 +103,11 @@ function beginMarkdownDraw() {
 /** Record which document owns the column, or an empty key while it is loading. */
 function setShownDocument(doc: string | null) {
   MARKDOWN_VIEW.shown = doc;
+}
+
+/** Record that the lines on screen are now the ones of the source last read. */
+function recordDrawnSource() {
+  MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -201,6 +210,7 @@ export {
   beginMarkdownDraw,
   setShownDocument,
   forgetSourceStamp,
+  recordDrawnSource,
   recordOversizeSource,
   recordMarkdownSource,
   clearMarkdownHeadings,

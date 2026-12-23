@@ -8,7 +8,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { api } from '../platform/api.ts';
-import { onLines, refetchSnip } from './view-levels.ts';
+import { onLines, refetchSnip, sameVersion } from './view-levels.ts';
 import type { LineOwner, RangeOwner } from './view-levels.ts';
 import { recomputeOverlap } from './view-overlap.ts';
 import { $, focusedElement } from '../platform/dom.ts';
@@ -70,7 +70,7 @@ function excerptTake(owner: RangeOwner, snip: string | undefined) {
 }
 // Fetches the lines the excerpt shows that the owner's cache lacks - its ends and their neighbours - in at most two
 // windows of /api/snippet, then redraws the owner's panel. A line the server did not give is cached as null ('…'), so a
-// failure never loops.
+// failure never loops; so is one it gave from another version of the file than the owner's lines are of (sameVersion).
 async function excerptFetch(owner: LineOwner, redraw: () => void) {
   const lineCount = owner.n_lines || owner.hi,
     want = new Set<number>();
@@ -92,6 +92,7 @@ async function excerptFetch(owner: LineOwner, redraw: () => void) {
         query: withDocQuery('?file=' + encodeURIComponent(owner.file) + '&lo=' + from + '&hi=' + to, owner.doc),
         what: '원문 읽기',
       });
+      if (!sameVersion(owner, data)) continue; // another version's lines at these numbers are not the owner's
       excerptTake(owner, data.snippet);
       if (data.n_lines) owner.n_lines = data.n_lines;
     }

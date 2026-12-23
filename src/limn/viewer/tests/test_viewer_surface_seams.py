@@ -440,7 +440,7 @@ class DrawingTheLines(unittest.TestCase):
         got = run_lines(
             r"""
             let DOC='a',SWITCHSEQ=1,COLUMN_OBSERVER=null;
-            const MARKDOWN_VIEW={want:null,shown:'a',spot:null};
+            const MARKDOWN_VIEW={want:null,shown:'a',spot:null}; function recordDrawnSource(){}
             const DOCROOT={replaceChildren(){LOG.push(['replace']);}}; function $(){return DOCROOT;}
             function isColumnShown(){return true;} function readingAnchor(){return null;}
             function prepareDiagrams(){} function preparePictures(){}

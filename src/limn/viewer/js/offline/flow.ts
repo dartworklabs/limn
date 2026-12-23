@@ -1500,8 +1500,11 @@ async function offlineQueueSave(
   // A Markdown or text document has no page: its lines are the place, and the browser drew them from the source it
   // holds. The record keeps those lines' own text, so the send can tell whether they still read the same - and find
   // them again when lines were only added or removed above them.
-  const lined =
-    found && selection.page === undefined && MARKDOWN_VIEW.doc === (selection.doc || DOC) ? selection : null;
+  // Lines picked on a version of the source this tab has since replaced are not in it by those numbers any more.
+  const drawn =
+      found && selection.page === undefined && MARKDOWN_VIEW.doc === (selection.doc || DOC) ? selection : null,
+    replaced = !!drawn && drawn.src_mtime !== undefined && drawn.src_mtime !== MARKDOWN_VIEW.mtime,
+    lined = replaced ? null : drawn;
   const rec: Omit<QueuedPin, 'id'> = {
     v: 1,
     label: META ? META.label : '',
@@ -1539,7 +1542,11 @@ async function offlineQueueSave(
     // A line selection whose source this tab no longer holds: nothing to check it against later.
     bannerNote(
       NOTICE_HOST.COMPOSER,
-      translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
+      replaced
+        ? translateTemplate('{what} 실패', { what: translate('핀 저장') }) +
+            ' — ' +
+            translate('고른 뒤 원고가 바뀌었습니다. 자리를 다시 골라 주세요')
+        : translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
       NOTICE_KIND.ERR,
       null,
       { save: true, source: 'offline-queue' },
@@ -1627,6 +1634,7 @@ interface LinePlace {
   kind: string | null;
   scope?: string;
   quote: string;
+  src_mtime?: number;
   page?: undefined;
   frac?: undefined;
   pdf_build?: undefined;
@@ -1656,11 +1664,12 @@ async function offlinePlaceLines(rec: QueuedPin): Promise<LinePlace | 'net' | nu
     const status = isApiError(error) ? error.status : 0;
     return status >= 400 && status < 500 ? null : 'net';
   }
-  const lines =
+  const source =
     answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
-      ? answer.data.lines.map(String)
+      ? answer.data
       : null;
-  const at = lines ? linesWhere(lines, kept) : null;
+  const at = source ? linesWhere(source.lines.map(String), kept) : null,
+    src_mtime = source?.src_mtime; // the lines were found in this version, and may move again before the save
   if (!at) return null;
   return {
     file: kept.file,
@@ -1672,6 +1681,7 @@ async function offlinePlaceLines(rec: QueuedPin): Promise<LinePlace | 'net' | nu
     kind: kept.kind,
     scope: kept.scope || undefined,
     quote: rec.quote,
+    src_mtime,
   };
 }
 // The drag a record holds, in the PDF points pick reads: the box kept with it, or the one its page fractions and that
@@ -1728,6 +1738,7 @@ function offlineBody(rec: QueuedPin, place: OfflinePlace): Record<string, unknow
     note: rec.note,
     quote: place.quote || rec.quote || '',
     pdf_build: place.pdf_build || rec.build || undefined,
+    src_mtime: place.src_mtime,
     doc: rec.doc || undefined,
     kind_req: rec.kind_req,
     assignee: rec.assignee,

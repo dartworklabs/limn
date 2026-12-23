@@ -541,6 +541,33 @@ class SuggestSave(SuggestBase):
                 self.assertNotIn("suggest", sent[-1])
         self.assertEqual([p.get("suggest") for p in self.records()], [None, None])
 
+    def test_the_editor_is_not_filled_with_lines_that_were_not_picked(self):
+        """A paragraph came in above between the pick and the switch: what now stands at the picked numbers is other
+        text. The editor takes none of it and says to pick again; the next pick, though it lands on the same numbers,
+        fills it with the lines that stand there."""
+        page = self.view()
+        self.compose(page)
+        self.main.write_text(TEX.replace("First line", "New opening.\nStill new.\n\nFirst line"), encoding="utf-8")
+        self.switch_on(page)
+        self.assertIn("고른 뒤 원고가 바뀌었습니다. 자리를 다시 골라 주세요", page.inner_text("#c-sg"))
+        self.assertEqual(page.input_value("#c-sg-text"), "")
+        self.compose(page)
+        self.assertNotIn("고른 뒤 원고가 바뀌었습니다", page.inner_text("#c-sg"))
+        self.assertEqual(page.input_value("#c-sg-text"), "New opening.\nStill new.")
+
+    def test_a_suggestion_is_saved_on_the_picked_lines_where_they_stand_now(self):
+        """A line came in above after the suggestion was written: it is judged against the lines' text where they are now,
+        so it is saved with them rather than refused."""
+        page = self.view()
+        self.compose(page)
+        self.switch_on(page)
+        page.fill("#c-sg-text", NEW)
+        self.main.write_text(TEX.replace("First line", "A new opening.\n\nFirst line"), encoding="utf-8")
+        page.click("#btn-save")
+        page.wait_for_function("OPEN_ALL.length===1")
+        (p,) = self.records()
+        self.assertEqual((p["lo"], p["hi"], p["suggest"]), (6, 7, {"base": PARA, "text": NEW}))
+
     def test_a_409_keeps_the_draft_shows_the_current_lines_and_offers_to_rebase(self):
         """Line 5 changes after the fill: the save stores nothing, the banner says why with [지금 원문으로 맞추기] and [핀 저장]
         reads [다시 저장], the editor keeps the text and shows the current lines against it; the action takes them as the

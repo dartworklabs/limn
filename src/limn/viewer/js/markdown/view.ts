@@ -12,6 +12,7 @@ import {
   beginMarkdownDraw,
   setShownDocument,
   forgetSourceStamp,
+  recordDrawnSource,
   recordOversizeSource,
   recordMarkdownSource,
   clearMarkdownHeadings,
@@ -192,6 +193,7 @@ function showDocumentNode(node: HTMLElement) {
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   $('#doc').replaceChildren(node);
+  recordDrawnSource();
   preparePictures(node);
   prepareDiagrams(node);
   setShownDocument(DOC);

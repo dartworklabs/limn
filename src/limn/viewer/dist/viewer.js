@@ -19231,6 +19231,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
+// drawn is the stamp of the source the lines on screen were drawn from; while a newer source is being drawn, lines and
+// mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -19241,6 +19243,7 @@ const MARKDOWN_VIEW = {
   name: '',
   lines: [],
   mtime: null,
+  drawn: null,
   asked: null,
   at: 0,
   limit: null,
@@ -19284,6 +19287,11 @@ function beginMarkdownDraw() {
 /** Record which document owns the column, or an empty key while it is loading. */
 function setShownDocument(doc) {
   MARKDOWN_VIEW.shown = doc;
+}
+
+/** Record that the lines on screen are now the ones of the source last read. */
+function recordDrawnSource() {
+  MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -26430,6 +26438,15 @@ function stillOwns(owner, role, visit) {
 function onLines(owner) {
   return typeof owner.file === 'string' && typeof owner.lo === 'number' && typeof owner.hi === 'number';
 }
+// Whether answer's lines are of the version the owner's line numbers were counted in (src_mtime). A selection stays in
+// the version it was picked in, whatever the manuscript has become: its numbers name other text in any other version,
+// so nothing an answer about another one says - text, rungs, places - is shown for them, and the save sends the
+// version along for the server to follow the text. An owner that names no version (an edit card, whose lines are the
+// stored pin's) takes every answer. Pure.
+function sameVersion(owner, answer) {
+  const counted = 'src_mtime' in owner ? owner.src_mtime : undefined;
+  return counted === undefined || counted === answer.src_mtime;
+}
 // A Markdown document's rungs (markdown/view-levels.ts markdownLevels, ADR-0025 D3): a block is md:<its kind> (the rung's
 // env), a section md:section, and several blocks whole (level blocks) are lines - a pin's scope is one of the server's
 // (wireScope), and blocks is none of them.
@@ -26660,10 +26677,13 @@ const RANGE_BOXES = new WeakMap();
 // tab is hidden). followRange therefore draws nothing and sends nothing while a note applies: the box keeps its last
 // good shape, and when the pages do become that build the answer already held for it is simply found.
 //
-// Only an answer about a build this page had not shown when it asked is noted. A range nothing has answered about is
-// not in here, nor one whose held answer the pages have moved past - whether they moved after the answer came or
-// while it was coming - because there it is the build now shown that has not answered, and asking is how its pieces
-// arrive (answeredElsewhere, takeRangeBoxes).
+// An answer read from another version of the file than the owner's lines were counted in (sameVersion) is noted too:
+// it says nothing about them, and the next one would not either.
+//
+// Beyond that, only an answer about a build this page had not shown when it asked is noted. A range nothing has
+// answered about is not in here, nor one whose held answer the pages have moved past - whether they moved after the
+// answer came or while it was coming - because there it is the build now shown that has not answered, and asking is how
+// its pieces arrive (answeredElsewhere, takeRangeBoxes).
 const RANGE_ELSEWHERE = new WeakMap();
 // What build and lines an answer is held under. Pure.
 function rangeKey(build, first, last) {
@@ -26833,6 +26853,11 @@ function refetchSnip(owner, after) {
         what: '원문 읽기',
       });
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
+        // the manuscript changed since the pick: asked again before the pages move, this would be answered the same
+        if (!sameVersion(owner, data)) {
+          noteElsewhere(owner, data, shownBuild());
+          return;
+        }
         owner.snippet = data.snippet;
         if (composing) takeRangeBoxes(owner, data, asked, shownBuild());
         after();
@@ -28557,6 +28582,11 @@ function suggestOff(
 function suggestKey(owner) {
   return String(owner.file) + ':' + owner.lo + '-' + owner.hi;
 }
+/** What a read of an owner's lines asks for: the lines and the version of the file they were counted in, so that the
+ * same numbers picked again on a changed manuscript are read again. Pure. */
+function suggestReadKey(owner) {
+  return suggestKey(owner) + ('src_mtime' in owner && owner.src_mtime !== undefined ? '@' + owner.src_mtime : '');
+}
 /** Whether the owner's lines are not the ones the draft's base was read from. Pure. */
 function suggestMoved(draft, owner) {
   return draft.base != null && !!owner && suggestKey(draft) !== suggestKey(owner);
@@ -28729,9 +28759,10 @@ function suggestBadge(pin, closed) {
 // Reads the lines owner.lo..owner.hi of owner.file exactly (GET /api/snippet?…&text=1) into the draft as its base - and
 // as its text too when `fill` - then redraws its owner. Only while owns() (the selection or the edit card is still on
 // screen), the owner still has those lines and, for a fill, the text was not typed meanwhile: otherwise the next draw
-// decides again. A failure keeps the draft and says why on its line (fail), with [원문 다시 읽기]. An owner off lines (a
-// region) has no source to read and is left as it is; none comes here, as such an owner carries no suggestion
-// (suggestOff).
+// decides again. Lines read from another version of the file than the owner's are counted in (sameVersion) are a
+// failure too: they are not the text that was picked. A failure keeps the draft and says why on its line (fail), with
+// [원문 다시 읽기]. An owner off lines (a region) has no source to read and is left as it is; none comes here, as such an
+// owner carries no suggestion (suggestOff).
 async function suggestRead(
   draft,
   owner,
@@ -28740,7 +28771,7 @@ async function suggestRead(
   redraw,
 ) {
   if (!onLines(owner)) return;
-  const key = suggestKey(owner),
+  const key = suggestReadKey(owner),
     was = draft.text;
   if (draft.reading === key) return;
   draft.reading = key;
@@ -28759,6 +28790,8 @@ async function suggestRead(
       silent: true,
     });
     if (status === 400) fail = errText(data);
+    else if (data && !isRefusal(data) && !sameVersion(owner, data))
+      fail = translate('고른 뒤 원고가 바뀌었습니다. 자리를 다시 골라 주세요');
     else if (data && !isRefusal(data) && typeof data.text === 'string') text = data.text;
     else fail = translate('80줄이 넘는 범위는 원문을 받지 못합니다');
   } catch (error) {
@@ -28767,7 +28800,7 @@ async function suggestRead(
   if (draft.reading !== key) return; // a newer read took over
   draft.reading = '';
   if (!owns()) return;
-  if (suggestKey(owner) !== key || (fill && draft.text !== was)) {
+  if (suggestReadKey(owner) !== key || (fill && draft.text !== was)) {
     redraw();
     return;
   }
@@ -28795,7 +28828,7 @@ function suggestFollow(
   redraw,
 ) {
   if (!draft.on || off || draft.reading) return;
-  if (draft.fail && draft.fail.key === suggestKey(owner)) return;
+  if (draft.fail && draft.fail.key === suggestReadKey(owner)) return;
   if (draft.base == null || (suggestMoved(draft, owner) && !suggestEdited(draft)))
     suggestRead(draft, owner, true, owns, redraw);
 }
@@ -29142,7 +29175,7 @@ function excerptTake(owner, snip) {
 }
 // Fetches the lines the excerpt shows that the owner's cache lacks - its ends and their neighbours - in at most two
 // windows of /api/snippet, then redraws the owner's panel. A line the server did not give is cached as null ('…'), so a
-// failure never loops.
+// failure never loops; so is one it gave from another version of the file than the owner's lines are of (sameVersion).
 async function excerptFetch(owner, redraw) {
   const lineCount = owner.n_lines || owner.hi,
     want = new Set();
@@ -29164,6 +29197,7 @@ async function excerptFetch(owner, redraw) {
         query: withDocQuery('?file=' + encodeURIComponent(owner.file) + '&lo=' + from + '&hi=' + to, owner.doc),
         what: '원문 읽기',
       });
+      if (!sameVersion(owner, data)) continue; // another version's lines at these numbers are not the owner's
       excerptTake(owner, data.snippet);
       if (data.n_lines) owner.n_lines = data.n_lines;
     }
@@ -40337,7 +40371,10 @@ const BLOCK_LABEL = {
   front: '머리 정보',
   math: '수식',
 };
+// Lines first..last as a numbered snippet, the server's way; '' while a newer source is being drawn: the numbers are of
+// the lines on screen, and the source held is already the newer one.
 function lineSnippet(first, last) {
+  if (MARKDOWN_VIEW.drawn !== MARKDOWN_VIEW.mtime) return '';
   const out = [];
   for (let line = first; line <= Math.min(last, first + 79); line++)
     out.push(String(line).padStart(5, ' ') + '  ' + (MARKDOWN_VIEW.lines[line - 1] || ''));
@@ -40441,7 +40478,7 @@ function editCardLevels(edit) {
 
 // The line view offers the chosen lines alone (lineView): a pick of this document whose ladder came from the drawn
 // document (a draft kept from before the parser failed) keeps its lines but takes the ladder a pick there gives - those
-// lines, as lines.
+// lines, as lines. Lines counted in another version of the source than the one on screen keep their own text too.
 function relevelForLineView() {
   const selection = COMPOSE.current;
   if (
@@ -40462,7 +40499,10 @@ function relevelForLineView() {
   )
     return;
   const range = { lo: selection.lo, hi: selection.hi };
+  const text = selection.snippet,
+    replaced = selection.src_mtime !== undefined && selection.src_mtime !== MARKDOWN_VIEW.drawn;
   selection.levels = markdownLevels(range, null, null);
+  if (replaced) for (const rung of selection.levels) rung.snippet = text || '';
   selection.raw_lo = range.lo;
   selection.raw_hi = range.hi;
   selection.default_level = 'raw';
@@ -40506,6 +40546,7 @@ function pickLines(
     n_lines: MARKDOWN_VIEW.lines.length,
     quote: quoted,
     overlaps: [],
+    src_mtime: MARKDOWN_VIEW.drawn ?? undefined, // the version whose lines are on screen
   };
   if (passage) rememberPassage(selection, passage);
   if (REPICK) {
@@ -40933,6 +40974,7 @@ function showDocumentNode(node) {
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   $('#doc').replaceChildren(node);
+  recordDrawnSource();
   preparePictures(node);
   prepareDiagrams(node);
   setShownDocument(DOC);
@@ -41097,12 +41139,13 @@ async function undoAppend(id, note, revision) {
 // delete went through - reopens the composer with the same selection and note. A failed undo keeps the pin and no
 // composer (a second save would duplicate it); its failure's [다시 시도] runs the whole undo again. Failed save: a
 // banner over the save row, whose button then reads [다시 저장] (api's save flag). A focus the closed composer took
-// goes to the new pin's mark once it is drawn (focusPlace). A suggested edit goes along (suggestForSave); when the
-// lines' text differs from its base (409 suggest_base_changed) nothing is saved, the draft stays, the editor shows the
-// current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict (a word of the
-// document's, the composer's verdict row - which calls it only with a found selection: its buttons are off while the
-// pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does not bring the
-// composer back (verdictUndo, D10).
+// goes to the new pin's mark once it is drawn (focusPlace). When the picked text is gone from the manuscript (409
+// source_changed) nothing is saved, and the banner asks for another pick, which the note stays for. A suggested edit
+// goes along (suggestForSave); when the lines' text differs from its base (409 suggest_base_changed) nothing is saved,
+// the draft stays, the editor shows the current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict
+// (a word of the document's, the composer's verdict row - which calls it only with a found selection: its buttons are
+// off while the pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does
+// not bring the composer back (verdictUndo, D10).
 /** Save the submitted selection once, preserving any later edits as a draft and offering undo for the created pin. */
 async function savePin(verdict) {
   if (COMPOSE.saving) return;
@@ -41149,6 +41192,7 @@ async function savePin(verdict) {
     note: note,
     quote: selection.quote,
     pdf_build: selection.pdf_build || undefined,
+    src_mtime: selection.src_mtime, // the version these lines were shown in: the server follows their text from it
   };
   if (selection.scope) {
     body.scope = wireScope(selection.scope);
@@ -41812,6 +41856,7 @@ function isLinePick(value) {
     typeof value.n_lines === 'number' &&
     typeof value.quote === 'string' &&
     isListOf(value.overlaps, isPickOverlap) &&
+    absentOr(value.src_mtime, isNumber) &&
     hasComposerChoice(value)
   );
 }
@@ -41858,6 +41903,7 @@ function isPagePick(value) {
     absentOr(value.view_only, (only) => typeof only === 'boolean') &&
     absentOr(value.pdf, isString) &&
     absentOr(value.n_chars, isNumber) &&
+    absentOr(value.src_mtime, isNumber) &&
     absentOr(value.downhill, (downhill) => typeof downhill === 'boolean') &&
     absentOr(value.offline, (offline) => typeof offline === 'boolean') &&
     absentNullOr(value.rect, isPointBox) &&
@@ -43643,8 +43689,11 @@ async function offlineQueueSave(
   // A Markdown or text document has no page: its lines are the place, and the browser drew them from the source it
   // holds. The record keeps those lines' own text, so the send can tell whether they still read the same - and find
   // them again when lines were only added or removed above them.
-  const lined =
-    found && selection.page === undefined && MARKDOWN_VIEW.doc === (selection.doc || DOC) ? selection : null;
+  // Lines picked on a version of the source this tab has since replaced are not in it by those numbers any more.
+  const drawn =
+      found && selection.page === undefined && MARKDOWN_VIEW.doc === (selection.doc || DOC) ? selection : null,
+    replaced = !!drawn && drawn.src_mtime !== undefined && drawn.src_mtime !== MARKDOWN_VIEW.mtime,
+    lined = replaced ? null : drawn;
   const rec = {
     v: 1,
     label: META ? META.label : '',
@@ -43682,7 +43731,11 @@ async function offlineQueueSave(
     // A line selection whose source this tab no longer holds: nothing to check it against later.
     bannerNote(
       NOTICE_HOST.COMPOSER,
-      translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
+      replaced
+        ? translateTemplate('{what} 실패', { what: translate('핀 저장') }) +
+            ' — ' +
+            translate('고른 뒤 원고가 바뀌었습니다. 자리를 다시 골라 주세요')
+        : translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
       NOTICE_KIND.ERR,
       null,
       { save: true, source: 'offline-queue' },
@@ -43778,11 +43831,12 @@ async function offlinePlaceLines(rec) {
     const status = isApiError(error) ? error.status : 0;
     return status >= 400 && status < 500 ? null : 'net';
   }
-  const lines =
+  const source =
     answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
-      ? answer.data.lines.map(String)
+      ? answer.data
       : null;
-  const at = lines ? linesWhere(lines, kept) : null;
+  const at = source ? linesWhere(source.lines.map(String), kept) : null,
+    src_mtime = source?.src_mtime; // the lines were found in this version, and may move again before the save
   if (!at) return null;
   return {
     file: kept.file,
@@ -43794,6 +43848,7 @@ async function offlinePlaceLines(rec) {
     kind: kept.kind,
     scope: kept.scope || undefined,
     quote: rec.quote,
+    src_mtime,
   };
 }
 // The drag a record holds, in the PDF points pick reads: the box kept with it, or the one its page fractions and that
@@ -43850,6 +43905,7 @@ function offlineBody(rec, place) {
     note: rec.note,
     quote: place.quote || rec.quote || '',
     pdf_build: place.pdf_build || rec.build || undefined,
+    src_mtime: place.src_mtime,
     doc: rec.doc || undefined,
     kind_req: rec.kind_req,
     assignee: rec.assignee,
@@ -44757,6 +44813,7 @@ function figureVerdictBody(selection) {
         frac: selection.frac,
         quote: selection.quote,
         pdf_build: selection.pdf_build || undefined,
+        src_mtime: selection.src_mtime,
         scope: rung.level,
       },
       rung.el,
@@ -47055,6 +47112,7 @@ function pageVerdictBody(answer, kind) {
           frac: answer.frac,
           quote: answer.quote,
           pdf_build: answer.pdf_build || undefined,
+          src_mtime: answer.src_mtime,
           scope: rung.level,
         },
         rung.el,
@@ -49508,9 +49566,11 @@ async function startRepick() {
 }
 // Sends the re-place candidate as the pin's new location (POST /api/pins/<id>/edit with `loc` and the `base_rev` the
 // editor holds). The loc carries the candidate's range, its element and that element's box on a figure, or only the
-// region on a view-only page; one without an element drops the pin's el. On 409 a warning banner on top of the panel
-// says why, and it keeps the editor's rev current and reloads the pins; on success (silent: the mark moves; read out
-// only) it syncs the open editor with the stored pin. Does nothing without a candidate.
+// region on a view-only page; one without an element drops the pin's el. When the picked text is gone from the
+// manuscript (409 source_changed) the pin stays where it was, and the re-place goes on: its banner says so and asks for
+// another place. On any other 409 a warning banner on top of the panel says why, and it keeps the editor's rev current
+// and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with the stored
+// pin. Does nothing without a candidate.
 async function applyRepick() {
   const repick = REPICK;
   if (!repick || !repick.cand) return;
@@ -49532,6 +49592,7 @@ async function applyRepick() {
     rival: candidate.rival,
     frac: candidate.frac,
     pdf_build: candidate.pdf_build || undefined,
+    src_mtime: candidate.src_mtime, // the version these lines were shown in: the server follows their text from it
     quote: candidate.quote,
     scope: (rung && rung.level) || null,
     kind: rung && rung.level ? kindFor(rung.level, rung.env) : candidate.kind,
@@ -49558,6 +49619,12 @@ async function applyRepick() {
       expect: [409],
       intent: 'loc',
     });
+    if (isRefusal(data) && data.reason === 'source_changed') {
+      if (!currentVisit(visit) || REPICK !== repick) return;
+      restartRepick(repick.id);
+      bannerRepick(errText(data));
+      return;
+    }
     if (status === 409) {
       bannerNote(
         NOTICE_HOST.LIST,

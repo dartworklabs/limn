@@ -1497,9 +1497,7 @@ class FrontendPanelWidthLogic(unittest.TestCase):
 
     def test_moving_a_pin_sends_the_text_it_moved_to(self):
         """[위치 다시 잡기] carries the new drag's words, as a new pin does; without them the pin lost its quote."""
-        self.assertIn(
-            sq("pdf_build:candidate.pdf_build||undefined,quote:candidate.quote,"), sq(extract_js_fn("applyRepick"))
-        )
+        self.assertIn(sq("quote:candidate.quote,"), sq(extract_js_fn("applyRepick")))
 
     def test_choosing_a_rung_takes_its_score(self):
         """The badge speaks for the lines chosen: a table's score does not stay on its \\end line, which holds none of the

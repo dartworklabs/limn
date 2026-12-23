@@ -151,12 +151,13 @@ async function undoAppend(id: number, note: string, revision: number | undefined
 // delete went through - reopens the composer with the same selection and note. A failed undo keeps the pin and no
 // composer (a second save would duplicate it); its failure's [다시 시도] runs the whole undo again. Failed save: a
 // banner over the save row, whose button then reads [다시 저장] (api's save flag). A focus the closed composer took
-// goes to the new pin's mark once it is drawn (focusPlace). A suggested edit goes along (suggestForSave); when the
-// lines' text differs from its base (409 suggest_base_changed) nothing is saved, the draft stays, the editor shows the
-// current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict (a word of the
-// document's, the composer's verdict row - which calls it only with a found selection: its buttons are off while the
-// pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does not bring the
-// composer back (verdictUndo, D10).
+// goes to the new pin's mark once it is drawn (focusPlace). When the picked text is gone from the manuscript (409
+// source_changed) nothing is saved, and the banner asks for another pick, which the note stays for. A suggested edit
+// goes along (suggestForSave); when the lines' text differs from its base (409 suggest_base_changed) nothing is saved,
+// the draft stays, the editor shows the current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict
+// (a word of the document's, the composer's verdict row - which calls it only with a found selection: its buttons are
+// off while the pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does
+// not bring the composer back (verdictUndo, D10).
 /** Save the submitted selection once, preserving any later edits as a draft and offering undo for the created pin. */
 async function savePin(verdict?: string) {
   if (COMPOSE.saving) return;
@@ -203,6 +204,7 @@ async function savePin(verdict?: string) {
     note: note,
     quote: selection.quote,
     pdf_build: selection.pdf_build || undefined,
+    src_mtime: selection.src_mtime, // the version these lines were shown in: the server follows their text from it
   };
   if (selection.scope) {
     body.scope = wireScope(selection.scope);
