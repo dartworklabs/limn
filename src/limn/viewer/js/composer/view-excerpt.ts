@@ -3,7 +3,7 @@
 // with one dimmed line above and below. A tap or click on a dimmed line widens the range to it; the '−' on the band's
 // first or last line drops that line; with a keyboard, Enter or Space on the row or the '−' does the same. The composer
 // and the edit card draw the same excerpt.
-import { SNIP_OPEN, COMPOSE, EDITOR, setComposeIntent } from '../app/state.ts';
+import { SNIP_OPEN, COMPOSE, EDITOR, setComposeIntent, unitWords } from '../app/state.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
@@ -157,17 +157,17 @@ function drawExcerpt(owner: RangeOwner | null, box: HTMLElement, isEdit: boolean
     }; // a character that would hide or reorder the line in its box (platform/hidden-chars.ts)
   const rows = excerptRows(owner.lo, owner.hi, owner.n_lines || owner.hi, !isEdit && SNIP_OPEN).map((row) =>
     row.kind === 'fold'
-      ? html`<div class="xp-fold">… ${translateTemplate('{n}줄', { n: row.n })}</div>`
+      ? html`<div class="xp-fold">… ${translateTemplate(unitWords('{n}줄'), { n: row.n })}</div>`
       : row.kind === 'ctx'
         ? html`<button class="xp-row ctx" data-act="xp-to" data-line="${row.k}" aria-label="${translateTemplate('L{n}까지 넓히기', { n: row.k })}"><span class="ln">${row.k}</span>\
 <span class="tx">${text(row.k)}</span><span class="xp-chip add" aria-hidden="true">${lucideIcon('plus')}</span></button>`
         : html`<div class="xp-row on" data-line="${row.k}"><span class="ln">${row.k}</span><span class="tx">${text(row.k)}</span>\
-${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate('이 줄 빼기 (L{n})', { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
+${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate(unitWords('이 줄 빼기 (L{n})'), { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
   );
   const hint =
     owner.hi > owner.lo
-      ? translate('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다')
-      : translate('흐린 줄을 누르면 그 줄까지 넓어집니다');
+      ? translate(unitWords('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다'))
+      : translate(unitWords('흐린 줄을 누르면 그 줄까지 넓어집니다'));
   setHtml(box, html`<div class="xp-hint">${hint}</div><div class="xp-list" translate="no">${rows}</div>`);
   if (had) {
     const target = excerptFocusTarget(
@@ -188,7 +188,7 @@ ${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="
     $('#c-expand').hidden = bandSize <= 5;
     $('#c-expand').textContent = SNIP_OPEN
       ? translate('원문 접기')
-      : translate('원문 펼치기') + ' · ' + translateTemplate('{n}줄', { n: bandSize });
+      : translate('원문 펼치기') + ' · ' + translateTemplate(unitWords('{n}줄'), { n: bandSize });
   }
 }
 // Sets the owner's lines by hand: first..last, the scope 'lines' and no environment; a figure pick keeps its element

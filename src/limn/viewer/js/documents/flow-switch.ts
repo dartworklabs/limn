@@ -25,6 +25,7 @@ import {
   setZoomed,
   COMPOSE,
   EDITOR,
+  hasChangesView,
 } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { savePrefs } from '../platform/prefs.ts';
@@ -40,7 +41,7 @@ import { refreshDoc } from './flow-rebuild.ts';
 import { NOTICE_HOST, isRecord } from '../platform/tables.ts';
 import { $, findMaybe, searchToPage, findAll, findElement } from '../platform/dom.ts';
 import { roveSegment } from '../platform/segments.ts';
-import { DOC_KIND, LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
+import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery, pdoc } from './state.ts';
 import {
   changesView,
@@ -552,7 +553,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
+  if (keepMode && changesView().wanted().requested && hasChangesView(meta.kind))
     changesView().setMode(VIEW_MODE.REVISIONS);
   else if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();

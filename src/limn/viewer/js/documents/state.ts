@@ -1,8 +1,8 @@
 // ------------------------------------------------ The open document's facts
 // Read from the page's shared state: the document entries and their kinds, the document a pin belongs to, the query
 // that names a document, its verdict words, and the viewer role - and the last sync the status line says.
-import { META, rendersInBrowser, showsSourceLines, DOCS, DEFAULT_DOC, DOC } from '../app/state.ts';
-import { DOC_KIND, ROLE } from '../app/rules-tables.ts';
+import { META, hasChangesView, rendersInBrowser, showsSourceLines, DOCS, DEFAULT_DOC, DOC } from '../app/state.ts';
+import { ROLE } from '../app/rules-tables.ts';
 import { bannerNote } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 // Whether the document on screen is drawn here from its source.
@@ -17,7 +17,7 @@ function docInfo(doc: string | null) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
 function pinHasComparison(pin: Pin) {
-  return docInfo(pdoc(pin))?.kind !== DOC_KIND.TYPST;
+  return hasChangesView(docInfo(pdoc(pin))?.kind);
 }
 function pdoc(pin: Pin) {
   return (pin && pin.doc) || DEFAULT_DOC;
