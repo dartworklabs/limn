@@ -139,7 +139,7 @@ class SuffixReading(unittest.TestCase):
             "Figures.LIMNMAP.JSON",
             "a.",
             "noext",
-            "readme.docx",
+            "readme.doc",
         )
         with tempfile.TemporaryDirectory() as tmp:
             ms = Path(tmp).resolve()

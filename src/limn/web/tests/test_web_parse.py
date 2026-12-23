@@ -60,7 +60,7 @@ class Facts:
         figure (DocumentFacts.has_element_map); renders_in_browser says it has no pages (DocumentFacts.renders_in_browser)."""
         self.key, self.view_only, self.root, self.state = "rev" if view_only else "main", view_only, root, NO_STATE
         self.has_element_map = has_element_map
-        self.uses_typst = False
+        self.has_line_map = False
         self.renders_in_browser = renders_in_browser
         self.pdf = root / "review.pdf"
         self._pages = pages if pages is not None else {"pages": [(600.0, 800.0), (600.0, 800.0)]}

@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeAlias, TypedDict
 
-from limn.platform.files import executable_in_tree, tree_part
+from limn.platform.files import executable_in_tree, read_below, tree_part
+from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable
+from limn.platform.paragraphs import read_paragraphs
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
     DOC_KEY_RE,
@@ -17,6 +19,7 @@ from limn.runtime.documents import (
     DOCS_MAX,
     MAP_SUFFIX,
     NO_APART,
+    PARAGRAPH_KINDS,
     TEXT_SUFFIXES,
     Doc,
     DocKind,
@@ -163,8 +166,17 @@ class DocDotNamed:
 
 
 @dataclass(frozen=True)
+class DocNotReadable:
+    """The HWP or Word file cannot be served as it is (unreadable_document); why says so for a person."""
+
+    key: str
+    main: Path
+    why: str
+
+
+@dataclass(frozen=True)
 class DocKindUnknown:
-    """The main file is neither .tex (LaTeX), .typ (Typst), .pdf (view-only), a figure map (MAP_SUFFIX, exact case), .md (Markdown)
+    """The main file is neither .tex (LaTeX), .typ (Typst), a HWP or Word document (PARAGRAPH_KINDS), .pdf (view-only), a figure map (MAP_SUFFIX, exact case), .md (Markdown)
     nor a text suffix (TEXT_SUFFIXES)."""
 
     key: str
@@ -202,6 +214,7 @@ DocSpecRefusal: TypeAlias = (
     | DocExtendedWrongKind
     | DocFileMissing
     | DocDotNamed
+    | DocNotReadable
     | DocKindUnknown
 )
 DocsRefusal: TypeAlias = DocSpecRefusal | TooManyDocs | DocKeyRepeated
@@ -226,6 +239,19 @@ def map_awaits_build(main: Path, folder: Path) -> bool:
     return main.name.endswith(MAP_SUFFIX) and not main.exists() and folder.is_dir()
 
 
+def unreadable_document(main: Path) -> str | None:
+    """Why the HWP or Word document main cannot be served, or None when it can: it is read once in full, so a password,
+    a distribution copy or damage is said when the server starts and not by a failed build."""
+    try:
+        raw = read_below(main.parent, main.name, FILE_LIMIT)
+        if raw is None:
+            return "the file cannot be read, or is larger than %d MiB" % (FILE_LIMIT >> 20)
+        read_paragraphs(main.name, raw)
+    except Unreadable as error:
+        return str(error)
+    return None
+
+
 def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec | DocSpecRefusal:
     """Parses one --doc <key>=<display name>:<path>. The path is relative to --manuscript (recommended) or absolute.
 
@@ -233,6 +259,8 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
     - `<key>=<name>:a::b/main.tex` - LaTeX (.typ for Typst). The build root is a (the scope copied into the build copy), and
       main is a/b/main.tex. The build runs in the folder holding main (a/b) - used when main reads another
       folder inside the build root via ../.
+    - `<key>=<name>:x/report.hwp` (.hwpx, .docx) - a HWP or Word document, whose lines are its paragraphs. One that
+      cannot be read is refused with the reason (unreadable_document).
     - `<key>=<name>:x/review.pdf` - a view-only PDF (no rebuild, page/region pins).
     - `<key>=<name>:x/figures.limnmap.json` - a figure document (limn.builds.figure_map.MAP_SUFFIX, exact case): its PDF and
       element map are imported, after its build command when the instance owner gave it one (--doc-build); its folder,
@@ -312,6 +340,10 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         kind = "tex"
     elif suf == ".typ":
         kind = "typst"
+    elif suf in PARAGRAPH_KINDS:
+        kind = PARAGRAPH_KINDS[suf]
+        if (why := unreadable_document(main)) is not None:
+            return DocNotReadable(key, main, why)
     elif suf == ".pdf":
         kind = "pdf"
     elif suf == ".md":
@@ -363,9 +395,13 @@ def doc_refusal_message(r: DocsRefusal) -> str:
                 "--doc %s: %s 에 점으로 시작하는 이름(%s)이 있습니다 - 원고 폴더에서 점 이름(.git·.env 같은) 아래의 파일은 "
                 "Limn 이 읽지 않으므로 이 문서를 보일 수 없습니다: %s" % (key, what, dot, path)
             )
+        case DocNotReadable(key=key, main=main, why=why):
+            return "--doc %s: 이 문서를 읽을 수 없습니다(%s): %s" % (key, why, main)
+        case DocKindUnknown(key=key, main=main) if name_suffix(main.name) == ".doc":
+            return "--doc %s: 옛 Word 형식(.doc)은 받지 않습니다. Word에서 .docx로 저장해 주세요: %s" % (key, main)
         case DocKindUnknown(key=key, main=main):
             return (
-                "--doc %s: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), %s(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                "--doc %s: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), %s(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
                 % (
                     key,
                     MAP_SUFFIX,
@@ -731,6 +767,10 @@ def doc_start_line(key: str, kind: DocKind, path: str, build_started: bool) -> s
             label = "view-only"
         case "figure":
             label = "figure   "
+        case "hwp":
+            label = "HWP      "
+        case "word":
+            label = "Word     "
         case "markdown":
             label = "Markdown "
         case "text":

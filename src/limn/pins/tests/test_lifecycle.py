@@ -62,6 +62,7 @@ PURE_TEXT_IMPORTS = {
     "pathlib",
     "limn.platform.values",
     "limn.platform.text",
+    "limn.platform.paragraph_parts",
     "limn.security.values",
 }
 
@@ -121,8 +122,13 @@ class Purity(unittest.TestCase):
             self.assertLessEqual(imported, PURE_IMPORTS, path.name)
 
     def test_text_modules_the_package_imports_are_pure_too(self):
-        """limn.security.guidance and limn.pins.location.mapping (imported by render.py) do string work only; from pathlib only PurePath."""
-        for path in (PINS_DIR.parent / "security/guidance.py", PINS_DIR.parent / "pins/location/mapping.py"):
+        """limn.security.guidance, limn.pins.location.mapping (imported by render.py) and the paragraph_parts that mapping
+        imports do string work only; from pathlib only PurePath."""
+        for path in (
+            PINS_DIR.parent / "security/guidance.py",
+            PINS_DIR.parent / "pins/location/mapping.py",
+            PINS_DIR.parent / "platform/paragraph_parts.py",
+        ):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             imported, from_pathlib = set(), set()
             for node in ast.walk(tree):

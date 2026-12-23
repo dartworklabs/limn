@@ -86,7 +86,7 @@ class DocumentKindFromPath(StartupTree):
                 self.assertEqual(got, DocKindUnknown("nt", self.ms / rel))
                 self.assertEqual(
                     serve_documents.doc_refusal_message(got),
-                    "--doc nt: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                    "--doc nt: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
                     % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
                 )
 
@@ -407,7 +407,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocKindUnknown("fig", self.ms / rel))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc fig: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+            "--doc fig: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
             % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
         )
         got = serve_documents.parse_doc_arg("fig=그림:figs/out/figures.json", self.ms)
@@ -792,7 +792,7 @@ def test_typst_registration(tmp_path: Path) -> None:
         ["a=A:main.tex", "b=B:.::body.typ"], tmp_path, RunPaths(tmp_path, tex, tmp_path / "state")
     )
     assert isinstance(docs, list)
-    assert docs[1].uses_typst and docs[1].takes_suggestions and docs[1].takes_line_pins
+    assert docs[1].has_line_map and docs[1].takes_suggestions and docs[1].takes_line_pins
     assert docs[1].builds_from_source and not docs[1].shows_revisions
     parsed = serve_documents.parse_docs(["a=A:main.tex", "b=B:body.typ"], tmp_path)
     assert isinstance(parsed, list)

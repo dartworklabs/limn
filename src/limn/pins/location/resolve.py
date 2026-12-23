@@ -24,6 +24,7 @@ from limn.pins.location.mapping import (
     carry_range,
     input_names,
     input_spans,
+    line_map_mark,
     norm,
     other_file,
     printed_words,
@@ -31,7 +32,6 @@ from limn.pins.location.mapping import (
     snippet,
     trace_range,
     truncate_quote,
-    typst_mark,
 )
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.source import TokenCache
@@ -319,12 +319,12 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     if D.view_only:
         rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
         return _pick_region(D, pdir, page, (x0, y0, x1, y1), (pw, ph), frac, rtext, ctx.root, publication)
-    if D.uses_typst:
+    if D.has_line_map:
         rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
-        hit = publication.typst_hit
+        hit = publication.line_hit
         selected = hit(PageNumber(page), figure.drag_frac(box, (pw, ph))) if hit else None
         if selected is not None:
-            placed = _typst_pick(request, ctx, publication, selected, rtext)
+            placed = _line_map_pick(request, ctx, publication, selected, rtext)
             if placed is not None:
                 return placed
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
@@ -431,7 +431,7 @@ def synctex_answers(D: Doc, request: Selection, ctx: PickContext) -> bool:
     return source.by_synctex(pdf, request.page, x0, y0, x1, y1, turned) is not None
 
 
-def _typst_pick(
+def _line_map_pick(
     request: Selection,
     ctx: PickContext,
     publication: BuildOnScreen,
@@ -454,8 +454,8 @@ def _typst_pick(
     if carried is None or not carried.whole:
         return None
     lo, hi = carried.lo, carried.hi
-    traced = Traced("typst", lo, hi, None, lo, hi, "lines", [raw_rung(lines, lo, hi)], "raw", False, None)
-    boxes = publication.typst_boxes
+    traced = Traced(publication.line_via, lo, hi, None, lo, hi, "lines", [raw_rung(lines, lo, hi)], "raw", False, None)
+    boxes = publication.line_boxes
     return Picked(
         file=found.path,
         page=request.page,
@@ -468,7 +468,7 @@ def _typst_pick(
         pdf_build=request.pdir.name,
         stale=False,
         building=publication.running,
-        boxes=typst_mark(boxes(found.path, first, last)) if boxes else (),
+        boxes=line_map_mark(boxes(found.path, first, last)) if boxes else (),
     )
 
 
@@ -565,7 +565,7 @@ def range_boxes(
     pdf: Path,
     pages: Sequence[tuple[float, float]],
     names: Sequence[str] = (),
-    typst_boxes: Callable[[Path, SourceLine, SourceLine], tuple[MarkPiece, ...]] | None = None,
+    line_boxes: Callable[[Path, SourceLine, SourceLine], tuple[MarkPiece, ...]] | None = None,
     geometry_cache: source.PageGeometryCache | None = None,
 ) -> RangeAsker:
     """Where a range of manuscript file `file` prints on `pdf`, bound to the facts of one answer: an asker whose
@@ -618,11 +618,11 @@ def range_boxes(
 
     def pieces(lo: int, hi: int) -> tuple[MarkPiece, ...]:
         """The pieces of lines lo..hi, each as fractions of the page it prints on."""
-        if D.uses_typst:
+        if D.has_line_map:
             bounds = in_build(lo, hi)
             return (
-                typst_mark(typst_boxes(file, SourceLine(bounds[0]), SourceLine(bounds[1])))
-                if bounds and typst_boxes
+                line_map_mark(line_boxes(file, SourceLine(bounds[0]), SourceLine(bounds[1])))
+                if bounds and line_boxes
                 else ()
             )
         return source.boxes_for_range(
