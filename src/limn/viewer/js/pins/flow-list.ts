@@ -737,9 +737,15 @@ function marks() {
     });
   markBadgeSides();
   drawChips();
-  // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing.
+  // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
+  // for a pin that is gone.
   for (const { passage, page } of lit)
-    if (page?.isConnected && passage.getAttribute('data-build') === META?.pages_build) page.appendChild(passage);
+    if (
+      page?.isConnected &&
+      passage.getAttribute('data-build') === META?.pages_build &&
+      findAnyPin(Number(passage.getAttribute('data-pin')))
+    )
+      page.appendChild(passage);
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
 // releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the

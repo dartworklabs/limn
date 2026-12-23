@@ -3767,12 +3767,14 @@ class PinFromAnotherDocument(FiveDocsBase):
         self.gone = add_pin({**body, "note": "gone", "frac": [0.1, 0.1, 0.8, 0.2]}, ALICE_ACTOR).record["id"]
         # its range prints on page 9 by the source's own map, but its record has no box, as when its lines were rewritten
         self.rewritten = add_pin({**body, "note": "rewritten"}, ALICE_ACTOR).record["id"]
-        self.holding, self.held = False, []
+        self.holding, self.held, self.letter_held = False, [], False
 
     def route(self, route):
         """The fixture's routes, with the pins said to be estimates, as after a rebuild, the source's lines given the
-        place they print at, and the manuscript's PDF held on request."""
+        place they print at, and the manuscript's PDF held on request. The letter's never comes while letter_held."""
         url = urlsplit(route.request.url)
+        if url.path == "/pdf" and self.letter_held and parse_qs(url.query).get("doc") == ["rr"]:
+            return None
         if url.path == "/pdf" and self.holding and parse_qs(url.query).get("doc") != ["rr"]:
             self.held.append(route)
             return None
@@ -3886,6 +3888,39 @@ class PinFromAnotherDocument(FiveDocsBase):
         self.assertEqual(page.evaluate("[VECTOR_PDF.doc,VECTOR_PDF.failed]"), [None, None])
         self.assertTrue(self.in_view(page, self.rewritten))
         self.assertFalse(page.evaluate(self.SAID))
+
+    def test_a_manuscript_that_is_open_already_waits_for_no_other_document(self):
+        """The letter's PDF never comes. Back in the manuscript, whose PDF was read before, a pin's missing words are
+        said to be missing at once."""
+        page = self.view()
+        self.letter_held = True
+        page.evaluate("switchDoc('rr')")
+        until(page, "DOC==='rr'")
+        self.list_all(page)
+        self.read(page, self.gone)
+        page.wait_for_function(self.SAID, timeout=5000)
+
+    def test_a_reading_without_its_pdf_ends_and_starts_again_when_it_comes(self):
+        """The PDF stays away for longer than a reader waits: it is said that the place cannot be told. When it comes
+        after all, the pin's words are lit in view."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.kept)
+        page.wait_for_function(self.SAID, timeout=20000)
+        self.release(page)
+        page.wait_for_selector('#p9 .reading-passage.quoted[data-pin="%d"]' % self.kept, timeout=5000)
+        self.assertTrue(self.in_view(page, self.kept))
+
+    def test_a_redraw_puts_out_the_light_of_a_pin_that_is_gone(self):
+        """The lit passage of a pin stays through a redraw, but not once the pin is deleted."""
+        page = self.letter()
+        self.read(page, self.kept)
+        page.wait_for_selector('.reading-passage[data-pin="%d"]' % self.kept, timeout=8000)
+        page.evaluate(
+            "id => { const rest = OPEN_ALL.filter((pin) => pin.id !== id); setOpenAll(rest); setPins(rest); marks(); }",
+            self.kept,
+        )
+        self.assertEqual(page.locator('.mark[data-pin="%d"]' % self.kept).count(), 0)
 
     def test_a_pdf_that_cannot_be_opened_leaves_the_words_said_to_be_missing(self):
         """The manuscript's PDF is refused and its pages stay pictures: the reading ends, and says so."""

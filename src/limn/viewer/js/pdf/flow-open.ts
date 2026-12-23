@@ -174,7 +174,11 @@ async function openVectorDocument() {
       return;
     }
     cacheVectorDocument(key, doc);
-  } else cacheVectorDocument(key, doc); // promoted as most recently used
+  } else {
+    cacheVectorDocument(key, doc); // promoted as most recently used
+    // Open already: whoever reads this document waits for no other one still on its way (vectorSettled).
+    void trackVectorOpening(Promise.resolve());
+  }
   if (gen !== VECTOR_PDF.gen) return;
   const old = VECTOR_PDF.doc;
   setVectorDocument(doc);
