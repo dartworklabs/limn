@@ -81,9 +81,13 @@ cmd_run() {
 # refuse_taken_port <name> [<seconds>] — stops when another account has the instance's local port: its server listens there, or
 # its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). The unit is turned
 # off then. Left on, it would try again and again, and get the port, and with it that address, as soon as the other server
-# pauses.
+# pauses. Neither concerns an instance that BIND puts on another address than 127.0.0.1.
 refuse_taken_port() {
     local other why unit off="its unit is off"
+    case "${C_BIND:-127.0.0.1}" in
+        127.0.0.1 | localhost | 0.0.0.0 | ::) ;;
+        *) return 0 ;;
+    esac
     if loopback_taken "$C_PORT"; then
         why="another account's server is on local port $C_PORT, so '$1' cannot run there"
     else
@@ -309,7 +313,10 @@ cmd_start() {
         say "EXTRA_ARGS now holds --ignore-claims — the server ignores document claims until it is removed: $C_FILE"
     fi
     start_instance "$n" "$serve"
-    say "$(url_of "$C_TS_PORT")"
+    # Without serve nothing has looked at the tailnet port, and it may lead to somebody else's server.
+    if [[ "$serve" == 1 || "$(ts_proxy_of "$C_TS_PORT" "$TS_QUERY_S")" == "http://127.0.0.1:$C_PORT" ]]; then
+        say "$(url_of "$C_TS_PORT")"
+    fi
 }
 
 cmd_stop() {

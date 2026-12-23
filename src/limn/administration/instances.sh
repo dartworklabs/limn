@@ -456,9 +456,7 @@ for port in (d.get("TCP") or {}):
         print(port, "-", 1 if port in funnel_ports else 0, "-")
 '
 }
-ts_proxy_of() { ts_map | awk -v p="$1" '$1 == p { print $2; exit }'; }
-# ts_other_account_of <tailnet port> — the uid the entry was published for, when that is not this account; else nothing.
-ts_other_account_of() { ts_map | awk -v p="$1" -v me="$(id -u)" '$1 == p && $4 != "-" && $4 != me { print $4; exit }'; }
+ts_proxy_of() { ts_map "${2:-}" | awk -v p="$1" '$1 == p { print $2; exit }'; } # ts_proxy_of <tailnet port> [<seconds>]
 # ts_other_account_to <local port> [<seconds>] — the uid of another account for which an entry leads to that local port, or
 # nothing, also when tailscale takes longer than <seconds> to answer.
 ts_other_account_to() {
@@ -1062,18 +1060,20 @@ serve_on() {
     [[ "$(awk '{print $2}' <<< "$line")" == "$want" ]] || die "could not read back the serve entry(:$ts)"
     [[ "$(awk '{print $3}' <<< "$line")" == 0 ]] || die ":$ts is exposed via funnel — check this immediately"
 }
-# serve_off <tailnet port> <local port> — only unserves if it's our own pair, and not one published for another account: the
-# operator could take that down too.
+# serve_off <tailnet port> <local port> — only unserves if it's our own pair, and not another account's: one published for it, or
+# one without a mark that leads to its server. The operator could take those down too.
 serve_off() {
-    local ts=$1 lp=$2 cur other
+    local ts=$1 lp=$2 cur owner
     command -v tailscale > /dev/null 2>&1 || return 0
-    cur=$(ts_proxy_of "$ts")
+    read -r _ cur _ owner <<< "$(ts_map | awk -v p="$ts" '$1 == p { print; exit }')"
     if [[ -z "$cur" ]]; then
         say "tailscale serve :$ts not set"
     elif [[ "$cur" != "http://127.0.0.1:$lp" ]]; then
         warn "tailnet :$ts points at $cur — not this instance's, leaving it alone"
-    elif other=$(ts_other_account_of "$ts"); [[ -n "$other" ]]; then
-        warn "tailnet :$ts is published for another account (uid $other) — leaving it alone"
+    elif [[ "$owner" != - && "$owner" != "$(id -u)" ]]; then
+        warn "tailnet :$ts is published for another account (uid $owner) — leaving it alone"
+    elif [[ "$owner" == - ]] && loopback_taken "$lp"; then
+        warn "tailnet :$ts leads to another account's server — leaving it alone (the operator takes it down with: tailscale serve --https=$ts off)"
     else
         change_serve off "$ts" "$lp" || warn "failed to unserve(:$ts)"
         [[ -z "$(ts_proxy_of "$ts")" ]] && say "tailscale serve :$ts unset"

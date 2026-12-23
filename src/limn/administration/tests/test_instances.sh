@@ -1644,14 +1644,17 @@ echo head > "$LIMN_PROC_NET/tcp6"
 echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
 listens
 socket 01004064 0 >> "$LIMN_PROC_NET/tcp"
-tn start tn-a
-chk "tailscaled on the tailnet address with that port number, while this server is still building: start goes on" \
+STUB_LISTEN="$tn_lp" tn start tn-a
+chk "tailscaled on the tailnet address with that port number: a unit that is off is not started, as with any server on that port" \
+    "[[ $rc -ne 0 && -z \$(unit_calls) ]] && has 'already in use' < '$T/tn.out' && ! has \"another account's\" < '$T/tn.out'"
+STUB_LISTEN="$tn_lp" STUB_ACTIVE="limn@tn-a.service" tn start tn-a
+chk "...but one that is on, and still building, is not turned off for it" \
     "[[ $rc -eq 0 && \$(unit_calls) == 'enable start ' ]] && has 'not 200 yet' < '$T/tn.out'"
 listens "$me"
 socket 01004064 "$other" >> "$LIMN_PROC_NET/tcp"
 echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
 publish "$other" 18098 18198
-tn start tn-a
+STUB_LISTEN="$tn_lp" STUB_ACTIVE="limn@tn-a.service" tn start tn-a
 chk "another account on the same port of another address does not stop it, nor does its tailnet address for another port" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp unmarked' ]]"
 listens
@@ -1676,6 +1679,49 @@ chk "...and this account's running server goes off, so that the address does not
 tn remove tn-a
 chk "...and remove leaves it alone, also for the operator" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp $other' ]] && has 'leaving it alone' < '$T/tn.out' && ! grep -qE '^sudo|serve --' '$STUB_LOG'"
+# again [<local port>] — tn-a with the same pair once more. Its tailnet port then leads to that local port, without a mark.
+again() {
+    echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+    "$PV" add tn-a --manuscript "$ms" --no-start --port "$tn_lp" --ts-port "$tn_ts" > /dev/null 2>&1
+    [[ -z "${1:-}" ]] || tailscale serve --bg --https="$tn_ts" "http://127.0.0.1:$1"
+}
+again "$tn_lp"
+listens "$other"
+tn remove tn-a
+chk "an entry without a mark that leads to another account's server: remove leaves that alone too, and says how it goes down" \
+    "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp unmarked' ]] && has 'tailscale serve --https=$tn_ts off' < '$T/tn.out' && ! grep -qE '^sudo|serve --' '$STUB_LOG'"
+again
+publish "$me"
+tn remove tn-a
+chk "...but takes down one published for this account, which would show that server" "[[ $rc -eq 0 && \$(served) == 'nothing unmarked' ]]"
+again "$tn_lp"
+listens
+tn remove tn-a
+chk "...and one without a mark that leads to no server" "[[ $rc -eq 0 && \$(served) == 'nothing unmarked' ]]"
+again 19999
+listens "$me"
+tn start tn-a --no-serve
+chk "with --no-serve, start does not name a tailnet address that leads to another server" "[[ $rc -eq 0 ]] && has '$tn_lp 200' < '$T/tn.out' && ! has 'ts.net' < '$T/tn.out'"
+"$PV" remove tn-a > /dev/null 2>&1
+again "$tn_lp"
+tn start tn-a --no-serve
+chk "...and names the one that leads here" "[[ $rc -eq 0 ]] && has 'ts.net:$tn_ts/' < '$T/tn.out'"
+echo AUTH=trusted-proxy >> "$T/config/tn-a.env"
+listens "$other"
+for bind in 192.0.2.5:0 ::1:0 localhost:1 0.0.0.0:1 :::1; do # <address>:<does another account on 127.0.0.1 stop it?>
+    sed '/^BIND=/d' "$T/config/tn-a.env" > "$T/tn-a.env"
+    printf 'BIND=%s\n' "${bind%:*}" >> "$T/tn-a.env"
+    cat "$T/tn-a.env" > "$T/config/tn-a.env"
+    want='enable start '
+    [[ "${bind##*:}" == 0 ]] || want='disable --now '
+    STUB_LISTEN="$tn_lp" STUB_ACTIVE="limn@tn-a.service" tn start tn-a --no-serve
+    chk "BIND=${bind%:*}, and another account on 127.0.0.1: the unit is told: $want" "[[ $rc -eq ${bind##*:} && \$(unit_calls) == '$want' ]]"
+done
+publish "$other"
+sed 's/^BIND=.*/BIND=192.0.2.5/' "$T/tn-a.env" > "$T/config/tn-a.env"
+tn start tn-a --no-serve
+chk "...nor does an entry that leads to 127.0.0.1 concern an instance on another address" "[[ $rc -eq 0 && \$(unit_calls) == 'enable start ' ]]"
+"$PV" remove tn-a > /dev/null 2>&1
 listens
 # tailnet-setup, pasted whole into an administrator's shell. This sudo logs each command and the rule it is given, and
 # `visudo` judges as STUB_VISUDO_RC says.
