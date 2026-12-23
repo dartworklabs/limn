@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.1 — 2026-12-23
+
+- A pin no longer disappears because of a character in its text. When a note, a
+  reply or a close reason held an invisible line separator (U+2028, U+2029 or
+  U+0085), which text copied from a PDF, a web page or a word processor can
+  bring along, Limn said that it was saved. But the pin was gone from the list,
+  and the next save removed it from `pins.jsonl` too. A reply was enough to lose
+  somebody else's pin. Limn now reads such a pin like any other. A pin that
+  disappeared this way is still in `pins.jsonl.corrupt-<time>.bak`, in the
+  instance's state folder.
+- The history lists a commit whose subject or author's name holds one of these
+  characters.
+- On a two-column PDF with line numbers in the margin, dragging over the left
+  column marks the lines you drag over, and not only a box.
+- In the user guide, a search result shows what it found when you open it in a
+  new tab, also when you open several of them.
+- The HTTP API and the format of `pins.md` are unchanged. Inside a table row of
+  `pins.md`, these characters now appear as `⏎`, like a line break.
+
 ## 0.5.0 — 2026-12-23
 
 - Share a review from a server that several accounts use. Tailscale lets only

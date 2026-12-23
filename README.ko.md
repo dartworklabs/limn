@@ -71,7 +71,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.5.0
+uv tool install git+https://github.com/dartworklabs/limn@v0.5.1
 limn version
 ```
 
@@ -79,7 +79,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.5.0
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.5.1
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
