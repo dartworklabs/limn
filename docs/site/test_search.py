@@ -207,7 +207,8 @@ def test_copy_button_takes_the_whole_command(browser: Browser) -> None:
     assert page.evaluate("navigator.clipboard.readText()") == command
     # A browser that refuses leaves the command selected instead of doing nothing.
     page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('refused')) }")
-    page.get_by_role("button", name="Copy").nth(1).click()
+    install = page.locator("div.highlight", has_text="uv tool install .")
+    install.get_by_role("button", name="Copy").first.click()
     assert page.evaluate("getSelection().toString().trim()").startswith("uv tool install .")
     context.close()
 
