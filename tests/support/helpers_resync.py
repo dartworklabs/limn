@@ -546,9 +546,17 @@ def run_alike(sync: Sync, blocks_: int, op: str, seed0: int) -> collections.Coun
     return tally
 
 
-# What the columns of a results table hold (run_table): each value is drawn anew when the table is run again.
+# What tells the rows of a results table apart (run_table), made of as many words: a word each, a number behind a word
+# they all start with, or two words that other rows say too, no two rows the same two.
+TABLE_NAMES: dict[str, Callable[[list[str]], list[str]]] = {
+    "word": lambda words: words,
+    "number": lambda words: ["%s %d" % (words[0], n) for n in range(1, len(words) + 1)],
+    "pair": lambda words: _pairs(words),
+}
+# What the columns of such a table hold: each value is drawn anew when the table is run again.
 TABLE_VALUES: dict[str, Callable[[random.Random], str]] = {
     "decimals": lambda rng: "%.1f" % rng.uniform(0, 10),
+    "best": lambda rng: "%.1f" % rng.uniform(0, 10),  # with the greatest of each column in bold (_drawn)
     "integers": lambda rng: "%d" % rng.randint(1, 99),
     "kinds": lambda rng: rng.choice(["steel", "brick", "glass", "timber"]),
 }
@@ -556,31 +564,43 @@ TABLE_VALUES: dict[str, Callable[[random.Random], str]] = {
 TABLE_OPS = ["again", "again_delete", "swap_apart"]
 
 
-def _table_row(corpus: Corpus, name: str, said: str, values: str, lid: int) -> Line:
-    """A table row lid: its name, what every row says, and three values of the kind values drawn now."""
-    drawn = " & ".join(TABLE_VALUES[values](corpus.rng) for _ in range(3))
-    return Line("  %s & %s & %s \\\\" % (name, said, drawn), lid, 0)
+def _pairs(words: list[str]) -> list[str]:
+    """As many names of two words as there are words: each of a few first words with each of a few second ones."""
+    side = next(n for n in range(1, len(words) + 1) if n * n >= len(words))
+    return ["%s & %s" % (a, b) for a in words[:side] for b in words[side : 2 * side]][: len(words)]
 
 
-def run_table(sync: Sync, tables: int, size: int, values: str, op: str, seed0: int) -> collections.Counter[str]:
-    """A live server and one save: tables manuscripts, each with a table of size rows that differ in a name and in
-    three columns of values (TABLE_VALUES). The table is run again - every value of every row drawn anew - and in the
-    same save op happens to it (TABLE_OPS); swap_apart draws only the two rows that move and leaves the rest. Every
-    pin (_one_save) classified."""
+def _drawn(rng: random.Random, values: str, size: int) -> list[str]:
+    """The three columns of values of size rows, drawn now."""
+    rows = [[TABLE_VALUES[values](rng) for _ in range(3)] for _ in range(size)]
+    if values == "best":
+        for column in range(3):
+            best = max(rows, key=lambda row: float(row[column]))
+            best[column] = "\\textbf{%s}" % best[column]
+    return [" & ".join(row) for row in rows]
+
+
+def run_table(
+    sync: Sync, tables: int, size: int, names: str, values: str, op: str, seed0: int
+) -> collections.Counter[str]:
+    """A live server and one save: tables manuscripts, each with a table of size rows that differ in a name
+    (TABLE_NAMES) and in three columns of values (TABLE_VALUES). The table is run again - every value of every row drawn
+    anew - and in the same save op happens to it (TABLE_OPS); swap_apart draws only the two rows that move and leaves
+    the rest. Every pin (_one_save) classified."""
     tally: collections.Counter[str] = collections.Counter()
     for c in range(tables):
         corpus = Corpus.seeded(seed0 + c)
         rng = corpus.rng
         above = [*corpus.block("para"), Line("", corpus.new_id(), 0)]
         below = [Line("", corpus.new_id(), 0), *corpus.block("para")]
-        names = rng.sample(corpus.words, size + 5)
-        said = " & ".join(names[size:])
-        rows = [_table_row(corpus, name, said, values, corpus.new_id()) for name in names[:size]]
+        words = rng.sample(corpus.words, size + 5)
+        said = " & ".join(words[size:])
+        starts = ["  %s & %s" % (name, said) for name in TABLE_NAMES[names](words[:size])]
+        old, new = ([f"{a} & {b} \\\\" for a, b in zip(starts, _drawn(rng, values, size), strict=True)] for _ in "01")
+        rows = [Line(text, corpus.new_id(), 0) for text in old]
         i = rng.randrange(size - 2)
-        now = [
-            _table_row(corpus, names[n], said, values, old.lid) if op != "swap_apart" or n in (i, i + 2) else old
-            for n, old in enumerate(rows)
-        ]
+        moves = range(size) if op != "swap_apart" else (i, i + 2)
+        now = [Line(new[n], row.lid, 0) if n in moves else row for n, row in enumerate(rows)]
         if op == "again_delete":
             del now[i]
         elif op == "swap_apart":

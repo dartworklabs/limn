@@ -7,10 +7,10 @@ is for: on a live server, where the run keeps the version each pin was synced at
 nothing can tell from a replacement (a block replaced in place, a copied block rewritten, a block copied and changed
 in place within one save), counted apart with a ceiling. Rows that keep half of each other's words (a list, a table)
 are edited apart from those, one save each: there too no pin lands on the row beside its own, and a table run again
-with every value drawn anew keeps each pin on its row. After a restart the re-sync has no copy and searches by the
-anchor: wrong answers and pins lost while their text is there each stay under a ceiling. The bounds are this code's
-measured shares with a margin; a regression shows as a failed bound. Seeds start at 5000, which no threshold was
-tuned on.
+with every value drawn anew keeps each pin on its row, whether a word, a number or two words name the row. After a
+restart the re-sync has no copy and searches by the anchor: wrong answers and pins lost while their text is there each
+stay under a ceiling. The bounds are this code's measured shares with a margin; a regression shows as a failed bound.
+Seeds start at 5000, which no threshold was tuned on.
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_resync_bench.py -s
 """
@@ -28,6 +28,7 @@ import helpers_resync
 from helpers_resync import (
     ALIKE_OPS,
     PATH,
+    TABLE_NAMES,
     TABLE_VALUES,
     Chain,
     Line,
@@ -59,6 +60,9 @@ ALIKE_EXACT = {
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
 APART_EXACT = {5: 39, 20: 83, 60: 93}
+# The share (%) of pins a moved or deleted row may leave on another row. Of four kinds, a row now and then draws all three
+# that the row it stands for said, and then only the names say which is which: measured 1.3 at most.
+TABLE_WRONG = {"decimals": 0, "best": 0, "integers": 0, "kinds": 1.5}
 AMBIGUOUS_MAX = 0.5  # % of live observations a pin on an ambiguously edited block may be wrong
 RESTART_WRONG_MAX = 1.0  # % of restart observations wrong, ambiguous ones included
 # The share (%) of pins lost after a restart while their text is there: measured, plus two points.
@@ -199,29 +203,32 @@ def test_a_live_server_moves_no_pin_onto_the_row_beside_it(op):
 
 @pytest.mark.parametrize("size", TABLES)
 @pytest.mark.parametrize("values", TABLE_VALUES)
-def test_a_table_run_again_keeps_every_pin_on_its_row(values, size):
+@pytest.mark.parametrize("names", TABLE_NAMES)
+def test_a_table_run_again_keeps_every_pin_on_its_row(names, values, size):
     """One save that draws every value of every row anew, some of them the old ones of another row, and moves no row:
-    the pin of each row and of every two stays where it is."""
-    tally = run_table(sync_now, TABLES[size], size, values, "again", SEED)
-    print("\nagain %-8s %2d rows" % (values, size), table(tally))
+    the pin of each row and of every two stays where it is, also when another value of a column is in bold now."""
+    tally = run_table(sync_now, TABLES[size], size, names, values, "again", SEED)
+    print("\nagain %-6s %-8s %2d rows" % (names, values, size), table(tally))
     assert tally["exact"] == sum(tally.values()) > 500
 
 
 @pytest.mark.parametrize("size", TABLES)
 @pytest.mark.parametrize("values", TABLE_VALUES)
-def test_a_row_that_left_a_table_run_again_takes_no_other_row(values, size):
+@pytest.mark.parametrize("names", TABLE_NAMES)
+def test_a_row_that_left_a_table_run_again_takes_no_other_row(names, values, size):
     """A row leaves the table in the save that draws every value anew: no pin lands on a row beside its own."""
-    tally = run_table(sync_now, TABLES[size], size, values, "again_delete", SEED)
-    print("\nrow left %-8s %2d rows" % (values, size), table(tally))
-    assert tally["wrong"] == tally["near"] == 0
+    tally = run_table(sync_now, TABLES[size], size, names, values, "again_delete", SEED)
+    print("\nrow left %-6s %-8s %2d rows" % (names, values, size), table(tally))
+    assert share(tally, "wrong", "near") <= TABLE_WRONG[values]
 
 
 @pytest.mark.parametrize("size", TABLES)
-@pytest.mark.parametrize("values", ["decimals", "integers"])
-def test_rows_that_change_places_around_one_that_stays_do_not_swap_their_pins(values, size):
-    """Two rows change places around a third in the save that changes the numbers of both: each new line stands in a
+@pytest.mark.parametrize("values", TABLE_VALUES)
+@pytest.mark.parametrize("names", TABLE_NAMES)
+def test_rows_that_change_places_around_one_that_stays_do_not_swap_their_pins(names, values, size):
+    """Two rows change places around a third in the save that changes the values of both: each new line stands in a
     stretch of its own, and no pin lands on the other row."""
-    tally = run_table(sync_now, TABLES[size], size, values, "swap_apart", SEED)
-    print("\nswap apart %-8s %2d rows" % (values, size), table(tally))
-    assert tally["wrong"] == tally["near"] == 0
+    tally = run_table(sync_now, TABLES[size], size, names, values, "swap_apart", SEED)
+    print("\nswap apart %-6s %-8s %2d rows" % (names, values, size), table(tally))
+    assert share(tally, "wrong", "near") <= TABLE_WRONG[values]
     assert share(tally, "exact") >= APART_EXACT[size]
