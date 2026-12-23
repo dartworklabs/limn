@@ -428,14 +428,12 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
     fi
 }
 
-# tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1> <uid or ->". The uid is the account
-# limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py).
+# ts_map [<seconds>] — tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1> <uid or ->". The
+# uid is the account limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py). With <seconds>, no lines
+# when tailscale takes longer to answer.
 ts_map() {
     command -v tailscale > /dev/null 2>&1 || return 0
-    tailscale serve status --json 2> /dev/null | ts_rows
-}
-ts_rows() { # the serve configuration as JSON on stdin → the rows of ts_map
-    "$PYTHON" -c '
+    ${1:+with_timeout "$1"} tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
 try:
     d = json.load(sys.stdin) or {}
@@ -461,12 +459,10 @@ for port in (d.get("TCP") or {}):
 ts_proxy_of() { ts_map | awk -v p="$1" '$1 == p { print $2; exit }'; }
 # ts_other_account_of <tailnet port> — the uid the entry was published for, when that is not this account; else nothing.
 ts_other_account_of() { ts_map | awk -v p="$1" -v me="$(id -u)" '$1 == p && $4 != "-" && $4 != me { print $4; exit }'; }
-# ts_other_account_to <local port> — the uid of another account for which an entry leads to that local port, or nothing. An
-# instance without a tailnet address asks this too, so a tailscaled that hangs must not hold it up (TS_QUERY_S).
+# ts_other_account_to <local port> [<seconds>] — the uid of another account for which an entry leads to that local port, or
+# nothing, also when tailscale takes longer than <seconds> to answer.
 ts_other_account_to() {
-    command -v tailscale > /dev/null 2>&1 || return 0
-    with_timeout "$TS_QUERY_S" tailscale serve status --json 2> /dev/null | ts_rows \
-        | awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'
+    ts_map "${2:-}" | awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'
 }
 
 listening() { # is anything LISTENing on any address (also catches binds to only the tailnet IP)
@@ -869,14 +865,13 @@ shell_path() {
     printf '%q' "$1"
 }
 
-# own_listener <port> — is every socket listening on <port> this account's (and is there one)? 0: yes. 2: no, they are
-# all other accounts'. 1: no, for any other reason, also when this machine cannot tell. The token goes only to
+# own_listener <port> — is every socket listening on <port> this account's (and is there one)? The token goes only to
 # our own server: while an instance is down another account could listen on its port (ports are predictable, they
 # are in the ledger) and read the Authorization header. Linux: the uid column of /proc/net/tcp and tcp6
 # (LIMN_PROC_NET points elsewhere in tests). Elsewhere (macOS): lsof, split into this account's listeners and
-# anyone else's. `limn wait` asks it through the internal command _own-listener.
+# anyone else's. Neither available: no. `limn wait` asks it through the internal command _own-listener.
 own_listener() {
-    local port=$1 uid mine others net=${LIMN_PROC_NET:-/proc/net}
+    local port=$1 uid net=${LIMN_PROC_NET:-/proc/net}
     uid=$(id -u)
     if [[ -r "$net/tcp" ]]; then
         "$PYTHON" -c 'import sys
@@ -890,15 +885,37 @@ for name in sys.argv[3:]:
         c = row.split()
         if len(c) > 7 and c[3] == "0A" and int(c[1].rsplit(":", 1)[1], 16) == port:
             owners.add(c[7])
-sys.exit(0 if owners == {uid} else 2 if owners and uid not in owners else 1)' "$port" "$uid" "$net/tcp" "$net/tcp6" 2> /dev/null
+sys.exit(0 if owners == {uid} else 1)' "$port" "$uid" "$net/tcp" "$net/tcp6" 2> /dev/null
         return
     fi
     command -v lsof > /dev/null 2>&1 || return 1
-    mine=$(lsof -nP -a -u "$uid" -iTCP:"$port" -sTCP:LISTEN -t 2> /dev/null)
-    others=$(lsof -nP -a -u "^$uid" -iTCP:"$port" -sTCP:LISTEN -t 2> /dev/null)
-    [[ -n "$mine$others" ]] || return 1
-    [[ -n "$mine" ]] || return 2
-    [[ -z "$others" ]]
+    [[ -n "$(lsof -nP -a -u "$uid" -iTCP:"$port" -sTCP:LISTEN -t 2> /dev/null)" ]] \
+        && [[ -z "$(lsof -nP -a -u "^$uid" -iTCP:"$port" -sTCP:LISTEN -t 2> /dev/null)" ]]
+}
+
+# loopback_taken <port> — does another account's server have 127.0.0.1:<port>, so that this account's cannot listen there? A
+# server on all IPv4 addresses has it too, and so has one on [::], unless it takes IPv6 only, which the tables do not say. A
+# server on another address leaves it free: tailscaled's for a tailnet port of that number, for one. Only Linux has these
+# tables, and units.
+loopback_taken() {
+    local net=${LIMN_PROC_NET:-/proc/net}
+    "$PYTHON" -c 'import ipaddress, sys
+port, uid, owners = int(sys.argv[1]), sys.argv[2], set()
+for name in sys.argv[3:]:
+    try:
+        rows = open(name).read().splitlines()[1:]
+    except OSError:
+        continue
+    for row in rows:
+        c = row.split()
+        if len(c) < 8 or c[3] != "0A" or int(c[1].rsplit(":", 1)[1], 16) != port:
+            continue
+        words = c[1].rsplit(":", 1)[0]
+        at = ipaddress.ip_address(b"".join(int(words[i : i + 8], 16).to_bytes(4, sys.byteorder) for i in range(0, len(words), 8)))
+        at = getattr(at, "ipv4_mapped", None) or at
+        if at.is_unspecified or str(at) == "127.0.0.1":
+            owners.add(c[7])
+sys.exit(0 if owners and uid not in owners else 1)' "$1" "$(id -u)" "$net/tcp" "$net/tcp6" 2> /dev/null
 }
 
 # probe_auth <name> <port> — how a check of <port> authenticates, as "<how> [token]": sent (the token file's token

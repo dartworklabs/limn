@@ -51,7 +51,8 @@ mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
 mkdir -p "$T/bin"
 # systemctl: logs each call. is-active reports inactive unless the unit is in STUB_ACTIVE (or is "failed" because it was
 # in STUB_DIES_ON_RESTART when restarted); restart fails for the units in STUB_RESTART_FAIL. The unit is the last argument.
-# With STUB_TAKEN_AT_START set, start finds the sockets of that file on the machine: another server got there first.
+# With STUB_TAKEN_AT_START set, start finds the sockets of that file on the machine: another server got there first. With
+# STUB_DISABLE_FAILS set, disable fails, as it does also when no unit file is installed.
 mkdir -p "$T/stub-state"
 cat > "$T/bin/systemctl" << 'STUB'
 #!/usr/bin/env bash
@@ -69,6 +70,7 @@ case " $* " in
         for x in $STUB_DIES_ON_RESTART; do [[ "$x" == "$u" ]] && : > "$STUB_STATE/dead.$u"; done
         ;;
     *" start "*) [[ -z "${STUB_TAKEN_AT_START:-}" ]] || cp "$STUB_TAKEN_AT_START" "$LIMN_PROC_NET/tcp" ;;
+    *" disable "*) [[ -z "${STUB_DISABLE_FAILS:-}" ]] || exit 1 ;;
 esac
 exit 0
 STUB
@@ -176,7 +178,7 @@ export LIMN_USER_UNIT_DIR="$T/user-units" LIMN_LEDGER="$T/served/reserved-ports.
 export LIMN_TS_MIN=18005 LIMN_TS_MAX=18012 XDG_RUNTIME_DIR="$T/run"
 export LIMN_WAIT=1 # doc add/remove --restart wait for HTTP 200; there is no server, so keep the loop short
 export LIMN_UV="$T/bin/uv" LIMN_REPO="git+ssh://git@example.invalid/limn" LIMN_UNIT_PATH="/opt/tex/bin:/usr/bin:/bin"
-# own_listener's socket tables, empty: a server this account runs on the host is not on a port of these made-up instances.
+# The socket tables of own_listener and loopback_taken, empty: a server on the host is not on a port of these made-up instances.
 export LIMN_PROC_NET="$T/proc-net"
 mkdir -p "$T/run" "$T/served" "$HOME" "$LIMN_PROC_NET"
 : > "$LIMN_PROC_NET/tcp"
@@ -1508,13 +1510,14 @@ d["TCP"][port] = {"HTTPS": True}
 d["Web"]["box.tail0000.ts.net:" + port] = {"Handlers": {
     "/": {"Proxy": "http://127.0.0.1:" + local}, "/.limn-tailnet-uid": {"Text": uid}}}
 json.dump(d, open(path, "w"))' "$STUB_SERVE" "${2:-$tn_ts}" "${3:-$tn_lp}" "$1"; }
-# listens <uid...> — those accounts, and nobody else, listen on the instance's local port; its server answers 200 then.
+# socket <address> <uid> — the row of /proc/net/tcp, or tcp6, for that account listening on the instance's local port there. The
+# address is as a little-endian Linux writes it.
+socket() { printf '   0: %s:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 %5d        0 1 1 0\n' "$1" "$tn_lp" "$2"; }
+# listens <uid...> — those accounts, and nobody else, listen on 127.0.0.1 there; its server answers 200 then.
 listens() {
     local uid
     echo head > "$LIMN_PROC_NET/tcp"
-    for uid; do
-        printf '   0: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 %5d        0 1 1 0\n' "$tn_lp" "$uid"
-    done >> "$LIMN_PROC_NET/tcp"
+    for uid; do socket 0100007F "$uid"; done >> "$LIMN_PROC_NET/tcp"
     export "STUB_HTTP_$tn_lp=$([[ $# -eq 0 ]] && echo 000 || echo 200)"
 }
 # tn <limn arguments> — runs limn with curl answering as listens says -> $rc, the output in tn.out, the calls in STUB_LOG.
@@ -1595,12 +1598,19 @@ chk "...and says whose server it is and how to get another pair" \
 STUB_LISTEN="$tn_lp" tn start tn-a
 chk "...also while this account's unit is off" \
     "[[ $rc -ne 0 && \$(unit_calls) == 'disable --now ' ]] && has \"another account's server\" < '$T/tn.out'"
+STUB_DISABLE_FAILS=1 tn start tn-a
+chk "...and before this account's first instance, when there is no unit to turn off" "[[ $rc -ne 0 ]] && has 'its unit is off' < '$T/tn.out'"
+STUB_DISABLE_FAILS=1 STUB_ACTIVE="limn@tn-a.service" tn start tn-a
+chk "...but a running unit that systemd does not turn off is not called off" \
+    "[[ $rc -ne 0 ]] && has 'could not be turned off (limn stop tn-a)' < '$T/tn.out' && ! has 'its unit is off' < '$T/tn.out'"
 listens "$other"
 mv "$LIMN_PROC_NET/tcp" "$T/tcp.other"
-echo head > "$LIMN_PROC_NET/tcp"
-STUB_TAKEN_AT_START="$T/tcp.other" tn start tn-a
-chk "...and when it gets there while this one starts: the unit is turned off again and nothing is published" \
-    "[[ $rc -ne 0 && \$(unit_calls) == 'enable start disable --now ' && \$(served) == 'nothing unmarked' ]] && has \"another account's server\" < '$T/tn.out'"
+for how in "" --no-serve; do
+    echo head > "$LIMN_PROC_NET/tcp"
+    STUB_TAKEN_AT_START="$T/tcp.other" tn start tn-a ${how:+"$how"}
+    chk "...and when it gets there while this one starts${how:+ with $how}: the unit is turned off again, nothing is published and its 200 is not taken for this one's" \
+        "[[ $rc -ne 0 && \$(unit_calls) == 'enable start disable --now ' && \$(served) == 'nothing unmarked' ]] && has \"another account's server\" < '$T/tn.out' && ! has '$tn_lp 200' < '$T/tn.out'"
+done
 listens "$me"
 STUB_LISTEN="$tn_lp" tn start tn-a
 chk "...while a server of this account there is taken for its old unit" \
@@ -1613,7 +1623,32 @@ listens
 tn start tn-a --no-serve
 chk "its server is down but its tailnet address still leads here: that would show this instance, so start refuses, also with --no-serve" \
     "[[ $rc -ne 0 && \$(unit_calls) == 'disable --now ' ]] && has 'uid $other' < '$T/tn.out' && has 'limn remove' < '$T/tn.out'"
-listens "$me" "$other"
+# Tried on Linux: a server on an address marked yes keeps another one from 127.0.0.1, and one marked no does not.
+sed -n '/^loopback_taken()/,/^}/p' "$IM" > "$T/loopback_taken.sh"
+while read -r address table written taken; do
+    echo head | tee "$LIMN_PROC_NET/tcp" > "$LIMN_PROC_NET/tcp6"
+    socket "$written" "$other" >> "$LIMN_PROC_NET/$table"
+    # shellcheck disable=SC2016 # the inner shell expands them
+    PYTHON="$PY" "$BASH" -c '. "$1"; loopback_taken "$2"' x "$T/loopback_taken.sh" "$tn_lp" && got=yes || got=no
+    chk "another account's server on $address: is 127.0.0.1 taken? $taken" "[[ $got == $taken ]]"
+done << 'ADDRESSES'
+127.0.0.1 tcp 0100007F yes
+0.0.0.0 tcp 00000000 yes
+[::] tcp6 00000000000000000000000000000000 yes
+[::ffff:127.0.0.1] tcp6 0000000000000000FFFF00000100007F yes
+127.0.0.2 tcp 0200007F no
+100.64.0.1 tcp 01004064 no
+[::1] tcp6 00000000000000000000000001000000 no
+ADDRESSES
+echo head > "$LIMN_PROC_NET/tcp6"
+echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+listens
+socket 01004064 0 >> "$LIMN_PROC_NET/tcp"
+tn start tn-a
+chk "tailscaled on the tailnet address with that port number, while this server is still building: start goes on" \
+    "[[ $rc -eq 0 && \$(unit_calls) == 'enable start ' ]] && has 'not 200 yet' < '$T/tn.out'"
+listens "$me"
+socket 01004064 "$other" >> "$LIMN_PROC_NET/tcp"
 echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
 publish "$other" 18098 18198
 tn start tn-a
@@ -1628,6 +1663,13 @@ SECONDS=0
 STUB_TS_HANG=1 tn start tn-a --no-serve
 chk "a tailscaled that never answers does not hold up a start without a tailnet address" "[[ $rc -eq 0 && $SECONDS -lt 20 ]]"
 publish "$other"
+# This timeout gives up at once: tailscale answers, but always later than the questions with a time limit wait.
+mkdir -p "$T/gives-up"
+printf '#!/bin/sh\nexit 124\n' > "$T/gives-up/timeout"
+chmod +x "$T/gives-up/timeout"
+PATH="$T/gives-up:$PATH" tn start tn-a
+chk "a slow tailscale: an entry published for another account is still not taken for this one's, and this server goes off" \
+    "[[ $rc -ne 0 && \$(unit_calls) == 'enable start disable --now ' ]] && has 'uid $other' < '$T/tn.out' && ! has 'already set' < '$T/tn.out'"
 tn start tn-a
 chk "an entry published for another account is not taken for this one's" "[[ $rc -ne 0 ]] && has 'uid $other' < '$T/tn.out' && ! has 'already set' < '$T/tn.out'"
 chk "...and this account's running server goes off, so that the address does not show it" "[[ \$(unit_calls) == 'disable --now ' ]]"

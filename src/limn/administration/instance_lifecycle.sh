@@ -78,35 +78,38 @@ cmd_run() {
     exec "$PYTHON" "$SERVER" "${args[@]}"
 }
 
-# refuse_taken_port <name> — stops when another account has the instance's local port: its server listens there, or its
-# tailnet address leads there and would show this instance. The unit is turned off then. Left on, it would try again and
-# again, and get the port, and with it that address, as soon as the other server pauses.
+# refuse_taken_port <name> [<seconds>] — stops when another account has the instance's local port: its server listens there, or
+# its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). The unit is turned
+# off then. Left on, it would try again and again, and get the port, and with it that address, as soon as the other server
+# pauses.
 refuse_taken_port() {
-    local held=0 other why=""
-    own_listener "$C_PORT" || held=$?
-    other=$(ts_other_account_to "$C_PORT")
-    if [[ $held -eq 2 ]]; then
+    local other why unit off="its unit is off"
+    if loopback_taken "$C_PORT"; then
         why="another account's server is on local port $C_PORT, so '$1' cannot run there"
-    elif [[ -n "$other" ]]; then
+    else
+        other=$(ts_other_account_to "$C_PORT" "${2:-}")
+        [[ -n "$other" ]] || return 0
         why="the tailnet address of another account (uid $other) leads to local port $C_PORT and would show '$1'"
     fi
-    [[ -n "$why" ]] || return 0
-    sysu disable --now "$(unit_of "$1")" > /dev/null 2>&1 || true
+    unit=$(unit_of "$1")
+    # Before the first instance of an account there is no unit file: disable fails, and nothing runs.
+    sysu disable --now "$unit" > /dev/null 2>&1 || [[ "$(sysu is-active "$unit" 2> /dev/null)" == inactive ]] \
+        || off="its unit could not be turned off (limn stop $1)"
     # Two accounts can choose the same pair: each reserves it only in its own config files. The later one needs another.
-    die "$why; its unit is off — to get another port pair, limn remove $1 and limn add it again"
+    die "$why; $off — to get another port pair, limn remove $1 and limn add it again"
 }
 
 start_instance() { # start_instance <name> <serve 0|1>
     local n=$1 serve=$2 rc=0
     ensure_conf_link "$n"
     load "$n" || die "could not read the config: $n"
-    refuse_taken_port "$n"
+    refuse_taken_port "$n" "$TS_QUERY_S"
     ensure_unit
     sysu enable "$(unit_of "$n")" > /dev/null 2>&1 || die "enable failed: $(unit_of "$n")"
     sysu start "$(unit_of "$n")" || die "start failed: journalctl --user -u $(unit_of "$n")"
     say "$(unit_of "$n") starting — waiting for 127.0.0.1:$C_PORT to respond (the first boot waits for the build, up to ${WAIT_S}s)"
     wait_ready "$n" "$C_PORT" || rc=$?
-    refuse_taken_port "$n"
+    refuse_taken_port "$n" "$TS_QUERY_S"
     case $rc in
         0) say "127.0.0.1:$C_PORT 200" ;;
         2) die "the unit failed: journalctl --user -u $(unit_of "$n") -n 50" ;;
@@ -116,6 +119,8 @@ start_instance() { # start_instance <name> <serve 0|1>
     if [[ "$serve" == 1 ]]; then
         serve_allowed_for "$C_AUTH" || die "$(serve_refusal "$C_AUTH") — start it with --no-serve"
         valid_port "${C_TS_PORT:-x}" || die "TS_PORT is not set — start with --no-serve or add it to the config"
+        # Again, however long tailscale takes: serve_on waits for it too, and would take that address for this instance's.
+        refuse_taken_port "$n"
         serve_on "$C_TS_PORT" "$C_PORT"
     fi
 }
@@ -291,7 +296,7 @@ cmd_start() {
     done
     load "$n" || die "no config found — limn add $n ..."
     if [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" != active ]] && listening "$C_PORT"; then
-        refuse_taken_port "$n"
+        refuse_taken_port "$n" "$TS_QUERY_S"
         die "local port $C_PORT is already in use — is an old unit still running? (ss -ltnp 'sport = :$C_PORT')"
     fi
     # Document claims (ADR-0058): refused here, before the unit is enabled, when another instance claims a document.
