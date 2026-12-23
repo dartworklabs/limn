@@ -3757,6 +3757,9 @@ class PinFromAnotherDocument(FiveDocsBase):
         ".includes('현재 PDF에서 특정할 수 없습니다')"
     )
     TOP = "document.querySelector('#left').scrollTop"
+    EARLIER = "pages-20200101000000"
+    # The messages on the status line that say a place cannot be told.
+    UNTOLD = "() => LINE.filter((notice) => (notice.title + notice.desc).includes('특정할 수 없습니다')).length"
 
     def setUp(self):
         """A pin whose words the PDF still says, one whose words are gone and one whose lines were rewritten, all
@@ -3767,19 +3770,22 @@ class PinFromAnotherDocument(FiveDocsBase):
         self.gone = add_pin({**body, "note": "gone", "frac": [0.1, 0.1, 0.8, 0.2]}, ALICE_ACTOR).record["id"]
         # its range prints on page 9 by the source's own map, but its record has no box, as when its lines were rewritten
         self.rewritten = add_pin({**body, "note": "rewritten"}, ALICE_ACTOR).record["id"]
-        self.holding, self.held, self.letter_held = False, [], False
+        self.holding, self.held, self.letter_held, self.aged = False, [], False, False
 
     def route(self, route):
         """The fixture's routes, with the pins said to be estimates, as after a rebuild, the source's lines given the
-        place they print at, and the manuscript's PDF held on request. The letter's never comes while letter_held."""
+        place they print at, and the manuscript's PDF held on request. The letter's never comes while letter_held.
+        While aged, the pins are of an earlier build whose page images never come, and the source gives no place."""
         url = urlsplit(route.request.url)
+        if self.aged and url.path.startswith("/pages/%s/" % self.EARLIER):
+            return None
         if url.path == "/pdf" and self.letter_held and parse_qs(url.query).get("doc") == ["rr"]:
             return None
         if url.path == "/pdf" and self.holding and parse_qs(url.query).get("doc") != ["rr"]:
             self.held.append(route)
             return None
         piece = {"page": 9, "frac": [0.08, 0.05, 0.88, 0.2]}
-        if url.path == "/api/snippet" and "boxes=1" in url.query and self.holding:
+        if url.path == "/api/snippet" and "boxes=1" in url.query and self.holding and not self.aged:
             answer = self.answer(route.request)
             ladder = json.loads(answer["body"])
             for rung in ladder.get("levels", []):
@@ -3794,6 +3800,8 @@ class PinFromAnotherDocument(FiveDocsBase):
             quote = self.KEPT if row["note"] == "kept" else self.GONE
             boxes = None if row["note"] == "rewritten" else [piece]
             row.update(est=True, kind="paragraph", scope="para", via="synctex", quote=quote, boxes=boxes)
+            if self.aged:
+                row.update(boxes=None, pdf_build=self.EARLIER)
         answer["body"] = json.dumps(rows)
         return route.fulfill(**answer)
 
@@ -3910,6 +3918,33 @@ class PinFromAnotherDocument(FiveDocsBase):
         self.release(page)
         page.wait_for_selector('#p9 .reading-passage.quoted[data-pin="%d"]' % self.kept, timeout=5000)
         self.assertTrue(self.in_view(page, self.kept))
+        self.assertEqual(page.evaluate(self.UNTOLD), 0, "the message is taken back")
+
+    def test_a_second_reading_that_finds_nothing_says_so_once(self):
+        """The words are not in the PDF that came late either: one message says so, not two."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.gone)
+        page.wait_for_function(self.SAID, timeout=20000)
+        self.release(page)
+        page.wait_for_timeout(1500)
+        self.assertEqual(page.evaluate(self.UNTOLD), 1)
+
+    def test_page_images_that_never_come_do_not_hold_the_reading(self):
+        """The pin's own build has pictures to compare, and the server does not answer for them. The PDF that opens
+        meanwhile is read all the same; without it the reader is told within the time a reading waits."""
+        self.aged = True
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.kept)
+        page.wait_for_timeout(5000)
+        self.release(page)
+        page.wait_for_selector('#p9 .reading-passage.quoted[data-pin="%d"]' % self.kept, timeout=5000)
+        self.assertTrue(self.in_view(page, self.kept))
+        page = self.letter()
+        self.holding, self.held = True, []
+        self.read(page, self.gone)
+        page.wait_for_function(self.UNTOLD, timeout=14000)
 
     def test_a_redraw_puts_out_the_light_of_a_pin_that_is_gone(self):
         """The lit passage of a pin stays through a redraw, but not once the pin is deleted."""

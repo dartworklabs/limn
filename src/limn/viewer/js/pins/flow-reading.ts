@@ -13,7 +13,7 @@ import { hasMark, isElementLost, pastPlace, pinPieces } from '../pdf/view-figure
 import { disputedRow, rowQuote, dragPage, isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { searchFold } from '../platform/text-fold.ts';
 import { $, $$ } from '../platform/dom.ts';
-import { lineNote } from '../platform/notices.ts';
+import { endNotice, lineNote } from '../platform/notices.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { readPinEdit } from './flow-inline-change.ts';
@@ -99,8 +99,9 @@ const PDF_WAIT_MS = 10000;
 /** Shows where pin's passage is on the build on screen, through place, or says on the status line that it cannot be
  * told. A pin whose place is an estimate or lost waits for the PDF still being opened (a document just switched to, a
  * boot): a text not read yet is no missing text. Past PDF_PATIENCE_MS its place in the source, its figure element or
- * its look in the page images is shown if there is one. Past PDF_WAIT_MS it says that it cannot tell, and reads again
- * if the PDF opens after all. A hand on the pages meanwhile keeps them. */
+ * its look in the page images is shown if there is one; the PDF opening meanwhile comes before such a guess. Past
+ * PDF_WAIT_MS, whatever request is still out, it says that it cannot tell. It takes that back and reads again if the
+ * PDF opens after all. A hand on the pages meanwhile keeps them. */
 async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
   const visit = readingVisit,
     seq = SWITCHSEQ,
@@ -162,33 +163,72 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
     return true;
   }
   const pictured = lost || past || (pin.est && pin.kind === 'region');
+  /** Says that the place cannot be told and returns the message - or lights an estimate that needs no text to check. */
+  function sayUnknown() {
+    if (!disputed && pictured && pin.page > 0 && META?.pages[pin.page - 1])
+      return lineNote(
+        translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+        {
+          label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
+          fn: () => {
+            if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
+          },
+        },
+      );
+    if (!disputed && !lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin)))) {
+      flashPassage(pin.id, pinPieces(pin), false, place);
+      return null;
+    }
+    return lineNote(
+      translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
+      NOTICE_KIND.INFO,
+    );
+  }
+  /** Shows what can be told of the place without the PDF; answers false when that is nothing. */
+  async function showWithoutPdf(still: () => boolean, patience: number) {
+    // A disputed row's source place is the distant line its printed words are read to check.
+    const readable = !pin.el && !disputed && (structural || (past && pin.kind !== 'region' && !!pin.anchor?.head));
+    const hit = readable && still() ? await readSourcePlace(pin, still).catch(() => null) : null;
+    if (hit?.length && still()) {
+      showSource(hit);
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, patience));
+    if (lost && still() && (await showElement(still))) return true;
+    return pictured && !disputed && still() && (await showLikeness(still));
+  }
   if (lost || pin.est) {
     const hand = HAND_SCROLL_AT,
       waiting = () => hand === HAND_SCROLL_AT && asked(),
-      opening = vectorSettled();
-    const openWithin = (milliseconds: number) =>
-      Promise.race([
-        opening.then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), milliseconds)),
-      ]);
+      after = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+    let opened = false;
+    const opening = vectorSettled().then(() => {
+        opened = true;
+      }),
+      over = Promise.race([opening, after(PDF_WAIT_MS)]).then(() => false);
     // An environment past its build is read from the source first, PDF or not.
     const patience = past && structural && !pin.el && !disputed && pin.kind !== 'region' ? 0 : PDF_PATIENCE_MS;
-    if (!(await openWithin(patience))) {
-      // A disputed row's source place is the distant line its printed words are read to check.
-      const readable = !pin.el && !disputed && (structural || (past && pin.kind !== 'region' && !!pin.anchor?.head));
-      const hit = readable && waiting() ? await readSourcePlace(pin, waiting).catch(() => null) : null;
-      if (hit?.length) {
-        if (waiting()) showSource(hit);
+    await Promise.race([opening, after(patience)]);
+    if (!opened) {
+      const guess = showWithoutPdf(() => !opened && waiting(), PDF_PATIENCE_MS - patience);
+      const shown = await Promise.race([guess.then((found) => found || over), over]);
+      if (shown || !waiting()) return;
+      if (!opened) {
+        const unknown = sayUnknown();
+        const takeBack = () => {
+          if (unknown) endNotice(unknown, true);
+        };
+        void guess.then((found) => {
+          if (found) takeBack();
+        });
+        void opening.then(() => {
+          if (!VECTOR_PDF.doc || !waiting()) return;
+          takeBack();
+          void readPassage(pin, place);
+        });
         return;
       }
-      if (!(await openWithin(PDF_PATIENCE_MS - patience)) && waiting()) {
-        if (lost && (await showElement(waiting))) return;
-        if (pictured && !disputed && waiting() && (await showLikeness(waiting))) return;
-      }
-      if (waiting() && !(await openWithin(PDF_WAIT_MS - PDF_PATIENCE_MS)))
-        void opening.then(() => {
-          if (VECTOR_PDF.doc && waiting()) void readPassage(pin, place);
-        });
     }
     if (!waiting()) return;
   }
@@ -200,11 +240,7 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
     if (!current()) return;
     const hit = rowQuote(pin, disputed);
     if (hit) flashPassage(pin.id, hit, true, place);
-    else
-      lineNote(
-        translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
-        NOTICE_KIND.INFO,
-      );
+    else sayUnknown();
     return;
   }
   const quote = pin.quote?.trim() || '';
@@ -256,21 +292,7 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
   if (pieces && context)
     lineNote(translateTemplate('핀 #{id}의 원문을 바탕으로 추정한 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   if (pieces) flashPassage(pin.id, pieces, true, place);
-  else if (pictured && pin.page > 0 && META?.pages[pin.page - 1]) {
-    lineNote(
-      translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
-      NOTICE_KIND.INFO,
-      {
-        label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
-        fn: () => {
-          if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
-        },
-      },
-    );
-  } else if (!lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin))))
-    flashPassage(pin.id, pinPieces(pin), false, place);
-  else
-    lineNote(translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }), NOTICE_KIND.INFO);
+  else sayUnknown();
 }
 
 export { clearPassage, readPassage };
