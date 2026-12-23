@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -86,11 +87,16 @@ class BuildCommands:
 
     def initialize(self, doc: Doc, no_build: bool, wait: bool) -> BuildInitialization:
         """Restore and, when needed, build one document during startup. A failed build refuses the start only when
-        the document has no pages to show; beside its last pages the failure is a build state (GET /api/build)."""
+        the document has no pages to show; beside its last pages the failure is a build state (GET /api/build), and its
+        log goes to standard error for whoever started the server in a terminal. Only a waited-for build fails here."""
         result = self._requests.init_doc(doc, no_build, wait)
         refusal = None
-        if isinstance(result, FailedBuild) and not run.has_pages(doc, self._requests.settings().dpi):
-            refusal = StartupRefused("Build failed:\n" + build_failure_log(result))
+        if isinstance(result, FailedBuild):
+            log = build_failure_log(result)
+            if run.has_pages(doc, self._requests.settings().dpi):
+                print("warning: the startup build failed; showing the pages of the last build\n" + log, file=sys.stderr)
+            else:
+                refusal = StartupRefused("Build failed:\n" + log)
         return BuildInitialization(not isinstance(result, BuildSkipped), refusal)
 
     def watch(self, stop: threading.Event, every: float = 3.0) -> None:

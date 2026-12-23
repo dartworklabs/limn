@@ -1,6 +1,8 @@
 """A restart presents the pages last published for the same document, and never a previous manuscript's under a
 reused document key."""
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -252,12 +254,15 @@ class StartupPublication(Base):
         tools, _home = self.own_tools()
 
         def prepare(no_build):
-            """What the startup of a fresh run answers, its state and its PDF; its watches are stopped again."""
+            """What the startup of a fresh run answers, its state and its PDF; its watches are stopped again. What it
+            wrote to standard error is left in self.warned."""
             fresh = ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
             try:
-                refusal = fresh.prepare(None, no_build)
+                with contextlib.redirect_stderr(io.StringIO()) as errors:
+                    refusal = fresh.prepare(None, no_build)
             finally:
                 fresh.RT.stop(timeout=10)
+            self.warned = errors.getvalue()
             ps.APP.set_docs(list(fresh.docs))
             code, _, body = split_resp(self.talk(req("GET", "/pdf")))
             state = json.loads(split_resp(self.talk(req("GET", "/api/build")))[2])["state"]
@@ -269,12 +274,17 @@ class StartupPublication(Base):
         self.assertTrue(original)
         self.main.write_text("\\end\n")
         self.assertEqual(prepare(True), (None, "ok", original))
+        warning = "warning: the startup build failed; showing the pages of the last build\n"
+        self.assertNotIn(warning, self.warned)
         self.write_latexmk(tools, "another release")
         for no_build in (True, False):
             with self.subTest(no_build=no_build):
                 self.assertEqual(prepare(no_build), (None, "fail", original))
+                self.assertIn(warning, self.warned)
+                self.assertIn("latexmk", self.warned.partition(warning)[2])
         recipe = build.published_pages(ps.APP.docs[0]) / "recipe.json"
         recipe.write_text(json.dumps(json.loads(recipe.read_text()) | {"cold": "0" * 32}))
         refusal, state, shown = prepare(True)
         self.assertIsInstance(refusal, StartupRefused)
         self.assertEqual((state, shown), ("fail", None))
+        self.assertNotIn(warning, self.warned)
