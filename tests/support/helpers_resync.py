@@ -490,6 +490,142 @@ def run_restart(sync: Sync, chains: int, k: int, mix: str, seed0: int, warm: int
     return tally
 
 
+# The edits one save makes to a block of alike rows (run_alike): what happens to a row, and to the row next to it.
+ALIKE_OPS = ["change", "change_both", "delete", "delete_change_next", "swap", "swap_change_both", "insert"]
+
+
+def alike_rows(corpus: Corpus, n: int) -> list[Line]:
+    """A block of n rows of one kind - list items, table rows or sentences - that all say the same but for a subject
+    of two words and a number each, so that each keeps at least half the words of any other."""
+    rng = corpus.rng
+    shape = rng.choice(["  \\item The %s %s %s %d.", "  %s %s & %s & %d \\\\", "%s %s %s %d."])
+    said = rng.sample(corpus.words, 5)
+    bid = corpus.new_id()
+    rows = []
+    for _ in range(n):
+        first, second = rng.sample(corpus.words, 2)
+        rows.append(Line(shape % (first, second, " ".join(said), rng.randint(100, 9999)), corpus.new_id(), bid))
+    return rows
+
+
+def _change_row(corpus: Corpus, row: Line) -> Line:
+    """The row with its number changed or one of the words it shares with the others replaced; its subject stays."""
+    if corpus.rng.random() < 0.5:
+        text = re.sub(r"\d+", lambda _: str(corpus.rng.randint(100, 9999)), row.text)
+    else:
+        words = [m for m in re.finditer(r"[a-z]{4,}", row.text)][-5:]
+        at = corpus.rng.choice(words)
+        text = row.text[: at.start()] + corpus.rng.choice(corpus.words) + row.text[at.end() :]
+    return Line(text, row.lid, row.bid)
+
+
+def run_alike(sync: Sync, blocks_: int, op: str, seed0: int) -> collections.Counter[str]:
+    """A live server and one save: blocks_ manuscripts, each with a block of two to six alike rows (alike_rows) between
+    paragraphs, and the edit op (ALIKE_OPS) made to a row and the one next to it; every pin (_one_save) classified."""
+    tally: collections.Counter[str] = collections.Counter()
+    for c in range(blocks_):
+        corpus = Corpus.seeded(seed0 + c)
+        rng = corpus.rng
+        above = [*corpus.block("para"), Line("", corpus.new_id(), 0)]
+        rows = alike_rows(corpus, rng.randint(2, 6))
+        below = [Line("", corpus.new_id(), 0), *corpus.block("para")]
+        now = list(rows)
+        i = rng.randrange(len(rows))
+        j = i + 1 if i == 0 or (i + 1 < len(rows) and rng.random() < 0.5) else i - 1
+        if "change" in op:
+            now[j] = _change_row(corpus, now[j])
+        if op in ("change_both", "swap_change_both"):
+            now[i] = _change_row(corpus, now[i])
+        if op.startswith("swap"):
+            now[i], now[j] = now[j], now[i]
+        elif op.startswith("delete"):
+            del now[i]
+        elif op == "insert":
+            now.insert(i, alike_rows(corpus, 1)[0])
+        tally.update(_one_save(sync, corpus, above, rows, now, below))
+    return tally
+
+
+# What tells the rows of a results table apart (run_table), made of as many words: a word each, a number behind a word
+# they all start with, or two words that other rows say too, no two rows the same two.
+TABLE_NAMES: dict[str, Callable[[list[str]], list[str]]] = {
+    "word": lambda words: words,
+    "number": lambda words: ["%s %d" % (words[0], n) for n in range(1, len(words) + 1)],
+    "pair": lambda words: _pairs(words),
+}
+# What the columns of such a table hold: each value is drawn anew when the table is run again.
+TABLE_VALUES: dict[str, Callable[[random.Random], str]] = {
+    "decimals": lambda rng: "%.1f" % rng.uniform(0, 10),
+    "best": lambda rng: "%.1f" % rng.uniform(0, 10),  # with the greatest of each column in bold (_drawn)
+    "integers": lambda rng: "%d" % rng.randint(1, 99),
+    "kinds": lambda rng: rng.choice(["steel", "brick", "glass", "timber"]),
+}
+# What one save does to such a table besides: nothing, one row leaves it, or two rows change places around a third.
+TABLE_OPS = ["again", "again_delete", "swap_apart"]
+
+
+def _pairs(words: list[str]) -> list[str]:
+    """As many names of two words as there are words: each of a few first words with each of a few second ones."""
+    side = next(n for n in range(1, len(words) + 1) if n * n >= len(words))
+    return ["%s & %s" % (a, b) for a in words[:side] for b in words[side : 2 * side]][: len(words)]
+
+
+def _drawn(rng: random.Random, values: str, size: int) -> list[str]:
+    """The three columns of values of size rows, drawn now."""
+    rows = [[TABLE_VALUES[values](rng) for _ in range(3)] for _ in range(size)]
+    if values == "best":
+        for column in range(3):
+            best = max(rows, key=lambda row: float(row[column]))
+            best[column] = "\\textbf{%s}" % best[column]
+    return [" & ".join(row) for row in rows]
+
+
+def run_table(
+    sync: Sync, tables: int, size: int, names: str, values: str, op: str, seed0: int
+) -> collections.Counter[str]:
+    """A live server and one save: tables manuscripts, each with a table of size rows that differ in a name
+    (TABLE_NAMES) and in three columns of values (TABLE_VALUES). The table is run again - every value of every row drawn
+    anew - and in the same save op happens to it (TABLE_OPS); swap_apart draws only the two rows that move and leaves
+    the rest. Every pin (_one_save) classified."""
+    tally: collections.Counter[str] = collections.Counter()
+    for c in range(tables):
+        corpus = Corpus.seeded(seed0 + c)
+        rng = corpus.rng
+        above = [*corpus.block("para"), Line("", corpus.new_id(), 0)]
+        below = [Line("", corpus.new_id(), 0), *corpus.block("para")]
+        words = rng.sample(corpus.words, size + 5)
+        said = " & ".join(words[size:])
+        starts = ["  %s & %s" % (name, said) for name in TABLE_NAMES[names](words[:size])]
+        old, new = ([f"{a} & {b} \\\\" for a, b in zip(starts, _drawn(rng, values, size), strict=True)] for _ in "01")
+        rows = [Line(text, corpus.new_id(), 0) for text in old]
+        i = rng.randrange(size - 2)
+        moves = range(size) if op != "swap_apart" else (i, i + 2)
+        now = [Line(new[n], row.lid, 0) if n in moves else row for n, row in enumerate(rows)]
+        if op == "again_delete":
+            del now[i]
+        elif op == "swap_apart":
+            now[i], now[i + 2] = now[i + 2], now[i]
+        tally.update(_one_save(sync, corpus, above, rows, now, below))
+    return tally
+
+
+def _one_save(
+    sync: Sync, corpus: Corpus, above: list[Line], rows: list[Line], now: list[Line], below: list[Line]
+) -> collections.Counter[str]:
+    """The tally of one save that turns rows into now between above and below: a pin on every row and one on every two
+    rows, synced at the version before it."""
+    lines = [line.text for line in (*above, *rows, *below)]
+    spans = [(i, i) for i in range(len(rows))] + [(i, i + 1) for i in range(len(rows) - 1)]
+    pins, truths = [], []
+    for n, (a, b) in enumerate(spans, start=1):
+        lo, hi = len(above) + a + 1, len(above) + b + 1
+        pins.append({"id": n, "file": PATH, "lo": lo, "hi": hi, "anchor": anchor_of(lines, lo, hi)})
+        pins[-1].update({"synced_at": 1, "rev": 0})
+        truths.append(TruePin(frozenset(row.lid for row in rows[a : b + 1]), ""))
+    chain = Chain(corpus, [*above, *now, *below], 2, pins, truths, [False] * len(pins), {1: lines})
+    return chain.sync(sync, keep=True)
+
+
 def table(tally: collections.Counter[str]) -> str:
     """One line of shares per category, with counts and the total."""
     n = sum(tally.values()) or 1
