@@ -54,6 +54,7 @@ from limn.runtime.startup import AccessOptions, StartupRefused
 from limn.security.access import LOOPBACK_AGENT_DEPRECATION
 
 from helpers import DEFAULT_ACCESS, MINI_PDF, TEX as FIXTURE_TEX, ps, run_config
+from helpers_folder_names import another_name
 
 SRC = Path(__file__).resolve().parents[4] / "src" / "limn"
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
@@ -496,6 +497,16 @@ class StatePlacement(unittest.TestCase):
         )
         for word in ("people.json", "tokens.json", ".gitignore", "--state-dir"):
             self.assertIn(word, line)
+
+    def test_a_folder_given_under_another_name_is_placed_where_it_stands(self):
+        """--state-dir below another name of the manuscript folder is inside it, not yet created or not; one that holds
+        a served document under another name is refused."""
+        with another_name(self.ms, "MS") as other:
+            for state in (other / "limn-state", other / "sub"):
+                got = startup.state_placement(state, self.ms, self.served)
+                self.assertEqual(got, startup.StateInManuscript(state, self.ms))
+            got = startup.state_placement(other / "sub", self.ms, [self.ms / "sub" / "r.tex"])
+            self.assertIsInstance(got, StartupRefused)
 
     def test_a_state_folder_holding_a_served_document_is_refused(self):
         """The manuscript folder itself, or a sub-folder holding a --doc's main file, would leave that document no

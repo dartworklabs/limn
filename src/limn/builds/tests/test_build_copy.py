@@ -18,6 +18,7 @@ from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import CopyFailed
 
 from helpers import Base, ps, set_config
+from helpers_folder_names import another_name
 
 # run_logged's result if latexmk ran and produced nothing - keeps a regressed build on the assertion path.
 NO_PDF = (1, "", False)
@@ -119,6 +120,14 @@ class StateFolderCopy(unittest.TestCase):
         state = self.state_at("limn-state")
         for how, files in self.copies(state, state / "build"):
             self.assertEqual(files, {"main.tex", "sub/limn-state/keep.tex"}, how)
+
+    def test_a_state_folder_given_under_another_name_is_not_copied(self):
+        """--state-dir spelled as the disk opens the folder but not as its parent lists it: the copy meets the listed
+        name, and leaves that folder out."""
+        state = self.state_at("limn-state")
+        with another_name(state, "Limn-State", listed=False) as other:
+            for how, files in self.copies(other, Path(self.tmp.name) / "build"):
+                self.assertEqual(files, {"main.tex", "sub/limn-state/keep.tex"}, how)
 
     def test_a_nested_state_folder_whose_name_has_pattern_characters_is_not_copied(self):
         """State at <ms>/sub/st[a]te*? - rsync must read the name literally: that folder is left out, and sub/state-x,

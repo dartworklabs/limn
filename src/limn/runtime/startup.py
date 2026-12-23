@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from limn.platform.files import state_in_tree
 from limn.platform.git import run_git
 from limn.platform.text import truncate_quote
 from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
@@ -318,13 +319,14 @@ def state_placement(state: Path, src: Path, served: Sequence[Path]) -> StateInMa
     folder, so such a document could take no pin (a state folder that is the manuscript folder itself is one)."""
     try:
         held, base = state.resolve(), src.resolve()
+        inside = state_in_tree(base, held)
     except (OSError, RuntimeError):
         return None
-    if not held.is_relative_to(base):
+    if inside is None:
         return None
     for f in served:
         with contextlib.suppress(OSError, RuntimeError):
-            if f.resolve().is_relative_to(held):
+            if inside.holds(f.resolve()):
                 return StartupRefused(
                     "The state folder %s holds %s, a document this run serves: Limn never reads a file of its state "
                     "folder as manuscript, so that document could take no pin. Give a --state-dir outside the "

@@ -14,9 +14,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
+from limn.platform import files
 from limn.platform.files import (
     PATH_MAX_CHARS,
     BadPath,
@@ -27,9 +29,12 @@ from limn.platform.files import (
     file_in_tree,
     file_within,
     part_within,
+    state_in_tree,
     tree_bounds,
     tree_part,
 )
+
+from helpers_folder_names import another_name
 
 
 def reference_part(p: Path, root: Path, state: Path) -> Path | None:
@@ -286,6 +291,73 @@ class BoundsAreOneMoment(unittest.TestCase):
         os.symlink(self.outside / "secret.tex", self.root / "main.tex")
         self.assertIsInstance(file_within(str(self.root / "main.tex"), bounds), OutsideTree)
         self.assertIsNone(part_within(self.root / "main.tex", bounds))
+
+
+class OneFolderUnderTwoNames(unittest.TestCase):
+    """The state folder is left out of the tree under every name the disk opens it by, not only the one the run gave."""
+
+    def setUp(self):
+        """A manuscript ms whose state folder has a letter with an accent, and a plain file beside it."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "ms"
+        self.state = self.root / "limn-\u00e9tat"
+        self.state.mkdir(parents=True)
+        (self.state / "people.json").write_text("{}\n", encoding="utf-8")
+        (self.root / "main.tex").write_text("text\n", encoding="utf-8")
+
+    def assert_left_out(self, named: Path, root: Path, state: Path) -> None:
+        """named is no path of the tree and no file of it, judged with bounds and without; main.tex is both."""
+        bounds = tree_bounds(root, state)
+        self.assertIsNotNone(bounds)
+        self.assertIsNone(tree_part(named, root, state))
+        self.assertIsNone(part_within(named, bounds))
+        self.assertIsInstance(file_in_tree(str(named), root, state), OutsideTree)
+        self.assertIsInstance(file_within(str(named), bounds), OutsideTree)
+        self.assertEqual(tree_part(root / "main.tex", root, state), Path("main.tex"))
+        self.assertIsInstance(file_in_tree("main.tex", root, state), ManuscriptFile)
+
+    def test_a_file_of_the_state_folder_is_refused_under_the_other_name(self):
+        """Another letter case and a decomposed accent: a path that names the folder so, and a run whose --state-dir did,
+        both leave the folder and its files out."""
+        for name in ("LIMN-\u00c9TAT", "limn-e\u0301tat"):
+            with self.subTest(name=ascii(name)), another_name(self.state, name) as other:
+                for named in (other, other / "people.json", other / "gone.json"):
+                    self.assert_left_out(named, self.root, self.state)
+                self.assert_left_out(self.state / "people.json", self.root, other)
+
+    def test_a_state_folder_given_through_another_name_of_the_root_is_in_the_tree(self):
+        """--manuscript and --state-dir may spell the folder above differently; the state folder still stands in it."""
+        with another_name(self.root, "MS") as other:
+            self.assert_left_out(self.state / "people.json", self.root, other / self.state.name)
+
+    def test_the_parts_are_named_as_the_folders_list_them(self):
+        """A copy or a walk of the tree meets listed names, so those are what it must leave out."""
+        inside = state_in_tree(self.root, self.state)
+        listed = inside.listed_parts()
+        self.assertEqual(listed, (os.listdir(self.root)[os.listdir(self.root).index(self.state.name)],))
+        with another_name(self.state, "LIMN-\u00c9TAT", listed=False) as other:
+            self.assertEqual(state_in_tree(self.root, other).listed_parts(), listed)
+
+    def test_a_state_folder_elsewhere_takes_nothing_from_the_tree(self):
+        """Beside the root or above it: no part of the tree, whatever stands on the way up."""
+        for held in (self.root.with_name("state"), self.root.parent):
+            self.assertIsNone(state_in_tree(self.root, held))
+
+    def test_a_path_the_system_does_not_answer_for_is_refused(self):
+        """No permission to look at what stands on the way: the path may be in the state folder, so it is not read."""
+        bounds = tree_bounds(self.root, self.state)
+        with mock.patch.object(files, "_standing_at", side_effect=PermissionError(13, "denied")):
+            self.assertIsNone(part_within(self.root / "main.tex", bounds))
+            self.assertIsNone(tree_bounds(self.root, self.state))
+
+    def test_a_dot_name_behind_a_character_some_disks_leave_out_is_a_dot_name(self):
+        """HFS+ opens .git for a name that starts with a zero-width character or a byte order mark, too."""
+        for unseen in ("\u200c", "\u200f", "\u202a", "\u206a", "\ufeff", "\u200d\ufeff"):
+            for hidden in (unseen + ".git/config", "sections/" + unseen + ".env"):
+                with self.subTest(hidden=ascii(hidden)):
+                    self.assertIsNone(tree_part(self.root / hidden, self.root, self.state))
+        self.assertEqual(tree_part(self.root / "a\u200c.tex", self.root, self.state), Path("a\u200c.tex"))
 
 
 class BoundsComeFromTheirFactory(unittest.TestCase):

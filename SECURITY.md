@@ -80,8 +80,8 @@ What the server does defend against:
   the tree through `/api/snippet`: keep files you would not show your readers out of `--manuscript`.
 - The state folder is never manuscript. Keep `--state-dir` outside `--manuscript` (the default and `limn add` do). If
   it points inside, under any name, the routes above refuse every file in it the same way — `people.json`,
-  `access.json`, `tokens.json` (hashes), `audit.jsonl`, `events.jsonl` and the pin files — also through a link, the build copy leaves
-  it out, and the server prints one warning at startup; keep such a folder out of git and file sync. A state folder
+  `access.json`, `tokens.json` (hashes), `audit.jsonl`, `events.jsonl` and the pin files — also through a link and under
+  every name the disk opens the folder by, the build copy leaves it out, and the server prints one warning at startup; keep such a folder out of git and file sync. A state folder
   that would hold a served document's main file (the manuscript folder itself, say) refuses to start.
 - Roles, identity providers and how a principal was identified are closed types in the code, so a mistyped comparison
   fails the type check; a `people.json` role Limn does not know is a `viewer`.

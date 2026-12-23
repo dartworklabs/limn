@@ -53,7 +53,7 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write
+from limn.platform.files import PATH_MAX_CHARS, atomic_write, state_in_tree
 from limn.platform.values import is_finite_num, is_int, is_num
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
 
@@ -836,12 +836,13 @@ def last_build_failed(D: BuildStateHolder) -> bool:
 
 def state_in_source(src: Path, state: Path) -> tuple[str, ...] | None:
     """The parts of the state folder below the folder src, both with symlinks resolved, when --state-dir puts it
-    strictly inside src; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk)."""
+    strictly inside src, named as src's folders list them - the names a walk or a copy of src meets, however the
+    option spelled them; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk)."""
     try:
-        parts = state.resolve().relative_to(src.resolve()).parts
-    except (ValueError, OSError, RuntimeError):
+        inside = state_in_tree(src.resolve(), state.resolve())
+        return None if inside is None else inside.listed_parts() or None
+    except (OSError, RuntimeError):
         return None
-    return parts or None
 
 
 def _empty_builds() -> dict[str, Any]:
