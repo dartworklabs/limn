@@ -11532,8 +11532,9 @@ function restoreView(view) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
-// translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
+// (switchPending). arrive, when given, runs right after the first draw and the destination's draft, while this switch is
+// still the newest: the place asked for (a pin's [보기], the translation pair's place, documents/flow-pair.ts) is where
+// the reader ends up, not the kept draft's box.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
@@ -11599,10 +11600,11 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
-    changesView().setMode(VIEW_MODE.REVISIONS);
-  else if (arrive && seq === SWITCHSEQ) arrive();
+  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
+  // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
+  if (arrive && !reopensChanges && seq === SWITCHSEQ) arrive();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
   if (cached) {
@@ -11751,6 +11753,24 @@ function setVectorCurrent(value) {
 }
 function setVectorFirstDrawn(value) {
   VECTOR_PDF.tFirst = value;
+}
+// The last step of opening a PDF that was started: the library's import at boot, or a build's fetch and parse.
+let VECTOR_OPENING = Promise.resolve();
+/** Notes work as the step the open PDF now waits for (vectorSettled) and returns it: its caller must await it at once,
+ * so that what the caller does with the result is done before anyone waiting for it goes on. */
+function trackVectorOpening(work) {
+  VECTOR_OPENING = work;
+  return work;
+}
+/** Resolves once no PDF is on its way: the newest one asked for is open (VECTOR_PDF.doc), or could not be opened and
+ * the pages stay PNG (doc null). Until then a null doc says nothing about the document's text. Never rejects; a fetch
+ * the server never answers keeps it waiting. */
+async function vectorSettled() {
+  let step = null;
+  while (step !== VECTOR_OPENING) {
+    step = VECTOR_OPENING;
+    await step.catch(() => {}); // said by the opener (failVector)
+  }
 }
 // Whether a PDF document object is one the cache still holds (and so must not be closed).
 function isVectorCached(doc) {
@@ -16668,7 +16688,7 @@ async function bootVector() {
     return;
   }
   try {
-    const library = await importPdfLibrary();
+    const library = await trackVectorOpening(importPdfLibrary());
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);
@@ -16706,7 +16726,9 @@ async function openVectorDocument() {
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
     try {
-      const opened = await loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen);
+      const opened = await trackVectorOpening(
+        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+      );
       if (!opened) return;
       doc = opened;
     } catch (error) {
@@ -33091,6 +33113,7 @@ function flashPassage(id, pieces, quoted, place) {
     const mark = document.createElement('div');
     mark.className = 'mark reading-passage flash est' + (quoted ? ' quoted' : '');
     mark.dataset.pin = String(id);
+    mark.dataset.build = META?.pages_build; // a redraw of the marks keeps it on this build alone (marks)
     Object.assign(mark.style, {
       left: frac[0] * 100 + '%',
       top: frac[1] * 100 + '%',
@@ -33104,22 +33127,32 @@ function flashPassage(id, pieces, quoted, place) {
   if (first) place(first);
 }
 
+// How long a reading waits for a PDF on its way before it goes by the source alone, which needs no PDF: a long
+// manuscript on a slow line, or a fetch the server does not answer.
+const PDF_PATIENCE_MS = 2000;
 // Only a requested pin can read Git. A late result cannot take the reader away from a new
 // document, a new selection, a newer pin revision, or a place they have scrolled to.
+/** Shows where pin's passage is on the build on screen, through place, or says on the status line that it cannot be
+ * told. A pin whose place is an estimate or lost waits for the PDF still being opened (a document just switched to, a
+ * boot): a text not read yet is no missing text. Past PDF_PATIENCE_MS its place in the source is shown if there is one.
+ * A hand on the pages during that wait keeps them. */
 async function readPassage(pin, place) {
   const visit = readingVisit,
     seq = SWITCHSEQ,
     build = META?.pages_build,
-    doc = VECTOR_PDF.doc,
     pane = $('#left');
   const { scrollTop, scrollLeft } = pane;
-  function current() {
+  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  const past = pastPlace(pin),
+    structural = sourceObject(pin),
+    disputed = disputedRow(pin);
+  /** Whether the reading asked for still stands, whatever became of the PDF. */
+  function asked() {
     const live = findAnyPin(pin.id);
     return (
       visit === readingVisit &&
       seq === SWITCHSEQ &&
       build === META?.pages_build &&
-      VECTOR_PDF.doc === doc &&
       !!live &&
       pdoc(live) === DOC &&
       live.rev === pin.rev &&
@@ -33130,7 +33163,36 @@ async function readPassage(pin, place) {
       pane.scrollLeft === scrollLeft
     );
   }
-  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  /** Shows the place read from the current source, said to be an estimate. */
+  function showSource(pieces) {
+    // A line is context, not a replacement for a short selection.
+    const [{ page, frac }] = pieces,
+      [x, y, width, height] = frac;
+    flashPassage(pin.id, structural ? pieces : [{ page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
+    lineNote(translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+  }
+  if (lost || pin.est) {
+    const hand = HAND_SCROLL_AT,
+      waiting = () => hand === HAND_SCROLL_AT && asked(),
+      opening = vectorSettled();
+    const settled = await Promise.race([
+      opening.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), PDF_PATIENCE_MS)),
+    ]);
+    if (!settled) {
+      // A disputed row's source place is the distant line its printed words are read to check.
+      const readable = !pin.el && !disputed && (structural || (past && pin.kind !== 'region' && !!pin.anchor?.head));
+      const hit = readable && waiting() ? await readSourcePlace(pin, waiting).catch(() => null) : null;
+      if (hit?.length) {
+        if (waiting()) showSource(hit);
+        return;
+      }
+      await opening;
+    }
+    if (!waiting()) return;
+  }
+  const doc = VECTOR_PDF.doc;
+  const current = () => VECTOR_PDF.doc === doc && asked();
   if (lost) {
     const target = await readFigureElement(pin, current).catch(() => null);
     if (!current()) return;
@@ -33149,7 +33211,6 @@ async function readPassage(pin, place) {
       return;
     }
   }
-  const disputed = disputedRow(pin);
   if (disputed) {
     await Promise.all([dragPage(disputed.page)?.ready, dragPage(pin.page)?.ready]);
     if (!current()) return;
@@ -33162,21 +33223,15 @@ async function readPassage(pin, place) {
       );
     return;
   }
-  const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
   let context = false;
-  const structural = sourceObject(pin);
   if (!pieces && pin.kind === 'region' && pin.est && quote) pieces = await locateReading(pin, quote);
   if (!pieces && !pin.el && (past || pin.est) && structural) {
     const hit = await readSourcePlace(pin, current).catch(() => null);
     if (!current()) return;
     if (hit?.length) {
-      flashPassage(pin.id, hit, false, place);
-      lineNote(
-        translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-        NOTICE_KIND.INFO,
-      );
+      showSource(hit);
       return;
     }
   }
@@ -33203,14 +33258,7 @@ async function readPassage(pin, place) {
       const nearby = await readSourcePlace(pin, current).catch(() => null);
       if (nearby?.length) {
         if (!current()) return;
-        // A line is context, not a replacement for a short selection.
-        const focus = nearby[0];
-        const [x, y, width, height] = focus.frac;
-        flashPassage(pin.id, [{ page: focus.page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
-        lineNote(
-          translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-          NOTICE_KIND.INFO,
-        );
+        showSource(nearby);
         return;
       }
     }
@@ -35614,6 +35662,9 @@ function marks() {
     drawChips();
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
+  // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
+  // pins, and would put the light out as it comes on.
+  const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
@@ -35716,6 +35767,9 @@ function marks() {
     });
   markBadgeSides();
   drawChips();
+  // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing.
+  for (const { passage, page } of lit)
+    if (page?.isConnected && passage.getAttribute('data-build') === META?.pages_build) page.appendChild(passage);
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
 // releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the

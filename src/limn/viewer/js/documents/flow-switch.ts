@@ -484,8 +484,9 @@ function restoreView(view: KeptView | undefined) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
-// translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
+// (switchPending). arrive, when given, runs right after the first draw and the destination's draft, while this switch is
+// still the newest: the place asked for (a pin's [보기], the translation pair's place, documents/flow-pair.ts) is where
+// the reader ends up, not the kept draft's box.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
@@ -551,10 +552,11 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
-    changesView().setMode(VIEW_MODE.REVISIONS);
-  else if (arrive && seq === SWITCHSEQ) arrive();
+  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
+  // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
+  if (arrive && !reopensChanges && seq === SWITCHSEQ) arrive();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
   if (cached) {

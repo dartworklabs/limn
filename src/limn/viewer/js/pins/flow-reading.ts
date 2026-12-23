@@ -1,11 +1,12 @@
 // Reading a closed pin must not reopen it or change the range used by the editor.
 import { DOC, META, SWITCHSEQ, findAnyPin } from '../app/state.ts';
 import { pdoc, pinHasComparison } from '../documents/state.ts';
-import { VECTOR_PDF } from '../pdf/state-vector.ts';
+import { VECTOR_PDF, vectorSettled } from '../pdf/state-vector.ts';
 import { commonSubsequence } from '../revisions/view-rendered-compare.ts';
 import { locateQuotation, locateReading, locateSentence } from '../pdf/view-recovery.ts';
 import { readVisualRegion } from '../pdf/flow-pixels.ts';
 import { readFigureElement } from '../pdf/flow-figure-recovery.ts';
+import { HAND_SCROLL_AT } from '../layout/flow-scroll.ts';
 import { arrivePage } from '../pdf/view-page-jump.ts';
 import { readSourcePlace, sourceObject } from './flow-source-place.ts';
 import { hasMark, isElementLost, pastPlace, pinPieces } from '../pdf/view-figure.ts';
@@ -75,6 +76,7 @@ function flashPassage(id: number, pieces: MarkPiece[], quoted: boolean, place: (
     const mark = document.createElement('div');
     mark.className = 'mark reading-passage flash est' + (quoted ? ' quoted' : '');
     mark.dataset.pin = String(id);
+    mark.dataset.build = META?.pages_build; // a redraw of the marks keeps it on this build alone (marks)
     Object.assign(mark.style, {
       left: frac[0] * 100 + '%',
       top: frac[1] * 100 + '%',
@@ -88,22 +90,32 @@ function flashPassage(id: number, pieces: MarkPiece[], quoted: boolean, place: (
   if (first) place(first);
 }
 
+// How long a reading waits for a PDF on its way before it goes by the source alone, which needs no PDF: a long
+// manuscript on a slow line, or a fetch the server does not answer.
+const PDF_PATIENCE_MS = 2000;
 // Only a requested pin can read Git. A late result cannot take the reader away from a new
 // document, a new selection, a newer pin revision, or a place they have scrolled to.
+/** Shows where pin's passage is on the build on screen, through place, or says on the status line that it cannot be
+ * told. A pin whose place is an estimate or lost waits for the PDF still being opened (a document just switched to, a
+ * boot): a text not read yet is no missing text. Past PDF_PATIENCE_MS its place in the source is shown if there is one.
+ * A hand on the pages during that wait keeps them. */
 async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
   const visit = readingVisit,
     seq = SWITCHSEQ,
     build = META?.pages_build,
-    doc = VECTOR_PDF.doc,
     pane = $('#left');
   const { scrollTop, scrollLeft } = pane;
-  function current() {
+  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  const past = pastPlace(pin),
+    structural = sourceObject(pin),
+    disputed = disputedRow(pin);
+  /** Whether the reading asked for still stands, whatever became of the PDF. */
+  function asked() {
     const live = findAnyPin(pin.id);
     return (
       visit === readingVisit &&
       seq === SWITCHSEQ &&
       build === META?.pages_build &&
-      VECTOR_PDF.doc === doc &&
       !!live &&
       pdoc(live) === DOC &&
       live.rev === pin.rev &&
@@ -114,7 +126,36 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
       pane.scrollLeft === scrollLeft
     );
   }
-  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  /** Shows the place read from the current source, said to be an estimate. */
+  function showSource(pieces: MarkPiece[]) {
+    // A line is context, not a replacement for a short selection.
+    const [{ page, frac }] = pieces,
+      [x, y, width, height] = frac;
+    flashPassage(pin.id, structural ? pieces : [{ page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
+    lineNote(translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+  }
+  if (lost || pin.est) {
+    const hand = HAND_SCROLL_AT,
+      waiting = () => hand === HAND_SCROLL_AT && asked(),
+      opening = vectorSettled();
+    const settled = await Promise.race([
+      opening.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PDF_PATIENCE_MS)),
+    ]);
+    if (!settled) {
+      // A disputed row's source place is the distant line its printed words are read to check.
+      const readable = !pin.el && !disputed && (structural || (past && pin.kind !== 'region' && !!pin.anchor?.head));
+      const hit = readable && waiting() ? await readSourcePlace(pin, waiting).catch(() => null) : null;
+      if (hit?.length) {
+        if (waiting()) showSource(hit);
+        return;
+      }
+      await opening;
+    }
+    if (!waiting()) return;
+  }
+  const doc = VECTOR_PDF.doc;
+  const current = () => VECTOR_PDF.doc === doc && asked();
   if (lost) {
     const target = await readFigureElement(pin, current).catch(() => null);
     if (!current()) return;
@@ -133,7 +174,6 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
       return;
     }
   }
-  const disputed = disputedRow(pin);
   if (disputed) {
     await Promise.all([dragPage(disputed.page)?.ready, dragPage(pin.page)?.ready]);
     if (!current()) return;
@@ -146,21 +186,15 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
       );
     return;
   }
-  const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
   let context = false;
-  const structural = sourceObject(pin);
   if (!pieces && pin.kind === 'region' && pin.est && quote) pieces = await locateReading(pin, quote);
   if (!pieces && !pin.el && (past || pin.est) && structural) {
     const hit = await readSourcePlace(pin, current).catch(() => null);
     if (!current()) return;
     if (hit?.length) {
-      flashPassage(pin.id, hit, false, place);
-      lineNote(
-        translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-        NOTICE_KIND.INFO,
-      );
+      showSource(hit);
       return;
     }
   }
@@ -187,14 +221,7 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
       const nearby = await readSourcePlace(pin, current).catch(() => null);
       if (nearby?.length) {
         if (!current()) return;
-        // A line is context, not a replacement for a short selection.
-        const focus = nearby[0];
-        const [x, y, width, height] = focus.frac;
-        flashPassage(pin.id, [{ page: focus.page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
-        lineNote(
-          translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-          NOTICE_KIND.INFO,
-        );
+        showSource(nearby);
         return;
       }
     }
