@@ -992,11 +992,10 @@ wait_ready() {
 # Where an administrator installs limn-tailnet. LIMN_TAILNET_HELPER points elsewhere in tests.
 TAILNET_HELPER=${LIMN_TAILNET_HELPER:-/usr/local/sbin/limn-tailnet}
 
-# no_certificates — does tailscale say that HTTPS certificates are off for this tailnet? Its addresses need one. Fails when they
-# are on, and when tailscale is not running or not connected. There is no time limit, as in the rest of serve_on: giving up on a
-# slow tailscale would hide what it says about them.
+# no_certificates [<seconds>] — does tailscale say that HTTPS certificates are off for this tailnet? Its addresses need one. Fails
+# when they are on, when tailscale is not running or not connected, and when it takes longer than <seconds> to answer.
 no_certificates() {
-    tailscale status --json 2> /dev/null | "$PYTHON" -c '
+    ${1:+with_timeout "$1"} tailscale status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
 st = json.load(sys.stdin)
 sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /dev/null
@@ -1009,7 +1008,8 @@ change_serve() {
     local what=$1 ts=$2 lp=$3 why also rc=0
     if [[ "$what" == on ]]; then
         # Its stdout is left out: limn reports the entry itself. But with certificates off, tailscale says there how to turn
-        # them on, and then waits until somebody has, or ends as if it had published the address.
+        # them on, and then waits until somebody has, or ends as if it had published the address. The question has no time limit:
+        # tailscale serve asks tailscaled the same, and giving up on a slow one would hide what it says.
         exec 3> /dev/null
         if no_certificates; then
             warn "HTTPS certificates are off for this tailnet — tailscale may say how to turn them on, and wait until they are"
@@ -1064,7 +1064,9 @@ serve_on() {
     cur=$(ts_proxy_of "$ts")
     if [[ "$cur" == "$want" ]]; then
         note=" (already set)"
-        ! no_certificates || warn "HTTPS certificates are off for this tailnet — the address may not open until they are on"
+        # This is only a hint, so a tailscaled that does not answer must not hold up the start.
+        ! no_certificates "$TS_QUERY_S" \
+            || warn "HTTPS certificates are off for this tailnet — the address may not open until an admin turns them on (Tailscale's admin console, DNS page)"
     elif [[ -n "$cur" ]]; then
         die "tailnet :$ts is already used by $cur — not overwriting"
     elif ! change_serve on "$ts" "$lp"; then

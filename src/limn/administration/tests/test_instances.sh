@@ -83,12 +83,12 @@ for x in $STUB_LISTEN; do [[ "$x" == "$p" ]] && echo "LISTEN 0 5 100.64.0.1:$p 0
 exit 0
 STUB
 # tailscale: keeps serve config in STUB_SERVE (JSON), and logs calls that change it. With STUB_TS_DOWN set, status fails
-# as it does before tailscaled is up; with STUB_TS_HANG set, it never answers (a tailscaled stuck at boot). With
-# STUB_TS_DENIED set, it refuses changes as it does to an account that is neither root nor the operator, and with
-# STUB_TS_FAILS set, for the reason given there. STUB_TS_WARNS is what it says while a change works. STUB_TS_STATE is its
-# state when it is not connected. With STUB_TS_NO_CERTS set, HTTPS certificates are off for the tailnet: it says how to turn
-# them on and ends without a change, as if it had worked. Or, when that is the file with limn's output, it goes on once its
-# words are there, as if somebody had followed them.
+# as it does before tailscaled is up; with STUB_TS_HANG set, it never answers (a tailscaled stuck at boot), or, with
+# STUB_TS_HANG=status, it answers everything but that. With STUB_TS_DENIED set, it refuses changes as it does to an account
+# that is neither root nor the operator, and with STUB_TS_FAILS set, for the reason given there. STUB_TS_WARNS is what it
+# says while a change works. STUB_TS_STATE is its state when it is not connected. With STUB_TS_NO_CERTS set, HTTPS
+# certificates are off for the tailnet: it says how to turn them on and ends without a change, as if it had worked. Or, when
+# that is the file with limn's output, it goes on once its words are there, as if somebody had followed them.
 cat > "$T/bin/tailscale" << 'STUB'
 #!/usr/bin/env bash
 echo "tailscale $*" >> "$STUB_LOG"
@@ -114,7 +114,7 @@ case "$*" in
         [[ -n "${STUB_TS_STATE:-}${STUB_TS_NO_CERTS:-}" ]] && certs=null || certs='["box.tail0000.ts.net"]'
         echo '{"BackendState":"'"${STUB_TS_STATE:-Running}"'","Self":{"DNSName":"box.tail0000.ts.net."},"CertDomains":'"$certs"'}'
         ;;
-    "serve status --json") [[ -n "${STUB_TS_HANG:-}" ]] && exec sleep 60; cat "$STUB_SERVE" ;;
+    "serve status --json") [[ "${STUB_TS_HANG:-status}" == status ]] || exec sleep 60; cat "$STUB_SERVE" ;;
     serve\ --bg\ --https=*)
         a=${3#--https=}; "$PY" -c 'import json,sys
 d=json.load(open(sys.argv[1])); d.setdefault("TCP",{})[sys.argv[2]]={"HTTPS":True}
@@ -1615,6 +1615,10 @@ chk "...or tailscale waits until they are on: start shows how while it waits, an
 STUB_TS_NO_CERTS=yes tn start tn-a
 chk "...or they are off once the address is set: start leaves it as it is, and says that it may not open" \
     "[[ $rc -eq 0 ]] && has 'already set' < '$T/tn.out' && has 'may not open' < '$T/tn.out' && ! grep -q 'serve --' '$STUB_LOG'"
+SECONDS=0
+PATH="$T/gives-up:$PATH" STUB_TS_HANG=status tn start tn-a
+chk "...but a start with an address that is set does not wait for a tailscale that never says whether they are off" \
+    "[[ $rc -eq 0 && $SECONDS -lt 20 ]] && has 'already set' < '$T/tn.out'"
 for how in STUB_TS_DOWN=1 STUB_TS_STATE=Stopped; do
     echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
     export "${how?}"
