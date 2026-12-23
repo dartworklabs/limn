@@ -10,7 +10,7 @@ nothing else.
 
 import argparse
 import os
-from typing import TypeGuard
+from typing import Literal, TypeGuard
 
 from limn.runtime.config import UI_LANGS
 from limn.runtime.startup import LABEL_MAX
@@ -44,6 +44,20 @@ def pair_values(a: argparse.Namespace) -> list[str]:
     """The --pair values of a parsed command line, in order (none when the option was not given), as strings."""
     raw: object = getattr(a, "pair", None)
     return [v for v in raw if type(v) is str] if _is_list(raw) else []
+
+
+def tex_mode(a: argparse.Namespace) -> Literal["auto", "host", "docker"]:
+    """The --tex value of a parsed command line; auto when the namespace has none."""
+    raw: object = getattr(a, "tex", None)
+    if raw == "host":
+        return "host"
+    return "docker" if raw == "docker" else "auto"
+
+
+def tex_image(a: argparse.Namespace) -> str | None:
+    """The --tex-image value of a parsed command line, or None for Limn's own image."""
+    raw: object = getattr(a, "tex_image", None)
+    return raw if type(raw) is str and raw else None
 
 
 def serve_parser(description: str, version: str, default_envs: str) -> argparse.ArgumentParser:
@@ -104,6 +118,20 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument("--float-envs", default=default_envs)
     ap.add_argument("--build-timeout", type=int, default=900)
     ap.add_argument("--no-build", action="store_true", help="Don't rebuild on startup")
+    ap.add_argument(
+        "--tex",
+        choices=("auto", "host", "docker"),
+        default="auto",
+        help="Where latexmk, synctex and Poppler run for a LaTeX document. auto (default): on this machine when latexmk "
+        "is on PATH, else in Docker containers when Docker answers. host: always this machine. docker: always "
+        "containers; refuses to start without Docker. The first run in Docker makes the TeX image, which takes minutes",
+    )
+    ap.add_argument(
+        "--tex-image",
+        metavar="IMAGE",
+        help="The Docker image to use instead of Limn's own, pulled when it is not here. It must hold latexmk, synctex, "
+        "Perl, Poppler and what the manuscript loads",
+    )
     ap.add_argument(
         "--allow",
         default="",

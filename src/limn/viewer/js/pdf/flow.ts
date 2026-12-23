@@ -547,6 +547,10 @@ export interface SearchPage {
   h: number;
   lines: SearchLine[];
   flow: SearchFlow;
+  // Where each item's characters stand, read from the drawn glyphs (rules-glyphs.ts textEdges), and the same page
+  // without them. A page the search reads has neither, and its boxes are estimated.
+  edges?: (number[] | null)[];
+  estimated?: SearchPage;
 }
 // One hit (searchPageHits): its page, where its first piece starts (line, a), its pieces as searchFind gives them and the
 // boxes searchBoxes caches.
@@ -665,7 +669,7 @@ function searchMeasure(text: string, family: string) {
 // The box of one piece of a hit - characters from to to of line `line`'s folded text - on a read page, as fractions [x,
 // y, w, h]: the union of its run in each text item of the line. The folded run maps back to the line's own characters
 // through the line's map, to the end of the last character's cluster - both letters of a ligature are the ligature's
-// box.
+// box. Where the item's character edges were read from its glyphs they place the piece; else a generic font's widths do.
 function searchPieceBox(page: SearchPage, [line, from, to]: number[]) {
   const textLine = page.lines[line];
   let endUnit = to;
@@ -681,7 +685,10 @@ function searchPieceBox(page: SearchPage, [line, from, to]: number[]) {
       start = Math.max(rawFrom, part.from) - part.from,
       end = Math.min(rawTo, part.from + item.str.length) - part.from;
     if (end <= start) continue;
-    const box = searchBox(item, page.styles[item.fontName] || {}, page.vt, page.w, page.h, start, end, searchMeasure);
+    const edges = page.edges?.[part.i];
+    // searchBox measures text from the item's start, so a text's length names the edge it ends at.
+    const measure = edges ? (text: string) => edges[text.length] : searchMeasure;
+    const box = searchBox(item, page.styles[item.fontName] || {}, page.vt, page.w, page.h, start, end, measure);
     x0 = Math.min(x0, box[0]);
     y0 = Math.min(y0, box[1]);
     x1 = Math.max(x1, box[0] + box[2]);
