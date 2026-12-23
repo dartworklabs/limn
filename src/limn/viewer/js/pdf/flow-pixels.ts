@@ -7,10 +7,14 @@ import { figureBox } from './rules-figure-recovery.ts';
 // historical build. Decode one page at a time and retain only its small ink grid.
 async function pageSamples(build: string, name: string): Promise<Uint8Array | null> {
   const image = new Image();
-  const timer = setTimeout(() => image.removeAttribute('src'), 1800);
+  let timer = 0;
+  // Chromium leaves decode() pending when the source is taken away, so the limit is a promise of its own.
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = window.setTimeout(() => reject(new Error('page image is late')), 1800);
+  });
   try {
     image.src = withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name));
-    await image.decode();
+    await Promise.race([image.decode(), late]);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = gridSize;
     const context = canvas.getContext('2d');
