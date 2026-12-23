@@ -241,6 +241,7 @@ import { actOnReason, afterComposition } from './verdict/input-reason.ts';
 import { focusLine, holdReasonFocus, restoreReasonFocus } from './verdict/view-reason.ts';
 import { watchPanelNavigation, setBuildReadingPage, pageUnderReadingLine } from './verdict/view-panel.ts';
 import {
+  drawSaveFailure,
   drawSelectionPopover,
   handPopoverToComposer,
   resumePopoverNote,
@@ -378,7 +379,7 @@ setNoticeFocus({
   focusLine,
   isReasonField,
 });
-setNoticeComposer({ saveButtonLabel });
+setNoticeComposer({ saveButtonLabel, drawSaveFailure });
 // The seams documents calls the features above it through (documents/state-seams.ts), registered the same way.
 setPageSurface({
   build: buildDoc,

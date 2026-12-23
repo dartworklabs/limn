@@ -1417,6 +1417,7 @@
  "제안 펼치기": "Show the whole suggestion",
  "80줄이 넘는 범위는 원문을 받지 못합니다": "The source of a range over 80 lines is not sent",
  "고른 뒤 원고가 바뀌었습니다. 자리를 다시 골라 주세요": "The manuscript changed after you picked. Pick the place again",
+ "자리를 다시 골라 주세요 — 원고가 바뀌어 고른 글을 찾지 못했습니다": "Pick the place again — the manuscript changed and the text you picked can't be found",
  "원문 다시 불러오기": "Reload the source",
  "지금 범위의 원문 줄을 다시 읽어 이 칸을 채웁니다. 쓰던 글은 그 원문으로 바뀝니다": "Reads the source lines of the current range into this field. The text you wrote is replaced by them",
  "지금 원문으로 맞추기": "Use the current source",

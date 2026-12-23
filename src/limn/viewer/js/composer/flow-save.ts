@@ -29,7 +29,6 @@ import {
   focusRun,
   quietNote,
   settleChip,
-  sourceEntry,
   sourceOk,
   undoNote,
 } from '../platform/notices.ts';
@@ -49,7 +48,7 @@ import {
 import { renderOverlapBanner } from './view-overlap.ts';
 import { clearSavedDraft, restoredDraftOwns, saveDraftSoon, savedDraftSnapshot, syncDraft } from './flow-draft.ts';
 import { assignOutcome, composeAsk, mentionHints } from './input-mentions.ts';
-import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
+import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE, NOTICE_TOPIC } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { REQUEST_KIND, SAVE_MODE } from '../app/rules-tables.ts';
 import { lookupPinSave, savedPin } from './api-save.ts';
@@ -350,7 +349,7 @@ async function savePin(verdict?: string) {
       where: NOTICE_HOST.COMPOSER,
       save: true,
       source: SAVE_SOURCE,
-      expect: suggestion ? ([409] as const) : [],
+      expect: [409] as const,
       wait: API_WAIT.SAVE,
       quietUnreached: true,
     };
@@ -358,10 +357,7 @@ async function savePin(verdict?: string) {
       ({ status, data } = await api('POST /api/pin', ask));
       if (status !== 409 && !savedPin(data)) throw new Error('POST /api/pin answered no pin');
     } catch (error) {
-      if (isApiError(error) && error.status && error.status < 500) {
-        pickAgainSaid(error.data);
-        throw error;
-      }
+      if (isApiError(error) && error.status && error.status < 500) throw error;
       // A timeout already waited out the connection. Let the queue ask by the original key on reconnect.
       const queue = plain && error instanceof Error && error.name === 'AbortError';
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
@@ -383,9 +379,10 @@ async function savePin(verdict?: string) {
       data = got;
       sourceOk(SAVE_SOURCE);
     }
-    // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
+    // the expected 409 (the picked text is gone, a suggested edit's lines changed) is a refusal's body (isRefusal); a
+    // pin saved is not
     if (status === 409 || isRefusal(data)) {
-      suggestSaveRefused(selection, isRefusal(data) ? data : null);
+      saveRefused(selection, isRefusal(data) ? data : null, ask.what);
       return null;
     }
     if (!data.replay) return data;
@@ -484,26 +481,29 @@ async function savePin(verdict?: string) {
     syncComposeSaveButtons();
   }
 }
-// The message of a save refused because the picked text is gone (source_changed) asks for another pick, so it goes when
-// one is made, as a hint on picking does (endTopic). Any other refusal stays until a save goes through.
-function pickAgainSaid(refusal: unknown) {
-  const said = sourceEntry(SAVE_SOURCE);
-  if (said && isRecord(refusal) && refusal.reason === 'source_changed') said.topic = NOTICE_TOPIC.PICK;
-}
-// A new pin's save the server answered 409 while it carried a suggested edit: nothing was saved and the draft stays.
-// When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows the lines'
-// current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft keeps its
-// text and takes that text as its base); any other 409 is said as the failure it is. Either way the save row reads
-// [다시 저장].
-function suggestSaveRefused(selection: ComposerSelection, data: SaveConflict | null) {
+// A new pin's save the server answered 409: nothing was saved, the note and a suggested edit's draft stay, and the save
+// row reads [다시 저장]. When the picked text is gone (source_changed) the message starts with what to do, since a
+// narrow status line shows a message's title alone, and it goes with the next pick, as a hint on picking does
+// (endTopic). When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows
+// the lines' current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft
+// keeps its text and takes that text as its base). Any other 409 is said as the failure of what was saved.
+function saveRefused(selection: ComposerSelection, data: SaveConflict | null, what: string) {
   const source = SAVE_SOURCE,
-    head = translateTemplate('{what} 실패', { what: translate('핀 저장') });
+    head = translateTemplate('{what} 실패', { what: translate(what) });
+  if (data && data.reason === 'source_changed') {
+    const pickAgain = '자리를 다시 골라 주세요 — 원고가 바뀌어 고른 글을 찾지 못했습니다';
+    bannerNote(NOTICE_HOST.COMPOSER, pickAgain, NOTICE_KIND.ERR, null, {
+      save: true,
+      source,
+      topic: NOTICE_TOPIC.PICK,
+    });
+    return;
+  }
   if (!(data && data.reason === 'suggest_base_changed')) {
     bannerNote(NOTICE_HOST.COMPOSER, head + ' — ' + (errText(data) || 'HTTP 409'), NOTICE_KIND.ERR, null, {
       save: true,
       source,
     });
-    pickAgainSaid(data);
     return;
   }
   if (COMPOSE.current === selection && typeof selection.lo === 'number' && typeof selection.hi === 'number') {

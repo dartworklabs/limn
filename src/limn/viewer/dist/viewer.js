@@ -1947,7 +1947,7 @@ function focusAfterNotice() {
 }
 // The composer's save button (composer/flow-save.ts), whose words follow its banner.
 let NOTICE_COMPOSER = null;
-// Registers the composer's save button; js/main.ts calls it once.
+// Registers the composer's save button and note; js/main.ts calls it once.
 function setNoticeComposer(composer) {
   NOTICE_COMPOSER = composer;
 }
@@ -2148,6 +2148,7 @@ function lineNote(message, kind, act, options) {
   lineCap();
   if (notice.dot) document.body.classList.add('dot-' + notice.dot);
   noticeStatusLine().draw();
+  if (notice.save) noticeComposer().drawSaveFailure();
   armNotice(notice);
   if (notice.alert) announce(noticeText(notice), true);
   else if (noticeStatusLine().top() !== notice.n && !notice.quiet) announce(noticeText(notice));
@@ -2438,6 +2439,7 @@ function endNotice(notice, acted, seen) {
     syncSaveButton();
     tipFollow();
   } // what was under it moved up
+  if (notice.save) noticeComposer().drawSaveFailure();
   if (notice.onEnd) {
     const ended = notice.onEnd;
     notice.onEnd = null;
@@ -29968,7 +29970,23 @@ function drawSelectionPopover() {
   );
   SELECTION_POPOVER.hidden = false;
   holdNote(true);
+  drawSaveFailure();
   placeSelectionPopover();
+}
+/**
+ * Under the popover's note, why its save failed: what to do or what failed, then the reason. The newest failed save
+ * still said (Notice.save) is shown, and nothing when there is none. The status line says the same and reads it out,
+ * but it cuts a message to its title and is a dot alone on a phone, away from the note the person has just sent.
+ */
+function drawSaveFailure() {
+  const line = findElement(SELECTION_POPOVER, '.sp-err', HTMLElement),
+    failure = [...NOTICES.values()].filter((notice) => notice.save).pop();
+  findElement(line, 'b', HTMLElement).textContent = failure ? failure.title : '';
+  findElement(line, 'span', HTMLElement).textContent = failure ? failure.desc : '';
+  line.hidden = !failure;
+  if (!isSelectionPopoverOpen()) return;
+  placeSelectionPopover();
+  if (failure) line.scrollIntoView({ block: 'nearest' }); // a popover cut to a low screen scrolls inside itself
 }
 // Keep the mode switch at the release point across zoom, scroll and panel reflow, unless the note popover holds it.
 function placePickTools() {
@@ -41841,7 +41859,7 @@ async function savePin(verdict) {
       where: NOTICE_HOST.COMPOSER,
       save: true,
       source: SAVE_SOURCE,
-      expect: suggestion ? ([409]) : [],
+      expect: [409],
       wait: API_WAIT.SAVE,
       quietUnreached: true,
     };
@@ -41849,10 +41867,7 @@ async function savePin(verdict) {
       ({ status, data } = await api('POST /api/pin', ask));
       if (status !== 409 && !savedPin(data)) throw new Error('POST /api/pin answered no pin');
     } catch (error) {
-      if (isApiError(error) && error.status && error.status < 500) {
-        pickAgainSaid(error.data);
-        throw error;
-      }
+      if (isApiError(error) && error.status && error.status < 500) throw error;
       // A timeout already waited out the connection. Let the queue ask by the original key on reconnect.
       const queue = plain && error instanceof Error && error.name === 'AbortError';
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
@@ -41874,9 +41889,10 @@ async function savePin(verdict) {
       data = got;
       sourceOk(SAVE_SOURCE);
     }
-    // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
+    // the expected 409 (the picked text is gone, a suggested edit's lines changed) is a refusal's body (isRefusal); a
+    // pin saved is not
     if (status === 409 || isRefusal(data)) {
-      suggestSaveRefused(selection, isRefusal(data) ? data : null);
+      saveRefused(selection, isRefusal(data) ? data : null, ask.what);
       return null;
     }
     if (!data.replay) return data;
@@ -41975,26 +41991,29 @@ async function savePin(verdict) {
     syncComposeSaveButtons();
   }
 }
-// The message of a save refused because the picked text is gone (source_changed) asks for another pick, so it goes when
-// one is made, as a hint on picking does (endTopic). Any other refusal stays until a save goes through.
-function pickAgainSaid(refusal) {
-  const said = sourceEntry(SAVE_SOURCE);
-  if (said && isRecord(refusal) && refusal.reason === 'source_changed') said.topic = NOTICE_TOPIC.PICK;
-}
-// A new pin's save the server answered 409 while it carried a suggested edit: nothing was saved and the draft stays.
-// When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows the lines'
-// current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft keeps its
-// text and takes that text as its base); any other 409 is said as the failure it is. Either way the save row reads
-// [다시 저장].
-function suggestSaveRefused(selection, data) {
+// A new pin's save the server answered 409: nothing was saved, the note and a suggested edit's draft stay, and the save
+// row reads [다시 저장]. When the picked text is gone (source_changed) the message starts with what to do, since a
+// narrow status line shows a message's title alone, and it goes with the next pick, as a hint on picking does
+// (endTopic). When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows
+// the lines' current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft
+// keeps its text and takes that text as its base). Any other 409 is said as the failure of what was saved.
+function saveRefused(selection, data, what) {
   const source = SAVE_SOURCE,
-    head = translateTemplate('{what} 실패', { what: translate('핀 저장') });
+    head = translateTemplate('{what} 실패', { what: translate(what) });
+  if (data && data.reason === 'source_changed') {
+    const pickAgain = '자리를 다시 골라 주세요 — 원고가 바뀌어 고른 글을 찾지 못했습니다';
+    bannerNote(NOTICE_HOST.COMPOSER, pickAgain, NOTICE_KIND.ERR, null, {
+      save: true,
+      source,
+      topic: NOTICE_TOPIC.PICK,
+    });
+    return;
+  }
   if (!(data && data.reason === 'suggest_base_changed')) {
     bannerNote(NOTICE_HOST.COMPOSER, head + ' — ' + (errText(data) || 'HTTP 409'), NOTICE_KIND.ERR, null, {
       save: true,
       source,
     });
-    pickAgainSaid(data);
     return;
   }
   if (COMPOSE.current === selection && typeof selection.lo === 'number' && typeof selection.hi === 'number') {
@@ -52107,7 +52126,7 @@ setNoticeFocus({
   focusLine,
   isReasonField,
 });
-setNoticeComposer({ saveButtonLabel });
+setNoticeComposer({ saveButtonLabel, drawSaveFailure });
 // The seams documents calls the features above it through (documents/state-seams.ts), registered the same way.
 setPageSurface({
   build: buildDoc,

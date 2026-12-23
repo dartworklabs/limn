@@ -545,7 +545,9 @@ MANUSCRIPT = (
     "Another paragraph, one line.\n\nA third paragraph.\n\\end{document}\n"
 )
 PARAGRAPH = "First line of the paragraph.\nSecond line of the paragraph.\n"
-GONE = "원고가 바뀌어 고른 글을 찾지 못했습니다 — 자리를 다시 골라 주세요"
+# The banner of a save whose picked text is gone: what to do first, then why.
+GONE = ["자리를 다시 골라 주세요", "원고가 바뀌어 고른 글을 찾지 못했습니다"]
+SAID = "[...document.querySelectorAll('.nt-banner .nt-ti,.nt-banner .nt-d')].map(e=>e.innerText)"
 BANNER = "[...document.querySelectorAll('.nt-banner')].map(b=>b.innerText).join('\\n')"
 # The excerpt's rows as they read: each line's number and text.
 EXCERPT = "[...document.querySelectorAll('#c-xp .xp-row')].map(r=>r.querySelector('.ln').textContent+' '+r.querySelector('.tx').textContent)"
@@ -608,7 +610,7 @@ class ManuscriptChangedSincePick(BrowserBase):
         self.rewrite(MANUSCRIPT.replace(PARAGRAPH, ""))
         self.save(page)
         self.assertEqual(ps.APP.snapshot_pins(), [])
-        self.assertIn(GONE, page.evaluate(BANNER))
+        self.assertEqual(page.evaluate(SAID), GONE)
         self.assertTrue(page.is_visible("#composer"))
         self.assertEqual(page.input_value("#note"), "Check wording")
         self.assertIn("다시 저장", page.inner_text("#btn-save"))
@@ -640,9 +642,9 @@ class ManuscriptChangedSincePick(BrowserBase):
         page = self.picked(lang="en")
         self.rewrite(MANUSCRIPT.replace(PARAGRAPH, ""))
         self.save(page)
-        self.assertIn(
-            "The manuscript changed and the text you picked can't be found. Pick the place again.",
-            page.evaluate(BANNER),
+        self.assertEqual(
+            page.evaluate(SAID),
+            ["Pick the place again", "the manuscript changed and the text you picked can't be found"],
         )
 
     def test_lines_read_after_the_change_are_not_shown_as_the_picked_ones(self):
@@ -706,4 +708,4 @@ class ManuscriptChangedSincePick(BrowserBase):
         page.wait_for_function("REPICK&&!REPICK.cand", timeout=8000)
         settle(page)
         self.assertEqual(find_record(ps.APP.snapshot_pins(), pin)["lo"], 9)
-        self.assertIn(GONE, page.inner_text("#banner"))
+        self.assertIn(GONE[1] + " — " + GONE[0], page.inner_text("#banner"))
