@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 from typing import TypeAlias
@@ -278,7 +279,8 @@ def by_synctex(
     the file most samples land in and the densest cluster of their lines. Samples at one place - every sample of a
     box with no width and no height (a point, as GET /api/pair-place asks), the columns of a box with no width - start
     SyncTeX once for that place, and each sample still counts its answer in the choice. answers, when given, is filled
-    with what each place answered, for a caller that asks where the box's points are (resolve)."""
+    with what each place answered, for a caller that asks where the box's points are and which other files they are in
+    (resolve)."""
     if turned is not None:
         x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
     w, h = x1 - x0, y1 - y0
@@ -295,6 +297,63 @@ def by_synctex(
             if r:
                 hits.append(r)
     return synctex_range(hits)
+
+
+def middle_lines(answers: PointAnswers, name: str) -> list[int]:
+    """The line of the file name (SyncTeX's spelling) that SyncTeX names for each point in the middle row of the points
+    a box was sampled at (answers, as by_synctex fills them), or in the two rows about its middle when they are even in
+    number. The rows at the edges of a box drawn a few points too large are in the texts above and below."""
+    rows = sorted({y for _x, y in answers})
+    middle = rows[(len(rows) - 1) // 2 : len(rows) // 2 + 1]
+    return [hit[1] for (_x, y), hit in answers.items() if y in middle and hit is not None and hit[0] == name]
+
+
+WORDS_BESIDE = 2  # the printed words asked on each side of a box (hits_beside)
+
+
+def hits_beside(
+    pdf: Path,
+    page: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    words: Sequence["PageWord"],
+    turned: TurnedPage | None,
+    own: Collection[tuple[str, int]],
+) -> list[tuple[str, int]]:
+    """What SyncTeX names the words printed beside a box for: the WORDS_BESIDE nearest to its left and right, among
+    those level with it, and above and below it, among those over or under it. words is the page's words
+    (PageWordsCache.read), each asked at its middle, one SyncTeX run a word.
+
+    Above and below, a word named for a line the box's own points are named for (own) says no more than they do: TeX
+    named that line for all of a tabularx's cells, and the box is on an inner row. The side is then asked further out,
+    twice as far each time and at last at its end, until a word is named for another line."""
+    over = [w for w in words if w.left < x1 and x0 < w.right]
+    level = [w for w in words if w.top < y1 and y0 < w.bottom]
+    sides = (
+        sorted((w for w in over if w.bottom <= y0), key=lambda w: y0 - w.bottom),
+        sorted((w for w in over if w.top >= y1), key=lambda w: w.top - y1),
+        sorted((w for w in level if w.right <= x0), key=lambda w: x0 - w.right),
+        sorted((w for w in level if w.left >= x1), key=lambda w: w.left - x1),
+    )
+    hits: dict[PageWord, tuple[str, int] | None] = {}
+    for side, reach in zip(sides, (True, True, False, False), strict=True):
+        at = 0
+        while at < len(side):
+            word = side[at]
+            if word not in hits:
+                x, y = (word.left + word.right) / 2, (word.top + word.bottom) / 2
+                if turned is not None:
+                    x, y = turned.source_rect(x, y, x, y)[:2]
+                hits[word] = synctex_edit(pdf, page, x, y)
+            if at + 1 < WORDS_BESIDE:
+                at += 1
+            elif reach and at + 1 < len(side) and (hits[word] is None or hits[word] in own):
+                at = min(2 * at + 1, len(side) - 1)
+            else:
+                break
+    return [hit for hit in hits.values() if hit is not None]
 
 
 # ---------------------------------------------------------------- Forward mapping: where a range prints
@@ -611,6 +670,28 @@ def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1:
     """The words of a page that the rectangle overlaps at all, one space apart in pdftotext's order (words, as
     PageWordsCache.read answers them); "" when there are none."""
     return " ".join(w.text for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom)
+
+
+ROW_REACH = 1.2  # how much further than the page's usual row a row above or below may be, to be the next (text_beside)
+
+
+def text_beside(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
+    """The words of a page printed in the rows of text the rectangle touches, across the page, and in the row right
+    above and below them, one space apart; "" when it touches no word.
+
+    The next row is less than a word's height away, or as far as rows usually are over and under the rectangle
+    (ROW_REACH): a manuscript set with double spacing leaves more than a word's height between the rows of one
+    paragraph, and a page's header stands further off than that."""
+    touched = [w for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom]
+    if not touched:
+        return ""
+    height = min(w.bottom - w.top for w in touched)
+    tops = sorted(w.top for w in words if w.left < x1 and x0 < w.right)
+    steps = sorted(low - high for high, low in pairwise(tops) if low - high >= height)
+    usual = ROW_REACH * steps[(len(steps) - 1) // 2] - height if steps else 0.0
+    reach = max(height, min(usual, 2 * height))
+    top, bottom = min(w.top for w in touched) - reach, max(w.bottom for w in touched) + reach
+    return " ".join(w.text for w in words if w.top < bottom and top < w.bottom)
 
 
 def held_words(
