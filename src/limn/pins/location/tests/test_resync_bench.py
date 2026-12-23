@@ -6,7 +6,8 @@ A wrong answer said to be right - a pin moved onto other text without being mark
 is for: on a live server, where the run keeps the version each pin was synced at, there is none outside the edits
 nothing can tell from a replacement (a block replaced in place, a copied block rewritten, a block copied and changed
 in place within one save), counted apart with a ceiling. Rows that keep half of each other's words (a list, a table)
-are edited apart from those, one save each: there too no pin lands on the row beside its own. After a restart the re-sync has no copy and searches by the
+are edited apart from those, one save each: there too no pin lands on the row beside its own, and a table run again
+with every value drawn anew keeps each pin on its row. After a restart the re-sync has no copy and searches by the
 anchor: wrong answers and pins lost while their text is there each stay under a ceiling. The bounds are this code's
 measured shares with a margin; a regression shows as a failed bound. Seeds start at 5000, which no threshold was
 tuned on.
@@ -24,7 +25,19 @@ from limn.pins.location.source import TokenCache
 from limn.pins.model import parse_pin
 
 import helpers_resync
-from helpers_resync import ALIKE_OPS, PATH, Chain, Line, classify, run_alike, run_live, run_restart, table
+from helpers_resync import (
+    ALIKE_OPS,
+    PATH,
+    TABLE_VALUES,
+    Chain,
+    Line,
+    classify,
+    run_alike,
+    run_live,
+    run_restart,
+    run_table,
+    table,
+)
 
 SEED = 5000
 LIVE_CHAINS = 30  # 30 saves each
@@ -43,6 +56,9 @@ ALIKE_EXACT = {
     "swap_change_both": 48,
     "insert": 98,
 }
+TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
+# The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
+APART_EXACT = {5: 39, 20: 83, 60: 93}
 AMBIGUOUS_MAX = 0.5  # % of live observations a pin on an ambiguously edited block may be wrong
 RESTART_WRONG_MAX = 1.0  # % of restart observations wrong, ambiguous ones included
 # The share (%) of pins lost after a restart while their text is there: measured, plus two points.
@@ -179,3 +195,33 @@ def test_a_live_server_moves_no_pin_onto_the_row_beside_it(op):
     assert tally["wrong"] == 0
     assert tally["near"] == 0 or op == "swap"  # two rows one of which moved past a third line span all three
     assert share(tally, "exact") >= ALIKE_EXACT[op]
+
+
+@pytest.mark.parametrize("size", TABLES)
+@pytest.mark.parametrize("values", TABLE_VALUES)
+def test_a_table_run_again_keeps_every_pin_on_its_row(values, size):
+    """One save that draws every value of every row anew, some of them the old ones of another row, and moves no row:
+    the pin of each row and of every two stays where it is."""
+    tally = run_table(sync_now, TABLES[size], size, values, "again", SEED)
+    print("\nagain %-8s %2d rows" % (values, size), table(tally))
+    assert tally["exact"] == sum(tally.values()) > 500
+
+
+@pytest.mark.parametrize("size", TABLES)
+@pytest.mark.parametrize("values", TABLE_VALUES)
+def test_a_row_that_left_a_table_run_again_takes_no_other_row(values, size):
+    """A row leaves the table in the save that draws every value anew: no pin lands on a row beside its own."""
+    tally = run_table(sync_now, TABLES[size], size, values, "again_delete", SEED)
+    print("\nrow left %-8s %2d rows" % (values, size), table(tally))
+    assert tally["wrong"] == tally["near"] == 0
+
+
+@pytest.mark.parametrize("size", TABLES)
+@pytest.mark.parametrize("values", ["decimals", "integers"])
+def test_rows_that_change_places_around_one_that_stays_do_not_swap_their_pins(values, size):
+    """Two rows change places around a third in the save that changes the numbers of both: each new line stands in a
+    stretch of its own, and no pin lands on the other row."""
+    tally = run_table(sync_now, TABLES[size], size, values, "swap_apart", SEED)
+    print("\nswap apart %-8s %2d rows" % (values, size), table(tally))
+    assert tally["wrong"] == tally["near"] == 0
+    assert share(tally, "exact") >= APART_EXACT[size]

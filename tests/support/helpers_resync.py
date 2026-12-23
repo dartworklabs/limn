@@ -521,8 +521,7 @@ def _change_row(corpus: Corpus, row: Line) -> Line:
 
 def run_alike(sync: Sync, blocks_: int, op: str, seed0: int) -> collections.Counter[str]:
     """A live server and one save: blocks_ manuscripts, each with a block of two to six alike rows (alike_rows) between
-    paragraphs, a pin on every row and one on every two rows, and the edit op (ALIKE_OPS) made to a row and the one next
-    to it; every pin classified."""
+    paragraphs, and the edit op (ALIKE_OPS) made to a row and the one next to it; every pin (_one_save) classified."""
     tally: collections.Counter[str] = collections.Counter()
     for c in range(blocks_):
         corpus = Corpus.seeded(seed0 + c)
@@ -530,30 +529,81 @@ def run_alike(sync: Sync, blocks_: int, op: str, seed0: int) -> collections.Coun
         above = [*corpus.block("para"), Line("", corpus.new_id(), 0)]
         rows = alike_rows(corpus, rng.randint(2, 6))
         below = [Line("", corpus.new_id(), 0), *corpus.block("para")]
-        doc = [*above, *rows, *below]
-        lines = [line.text for line in doc]
-        spans = [(i, i) for i in range(len(rows))] + [(i, i + 1) for i in range(len(rows) - 1)]
-        pins, truths = [], []
-        for n, (a, b) in enumerate(spans, start=1):
-            lo, hi = len(above) + a + 1, len(above) + b + 1
-            pins.append({"id": n, "file": PATH, "lo": lo, "hi": hi, "anchor": anchor_of(lines, lo, hi)})
-            pins[-1].update({"synced_at": 1, "rev": 0})
-            truths.append(TruePin(frozenset(row.lid for row in rows[a : b + 1]), ""))
+        now = list(rows)
         i = rng.randrange(len(rows))
         j = i + 1 if i == 0 or (i + 1 < len(rows) and rng.random() < 0.5) else i - 1
         if "change" in op:
-            rows[j] = _change_row(corpus, rows[j])
+            now[j] = _change_row(corpus, now[j])
         if op in ("change_both", "swap_change_both"):
-            rows[i] = _change_row(corpus, rows[i])
+            now[i] = _change_row(corpus, now[i])
         if op.startswith("swap"):
-            rows[i], rows[j] = rows[j], rows[i]
+            now[i], now[j] = now[j], now[i]
         elif op.startswith("delete"):
-            del rows[i]
+            del now[i]
         elif op == "insert":
-            rows.insert(i, alike_rows(corpus, 1)[0])
-        chain = Chain(corpus, [*above, *rows, *below], 2, pins, truths, [False] * len(pins), {1: lines})
-        tally.update(chain.sync(sync, keep=True))
+            now.insert(i, alike_rows(corpus, 1)[0])
+        tally.update(_one_save(sync, corpus, above, rows, now, below))
     return tally
+
+
+# What the columns of a results table hold (run_table): each value is drawn anew when the table is run again.
+TABLE_VALUES: dict[str, Callable[[random.Random], str]] = {
+    "decimals": lambda rng: "%.1f" % rng.uniform(0, 10),
+    "integers": lambda rng: "%d" % rng.randint(1, 99),
+    "kinds": lambda rng: rng.choice(["steel", "brick", "glass", "timber"]),
+}
+# What one save does to such a table besides: nothing, one row leaves it, or two rows change places around a third.
+TABLE_OPS = ["again", "again_delete", "swap_apart"]
+
+
+def _table_row(corpus: Corpus, name: str, said: str, values: str, lid: int) -> Line:
+    """A table row lid: its name, what every row says, and three values of the kind values drawn now."""
+    drawn = " & ".join(TABLE_VALUES[values](corpus.rng) for _ in range(3))
+    return Line("  %s & %s & %s \\\\" % (name, said, drawn), lid, 0)
+
+
+def run_table(sync: Sync, tables: int, size: int, values: str, op: str, seed0: int) -> collections.Counter[str]:
+    """A live server and one save: tables manuscripts, each with a table of size rows that differ in a name and in
+    three columns of values (TABLE_VALUES). The table is run again - every value of every row drawn anew - and in the
+    same save op happens to it (TABLE_OPS); swap_apart draws only the two rows that move and leaves the rest. Every
+    pin (_one_save) classified."""
+    tally: collections.Counter[str] = collections.Counter()
+    for c in range(tables):
+        corpus = Corpus.seeded(seed0 + c)
+        rng = corpus.rng
+        above = [*corpus.block("para"), Line("", corpus.new_id(), 0)]
+        below = [Line("", corpus.new_id(), 0), *corpus.block("para")]
+        names = rng.sample(corpus.words, size + 5)
+        said = " & ".join(names[size:])
+        rows = [_table_row(corpus, name, said, values, corpus.new_id()) for name in names[:size]]
+        i = rng.randrange(size - 2)
+        now = [
+            _table_row(corpus, names[n], said, values, old.lid) if op != "swap_apart" or n in (i, i + 2) else old
+            for n, old in enumerate(rows)
+        ]
+        if op == "again_delete":
+            del now[i]
+        elif op == "swap_apart":
+            now[i], now[i + 2] = now[i + 2], now[i]
+        tally.update(_one_save(sync, corpus, above, rows, now, below))
+    return tally
+
+
+def _one_save(
+    sync: Sync, corpus: Corpus, above: list[Line], rows: list[Line], now: list[Line], below: list[Line]
+) -> collections.Counter[str]:
+    """The tally of one save that turns rows into now between above and below: a pin on every row and one on every two
+    rows, synced at the version before it."""
+    lines = [line.text for line in (*above, *rows, *below)]
+    spans = [(i, i) for i in range(len(rows))] + [(i, i + 1) for i in range(len(rows) - 1)]
+    pins, truths = [], []
+    for n, (a, b) in enumerate(spans, start=1):
+        lo, hi = len(above) + a + 1, len(above) + b + 1
+        pins.append({"id": n, "file": PATH, "lo": lo, "hi": hi, "anchor": anchor_of(lines, lo, hi)})
+        pins[-1].update({"synced_at": 1, "rev": 0})
+        truths.append(TruePin(frozenset(row.lid for row in rows[a : b + 1]), ""))
+    chain = Chain(corpus, [*above, *now, *below], 2, pins, truths, [False] * len(pins), {1: lines})
+    return chain.sync(sync, keep=True)
 
 
 def table(tally: collections.Counter[str]) -> str:

@@ -26,6 +26,7 @@ PURE_IMPORTS = {
     "collections.abc",
     "dataclasses",
     "datetime",
+    "functools",
     "re",
     "typing",
     "limn.pins.location.mapping",
@@ -462,6 +463,129 @@ class DiffFollow(unittest.TestCase):
                 with self.subTest(row=rows[lo - 1]):
                     self.assertEqual(position.follow_by_diff(rows, now, lo, lo), (lo, lo))
 
+    def test_a_table_run_again_keeps_the_pin_of_every_row(self):
+        """Every number of a table is redrawn in place, and some of the new ones are its neighbours' old ones: the
+        names of the rows did not move, so each pin, of a row or of two, stays on its own."""
+        kinds = {
+            "decimals": ("%s & office & heat pump & cooling & %.1f & %.1f \\\\", (3.1, 4.2, 3.6, 4.8, 2.9, 3.7)),
+            "integers": ("| %s | office | heat pump | cooling | %d | %d |", (12, 34, 15, 38, 18, 41)),
+            "sentences": ("The %s office lost %d kW of heating and %d kW of hot water in all.", (29, 5, 72, 7, 40, 6)),
+        }
+        for kind, (row, old) in kinds.items():
+            new = (*old[2:], *old[:2])
+            table, again = (
+                [FILLER[0], *(row % (n, *v[2 * k : 2 * k + 2]) for k, n in enumerate(("Seoul", "Busan", "Daegu")))]
+                for v in (old, new)
+            )
+            for lo, hi in ((2, 2), (3, 3), (4, 4), (2, 3), (3, 4)):
+                with self.subTest(kind=kind, lo=lo, hi=hi):
+                    self.assertEqual(position.follow_by_diff(table, again, lo, hi), (lo, hi))
+
+    def test_a_row_whose_words_become_its_neighbours_keeps_its_pin_by_its_name(self):
+        """The kinds in every row are redrawn and one row now says all its neighbour said but the name: it still holds
+        the name only it had, so it is not the neighbour's. A mention of the name in a paragraph edited in the same
+        save does not take it away."""
+        row = "The %s wall is built of %s, stands in %s air, faces %s and was measured over one winter."
+        prev = [
+            "We say first why the Seoul wall was chosen.",
+            row % ("Seoul", "steel", "dry", "north"),
+            row % ("Busan", "brick", "humid", "south"),
+            row % ("Daegu", "glass", "mixed", "east"),
+        ]
+        now = [
+            prev[0].replace("chosen", "picked"),
+            row % ("Seoul", "brick", "humid", "south"),
+            row % ("Busan", "glass", "mixed", "east"),
+            row % ("Daegu", "steel", "dry", "north"),
+        ]
+        for lo in (2, 3, 4):
+            with self.subTest(row=prev[lo - 1]):
+                self.assertEqual(position.follow_by_diff(prev, now, lo, lo), (lo, lo))
+
+    def test_a_kind_that_other_rows_say_too_is_not_a_name(self):
+        """A row is deleted and the next one now says the kind the deleted one said: a third row says it as well, so
+        it tells nothing, and the deleted row's pin is lost."""
+        row = "The %s wall is built of %s and was measured over one full winter season."
+        prev = [FILLER[0], *(row % r for r in (("Seoul", "steel"), ("Busan", "brick"), ("Daegu", "steel")))]
+        now = [prev[0], row % ("Busan", "steel"), prev[3]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 2))
+        self.assertEqual(position.follow_by_diff(prev, now, 4, 4), (3, 3))
+
+    def test_rows_without_a_name_keep_their_pins_when_their_kinds_are_redrawn(self):
+        """Rows that say only kinds that other rows say too are redrawn in place, and one becomes more like another
+        row's old self: nothing it holds is that row's own, and nothing moved, so the pin stays."""
+        row = "The wall is built of %s, stands in %s air, faces %s and was measured over one winter."
+        kinds = [("steel", "dry", "north"), ("brick", "humid", "south"), ("steel", "humid", "north")]
+        kinds += [("brick", "dry", "south"), ("steel", "dry", "south"), ("brick", "humid", "north")]
+        prev = [FILLER[0], *(row % kind for kind in kinds)]
+        now = [FILLER[0], *(row % kinds[n] for n in (5, 4, 1, 0, 2, 3))]
+        now = [line.replace("one winter", "two winters") for line in now]
+        for lo in range(2, 8):
+            with self.subTest(row=prev[lo - 1]):
+                self.assertEqual(position.follow_by_diff(prev, now, lo, lo), (lo, lo))
+
+    def test_rows_named_by_words_other_rows_say_do_not_swap_their_pins(self):
+        """Two rows change places and are both edited, and each is named by two words that other rows say as well: no
+        word is the name of one row, but each new line stands where the other row did and says all it said."""
+        row = "The %s in %s runs an air source heat pump and needs %d kW of heating."
+        places = [("school", "Seoul", 33), ("hotel", "Busan", 45), ("hotel", "Seoul", 62), ("school", "Busan", 19)]
+        prev = [FILLER[0], *(row % place for place in places), FILLER[1]]
+        now = [*prev[:1], prev[2].replace("45", "48"), prev[1].replace("33", "31"), *prev[3:]]
+        for lo in (2, 3):
+            with self.subTest(row=prev[lo - 1]):
+                self.assertIsNone(position.follow_by_diff(prev, now, lo, lo))
+
+    def test_a_row_edited_below_a_deleted_one_follows(self):
+        """The row above is deleted and the pinned row's own number changes to one the deleted row held: the pin goes
+        up with its row, and the deleted row's is lost."""
+        row = "In %s, the seasonal performance factor rose to %.1f after the retrofit."
+        prev = [FILLER[0], row % ("Busan", 4.8), row % ("Daegu", 8.9), FILLER[1]]
+        now = [FILLER[0], row % ("Daegu", 4.8), FILLER[1]]
+        self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (2, 2))
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 2))
+
+    def test_a_deleted_row_is_lost_when_every_number_of_the_next_one_changes(self):
+        """The row left holds no number of its old self, and one of the deleted row's: its name says whose it is."""
+        row = "%s & office & heat pump & %d & %d \\\\"
+        prev = [FILLER[0], row % ("Seoul", 1420, 34), row % ("Busan", 1450, 41), FILLER[1]]
+        now = [FILLER[0], row % ("Busan", 1390, 34), FILLER[1]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 2))
+
+    def test_rows_that_change_places_across_an_unedited_line_do_not_swap_their_pins(self):
+        """Two edited rows change places with a line between them that stays: each new line stands in a stretch of its
+        own, and is still the other row's."""
+        for between in ("", "\\hline", ROWS[2]):
+            one, other = ROWS[1], ROWS[3]
+            prev = [ROWS[0], one, between, other, ROWS[5]]
+            now = [ROWS[0], other.replace("47", "48"), between, one.replace("34", "35"), ROWS[5]]
+            for lo in (2, 4):
+                with self.subTest(between=between, row=prev[lo - 1]):
+                    self.assertIsNone(position.follow_by_diff(prev, now, lo, lo))
+
+    def test_rows_told_by_numbers_alone_follow_theirs_when_most_of_them_moved(self):
+        """Rows that say the same words are told by their numbers, each in its column: a line that holds two or more of
+        those of a row elsewhere, most of them, and none of the pinned row's is that row, and one shared number is
+        not."""
+        row = "| heat pump test bench run | %d | %d | %d |"
+        prev = [FILLER[0], row % (11, 34, 78), "\\hline", row % (12, 45, 81), FILLER[1]]
+        moved = [FILLER[0], row % (12, 45, 90), "\\hline", row % (11, 34, 91), FILLER[1]]
+        again = [FILLER[0], row % (12, 36, 79), "\\hline", row % (13, 47, 83), FILLER[1]]
+        for lo in (2, 4):
+            with self.subTest(row=prev[lo - 1]):
+                self.assertIsNone(position.follow_by_diff(prev, moved, lo, lo))
+                self.assertEqual(position.follow_by_diff(prev, again, lo, lo), (lo, lo))
+        prev, now = (
+            [
+                "| heat pump test bench %s | %d |" % (word, first),
+                "\\hline",
+                "| heat pump test bench %s | %d |" % (word, first + 1),
+            ]
+            for word, first in (("run", 11), ("series", 12))
+        )
+        for lo in (1, 3):
+            with self.subTest(numbers=1, lo=lo):
+                self.assertEqual(position.follow_by_diff(prev, now, lo, lo), (lo, lo))
+
     def test_a_row_left_of_two_that_nothing_tells_apart_takes_no_pin(self):
         """Two rows that differ in one number become one row with a third number: it may be either of them, so the
         pin of each is lost."""
@@ -496,17 +620,41 @@ class DiffFollow(unittest.TestCase):
         self.assertEqual(position.follow_by_diff(prev, now, 2, 2), (2, 2))
 
     def test_telling_whose_rewording_a_line_is_is_bounded(self):
-        """A word changes in each of six thousand rows that differ in a number, and the pinned row is rewritten into
-        one that any other row could have become: settling that no other row did would compare each with thousands of
-        lines, so past a bound the pin is lost, quickly."""
-        prev = ["| heat pump test bench run | %d |" % n for n in range(6000)]
-        now = ["| heat pump test bench series | %d |" % n for n in range(6000)]
-        prev[2999] = "| old heat pump test bench run | none |"
-        now[2999] = "| heat pump test bench series | 9999 |"
+        """Half of sixteen thousand alike rows are pinned and every line changes, the first and last pinned ones into
+        text of their own. Where the rows below only changed in place, each pinned row is told from them in a look and
+        the pin follows. Where they moved into the range, telling each would take thousands of comparisons, so past a
+        bound the pin is lost at once, without going on to the next row."""
+        size, half = 16_000, 8000
+        name = ["".join(chr(97 + n // 26**k % 26) for k in range(4)) for n in range(size)]
+        first, last = "completely different opening words here", "another closing line unlike all rows"
+        pinned = ["| heat pump test bench run | alpha beta gamma | %d |" % n for n in range(1, half - 1)]
+        below = ["| heat pump test bench run | %s | %d |" % (name[n], n) for n in range(half, size)]
+        prev = [first, *pinned, last, *below]
+        opening, closing = "nothing shared whatsoever with it", "finishing text of a new kind"
+        reworded = ["| heat pump test bench run | x%d |" % n for n in range(1, half - 1)]
+        in_place = [opening, *reworded, closing, *(row.replace("run", "series") for row in below)]
+        moved_in = [opening, *(row + " |" for row in below[1:-1]), closing, *("new line %d" % n for n in range(half))]
+        for now, follows in ((in_place, (1, half)), (moved_in, None)):
+            with self.subTest(follows=follows):
+                diff = position.line_diff(prev, now)
+                started = time.process_time()  # a busy machine lengthens the wait, not the work
+                self.assertEqual(position.follow_by_diff(prev, now, 1, half, diff), follows)
+                self.assertLess(time.process_time() - started, 3.0)
+
+    def test_a_row_edited_above_a_long_table_is_told_from_its_rows_quickly(self):
+        """A pinned row takes a word of the rows of a long table below it, in the save that rewrites that table:
+        finding where a row of the table stood does not walk the whole table once for each row compared."""
+
+        def table(name):
+            """8,000 alike rows of the table name."""
+            return ["| heat pump test bench run %s | %d |" % (name, n) for n in range(8000)]
+
+        prev = ["| heat pump test bench run once | 7 |", *FILLER[:2], *table("old")]
+        now = ["| heat pump test bench run old | 99999 |", *FILLER[:2], *table("fresh")]
         diff = position.line_diff(prev, now)
-        started = time.perf_counter()
-        self.assertIsNone(position.follow_by_diff(prev, now, 3000, 3000, diff))
-        self.assertLess(time.perf_counter() - started, 2.0)
+        started = time.process_time()
+        self.assertEqual(position.follow_by_diff(prev, now, 1, 1, diff), (1, 1))
+        self.assertLess(time.process_time() - started, 1.5)
 
     def test_a_pin_is_lost_when_the_comparisons_run_out_before_an_answer(self):
         """A row edited in place among other edited rows is followed; with no comparisons left to tell it from them,

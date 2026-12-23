@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cached_property
 from typing import Any, Literal, TypeAlias, final
 
 from limn.pins.location.mapping import (
@@ -239,9 +240,8 @@ SETTLE_CELLS = 250_000
 
 _OPTION_RE = re.compile(r"\[[^\]]*\]")
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
-# What two versions of a line are compared by (_Rewordings): every word, short ones and numbers too. The digits on
-# either side of a decimal point count apart, so 41.0 edited to 41.5 still says which row it was.
-_PIECE_RE = re.compile(r"\w+")
+# What two versions of a line are compared by (_Rewordings): its numbers, and its words without digits, short ones too.
+_PIECE_RE = re.compile(r"\d+(?:\.\d+)?|[^\W\d]+")
 
 
 @dataclass(frozen=True)
@@ -252,6 +252,23 @@ class LineDiff:
     pairs: Sequence[int | None]
     once: Sequence[bool]
     alone: Sequence[bool]
+
+    @cached_property
+    def replaced(self) -> tuple[Sequence[int], Sequence[int]]:
+        """The lines without a pair, of prev and of now: what was replaced, and by what."""
+        taken = {pair for pair in self.pairs if pair is not None}
+        old = [i for i, pair in enumerate(self.pairs) if pair is None]
+        return old, [j for j in range(len(self.alone)) if j not in taken]
+
+    @cached_property
+    def pieces(self) -> dict[str, "_Pieces"]:
+        """The pieces of the lines read so far, by text: the pins of a file share them."""
+        return {}
+
+    @cached_property
+    def holders(self) -> dict[str, list[int]]:
+        """The previous lines that hold each word, filled when a pin first asks (_Rewordings) and shared like pieces."""
+        return {}
 
     def kept(self, i: int) -> bool:
         """Whether previous line i occurs once and is paired with a line that occurs once now: a line of the range's own
@@ -386,7 +403,7 @@ def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
     range's own: what vouches for a place is checked on the place the range goes to, not on the span the diff gave
     before _settled chose between two copies."""
     pairs = diff.pairs
-    rewordings = _Rewordings(prev, now, pairs, (first, last))
+    rewordings = _Rewordings(prev, now, diff, (first, last))
     start, end = _start(prev, now, pairs, rewordings), _end(prev, now, pairs, rewordings)
     if start is None or end is None or end < start:
         return None
@@ -474,74 +491,160 @@ def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, 
     return a + 1, b - 1, 0 if left is None else left + 1, size - 1 if right is None else right - 1
 
 
+@dataclass(frozen=True)
+class _Pieces:
+    """What a line is compared by: its words, and its numbers each with its place among them. A number that stands in
+    another column of a table is not the same number."""
+
+    words: frozenset[str]
+    numbers: frozenset[tuple[int, str]]
+
+    @classmethod
+    def of(cls, line: str) -> "_Pieces":
+        """The pieces of a line (_PIECE_RE)."""
+        found: list[str] = _PIECE_RE.findall(line)
+        numbers = [piece for piece in found if piece[0].isdigit()]
+        return cls(frozenset(piece for piece in found if not piece[0].isdigit()), frozenset(enumerate(numbers)))
+
+    def alike(self, other: "_Pieces") -> tuple[float, int]:
+        """How alike two lines are: the share of the words either holds that both do, then how many numbers both hold.
+        Words come first: a table run again has new numbers in every row, and some of them fall on its neighbour's old
+        ones, while its rows keep their names."""
+        either = len(self.words | other.words)
+        return len(self.words & other.words) / either if either else 1.0, len(self.numbers & other.numbers)
+
+
 @final
 class _Rewordings:
-    """Whose rewording each new line of a replaced stretch is: a line of the pin's range, or one of the lines outside it
-    that were replaced in the same stretch. A table row, a list item or a sentence of one kind keeps half the words of
-    the row next to it, so being like the pin's old line is not enough to be it: when a row is deleted and the next one
+    """Whose rewording a new line of a replaced stretch is: a line of the pin's range, or one of the lines outside it
+    that were replaced in the same save. A table row, a list item or a sentence of one kind keeps half the words of the
+    row next to it, so being like the pin's old line is not enough to be it: when a row is deleted and the next one
     edited, or two rows change places and both are edited, the new line is more like its own old self. The answers of
-    one pin share the word sets and one bound of SETTLE_CELLS comparisons: the search runs under the pin lock."""
+    one pin share one bound of SETTLE_CELLS comparisons, and once it is spent every line is another's, at no cost: the
+    search runs under the pin lock."""
 
-    def __init__(
-        self, prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], own: tuple[int, int]
-    ) -> None:
-        """The diff's two versions and pairs, and the pin's range own (0-based first and last line of prev)."""
+    def __init__(self, prev: Sequence[str], now: Sequence[str], diff: LineDiff, own: tuple[int, int]) -> None:
+        """The two versions, their diff, and the pin's range own (0-based first and last line of prev)."""
         self.own = own
-        self._prev, self._now, self._pairs = prev, now, pairs
-        self._old_pieces: dict[int, set[str]] = {}
-        self._new_pieces: dict[int, set[str]] = {}
+        self._prev, self._now, self._diff = prev, now, diff
         self._left = SETTLE_CELLS
+        self._around: list[tuple[int, int, int, int]] = []
+        self._names: dict[tuple[str, int], bool] = {}
+
+    def stretch(self, i: int) -> tuple[int, int, int, int]:
+        """_stretch around line i of prev. The two asked for last are remembered, one around the range and one around
+        the lines compared with it: walking a long one again for each of its lines would take longer than the
+        comparisons that are bounded."""
+        around = next((known for known in self._around if known[0] <= i <= known[1]), None)
+        if around is None:
+            around = _stretch(self._diff.pairs, i, len(self._now))
+        self._around = [around, *(known for known in self._around if known != around)][:2]
+        return around
+
+    @cached_property
+    def _lines(self) -> tuple[Sequence[int], Sequence[int]]:
+        """The replaced lines of prev: those of the range, and those outside it."""
+        first, last = self.own
+        old = self._diff.replaced[0]
+        return [k for k in old if first <= k <= last], [k for k in old if not first <= k <= last]
 
     def of_another(self, i: int, j: int) -> bool:
         """Whether line j of now, in the stretch that replaced line i of the range, is a line outside the range
-        reworded: an unpaired line of the same stretch keeps SIMILAR_WORDS of j or more, no less than any line of the
-        range does, and is not more like another new line of the stretch. Not so when a line of the range still has
-        there more than half of what sets it apart from that line: the two were joined into j. When the range and that
-        line are equally like j, a stretch that kept its length leaves j to the line that stood there, and one that
-        did not cannot tell: True. True as well once the comparisons run out."""
-        first, last = self.own
-        start, end, first_now, last_now = _stretch(self._pairs, i, len(self._now))
-        others = [k for k in range(start, end + 1) if not first <= k <= last]
-        if not others:
-            return False
-        mine = range(max(start, first), min(end, last) + 1)
-        own = max(self._alike(k, j) for k in mine)
-        in_place = end - start == last_now - first_now
+        reworded, or cannot be told from one. That line was replaced in the same save, keeps SIMILAR_WORDS of j or
+        more, and is nearer to j than any line of the range is (_nearer). Not so when j still holds a name of the
+        range's (_named). True as well once the comparisons run out."""
+        mine, others = self._lines
+        if self._left <= 0 or not self._now[j].strip():
+            return self._left <= 0
+        own = max((self._alike(k, j) for k in mine), default=(0.0, 0))
         for k in others:
             alike = self._alike(k, j)
-            if alike < SIMILAR_WORDS or alike < own or (alike == own and in_place):
-                continue
-            if any(self._joined(n, k, j) for n in mine):
-                continue
-            if all(self._alike(k, m) <= alike for m in range(first_now, last_now + 1)):
+            if self._left <= 0:
                 return True
-        return self._left < 0
+            if alike[0] < SIMILAR_WORDS or not self._nearer(k, alike, i, own, j):
+                continue
+            if not any(self._named(n, k, j) for n in mine):
+                return True
+        return self._left <= 0
 
-    def _alike(self, i: int, j: int) -> float:
-        """The share of the pieces either line i of prev or line j of now holds that both do; 0 once the comparisons
-        run out."""
-        self._left -= 1
-        if self._left < 0:
-            return 0.0
-        old, new = self._pieces(self._old_pieces, self._prev, i), self._pieces(self._new_pieces, self._now, j)
-        return len(old & new) / len(old | new) if old or new else 0.0
-
-    def _joined(self, i: int, k: int, j: int) -> bool:
-        """Whether line j of now holds more than half of the pieces line i of prev has and line k of prev has not."""
-        self._left -= 1
-        if self._left < 0:
+    def _nearer(self, k: int, alike: tuple[float, int], i: int, own: tuple[float, int], j: int) -> bool:
+        """Whether line k outside the range, alike to line j of now, is nearer to it than the range's own line, alike
+        to it by own. In a stretch that lost or gained lines k is when it is as alike, since nothing there tells which
+        line went. One that kept its length, or that k is not in, leaves j to the range unless something shows that k
+        moved there: j holds two numbers of k, most of k's, and none of the range's; or it is more like k by words,
+        and holds a name of k (_named) or stands where the two changed places (_changed_places)."""
+        start, end, first_now, last_now = self.stretch(i)
+        if start <= k <= end and end - start != last_now - first_now:
+            return alike >= own
+        if alike[0] < own[0]:
             return False
-        apart = self._pieces(self._old_pieces, self._prev, i) - self._pieces(self._old_pieces, self._prev, k)
-        held = apart & self._pieces(self._new_pieces, self._now, j)
-        return 2 * len(held) > len(apart)
+        if own[1] == 0 and alike[1] >= 2 and 2 * alike[1] > len(self._pieces(self._prev[k]).numbers):
+            return True
+        return alike[0] > own[0] and (self._named(k, i, j) or self._changed_places(i, k, j))
 
-    @staticmethod
-    def _pieces(kept: dict[int, set[str]], lines: Sequence[str], n: int) -> set[str]:
-        """The words, numbers and command names of lines[n], read once (kept). Every one counts, unlike _similar's
-        words: two rows of one kind may differ in a whole number alone."""
-        pieces = kept.get(n)
+    def _changed_places(self, i: int, k: int, j: int) -> bool:
+        """Whether line i of the range stands where line k outside it did, as k would at line j of now: the line in
+        k's place is more like i than like k, and one of the two new lines still says every word of its row. Rows
+        named by two words that other rows say too ("Seoul school", "Busan hotel") have no name to be told by."""
+        place = self._place(k)
+        if place is None or place == j or self._alike(i, place)[0] <= self._alike(k, place)[0]:
+            return False
+        return self._words(self._prev[k]) <= self._words(self._now[j]) or self._words(self._prev[i]) <= self._words(
+            self._now[place]
+        )
+
+    def _place(self, k: int) -> int | None:
+        """The new line that stands where line k outside the range did, or None when its stretch was deleted."""
+        start, _, first_now, last_now = self.stretch(k)
+        place = min(last_now, first_now + (k - start))
+        return place if place >= first_now else None
+
+    def _named(self, i: int, k: int, j: int) -> bool:
+        """Whether line j of now holds a name of line i of prev that line k has not (_names_line): a row keeps its name
+        when its other words are changed to its neighbour's, and a line joined with the next one keeps words of its
+        own."""
+        self._left -= 1
+        words = (self._words(self._prev[i]) - self._words(self._prev[k])) & self._words(self._now[j])
+        return any(self._names_line(word, i) for word in words)
+
+    def _names_line(self, word: str, i: int) -> bool:
+        """Whether a word of line i names it - or its range, for a line of the range: no other line like line i
+        (SIMILAR_WORDS) holds the word. "steel" does not tell one row of a table from another that says it too, and
+        "Seoul" does, whatever the paragraphs around the table say of it."""
+        known = self._names.get((word, i))
+        if known is None:
+            first, last = self.own if self.own[0] <= i <= self.own[1] else (i, i)
+            known = not any(
+                self._alike(i, m, among=self._prev)[0] >= SIMILAR_WORDS or self._left <= 0
+                for m in self._holders(word)
+                if not first <= m <= last
+            )
+            self._names[word, i] = known
+        return known
+
+    def _alike(self, k: int, j: int, among: Sequence[str] | None = None) -> tuple[float, int]:
+        """How alike line k of prev and line j of now, or of among, are (_Pieces.alike), counted against the bound."""
+        self._left -= 1
+        return self._pieces(self._prev[k]).alike(self._pieces((self._now if among is None else among)[j]))
+
+    def _holders(self, word: str) -> Sequence[int]:
+        """The lines of prev that hold a word."""
+        holders = self._diff.holders
+        if not holders:
+            for m, line in enumerate(self._prev):
+                for piece in self._words(line):
+                    holders.setdefault(piece, []).append(m)
+        return holders[word]
+
+    def _words(self, line: str) -> frozenset[str]:
+        """The words of a line (_Pieces.words)."""
+        return self._pieces(line).words
+
+    def _pieces(self, line: str) -> _Pieces:
+        """The pieces of a line, read once for all the pins that share the diff."""
+        pieces = self._diff.pieces.get(line)
         if pieces is None:
-            pieces = kept[n] = set(_PIECE_RE.findall(lines[n]))
+            pieces = self._diff.pieces[line] = _Pieces.of(line)
         return pieces
 
 
@@ -554,7 +657,7 @@ def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None],
     pair = pairs[i]
     if pair is not None:
         return pair
-    start, end, first_now, last_now = _stretch(pairs, i, len(now))
+    start, end, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return next((p for p in pairs[i : last + 1] if p is not None), None)
     usual = max(first_now, last_now - (end - i))
@@ -569,7 +672,7 @@ def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], r
     pair = pairs[i]
     if pair is not None:
         return pair
-    start, end, first_now, last_now = _stretch(pairs, i, len(now))
+    start, end, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
     usual = min(last_now, first_now + (i - start))
@@ -612,7 +715,7 @@ def _replaced_alike(
     cannot tell a rewording from its neighbour."""
     if pairs[i] is not None:
         return False
-    first, last, first_now, last_now = _stretch(pairs, i, len(now))
+    first, last, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return False
     near = {min(last_now, first_now + (i - first)), max(first_now, last_now - (last - i))}
