@@ -50,7 +50,7 @@
 #                                          declares two LaTeX documents of DOCS a translation pair (PAIRS)
 #   limn doc unpair <name> <key> [--restart]   removes the pair the document <key> is a side of
 #   limn tailnet-setup                     prints the commands with which an administrator installs limn-tailnet once, so
-#                                          that the accounts of one group can publish their own instances (print only)
+#                                          that the accounts of one group can publish the servers they run (print only)
 #   limn remove <name>                     stops and disables the unit, unserves it, deletes the config (= port reservation).
 #                                          does not delete the state dir
 #   limn run <name>                        (unit-only) reads the config and execs into the server
@@ -432,7 +432,10 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
 # limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py).
 ts_map() {
     command -v tailscale > /dev/null 2>&1 || return 0
-    tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
+    tailscale serve status --json 2> /dev/null | ts_rows
+}
+ts_rows() { # the serve configuration as JSON on stdin → the rows of ts_map
+    "$PYTHON" -c '
 import json, sys
 try:
     d = json.load(sys.stdin) or {}
@@ -458,6 +461,13 @@ for port in (d.get("TCP") or {}):
 ts_proxy_of() { ts_map | awk -v p="$1" '$1 == p { print $2; exit }'; }
 # ts_other_account_of <tailnet port> — the uid the entry was published for, when that is not this account; else nothing.
 ts_other_account_of() { ts_map | awk -v p="$1" -v me="$(id -u)" '$1 == p && $4 != "-" && $4 != me { print $4; exit }'; }
+# ts_other_account_to <local port> — the uid of another account for which an entry leads to that local port, or nothing. An
+# instance without a tailnet address asks this too, so a tailscaled that hangs must not hold it up (TS_QUERY_S).
+ts_other_account_to() {
+    command -v tailscale > /dev/null 2>&1 || return 0
+    with_timeout "$TS_QUERY_S" tailscale serve status --json 2> /dev/null | ts_rows \
+        | awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'
+}
 
 listening() { # is anything LISTENing on any address (also catches binds to only the tailnet IP)
     if command -v ss > /dev/null 2>&1; then
@@ -965,8 +975,6 @@ wait_ready() {
 
 # Where an administrator installs limn-tailnet. LIMN_TAILNET_HELPER points elsewhere in tests.
 TAILNET_HELPER=${LIMN_TAILNET_HELPER:-/usr/local/sbin/limn-tailnet}
-# Two accounts can choose the same pair: each reserves it only in its own config files. The later one needs another.
-OTHER_PAIR="to get another port pair, limn remove this instance and limn add it again"
 
 # change_serve on|off <tailnet port> <local port> — changes the serve entry as this account, or, when that fails and
 # limn-tailnet is installed, through that. sudo never asks for a password here (-n). Fails with the reason on stderr. Once
@@ -987,7 +995,7 @@ change_serve() {
         [[ "$why" != *"Access denied"* ]] || why=""
         why="$why${why:+$'\n'}$also"
         [[ "$also" == *"limn-tailnet: "* ]] \
-            || why="$why"$'\n'"this account may not run limn-tailnet — an administrator can add it to the group that may (see limn tailnet-setup)"
+            || why="$why"$'\n'"if sudo refused: an administrator can add this account to the group that may run limn-tailnet (see limn tailnet-setup); once added, log in again before you retry"
     fi
     printf '%s\n' "$why" >&2
     return 1
@@ -997,11 +1005,13 @@ change_serve() {
 cmd_tailnet_setup() {
     [[ $# -eq 0 ]] || die "usage: limn tailnet-setup"
     cat << SETUP
-# Run once per machine, as an administrator, with the limn of your own account. The first command installs a program
-# that runs as root: do not paste these lines from somebody else, and do not install a file from another account's home.
-# Every account in the group users (getent group users) can then publish on tailnet ports 18005-18099, without a password,
-# any server it runs: limn-tailnet cannot tell whether it is Limn. Name only a group whose accounts you trust - to let
-# fewer accounts do it, put another group after the %.
+# Run once per machine (Linux, with a /usr/bin/python3 of 3.10 or newer), as an administrator, with the limn of your own
+# account. The first command installs a program that runs as root: do not paste these lines from somebody else, and do not
+# install a file from another account's home.
+# Every account in the group users can then publish on tailnet ports 18005-18099, without a password, any server it runs:
+# limn-tailnet cannot tell whether it is Limn. To see who that is, also those whose primary group it is:
+#   getent passwd | cut -d: -f1 | xargs groups | grep -w users
+# Name only a group whose accounts you trust - to let fewer accounts do it, put another group after the %.
 sudo install -o root -g root -m 0755 $(printf '%q' "$_HERE/tailnet_helper_service.py") /usr/local/sbin/limn-tailnet
 rule='%users ALL=(root) NOPASSWD: /usr/local/sbin/limn-tailnet'
 echo "\$rule" | sudo visudo -cf - && echo "\$rule" | sudo install -o root -g root -m 0440 /dev/stdin /etc/sudoers.d/limn-tailnet
@@ -1015,12 +1025,10 @@ SETUP
 
 # serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else.
 serve_on() {
-    local ts=$1 lp=$2 cur other want="http://127.0.0.1:$2"
+    local ts=$1 lp=$2 cur want="http://127.0.0.1:$2"
     command -v tailscale > /dev/null 2>&1 || die "tailscale is not installed — use --no-serve to run local-only"
     cur=$(ts_proxy_of "$ts")
     if [[ "$cur" == "$want" ]]; then
-        other=$(ts_other_account_of "$ts")
-        [[ -z "$other" ]] || die "tailnet :$ts is published for another account (uid $other) — $OTHER_PAIR"
         say "tailscale serve :$ts → $want (already set)"
     elif [[ -n "$cur" ]]; then
         die "tailnet :$ts is already used by $cur — not overwriting"

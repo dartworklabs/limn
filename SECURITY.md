@@ -204,6 +204,15 @@ forward — is indistinguishable from a local request, so whoever reaches it is 
 forward the port any other way, give agents tokens and set `AGENT_LOOPBACK=0` (`--no-agent-loopback`), and do not use
 `--auth local`.
 
+An administrator may also install the optional command `limn-tailnet` (`limn tailnet-setup` prints how), so that accounts
+other than the Tailscale operator can publish the servers they run. It is root-owned and runs as root through a sudo rule
+for that one command. For the account that calls it, it opens a tailnet port of 18005–18099 only to the local port 100
+above, only while that account alone listens there, and takes down only what it opened for that account. It never opens
+funnel. It cannot tell which program listens, so allow it only to accounts you trust: each of them can put any server it
+runs, and through that any other loopback service of the machine, on the tailnet. `limn update` does not replace the
+installed copy; after a fix, an administrator installs it again. The design is
+[ADR-0081](docs/adr/0081-publish-without-operator.md) (Korean).
+
 ## The manuscript repository is trusted code
 
 Limn builds the manuscript with the rights of the account that runs the server. The main build runs

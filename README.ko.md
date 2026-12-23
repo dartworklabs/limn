@@ -354,10 +354,13 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 
 **여러 사람이 함께 쓰는 서버에서는** Tailscale Serve 설정을 root와 Tailscale 운영자(operator)로 지정된 계정 하나만
 바꿀 수 있습니다. `limn add`나 `limn start`가 `Access denied: serve config denied`로 멈추면 서버 관리자에게
-`limn-tailnet`을 설치해 달라고 요청하세요. 설치가 끝나면 `limn start paper2`로 인스턴스를 엽니다.
-관리자가 자기 계정에서 `limn tailnet-setup`을 실행하면 설치 명령이 나옵니다. 기기마다 한 번 설치하면, 허용한
-그룹의 계정은 비밀번호 없이 자기 서버를 테일넷에 열 수 있습니다. Limn이 아닌 서버도 열 수 있으므로, 관리자는
-[핸드북의 설치 절](docs/handbook/instances.md#운영자가-아닌-계정의-테일넷-공개)을 읽고 믿는 계정만 있는 그룹을 고릅니다.
+`limn-tailnet`을 설치하고 내 계정에 허용해 달라고 요청하세요. 허용된 뒤에는 `limn start paper2`로 인스턴스를 엽니다.
+오류에 함께 나오는 `sudo tailscale set --operator=$USER`는 쓰지 마세요. 지금 운영자인 계정이 권한을 잃습니다.
+
+관리자는 자기 계정에 [Limn을 설치](#limn-설치)하고 `limn tailnet-setup`을 실행해 설치 명령을 확인합니다. 기기마다 한 번
+설치하면, 허용한 그룹의 계정은 비밀번호 없이 자기 서버를 테일넷에 열 수 있습니다. Limn이 아닌 서버도 열 수 있으므로,
+관리자는 [핸드북의 설치 절](docs/handbook/instances.md#운영자가-아닌-계정의-테일넷-공개)을 읽고 믿는 계정만 있는 그룹을
+고릅니다.
 
 다른 인스턴스가 `.limn/claims.json`에서 이미 그 문서를 맡았다면 Limn이 안내하는 주소로 접속합니다.
 원격 브랜치에 푸시할 수 있는 사람을 모두 신뢰할 때만 `--git-pull`을 켭니다. 이 옵션을 켜면 Limn은

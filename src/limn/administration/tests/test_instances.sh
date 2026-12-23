@@ -51,6 +51,7 @@ mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
 mkdir -p "$T/bin"
 # systemctl: logs each call. is-active reports inactive unless the unit is in STUB_ACTIVE (or is "failed" because it was
 # in STUB_DIES_ON_RESTART when restarted); restart fails for the units in STUB_RESTART_FAIL. The unit is the last argument.
+# With STUB_TAKEN_AT_START set, start finds the sockets of that file on the machine: another server got there first.
 mkdir -p "$T/stub-state"
 cat > "$T/bin/systemctl" << 'STUB'
 #!/usr/bin/env bash
@@ -67,6 +68,7 @@ case " $* " in
         for x in $STUB_RESTART_FAIL; do [[ "$x" == "$u" ]] && exit 1; done
         for x in $STUB_DIES_ON_RESTART; do [[ "$x" == "$u" ]] && : > "$STUB_STATE/dead.$u"; done
         ;;
+    *" start "*) [[ -z "${STUB_TAKEN_AT_START:-}" ]] || cp "$STUB_TAKEN_AT_START" "$LIMN_PROC_NET/tcp" ;;
 esac
 exit 0
 STUB
@@ -96,7 +98,7 @@ if [[ "$*" == "serve --"* ]]; then
 fi
 case "$*" in
     "status --json") [[ -n "${STUB_TS_HANG:-}" ]] && exec sleep 60; [[ -n "${STUB_TS_DOWN:-}" ]] && exit 1; echo '{"Self":{"DNSName":"box.tail0000.ts.net."}}' ;;
-    "serve status --json") cat "$STUB_SERVE" ;;
+    "serve status --json") [[ -n "${STUB_TS_HANG:-}" ]] && exec sleep 60; cat "$STUB_SERVE" ;;
     serve\ --bg\ --https=*)
         a=${3#--https=}; "$PY" -c 'import json,sys
 d=json.load(open(sys.argv[1])); d.setdefault("TCP",{})[sys.argv[2]]={"HTTPS":True}
@@ -1498,14 +1500,14 @@ served() { "$PY" -c 'import json, sys
 site = json.load(open(sys.argv[1]))["Web"].get("box.tail0000.ts.net:" + sys.argv[2])
 paths = site["Handlers"] if site else {}
 print(paths["/"]["Proxy"] if site else "nothing", paths.get("/.limn-tailnet-uid", {}).get("Text", "unmarked"))' "$STUB_SERVE" "$tn_ts"; }
-# publish <uid> — the entry as limn-tailnet makes it for that account.
+# publish <uid> [<tailnet port> <local port>] — the entry as limn-tailnet makes it for that account: this instance's pair.
 publish() { "$PY" -c 'import json, sys
 path, port, local, uid = sys.argv[1:]
 d = json.load(open(path))
 d["TCP"][port] = {"HTTPS": True}
 d["Web"]["box.tail0000.ts.net:" + port] = {"Handlers": {
     "/": {"Proxy": "http://127.0.0.1:" + local}, "/.limn-tailnet-uid": {"Text": uid}}}
-json.dump(d, open(path, "w"))' "$STUB_SERVE" "$tn_ts" "$tn_lp" "$1"; }
+json.dump(d, open(path, "w"))' "$STUB_SERVE" "${2:-$tn_ts}" "${3:-$tn_lp}" "$1"; }
 # listens <uid...> — those accounts, and nobody else, listen on the instance's local port; its server answers 200 then.
 listens() {
     local uid
@@ -1532,7 +1534,13 @@ mkdir -p "$T/sbin"
 install -m 0755 "$T/limn-tailnet.stub" "$LIMN_TAILNET_HELPER"
 STUB_TS_DENIED=1 STUB_SUDO_DENIED=1 tn start tn-a
 chk "an account the sudoers rule does not name: start fails, says so and names limn tailnet-setup" \
-    "[[ $rc -ne 0 && \$(served) == 'nothing unmarked' ]] && has 'sudo: ' < '$T/tn.out' && has 'may not run limn-tailnet' < '$T/tn.out' && has 'limn tailnet-setup' < '$T/tn.out'"
+    "[[ $rc -ne 0 && \$(served) == 'nothing unmarked' ]] && has 'sudo: ' < '$T/tn.out' && has 'may run limn-tailnet' < '$T/tn.out' && has 'limn tailnet-setup' < '$T/tn.out'"
+chk "...and that a new member of the group has to log in again" "has 'log in again' < '$T/tn.out'"
+printf '#!/bin/sh\necho "SyntaxError: invalid syntax" >&2\nexit 1\n' > "$LIMN_TAILNET_HELPER"
+STUB_TS_DENIED=1 tn start tn-a
+chk "a helper that cannot run here: its error is shown, and the group only as advice for a refusal by sudo" \
+    "[[ $rc -ne 0 ]] && has 'SyntaxError' < '$T/tn.out' && has 'if sudo refused' < '$T/tn.out'"
+install -m 0755 "$T/limn-tailnet.stub" "$LIMN_TAILNET_HELPER"
 STUB_TS_DENIED=1 STUB_HELPER_DENIED='tailnet port taken' tn start tn-a
 chk "refused by the helper: start fails with the helper's reason, and last with what to run then" \
     "[[ $rc -ne 0 && \$(served) == 'nothing unmarked' ]] && has 'limn-tailnet: tailnet port taken' < '$T/tn.out' && tail -n 1 '$T/tn.out' | has 'limn start opens it'"
@@ -1564,30 +1572,65 @@ STUB_TS_WARNS='a newer client is recommended' tn start tn-a
 chk "the operator's own start does not call sudo even when the helper is installed" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp unmarked' ]] && ! grep -q '^sudo' '$STUB_LOG'"
 chk "...and passes on what tailscale warns about" "has 'a newer client is recommended' < '$T/tn.out'"
+tn start tn-a
+chk "started again: the operator's own entry, which has no mark, is left as it is" "[[ $rc -eq 0 ]] && has 'already set' < '$T/tn.out'"
+"$PY" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+d["AllowFunnel"] = {"box.tail0000.ts.net:" + sys.argv[2]: True}
+json.dump(d, open(sys.argv[1], "w"))' "$STUB_SERVE" "$tn_ts"
+tn start tn-a
+chk "an entry that funnel opens to the internet: start does not pass over it" "[[ $rc -ne 0 ]] && has 'exposed via funnel' < '$T/tn.out'"
 
 echo "── two accounts with the same port pair ──"
+# unit_calls — what the last tn did to the unit, in order. A unit left on would get the port when the other server pauses.
+unit_calls() { sed -nE 's/^systemctl .*(enable|start|disable --now) limn@tn-a.*/\1/p' "$STUB_LOG" | tr '\n' ' '; }
 echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
 listens "$other"
 tn start tn-a
 chk "another account's server answers on the local port: start fails and publishes nothing, also for the operator" \
     "[[ $rc -ne 0 && \$(served) == 'nothing unmarked' ]] && ! grep -qE '^sudo|serve --' '$STUB_LOG'"
+chk "...and turns the unit off without ever turning it on" "[[ \$(unit_calls) == 'disable --now ' ]]"
 chk "...and says whose server it is and how to get another pair" \
     "has \"another account's server\" < '$T/tn.out' && has 'limn remove' < '$T/tn.out' && ! has '$tn_lp 200' < '$T/tn.out'"
+STUB_LISTEN="$tn_lp" tn start tn-a
+chk "...also while this account's unit is off" \
+    "[[ $rc -ne 0 && \$(unit_calls) == 'disable --now ' ]] && has \"another account's server\" < '$T/tn.out'"
+listens "$other"
+mv "$LIMN_PROC_NET/tcp" "$T/tcp.other"
+echo head > "$LIMN_PROC_NET/tcp"
+STUB_TAKEN_AT_START="$T/tcp.other" tn start tn-a
+chk "...and when it gets there while this one starts: the unit is turned off again and nothing is published" \
+    "[[ $rc -ne 0 && \$(unit_calls) == 'enable start disable --now ' && \$(served) == 'nothing unmarked' ]] && has \"another account's server\" < '$T/tn.out'"
+listens "$me"
+STUB_LISTEN="$tn_lp" tn start tn-a
+chk "...while a server of this account there is taken for its old unit" \
+    "[[ $rc -ne 0 ]] && has 'old unit' < '$T/tn.out' && ! has \"another account's\" < '$T/tn.out'"
+listens "$other"
 publish "$other"
 tn start tn-a
 chk "...also when that account has published it" "[[ $rc -ne 0 ]] && ! has 'already set' < '$T/tn.out'"
+listens
+tn start tn-a --no-serve
+chk "its server is down but its tailnet address still leads here: that would show this instance, so start refuses, also with --no-serve" \
+    "[[ $rc -ne 0 && \$(unit_calls) == 'disable --now ' ]] && has 'uid $other' < '$T/tn.out' && has 'limn remove' < '$T/tn.out'"
 listens "$me" "$other"
 echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+publish "$other" 18098 18198
 tn start tn-a
-chk "another account on the same port of another address does not stop it" "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp unmarked' ]]"
+chk "another account on the same port of another address does not stop it, nor does its tailnet address for another port" \
+    "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp unmarked' ]]"
 listens
 echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
 tn start tn-a
 chk "nobody listens yet (still building): start goes on" "[[ $rc -eq 0 ]] && has 'not 200 yet' < '$T/tn.out'"
 listens "$me"
+SECONDS=0
+STUB_TS_HANG=1 tn start tn-a --no-serve
+chk "a tailscaled that never answers does not hold up a start without a tailnet address" "[[ $rc -eq 0 && $SECONDS -lt 20 ]]"
 publish "$other"
 tn start tn-a
 chk "an entry published for another account is not taken for this one's" "[[ $rc -ne 0 ]] && has 'uid $other' < '$T/tn.out' && ! has 'already set' < '$T/tn.out'"
+chk "...and this account's running server goes off, so that the address does not show it" "[[ \$(unit_calls) == 'disable --now ' ]]"
 tn remove tn-a
 chk "...and remove leaves it alone, also for the operator" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp $other' ]] && has 'leaving it alone' < '$T/tn.out' && ! grep -qE '^sudo|serve --' '$STUB_LOG'"

@@ -754,18 +754,20 @@ entry()
         (net / "tcp").write_text(head + row % (self.port, me), encoding="utf-8")
         line, _ = self.status_local_line()
         self.assertTrue(line.endswith("→ 200"), line)
-        # lsof (no /proc/net): only this account's listeners count, and none of another account may share the port
+        # lsof (no /proc/net): only this account's listeners count, and none of another account may share the port. Status
+        # 2 is for a port that only others hold: limn start does not run there.
         self.curl_stdin.unlink()
         (net / "tcp").unlink()
         stubs = self.box.root / "bin"
-        for mine, others, sent in (("", "", False), ("", "456", False), ("123", "456", False), ("123", "", True)):
+        for mine, others, status in (("", "", 1), ("", "456", 2), ("123", "456", 1), ("123", "", 0)):
             (stubs / "lsof").write_text(
                 '#!/usr/bin/env bash\ncase " $* " in *" -u ^"*) printf "%s";; *) printf "%s";; esac\n' % (others, mine)
             )
             (stubs / "lsof").chmod(0o755)
             with self.subTest(mine=mine, others=others):
                 line, _ = self.status_local_line()
-                self.assertEqual(bool(self.sent_tokens()), sent, line)
+                self.assertEqual(bool(self.sent_tokens()), status == 0, line)
+                self.assertEqual(self.limn("_own-listener", str(self.port)).returncode, status)
             if self.curl_stdin.exists():
                 self.curl_stdin.unlink()
 

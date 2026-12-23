@@ -33,7 +33,7 @@
 | 명령 | 하는 일 |
 | --- | --- |
 | `limn add <이름> --manuscript <dir> [...]` | 포트 배정, 설정 작성, 유닛 enable·start, `tailscale serve`, AGENTS.md 조각 출력까지 한 번에 한다. 옵션은 아래 '새 원고 추가' 절 |
-| `limn start <이름> [--no-serve] [--ignore-claims]` | 설정이 이미 있는 인스턴스를 켠다(재부팅 뒤, 새 머신, 전환). 유닛이 꺼져 있는데 로컬 포트가 LISTEN 중이면 멈춘다. 다른 인스턴스가 맡은 문서가 있으면 유닛을 켜기 전에 멈춘다(아래 '문서 담당 선언' 절) |
+| `limn start <이름> [--no-serve] [--ignore-claims]` | 설정이 이미 있는 인스턴스를 켠다(재부팅 뒤, 새 머신, 전환). 유닛이 꺼져 있는데 로컬 포트가 LISTEN 중이면 멈춘다. 다른 계정이 그 로컬 포트를 쓰면 유닛을 끄고 멈춘다(아래 '포트' 절). 다른 인스턴스가 맡은 문서가 있으면 유닛을 켜기 전에 멈춘다(아래 '문서 담당 선언' 절) |
 | `limn stop <이름>` | 유닛만 끄고 비활성화한다. 설정·포트·serve 항목은 남는다 |
 | `limn update [--ref <tag\|branch>] [--from <설치 원본>] [--dry-run] [--force] [--no-restart]` | `limn`을 다시 설치하고 켜져 있던 인스턴스를 재시작한다. 재시작이나 준비 확인이 실패한 인스턴스가 있으면 3으로 끝난다. 아래 '업데이트와 되돌리기' 절, `limn update --help` |
 | `limn auto-update enable` · `disable` · `check` · `status` | 현재 계정의 자동 업데이트를 켜고 끈다. 설치 없이 후보를 확인하거나 예약과 최근 결과를 본다. |
@@ -41,7 +41,7 @@
 | `limn status [<이름>]` | 상세 상태. 유닛 상태·enable 여부·PID, 로컬 주소 응답 코드, 테일넷 주소와 serve 항목, 문서 목록, 상태 폴더와 열린 핀 수, 문서마다 어느 인스턴스가 맡는지(`claims`), 설정 파일, 로그 위치를 보여 준다 |
 | `limn url [<이름>]` | 테일넷 주소 |
 | `limn snippet <이름>` | 그 논문 저장소의 AGENTS.md에 붙일 조각과, 저장소의 `.limn/claims.json`에 커밋할 이 인스턴스의 담당 항목을 출력한다(출력만) |
-| `limn tailnet-setup` | 관리자가 `limn-tailnet`을 설치할 명령을 출력한다(출력만). 설치하면 운영자가 아닌 계정도 자기 인스턴스를 테일넷에 연다. 아래 '운영자가 아닌 계정의 테일넷 공개' 절 |
+| `limn tailnet-setup` | 관리자가 `limn-tailnet`을 설치할 명령을 출력한다(출력만). 설치하면 허용한 그룹의 계정이 자기 서버를 테일넷에 연다. 아래 '운영자가 아닌 계정의 테일넷 공개' 절 |
 | `limn doc list <이름>` | 문서 키·이름·경로 표. 빌드 명령이 있는 그림 문서는 경로 뒤에 `(build: <경로>)` 가 붙는다. 번역 짝은 짝마다 `pair <원문 키>=<번역문 키>` 한 줄이다 |
 | `limn doc add <이름> --doc '<키>=<이름>:<경로>' [--build <경로>] [--doc …] [--restart] [--ignore-claims]` | 기존 인스턴스에 문서를 더한다. `--build` 는 바로 앞 `--doc` 그림 문서의 빌드 명령이고, 그 문서는 지도가 아직 없어도 된다. 더한 뒤의 문서 가운데 다른 인스턴스가 맡은 것이 있으면 설정을 쓰지 않고 멈춘다 |
 | `limn doc remove` (`rm`) `<이름> <키> [--restart]` | `DOCS`에서 문서 하나를 뺀다. 그 문서의 빌드 명령도 `DOC_BUILDS` 에서 함께 뺀다. 그 문서가 든 번역 짝도 `PAIRS` 에서 빼고 그렇게 말한다. 마지막 문서는 뺄 수 없다 |
@@ -451,7 +451,10 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
   - 다른 인스턴스 설정이 쓰는 포트
   - 어느 주소에서든 LISTEN 중인 포트
   - `tailscale serve`가 이미 쓰는 포트
-- 예약은 같은 계정의 `limn`에만 보인다. 서로 다른 계정이 비슷한 때에 `limn add`를 하면 같은 포트를 고를 수 있다. 그 로컬 포트에서 다른 계정의 서버만 듣고 있으면 `limn add`와 `limn start`는 `another account's server is on 127.0.0.1:<포트>`로 멈추고 테일넷에 열지 않는다. `limn remove <이름>`을 한 뒤 다시 추가하면 다른 포트를 받는다.
+- 예약은 같은 계정의 `limn`에만 보인다. 서로 다른 계정이 비슷한 때에 `limn add`를 하면 같은 포트를 고를 수 있다. 아래 두 경우에 `limn add`와 `limn start`는 유닛을 끄고(떠 있던 서버도 멈춘다) 오류로 끝난다. `--no-serve`를 줘도 같다. 유닛을 켜 두면 상대 서버가 잠시 멈춘 사이에 그 포트를 잡아, 상대의 테일넷 주소로 이 원고가 보일 수 있기 때문이다.
+  - 그 로컬 포트에서 다른 계정의 서버만 듣고 있다(`another account's server is on local port <포트>`).
+  - `limn-tailnet`이 다른 계정을 위해 연 항목이 그 로컬 포트로 이어진다(`the tailnet address of another account (uid <번호>) leads to local port <포트>`).
+- 포트가 겹쳐 멈췄으면 `limn remove <이름>`으로 지우고 다시 추가해 다른 포트를 받는다. 설정도 지워지므로 추가할 때 옵션을 다시 준다. 부팅이나 `limn update`로 유닛이 다시 뜰 때는 이 검사를 하지 않는다.
 - 포트는 1024–65535 안이어야 하고, 로컬 포트와 테일넷 포트가 같으면 안 된다.
 - 자동 배정은 테일넷 `18005–18099`(`LIMN_TS_MIN`/`LIMN_TS_MAX`)에서 첫 빈 포트를 고르고, 로컬 포트는 `+100`(`LIMN_LOCAL_OFFSET`)을 짝짓는다(18004 ↔ 18104). 어느 한쪽 번호만 봐도 짝을 알아볼 수 있게 하려는 것이다. 대역이 다 차면 `--port`/`--ts-port`로 직접 달라며 멈춘다.
 - 기기 공용 포트 장부(선택): `~/.config/served/reserved-ports.txt`(`LIMN_LEDGER`)가 있으면 그 `<포트> <주인>` 줄도 피한다.
@@ -559,9 +562,9 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 
 **설치(관리자)**
 
-1. sudo를 쓸 수 있는 본인 계정에서 그 계정에 설치된 `limn`으로 `limn tailnet-setup`을 실행한다. 출력된 첫 명령은 root로 도는 프로그램을 설치한다. 남이 보내 준 출력을 붙여 넣거나 다른 계정의 홈에 있는 파일을 설치하지 않는다.
-2. 허용할 그룹을 정한다. 출력된 규칙은 `users` 그룹을 쓰므로 `getent group users`로 들어 있는 계정을 확인한다. 우분투의 `adduser`는 새 계정을 이 그룹에 넣으므로 앞으로 만들 계정도 허용된다. 일부에게만 허용하려면 `rule=` 줄의 `%` 뒤를 다른 그룹으로 바꾼다. 그룹에 새로 넣은 계정은 모두 로그아웃한 뒤 다시 로그인해야 적용된다(`id -nG`로 확인).
-3. 명령을 실행한다. sudo 규칙은 문법 검사를 통과해야 설치된다.
+1. sudo를 쓸 수 있는 본인 계정에서 그 계정에 설치된 `limn`으로 `limn tailnet-setup`을 실행한다. 그 계정에 Limn이 없으면 먼저 설치한다. 출력된 첫 명령은 root로 도는 프로그램을 설치한다. 남이 보내 준 출력을 붙여 넣거나 다른 계정의 홈에 있는 파일을 설치하지 않는다.
+2. 허용할 그룹을 정한다. 출력된 규칙은 `users` 그룹을 쓴다. 이 그룹이 기본 그룹인 계정까지 모두 허용되므로 `getent passwd | cut -d: -f1 | xargs groups | grep -w users`로 확인한다. 우분투의 `adduser`는 새 계정을 이 그룹에 넣으므로 앞으로 만들 계정도 허용된다. 일부에게만 허용하려면 `rule=` 줄의 `%` 뒤를 다른 그룹으로 바꾸고 `sudo usermod -aG <그룹> <계정>`으로 계정을 넣는다. 그룹에 새로 넣은 계정은 열려 있는 세션을 모두 닫고 다시 로그인해야 허용된다(`id -nG`로 확인).
+3. 명령을 실행한다. sudo 규칙은 문법 검사를 통과해야 설치된다. 이 검사는 없는 그룹을 알려 주지 않는다. 나중에 그룹을 바꾸려면 `rule=` 줄을 고쳐 그 줄과 다음 줄을 다시 실행한다.
 4. 허용한 계정에서 `sudo -k -n /usr/local/sbin/limn-tailnet`을 실행해 `usage: limn-tailnet on|off …`이 나오는지 확인한다. 이 명령은 아무것도 바꾸지 않고, `-k`는 방금 입력한 비밀번호를 쓰지 않게 한다. `sudo: a password is required`가 나오면 그 계정이 허용한 그룹에 없거나 아직 다시 로그인하지 않은 것이다. 그 뒤 `limn start <이름>`을 하면 `tailscale serve status`에 그 인스턴스의 포트가 `tailnet only`로 나온다.
 
 되돌리려면 `sudo rm /etc/sudoers.d/limn-tailnet /usr/local/sbin/limn-tailnet`을 실행한다. 이미 열린 항목은 그대로 남는다. `tailscale serve status`에서 `/.limn-tailnet-uid` 줄이 있는 항목이 도우미로 연 것이며, `sudo tailscale serve --yes --https=<포트> off`로 내린다.
@@ -584,8 +587,8 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 - 믿는 계정의 그룹에만 허용한다. 도우미는 듣고 있는 프로그램이 Limn인지 가리지 못한다. 허용된 계정은 자기 서버를 거쳐 이 기기의 다른 로컬 서버도 테일넷에 내보일 수 있다. 브라우저 쿠키는 포트를 가리지 않으므로, 같은 호스트 이름의 다른 포트에 있는 웹 앱의 쿠키도 받을 수 있다. Limn은 쿠키를 쓰지 않는다.
 - 대역은 도우미에 고정돼 있다. 테일넷 포트가 18005–18099 밖이거나 로컬 포트와의 차이가 100이 아닌 인스턴스는 도우미로 열 수 없다. `LIMN_TS_MIN`·`LIMN_TS_MAX`·`LIMN_LOCAL_OFFSET`을 바꾼 기기에서는 이 범위에 드는지 확인한다.
 - 리눅스에서만 쓴다. `/usr/bin/python3`(3.10 이상), `/var/run/tailscale/tailscaled.sock`, `/proc/net/tcp`가 있어야 한다. 테일넷에 HTTPS 인증서가 켜져 있지 않으면 열지 않는다.
-- 인스턴스를 멈춰도 항목은 남는다. 그사이 같은 로컬 포트에서 듣는 서버가 생기면 누구의 것이든 그 테일넷 주소로 보인다. 다시 쓰지 않을 인스턴스는 `limn remove`로 지워 항목까지 내린다.
-- 테일넷에서 기기 이름을 바꾸면 이미 연 항목은 이전 이름으로 남아 새 주소에서 열리지 않는다. `limn start`와 도우미는 이를 구별하지 못하고 이미 열려 있다고 답한다. `sudo limn-tailnet off <테일넷 포트> <로컬 포트>`로(운영자는 `tailscale serve --https=<포트> off`로) 내린 뒤 `limn start <이름>`으로 다시 연다.
+- 인스턴스를 멈춰도 항목은 남는다. 그사이 같은 로컬 포트에서 듣는 서버가 생기면 누구의 것이든 그 테일넷 주소로 보인다. 다른 계정의 `limn add`와 `limn start`는 그 포트에서 띄우지 않지만(위 '포트' 절), Limn이 아닌 서버는 막지 못한다. 다시 쓰지 않을 인스턴스는 `limn remove`로 지워 항목까지 내린다.
+- 테일넷에서 기기 이름을 바꾸면 이미 연 항목은 이전 이름으로 남아 새 주소에서 열리지 않는다. `limn start`와 도우미는 이를 구별하지 못하고 이미 열려 있다고 답한다. 도우미로 연 항목은 `sudo /usr/local/sbin/limn-tailnet off <테일넷 포트> <로컬 포트>`로 내린 뒤 `limn start <이름>`으로 다시 연다. 운영자가 연 항목은 이름을 바꾸기 전에 `tailscale serve --https=<포트> off`로 내린다. 바꾼 뒤에는 이 명령이 새 이름의 항목만 찾아 `handler does not exist`로 끝나므로, 이름을 되돌려 내리고 다시 바꾼다.
 - `limn update`는 설치된 도우미를 바꾸지 않는다. 관리자는 자기 계정의 Limn을 업데이트한 뒤, `limn tailnet-setup`의 첫 명령에 나온 파일을 `cmp <그 파일> /usr/local/sbin/limn-tailnet`으로 비교하고 다르면 첫 명령을 다시 실행한다.
 
 ## 보안 규칙

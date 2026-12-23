@@ -152,9 +152,9 @@ class Machine:
         self.tailscaled = Tailscaled(self.host.tailscaled)
         self.listen()
 
-    def listen(self, *rows: str) -> None:
-        """Replace the sockets of the machine."""
-        (self.host.proc_net / "tcp").write_text("\n".join(["  sl  local_address ...", *rows]) + "\n")
+    def listen(self, *rows: str, table: str = "tcp") -> None:
+        """Replace the sockets of the machine, those in this table."""
+        (self.host.proc_net / table).write_text("\n".join(["  sl  local_address ...", *rows]) + "\n")
 
     def run(self, account: Account, what: str, pair: Pair = PAIR) -> int:
         """Run the command as `account` -> exit status."""
@@ -217,6 +217,16 @@ def test_on_refuses_a_tailnet_port_a_program_listens_on(
 ) -> None:
     """Serving the port would take it from a program bound to the tailnet address, also from a service of root's."""
     machine.listen(socket_row("0100007F", PAIR.local, ANN.uid), socket_row("0100640A", PAIR.tailnet, uid))
+    assert machine.run(ANN, "on") == 1
+    assert "already listens on port 18011" in capsys.readouterr().err
+    assert machine.tailscaled.changes() == 0
+
+
+def test_on_refuses_a_tailnet_port_a_program_listens_on_over_ipv6(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A program bound to every address of the machine shows only in tcp6."""
+    machine.listen(socket_row("0" * 32, PAIR.tailnet, BOB.uid), table="tcp6")
     assert machine.run(ANN, "on") == 1
     assert "already listens on port 18011" in capsys.readouterr().err
     assert machine.tailscaled.changes() == 0

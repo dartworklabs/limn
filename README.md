@@ -358,10 +358,13 @@ can bring back old pins and give previous members access to the new manuscript.
 
 **On a server several people share**, only root and the one account set as Tailscale's operator can change
 Tailscale Serve. If `limn add` or `limn start` stops with `Access denied: serve config denied`, ask the
-server's administrator to install `limn-tailnet`; then open the instance with `limn start paper2`.
-`limn tailnet-setup`, run from the administrator's own account, prints the commands. It is installed once per
-machine; the accounts of the chosen group can then publish their own servers without a password. That includes
-servers other than Limn, so the administrator should first read
+server's administrator to install `limn-tailnet` and allow your account; then open the instance with
+`limn start paper2`. Don't run the `sudo tailscale set --operator=$USER` that the error suggests: the current
+operator would lose that role.
+
+The administrator [installs Limn](#install-limn) in their own account and runs `limn tailnet-setup`, which prints
+the commands. It is done once per machine; the accounts of the chosen group can then publish their own servers
+without a password. That includes servers other than Limn, so the administrator should first read
 [the installation section of the handbook](docs/handbook/instances.md#운영자가-아닌-계정의-테일넷-공개) (in Korean)
 and choose a group of trusted accounts only.
 
