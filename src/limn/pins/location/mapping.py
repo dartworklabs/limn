@@ -9,7 +9,7 @@ themselves are described in docs/handbook/domain.md.
 """
 
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
@@ -966,10 +966,16 @@ MATH_RE = re.compile(r"\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\)")
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A displayed or inline math environment's \begin or \end (math_spans): what stands between them sits in math.
-MATH_ENV_RE = re.compile(
-    r"\\(begin|end)\s*\{\s*(?:equation|align|alignat|flalign|gather|multline|eqnarray|math|displaymath|dmath|dgroup"
-    r"|darray)\*?\s*\}"
-)
+DISPLAY_ENVS = r"(?:equation|align|alignat|flalign|gather|multline|eqnarray|displaymath|dmath|dgroup|darray)"
+MATH_ENVS = r"(?:math|" + DISPLAY_ENVS + r")"
+MATH_ENV_RE = re.compile(r"\\(begin|end)\s*\{\s*" + MATH_ENVS + r"\*?\s*\}")
+# The environment of a displayed equation or a table (dragged_body), and the \end of one that a line starts with, with
+# the punctuation after it.
+TABLE_ENVS = r"(?:(?:x|xl|super|long)?tabular[xy]?|longtable|(?:long)?tabu|(?:long|tall)?tblr|NiceTabularX?|array)"
+BODY_ENV_RE = re.compile(r"(?:" + DISPLAY_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
+BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]*")
+# A space of a given height or width, whose length is no text: \vspace{-1mm}.
+SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
 # \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
 # too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
@@ -1421,8 +1427,60 @@ def sure_words_below(text: str, opened: bool) -> dict[str, int]:
     )
 
 
+def ends_body(line: str) -> bool:
+    """Whether a source line ends a display or a table (BODY_END_RE) and prints nothing after it: a comment, a \\label,
+    a \\noindent, a space or the brace of a group around the table may follow, text may not."""
+    code = strip_comment(line)
+    end = BODY_END_RE.match(code)
+    return end is not None and BARE_RE.fullmatch(printable(SPACE_RE.sub(" ", code[end.end() :]))) is not None
+
+
+def dragged_body(
+    printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int, named: Collection[int]
+) -> tuple[int, int] | None:
+    """The part of SyncTeX's range lo..hi (1-based, inclusive) in the display or table the drag is on, the innermost of
+    nested ones, or None when it is on none or no \\end line of one is in the range.
+
+    TeX sets a display when it reads its \\end line, and a tabularx after all of its rows, so SyncTeX names that line
+    (ends_body) for all of the body, and a body of symbols prints no word that says so. Where the box lies does: it is
+    on the body when every line of the range that SyncTeX names for what the box prints is the body's. named is those
+    lines (limn.pins.location.source.named_lines); a box around the text, a picture or another display beside the body
+    has one that is not. Nor is the \\begin line the body's: TeX has set nothing of it there, and a macro that ends the
+    text above may have read on to that line.
+
+    A box that goes on into the text is on no body alone. SyncTeX may name the last words of the text by the body, so
+    that is told by a word token too (printed_words): one that the drag printed, that a line of the range outside the
+    body may print, and that the body holds neither as a word nor as a command. A shorter word tells nothing: a_n prints
+    as "an"."""
+    within = [k for k in named if lo <= k <= hi]
+    if not within or not any(ends_body(lines[k - 1]) for k in range(lo, hi + 1)):
+        return None
+    bodies = [
+        (first, last)
+        for first, last, name in env_spans(lines)
+        if lo <= last <= hi
+        and BODY_ENV_RE.fullmatch(name)
+        and ends_body(lines[last - 1])
+        and all(first < k <= last for k in within)
+    ]
+    if not bodies:
+        return None
+    first, last = max(bodies)
+    body = keyless("\n".join(strip_comment(line) for line in lines[first - 1 : last]))
+    held = own_words(body).keys() | word_counts(body).keys()
+    beside = (own_words(source_of(lines, k)) for k in range(lo, hi + 1) if not first <= k <= last)
+    if any(w in printed and w not in held for words in beside for w in words):
+        return None
+    return max(first, lo), last
+
+
 def drop_closing_lines(
-    tw: TokenWeights, printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int
+    tw: TokenWeights,
+    printed: Mapping[str, int],
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
+    named: Collection[int] = (),
 ) -> tuple[int, int]:
     """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
 
@@ -1431,6 +1489,10 @@ def drop_closing_lines(
     follows - and scatters other points onto such lines further off, \\end{document} among them. A drag across a last line
     came back with that line too, and the paragraph rung widened from it ran on into the next block (observed: a
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
+
+    named is the lines SyncTeX names for what the drag prints, empty when nobody says. When they put the drag on a
+    display or a table (dragged_body), the lines outside it go first, on that alone, and the rest of this is about the
+    lines left.
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
@@ -1474,6 +1536,7 @@ def drop_closing_lines(
     caption's second line stays when the drag printed only the first."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
+    lo, hi = dragged_body(printed, lines, lo, hi, named) or (lo, hi)
     texts = [printable(line) for line in lines[lo - 1 : hi]]
     counts = [word_counts(text) for text in texts]
     # What SyncTeX names each line for: the line with the argument it closes (source_of).
@@ -2151,6 +2214,7 @@ def trace_range(
     printed: Mapping[str, int] | None = None,
     *,
     by_words: bool = True,
+    named: Collection[int] = (),
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
@@ -2166,6 +2230,8 @@ def trace_range(
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
+    named, for that, is the lines SyncTeX names for what the drag prints (named_lines); without it a box around a
+    display of symbols may be answered with the text beside it.
 
     by_words=False leaves SyncTeX alone in the contest, for a range the caller knows the drag's words cannot be in
     (a generated bibliography's print command, bibliography_command): a sentence elsewhere that repeats them would
@@ -2176,7 +2242,7 @@ def trace_range(
     if synctex:
         # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
         words = printed if printed is not None else {t: 1 for t, _ in tw}
-        trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
+        trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1], named)
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
     codes: list[str] = []
@@ -2286,6 +2352,37 @@ IMAGE_RE = re.compile(
     r"\\(?:includegraphics|includepdf|includesvg|includeinkscape|includestandalone|epsfig|epsfbox|psfig|pgfimage)"
     r"(?![A-Za-z@])"
 )
+# A blank line, or the \begin of an environment.
+OPENS_OR_BLANK_RE = re.compile(r"\s*(?:\\begin\s*\{|$)")
+# Either end of an environment that draws a picture from commands (group 1: which).
+PICTURE_ENV_RE = re.compile(r"\\(begin|end)\{(?:tikzpicture|tikzcd|pgfpicture|pspicture|picture)\*?\}")
+
+
+def sets_nothing(line: str) -> bool:
+    """Whether a source line sets nothing by itself: a blank one, or one that opens an environment. SyncTeX names what
+    stands beside it by such a line."""
+    return OPENS_OR_BLANK_RE.match(strip_comment(line)) is not None
+
+
+def drawing_lines(lines: Mapping[int, str]) -> set[int]:
+    """The numbers of the source lines, of some that follow each other, that draw a picture: with an image command
+    (IMAGE_RE), or from the \\begin to the \\end of a picture's environment (PICTURE_ENV_RE), which may open above the
+    first line or close below the last. SyncTeX names a picture by any of them."""
+    drawn: set[int] = set()
+    first, depth = min(lines, default=0), 0
+    for number in sorted(lines):
+        code = strip_comment(lines[number])
+        if any(m.group(1) is None for m in IMAGE_RE.finditer(code)):
+            drawn.add(number)
+        for m in PICTURE_ENV_RE.finditer(code):
+            if m.group(1) == "end":
+                drawn.update(range(first, number + 1))
+                depth = max(depth - 1, 0)
+            elif depth == 0:
+                first, depth = number, 1
+            else:
+                depth += 1
+    return drawn | (set(range(first, max(lines) + 1)) if depth else set())
 
 
 def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
