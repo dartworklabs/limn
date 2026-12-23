@@ -9,7 +9,8 @@ themselves are described in docs/handbook/domain.md.
 """
 
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
@@ -24,6 +25,11 @@ FLOAT_KINDS = ("figure", "table", "algorithm")
 ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
 # A word token worth weighting: a Hangul word of 2+ syllables, a Latin word of 4+ letters, or a decimal number.
 TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
+# A word too short for a word token: two or three letters of any script but Hangul, whose two syllables are one.
+SHORT_WORD_RE = re.compile(r"(?<![^\W\d_])(?![가-힣])[^\W\d_]{2,3}(?![^\W\d_])")
+# A number as a table prints it, and what held_share reads of a drag's text: such a number, or three letters or more.
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_HELD_RE = re.compile(_NUMBER_RE.pattern + r"|[^\W\d_]{3,}")
 # A LaTeX command's name (\item, \textbf, \nrfbox): it prints no word, so a line's words are read without it.
 COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
@@ -970,10 +976,16 @@ MATH_RE = re.compile(r"\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\)")
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A displayed or inline math environment's \begin or \end (math_spans): what stands between them sits in math.
-MATH_ENV_RE = re.compile(
-    r"\\(begin|end)\s*\{\s*(?:equation|align|alignat|flalign|gather|multline|eqnarray|math|displaymath|dmath|dgroup"
-    r"|darray)\*?\s*\}"
-)
+DISPLAY_ENVS = r"(?:equation|align|alignat|flalign|gather|multline|eqnarray|displaymath|dmath|dgroup|darray)"
+MATH_ENVS = r"(?:math|" + DISPLAY_ENVS + r")"
+MATH_ENV_RE = re.compile(r"\\(begin|end)\s*\{\s*" + MATH_ENVS + r"\*?\s*\}")
+# The environment of a displayed equation or a table (dragged_body), and the \end of one that a line starts with, with
+# the punctuation after it.
+TABLE_ENVS = r"(?:(?:x|xl|super|long)?tabular[xy]?|longtable|(?:long)?tabu|(?:long|tall)?tblr|NiceTabularX?|array)"
+BODY_ENV_RE = re.compile(r"(?:" + DISPLAY_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
+BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]*")
+# A space of a given height or width, whose length is no text: \vspace{-1mm}.
+SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
 # \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
 # too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
@@ -1053,6 +1065,23 @@ def word_counts(text: str) -> dict[str, int]:
         w = m.group(0)
         counts[w] = counts.get(w, 0) + 1
     return counts
+
+
+def held_share(text: str, lines: Sequence[str], lo: int, hi: int) -> float | None:
+    """The share of the words and numbers a drag printed (text) that lines lo..hi (1-based, inclusive) of a file hold
+    outside comments, command and environment names and the keys and files commands name (keyless: \\input{results}
+    prints no "results"), in any case; None when it printed none.
+
+    It asks whether the drag can be on those lines at all, so unlike score_range it weighs nothing and drops nothing: a
+    table's row of numbers that the file does not hold says that the row is in another file, where the weights leave
+    such numbers out and say nothing. A word counts wherever its letters stand, as small capitals print in pieces
+    (S EASONAL), a number only as a number of its own."""
+    asked = {m.group().lower() for m in _HELD_RE.finditer(text)}
+    if not asked:
+        return None
+    blob = COMMAND_RE.sub(" ", "\n".join(keyless(line) for line in lines[max(0, lo - 1) : hi])).lower()
+    numbers = {m.group() for m in _NUMBER_RE.finditer(blob)}
+    return sum(1 for word in asked if (word in numbers if word[0].isdigit() else word in blob)) / len(asked)
 
 
 def printed_words(text: str, spellings: Mapping[str, str] | None = None) -> dict[str, int]:
@@ -1425,8 +1454,68 @@ def sure_words_below(text: str, opened: bool) -> dict[str, int]:
     )
 
 
+def ends_body(line: str) -> bool:
+    """Whether a source line ends a display or a table (BODY_END_RE) and prints nothing after it: a comment, a \\label,
+    a \\noindent, a space or the brace of a group around the table may follow, text may not."""
+    code = strip_comment(line)
+    end = BODY_END_RE.match(code)
+    return end is not None and BARE_RE.fullmatch(printable(SPACE_RE.sub(" ", code[end.end() :]))) is not None
+
+
+def dragged_body(
+    printed: Mapping[str, int],
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
+    named: Collection[int],
+    lent: Mapping[int, str],
+) -> tuple[int, int] | None:
+    """The part of SyncTeX's range lo..hi (1-based, inclusive) in the display or table the drag is on, the innermost of
+    nested ones, or None when it is on none or no \\end line of one is in the range.
+
+    TeX sets a display when it reads its \\end line, and a tabularx after all of its rows, so SyncTeX names that line
+    (ends_body) for all of the body, and a body of symbols prints no word that says so. Where the box lies does: it is
+    on the body when every line of the range that SyncTeX names for what the box prints is the body's. named is those
+    lines (limn.pins.location.source.named_lines); a box around the text, a picture or another display beside the body
+    has one that is not. Nor is the \\begin line the body's: TeX has set nothing of it there, and a macro that ends the
+    text above may have read on to that line.
+
+    A box that goes on into the text is on no body alone. SyncTeX may name the last words of the text by the body, so
+    that is told by a word token too (printed_words): one that the drag printed, that a line of the range outside the
+    body may print, and that the body holds neither as a word nor as a command. A shorter word tells nothing: a_n prints
+    as "an". lent is what the macros print that a line calls, by the line's number (macro_calls): words of that line,
+    though the lines are read as they are written for where a body ends."""
+    within = [k for k in named if lo <= k <= hi]
+    if not within or hi > len(lines) or not any(ends_body(lines[k - 1]) for k in range(lo, hi + 1)):
+        return None
+    bodies = [
+        (first, last)
+        for first, last, name in env_spans(lines)
+        if lo <= last <= hi
+        and BODY_ENV_RE.fullmatch(name)
+        and ends_body(lines[last - 1])
+        and all(first < k <= last for k in within)
+    ]
+    if not bodies:
+        return None
+    first, last = max(bodies)
+    body = keyless("\n".join(strip_comment(line) for line in lines[first - 1 : last]))
+    body += "".join("\n" + lent[k] for k in range(first, last + 1) if k in lent)
+    held = own_words(body).keys() | word_counts(body).keys()
+    beside = (
+        own_words(source_of(lines, k) + "\n" + lent.get(k, "")) for k in range(lo, hi + 1) if not first <= k <= last
+    )
+    if any(w in printed and w not in held for words in beside for w in words):
+        return None
+    return max(first, lo), last
+
+
 def drop_closing_lines(
-    tw: TokenWeights, printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int
+    tw: TokenWeights,
+    printed: Mapping[str, int],
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
 ) -> tuple[int, int]:
     """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
 
@@ -1435,6 +1524,8 @@ def drop_closing_lines(
     follows - and scatters other points onto such lines further off, \\end{document} among them. A drag across a last line
     came back with that line too, and the paragraph rung widened from it ran on into the next block (observed: a
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
+
+    The lines beside a display or a table that the drag is on go before this is asked (dragged_body).
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
@@ -2045,7 +2136,8 @@ class Traced:
     names the winner's and the loser's first lines when both paths scored within SPLIT_MARGIN and the loser's line lies
     outside the chosen range - the two paths point at different places. When the text path won and no such loser is
     named, split names the text answer's first line and another place outside the chosen range that holds the drag's
-    words about as well (text_rival): the words point at two places."""
+    words about as well (text_rival): the words point at two places. by_macro says that part of score is the text of
+    macros the range calls (MacroCalls), which prints alike wherever they are called (stands_beside)."""
 
     via: Via
     raw_lo: int
@@ -2058,6 +2150,7 @@ class Traced:
     default_level: str
     weak: bool
     split: tuple[int, int] | None
+    by_macro: bool = False
 
 
 def draws_picture(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
@@ -2147,6 +2240,366 @@ def bibliography_commands(lines: Sequence[str], span: tuple[int, int]) -> list[s
     return commands
 
 
+# ---------------------------------------------------------------- Words printed by a macro
+
+# What gives a macro its text, up to the brace that opens the text (macros_of): \newcommand and its kin with an argument
+# count and a default, \DeclareMathOperator, the document commands with their argument specification, and TeX's \def and
+# its kin with their parameter text. The one group that matched is the macro's name, written in braces or bare.
+_MACRO_NAME = r"\s*(?:\{\s*(\\[A-Za-z@]+)\s*\}|(\\[A-Za-z@]+))"
+MACRO_TEXT_RE = re.compile(
+    r"\\(?:(?:(?:new|renew|provide)command|DeclareRobustCommand|DeclareMathOperator)(?![A-Za-z@])\*?"
+    + _MACRO_NAME
+    + r"(?:\s*"
+    + BRACKETS
+    + r")*\s*"
+    + r"|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand(?![A-Za-z@])"
+    + _MACRO_NAME
+    + r"\s*"
+    + BRACES
+    + r"\s*"
+    + r"|[gex]?def(?![A-Za-z@])\s*(\\[A-Za-z@]+)[^{}\\\n]*)(?=\{)"
+)
+_BRACE_RE = re.compile(r"\\[\s\S]|[{}]")
+DISPLAY_ENV_RE = re.compile(r"(?:" + MATH_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
+_MATH_NAME_RE = re.compile(r"(?:" + MATH_ENVS + r"|IEEEeqnarray(?:box)?)\*?")
+# What closes a formula set on rows of its own without an environment (math_spans), and a line that is one.
+_FORMULA_ENDS = ("\\]", "$$")
+_FORMULA_LINE_RE = re.compile(r"\s*(?:\\\[.*\\\]|\$\$.*\$\$)[\s.,;]*")
+# What stands between a symbol and its subscript or superscript, which print as one word (glued).
+SCRIPT_RE = re.compile(r"\s*[_^]\s*(?:\\[A-Za-z@]+\s*|\{\s*)*")
+# What a macro's text opens, closes or breaks (Macro.holds_text): an environment, a group, a row or cell of the
+# environment that calls the macro, an item, a paragraph.
+_TEXT_PART_RE = re.compile(r"\\(begin|end)(?![A-Za-z@])|\\(item|par)(?![A-Za-z@])|(\\\\|&)|\\[\s\S]|([{}])")
+_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+NAME_WORDS = 12  # a name, a term or a symbol has at most this many words; longer text is the manuscript's own
+# A table, but for array, which sets a matrix of symbols.
+_TABLE_BEGIN_RE = re.compile(r"\\begin\s*\{\s*(?!array\b)" + TABLE_ENVS + r"\*?\s*\}")
+# The full stop that ends a sentence and a text: after a Hangul syllable or a word of four lower-case letters or more.
+# An abbreviation that ends a name (et al., Inc., Ltd.) is shorter or starts with a capital.
+_SENTENCE_END_RE = re.compile(r"(?:[가-힣]|(?<![^\W\d_])[a-z]{4,})[.!?](?:\\[A-Za-z@]+|[\s}\"')\]])*$")
+
+
+@dataclass(frozen=True)
+class Macro:
+    """One definition of a macro (macros_of): its name with its backslash, the text it prints, and the lines (1-based,
+    inclusive) the definition takes in its file."""
+
+    name: str
+    text: str
+    lo: int
+    hi: int
+
+    def holds_text(self) -> bool:
+        """Whether the macro's text is text of the manuscript kept in a macro, to be edited where it is written, and no
+        name or symbol: it holds a table, an item, a paragraph's end or, outside its own groups and environments (a
+        matrix), a row or cell of the table that calls it; or it is a sentence, two words or more that end in a full
+        stop (_SENTENCE_END_RE), or more than NAME_WORDS words."""
+        if _TABLE_BEGIN_RE.search(self.text):
+            return True
+        depth = 0
+        for m in _TEXT_PART_RE.finditer(self.text):
+            edge, block, row, brace = m.groups()
+            if block or (row and depth <= 0):
+                return True
+            if edge or brace:
+                depth += 1 if edge == "begin" or brace == "{" else -1
+        most = 1 if _SENTENCE_END_RE.search(self.text) else NAME_WORDS
+        # Command names and keys count at first, which is cheap and settles a name.
+        return len(_WORD_RE.findall(self.text)) > most and len(_WORD_RE.findall(unnamed(keyless(self.text)))) > most
+
+
+def macros_of(codes: Sequence[str]) -> list[Macro]:
+    """The macros that codes, a file's lines without comments (text_candidate_lines), defines (MACRO_TEXT_RE), in source
+    order. A definition whose text does not close is left out. It takes time linear in the file."""
+    text = "\n".join(codes)
+    found = list(MACRO_TEXT_RE.finditer(text))
+    if not found:
+        return []
+    ends: dict[int, int] = {}
+    opened: list[int] = []
+    for m in _BRACE_RE.finditer(text):
+        if m.group() == "{":
+            opened.append(m.start())
+        elif m.group() == "}" and opened:
+            ends[opened.pop()] = m.start()
+    starts = [0]
+    for code in codes:
+        starts.append(starts[-1] + len(code) + 1)
+    return [
+        Macro(
+            next(name for name in m.groups() if name),
+            text[m.end() + 1 : ends[m.end()]],
+            bisect_right(starts, m.start()),
+            bisect_right(starts, ends[m.end()]),
+        )
+        for m in found
+        if m.end() in ends
+    ]
+
+
+def macros_called(source: str, macros: Sequence[Macro]) -> list[Macro]:
+    """The macros that source calls and those they call in turn, every definition of each once: any of a name's may be
+    the one that printed. What a macro that holds text of the manuscript (Macro.holds_text) calls is that text's."""
+    by_name: dict[str, list[Macro]] = {}
+    for macro in macros:
+        by_name.setdefault(macro.name, []).append(macro)
+    found: list[Macro] = []
+    waiting = [source]
+    while waiting:
+        for call in COMMAND_RE.finditer(waiting.pop()):
+            called = by_name.pop(call.group(), [])
+            found += called
+            waiting += [macro.text for macro in called if not macro.holds_text()]
+    return found
+
+
+def glued(text: str) -> str:
+    """text with its subscripts and superscripts set against their symbols, as the page's words are read (M_{\\rm hdr}
+    prints Mhdr), without the braces that closed them: a line that took one over would read as the end of an argument
+    opened above it (source_start)."""
+    text = SCRIPT_RE.sub("", text)
+    kept: list[str] = []
+    start = depth = 0
+    for m in _BRACE_RE.finditer(text):
+        if m.group() == "{":
+            depth += 1
+        elif m.group() == "}" and depth:
+            depth -= 1
+        elif m.group() == "}":
+            kept.append(text[start : m.start()])
+            start = m.end()
+    return " ".join([*kept, text[start:]])
+
+
+def macro_words(called: Sequence[Macro]) -> str:
+    """What macros print, on one line: each one's text, and that text glued where it has subscripts or superscripts."""
+    return norm(" ".join(part for macro in called for part in dict.fromkeys((macro.text, glued(macro.text)))))
+
+
+# A line that is a text of its own: a heading, or the line that opens or closes an environment.
+_OWN_LINE_RE = re.compile(r"\s*\\(?:begin|end|part|chapter|(?:sub){0,2}section|(?:sub)?paragraph)(?![A-Za-z@])")
+_TEXT_START_RE = re.compile(r"\s*\\(?:item|caption)(?![A-Za-z@])")
+# A line break, with its star and its space, that ends a source line.
+_ROW_END_RE = re.compile(r"\\\\\*?\s*(?:\[[^][]*\])?$")
+
+
+# What a command takes and does not print (prints_only_macros): the arguments that set a color, a size, a style, a
+# counter or a link's target; a length, in braces (\vspace{1cm}, \parbox{.4\linewidth}{...}) or bare after a command
+# that takes one so (\vskip 2pt plus 1pt).
+_LENGTH = (
+    r"[-+]?\s*(?:\d+\.?\d*|\.\d+)\s*(?:(?:true\s*)?(?:pt|mm|cm|in|ex|em|bp|pc|dd|cc|sp|mu)(?![A-Za-z])|\\[A-Za-z@]+)"
+)
+_SETTING_RE = re.compile(
+    r"\\(?:(?:text|page|row|cell|column)?color(?:box)?|(?:this)?pagestyle|pagenumbering|selectlanguage|foreignlanguage"
+    r"|font(?:family|series|shape)|linespread|setstretch|scalebox|hypertarget|hyperlink|href|hypersetup|[hv]?phantom"
+    rf"|(?:fontsize|fcolorbox|(?:set|addto)(?:counter|length))\s*{BRACES})\*?\s*{BRACES}"
+    rf"|\{{\s*{_LENGTH}\s*\}}"
+    rf"|\\[a-z]*(?:skip|kern|sep|indent)\s*=?\s*{_LENGTH}(?:\s*(?:plus|minus)\s*{_LENGTH})*"
+)
+
+
+def prints_only_macros(text: str) -> bool:
+    """Whether a source text prints no letter and no digit of its own, only what its macros print: none is left without
+    its comments, keys and files (keyless), options (strip_options), what its commands take and do not print
+    (_SETTING_RE), other keys and command names (unnamed). An argument that a text command prints is read as text though
+    it looks like a key (PRINTED_ARG_RE: \\textbf{Keywords:})."""
+    text = PRINTED_ARG_RE.sub(r" \2 ", strip_options(keyless(text)))
+    return re.search(r"[^\W_]", unnamed(_SETTING_RE.sub(" ", text))) is None
+
+
+def _text_edges(line: str) -> tuple[bool, bool]:
+    """Whether the text a line stands in starts with the line, and whether it ends there: at a blank line, a heading or
+    an environment's edge (_OWN_LINE_RE), at an \\item or a \\caption, which start one, and at a paragraph or page
+    break (_paragraph_edges) or a line break, before the braces that close a group or after them: a title page sets
+    each of its lines so ({\\Large \\degree \\par}, {\\Large \\degree}\\\\[2mm])."""
+    if not line.strip() or _OWN_LINE_RE.match(line):
+        return True, True
+    code = strip_comment(line).rstrip("} \t")
+    before, after = _paragraph_edges(code)
+    return before or _TEXT_START_RE.match(line) is not None, after or _ROW_END_RE.search(code) is not None
+
+
+def text_around(lines: Sequence[str], number: int) -> tuple[int, int]:
+    """The lines (1-based, inclusive) of the text line number stands in - a paragraph, an item, a heading, a caption -
+    between the nearest edges above and below it (_text_edges)."""
+    a = b = number
+    while a > 1 and not _text_edges(lines[a - 1])[0] and not _text_edges(lines[a - 2])[1]:
+        a -= 1
+    while b < len(lines) and not _text_edges(lines[b - 1])[1] and not _text_edges(lines[b])[0]:
+        b += 1
+    return a, b
+
+
+@dataclass(frozen=True)
+class Caller:
+    """A line of SyncTeX's range that calls a command (calling_lines): the source whose macros print there, how it
+    stands, and whether the middle of the drag is on the text the line is in."""
+
+    source: str
+    stands: Literal["prose", "display", "alone"]
+    middle: bool
+
+
+def formula_spans(lines: Sequence[str], lo: int, hi: int) -> list[tuple[int, int]]:
+    """The lines (1-based, inclusive) of each formula set between \\[ and \\] or two $$ that shares a line with lo..hi:
+    from the line that opens it to the line that closes it (math_spans), which may be one line that holds nothing else
+    (_FORMULA_LINE_RE)."""
+    first = lo
+    while first > 1 and first > lo - MATH_REACH and lines[first - 2].strip():
+        first -= 1
+    spans: list[tuple[int, int]] = []
+    closer, opened = "", 0
+    for number in range(first, len(lines) + 1):
+        if number > hi and closer not in _FORMULA_ENDS:
+            break
+        before, closer = closer, math_spans(lines[number - 1], closer)[0]
+        if closer != before:
+            if before in _FORMULA_ENDS and number >= lo:
+                spans.append((opened, number))
+            opened = number
+        elif not before and number >= lo and _FORMULA_LINE_RE.fullmatch(strip_comment(lines[number - 1])):
+            spans.append((number, number))
+    return spans
+
+
+def calling_lines(lines: Sequence[str], synctex: tuple[int, int], middle: Sequence[int] = ()) -> dict[int, Caller]:
+    """Each line of SyncTeX's range synctex (1-based, inclusive) that calls a command, by its number.
+
+    A line of running text prints what SyncTeX names it for (source_of), one in a display or a table (DISPLAY_ENV_RE,
+    formula_spans) the whole of it, as SyncTeX names its last line for all of its body. A line stands alone when the
+    text it is in prints nothing but macros (text_around, prints_only_macros), as \\plantname between blank lines or in
+    \\section{\\plantname}. In a sentence broken over lines, \\plantname on a line of its own is a word of the sentence.
+
+    middle gives the line SyncTeX names for each point sampled across the middle of the drag (source.middle_lines). The
+    drag is on the text that at least half of them are in, or on the blank line that ends it: a box drawn a few points
+    too large reaches the texts above and below at its edges, not at its middle."""
+    lo, hi = max(1, synctex[0]), min(synctex[1], len(lines))
+    spans = [(a, b) for a, b, name in env_spans(lines) if a <= hi and lo <= b and DISPLAY_ENV_RE.fullmatch(name)]
+    spans += formula_spans(lines, lo, hi)
+
+    def on(first: int, last: int) -> bool:
+        """Whether half of the points across the drag's middle or more are in the text of lines first..last."""
+        ended = last + 1 if last < len(lines) and not lines[last].strip() else last
+        return bool(middle) and 2 * sum(1 for n in middle if first <= n <= ended) >= len(middle)
+
+    found: dict[int, Caller] = {}
+    first = last = 0
+    alone = False
+    for number in range(lo, hi + 1):
+        around = [(a, b) for a, b in spans if a <= number <= b]
+        if around:
+            top, bottom = min(a for a, _ in around), max(b for _, b in around)
+            source = "\n".join(lines[top - 1 : bottom])
+            if COMMAND_RE.search(source):
+                found[number] = Caller(source, "display", on(top, bottom))
+            continue
+        source = source_of(lines, number)
+        if not COMMAND_RE.search(source):
+            continue
+        if number > last:
+            first, last = text_around(lines, number)
+            alone = prints_only_macros("\n".join(lines[source_start(lines, first) - 1 : last]))
+        found[number] = Caller(source, "alone" if alone else "prose", on(first, last))
+    return found
+
+
+@dataclass(frozen=True)
+class MacroCalls:
+    """Where the text belongs that the macros called on SyncTeX's range print (macro_calls): to the line that calls a
+    macro, or to its definition.
+
+    prose and displays give, by the number of a line of running text and of one in a display or a table, what the names
+    and symbols it calls print: words of that line, like those written on it. alone gives what the macros of a line
+    that stands alone print (Caller), which is picked at their definitions. names are the macros whose text is the
+    calling line's, whose definitions are therefore no place of the drag's words. kept says that a file besides
+    SyncTeX's defines a macro the range calls whose text is picked there: one on a line that stands alone, or text of
+    the manuscript (Macro.holds_text). middle are the lines of the text the middle of the drag is on."""
+
+    prose: Mapping[int, str]
+    displays: Mapping[int, str]
+    alone: Mapping[int, str]
+    names: frozenset[str]
+    kept: bool
+    middle: frozenset[int]
+
+
+NO_CALLS = MacroCalls({}, {}, {}, frozenset(), False, frozenset())
+
+
+def macro_calls(
+    lines: Sequence[str],
+    synctex: tuple[int, int],
+    defined: Sequence[Sequence[str]] = (),
+    *,
+    middle: Sequence[int] = (),
+    lend: bool = True,
+) -> MacroCalls:
+    """Where the text of the macros called on SyncTeX's range synctex of lines belongs. defined is the lines of the
+    other files that may define them, middle the lines the middle of the drag is on (calling_lines).
+
+    The page prints a macro's text where it is called, while the file holds its words where it is defined, and that
+    line took the drag (observed: a plant's name set by \\plantname in a sentence was answered with its \\newcommand).
+    So a name's or a symbol's text is the calling line's. It stays the definition's, the place to edit it, when it is
+    text of the manuscript (observed: a list of symbols whose rows are one macro) or all that the calling line's text
+    prints. Texts beside each other may call one macro, and its words tell none of them from the others: they are the
+    text's that the middle of the drag is on, where it calls the macro. lend=False leaves every macro's text at its
+    definition, for a drag that turns out not to be where the calling line prints (a page's header, which SyncTeX names
+    for the line TeX was reading)."""
+    callers = calling_lines(lines, synctex, middle)
+    if not callers:
+        return NO_CALLS
+    there = macros_of([line for file in defined for line in _codes(file)])
+    macros = [*macros_of(_codes(lines)), *there]
+    if not macros:
+        return NO_CALLS
+    called = {source: macros_called(source, macros) for source in {caller.source for caller in callers.values()}}
+    taken = {macro.name for caller in callers.values() if caller.middle for macro in called[caller.source]}
+    prints = {
+        number: [macro for macro in called[caller.source] if caller.middle or macro.name not in taken]
+        for number, caller in callers.items()
+    }
+    lent = {
+        number: [macro for macro in prints[number] if lend and not macro.holds_text()]
+        for number, caller in callers.items()
+        if caller.stands != "alone"
+    }
+    names = frozenset(macro.name for own in lent.values() for macro in own)
+    kept = {macro.name for number in callers if number not in lent for macro in prints[number]}
+    kept |= {macro.name for number in lent for macro in prints[number]} - names
+    words = {number: macro_words(own) for number, own in lent.items() if own}
+    return MacroCalls(
+        {number: text for number, text in words.items() if callers[number].stands == "prose"},
+        {number: text for number, text in words.items() if callers[number].stands == "display"},
+        {number: macro_words(own) for number, own in prints.items() if number not in lent},
+        names,
+        any(macro.name in kept for macro in there),
+        frozenset(number for number, caller in callers.items() if caller.middle),
+    )
+
+
+def stands_beside(lines: Sequence[str], lo: int, hi: int, beside: str) -> bool:
+    """Whether the text lines lo..hi (1-based, inclusive) stand in (text_around) writes a word that the page prints in
+    the drag or beside it (beside), outside math, whose symbols are no words to look for; True when it writes none, or
+    when beside is empty: the page's words could not be read.
+
+    A name set by a macro prints alike wherever the macro is called, and SyncTeX names a page's header for the line TeX
+    was reading when it put the page out: only the words around the name tell the paragraph from the header. Lines
+    within one formula write none, though a sentence goes on around it."""
+    top, bottom = text_around(lines, lo)[0], text_around(lines, hi)[1]
+    math = [(a, b) for a, b, name in env_spans(lines) if a <= bottom and top <= b and _MATH_NAME_RE.fullmatch(name)]
+    math += formula_spans(lines, top, bottom)
+    if any(a <= lo and hi <= b for a, b in math):
+        return True
+    code = " ".join(keyless(lines[n - 1]) for n in range(top, bottom + 1) if not any(a <= n <= b for a, b in math))
+    own = {m.group().lower() for m in _HELD_RE.finditer(COMMAND_RE.sub(" ", code))}
+    return not own or not beside or not own.isdisjoint(m.group().lower() for m in _HELD_RE.finditer(beside))
+
+
+def _with_words(lines: Sequence[str], words: Mapping[int, str]) -> list[str]:
+    """lines with each line that words names by its number (1-based) without its comment and followed by those words."""
+    return [strip_comment(line) + " " + words[n] if n in words else line for n, line in enumerate(lines, 1)]
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],
@@ -2155,6 +2608,8 @@ def trace_range(
     printed: Mapping[str, int] | None = None,
     *,
     by_words: bool = True,
+    named: Collection[int] = (),
+    called: MacroCalls = NO_CALLS,
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
@@ -2170,6 +2625,14 @@ def trace_range(
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
+    named, for that, is the lines SyncTeX names for what the drag prints (named_lines); without it a box around a
+    display of symbols may be answered with the text beside it.
+
+    A line of SyncTeX's range that calls a macro is weighed with the text called gives it as well as its own
+    (macro_calls). drop_closing_lines judges a line of running text with it too, and one of a display or a table that the
+    middle of the drag is on: the line that calls the dragged name, or a formula written in macros alone, is the drag's,
+    and the paragraph beside it is not. Such a word tells the drag's line only where one text of the range prints it: one
+    that several call tells no more than a word common in the file.
 
     by_words=False leaves SyncTeX alone in the contest, for a range the caller knows the drag's words cannot be in
     (a generated bibliography's print command, bibliography_command): a sentence elsewhere that repeats them would
@@ -2180,7 +2643,14 @@ def trace_range(
     if synctex:
         # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
         words = printed if printed is not None else {t: 1 for t, _ in tw}
-        trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
+        everywhere = {**called.prose, **called.alone, **called.displays}
+        first, last = dragged_body(words, lines, *synctex, named, everywhere) or synctex
+        body = {n: text for n, text in called.displays.items() if n in called.middle}
+        prints = {**called.prose, **called.alone, **body}
+        printing = [*called.prose.values(), *called.alone.values(), *set(body.values())]
+        telling = [(t, w) for t, w in tw if sum(t in text for text in printing) <= 1]
+        whole = _with_words(lines, prints) if prints else lines
+        trimmed = drop_closing_lines(telling, words, whole, first, last)
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
     codes: list[str] = []
@@ -2191,6 +2661,13 @@ def trace_range(
         for index, code, original in text_candidate_lines(lines):
             codes[index] = code
             texts[index] = original
+    lent: dict[int, str] = {}
+    if codes and trimmed:
+        lending = {**called.prose, **called.displays}
+        lent = {n: text for n, text in lending.items() if trimmed[0] <= n <= trimmed[1]}
+    written = texts
+    if lent:
+        codes, texts = ([line + " " + lent.get(n, "") for n, line in enumerate(own, 1)] for own in (codes, texts))
     if synctex and trimmed:
         sync_score = score_range(tw, texts, *synctex)
         cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
@@ -2271,7 +2748,10 @@ def trace_range(
         rival = text_rival(tw, codes, (min(raw_lo, lo), max(raw_hi, hi)), score)
         if rival is not None:
             split = (raw_lo, rival)
-    return Traced(via, raw_lo, raw_hi, score, lo, hi, lad["kind"], lad["levels"], lad["default_level"], weak, split)
+    here = Traced(via, raw_lo, raw_hi, score, lo, hi, lad["kind"], lad["levels"], lad["default_level"], weak, split)
+    # Without a macro's text the default holds less of the drag: the caller checks that the drag is there (stands_beside).
+    by_macro = bool(lent) and score is not None and score_range(tw, written, lo, hi) < score
+    return replace(here, by_macro=by_macro)
 
 
 # ---------------------------------------------------------------- Words printed from another file
@@ -2282,6 +2762,15 @@ INPUT_RE = re.compile(
     r"(?:(\\(?:string|noexpand))[ \t]*)?"
     r"\\(input|include)(?![A-Za-z@])[ \t]*\{[ \t]*([^{}\\%\s][^{}\\%]*?)[ \t]*\}"
 )
+# A command that reads another manuscript file, with braces or not (reads_files).
+READS_FILE_RE = re.compile(
+    r"\\(?:input|include|subfile|InputIfFileExists|(?:sub)?(?:import|includefrom|inputfrom))(?![A-Za-z@])"
+)
+# What prints nothing by itself on a line (prints_nothing): such a command with its files, the document's ends, a page break.
+_NO_PRINT_RE = re.compile(
+    READS_FILE_RE.pattern
+    + r"(?:[ \t]*\{[^{}]*\}){0,2}|\\(?:begin|end)\{document\}|\\(?:par|newpage|pagebreak|clearpage|cleardoublepage)(?![A-Za-z@])"
+)
 INPUTS_SPANS_ENVS = 3  # the environments around SyncTeX's range whose \input files are read, as the ladder climbs
 # A command that sets an image: the words an image prints are in the PDF image, in no manuscript file. Group 1 is the
 # \string or \noexpand that writes the command's name instead, None when absent.
@@ -2290,6 +2779,37 @@ IMAGE_RE = re.compile(
     r"\\(?:includegraphics|includepdf|includesvg|includeinkscape|includestandalone|epsfig|epsfbox|psfig|pgfimage)"
     r"(?![A-Za-z@])"
 )
+# A blank line, or the \begin of an environment.
+OPENS_OR_BLANK_RE = re.compile(r"\s*(?:\\begin\s*\{|$)")
+# Either end of an environment that draws a picture from commands (group 1: which).
+PICTURE_ENV_RE = re.compile(r"\\(begin|end)\{(?:tikzpicture|tikzcd|pgfpicture|pspicture|picture)\*?\}")
+
+
+def sets_nothing(line: str) -> bool:
+    """Whether a source line sets nothing by itself: a blank one, or one that opens an environment. SyncTeX names what
+    stands beside it by such a line."""
+    return OPENS_OR_BLANK_RE.match(strip_comment(line)) is not None
+
+
+def drawing_lines(lines: Mapping[int, str]) -> set[int]:
+    """The numbers of the source lines, of some that follow each other, that draw a picture: with an image command
+    (IMAGE_RE), or from the \\begin to the \\end of a picture's environment (PICTURE_ENV_RE), which may open above the
+    first line or close below the last. SyncTeX names a picture by any of them."""
+    drawn: set[int] = set()
+    first, depth = min(lines, default=0), 0
+    for number in sorted(lines):
+        code = strip_comment(lines[number])
+        if any(m.group(1) is None for m in IMAGE_RE.finditer(code)):
+            drawn.add(number)
+        for m in PICTURE_ENV_RE.finditer(code):
+            if m.group(1) == "end":
+                drawn.update(range(first, number + 1))
+                depth = max(depth - 1, 0)
+            elif depth == 0:
+                first, depth = number, 1
+            else:
+                depth += 1
+    return drawn | (set(range(first, max(lines) + 1)) if depth else set())
 
 
 def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
@@ -2302,6 +2822,19 @@ def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
         and all(m.group(1) is not None for m in IMAGE_RE.finditer(strip_comment(lines[n - 1])))
         for n in range(max(1, lo), min(hi, len(lines)) + 1)
     )
+
+
+def reads_files(lines: Sequence[str]) -> bool:
+    """Whether a file's lines read another file (READS_FILE_RE) outside comments: a manuscript whose main file reads
+    none is one file."""
+    return any(READS_FILE_RE.search(strip_comment(line)) for line in lines)
+
+
+def prints_nothing(lines: Sequence[str], lo: int, hi: int) -> bool:
+    """Whether lines lo..hi (1-based, inclusive) print nothing by themselves: they read a file, break the page or end the
+    document, or are blank. TeX may well be reading one when it puts a page out, and what SyncTeX then names it for is
+    written elsewhere."""
+    return not "".join(_NO_PRINT_RE.sub("", strip_comment(line)) for line in lines[max(0, lo - 1) : hi]).strip()
 
 
 def input_spans(lines: Sequence[str], synctex: tuple[int, int]) -> list[tuple[int, int]]:
@@ -2384,6 +2917,14 @@ class Weighed:
     traced: Traced | None
 
 
+def _codes(lines: Sequence[str]) -> list[str]:
+    """Each line's code as the text path reads it (text_candidate_lines), "" for a line TeX skips."""
+    codes = [""] * len(lines)
+    for index, code, _original in text_candidate_lines(lines):
+        codes[index] = code
+    return codes
+
+
 def _place_lines(lines: Sequence[str], fold: bool) -> list[str]:
     """Each line's code as the text path reads it (text_candidate_lines) without the keys and files of reference and
     file commands (keyless) and without command names (COMMAND_RE), "" for a line TeX skips, in lower case when fold:
@@ -2395,29 +2936,56 @@ def _place_lines(lines: Sequence[str], fold: bool) -> list[str]:
     return places
 
 
-def other_file(
-    here: Traced, home: Sequence[str], synctex: tuple[int, int], there: Sequence[Weighed], text: str
-) -> Traced | InOtherFile:
-    """The answer for a SyncTeX range that prints no word of its own (prints_no_word): here, the answer in SyncTeX's
-    file, whose lines are home, as it is or with the split warning, or the answer in one of the files read where that
-    range lies (input_names over input_spans), each in there. text is the region's printed text.
+def _own_share(answer: Weighed, names: Collection[str], fold: bool) -> float:
+    """The share of the drag's weighed words that the raw lines of a file's answer hold outside the definitions of the
+    macros names, each line read as a place of words is (_place_lines, fold with it)."""
+    if answer.traced is None:
+        return 0.0
+    codes = _codes(answer.lines)
+    defining = {n for macro in macros_of(codes) if macro.name in names for n in range(macro.lo, macro.hi + 1)}
+    rows = range(answer.traced.raw_lo, answer.traced.raw_hi + 1)
+    text = COMMAND_RE.sub(" ", " ".join(keyless(codes[n - 1]) for n in rows if n not in defining))
+    tw = [(t.lower(), w) for t, w in answer.tw] if fold else answer.tw
+    return score_range(tw, [text.lower() if fold else text], 1, 1)
 
-    An answer there counts when it is not weak. The best of them is the pick when its score beats here's and every
-    other file's by SPLIT_MARGIN or more, and no other place holds its words about as well (text_rival, with its
-    weights, over each line's code without reference keys, so a label key that spells them is none): no line of
-    another file read there, whatever its own answer - a file that writes the words twice weighs them as common and
-    may answer nothing - and no line of home outside SyncTeX's range. When text holds a word printed in capitals,
-    places are sought in any case: a class that prints the title in capitals prints a title written in lower case as
-    well, whatever spelling the chosen file's weights gave the word. here is then SyncTeX's line
-    holding none of the words, or a sentence holding fewer of them. Short of that, the words are about as much in two
-    places, and the answer does not move: a text answer here - a sentence that repeats a title its preamble input
-    defines - names its first line and SyncTeX's as split, unless it has a split already or holds SyncTeX's line;
-    SyncTeX's weak answer keeps its warning."""
+
+def other_file(
+    here: Traced,
+    home: Sequence[str],
+    synctex: tuple[int, int],
+    there: Sequence[Weighed],
+    text: str,
+    names: Collection[str] = (),
+) -> Traced | InOtherFile:
+    """The answer for a SyncTeX range that prints no word of its own (prints_no_word) or calls a macro whose text is
+    picked at its definition (MacroCalls.kept): here, the answer in SyncTeX's file, whose lines are home, as it is or
+    with the split warning, or the answer in one of the files read where that range lies (input_names over
+    input_spans), each in there. text is the region's printed text, names the macros whose text is the calling line's
+    (MacroCalls.names).
+
+    An answer there counts when it is not weak, nor would be without the definitions of names (_own_share): what
+    such a macro prints is the calling line's, and an equation of symbols from a macro file is no edit of that file,
+    while a row written right below the definition of a unit it prints is a row. The best of them is the pick when
+    its score beats here's and every other file's by SPLIT_MARGIN or more, and no other place holds its words about
+    as well (text_rival, with its weights, over each line's code without reference keys, so a label key that spells
+    them is none): no line of another file read there, whatever its own answer - a file that writes the words twice
+    weighs them as common and may answer nothing - and no line of home outside SyncTeX's range. When text holds a
+    word printed in capitals, places are sought in any case: a class that prints the title in capitals prints a
+    title written in lower case as well, whatever spelling the chosen file's weights gave the word. here is then
+    SyncTeX's line holding none of the words, or a sentence holding fewer of them. Short of that, the words are
+    about as much in two places, and the answer does not move: a text answer here - a sentence that repeats a title
+    its preamble input defines - names its first line and SyncTeX's as split, unless it has a split already or holds
+    SyncTeX's line; SyncTeX's weak answer keeps its warning."""
+    # A word printed in capitals (amsart's title) may be written in any case, so its places are sought in any case.
+    fold = any(m.group().isupper() for m in TOKEN_RE.finditer(text))
     sure = sorted(
         (
             (w.traced.score, i, w)
             for i, w in enumerate(there)
-            if w.traced is not None and w.traced.score is not None and not w.traced.weak
+            if w.traced is not None
+            and w.traced.score is not None
+            and not w.traced.weak
+            and (not names or _own_share(w, names, fold) >= WEAK_SCORE)
         ),
         key=lambda s: -s[0],
     )
@@ -2426,8 +2994,6 @@ def other_file(
     best, index, chosen = sure[0]
     assert chosen.traced is not None
     mine = here.score or 0.0
-    # A word printed in capitals (amsart's title) may be written in any case, so its places are sought in any case.
-    fold = any(m.group().isupper() for m in TOKEN_RE.finditer(text))
     tw = [(t.lower(), w) for t, w in chosen.tw] if fold else chosen.tw
     if (
         best - mine >= SPLIT_MARGIN

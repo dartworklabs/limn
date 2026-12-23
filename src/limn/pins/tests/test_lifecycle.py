@@ -53,6 +53,7 @@ PURE_IMPORTS = {
 
 PURE_TEXT_IMPORTS = {
     "__future__",
+    "bisect",
     "collections.abc",
     "dataclasses",
     "typing",
