@@ -20,6 +20,10 @@
 
 `cargo test --locked --manifest-path typst/Cargo.toml`로 조각 묶기를 검사한다. 같은 경로에 `cargo build --locked --manifest-path typst/Cargo.toml`로 도구를 만들고 `PATH="$PWD/typst/target/debug:$PATH" uv run pytest -q -rs src/limn/builds/tests/test_typst.py`를 실행한다. CI의 `typst` 작업은 Poppler와 도구를 모두 확인한다. 실제 PDF에서 독립적으로 얻은 좌표, 포함 파일, 제안 충돌, 이전 화면, 실패 후 복구를 검사한다. 같은 PATH에서 Chromium을 설치하고 `LIMN_TEST_REQUIRE_BROWSER=1 uv run pytest -q -rs src/limn/viewer/tests/test_typst_browser.py`를 실행하면 실제 PDF에서 드래그한 줄의 수정 제안이 새로고침 뒤에도 보이는지 검사한다.
 
+## 컨테이너의 TeX 확인
+
+`src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다.
+
 ## 합격의 뜻
 
 Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이 아니다. 내부 구현 세부나 목(mock)을 어설프게 고정한 녹색 테스트는 거짓 경보(false alarm)를 숨길 수 있다. 테스트는 구조가 아니라 관찰 가능한 동작(Kent Beck's Test Desiderata, Khorikov의 리팩토링 내성)을 고정해야 하며, 순수 함수는 출력 기반으로, 도메인 불변식은 성질 기반(PBT; Hypothesis)으로, 그리고 테스트를 의도적으로 실패시켜 보지 않은 테스트(변이 테스트 / red 단계)는 신뢰하지 않는다([code-style-roadmap.md](code-style-roadmap.md) §R9).
