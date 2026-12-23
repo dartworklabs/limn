@@ -1703,6 +1703,20 @@ class SaveUndoPlace(MarkdownBase):
         settle(page)
         self.assertTrue(page.evaluate("!!document.activeElement.closest('#md .nt-chip [data-act=notice-act]')"))
 
+    def test_the_focus_stays_on_the_undo_when_the_source_changes(self):
+        """The file is changed while the undo is up and the document is drawn anew: Enter still takes the pin back."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"), by_key=True)
+        page.locator("#md .nt-chip [data-act=notice-act]").focus()
+        page.evaluate("document.getElementById('md').dataset.old='1'")
+        self.write(self.md.read_text(encoding="utf-8") + "\n덧붙인 문단이다.\n")
+        page.evaluate("pollLight()")
+        page.wait_for_function("!document.querySelector('#md').dataset.old", timeout=9000)
+        settle(page)
+        self.assertTrue(page.evaluate("!!document.activeElement.closest('#md .nt-chip [data-act=notice-act]')"))
+        page.keyboard.press("Enter")
+        page.wait_for_function("!PINS.length", timeout=8000)
+
     def test_the_undo_waits_in_the_status_line_until_the_document_is_drawn(self):
         """The badges are gone with the document that is left, and the next one's source is still being read: the undo is
         in the status line."""

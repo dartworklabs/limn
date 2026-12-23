@@ -1792,6 +1792,7 @@ export {
   noticeClose,
   noticeFocus,
   noticeIcon,
+  noticeRefocus,
   noticeSeen,
   offersIn,
   placeChips,

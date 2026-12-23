@@ -41450,6 +41450,7 @@ function showDocumentNode(node) {
   const shown = isColumnShown(),
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
+  const focused = noticeFocus(); // on a save's undo: it goes with the column, and comes back to the new badge
   $('#doc').replaceChildren(node);
   preparePictures(node);
   prepareDiagrams(node);
@@ -41459,6 +41460,7 @@ function showDocumentNode(node) {
   if (COLUMN_OBSERVER) COLUMN_OBSERVER.observe(node);
   drawOutline();
   lineMarks().draw();
+  noticeRefocus(focused);
   relevelForLineView();
   markChosenLines(shownChoice());
   updateMarkdownStrip();
