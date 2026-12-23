@@ -1628,6 +1628,20 @@ class MergeCommitPins(AccessBase):
                 join_revision_workers(self)
                 self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
 
+    def test_a_range_never_ends_at_a_merge_the_list_leaves_out(self):
+        """A merge outside the list is read alone, against its first parent. As the end of a range it is refused on
+        every route, the comparison PDF's among them, though a listed commit starts the range."""
+        merge = self.two_pins_merged()
+        base = self.listed()[-1]
+        self.has_pdf(merge)
+        for method, path in (("GET", "revision-diff"), ("GET", "revision-build"), ("GET", "revision-pdf")):
+            with self.subTest(path):
+                code, d = self.call(method, "/api/%s?commit=%s&base=%s" % (path, merge, base))
+                self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+        code, d = self.call("POST", "/api/revision-build", {"commit": merge, "base": base})
+        join_revision_workers(self)
+        self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+
     def test_a_comparison_pdf_prints_no_text_the_merge_dropped(self):
         """The PDF is built from the whole folder, the source diff from the manuscript's own suffixes. Main edits the
         table and the merge drops that edit: the diff is what the branch did, but the old side of the PDF would print

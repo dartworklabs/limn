@@ -335,10 +335,13 @@ class ScopedPassages(BrowserBase):
 
     def test_a_pin_closed_with_its_branchs_last_commit_shows_the_merge(self):
         """A close names its pull request and the branch's last commit, which touched no manuscript file and so is in no
-        list. The number still finds the merge on the card and in the full comparison, not the later commit nearby."""
+        list. The number still finds the merge on the card and in the full comparison, not the later commit nearby -
+        with the short hash and with the whole one."""
         _, tip = self.merged_pull_request()
-        page = self.open_change_of(f"PR #42 ({tip[:7]})")
-        self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 0)
+        for hash_ in (tip[:7], tip):
+            with self.subTest(length=len(hash_)):
+                page = self.open_change_of(f"PR #42 ({hash_})")
+                self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 0)
 
     def test_a_pin_closed_with_a_merge_shows_what_it_brought(self):
         """The list leaves out a merge of a branch while main left the document alone. A pin closed with its short hash

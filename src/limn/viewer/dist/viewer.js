@@ -33398,15 +33398,16 @@ function inlinePassages(edits, inferred) {
   return html`${inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${passages}`;
 }
 
-/** A full hash needs only the scoped GET. Resolve a short reference within one history page, or let the server name a
- * commit that page does not hold (an older one, a merge the list leaves out), never by guessing the latest commit. The
- * dedicated comparison remains available for ambiguous references. */
+/** A full hash alone needs only the scoped GET; beside a PR number it can be the branch's own commit, which that GET
+ * refuses while the number names the merge. Resolve any other reference within one history page, or let the server name
+ * a commit that page does not hold (an older one, a merge the list leaves out), never by guessing the latest commit.
+ * The dedicated comparison remains available for ambiguous references. */
 async function inlineCommit(shown, doc) {
   const { ref } = shown;
   const hashes = [...new Set(ref.match(/\b[0-9a-f]{7,40}\b/g))];
   const pulls = new Set(ref.match(/#\d+/g));
   if (hashes.length > 1 || pulls.size > 1 || (!hashes.length && !pulls.size)) return null;
-  if (hashes[0]?.length === 40) return hashes[0];
+  if (hashes[0]?.length === 40 && !pulls.size) return hashes[0];
   const result = await api('GET /api/revisions', {
     query: withDocQuery('?limit=50', doc),
     silent: true,
