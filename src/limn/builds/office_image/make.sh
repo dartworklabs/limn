@@ -27,6 +27,10 @@ limited() {
     if command -v timeout > /dev/null; then timeout -k 5 "$seconds" "$@"; else "$@"; fi
 }
 
+digest_of() {
+    if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
+}
+
 case $kind in
 hwp)
     if [ -d fonts ]; then set -- --font-path fonts; else set --; fi
@@ -49,7 +53,7 @@ hwp)
     number=0
     : > list
     for page in svg/*.svg; do
-        digest=$(sha256sum "$page" | cut -d ' ' -f 1)
+        digest=$(digest_of "$page")
         echo "$digest" >> list
         if [ -f "have/$digest.pdf" ]; then
             [ -f "pages/$digest.pdf" ] || cp "have/$digest.pdf" "pages/$digest.pdf"
