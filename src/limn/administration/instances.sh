@@ -91,8 +91,8 @@
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet
 # exposure only via `tailscale serve`, and only for the tailscale provider (AUTH unset or tailscale — under
-# trusted-proxy it would hand out identities, and under local the server refuses what comes through it). funnel is
-# never used. sudo is invoked for one command only:
+# trusted-proxy it would hand out identities, and under local the server refuses what comes through it without a
+# token). funnel is never used. sudo is invoked for one command only:
 # limn-tailnet (tailnet_helper_service.py), which an administrator installs once so that an account that is not the tailscale
 # operator can publish its own instance, and only after tailscale itself failed. Without it, such an account gets an
 # error (permissions are never changed automatically).
@@ -992,10 +992,11 @@ wait_ready() {
 # Where an administrator installs limn-tailnet. LIMN_TAILNET_HELPER points elsewhere in tests.
 TAILNET_HELPER=${LIMN_TAILNET_HELPER:-/usr/local/sbin/limn-tailnet}
 
-# no_certificates — does tailscale say that HTTPS certificates are off for this tailnet? No address can work then. Fails when
-# they are on, and when tailscale does not answer or is not connected.
+# no_certificates — does tailscale say that HTTPS certificates are off for this tailnet? Its addresses need one. Fails when they
+# are on, and when tailscale is not running or not connected. There is no time limit, as in the rest of serve_on: giving up on a
+# slow tailscale would hide what it says about them.
 no_certificates() {
-    with_timeout "$TS_QUERY_S" tailscale status --json 2> /dev/null | "$PYTHON" -c '
+    tailscale status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
 st = json.load(sys.stdin)
 sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /dev/null
@@ -1063,6 +1064,7 @@ serve_on() {
     cur=$(ts_proxy_of "$ts")
     if [[ "$cur" == "$want" ]]; then
         note=" (already set)"
+        ! no_certificates || warn "HTTPS certificates are off for this tailnet — the address may not open until they are on"
     elif [[ -n "$cur" ]]; then
         die "tailnet :$ts is already used by $cur — not overwriting"
     elif ! change_serve on "$ts" "$lp"; then

@@ -1108,7 +1108,7 @@ chk "a v0.1 config adds no --tailnet-agent" "! LIMN_PRINT_ARGV=1 '$PV' run v01 2
 chk "add --auth local writes AUTH=local" "grep -qx 'AUTH=local' '$T/src/acc-add.env'"
 chk "add without --auth writes no AUTH line (server default = tailscale)" "! grep -q '^AUTH=' '$T/src/nonstd.env'"
 chk "add rejects an unknown --auth" "! '$PV' add acc-bad --manuscript '$ms' --port 19132 --ts-port 19032 --auth oidc --no-start >/dev/null 2>&1 && [[ ! -e '$T/src/acc-bad.env' ]]"
-chk "add --auth local refuses tailscale serve (the server refuses whoever comes through it)" \
+chk "add --auth local refuses tailscale serve (no browser could open the viewer through it)" \
     "! '$PV' add acc-ser --manuscript '$ms' --port 19133 --ts-port 19033 --auth local >/dev/null 2>&1 && [[ ! -e '$T/src/acc-ser.env' ]]"
 chk "start refuses to serve an AUTH=local instance" "! '$PV' start acc-add > /dev/null 2> '$T/acc-start.err' && grep -q 'answers 403' '$T/acc-start.err' && ! grep -q 'serve --bg' '$STUB_LOG'"
 "$PV" doc add acc-add --doc 'rr=답변서:submission/review_response/review_response.tex' > /dev/null 2>&1
@@ -1593,7 +1593,8 @@ chk "the operator's own start does not call sudo even when the helper is install
 chk "...and passes on what tailscale warns about, but not its report" \
     "has 'a newer client is recommended' < '$T/tn.out' && ! has 'Serve started' < '$T/tn.out' && ! has 'certificates' < '$T/tn.out'"
 tn start tn-a
-chk "started again: the operator's own entry, which has no mark, is left as it is" "[[ $rc -eq 0 ]] && has 'already set' < '$T/tn.out'"
+chk "started again: the operator's own entry, which has no mark, is left as it is" \
+    "[[ $rc -eq 0 ]] && has 'already set' < '$T/tn.out' && ! has 'certificates' < '$T/tn.out'"
 "$PY" -c 'import json, sys
 d = json.load(open(sys.argv[1]))
 d["AllowFunnel"] = {"box.tail0000.ts.net:" + sys.argv[2]: True}
@@ -1601,12 +1602,19 @@ json.dump(d, open(sys.argv[1], "w"))' "$STUB_SERVE" "$tn_ts"
 tn start tn-a
 chk "an entry that funnel opens to the internet: start does not pass over it" "[[ $rc -ne 0 ]] && has 'exposed via funnel' < '$T/tn.out'"
 echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
-STUB_TS_NO_CERTS=yes tn start tn-a
-chk "HTTPS certificates are off, and tailscale ends as if it had worked: start shows how to turn them on, and fails for that reason" \
+# This timeout gives up at once: tailscale answers, but always later than the questions with a time limit wait.
+mkdir -p "$T/gives-up"
+printf '#!/bin/sh\nexit 124\n' > "$T/gives-up/timeout"
+chmod +x "$T/gives-up/timeout"
+PATH="$T/gives-up:$PATH" STUB_TS_NO_CERTS=yes tn start tn-a
+chk "HTTPS certificates are off, and a slow tailscale ends as if it had worked: start shows how to turn them on, and fails for that reason" \
     "[[ $rc -ne 0 && \$(served) == 'nothing unmarked' ]] && has 'login.tailscale.com' < '$T/tn.out' && tail -n 1 '$T/tn.out' | has 'certificates are off' && ! has 'tailscale serve :' < '$T/tn.out'"
 STUB_TS_NO_CERTS="$T/tn.out" STUB_TS_DENIED=1 tn start tn-a
 chk "...or tailscale waits until they are on: start shows how while it waits, and then opens the address, here through the helper" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp $me' ]] && has 'certificates are off' < '$T/tn.out' && has 'login.tailscale.com' < '$T/tn.out' && ! has 'Access denied' < '$T/tn.out'"
+STUB_TS_NO_CERTS=yes tn start tn-a
+chk "...or they are off once the address is set: start leaves it as it is, and says that it may not open" \
+    "[[ $rc -eq 0 ]] && has 'already set' < '$T/tn.out' && has 'may not open' < '$T/tn.out' && ! grep -q 'serve --' '$STUB_LOG'"
 for how in STUB_TS_DOWN=1 STUB_TS_STATE=Stopped; do
     echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
     export "${how?}"
@@ -1697,10 +1705,6 @@ SECONDS=0
 STUB_TS_HANG=1 tn start tn-a --no-serve
 chk "a tailscaled that never answers does not hold up a start without a tailnet address" "[[ $rc -eq 0 && $SECONDS -lt 20 ]]"
 publish "$other"
-# This timeout gives up at once: tailscale answers, but always later than the questions with a time limit wait.
-mkdir -p "$T/gives-up"
-printf '#!/bin/sh\nexit 124\n' > "$T/gives-up/timeout"
-chmod +x "$T/gives-up/timeout"
 PATH="$T/gives-up:$PATH" tn start tn-a
 chk "a slow tailscale: an entry published for another account is still not taken for this one's, and this server goes off" \
     "[[ $rc -ne 0 && \$(unit_calls) == 'enable start disable --now ' ]] && has 'uid $other' < '$T/tn.out' && ! has 'already set' < '$T/tn.out'"

@@ -21,11 +21,12 @@
 - `limn start --no-serve` prints the tailnet address only when it leads to this
   instance.
 - When HTTPS certificates are off for your tailnet, `limn add` and `limn start`
-  show Tailscale's instructions for turning them on. Before, they waited without
-  a word, or stopped with `could not read back the serve entry`.
-- `limn add --auth local` gives the right reason for needing `--no-serve`: the
-  server answers `403` to everyone who comes through Tailscale. It used to say
-  that they would all become the owner.
+  say so, and show Tailscale's instructions for turning them on when they open a
+  new address. Before, they waited without a word, or stopped with
+  `could not read back the serve entry`.
+- Limn gives the right reason why an instance with `--auth local` needs
+  `--no-serve`: its server answers `403` to a browser that comes through
+  Tailscale. It used to say that everyone there would become the owner.
 - The HTTP API, the `pins.md` format and the viewer are unchanged.
 
 ## 0.4.100 — 2026-12-23
