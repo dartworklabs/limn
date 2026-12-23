@@ -1422,6 +1422,17 @@ class PinsMdV2(Base):
         self.assertEqual(before, after)
         self.assertIn("닫힌 핀 20건", ps.APP.C.pins_md.read_text(encoding="utf-8"))
 
+    def test_every_line_end_python_knows_stays_inside_the_row(self):
+        """A note, a quote or a reply with any line end of str.splitlines() - a form feed or U+2028 pasted from a PDF as
+        much as LF - never starts a new line of pins.md, so a reader that splits lines that way sees whole rows."""
+        for mark in ("\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(mark=ascii(mark)):
+                text = "before%safter" % mark
+                thread = [{"id": "m1", "at": "2026-09-26 10:00", "by": {"name": text}, "text": text}]
+                md = pins_md_text(page([line_pin(7, note=text, quote=text, thread=thread)]))
+                self.assertEqual(md.splitlines(), md.removesuffix("\n").split("\n"))
+                self.assertIn("before ⏎ after", table_rows(md)[0])
+
     def test_newline_in_note_becomes_line_separator(self):
         self.add(4, 5, note="첫줄\n둘째줄")
         md = ps.APP.C.pins_md.read_text(encoding="utf-8")
