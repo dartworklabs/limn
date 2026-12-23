@@ -287,9 +287,17 @@ def test_pictures_and_buttons_cover_no_text(browser: Browser, width: int, height
     page.close()
 
 
+# On a busy machine, a page Chromium opens from disk can read an older search than the one just stored, or none. This leaves
+# one, for a word the guide does not have, in the storage of every page a result opens.
+OLDER_SEARCH = (
+    "if (!location.pathname.endsWith('/search.html')) localStorage.setItem('sphinx_highlight_terms', 'zebra')"
+)
+
+
 def test_search_opens_what_it_found(browser: Browser) -> None:
     """A result must not land on a closed line or tab that hides the words the reader searched for."""
     page = browser.new_page()
+    page.add_init_script(OLDER_SEARCH)
     page.goto((SITE / "index.html").as_uri())
     page.locator('input[name="q"]').fill("synctex")
     page.locator('input[name="q"]').press("Enter")
@@ -307,6 +315,21 @@ def test_search_opens_what_it_found(browser: Browser) -> None:
         expect(page.get_by_role("tab", name=system)).to_have_attribute("aria-selected", "true")
     assert not errors
     page.close()
+
+
+def test_every_result_opens_what_it_found_in_a_new_tab(browser: Browser) -> None:
+    """Each link must hold the words before it is used: one tab uses up the stored ones, a middle click is no click event."""
+    context = browser.new_context()
+    context.add_init_script(OLDER_SEARCH)
+    page = context.new_page()
+    page.goto((SITE / "index.html").as_uri())
+    page.locator('input[name="q"]').fill("latex")
+    page.locator('input[name="q"]').press("Enter")
+    for title in ("Install", "Troubleshooting"):
+        with context.expect_page() as opened:
+            page.locator("#search-results a", has_text=title).first.click(button="middle")
+        expect(opened.value.locator(".highlighted").first).to_be_visible()
+    context.close()
 
 
 @pytest.mark.parametrize(

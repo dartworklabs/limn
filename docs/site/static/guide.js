@@ -145,6 +145,23 @@
     addEventListener('hashchange', follow);
   }
 
+  /* The words searched for also travel in each result's link. Sphinx passes them only through localStorage, where the
+     first page to open removes them and another search replaces them. On a busy machine Chromium can also give a page
+     opened from disk an older value than the one just stored, or none. */
+  const stored = 'sphinx_highlight_terms';
+  const searched = new URLSearchParams(location.search).get('highlight');
+  if (searched) localStorage.setItem(stored, searched);
+  const results = document.getElementById('search-results');
+  if (results) {
+    let terms;
+    new MutationObserver(() => {
+      for (const link of results.querySelectorAll('li > a')) {
+        terms ??= localStorage.getItem(stored); // read once, with the first result: another tab can change them later
+        if (terms) link.search = new URLSearchParams({ highlight: terms });
+      }
+    }).observe(results, { childList: true, subtree: true });
+  }
+
   /* A search result opens the symptoms and the tab that hold its words. Sphinx marks them 10 ms after the page is ready. */
   addEventListener('load', () => {
     setTimeout(() => {
