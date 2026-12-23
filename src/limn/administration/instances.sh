@@ -91,7 +91,8 @@
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet
 # exposure only via `tailscale serve`, and only for the tailscale provider (AUTH unset or tailscale — under
-# local or trusted-proxy it would hand out identities). funnel is never used. sudo is invoked for one command only:
+# trusted-proxy it would hand out identities, and under local the server refuses what comes through it without a
+# token). funnel is never used. sudo is invoked for one command only:
 # limn-tailnet (tailnet_helper_service.py), which an administrator installs once so that an account that is not the tailscale
 # operator can publish its own instance, and only after tailscale itself failed. Without it, such an account gets an
 # error (permissions are never changed automatically).
@@ -991,13 +992,31 @@ wait_ready() {
 # Where an administrator installs limn-tailnet. LIMN_TAILNET_HELPER points elsewhere in tests.
 TAILNET_HELPER=${LIMN_TAILNET_HELPER:-/usr/local/sbin/limn-tailnet}
 
+# no_certificates [<seconds>] — does tailscale say that HTTPS certificates are off for this tailnet? Its addresses need one. Fails
+# when they are on, when tailscale is not running or not connected, and when it takes longer than <seconds> to answer.
+no_certificates() {
+    ${1:+with_timeout "$1"} tailscale status --json 2> /dev/null | "$PYTHON" -c '
+import json, sys
+st = json.load(sys.stdin)
+sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /dev/null
+}
+
 # change_serve on|off <tailnet port> <local port> — changes the serve entry as this account, or, when that fails and
 # limn-tailnet is installed, through that. sudo never asks for a password here (-n). Fails with the reason on stderr. Once
 # limn-tailnet is there, tailscale's own refusal is left out: it advises to become the operator, which only one account can be.
 change_serve() {
     local what=$1 ts=$2 lp=$3 why also rc=0
     if [[ "$what" == on ]]; then
-        why=$(tailscale serve --bg --https="$ts" "http://127.0.0.1:$lp" 2>&1 > /dev/null) || rc=$?
+        # Its stdout is left out: limn reports the entry itself. But with certificates off, tailscale says there how to turn
+        # them on, and then waits until somebody has, or ends as if it had published the address. The question has no time limit:
+        # tailscale serve asks tailscaled the same, and giving up on a slow one would hide what it says.
+        exec 3> /dev/null
+        if no_certificates; then
+            warn "HTTPS certificates are off for this tailnet — tailscale may say how to turn them on, and wait until they are"
+            exec 3>&2
+        fi
+        why=$(tailscale serve --bg --https="$ts" "http://127.0.0.1:$lp" 2>&1 >&3 3>&-) || rc=$?
+        exec 3>&-
     else
         why=$(tailscale serve --https="$ts" off 2>&1 > /dev/null) || rc=$?
     fi
@@ -1040,25 +1059,28 @@ SETUP
 
 # serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else.
 serve_on() {
-    local ts=$1 lp=$2 cur want="http://127.0.0.1:$2"
+    local ts=$1 lp=$2 cur line note="" want="http://127.0.0.1:$2"
     command -v tailscale > /dev/null 2>&1 || die "tailscale is not installed — use --no-serve to run local-only"
     cur=$(ts_proxy_of "$ts")
     if [[ "$cur" == "$want" ]]; then
-        say "tailscale serve :$ts → $want (already set)"
+        note=" (already set)"
+        # This is only a hint, so a tailscaled that does not answer must not hold up the start.
+        ! no_certificates "$TS_QUERY_S" \
+            || warn "HTTPS certificates are off for this tailnet — the address may not open until an admin turns them on (Tailscale's admin console, DNS page)"
     elif [[ -n "$cur" ]]; then
         die "tailnet :$ts is already used by $cur — not overwriting"
-    elif change_serve on "$ts" "$lp"; then
-        say "tailscale serve :$ts → $want"
-    elif [[ -x "$TAILNET_HELPER" ]]; then
-        die "tailnet :$ts is not open, for the reason above — once that is solved, limn start opens it"
-    else
+    elif ! change_serve on "$ts" "$lp"; then
+        [[ ! -x "$TAILNET_HELPER" ]] || die "tailnet :$ts is not open, for the reason above — once that is solved, limn start opens it"
         die "tailscale serve failed — if this account may not change it, an administrator can allow it once (limn tailnet-setup), or use --no-serve to run local-only"
     fi
     # Read it back to confirm it's set and not exposed via funnel (see docs/handbook/operations.md §보안 제약).
-    local line
     line=$(ts_map | awk -v p="$ts" '$1 == p')
-    [[ "$(awk '{print $2}' <<< "$line")" == "$want" ]] || die "could not read back the serve entry(:$ts)"
+    if [[ "$(awk '{print $2}' <<< "$line")" != "$want" ]]; then
+        ! no_certificates || die "tailnet :$ts is not open: HTTPS certificates are off for this tailnet — once they are on, limn start opens it"
+        die "could not read back the serve entry(:$ts)"
+    fi
     [[ "$(awk '{print $3}' <<< "$line")" == 0 ]] || die ":$ts is exposed via funnel — check this immediately"
+    say "tailscale serve :$ts → $want$note"
 }
 # serve_off <tailnet port> <local port> — only unserves if it's our own pair, and not another account's: one published for it, or
 # one without a mark that leads to its server. The operator could take those down too.

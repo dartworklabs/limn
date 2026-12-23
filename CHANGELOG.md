@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.0 — 2026-12-23
+
+- Share a review from a server that several accounts use. Tailscale lets only
+  root and one account per machine, its operator, open an address, so `limn add`
+  and `limn start` stopped with `Access denied` for everyone else. An
+  administrator can now allow it once: `limn tailnet-setup` prints the commands.
+  After that, the accounts of a group the administrator chooses open and close
+  their own addresses with `limn add`, `limn start` and `limn remove`, without a
+  password. They can publish any server they run on local ports 18105-18199 this
+  way, not only Limn. This part is for Linux.
+- Two accounts are kept off one port. When another account's server has the
+  local port, or another account's address leads to it, `limn add` and
+  `limn start` turn the instance off and stop, also with `--no-serve`. Left on,
+  it could show your manuscript at the other account's address. To get other
+  ports, run `limn remove <name>` and `limn add` it again with the same options.
+  If `.limn/claims.json` in your repository names the old address, change it
+  first.
+- `limn remove` leaves an address alone when it belongs to another account.
+- `limn start --no-serve` prints the tailnet address only when it leads to this
+  instance.
+- When HTTPS certificates are off for your tailnet, `limn add` and `limn start`
+  say so, and show Tailscale's instructions for turning them on when they open a
+  new address. Before, they waited without a word, or stopped with
+  `could not read back the serve entry`.
+- Limn gives the right reason why an instance with `--auth local` needs
+  `--no-serve`: its server answers `403` to a browser that comes through
+  Tailscale. It used to say that everyone there would become the owner.
+- The HTTP API, the `pins.md` format and the viewer are unchanged.
+
 ## 0.4.100 — 2026-12-23
 
 - Your installed agent skill keeps up by itself. When a server starts, it
