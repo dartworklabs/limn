@@ -19,10 +19,11 @@ import { buildUnchanged } from './view-status.ts';
 // already processed - processing (swapping the screen, saying so) happens exactly once per seq, and a seq counts as
 // processed only once the meta on screen is that build's. While it is not (its read was lost, or answered with an older
 // copy), the next light poll finds the two apart and tries again. Neither the started_at string nor "was running ever
-// seen" can count: they miss a build that finishes within a 5-second gap, and process one completion twice when a hidden tab comes back through two paths at once. The active document visit owns one poll
-// timer, request and completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last
-// /api/build answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while
-// the status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
+// seen" can count: they miss a build that finishes within a 5-second gap, and process one completion twice when a
+// hidden tab comes back through two paths at once. The active document visit owns one poll timer, request and
+// completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last /api/build
+// answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while the
+// status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
 interface BuildState {
   timer: ReturnType<typeof setInterval> | null;
   lastSeq: number | null;
@@ -39,6 +40,11 @@ const BUILD: BuildState = {
 };
 function setBuildLastSeq(value: typeof BUILD.lastSeq) {
   BUILD.lastSeq = value;
+}
+// The next poll processes whatever build the server counts last, also one of a count this tab has seen: -1 is no
+// build's (null would take that count as processed instead, as at boot).
+function processNextBuild() {
+  BUILD.lastSeq = -1;
 }
 // Reset the visible build controls and baseline when a different document takes the screen.
 function resetBuildForDoc() {
@@ -81,8 +87,9 @@ function pollBuild() {
 // NOTICE_MS, a failure or LaTeX errors open the error panel, and the line's failure item and the chips keep it). A
 // build whose meta did not come to the screen is not processed and nothing is said of its end: the light poll, which
 // still sees another seq than the one processed, brings this poll again. A rebuild this tab asked for that kept the
-// pages (unchanged: true, the same seq) gets one "no changes" answer on the status line whose [그래도 빌드] forces a cold rebuild (buildUnchanged). A reply that arrives after a document switch
-// is dropped. Resolves with nothing and never throws; a failed request is ignored (the next poll retries).
+// pages (unchanged: true, the same seq) gets one "no changes" answer on the status line whose [그래도 빌드] forces a
+// cold rebuild (buildUnchanged). A reply that arrives after a document switch is dropped. Resolves with nothing and
+// never throws; a failed request is ignored (the next poll retries).
 async function pollBuildOnce() {
   let build;
   const visitDoc = DOC,
@@ -216,4 +223,4 @@ async function rebuild(force?: boolean) {
     await pollBuild();
   } catch (error) {}
 }
-export { BUILD, setBuildLastSeq, pollBuild, resetBuildForDoc, startBuildPolling, rebuild };
+export { BUILD, setBuildLastSeq, processNextBuild, pollBuild, resetBuildForDoc, startBuildPolling, rebuild };

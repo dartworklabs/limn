@@ -129,6 +129,7 @@ class NewestBuildStays(BrowserBase):
             self.count(doc, 4)
         self.on_full_meta = None  # what to do with the next full meta read of ms: a function of its route, used once
         self.full_reads = 0
+        self.lost_polls = 0  # how many of the page's next build polls of ms lose their answer
 
     @staticmethod
     def count(doc, seq, state="ok"):
@@ -142,9 +143,13 @@ class NewestBuildStays(BrowserBase):
         self.count(self.ms, seq)
 
     def route(self, route):
-        """Count the page's full meta reads of ms and hand the next one to on_full_meta when a test set it."""
+        """Count the page's full meta reads of ms and hand the next one to on_full_meta when a test set it; lose the
+        build polls a test asked to lose."""
         address = urlparse(route.request.url)
         query = parse_qs(address.query)
+        if address.path == "/api/build" and query.get("doc") == ["ms"] and self.lost_polls:
+            self.lost_polls -= 1
+            return route.abort("connectionreset")
         if address.path == "/api/meta" and query.get("doc") == ["ms"] and "light" not in query:
             self.full_reads += 1
             act, self.on_full_meta = self.on_full_meta, None
@@ -303,3 +308,26 @@ class NewestBuildStays(BrowserBase):
         settle(page)
         self.poll(page)
         self.shows(page, "pages-20260926120000", 1)
+
+    def test_a_return_to_a_server_that_lost_its_history_ends_the_failure_shown_before(self):
+        """The fifth build of ms failed. While the reader is on sup the server comes back without its build history and
+        its first build is good. Back on ms the first poll is lost; the next processes that build, so the failure is
+        over: no chip, no panel."""
+        page = self.view()
+        self.count(self.ms, 5, "fail")
+        self.poll(page)
+        self.assertTrue(page.locator("#build-err").is_visible())
+        page.evaluate("hideBuildErr()")
+        self.assertTrue(page.locator("#build-err-chip").is_visible())
+        self.to(page, "sup")
+        settle(page)
+        self.finish_build(seq=1)
+        self.lost_polls = 1
+        self.to(page, "ms")
+        settle(page)
+        self.assertEqual(self.lost_polls, 0)
+        self.poll(page)
+        self.shows(page, BUILD2, 1)
+        self.assertEqual(
+            page.evaluate("[SHOWN_BUILD.error,$('#build-err').hidden,$('#build-err-chip').hidden]"), [None, True, True]
+        )
