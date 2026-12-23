@@ -919,8 +919,10 @@ body #more[data-zoom-only] .more-head>button{width:var(--hit);padding:0}
    .btn-default would give the button, whose own background is transparent here; its icon has the
    colour that reads on that fill. After the pressed faces above, which weigh the same. */
 #bar1 #btn-rebuild.btn-default{--face-fill:var(--primary)}
-#bar1 #btn-rebuild.btn-default:where(:not(:disabled,[aria-disabled="true"])):is(:hover,:active){
-  --face-fill:color-mix(in srgb,var(--primary) 88%,var(--background))}
+@media (hover:hover){#bar1 #btn-rebuild.btn-default:where(:not(:disabled,[aria-disabled="true"])):hover{
+  --face-fill:color-mix(in srgb,var(--primary) 88%,var(--background))}}
+@media not all and (hover:hover){#bar1 #btn-rebuild.btn-default:active:not(:disabled,[aria-disabled="true"]){
+  --face-fill:color-mix(in srgb,var(--primary) 88%,var(--background))}}
 #doc-nav>.btn-icon:is([aria-expanded=true],[aria-pressed=true]),
 body #bar1 :is(#btn-select,#btn-actual)[aria-pressed=true],body #bar1 #btn-more[aria-expanded=true]:not([aria-labelledby]){
   --face-fill:var(--active-surface);color:var(--primary)}
