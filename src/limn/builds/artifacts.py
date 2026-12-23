@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol, TypeAlias, TypeGuard, TypeVar
 
-from limn.builds import built_source, typst_parse
+from limn.builds import built_source, source_parse, typst_parse
 from limn.builds.completion import render_progress
 from limn.builds.contracts import MarkPieces
 from limn.builds.figure_map import MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
@@ -1037,6 +1037,16 @@ def confirm_build(D: BuildDoc, name: str, src_mtime: float) -> None:
         _write_builds(D, h)
 
 
+def restate_fingerprint(D: BuildDoc, name: str, fingerprint: str) -> None:
+    """Build `name` was proved to be made from this fingerprint (engine.RegisteredPages.restated): record it there and
+    in its equals (source_parse.restated_builds). A history that cannot be read or written is left as it is."""
+    with D.builds_lock:
+        h = _history_for_write(D)
+        if h is None:
+            return
+        _write_builds(D, dict(h, builds=source_parse.restated_builds(h, name, fingerprint)))
+
+
 def _restored_last(last: object, seq: int) -> Json | None:
     """Parse a persisted terminal build into display state, discarding malformed fields from a damaged history file.
 
@@ -1356,7 +1366,7 @@ def doc_fingerprint(D: BuildDoc, state_dir: Path) -> str:
         with open(D.main, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
-        return h.hexdigest()[:32]
+        return source_parse.bind_registration(registration(D), h.hexdigest()[:32])
     return source_fingerprint(D, D.src, state_dir, build_inputs(D))
 
 
@@ -1414,17 +1424,33 @@ def scan_sources(
     return out
 
 
+def registration(D: BuildDoc) -> bytes:
+    """The registered build root and main file as given, for source_parse.bind_registration: what a publication is
+    bound to, so a restart can tell the same document from another one put under its key."""
+    return os.fsencode(D.src) + b"\0" + os.fsencode(D.main)
+
+
 def fingerprint_of(scan: Mapping[str, ScannedSource], *, typst: BuildDoc | None = None) -> str:
     """Manuscript fingerprint - a hash of (relative path, content digest) in the order scan lists them. mtime is not
     included: a file whose content is unchanged but timestamp changed (e.g. via git checkout) should not change the
     layout. Typst records the main alongside all included files, with no separate recipe. Bind its fingerprint to
     the registered root and entry point so a former include cannot stand in for the main on restart."""
-    h = hashlib.sha256()
-    if typst is not None:
-        h.update(b"\0typst\0" + os.fsencode(typst.src) + b"\0" + os.fsencode(typst.main) + b"\0")
+    digest = _scan_digest(scan)
+    return digest if typst is None else source_parse.bind_registration(registration(typst), digest)
+
+
+def _scan_digest(scan: Mapping[str, ScannedSource], prefix: bytes = b"") -> str:
+    """32 hex digits over prefix and scan's (relative path, content digest) pairs, in the order it lists them."""
+    h = hashlib.sha256(prefix)
     for rel, f in scan.items():
         h.update(rel.encode("utf-8", "surrogateescape") + b"\0" + f.digest)
     return h.hexdigest()[:32]
+
+
+def mixed_typst_fingerprint(D: BuildDoc, scan: Mapping[str, ScannedSource]) -> str:
+    """The fingerprint of Typst document D's scanned manuscript as Limn 0.4.84 to 0.5.1 recorded it: the registration
+    hashed into the content, so it can only be matched whole."""
+    return _scan_digest(scan, b"\0typst\0" + registration(D) + b"\0")
 
 
 def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:
