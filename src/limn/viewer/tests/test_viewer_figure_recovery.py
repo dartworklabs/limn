@@ -36,9 +36,27 @@ class ReadingFigure(BrowserBase):
 
     def route(self, route):
         """Let the real map resolve any requested pick."""
-        if urlparse(route.request.url).path == "/api/pick":
+        path = urlparse(route.request.url).path
+        if path == "/pdf" and getattr(self, "pdf_never_comes", False):
+            return None
+        if path == "/api/pick":
             return self.forward(route)
         return super().route(route)
+
+    def test_a_lost_shape_is_shown_from_the_map_when_the_pdf_never_comes(self):
+        """The element map places a renamed shape without the drawing's PDF, so a reader is not left waiting for it."""
+        page = self.open(0)
+        self.pdf_never_comes = True
+        page.evaluate("() => switchDoc('fig')")
+        page.wait_for_function("DOC === 'fig'")
+        page.wait_for_timeout(300)
+        page.evaluate("""() => {
+          setReviewAll([{state:'review',doc:'fig',id:55,el_sync:'lost',page:1,est:true,frac:[0.48,0.2,0.04,0.08],
+            el:{id:'old',path:['B2','B2/calendar','old'],part:'MonthCell',label:'7월',frac:[0.47,0.18,0.07,0.12]}}]);
+          jumpPin(55);
+        }""")
+        page.wait_for_selector('#p2 .reading-passage[data-pin="55"]', timeout=6000)
+        self.assertIsNone(page.evaluate("VECTOR_PDF.doc"))
 
     def test_renamed_cell_and_missing_cell_on_a_reordered_page(self):
         """A different label at the same box cannot stand in for a deleted cell."""

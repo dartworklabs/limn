@@ -8,10 +8,12 @@
 // says what the build does: getOutline() answers null for a PDF without bookmarks, an outline item always carries its
 // title and children, and render() reads canvasContext.canvas, so a null context throws.
 
-// The module the viewer imports from /vendor/pdfjs/pdf.min.mjs (pdf/flow-open.ts importPdfLibrary).
+// The module the viewer imports from /vendor/pdfjs/pdf.min.mjs (pdf/flow-open.ts importPdfLibrary). OPS names the codes
+// of an operator list.
 interface PdfLibrary {
   getDocument(source: PdfDocumentSource): PdfLoadingTask;
   GlobalWorkerOptions: PdfWorkerOptions;
+  OPS: Record<string, number>;
 }
 
 // Where the library finds its worker (a class with static accessors in the build).
@@ -69,6 +71,22 @@ interface PdfPage {
   render(options: PdfRenderOptions): PdfRenderTask;
   getAnnotations(): Promise<unknown[]>;
   getTextContent(): Promise<PdfTextContent>;
+  getOperatorList(): Promise<PdfOperatorList>;
+  commonObjs: PdfObjects;
+}
+
+// What a page draws, in order: each operator's code (PdfLibrary.OPS) and its arguments. A text operator's argument is a
+// list of glyphs ({ unicode, width, isSpace }) and adjustments between them (numbers), so a reader checks each one.
+interface PdfOperatorList {
+  fnArray: number[];
+  argsArray: unknown[];
+}
+
+// The objects a document's pages share, fonts among them by the name a text operator gives. get() throws for one that
+// has not arrived, which has() tells.
+interface PdfObjects {
+  has(name: string): boolean;
+  get(name: string): unknown;
 }
 
 // A page's viewport at a scale: its size, and the matrix from PDF units to the canvas.

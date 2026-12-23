@@ -77,6 +77,8 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     # The locks each document's writers hold (Doc.write_fences), given by server.prepare() before any build starts:
     # stop() takes them before it lets the folder go.
     write_fences: list[WriteFence] = field(default_factory=list)
+    # What server.start() opened for the whole run and stop() closes last, once the threads that use it were stopped.
+    closers: list[Callable[[], None]] = field(default_factory=list)
 
     def start_thread(self, target: Callable[..., object], *args: object) -> None:
         """Start and register one daemon that exits after ``stopping`` is set."""
@@ -86,11 +88,20 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         self.threads.append(thread)
 
     def stop(self, timeout: float = 5.0) -> None:
+        """Stop the background work and let the state folder go (stop_writers), then run each closer once, even when
+        that failed."""
+        try:
+            self.stop_writers(timeout)
+        finally:
+            while self.closers:
+                self.closers.pop()()
+
+    def stop_writers(self, timeout: float) -> None:
         """Stop registered background work and join each thread once, then let the run's state folder go
         (folder_holds), so another run may write it.
 
         The folder is let go only when nothing of this run can write it any more: every registered thread has ended,
-        and stop() has taken, within timeout, every lock a writer holds while it writes - each document's build,
+        and this has taken, within timeout, every lock a writer holds while it writes - each document's build,
         builds.json and holds.json locks (write_fences), then pin_lock (pins.jsonl, pins.md, the trash) and events_lock
         (events.jsonl), in the order writers take them. Those locks then stay taken: a stopped run writes none of those
         files more, even from a request thread that was still running. Revision jobs and the people and access files

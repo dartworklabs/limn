@@ -232,6 +232,11 @@ request. The repository cannot name the command, but whoever can push can change
 applies. Its last output lines are kept in the build history and readable through `GET /api/build?log=1`: the command
 must not print secrets.
 
+On a machine without `latexmk`, or with `--tex docker`, the main build runs in a Docker container instead. The
+`latexmkrc` still runs, but it sees only the build copy: no home directory, no state folder, no network, no
+capabilities. SyncTeX and Poppler run in a second container that reads the state folder and cannot write it. A container
+shares the machine's kernel, so this limits what a manuscript can reach; it does not make an untrusted one safe to open.
+
 Comparison builds (`/api/revision-build`) are different: they compile past commits inside a `bwrap` sandbox with
 `latexmk -norc -no-shell-escape`, with no home directory, source repository or network. Running the main build the
 same way (`-norc`, a sandbox) may become an opt-in later; this is a possibility, not a promise, and nothing changes

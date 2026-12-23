@@ -3,6 +3,7 @@
 // of a name - and so is the composer's assignee row: a draft restored at boot is read before the list arrives, when
 // none of its tags resolves yet.
 import {
+  META,
   BAND,
   DEFAULT_DOC,
   DOC,
@@ -638,6 +639,9 @@ function marks() {
     drawChips();
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
+  // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
+  // pins, and would put the light out as it comes on.
+  const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
@@ -740,6 +744,15 @@ function marks() {
     });
   markBadgeSides();
   drawChips();
+  // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
+  // for a pin that is gone.
+  for (const { passage, page } of lit)
+    if (
+      page?.isConnected &&
+      passage.getAttribute('data-build') === META?.pages_build &&
+      findAnyPin(Number(passage.getAttribute('data-pin')))
+    )
+      page.appendChild(passage);
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
 // releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the

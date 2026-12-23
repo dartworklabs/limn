@@ -6,6 +6,7 @@ import { pageMarks } from './state-seams.ts';
 import { isFrac, isPiece } from './rules-geometry.ts';
 import { searchFold } from '../platform/text-fold.ts';
 import { readTextPage, searchFind, searchPattern, searchPieceBox } from './flow.ts';
+import { readGlyphPage } from './flow-glyphs.ts';
 import { passageChoices, type Passage } from './view-passage.ts';
 import type { SearchPage } from './flow.ts';
 
@@ -58,29 +59,46 @@ function quoteDrag(selection: TextSelection, boxes: MarkPiece[], build: string):
 // PDF.js document. The search field and its current hit are never changed.
 interface PageRead {
   page?: SearchPage;
+  /** Answers with the page's text as soon as a drag can use it. */
   ready: Promise<SearchPage | null>;
+  /** Answers once the drawn glyphs were read too, or could not be. */
+  settled: Promise<SearchPage | null>;
   redraw: boolean;
 }
+// How long `ready` waits for the drawn glyphs once it has the text. They come as fast as the text does, except on a page
+// with a large image, which PDF.js decodes again: that page answers with estimated positions until they arrive.
+const GLYPH_WAIT_MS = 120;
 const quotePages = new WeakMap<PdfDocument, Map<number, PageRead>>();
 
 function dragPage(number: number): PageRead | null {
-  const doc = VECTOR_PDF.doc;
-  if (!doc || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind)) return null;
+  const doc = VECTOR_PDF.doc,
+    library = VECTOR_PDF.lib;
+  if (!doc || !library || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind))
+    return null;
   let cache = quotePages.get(doc);
   if (!cache) quotePages.set(doc, (cache = new Map<number, PageRead>()));
   const existing = cache.get(number);
   if (existing) return existing;
-  const read: PageRead = {
-    redraw: false,
-    ready: readTextPage(doc, number, true).then(
-      (page) => {
-        read.page = page;
-        if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
-        return page;
-      },
-      () => null,
-    ),
+  const text = readTextPage(doc, number, true);
+  // Marks drawn before a page was read, or from its estimate, are drawn again from what has arrived.
+  const arrive = (page: SearchPage) => {
+    if (read.page === page) return page;
+    read.page = page;
+    if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+    return page;
   };
+  const settled = text.then(
+    async (page) => arrive((await readGlyphPage(library, doc, number, page).catch(() => null)) ?? page),
+    () => null,
+  );
+  const ready = text.then(
+    async (page) => {
+      await Promise.race([settled, new Promise((resolve) => setTimeout(resolve, GLYPH_WAIT_MS))]);
+      return read.page ?? arrive(page);
+    },
+    () => null,
+  );
+  const read: PageRead = { redraw: false, ready, settled };
   cache.set(number, read);
   return read;
 }
@@ -156,30 +174,40 @@ function changeDragMode(selection: ComposerSelection, mode: string | undefined) 
   return true;
 }
 
+/** The choice a drag was kept with, by its quote: an area without one, else the mode whose letters it is, or null. */
+function savedChoice(page: SearchPage, frac: number[], downhill: boolean, quote: string | null | undefined) {
+  const choice = initialChoice(page, frac, downhill);
+  if (!quote) choice.mode = 'area';
+  else if (choice.text && passageQuote(choice.text) === quote) choice.mode = 'text';
+  else if (choice.inside && passageQuote(choice.inside) === quote) choice.mode = 'inside';
+  else return null;
+  return choice;
+}
+
 async function prepareDrag(selection: PagePick, downhill: boolean, restore = false, pending?: DragChoice) {
   if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
   const read = dragPage(selection.page);
   if (!read) return;
   // A PDF text layer is optional. An unresponsive worker must never hold up a note.
-  const page =
-    read.page ||
-    (await (restore
-      ? read.ready
-      : Promise.race([read.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))])));
+  const page = restore
+    ? await read.settled
+    : read.page ||
+      (await Promise.race([read.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))]));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
-  const choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
-  const { text, inside } = choice;
-  if (pending) selectMode(choice, pending.mode);
-  let mode = choice.mode;
+  let choice: DragChoice | null;
   if (restore) {
-    if (!selection.quote) mode = 'area';
-    else if (text && passageQuote(text) === selection.quote) mode = 'text';
-    else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
-    else return;
+    // A draft made before the page's glyphs were read has the letters their estimate gave.
+    choice =
+      savedChoice(page, selection.frac, downhill, selection.quote) ??
+      (page.estimated ? savedChoice(page.estimated, selection.frac, downhill, selection.quote) : null);
+    if (!choice) return;
+  } else {
+    choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
+    if (pending) selectMode(choice, pending.mode);
   }
-  choices.set(selection, { ...choice, mode });
+  choices.set(selection, choice);
   selection.downhill = downhill;
-  if (!restore) changeDragMode(selection, mode);
+  if (!restore) changeDragMode(selection, choice.mode);
 }
 function dragPieces(selection: ComposerSelection): MarkPiece[] | null {
   const choice = dragChoice(selection);
@@ -188,24 +216,28 @@ function dragPieces(selection: ComposerSelection): MarkPiece[] | null {
   return pieces?.map((frac) => ({ page: selection.page, frac })) || null;
 }
 
-// A saved rectangle has no direction. Recover its line boxes only when every
-// matching interpretation agrees, including when a long quote has been clipped.
-const replayed = new WeakMap<Pin, { page: SearchPage; key: string; passage: Passage | null }>();
-function replayPassage(pin: Pin, page: SearchPage, frac: number[], quote: string) {
-  const key = frac.join(',') + ':' + quote;
-  const previous = replayed.get(pin);
-  if (previous?.page === page && previous.key === key) return previous.passage;
+/** The passage of a page that a saved rectangle and quote stand for. A rectangle has no direction, so its line boxes are
+ * recovered only when every matching interpretation agrees, including when a long quote has been clipped. */
+function matchingPassage(page: SearchPage, frac: number[], quote: string): Passage | null {
   const forward = passageChoices(page, frac, true);
   const backward = passageChoices(page, frac, false);
   let passage: Passage | null = null;
   for (const candidate of [forward.text, backward.text, forward.inside]) {
     if (!candidate || passageQuote(candidate) !== quote) continue;
-    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) {
-      passage = null;
-      break;
-    }
+    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) return null;
     passage = candidate;
   }
+  return passage;
+}
+const replayed = new WeakMap<Pin, { page: SearchPage; key: string; passage: Passage | null }>();
+/** The passage of a pin's rectangle and quote on its page, kept until either of them or the page changes. */
+function replayPassage(pin: Pin, page: SearchPage, frac: number[], quote: string) {
+  const key = frac.join(',') + ':' + quote;
+  const previous = replayed.get(pin);
+  if (previous?.page === page && previous.key === key) return previous.passage;
+  // A pin saved from estimated positions holds the letters they gave, so its page is read that way too.
+  const passage =
+    matchingPassage(page, frac, quote) ?? (page.estimated ? matchingPassage(page.estimated, frac, quote) : null);
   replayed.set(pin, { page, key, passage });
   return passage;
 }
