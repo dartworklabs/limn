@@ -33,7 +33,7 @@
 | 명령 | 하는 일 |
 | --- | --- |
 | `limn add <이름> --manuscript <dir> [...]` | 포트 배정, 설정 작성, 유닛 enable·start, `tailscale serve`, AGENTS.md 조각 출력까지 한 번에 한다. 옵션은 아래 '새 원고 추가' 절 |
-| `limn start <이름> [--no-serve] [--ignore-claims]` | 설정이 이미 있는 인스턴스를 켠다(재부팅 뒤, 새 머신, 전환). 유닛이 꺼져 있는데 로컬 포트가 LISTEN 중이면 멈춘다. 다른 인스턴스가 맡은 문서가 있으면 유닛을 켜기 전에 멈춘다(아래 '문서 담당 선언' 절) |
+| `limn start <이름> [--no-serve] [--ignore-claims]` | 설정이 이미 있는 인스턴스를 켠다(재부팅 뒤, 새 머신, 전환). 유닛이 꺼져 있는데 로컬 포트가 LISTEN 중이면 멈춘다. 다른 계정이 그 로컬 포트를 쓰면 유닛을 끄고 멈춘다(아래 '포트' 절). 다른 인스턴스가 맡은 문서가 있으면 유닛을 켜기 전에 멈춘다(아래 '문서 담당 선언' 절) |
 | `limn stop <이름>` | 유닛만 끄고 비활성화한다. 설정·포트·serve 항목은 남는다 |
 | `limn update [--ref <tag\|branch>] [--from <설치 원본>] [--dry-run] [--force] [--no-restart]` | `limn`을 다시 설치하고 켜져 있던 인스턴스를 재시작한다. 재시작이나 준비 확인이 실패한 인스턴스가 있으면 3으로 끝난다. 아래 '업데이트와 되돌리기' 절, `limn update --help` |
 | `limn auto-update enable` · `disable` · `check` · `status` | 현재 계정의 자동 업데이트를 켜고 끈다. 설치 없이 후보를 확인하거나 예약과 최근 결과를 본다. |
@@ -41,6 +41,7 @@
 | `limn status [<이름>]` | 상세 상태. 유닛 상태·enable 여부·PID, 로컬 주소 응답 코드, 테일넷 주소와 serve 항목, 문서 목록, 상태 폴더와 열린 핀 수, 문서마다 어느 인스턴스가 맡는지(`claims`), 설정 파일, 로그 위치를 보여 준다 |
 | `limn url [<이름>]` | 테일넷 주소 |
 | `limn snippet <이름>` | 그 논문 저장소의 AGENTS.md에 붙일 조각과, 저장소의 `.limn/claims.json`에 커밋할 이 인스턴스의 담당 항목을 출력한다(출력만) |
+| `limn tailnet-setup` | 관리자가 `limn-tailnet`을 설치할 명령을 출력한다(출력만). 설치하면 허용한 그룹의 계정이 자기 서버를 테일넷에 연다. 아래 '운영자가 아닌 계정의 테일넷 공개' 절 |
 | `limn doc list <이름>` | 문서 키·이름·경로 표. 빌드 명령이 있는 그림 문서는 경로 뒤에 `(build: <경로>)` 가 붙는다. 번역 짝은 짝마다 `pair <원문 키>=<번역문 키>` 한 줄이다 |
 | `limn doc add <이름> --doc '<키>=<이름>:<경로>' [--build <경로>] [--doc …] [--restart] [--ignore-claims]` | 기존 인스턴스에 문서를 더한다. `--build` 는 바로 앞 `--doc` 그림 문서의 빌드 명령이고, 그 문서는 지도가 아직 없어도 된다. 더한 뒤의 문서 가운데 다른 인스턴스가 맡은 것이 있으면 설정을 쓰지 않고 멈춘다 |
 | `limn doc remove` (`rm`) `<이름> <키> [--restart]` | `DOCS`에서 문서 하나를 뺀다. 그 문서의 빌드 명령도 `DOC_BUILDS` 에서 함께 뺀다. 그 문서가 든 번역 짝도 `PAIRS` 에서 빼고 그렇게 말한다. 마지막 문서는 뺄 수 없다 |
@@ -452,7 +453,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 ## 끄기·제거
 
 - `limn stop <이름>`은 유닛을 끄고 비활성화한다. 설정, 포트, serve 항목은 남는다. `limn start <이름>`으로 다시 켠다.
-- `limn remove <이름>`은 유닛을 중지·비활성하고, tailscale serve를 해제하고, 설정을 삭제한다. 설정 삭제가 곧 포트 예약 해제다. serve 해제는 **그 포트가 이 인스턴스의 로컬 포트를 가리킬 때만** 한다. **상태 폴더는 지우지 않고** 경로만 알린다.
+- `limn remove <이름>`은 유닛을 중지·비활성하고, tailscale serve를 해제하고, 설정을 삭제한다. 설정 삭제가 곧 포트 예약 해제다. serve 해제는 **그 포트가 이 인스턴스의 로컬 포트를 가리킬 때만** 한다. 그때도 다른 계정의 것으로 보이는 항목은 내리지 않고 경고만 낸다. `limn-tailnet`이 다른 계정을 위해 연 항목과, 누구를 위해 열었는지 적혀 있지 않지만 지금 다른 계정의 서버로 이어지는 항목이 그렇다. 뒤의 경고에는 운영자가 그 항목을 내릴 때 쓸 명령이 함께 나온다. **상태 폴더는 지우지 않고** 경로만 알린다.
 
 설정이 `LIMN_SOURCE_DIR`의 원본을 가리키는 링크면 `remove`는 링크와 원본을 함께 지운다. 둘 다 지워야 포트 장부에서도 빠지기 때문이다. 원본 쪽 삭제는 그 저장소에서 커밋하라고 알려 준다.
 
@@ -462,6 +463,12 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
   - 다른 인스턴스 설정이 쓰는 포트
   - 어느 주소에서든 LISTEN 중인 포트
   - `tailscale serve`가 이미 쓰는 포트
+- 예약은 같은 계정의 `limn`에만 보인다. 서로 다른 계정이 비슷한 때에 `limn add`를 하면 같은 포트를 고를 수 있다. 아래 두 경우에 `limn add`와 `limn start`는 유닛을 끄고(떠 있던 서버도 멈춘다) 오류로 끝난다. `--no-serve`를 줘도 같다. 유닛을 켜 두면 상대 서버가 잠시 멈춘 사이에 그 포트를 잡아, 상대의 테일넷 주소로 이 원고가 보일 수 있기 때문이다.
+  - 다른 계정의 서버가 `127.0.0.1`의 그 로컬 포트를 차지했다(`another account's server is on local port <포트>`). 모든 주소(`0.0.0.0`, `::`)에서 듣는 서버도 여기에 든다. IPv6만 받는 `::` 서버는 실제로 겹치지 않지만, 가려낼 수 없어 여기에 넣는다. 테일넷 주소처럼 다른 주소에서만 듣는 서버는 들지 않는다. 그런 서버가 있어도 이미 켜져 있는 유닛은 끄지 않는다.
+  - `limn-tailnet`이 다른 계정을 위해 연 항목이 그 로컬 포트로 이어진다(`the tailnet address of another account (uid <번호>) leads to local port <포트>`).
+- `BIND`로 `127.0.0.1`과 겹치지 않는 주소를 정한 인스턴스에는 위 두 검사를 하지 않는다.
+- 유닛이 꺼져 있을 때 `limn start`는 더 넓게 본다. 위 두 경우가 아니어도 어느 주소에서든 그 로컬 포트를 듣는 서버가 있으면 유닛을 켜지 않고 `local port <포트> is already in use`로 끝난다. `BIND`를 정한 인스턴스도 같다.
+- 포트가 겹쳐 멈췄으면 `limn remove <이름>`으로 지우고 다시 추가해 다른 포트를 받는다. 설정도 지워지므로 추가할 때 옵션을 다시 준다. 원고 저장소의 `.limn/claims.json`이 옛 주소를 담당으로 적고 있으면 `limn add`가 거절한다. 이때는 그 파일의 주소를 비어 있는 테일넷 포트로 고치고, `limn add … --ts-port <그 포트>`로 추가한 뒤, 고친 파일을 커밋한다(위 '문서 담당 선언' 절). 부팅이나 `limn update`로 유닛이 다시 뜰 때는 이 검사를 하지 않는다.
 - 포트는 1024–65535 안이어야 하고, 로컬 포트와 테일넷 포트가 같으면 안 된다.
 - 자동 배정은 테일넷 `18005–18099`(`LIMN_TS_MIN`/`LIMN_TS_MAX`)에서 첫 빈 포트를 고르고, 로컬 포트는 `+100`(`LIMN_LOCAL_OFFSET`)을 짝짓는다(18004 ↔ 18104). 어느 한쪽 번호만 봐도 짝을 알아볼 수 있게 하려는 것이다. 대역이 다 차면 `--port`/`--ts-port`로 직접 달라며 멈춘다.
 - 기기 공용 포트 장부(선택): `~/.config/served/reserved-ports.txt`(`LIMN_LEDGER`)가 있으면 그 `<포트> <주인>` 줄도 피한다.
@@ -563,6 +570,45 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 
 판정은 [`administration/wait_rules.py`](../../src/limn/administration/wait_rules.py), 묻는 순서는 [`administration/wait_service.py`](../../src/limn/administration/wait_service.py)에 있다. 에이전트가 쓰는 법은 [watching.md](../../skills/limn/references/watching.md)가 정한다.
 
+## 운영자가 아닌 계정의 테일넷 공개
+
+`tailscale serve` 설정은 기기 전체가 함께 쓰고, Tailscale은 root와 운영자(operator) 계정 하나에만 변경을 허용한다. 여러 계정이 쓰는 서버에서 나머지 계정이 `limn add`나 `limn start`를 하면 `Access denied: serve config denied`로 멈춘다. 관리자가 도우미 명령 `limn-tailnet`을 한 번 설치하면 이 계정들도 자기 인스턴스를 직접 열고 내린다. 출처: [ADR-0081](../adr/0081-publish-without-operator.md) D1–D7.
+
+**설치(관리자)**
+
+1. sudo를 쓸 수 있는 본인 계정에서 그 계정에 설치된 `limn`으로 `limn tailnet-setup`을 실행한다. 그 계정에 Limn이 없으면 먼저 설치한다. 출력된 첫 명령은 root로 도는 프로그램을 설치한다. 남이 보내 준 출력을 붙여 넣거나 다른 계정의 홈에 있는 파일을 설치하지 않는다.
+2. 허용할 그룹을 정한다. 출력된 규칙은 `users` 그룹을 쓴다. 이 그룹이 기본 그룹인 계정까지 모두 허용되므로 `getent passwd | cut -d: -f1 | xargs groups | grep -w users`로 확인한다. 우분투의 `adduser`는 새 계정을 이 그룹에 넣으므로 앞으로 만들 계정도 허용된다. 일부에게만 허용하려면 `rule=` 줄의 `%` 뒤를 다른 그룹으로 바꾸고 `sudo usermod -aG <그룹> <계정>`으로 계정을 넣는다. 그룹에 새로 넣은 계정은 열려 있는 세션을 모두 닫고 다시 로그인해야 허용된다(`id -nG`로 확인).
+3. 명령을 실행한다. sudo 규칙은 문법 검사를 통과해야 설치된다. 이 검사는 없는 그룹을 알려 주지 않는다. 나중에 그룹을 바꾸려면 `rule=` 줄을 고쳐 그 줄과 다음 줄을 다시 실행한다.
+4. 허용한 계정에서 `sudo -k -n /usr/local/sbin/limn-tailnet`을 실행해 `usage: limn-tailnet on|off …`이 나오는지 확인한다. 이 명령은 아무것도 바꾸지 않고, `-k`는 방금 입력한 비밀번호를 쓰지 않게 한다. `sudo: a password is required`가 나오면 그 계정이 허용한 그룹에 없거나 아직 다시 로그인하지 않은 것이다. 그 뒤 `limn start <이름>`을 하면 `tailscale serve status`에 그 인스턴스의 포트가 `tailnet only`로 나온다.
+
+되돌리려면 `sudo rm /etc/sudoers.d/limn-tailnet /usr/local/sbin/limn-tailnet`을 실행한다. 이미 열린 항목은 그대로 남는다. `tailscale serve status`에서 `/.limn-tailnet-uid` 줄이 있는 항목이 도우미로 연 것이며, `sudo tailscale serve --yes --https=<포트> off`로 내린다.
+
+한 계정의 허용만 거두려면 그 계정을 그룹에서 뺀다. 이미 떠 있는 프로세스는 옛 그룹을 그대로 가지므로, 그 계정의 세션과 사용자 서비스가 모두 끝나거나 기기를 다시 시작한 뒤에야 막힌다. 남은 프로세스는 `ps -u <계정>`으로 확인한다.
+
+**도우미가 허용하는 일**
+
+도우미는 root로 돌기 때문에 아래 조건을 스스로 검사한다.
+
+| 명령 | 바꾸는 때 |
+| --- | --- |
+| `limn-tailnet on <테일넷 포트> <로컬 포트>` | 네 조건을 모두 만족할 때. (1) 테일넷 포트가 18005–18099이고 로컬 포트가 그보다 100 크다. (2) 부른 계정만 `127.0.0.1`의 그 로컬 포트에서 듣고 있다. (3) 그 테일넷 포트에 serve 항목이 없고 funnel도 켜져 있지 않다. (4) 다른 프로그램이 그 테일넷 포트에서 듣고 있지 않다 |
+| `limn-tailnet off <테일넷 포트> <로컬 포트>` | 포트가 (1)에 맞고, 부른 계정을 위해 도우미가 연 항목일 때. 서버가 이미 멈췄어도 내린다 |
+
+`on`은 (1)과 (2)를 만족하고 funnel이 꺼져 있을 때, 그 로컬 포트로 가는 항목이 이미 있으면 바꾸지 않고 0으로 끝난다. `off`는 내릴 항목이 없으면 0으로 끝난다. 다른 계정을 위해 연 항목은 `on`과 `off` 모두 거절한다. 거절과 실패는 1, 인자가 세 개가 아니거나 첫 인자가 `on`이나 `off`가 아니면 2로 끝난다.
+
+(4)로 거절되면 `a program on this machine already listens on port <포트>`가 나온다. 관리자가 `sudo ss -ltnp 'sport = :<포트>'`로 어느 프로그램인지 확인한다. serve 항목이 없는데 `tailscaled`가 듣고 있으면 `sudo systemctl restart tailscaled`로 없앤다. 다시 시작하는 동안에는 이 기기의 테일넷 연결이 끊긴다.
+
+- 누구를 위해 열었는지는 항목 안에 적는다. 도우미가 연 항목에는 그 계정의 uid를 답하는 경로 `/.limn-tailnet-uid`가 하나 더 있고, 이 경로에는 Limn이 아니라 tailscaled가 답한다. 항목을 내리면 표시도 없어진다.
+- 운영자나 root가 만든 항목에는 이 표시가 없어 도우미로 내릴 수 없다. 그 항목을 어떤 계정이 직접 내리게 하려면 관리자가 `sudo tailscale serve --bg --https=<포트> --set-path=/.limn-tailnet-uid text:<uid>`로 표시를 붙인다. uid는 `id -u <계정>`으로 확인한다.
+- 믿는 계정의 그룹에만 허용한다. 도우미는 듣고 있는 프로그램이 Limn인지 가리지 못한다. 허용된 계정은 자기 서버를 거쳐 이 기기의 다른 로컬 서버도 테일넷에 내보일 수 있다. 브라우저 쿠키는 포트를 가리지 않으므로, 같은 호스트 이름의 다른 포트에 있는 웹 앱의 쿠키도 받을 수 있다. Limn은 쿠키를 쓰지 않는다.
+- 한 계정이 대역의 포트를 모두 차지할 수 있다. 그러면 운영자나 root가 위의 `off` 명령으로 항목을 내려야 다른 계정이 새로 열 수 있다. 어떤 계정이 도우미를 쉬지 않고 부르는 동안에는 운영자의 `tailscale serve`가 실패할 수 있다. 그때는 명령을 다시 실행한다. 누가 불렀는지는 sudo 로그에 남는다.
+- 대역은 도우미에 고정돼 있다. 테일넷 포트가 18005–18099 밖이거나 로컬 포트와의 차이가 100이 아닌 인스턴스는 도우미로 열 수 없다. `LIMN_TS_MIN`·`LIMN_TS_MAX`·`LIMN_LOCAL_OFFSET`을 바꾼 기기에서는 이 범위에 드는지 확인한다.
+- 리눅스에서만 쓴다. `/usr/bin/python3`(3.10 이상), `/var/run/tailscale/tailscaled.sock`, `/proc/net/tcp`가 있어야 한다. 테일넷에 HTTPS 인증서가 켜져 있지 않으면 열지 않는다.
+- sudo가 부른 계정의 환경 변수를 지우는 기본 설정(`env_reset`)을 전제로 한다. 이 설정을 끄거나 `LD_PRELOAD`·`OPENSSL_CONF`처럼 불러올 코드를 정하는 변수를 `env_keep`에 넣은 기기에는 설치하지 않는다. 부른 계정이 그 변수로 자기 코드를 root로 실행할 수 있다.
+- 인스턴스를 멈춰도 항목은 남는다. 그사이 같은 로컬 포트에서 듣는 서버가 생기면 누구의 것이든 그 테일넷 주소로 보인다. 다른 계정의 `limn add`와 `limn start`는 그 포트에서 띄우지 않지만(위 '포트' 절), Limn이 아닌 서버는 막지 못한다. 다시 쓰지 않을 인스턴스는 `limn remove`로 지워 항목까지 내린다.
+- 테일넷에서 기기 이름을 바꾸면 이미 연 항목은 이전 이름으로 남아 새 주소에서 열리지 않는다. `limn start`와 도우미는 이를 구별하지 못하고 이미 열려 있다고 답한다. 도우미로 연 항목은 `sudo /usr/local/sbin/limn-tailnet off <테일넷 포트> <로컬 포트>`로 내린 뒤 `limn start <이름>`으로 다시 연다. 운영자가 연 항목은 이름을 바꾸기 전에 `tailscale serve --https=<포트> off`로 내린다. 바꾼 뒤에는 이 명령이 새 이름의 항목만 찾아 `handler does not exist`로 끝나므로, 이름을 되돌려 내리고 다시 바꾼다.
+- `limn update`는 설치된 도우미를 바꾸지 않는다. 관리자는 자기 계정의 Limn을 업데이트한 뒤, `limn tailnet-setup`의 첫 명령에 나온 파일을 `cmp <그 파일> /usr/local/sbin/limn-tailnet`으로 비교하고 다르면 첫 명령을 다시 실행한다.
+
 ## 보안 규칙
 
 이 규칙은 바꾸지 않는다. 근거와 서버 쪽 검사는 [operations.md](operations.md) §보안 제약에 있다.
@@ -577,7 +623,7 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 - `tailscale serve`는 `tailscale` 방식에서만 쓴다. `add`와 `start`는 `AUTH=local`·`AUTH=trusted-proxy` 인스턴스에 serve를 거부한다. `AUTH=local`은 loopback 요청이 모두 소유자라서, serve로 열면 테일넷 사람 모두가 소유자가 된다. `AUTH=trusted-proxy`는 테일넷 사람이 프록시 헤더를 직접 보낼 수 있다. 이런 인스턴스는 `--no-serve`로 두고 자체 프록시 뒤에 둔다.
 - 에이전트는 토큰으로 인증한다. 서버 머신의 에이전트는 토큰 파일 `~/.config/limn/<이름>.token`을 쓴다(위 '서버 머신의 에이전트: 토큰 파일' 절). "헤더 없는 loopback 요청 = 에이전트"라는 v0.1 규칙은 `tailscale` 방식에서 아직 되지만 폐지 예정이고, 서버 로그에 경고가 남는다. 에이전트가 토큰을 쓰게 되면 `AGENT_LOOPBACK=0`을 둔다. 이 규칙은 이 기기를 부른 요청에만 해당한다. `tailscale serve`를 거쳐 온 헤더 없는 요청(태그 장치, 공용 CI 노드)은 0.2.1부터 `403`이다. 원격 에이전트에게는 토큰을 준다(`TAILNET_AGENT=1`이 옛 동작을 되살리지만 폐지 예정이다).
 - **funnel은 쓰지 않는다.** 미공개 원고이기 때문이다. `add`와 `start`는 serve 설정을 되읽어, 그 포트가 funnel이면 멈춘다.
-- **sudo를 부르지 않는다.** tailscale operator 설정도 바꾸지 않는다. sudo 없이 serve를 걸려면 이 사용자가 tailscale operator여야 한다. 권한이 없어 serve가 안 걸리면 오류로 멈춘다.
+- **sudo로는 `limn-tailnet` 하나만 부른다.** `tailscale serve`가 실패하고 관리자가 그 도우미를 설치해 둔 때에만 `sudo -n`으로 부르므로 비밀번호를 묻지 않는다(위 '운영자가 아닌 계정의 테일넷 공개' 절). 도우미가 없으면 tailscale operator인 계정만 serve를 걸 수 있고, 다른 계정은 오류로 멈춘다. tailscale operator 설정은 바꾸지 않는다.
 - 남의 serve 항목을 덮거나 내리지 않는다. `serve reset`은 기기 전체 설정이라 쓰지 않는다.
 
 ## 환경 변수
@@ -591,6 +637,7 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 | `LIMN_UNIT_PATH` | `pdflatex` 폴더 + `/usr/local/bin:/usr/bin:/bin`. 있는 유닛의 `PATH`는 §유닛 템플릿의 규칙으로 지킨다 | 유닛 안의 `PATH` |
 | `LIMN_LEDGER`, `LIMN_LEDGER_GEN` | 위 '포트' 절 참고 | 포트 장부(선택) |
 | `LIMN_TS_MIN`, `LIMN_TS_MAX`, `LIMN_LOCAL_OFFSET` | `18005`, `18099`, `100` | 자동 배정 대역 |
+| `LIMN_TAILNET_HELPER` | `/usr/local/sbin/limn-tailnet` | 관리자가 설치한 도우미의 위치. 테스트가 다른 곳을 가리킬 때 쓴다. sudo 규칙은 기본 위치만 허용한다 |
 | `LIMN_REPO`, `LIMN_UV` | `git+https://github.com/dartworklabs/limn`, `uv` | `limn update`가 설치할 원본과 쓸 `uv`. SSH로 받으려면 `LIMN_REPO`에 `git+ssh://git@github.com/dartworklabs/limn`을 준다(0.1.0의 기본값, 위 '업데이트와 되돌리기' 참고) |
 | `LIMN_WAIT` | `240` | 기동·재시작 뒤 HTTP 200을 기다리는 초 |
 | `LIMN_PYTHON` | `limn`이 도는 파이썬 | 인스턴스 관리자가 서버와 도우미를 돌리는 파이썬. `limn`이 넘긴다. 3.10 미만이거나 파이썬으로 돌지 않으면 PATH에 다른 파이썬이 있어도 대신 쓰지 않고 멈춘다. `limn`을 거치지 않고 `administration/instances.sh`를 직접 부르면 PATH의 `python3`·`python3.1x` 가운데 3.10 이상인 첫 것을 쓴다(macOS의 `/usr/bin/python3`은 3.9다). 없으면 `help`를 뺀 모든 명령이 서버를 띄우기 전에 멈춘다. 이때 메시지 한 줄이 그 파이썬의 경로와 버전, 고치는 법(`limn`으로 부르거나 `LIMN_PYTHON`을 3.10 이상으로)을 알린다. 예: `limn: no Python >= 3.10 on PATH (/usr/bin/python3 is Python 3.9.6) — run it through the installed limn command, or set LIMN_PYTHON to a Python >= 3.10` |

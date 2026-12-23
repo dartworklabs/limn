@@ -49,6 +49,8 @@
 #   limn doc pair <name> <source key> <translation key> [--restart]
 #                                          declares two LaTeX documents of DOCS a translation pair (PAIRS)
 #   limn doc unpair <name> <key> [--restart]   removes the pair the document <key> is a side of
+#   limn tailnet-setup                     prints the commands with which an administrator installs limn-tailnet once, so
+#                                          that the accounts of one group can publish the servers they run (print only)
 #   limn remove <name>                     stops and disables the unit, unserves it, deletes the config (= port reservation).
 #                                          does not delete the state dir
 #   limn run <name>                        (unit-only) reads the config and execs into the server
@@ -89,9 +91,10 @@
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet
 # exposure only via `tailscale serve`, and only for the tailscale provider (AUTH unset or tailscale — under
-# local or trusted-proxy it would hand out identities). funnel is never used, sudo is never invoked.
-# tailscale operator must be this user for serve to work without sudo — if it isn't, it errors out and
-# stops (permissions are never changed automatically).
+# local or trusted-proxy it would hand out identities). funnel is never used. sudo is invoked for one command only:
+# limn-tailnet (tailnet_helper_service.py), which an administrator installs once so that an account that is not the tailscale
+# operator can publish its own instance, and only after tailscale itself failed. Without it, such an account gets an
+# error (permissions are never changed automatically).
 
 set -uo pipefail
 unset CDPATH
@@ -425,10 +428,12 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
     fi
 }
 
-# tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1>".
+# ts_map [<seconds>] — tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1> <uid or ->". The
+# uid is the account limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py). With <seconds>, no lines
+# when tailscale takes longer to answer.
 ts_map() {
     command -v tailscale > /dev/null 2>&1 || return 0
-    tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
+    ${1:+with_timeout "$1"} tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
 try:
     d = json.load(sys.stdin) or {}
@@ -443,14 +448,20 @@ for hp, cfg in web.items():
     h = (cfg or {}).get("Handlers") or {}
     root = h.get("/") or {}
     proxy = root.get("Proxy") or (next(iter(h.values()), {}) or {}).get("Proxy") or "-"
+    uid = str((h.get("/.limn-tailnet-uid") or {}).get("Text"))
     seen.add(port)
-    print(port, proxy, 1 if port in funnel_ports else 0)
+    print(port, proxy, 1 if port in funnel_ports else 0, uid if uid.isascii() and uid.isdigit() else "-")
 for port in (d.get("TCP") or {}):
     if port not in seen:
-        print(port, "-", 1 if port in funnel_ports else 0)
+        print(port, "-", 1 if port in funnel_ports else 0, "-")
 '
 }
-ts_proxy_of() { ts_map | awk -v p="$1" '$1 == p { print $2; exit }'; }
+ts_proxy_of() { ts_map "${2:-}" | awk -v p="$1" '$1 == p { print $2; exit }'; } # ts_proxy_of <tailnet port> [<seconds>]
+# ts_other_account_to <local port> [<seconds>] — the uid of another account for which an entry leads to that local port, or
+# nothing, also when tailscale takes longer than <seconds> to answer.
+ts_other_account_to() {
+    ts_map "${2:-}" | awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'
+}
 
 listening() { # is anything LISTENing on any address (also catches binds to only the tailnet IP)
     if command -v ss > /dev/null 2>&1; then
@@ -880,6 +891,31 @@ sys.exit(0 if owners == {uid} else 1)' "$port" "$uid" "$net/tcp" "$net/tcp6" 2> 
         && [[ -z "$(lsof -nP -a -u "^$uid" -iTCP:"$port" -sTCP:LISTEN -t 2> /dev/null)" ]]
 }
 
+# loopback_taken <port> — does another account's server have 127.0.0.1:<port>, so that this account's cannot listen there? A
+# server on all IPv4 addresses has it too, and so has one on [::], unless it takes IPv6 only, which the tables do not say. A
+# server on another address leaves it free: tailscaled's for a tailnet port of that number, for one. Only Linux has these
+# tables, and units.
+loopback_taken() {
+    local net=${LIMN_PROC_NET:-/proc/net}
+    "$PYTHON" -c 'import ipaddress, sys
+port, uid, owners = int(sys.argv[1]), sys.argv[2], set()
+for name in sys.argv[3:]:
+    try:
+        rows = open(name).read().splitlines()[1:]
+    except OSError:
+        continue
+    for row in rows:
+        c = row.split()
+        if len(c) < 8 or c[3] != "0A" or int(c[1].rsplit(":", 1)[1], 16) != port:
+            continue
+        words = c[1].rsplit(":", 1)[0]
+        at = ipaddress.ip_address(b"".join(int(words[i : i + 8], 16).to_bytes(4, sys.byteorder) for i in range(0, len(words), 8)))
+        at = getattr(at, "ipv4_mapped", None) or at
+        if at.is_unspecified or str(at) == "127.0.0.1":
+            owners.add(c[7])
+sys.exit(0 if owners and uid not in owners else 1)' "$1" "$(id -u)" "$net/tcp" "$net/tcp6" 2> /dev/null
+}
+
 # probe_auth <name> <port> — how a check of <port> authenticates, as "<how> [token]": sent (the token file's token
 # goes with it), withheld (a usable token, but the port is not held by this account - see own_listener), unusable
 # (a token file token_of refused, with its warning), or none (no token file).
@@ -952,6 +988,56 @@ wait_ready() {
     return 1
 }
 
+# Where an administrator installs limn-tailnet. LIMN_TAILNET_HELPER points elsewhere in tests.
+TAILNET_HELPER=${LIMN_TAILNET_HELPER:-/usr/local/sbin/limn-tailnet}
+
+# change_serve on|off <tailnet port> <local port> — changes the serve entry as this account, or, when that fails and
+# limn-tailnet is installed, through that. sudo never asks for a password here (-n). Fails with the reason on stderr. Once
+# limn-tailnet is there, tailscale's own refusal is left out: it advises to become the operator, which only one account can be.
+change_serve() {
+    local what=$1 ts=$2 lp=$3 why also rc=0
+    if [[ "$what" == on ]]; then
+        why=$(tailscale serve --bg --https="$ts" "http://127.0.0.1:$lp" 2>&1 > /dev/null) || rc=$?
+    else
+        why=$(tailscale serve --https="$ts" off 2>&1 > /dev/null) || rc=$?
+    fi
+    if [[ $rc -eq 0 ]]; then
+        [[ -z "$why" ]] || printf '%s\n' "$why" >&2 # what tailscale warns about while it does the change
+        return 0
+    fi
+    if [[ -x "$TAILNET_HELPER" ]]; then
+        also=$(sudo -n "$TAILNET_HELPER" "$what" "$ts" "$lp" 2>&1 > /dev/null) && return 0
+        [[ "$why" != *"Access denied"* ]] || why=""
+        why="$why${why:+$'\n'}$also"
+        [[ "$also" == *"limn-tailnet: "* ]] \
+            || why="$why"$'\n'"if sudo refused: an administrator can add this account to the group that may run limn-tailnet (see limn tailnet-setup); once added, log in again before you retry"
+    fi
+    printf '%s\n' "$why" >&2
+    return 1
+}
+
+# cmd_tailnet_setup — prints how an administrator installs limn-tailnet. It changes nothing and needs no root.
+cmd_tailnet_setup() {
+    [[ $# -eq 0 ]] || die "usage: limn tailnet-setup"
+    cat << SETUP
+# Run once per machine (Linux, with a /usr/bin/python3 of 3.10 or newer), as an administrator, with the limn of your own
+# account. The first command installs a program that runs as root: do not paste these lines from somebody else, and do not
+# install a file from another account's home.
+# Every account in the group users can then publish on tailnet ports 18005-18099, without a password, any server it runs:
+# limn-tailnet cannot tell whether it is Limn. To see who that is, also those whose primary group it is:
+#   getent passwd | cut -d: -f1 | xargs groups | grep -w users
+# Name only a group whose accounts you trust - to let fewer accounts do it, put another group after the %.
+sudo install -o root -g root -m 0755 $(printf '%q' "$_HERE/tailnet_helper_service.py") /usr/local/sbin/limn-tailnet
+rule='%users ALL=(root) NOPASSWD: /usr/local/sbin/limn-tailnet'
+echo "\$rule" | sudo visudo -cf - && echo "\$rule" | sudo install -o root -g root -m 0440 /dev/stdin /etc/sudoers.d/limn-tailnet
+
+# To check it, as an account of that group (it changes nothing and prints "usage: limn-tailnet ..."):
+#   sudo -k -n /usr/local/sbin/limn-tailnet
+# To undo it. What is published stays until it is turned off with: sudo tailscale serve --yes --https=<port> off
+#   sudo rm /etc/sudoers.d/limn-tailnet /usr/local/sbin/limn-tailnet
+SETUP
+}
+
 # serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else.
 serve_on() {
     local ts=$1 lp=$2 cur want="http://127.0.0.1:$2"
@@ -961,10 +1047,12 @@ serve_on() {
         say "tailscale serve :$ts → $want (already set)"
     elif [[ -n "$cur" ]]; then
         die "tailnet :$ts is already used by $cur — not overwriting"
-    else
-        tailscale serve --bg --https="$ts" "$want" > /dev/null \
-            || die "tailscale serve failed — check whether this user is the operator (permissions are never changed automatically)"
+    elif change_serve on "$ts" "$lp"; then
         say "tailscale serve :$ts → $want"
+    elif [[ -x "$TAILNET_HELPER" ]]; then
+        die "tailnet :$ts is not open, for the reason above — once that is solved, limn start opens it"
+    else
+        die "tailscale serve failed — if this account may not change it, an administrator can allow it once (limn tailnet-setup), or use --no-serve to run local-only"
     fi
     # Read it back to confirm it's set and not exposed via funnel (see docs/handbook/operations.md §보안 제약).
     local line
@@ -972,17 +1060,22 @@ serve_on() {
     [[ "$(awk '{print $2}' <<< "$line")" == "$want" ]] || die "could not read back the serve entry(:$ts)"
     [[ "$(awk '{print $3}' <<< "$line")" == 0 ]] || die ":$ts is exposed via funnel — check this immediately"
 }
-# serve_off <tailnet port> <local port> — only unserves if it's our own pair.
+# serve_off <tailnet port> <local port> — only unserves if it's our own pair, and not another account's: one published for it, or
+# one without a mark that leads to its server. The operator could take those down too.
 serve_off() {
-    local ts=$1 lp=$2 cur
+    local ts=$1 lp=$2 cur owner
     command -v tailscale > /dev/null 2>&1 || return 0
-    cur=$(ts_proxy_of "$ts")
+    read -r _ cur _ owner <<< "$(ts_map | awk -v p="$ts" '$1 == p { print; exit }')"
     if [[ -z "$cur" ]]; then
         say "tailscale serve :$ts not set"
     elif [[ "$cur" != "http://127.0.0.1:$lp" ]]; then
         warn "tailnet :$ts points at $cur — not this instance's, leaving it alone"
+    elif [[ "$owner" != - && "$owner" != "$(id -u)" ]]; then
+        warn "tailnet :$ts is published for another account (uid $owner) — leaving it alone"
+    elif [[ "$owner" == - ]] && loopback_taken "$lp"; then
+        warn "tailnet :$ts leads to another account's server — leaving it alone (the operator takes it down with: tailscale serve --https=$ts off)"
     else
-        tailscale serve --https="$ts" off > /dev/null || warn "failed to unserve(:$ts)"
+        change_serve off "$ts" "$lp" || warn "failed to unserve(:$ts)"
         [[ -z "$(ts_proxy_of "$ts")" ]] && say "tailscale serve :$ts unset"
     fi
 }
@@ -1097,6 +1190,7 @@ main() {
         status) cmd_status "$@" ;;
         url) cmd_url "$@" ;;
         snippet) cmd_snippet "$@" ;;
+        tailnet-setup) cmd_tailnet_setup "$@" ;;
         doc) cmd_doc "$@" ;;
         remove | rm) cmd_remove "$@" ;;
         run) cmd_run "$@" ;;
