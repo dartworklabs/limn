@@ -1,6 +1,6 @@
 """A drag on words that a macro prints, and a drag on a table in a manuscript split with \\input.
 
-Two ways a pin landed where nobody dragged (docs/handbook/domain.md §되짚기). The words a macro prints stand in its
+Two ways a pin landed where nobody dragged (docs/handbook/domain.md §역변환이 두 경로인 이유). The words a macro prints stand in its
 definition, not on the line that calls it, so the definition took the drag: a preamble line for a name in a sentence, a
 macro file for an equation. And TeX sets a tabularx's X columns when the page is put out, so SyncTeX names the line and
 file it is reading by then: the main file's \\end{document} for a table of another file.
