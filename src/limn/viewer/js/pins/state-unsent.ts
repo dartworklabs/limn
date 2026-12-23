@@ -24,6 +24,9 @@ interface UnsentReply {
 }
 // The replies this page sent and has not had answered, by key: leaving the page frees them.
 const SENDING: Set<string> = new Set();
+// The replies this page sent or gave back, by key and as they were sent. A later list is held against these, so that a
+// reply is recognised whatever became of its stored copy: another tab sent or dropped it, or the browser refuses storage.
+const KNOWN: Map<string, UnsentReply> = new Map();
 
 /** The stored value as an unsent reply, or null for anything else. */
 function unsentReply(stored: unknown): UnsentReply | null {
@@ -60,29 +63,48 @@ function writerLogin() {
   return META?.me?.login || '';
 }
 /** Keep a reply that is about to be sent and answer its key. This page answers for it until it is answered, or until
- * its undo, its request and a margin are over whatever became of the page. */
-function keepReply(reply: Pick<UnsentReply, 'id' | 'text' | 'mentions' | 'flip'>): string {
+ * its undo, its request and a margin are over whatever became of the page. `before` is the key of the reply it is sent
+ * again for: with the same words, an entry later than what that one's page knew is this reply too. */
+function keepReply(reply: Pick<UnsentReply, 'id' | 'text' | 'mentions' | 'flip'>, before?: string): string {
   const at = Date.now(),
     key = at.toString(36) + '-' + Math.random().toString(36).slice(2, 10),
-    thread = findAnyPin(reply.id)?.thread || [];
-  const seen = thread.reduce((last, entry) => Math.max(last, entry.id), 0);
+    thread = findAnyPin(reply.id)?.thread || [],
+    earlier = sentBefore(before, reply.text) ? keptReply(before) : null;
+  const kept: UnsentReply = {
+    ...reply,
+    by: writerLogin(),
+    seen: earlier ? earlier.seen : thread.reduce((last, entry) => Math.max(last, entry.id), 0),
+    at,
+    free: at + NOTICE_MS + NOTICE_HOLD_MAX + 2 * API_WAIT.SAVE,
+  };
   SENDING.add(key);
-  changeUnsent((replies) =>
-    replies.set(key, {
-      ...reply,
-      by: writerLogin(),
-      seen,
-      at,
-      free: at + NOTICE_MS + NOTICE_HOLD_MAX + 2 * API_WAIT.SAVE,
-    }),
-  );
+  KNOWN.set(key, kept);
+  changeUnsent((replies) => replies.set(key, kept));
   return key;
 }
 /** The reply arrived, was taken back or was emptied by its writer: nothing of it is kept. */
 function forgetReply(key: string | undefined) {
   if (!key) return;
   SENDING.delete(key);
+  KNOWN.delete(key);
   changeUnsent((replies) => replies.delete(key));
+}
+/** The reply `key` as this page knows it was sent, else as it is stored, or null. */
+function keptReply(key: string | undefined): UnsentReply | null {
+  return (key && (KNOWN.get(key) || unsentReplies().get(key))) || null;
+}
+/** Take up a stored reply: this page now watches for it in the pin's thread (settledReplies). */
+function holdReply(key: string, reply: UnsentReply) {
+  KNOWN.set(key, reply);
+}
+/** Whether `text` says what the reply `key` said when it was sent. */
+function sentBefore(key: string | undefined, text: string): boolean {
+  const reply = keptReply(key);
+  return !!reply && storedText(reply.text) === storedText(text);
+}
+/** The replies this page called unsent and that are in their pins' threads after all, by key. */
+function settledReplies(): string[] {
+  return [...KNOWN].filter(([key, reply]) => !SENDING.has(key) && replyArrived(reply)).map(([key]) => key);
 }
 /** The reply was not sent and waits for its writer, with the text it has in the box now when that is given. */
 function releaseReply(key: string | undefined, now?: Pick<UnsentReply, 'text' | 'mentions' | 'flip'>) {
@@ -106,12 +128,11 @@ function strandedOn(id: number): { key: string; reply: UnsentReply } | null {
   }
   return null;
 }
-/** A text as the server stores it: trimmed, without control characters other than line breaks and tabs. */
+/** A text as the server stores it (parse_thread_text): trimmed, without control characters other than line breaks and
+ * tabs. */
 function storedText(text: string) {
   return Array.from(text)
-    .filter(
-      (character) => character === '\n' || character === '\t' || !/\p{Cc}/u.test(character) || character >= '\u0080',
-    )
+    .filter((character) => character === '\n' || character === '\t' || !/\p{Cc}/u.test(character))
     .join('')
     .trim();
 }
@@ -135,5 +156,18 @@ window.addEventListener('pagehide', () => {
     }),
   );
 });
-export { forgetReply, keepReply, releaseReply, replyArrived, strandedOn, unsentReplies, writerLogin };
+export {
+  forgetReply,
+  holdReply,
+  keepReply,
+  keptReply,
+  releaseReply,
+  replyArrived,
+  sentBefore,
+  settledReplies,
+  storedText,
+  strandedOn,
+  unsentReplies,
+  writerLogin,
+};
 export type { UnsentReply };

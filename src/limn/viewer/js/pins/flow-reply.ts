@@ -8,6 +8,8 @@
 // answered, this browser keeps the reply (state-unsent.ts): a page closed meanwhile loses nothing, and the next one
 // says what was not sent (flow-unsent.ts).
 import {
+  DOC,
+  DROPPED,
   OPEN_CARDS,
   REPLY,
   setReplyFlip,
@@ -28,20 +30,34 @@ import {
 } from './view-reply.ts';
 import { findElement } from '../platform/dom.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
-import { API_OUT, API_WAIT, api, isApiError } from '../platform/api.ts';
+import { API_OUT, API_WAIT, api, copyText, isApiError } from '../platform/api.ts';
 import { bannerNote, deferred, deferredNote, lineNote, sourceOk } from '../platform/notices.ts';
 import { setSide } from '../layout/flow.ts';
-import { drawPins, loadPins, loadServerPins } from './flow-list.ts';
+import { afterPins, drawPins, loadPins, loadServerPins, serverPinsCurrent } from './flow-list.ts';
+import { openPinFromLink } from './flow-notification.ts';
 import { mentionHints, mentionPreview } from '../composer/input-mentions.ts';
 import { NOTICE_DOT, NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE, NOTICE_PLACE } from '../platform/tables.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { isHuman } from '../app/state-people.ts';
-import { viewerBlocked } from '../documents/state.ts';
+import { isViewer, pdoc, viewerBlocked } from '../documents/state.ts';
 import { offlineNow } from '../documents/flow-connection.ts';
 import { autoGrow } from '../composer/view-text.ts';
 import { markMine } from './state.ts';
-import { forgetReply, keepReply, releaseReply, replyArrived, strandedOn, unsentReplies } from './state-unsent.ts';
+import {
+  forgetReply,
+  holdReply,
+  keepReply,
+  keptReply,
+  releaseReply,
+  replyArrived,
+  sentBefore,
+  settledReplies,
+  storedText,
+  strandedOn,
+  unsentReplies,
+  type UnsentReply,
+} from './state-unsent.ts';
 // The answer to a reply (POST /api/pins/{id}/reply): whether the pin was found, whether the reply reopened it, and its state.
 interface ReplyAnswer {
   ok?: boolean;
@@ -60,35 +76,45 @@ function replyServerNote(id: number, predicted: boolean, data: ReplyAnswer | nul
 const NOT_SENT = '보내지 못했습니다 — 글은 그대로 두었습니다. 연결을 확인하고 다시 보내세요';
 // How long a send that got no answer waits for the pin's thread to say whether it arrived, before it is called unsent.
 const ARRIVAL_WAIT_MS = 3000;
-/** The notice source of a pin's unsent reply: opening its box answers the message (flow-unsent.ts). */
+/** The notice source of a pin's unsent reply: the box that has the reply, or its arrival, answers the message. */
 function unsentSource(id: number) {
   return 'unsent:' + id;
 }
+/** Put a reply that an earlier page could not send in its pin's open box, with its override. The line says it was not
+ * sent only where the server's own list shows it: a stored list cannot tell. */
+function giveBack(replyBox: ReplyBox, stranded: { key: string; reply: UnsentReply }) {
+  const field = replyNote(replyBox),
+    { key, reply } = stranded;
+  holdReply(key, reply);
+  setReplyKept(replyBox, key);
+  setReplyFlip(replyBox, reply.flip);
+  field.value = reply.text;
+  field._mentions = new Set(reply.mentions);
+  autoGrow(field);
+  mentionPreview(field);
+  renderReplyOutcome();
+  if (serverPinsCurrent() && !offlineNow()) replyError(replyBox, translate(NOT_SENT));
+  sourceOk(unsentSource(reply.id));
+}
 /**
- * Focus the existing box, or open one with copied draft hints and a reset override. Without a draft it opens with a
- * reply of this pin that an earlier page could not send, its override, and the line that says so.
+ * Focus the existing box, or open one with copied draft hints and a reset override. One without a draft or words of its
+ * own takes a reply of this pin that an earlier page could not send (giveBack).
  * A badge can host it on the manuscript without opening a folded sheet.
  */
 function openReply(id: number, host?: HTMLElement) {
   if (REPLY && REPLY.id === id) {
-    const field = replyNote(REPLY);
-    if (field) field.focus();
+    const field = replyNote(REPLY),
+      stranded = REPLY.kept || field.value.trim() ? null : strandedOn(id);
+    if (stranded) giveBack(REPLY, stranded);
+    field.focus();
     return;
   }
   if (REPLY) parkReply();
   const pin = findAnyPin(id);
   REPLY_VISITS.set(id, (REPLY_VISITS.get(id) || 0) + 1);
-  sourceOk(unsentSource(id));
-  const parked = REPLY_DRAFT.get('reply:' + id),
-    stranded = parked ? null : strandedOn(id),
-    draft = parked || stranded?.reply;
-  const replyBox: ReplyBox = {
-    id,
-    flip: !!stranded?.reply.flip,
-    toggle: null,
-    el: createReplyBox(pin),
-    kept: parked ? parked.kept : stranded?.key,
-  };
+  const draft = REPLY_DRAFT.get('reply:' + id),
+    stranded = draft ? null : strandedOn(id);
+  const replyBox: ReplyBox = { id, flip: false, toggle: null, el: createReplyBox(pin), kept: draft?.kept };
   setReply(replyBox);
   host?.append(replyBox.el);
   OPEN_CARDS.add(id);
@@ -100,7 +126,7 @@ function openReply(id: number, host?: HTMLElement) {
   autoGrow(field);
   mentionPreview(field);
   renderReplyOutcome();
-  if (stranded) replyError(replyBox, translate(NOT_SENT));
+  if (stranded) giveBack(replyBox, stranded);
   field.focus();
   replyBox.el.scrollIntoView({ block: 'nearest' });
 }
@@ -117,22 +143,26 @@ function closeReply() {
   parkReply();
   drawPins();
 }
-/** Whether the kept reply `key` is in its pin's thread after all: then nothing of it is kept, a box or draft that still
- * has its text unchanged goes, and the status line says it arrived. */
+/** Whether the reply `key` is in its pin's thread after all: then nothing of it is kept, a box or draft that still says
+ * the same goes, one with other words is a draft like any other, and the status line says that the reply arrived. */
 function settleArrived(key: string | undefined): boolean {
-  const reply = key ? unsentReplies().get(key) : undefined;
+  const reply = keptReply(key);
   if (!key || !reply || !replyArrived(reply)) return false;
   forgetReply(key);
   const id = reply.id,
+    sent = storedText(reply.text),
     draft = REPLY_DRAFT.get('reply:' + id);
   if (REPLY?.kept === key) {
-    if (replyNote(REPLY).value.trim() === reply.text) {
+    if (storedText(replyNote(REPLY).value) === sent) {
       REPLY_DRAFT.delete('reply:' + id);
       setReply(null);
       drawPins();
-    } else setReplyKept(REPLY, undefined);
+    } else {
+      setReplyKept(REPLY, undefined);
+      replyError(REPLY, null);
+    }
   } else if (draft?.kept === key) {
-    if (draft.text.trim() === reply.text) REPLY_DRAFT.delete('reply:' + id);
+    if (storedText(draft.text) === sent) REPLY_DRAFT.delete('reply:' + id);
     else REPLY_DRAFT.set('reply:' + id, { text: draft.text, mentions: draft.mentions });
   }
   sourceOk(unsentSource(id));
@@ -141,6 +171,43 @@ function settleArrived(key: string | undefined): boolean {
     literal: true,
   });
   return true;
+}
+// A reply called unsent may still be handled, or be in a list that comes late: every list is asked about it.
+afterPins(() => settledReplies().forEach(settleArrived));
+/** Read the server's list, but wait for it no longer than ARRIVAL_WAIT_MS. */
+async function listSoon() {
+  const soon = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ARRIVAL_WAIT_MS));
+  await Promise.race([loadServerPins(), soon]);
+}
+/** Say that the kept reply `key` was not sent: [답글 열기] opens it in its pin's box. Where no reply can be sent - the pin
+ * is gone, or this account may only look - [글 복사] copies the text and lets the reply go. */
+function offerReply(key: string) {
+  const reply = unsentReplies().get(key) || keptReply(key);
+  if (!reply) return;
+  const { id, text } = reply,
+    pin = findAnyPin(id);
+  holdReply(key, reply);
+  const copy = async () => {
+    if (await copyText(text)) forgetReply(key);
+  };
+  const open = async () => {
+    if (pin) await openPinFromLink(pdoc(pin), id);
+    if (!keptReply(key)) return; // it arrived meanwhile, and the line said so
+    if (pin && DOC === pdoc(pin) && findAnyPin(id)) openReply(id);
+    // The box has words of its own, or could not be opened: the message stays until the reply is given back.
+    if (!(REPLY?.id === id && REPLY.kept) && unsentReplies().has(key)) offerReply(key);
+  };
+  const words = pin
+    ? '보내지 못한 답글이 있습니다 — #{id}'
+    : DROPPED.some((dropped) => dropped.id === id)
+      ? '보내지 못한 답글이 있습니다 — #{id} 핀은 휴지통에 있습니다'
+      : '보내지 못한 답글이 있습니다 — #{id} 핀은 지워졌습니다';
+  lineNote(
+    translateTemplate(words, { id }),
+    NOTICE_KIND.ERR,
+    pin && !isViewer() ? { label: '답글 열기', fn: () => void open() } : { label: '글 복사', fn: () => void copy() },
+    { dot: NOTICE_DOT.SIDE, literal: true, source: unsentSource(id), digest: false },
+  );
 }
 /** Defer a nonblank reply; recover its input only before a newer visit, reporting a late failure on the status line. */
 function sendReply() {
@@ -153,9 +220,8 @@ function sendReply() {
     field.focus();
     return;
   }
-  // Sent once already, unanswered, and in the thread since: the same words are not said twice.
-  const before = replyBox.kept;
-  if (before && unsentReplies().get(before)?.text === text && settleArrived(before)) return;
+  const before = replyBox.kept,
+    again = sentBefore(before, text); // the same words were sent once already, unanswered
   const id = replyBox.id,
     visit = REPLY_VISITS.get(id),
     pin = findAnyPin(id),
@@ -195,7 +261,7 @@ function sendReply() {
   const anchor = replyBox.el.closest('.mark-review')?.getBoundingClientRect();
   REPLY_DRAFT.delete('reply:' + id);
   setReply(null);
-  const kept = keepReply({ id, text, mentions: hints, flip });
+  const kept = keepReply({ id, text, mentions: hints, flip }, before);
   forgetReply(before);
   drawPins(); // the box closes at once; the post waits for its undo
   const section = !pin
@@ -206,38 +272,43 @@ function sendReply() {
         ? 'done'
         : 'open';
   const pendingSend = deferred(
-    async () => {
+    async (leaving) => {
       markMine(id);
+      // Not said twice: the server's list is asked first, unless the page is going and the reply must go now.
+      if (again && !leaving) await listSoon();
+      if (again && settleArrived(kept)) return;
+      let answer: ReplyAnswer | null = null;
       try {
-        const { data } = await api('POST /api/pins/{id}/reply', {
-          id,
-          body,
-          what: '답글',
-          silent: true,
-          keepalive: true,
-          wait: API_WAIT.SAVE,
-        });
-        forgetReply(kept);
-        if (!data.ok) bannerNote(NOTICE_HOST.LIST, translateTemplate('핀 #{id} 이 없습니다', { id }), NOTICE_KIND.ERR);
-        else {
-          const note = replyServerNote(id, reopens, data);
-          if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
-        }
+        answer = (
+          await api('POST /api/pins/{id}/reply', {
+            id,
+            body,
+            what: '답글',
+            silent: true,
+            keepalive: true,
+            wait: API_WAIT.SAVE,
+          })
+        ).data; // null where the answer was cut off
       } catch (error) {
         const err = isApiError(error) ? error : null; // silent above: the box's own line says it, once
-        if (err && err.status)
+        if (err && err.status) {
           back(translate('보내지 못했습니다') + ' — ' + (errText(err.data) || 'HTTP ' + err.status));
-        else {
-          // No answer is no refusal: the pin's thread says whether the reply arrived, also when it says so late.
-          const listed = loadServerPins();
-          const soon = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ARRIVAL_WAIT_MS));
-          if ((await Promise.race([listed, soon])) && settleArrived(kept)) return;
-          back(translate(NOT_SENT));
-          if (await listed) settleArrived(kept);
+          await loadPins();
           return;
         }
       }
+      if (!answer) {
+        // No answer is no refusal: the pin's thread says whether the reply arrived, also when it says so late.
+        await listSoon();
+        if (!settleArrived(kept)) back(translate(NOT_SENT));
+        return;
+      }
+      if (answer.ok) forgetReply(kept);
+      else releaseReply(kept);
+      const note = replyServerNote(id, reopens, answer);
+      if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
       await loadPins();
+      if (!answer.ok) offerReply(kept); // the pin is gone: its reply is not
     },
     () => back(null),
   );
@@ -259,4 +330,4 @@ function sendReply() {
   const undoButton = document.querySelector('[data-act="notice-act"][data-n="' + note.n + '"]');
   if (undoButton instanceof HTMLElement) undoButton.focus({ preventScroll: true });
 }
-export { closeReply, openReply, sendReply, unsentSource };
+export { closeReply, offerReply, openReply, sendReply };

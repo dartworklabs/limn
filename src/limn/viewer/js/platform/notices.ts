@@ -1695,20 +1695,21 @@ $('#trash').addEventListener('close', () => {
 // on [x], or when the page is hidden - and [되돌리기] (cancel) runs undo instead, before anything reaches the server.
 // So an agent never sees a reply or a permanent delete that was taken back. note = the undo drawn for it, which an
 // early commit takes away. Its own bound is the guard: whatever holds or moves its undo, it is sent NOTICE_MS +
-// NOTICE_HOLD_MAX after it was made at the latest. Runs once, cancels once, never both.
+// NOTICE_HOLD_MAX after it was made at the latest. Runs once, cancels once, never both. commit is told whether the page
+// is being left (flushDeferred): what it sends must then go at once.
 const DEFERRED: Set<Deferred> = new Set();
-function deferred(commit: () => void, undo: () => void): Deferred {
+function deferred(commit: (leaving: boolean) => void, undo: () => void): Deferred {
   let done = false;
   const bound = setTimeout(() => send.run(), NOTICE_MS + NOTICE_HOLD_MAX);
   const send: Deferred = {
     note: null,
-    run: () => {
+    run: (leaving = false) => {
       if (done) return;
       done = true;
       clearTimeout(bound);
       DEFERRED.delete(send);
       if (send.note) endNotice(send.note, true);
-      commit();
+      commit(leaving);
     },
     cancel: () => {
       if (done) return;
@@ -1727,7 +1728,7 @@ function deferredNote(send: Deferred, place: string, message: string, options: P
     place,
     message,
     { label: '되돌리기', tip: '보내기 전에 취소합니다', fn: send.cancel },
-    { ...options, life: NOTICE_LIFE.TIMER, gone: send.run },
+    { ...options, life: NOTICE_LIFE.TIMER, gone: () => send.run() },
   );
   send.note = notice;
   return notice;
@@ -1738,7 +1739,7 @@ function changesDeferred() {
   return DEFERRED.size > 0;
 }
 function flushDeferred() {
-  Array.from(DEFERRED).forEach((send) => send.run());
+  Array.from(DEFERRED).forEach((send) => send.run(true));
 }
 window.addEventListener('pagehide', flushDeferred);
 document.addEventListener('visibilitychange', () => {

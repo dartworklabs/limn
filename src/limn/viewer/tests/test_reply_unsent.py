@@ -67,6 +67,25 @@ class UnsentReply(BrowserBase):
     def ignore(_route):
         """The request is never answered."""
 
+    def cut_off(self, route):
+        """The server takes the reply, and the body of its 200 is cut off."""
+        self.answer(route.request)
+        route.fulfill(status=200, content_type="application/json", body="")
+
+    def arrive(self, pid, text=TEXT):
+        """The server handles a request of the page only now: the reply is in the thread."""
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.reply_pin(pid, text, post_authority(store, actor(ALICE), "reply", pid))
+
+    def failed(self, page, pid, text=TEXT):
+        """Send a reply that the server never gets, wait until its box says so, and answer the card's selector. The page's
+        own polling is off, so that a test decides when the next list comes."""
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.on_reply = [self.lose]
+        card = self.send(page, pid, text)
+        page.wait_for_selector(card + " .r-err:not([hidden])")
+        return card
+
     def next_page(self, page, before=FREED):
         """Close `page` and open the viewer again in the same browser, `before` run first."""
         context = page.context
@@ -210,25 +229,6 @@ class UnsentReply(BrowserBase):
         self.assertEqual(page.locator(card + " .reply-box").count(), 0)
         self.assertEqual((self.said(self.other), page.evaluate(STORE)), ([self.TEXT], {}))
 
-    def test_sending_again_what_the_thread_has_meanwhile_says_so_instead(self):
-        """The answer and the list after it are lost, so the text comes back as unsent. A later poll brings the thread
-        with the reply; [보내기] on the same words sends nothing and says the reply arrived."""
-        page = self.open(1)
-        page.evaluate("clearInterval(LIGHT_TIMER)")
-        self.on_reply = [self.lose_answer]
-        card = self.write(page, self.other)
-        page.route("**/api/pins?all=1", lambda route: route.abort("connectionreset"), times=1)
-        page.locator(card + ' [data-act="reply-send"]').click()
-        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
-        page.wait_for_selector(card + " .r-err:not([hidden])")
-        page.evaluate("loadPins()")
-        settle(page)
-        page.locator(card + ' [data-act="reply-send"]').click()
-        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
-        settle(page)
-        self.assertEqual(page.locator(card + " .reply-box").count(), 0)
-        self.assertEqual((self.said(self.other), page.evaluate(STORE)), ([self.TEXT], {}))
-
     def test_a_taken_back_reply_is_not_kept(self):
         """[되돌리기] puts the text back in the box and nothing in the store."""
         page = self.open(1)
@@ -293,3 +293,165 @@ class UnsentReply(BrowserBase):
         self.assertIn("연결이 끊겨 있습니다", note)
         self.assertEqual(page.locator(".nt-note.nk-warn").count(), 1)
         self.assertIn("#%d 답글을 보내 봅니다" % self.other, note)
+
+    def test_a_reply_handled_after_its_box_came_back_is_found_by_the_next_list(self):
+        """The request looked lost and the server handled it later. The next list closes the unchanged box, in which only a
+        line break was added, and says that the reply arrived."""
+        page = self.open(1)
+        card = self.failed(page, self.other)
+        page.locator(card + " textarea.r-text").fill(self.TEXT + "\n ")
+        self.arrive(self.other)
+        page.evaluate("loadPins()")
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual((page.locator(card + " .reply-box").count(), page.evaluate(STORE)), (0, {}))
+
+    def test_a_box_with_other_words_keeps_them_without_the_failure(self):
+        """The first words arrived after all: the box keeps what was written since, and no longer says it was not sent."""
+        page = self.open(1)
+        card = self.failed(page, self.other)
+        page.locator(card + " textarea.r-text").fill("고쳐 쓴 글")
+        self.arrive(self.other)
+        page.evaluate("loadPins()")
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual(page.input_value(card + " textarea.r-text"), "고쳐 쓴 글")
+        self.assertEqual(page.locator(card + " .r-err:not([hidden])").count(), 0)
+
+    def test_a_reply_that_arrives_while_its_second_sending_waits_is_not_sent_twice(self):
+        """[보내기] again, and the first request is handled during the undo: the second one is never made."""
+        page = self.open(1)
+        card = self.failed(page, self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        self.arrive(self.other)
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        settle(page)
+        self.assertEqual((self.said(self.other), page.evaluate(STORE)), ([self.TEXT], {}))
+
+    def test_a_second_sending_goes_at_once_when_the_page_is_left(self):
+        """A page that goes has no time to ask the server first: its request is made before the page is gone."""
+        page = self.open(1)
+        card = self.failed(page, self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        sent = page.evaluate(
+            """()=>{const sent=[],ask=window.fetch;window.fetch=(url,init)=>{sent.push(String(url));return ask(url,init);};
+            window.dispatchEvent(new Event('pagehide'));window.fetch=ask;return sent;}"""
+        )
+        self.assertTrue(any(url.endswith("/reply") for url in sent), sent)
+
+    def test_the_box_knows_its_reply_when_another_tab_let_its_stored_copy_go(self):
+        """The stored copy is gone while the box is open. The box still tells its own reply from a new one."""
+        page = self.open(1)
+        card = self.failed(page, self.other)
+        page.evaluate("localStorage.removeItem('limnUnsentReplies')")
+        self.arrive(self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual(self.said(self.other), [self.TEXT])
+
+    def test_an_answer_whose_body_is_cut_off_is_no_answer(self):
+        """The body of the 200 is lost: the thread says that the reply arrived. When the list is lost too, the text comes
+        back and stays stored."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.on_reply = [self.cut_off]
+        self.send(page, self.other)
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual(page.evaluate(STORE), {})
+        self.on_reply = [self.cut_off]
+        card = self.write(page, self.review)
+        page.route("**/api/pins?all=1", lambda route: route.abort("connectionreset"), times=1)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        page.wait_for_selector(".reply-box .r-err:not([hidden])")
+        self.assertEqual(len(page.evaluate(STORE)), 1)
+
+    def test_a_browser_that_refuses_storage_still_asks_whether_the_reply_arrived(self):
+        """Nothing can be stored: a reply whose answer is lost is still found in the thread."""
+        page = self.open(1)
+        page.evaluate("()=>{Storage.prototype.setItem=()=>{throw new Error('refused')};}")
+        self.on_reply = [self.lose_answer]
+        card = self.send(page, self.other)
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual((page.locator(card + " .reply-box").count(), self.said(self.other)), (0, [self.TEXT]))
+
+    def test_control_characters_the_server_drops_do_not_hide_a_reply(self):
+        """A pasted C1 character is not in the stored reply, and the reply is recognised all the same."""
+        page = self.open(1)
+        self.on_reply = [self.lose_answer]
+        self.send(page, self.other, "식 3의\u0085 부호\u009f 확인")
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual(self.said(self.other), ["식 3의 부호 확인"])
+
+    def test_the_message_gives_the_reply_to_an_open_box_and_waits_for_one_in_use(self):
+        """The pin's box is open. With words of its own it keeps them, and the message stays; empty, it takes the reply."""
+        page = self.open(1)
+        self.on_reply = [self.ignore]
+        self.send(page, self.other)
+        page = self.next_page(page)
+        message = "보내지 못한 답글이 있습니다 — #%d" % self.other
+        self.wait_said(page, message)
+        # A new box would take the reply itself: this one is opened while the store has nothing to give.
+        kept = page.evaluate("localStorage.getItem('limnUnsentReplies')")
+        page.evaluate("localStorage.removeItem('limnUnsentReplies')")
+        card = self.write(page, self.other, "새로 쓰는 글")
+        page.evaluate("kept=>localStorage.setItem('limnUnsentReplies',kept)", kept)
+        self.act(page, message)
+        settle(page)
+        self.assertEqual(page.input_value(card + " textarea.r-text"), "새로 쓰는 글")
+        self.assertEqual(self.line(page), [message])
+        page.locator(card + " textarea.r-text").fill("")
+        self.act(page, message)
+        until(page, "REPLY&&REPLY.el.querySelector('textarea').value===%s" % json.dumps(self.TEXT))
+        self.assertEqual((page.locator(card + " .r-err").inner_text(), self.line(page)), (NOT_SENT, []))
+
+    def test_the_message_goes_when_the_reply_arrives_after_all(self):
+        """The next page said that a reply was not sent, and the server handles it then: the message is replaced."""
+        page = self.open(1)
+        self.on_reply = [self.ignore]
+        self.send(page, self.other)
+        page = self.next_page(page)
+        self.wait_said(page, "보내지 못한 답글이 있습니다 — #%d" % self.other)
+        self.arrive(self.other)
+        page.evaluate("loadPins()")
+        arrived = "#%d 답글은 전해졌습니다" % self.other
+        self.wait_said(page, arrived)
+        self.assertEqual((self.line(page), page.evaluate(STORE)), ([arrived], {}))
+
+    def test_an_account_that_may_only_look_is_given_the_text_to_copy(self):
+        """The writer's role is viewer by the next visit: no box can send the reply, so the message offers its text."""
+        page = self.open(1)
+        self.on_reply = [self.ignore]
+        self.send(page, self.other)
+        page = self.next_page(page, before="")
+        page.evaluate("META.me.role='viewer'")
+        page.evaluate(FREED)
+        message = "보내지 못한 답글이 있습니다 — #%d" % self.other
+        self.wait_said(page, message)
+        self.assertEqual(page.evaluate("LINE[0].act.label"), "글 복사")
+
+    def test_a_reply_to_a_pin_that_went_meanwhile_leaves_its_text(self):
+        """The pin is deleted elsewhere while the undo is up. The server has no pin to reply to, and the text is kept to
+        copy."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        card = self.write(page, self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        store = ps.APP.pin_trash.context().store
+        ps.APP.pin_trash.drop_pin(self.other, post_authority(store, actor(ALICE), "drop", self.other))
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.wait_said(page, "보내지 못한 답글이 있습니다 — #%d 핀은 휴지통에 있습니다" % self.other)
+        self.assertEqual([reply["text"] for reply in page.evaluate("Object.values(%s)" % STORE)], [self.TEXT])
+
+    def test_a_stored_list_does_not_call_a_reply_unsent(self):
+        """Without a connection the page has only a stored list: the box has the text, and no word on its sending."""
+        page = self.open(1)
+        self.on_reply = [self.ignore]
+        self.send(page, self.other)
+        page = self.next_page(page, before="")
+        page.evaluate("setPollFails(2)")
+        page.evaluate(FREED)
+        card = self.card(page, self.other)
+        page.locator(card + ' .acts [data-act="reply-open"]').click()
+        self.assertEqual(page.input_value(card + " textarea.r-text"), self.TEXT)
+        self.assertEqual(page.locator(card + " .r-err:not([hidden])").count(), 0)

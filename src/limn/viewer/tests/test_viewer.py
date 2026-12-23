@@ -4941,7 +4941,10 @@ class FrontendThread(unittest.TestCase):
         self.assertIn('id="c-kind"', HTML)
         send = extract_js_fn("sendReply")
         # one path; the server decides - and silent, as the reply box's own error line says a failed send (one alert)
-        self.assertIn(sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true})"), sq(send))
+        self.assertIn(
+            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,wait:API_WAIT.SAVE,})"),
+            sq(send),
+        )
         self.assertIn(
             sq("body.reopen=replyBox.toggle==='reopen'"), sq(send)
         )  # the one override: [상태 유지] / [다시 열기]
@@ -5128,7 +5131,9 @@ class FrontendReview(unittest.TestCase):
         self.assertIn('class="r-outcome"', body)
         self.assertIn('data-act="reply-flip"', body)
         self.assertIn(
-            sq("const replyBox={id,flip:false,toggle:null,el:createReplyBox(pin)};setReply(replyBox);"),
+            sq(
+                "const replyBox={id,flip:false,toggle:null,el:createReplyBox(pin),kept:draft?.kept};setReply(replyBox);"
+            ),
             sq(extract_js_fn("openReply")),
         )  # through app/state.ts's setter (ADR-0042 D1)
 

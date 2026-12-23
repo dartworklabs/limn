@@ -206,7 +206,7 @@ type GatheredNote = [message: string, kind: string, act: NoticeAct | null | unde
 // A send held back behind its undo (platform/notices.ts deferred()): run sends it now, cancel takes it back unsent; note is its undo.
 interface Deferred {
   note: Notice | null;
-  run: () => void;
+  run: (leaving?: boolean) => void;
   cancel: () => void;
 }
 
