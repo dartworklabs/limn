@@ -25,6 +25,8 @@ IPv4·IPv6 리스너는 바인딩한 주소를 서버 이름으로 쓰며, 듣�
 - `pdftotext`
 - `rsync` (있으면 쓴다)
 
+LaTeX 문서에서 `latexmk`가 없으면 `rsync`를 뺀 도구를 Docker 컨테이너에서 돌릴 수 있다([build-sync.md](build-sync.md) §컨테이너의 TeX).
+
 회귀 테스트는 처리기의 socketpair와 실제 loopback TCP·자식 프로세스를 함께 쓴다. 저장소 루트에서 다음처럼 실행한다. 검사별 도구 요구와 CI 범위는 [verification.md](verification.md)가 정한다.
 
 ```bash
@@ -53,6 +55,7 @@ uv run pytest -q -rs
 | `--port` | 생략하면 loopback의 18300–18399에서 비어 있는 첫 포트를 고른다. 대역이 다 차거나 명시한 포트가 사용 중이면 멈춘다(§포트 충돌 회피 (강제)) |
 | `--max-connections N` | 양의 정수 N을 주면 리스너별 admitted 연결 수를 제한한다. 생략하면 기존 무제한 입장과 worker 시작 실패 처리를 유지한다. 잘못된 값은 argparse가 리스닝 전에 거부하며 기본 숫자나 별도 숫자 최대값은 없다(§선택형 연결 입장 상한) |
 | `--state-dir` | 기본은 `${XDG_DATA_HOME:-~/.local/share}/limn/serve/<slug>`이고 slug에는 원고 경로의 해시가 들어간다. 서로 다른 원고와 worktree의 상태가 섞이지 않게 한다. 상시 인스턴스의 기본 위치는 [instances.md](instances.md)가 정한다 |
+| `--tex` / `--tex-image` | `auto` / Limn의 이미지. LaTeX 도구를 호스트에서 돌릴지 Docker 컨테이너에서 돌릴지와 그 이미지를 정한다. `auto`는 `latexmk`가 PATH에 없을 때만 컨테이너를 쓴다. 상시 인스턴스는 `EXTRA_ARGS`로 준다([build-sync.md](build-sync.md) §컨테이너의 TeX) |
 | `--build-timeout` | `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
 | `--dpi` | 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
 | `--float-envs` | 기본은 `figure,table,algorithm,equation,align,itemize,enumerate,minipage`다. 이 환경 안의 선택은 범위 사다리의 기본 단계를 환경으로 둔다. 목록 항목 위의 선택은 목록이 여기 있어도 그 항목이 기본이다([domain.md](domain.md) §범위 사다리) |
