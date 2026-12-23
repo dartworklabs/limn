@@ -139,7 +139,8 @@ class ModuleBoundary(unittest.TestCase):
         self.assertNotIn("limn.platform.files", self.imported(Path(member_state.__file__)))
         self.assertIn("limn.security.people_store", self.imported(Path(member_state.__file__)))
         self.assertEqual(
-            {n for n in self.imported(Path(files.__file__)) if n.startswith("limn")}, {"limn.platform.effects"}
+            {n for n in self.imported(Path(files.__file__)) if n.startswith("limn")},
+            {"limn.platform.effects", "limn.platform.paragraph_parts", "limn.platform.paragraphs"},
         )
 
     def test_limn_member_writes_people_json_in_the_people_stores_format(self):

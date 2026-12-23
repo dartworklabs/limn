@@ -258,7 +258,7 @@ const PARAGRAPH_WORDS = Object.freeze({
 });
 // The UI words `text` (a key of the English table) as the document on screen says them: about paragraphs instead of
 // lines when its numbers are paragraph numbers.
-function unitWords$1(text) {
+function paragraphWords(text) {
   return (numbersParagraphs(META?.kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
@@ -26937,7 +26937,7 @@ function scopeLabel(owner) {
 }
 // Range-level labels come from the server in Korean ('드래그한 줄', '문단', '환경 table', '환경 table (바깥)').
 function levelLabel(label) {
-  label = unitWords$1(String(label || ''));
+  label = paragraphWords(String(label || ''));
   if (LANG !== UI_LANG.EN) return label;
   const match = /^환경 (.+?)( \(바깥( 2)?\))?$/.exec(label);
   return match
@@ -26985,9 +26985,9 @@ function rungButtons(owner, isEdit) {
             : // a rung may name its own description (a text document's paragraphs, textLevels)
               TIP_TEXT[('tip' in rung && typeof rung.tip === 'string' && rung.tip) || rung.level] || '';
     const label = isEdit && rung.level === 'raw' ? translate('지금 범위') : levelName(rung, rungs),
-      linesText = translateTemplate(unitWords$1('{n}줄'), { n: lineCount });
+      linesText = translateTemplate(paragraphWords('{n}줄'), { n: lineCount });
     return html`<button class="${on ? 'on' : ''}" data-act="level" data-level="${rung.level}" role="radio" aria-checked="${on}" aria-label="${label + ' ' + lineRange(rung.lo, rung.hi) + ' · ' + linesText}" \
-data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(unitWords$1(tip)) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
+data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(paragraphWords(tip)) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
   });
 }
 // A rung's line count: the server's n, else its lo-hi span (a figure rung may come without n).
@@ -27032,9 +27032,9 @@ function rangeCap(owner, isEdit) {
   const named =
     rungs.length < 2 && current && !(isEdit && current.level === 'raw') ? ' · ' + levelName(current, rungs) : '';
   const rangeHtml = isEdit
-    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(unitWords$1('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
+    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(paragraphWords('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
     : html`<span class="rg-v">${range}</span>`;
-  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate(unitWords$1('{n}줄'), { n: owner.hi - owner.lo + 1 })}${named}`;
+  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate(paragraphWords('{n}줄'), { n: owner.hi - owner.lo + 1 })}${named}`;
 }
 const SEGMENT_FADE = 32; // how wide a scrolling segment control's edge fade is at most (composer.css)
 // Scrolls a horizontally overflowing segment control so the selected segment is visible (vertical scroll is left
@@ -29111,7 +29111,7 @@ function suggestFold(
 function suggestDiffHtml(rows) {
   return html`<div class="sg-diff" translate="no">${rows.map((row) =>
     row.k === 'fold'
-      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate(unitWords$1('{n}줄'), { n: row.n })}</span></span>`
+      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</span></span>`
       : html`<span class="rd-line rd-${row.k === 'ctx' ? 'context' : row.k}"><span class="rd-no" aria-hidden="true">${row.n}</span><span class="rd-code">${row.k === 'add' ? '+' : row.k === 'del' ? '-' : ' '}${markHiddenHtml(row.t)}</span></span>`,
   )}</div>`;
 }
@@ -29153,7 +29153,7 @@ function suggestView(pin) {
   const foot =
     rows.length > SUGGEST_FOLD
       ? html`<div class="sg-foot"><button class="btn-sm btn-ghost" data-act="sg-fold" data-key="${key}" aria-expanded="${String(open)}">\
-${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate(unitWords$1('{n}줄'), { n: rows.length })}</button></div>`
+${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: rows.length })}</button></div>`
       : null;
   return html`<div class="sg-view">${suggestWarnLine(pin)}${suggestDiffHtml(suggestFold(rows, open))}${foot}</div>`;
 }
@@ -29373,7 +29373,7 @@ function drawSuggest(
   elements.tg.setAttribute('aria-checked', String(draft.on));
   elements.why.hidden = shown;
   if (!shown && off) {
-    const why = SUGGEST_WHY[off]?.map(unitWords$1);
+    const why = SUGGEST_WHY[off]?.map(paragraphWords);
     elements.why.textContent = translate(why[0]);
     elements.why.dataset.tip = why[1];
   }
@@ -29702,17 +29702,17 @@ function drawExcerpt(owner, box, isEdit, redraw) {
     }; // a character that would hide or reorder the line in its box (platform/hidden-chars.ts)
   const rows = excerptRows(owner.lo, owner.hi, owner.n_lines || owner.hi, !isEdit && SNIP_OPEN).map((row) =>
     row.kind === 'fold'
-      ? html`<div class="xp-fold">… ${translateTemplate(unitWords$1('{n}줄'), { n: row.n })}</div>`
+      ? html`<div class="xp-fold">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</div>`
       : row.kind === 'ctx'
         ? html`<button class="xp-row ctx" data-act="xp-to" data-line="${row.k}" aria-label="${translateTemplate('L{n}까지 넓히기', { n: row.k })}"><span class="ln">${row.k}</span>\
 <span class="tx">${text(row.k)}</span><span class="xp-chip add" aria-hidden="true">${lucideIcon('plus')}</span></button>`
         : html`<div class="xp-row on" data-line="${row.k}"><span class="ln">${row.k}</span><span class="tx">${text(row.k)}</span>\
-${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate(unitWords$1('이 줄 빼기 (L{n})'), { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
+${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate(paragraphWords('이 줄 빼기 (L{n})'), { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
   );
   const hint =
     owner.hi > owner.lo
-      ? translate(unitWords$1('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다'))
-      : translate(unitWords$1('흐린 줄을 누르면 그 줄까지 넓어집니다'));
+      ? translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다'))
+      : translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어집니다'));
   setHtml(box, html`<div class="xp-hint">${hint}</div><div class="xp-list" translate="no">${rows}</div>`);
   if (had) {
     const target = excerptFocusTarget(
@@ -29733,7 +29733,7 @@ ${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="
     $('#c-expand').hidden = bandSize <= 5;
     $('#c-expand').textContent = SNIP_OPEN
       ? translate('원문 접기')
-      : translate('원문 펼치기') + ' · ' + translateTemplate(unitWords$1('{n}줄'), { n: bandSize });
+      : translate('원문 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: bandSize });
   }
 }
 // Sets the owner's lines by hand: first..last, the scope 'lines' and no environment; a figure pick keeps its element
@@ -30560,9 +30560,9 @@ function renderComposer() {
     pageText +
     (scope ? ' · ' + scope : '') +
     ' · ' +
-    translateTemplate(unitWords$1('{n}줄'), { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
+    translateTemplate(paragraphWords('{n}줄'), { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
     ' · ' +
-    translateTemplate(unitWords$1('드래그한 줄 {range}'), { range: lineRange(selection.raw_lo, selection.raw_hi) });
+    translateTemplate(paragraphWords('드래그한 줄 {range}'), { range: lineRange(selection.raw_lo, selection.raw_hi) });
   const locationTag = viaTag(selection),
     tagElement = $('#c-tag');
   tagElement.hidden = !locationTag;
@@ -30587,7 +30587,8 @@ function renderComposer() {
   $('#c-expand').hidden = !over;
   $('#c-expand').textContent = SNIP_OPEN
     ? translate('원문 접기')
-    : translate('원문 펼치기') + (lineCount > 1 ? ' · ' + translateTemplate(unitWords$1('{n}줄'), { n: lineCount }) : '');
+    : translate('원문 펼치기') +
+      (lineCount > 1 ? ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: lineCount }) : '');
   drawExcerpt(selection, $('#c-xp'), false, renderComposer); // the range excerpt (composer/view-excerpt.ts)
   drawComposerQuote(selection);
   renderSuggest(selection); // the [제안 수정] switch and its editor follow the range (composer/flow-suggest.ts)

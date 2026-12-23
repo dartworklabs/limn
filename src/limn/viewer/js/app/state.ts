@@ -62,7 +62,7 @@ const PARAGRAPH_WORDS: Readonly<Record<string, string>> = Object.freeze({
 });
 // The UI words `text` (a key of the English table) as the document on screen says them: about paragraphs instead of
 // lines when its numbers are paragraph numbers.
-function unitWords(text: string) {
+function paragraphWords(text: string) {
   return (numbersParagraphs(META?.kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
@@ -709,7 +709,7 @@ export {
   buildsFromSource,
   hasChangesView,
   numbersParagraphs,
-  unitWords,
+  paragraphWords,
   captureVisit,
   currentVisit,
   imeHeldIn,

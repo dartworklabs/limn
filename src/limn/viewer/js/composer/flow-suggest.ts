@@ -14,7 +14,7 @@ import {
   EDITOR,
   setComposeIntent,
   findAnyPin,
-  unitWords,
+  paragraphWords,
 } from '../app/state.ts';
 import { suggestEdited, SUGGEST_DRAFT, suggestDraft } from './state-suggest.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
@@ -161,7 +161,7 @@ function suggestFold(
 function suggestDiffHtml(rows: { k: string; t: string; n: number }[]): Html {
   return html`<div class="sg-diff" translate="no">${rows.map((row) =>
     row.k === 'fold'
-      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate(unitWords('{n}줄'), { n: row.n })}</span></span>`
+      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</span></span>`
       : html`<span class="rd-line rd-${row.k === 'ctx' ? 'context' : row.k}"><span class="rd-no" aria-hidden="true">${row.n}</span><span class="rd-code">${row.k === 'add' ? '+' : row.k === 'del' ? '-' : ' '}${markHiddenHtml(row.t)}</span></span>`,
   )}</div>`;
 }
@@ -203,7 +203,7 @@ function suggestView(pin: Pin): Html | null {
   const foot =
     rows.length > SUGGEST_FOLD
       ? html`<div class="sg-foot"><button class="btn-sm btn-ghost" data-act="sg-fold" data-key="${key}" aria-expanded="${String(open)}">\
-${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate(unitWords('{n}줄'), { n: rows.length })}</button></div>`
+${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: rows.length })}</button></div>`
       : null;
   return html`<div class="sg-view">${suggestWarnLine(pin)}${suggestDiffHtml(suggestFold(rows, open))}${foot}</div>`;
 }
@@ -431,7 +431,7 @@ function drawSuggest(
   elements.tg.setAttribute('aria-checked', String(draft.on));
   elements.why.hidden = shown;
   if (!shown && off) {
-    const why = SUGGEST_WHY[off]?.map(unitWords);
+    const why = SUGGEST_WHY[off]?.map(paragraphWords);
     elements.why.textContent = translate(why[0]);
     elements.why.dataset.tip = why[1];
   }
