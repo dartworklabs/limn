@@ -261,3 +261,47 @@ def test_two_columns_of_indented_paragraphs_never_mix(passage):
       });
     })()""")
     assert result == [["ABCDEF gh IJKL", "uvwxyz st opqr", None]] * 2
+
+
+def test_a_word_in_another_size_does_not_end_what_an_indent_joins(passage):
+    """A word of code in a font scaled to match, at a line's end or in the middle of a drag, is not a change of size."""
+    result = passage("""(() => {
+      const code = (str, x, y) => ({...run(str, x, y), transform: [10.4, 0, 0, 10.4, x, y]});
+      const p = page(run('ABCDEFGHIJ', 10, 82), run('klm ', 10, 70, false), code('no', 30, 70), run('PQRSTU', 25, 58));
+      return passageChoices(p, [.12, .14, .3, .24], true).text?.quote ?? null;
+    })()""")
+    assert result == "ABCDEFGHIJ klm no PQRS"
+
+
+def test_a_numbered_line_that_ends_or_starts_with_a_superscript_joins(passage):
+    """PDF.js ends the line at a raised citation, so the number after it is a line of its own; and a line that starts
+    with one stands higher than its number. The number is still no text of the drag."""
+    result = passage("""(() => {
+      const raised = (str, x, y, eol) => ({...run(str, x, y + 4, eol), transform: [7, 0, 0, 7, x, y + 4]});
+      const ends = page(run('ABCDEFGHIJ', 30, 82, false), run('1', 22, 82), run('kl', 30, 70, false),
+                        raised('9', 40, 70, true), run('2', 22, 70), run('MNOPQRST', 45, 58, false), run('3', 22, 58));
+      const starts = page(raised('14', 30, 82, false), run('CDEFGHI', 40, 82, false), run('1', 22, 82),
+                          run('kl', 30, 70, false), run('2', 22, 70), run('MNOPQRST', 45, 58, false), run('3', 22, 58));
+      return [ends, starts].map(p => passageChoices(p, [.47, .14, .3, .24], true).text?.quote ?? null);
+    })()""")
+    assert result == ["DEFGHIJ kl9 MNOPQRS", "DEFGHI kl MNOPQRS"]
+
+
+def test_an_end_that_a_formula_took_apart_still_reaches_the_next_paragraph(passage):
+    """Only the two lines at the paragraph's break need the margin. A drag may start in a line that is in two pieces."""
+    result = passage("""(() => {
+      const p = page(run('ABCDEFG', 10, 82, false), run('hij', 70, 82), run('klmnop', 10, 70), run('QRSTUV', 25, 58));
+      return passageChoices(p, [.12, .14, .3, .24], true).text?.quote ?? null;
+    })()""")
+    assert result == "ABCDEFG klmnop QRST"
+
+
+def test_the_next_column_s_numbers_do_not_cut_a_numbered_column(passage):
+    """In two columns the right one's numbers may reach over the end of the left one's lines."""
+    result = passage("""(() => {
+      const row = (str, x, y, n, at) => [run(str, x, y, false), run(String(n), at, y)];
+      const p = page(...row('ABCDEFGH', 10, 82, 1, 2), ...row('IJKLMNOP', 10, 70, 2, 2),
+                     ...row('uvwxyz', 60, 82, 13, 47), ...row('uvwxyz', 60, 70, 14, 47));
+      return passageChoices(p, [.12, .14, .25, .12], true).text?.quote ?? null;
+    })()""")
+    assert result == "ABCDEFGH IJKLMN"

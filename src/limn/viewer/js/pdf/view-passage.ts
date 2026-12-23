@@ -154,10 +154,14 @@ function passageTextAt(page: SearchPage, x: number, y: number) {
 }
 
 // Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
+// PDF.js puts it on a line of its own when the text ends in a superscript, and a text that starts with one stands a
+// little higher.
 function marginNumber(page: SearchPage, index: number) {
   const text = page.lines[index - 1]?.box,
-    { box, plain, t: digits } = page.lines[index] || {};
-  return !!text && !!box && !plain && Math.abs(box.y - text.y) < 1 && box.x1 < text.x0 && /^\d+$/.test(digits.trim());
+    { box, t: digits } = page.lines[index] || {};
+  return (
+    !!text && !!box && Math.abs(box.y - text.y) < text.size * 0.5 && box.x1 < text.x0 && /^\d+$/.test(digits.trim())
+  );
 }
 
 // Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
@@ -180,10 +184,20 @@ function sameMargin(page: SearchPage, one: PassageLine, other: PassageLine) {
   );
 }
 
+// The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
+function textSize(page: SearchPage, { index }: PassageLine) {
+  const letters = new Map<number, number>();
+  for (const part of page.lines[index].parts) {
+    const item = page.items[part.i],
+      size = Math.hypot(item.transform[2], item.transform[3]);
+    letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
+  }
+  return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
+}
+
 // Whether two lines are set in one type size, to a rounding.
 function sameSize(page: SearchPage, one: PassageLine, other: PassageLine) {
-  const sizes = [one, other].map(({ index }) => page.lines[index].box?.size ?? 0);
-  return Math.abs(sizes[0] - sizes[1]) <= 0.1;
+  return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
 }
 
 // PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
@@ -238,16 +252,22 @@ function passageRows(page: SearchPage, lines: (PassageLine | null)[], first: Pas
     right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
   const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
   // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
-  // the column, and the two ends themselves may not share one.
-  if (sameMargin(page, first, last)) {
-    const rows = between.filter((line) => shared.includes(line) || sameMargin(page, line, first));
-    if (
-      rows.every(
-        (line, order) => sameSize(page, line, first) && (!order || neighbouringRows(page, rows[order - 1], line)),
-      )
+  // the column, and the two ends themselves may not share one. The margin numbers of this column, or of the next one,
+  // are not in the text.
+  const oneMargin = sameMargin(page, first, last);
+  const rows = between.filter(
+    (line) =>
+      line === first ||
+      line === last ||
+      ((shared.includes(line) || (oneMargin && sameMargin(page, line, first))) && !marginNumber(page, line.index)),
+  );
+  if (
+    (oneMargin || right > left) &&
+    rows.every(
+      (line, order) => sameSize(page, line, first) && (!order || neighbouringRows(page, rows[order - 1], line)),
     )
-      return rows;
-  }
+  )
+    return rows;
   if (right <= left) return [];
   return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
