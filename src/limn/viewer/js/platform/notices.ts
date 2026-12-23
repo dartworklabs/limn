@@ -406,11 +406,12 @@ function bannerNote(
 // Offers an undo where the action happened (place CHIP, ROW, CARD or TRASH; offerSeen) or, when that place is not on
 // screen, on the status line. options: pin, sec (its list section: 'open', 'review' or 'done') and prev (the pin drawn
 // before it), label (a chip's short text; the whole message is what is read out), life (TIMER: NOTICE_MS, unless given
-// - rule 2, no other press ends it), gone, pending (a chip whose mark comes only with the next list reload:
+// - rule 2, no other press ends it), kind (OK unless given), gone, pending (a chip whose mark comes only with the next list reload:
 // settleChip). act.tip defaults to TIP_TEXT.undo; act.wait = its action sends a request, and the undo stays until that
 // is answered (noticeAct).
 function undoNote(place: string, message: string, act: NoticeAct, options: Partial<Notice>): Notice {
   const action = { tip: TIP_TEXT.undo, ...act },
+    kind = options.kind || NOTICE_KIND.OK,
     life = options.life || NOTICE_LIFE.TIMER;
   if (
     !offerSeen(place, {
@@ -420,7 +421,7 @@ function undoNote(place: string, message: string, act: NoticeAct, options: Parti
     })
   ) {
     // an undo is never gathered (digestHold) and, with no keys, never held back as news (newsDupe)
-    const lined = lineNote(message, NOTICE_KIND.OK, action, { ...options, life, undo: true });
+    const lined = lineNote(message, kind, action, { ...options, life, undo: true });
     if (!lined) throw new Error('an undo on the status line was not said');
     return lined;
   }
@@ -429,7 +430,7 @@ function undoNote(place: string, message: string, act: NoticeAct, options: Parti
     life,
     undo: true,
     msg: translateMessage(message),
-    kind: NOTICE_KIND.OK,
+    kind,
     act: action,
     place,
   });
@@ -1487,8 +1488,9 @@ function drawOffers(focus?: HTMLElement | null) {
 
 // Chips on marks, after marks() drew them: on the pin's mark, kept on its page. A chip whose mark is not drawn (another
 // document, a failed reload) moves to the status line - unless it waits for its first reload (pending) - and so does
-// one that would sit under the select mode's bar (chipsClearOfBar).
-function drawChips() {
+// one that would sit under the select mode's bar (chipsClearOfBar). focus = what noticeFocus() saw before the redraw, for
+// a caller that took the chips off the page with what they stood on.
+function drawChips(focus?: HTMLElement | null) {
   NOTICES.forEach((notice) => {
     if (notice.place !== NOTICE_PLACE.CHIP) return;
     if (notice.anchor) {
@@ -1505,13 +1507,15 @@ function drawChips() {
     const anchor =
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
-      findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement);
+      findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement) ||
+      // a Markdown or text document marks its lines, and the pin's number badge stands in the gutter beside them
+      findMaybe(document, '#md .md-badges:has(>.md-badge[data-pin="' + notice.pin + '"])', HTMLElement);
     if (!anchor) {
       if (!notice.pending) offerToLine(notice);
       return;
     }
     const focused = noticeFocus(),
-      element = noticeElement(notice, 'nt-chip', anchor.classList.contains('mark'));
+      element = noticeElement(notice, 'nt-chip', !anchor.classList.contains('pv'));
     if (element.parentNode !== anchor) anchor.appendChild(element);
     element.style.left = '';
     element.style.right = '';
@@ -1520,17 +1524,20 @@ function drawChips() {
     noticeRefocus(focused);
   });
   chipsClearOfBar();
+  noticeRefocus(focus || null);
 }
 // Keeps a chip where it can be pressed: inside its page, inside what the PDF area shows, and clear of a panel laid over
 // the PDF area (the unfolded foldable's overlay panel while composing). Where the room is narrower than the chip its
 // words give way (ellipsis, .nt-t) - never its [되돌리기] - then it moves left until it fits. A page verdict line's
 // chip stands in the line's row (notices.css), which already keeps out of all of that (sizePageLines): nothing to move.
+// On the first lines of a Markdown document there is no room over the badge: the chip stands under it.
 function chipInRoom(chip: HTMLElement, anchor: HTMLElement) {
   chip.style.translate = '';
   if (anchor.classList.contains('pv')) return;
+  chip.classList.toggle('nt-under', anchor.classList.contains('md-badges') && anchor.offsetTop < chip.offsetHeight);
   const scroller = $('#left'),
     panel = $('#right'),
-    box = (anchor.closest('.pg') || anchor).getBoundingClientRect(),
+    box = (anchor.closest('.pg,#md') || anchor).getBoundingClientRect(),
     scrollerRect = scroller.getBoundingClientRect();
   let right = Math.min(box.right, scrollerRect.left + scroller.clientWidth) - 4;
   const left = Math.max(box.left, scrollerRect.left) + 4,
@@ -1698,20 +1705,21 @@ $('#trash').addEventListener('close', () => {
 // on [x], or when the page is hidden - and [되돌리기] (cancel) runs undo instead, before anything reaches the server.
 // So an agent never sees a reply or a permanent delete that was taken back. note = the undo drawn for it, which an
 // early commit takes away. Its own bound is the guard: whatever holds or moves its undo, it is sent NOTICE_MS +
-// NOTICE_HOLD_MAX after it was made at the latest. Runs once, cancels once, never both.
+// NOTICE_HOLD_MAX after it was made at the latest. Runs once, cancels once, never both. commit is told whether the page
+// is being left (flushDeferred): what it sends must then go at once.
 const DEFERRED: Set<Deferred> = new Set();
-function deferred(commit: () => void, undo: () => void): Deferred {
+function deferred(commit: (leaving: boolean) => void, undo: () => void): Deferred {
   let done = false;
   const bound = setTimeout(() => send.run(), NOTICE_MS + NOTICE_HOLD_MAX);
   const send: Deferred = {
     note: null,
-    run: () => {
+    run: (leaving = false) => {
       if (done) return;
       done = true;
       clearTimeout(bound);
       DEFERRED.delete(send);
       if (send.note) endNotice(send.note, true);
-      commit();
+      commit(leaving);
     },
     cancel: () => {
       if (done) return;
@@ -1730,7 +1738,7 @@ function deferredNote(send: Deferred, place: string, message: string, options: P
     place,
     message,
     { label: '되돌리기', tip: '보내기 전에 취소합니다', fn: send.cancel },
-    { ...options, life: NOTICE_LIFE.TIMER, gone: send.run },
+    { ...options, life: NOTICE_LIFE.TIMER, gone: () => send.run() },
   );
   send.note = notice;
   return notice;
@@ -1741,7 +1749,7 @@ function changesDeferred() {
   return DEFERRED.size > 0;
 }
 function flushDeferred() {
-  Array.from(DEFERRED).forEach((send) => send.run());
+  Array.from(DEFERRED).forEach((send) => send.run(true));
 }
 window.addEventListener('pagehide', flushDeferred);
 document.addEventListener('visibilitychange', () => {
@@ -1790,6 +1798,7 @@ export {
   noticeClose,
   noticeFocus,
   noticeIcon,
+  noticeRefocus,
   noticeSeen,
   offersIn,
   placeChips,

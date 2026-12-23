@@ -288,6 +288,7 @@ import { renderReplyOutcome, replyNote } from './pins/view-reply.ts';
 import { reviewAt, openMarkReview, dismissMarkReview } from './pins/view-mark-review.ts';
 import { showInlineChange, toggleCardChange } from './pins/flow-inline-change.ts';
 import { closeReply, openReply, sendReply } from './pins/flow-reply.ts';
+import { offerUnsentReplies } from './pins/flow-unsent.ts';
 import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip } from './pins/flow-edit.ts';
 import { setComposerPins, setComposerQueue, setComposerVerdict, setPinFields } from './composer/state-seams.ts';
 import { setPinVerdicts } from './pins/state-seams.ts';
@@ -1631,5 +1632,6 @@ async function boot() {
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
   if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
 boot();

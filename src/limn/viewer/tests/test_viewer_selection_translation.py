@@ -737,6 +737,7 @@ class OfflineSelectionTranslation(LiveBase):
 
         tab.drag((60 / 612, 166 / 792, 425 / 612, 200 / 792))
         self.assertEqual(tab.composer()["quote"], "")
+        expect(box).to_be_visible()
         expect(box.get_by_role("button", name=OPEN_TRANSLATION, exact=True)).to_be_hidden()
 
     def test_pdf_tap_over_words_does_not_offer_offline_translation(self):

@@ -1,7 +1,7 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 import { paintPassages, quotedPassage } from './view-passages.ts';
 import { locateSourceLines, movedLines, sourceIndex, type ReadingLines } from './rules-location.ts';
-import { lineNote } from '../platform/notices.ts';
+import { drawChips, lineNote, noticeFocus } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { revealDiagramSource } from './view-diagrams.ts';
 import { lineMarks } from './state-seams.ts';
@@ -89,6 +89,7 @@ function pinPassage(pin: Pin, leaves: HTMLElement[]) {
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
+  const focused = noticeFocus(); // on a save's undo: it leaves the page with its badge, and the focus with it
   column.querySelectorAll('.md-badges').forEach((element: Element) => element.remove());
   column.querySelectorAll('.md-pin').forEach((element: Element) => element.classList.remove('md-pin', 'rv', 'st'));
   const pins = PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC))
@@ -155,6 +156,7 @@ function drawPinMarks() {
   }
   paintPassages('limn-md-open', open);
   paintPassages('limn-md-review', review, 1);
+  drawChips(focused); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
