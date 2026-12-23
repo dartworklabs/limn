@@ -23,7 +23,7 @@ class Written:
 @dataclass(frozen=True)
 class Fixed:
     """Something between the characters that an edit must leave alone - a tab, a line break, a field, a picture, a
-    footnote's mark, a tracked change - with the text it reads as."""
+    footnote's mark, an equation, a tracked change - with the text it reads as."""
 
     text: str = ""
 
@@ -74,6 +74,7 @@ class XmlParagraph:
     runs: list[Run] = field(default_factory=list)
     properties: tuple[int, int] | None = None  # the bytes of Word's paragraph properties element
     breaks_section: bool = False  # Word keeps a section's page settings in its last paragraph
+    open_end: bool = False  # a field or a tracked change goes on behind it
 
     @property
     def text(self) -> str:

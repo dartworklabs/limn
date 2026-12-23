@@ -27,6 +27,7 @@ from limn.paragraph_edit.edit_values import (
 from limn.paragraph_edit.wording_parse import NotOneParagraph, wording
 from limn.platform import hwp_text
 from limn.platform.ole import Ole
+from limn.platform.paragraph_parts import Unreadable
 from limn.platform.paragraphs import read_paragraphs
 
 from helpers_office import Footnote, Para, Table, TextBox, docx, hwp, hwpx, hwpx_paragraph
@@ -173,6 +174,9 @@ def hwp_with(shapes, text="가나다라마", ranges=()):
     return ole({"FileHeader": head.ljust(256, b"\0"), "BodyText/Section0": body})
 
 
+MARK = 2 << 24 | 77  # a highlight with a colour
+
+
 def shapes_of(raw):
     """The character shapes of the first paragraph, checked against the count in its header."""
     header, *rest = section(raw)
@@ -204,20 +208,20 @@ def test_the_words_that_stay_keep_their_character_shapes(text, want):
 def test_a_changed_hwp_paragraph_drops_its_lines_and_keeps_the_rest_of_its_header():
     """Lines laid out for the old text would be drawn over each other; the paragraph's look and number stay."""
     new, _ = changed(
-        "a.hwp", hwp_with([(0, 1)], ranges=[(1, 3, 77), (4, 5, 78)]), SetWording(1, "가나다라마", "가나라마")
+        "a.hwp", hwp_with([(0, 1)], ranges=[(1, 3, MARK), (4, 5, MARK + 1)]), SetWording(1, "가나다라마", "가나라마")
     )
     header, *rest = section(new)
     length, control, shape, style, split, _, ranges, lines, number = struct.unpack_from("<IIHBBHHHI", header[2])
     assert (length, control, shape, style, split, ranges, lines, number) == (5 | 1 << 31, 0, 7, 3, 1, 2, 0, 99)
     assert [tag for tag, _, _ in rest] == [67, 68, 70]
-    assert list(struct.iter_unpack("<3I", rest[-1][2])) == [(1, 2, 77), (3, 4, 78)]
+    assert list(struct.iter_unpack("<3I", rest[-1][2])) == [(1, 2, MARK), (3, 4, MARK + 1)]
 
 
 def test_a_range_that_begins_or_ends_in_replaced_words_covers_the_new_ones():
     """Marked text stays marked up to the end of what took its place."""
-    raw = hwp_with([(0, 1)], ranges=[(0, 3, 77), (2, 5, 78)])
+    raw = hwp_with([(0, 1)], ranges=[(0, 3, MARK), (2, 5, MARK + 1)])
     new, _ = changed("a.hwp", raw, SetWording(1, "가나다라마", "가X마"))
-    assert list(struct.iter_unpack("<3I", section(new)[-1][2])) == [(0, 2, 77), (1, 3, 78)]
+    assert list(struct.iter_unpack("<3I", section(new)[-1][2])) == [(0, 2, MARK), (1, 3, MARK + 1)]
 
 
 def test_a_hwp_paragraph_without_a_character_has_no_text_record():
@@ -485,6 +489,211 @@ def test_words_are_changed_around_a_tab_and_a_picture_and_never_across_them(suff
     assert isinstance(made, tuple) is possible, made
     if isinstance(made, tuple):
         assert texts("a" + suffix, made[0]) == [text]
+
+
+def hwp_field(name):
+    """The units of a .hwp text that begin a field of this kind."""
+    return "\3%s\0\0\0\0\3" % name.encode()[::-1].decode("utf-16-le")
+
+
+HWP_END = "\4\0\0\0\0\0\0\4"
+
+
+def hwpx_field(kind):
+    """The XML that begins a field of this kind between two texts of a .hwpx run."""
+    return '</hp:t><hp:ctrl><hp:fieldBegin id="1" type="%s"/></hp:ctrl><hp:t>' % kind
+
+
+HWPX_END = '</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="1"/></hp:ctrl><hp:t>'
+
+
+def in_hwpx(*texts):
+    """A .hwpx file with one paragraph for each text, which may hold XML."""
+    form = '<hp:p id="1"><hp:run charPrIDRef="0"><hp:t>%s</hp:t></hp:run></hp:p>'
+    return hwpx_body("".join(form % text for text in texts))
+
+
+def in_word(*bodies):
+    """A .docx file with one paragraph for each body; {글} stands for a run that reads 글."""
+    made = "".join("<w:p>%s</w:p>" % body for body in bodies)
+    return word_body(made.replace("{", "<w:r><w:t>").replace("}", "</w:t></w:r>"))
+
+
+WORD_FIELD = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>X</w:instrText></w:r>'
+WORD_FIELD += '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+WORD_END = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+GUARDED = {
+    "field.hwp": hwp_with([(0, 1)], "앞" + hwp_field("%clk") + "안" + HWP_END + "뒤"),
+    "deletion.hwp": hwp_with([(0, 1)], "앞" + hwp_field("%%*d") + "안" + HWP_END + "뒤"),
+    "field.hwpx": in_hwpx("앞" + hwpx_field("CLICK_HERE") + "안" + HWPX_END + "뒤"),
+    "deletion.hwpx": in_hwpx('앞<hp:deleteBegin Id="1" TcId="1"/>안<hp:deleteEnd Id="1" TcId="1"/>뒤'),
+    "insertion.hwpx": in_hwpx('앞<hp:insertBegin Id="1" TcId="1"/>안<hp:insertEnd Id="1" TcId="1"/>뒤'),
+    "field.docx": in_word("{앞}" + WORD_FIELD + "{안}" + WORD_END + "{뒤}"),
+    "insertion.docx": in_word('{앞}<w:ins w:id="1" w:author="A">{안}</w:ins>{뒤}'),
+}
+
+
+@pytest.mark.parametrize("name", GUARDED)
+@pytest.mark.parametrize(
+    ("text", "possible"),
+    [
+        ("글앞안뒤", True),
+        ("앞글안뒤", True),
+        ("앞안글뒤", True),
+        ("앞안뒤글", True),
+        ("X안X", False),
+        ("X안뒤", True),
+        ("앞X뒤", False),
+        ("앞뒤", False),
+        ("앞안안뒤", True),
+    ],
+)
+def test_the_words_of_a_field_or_a_tracked_change_are_never_changed(name, text, possible):
+    """They are computed, or stand for a decision that is still open. The words around them can be changed."""
+    raw = GUARDED[name]
+    made = edited(name, raw, SetWording(1, "앞안뒤", text))
+    assert isinstance(made, tuple) is possible, made
+    if isinstance(made, tuple):
+        assert texts(name, made[0]) == [text]
+        again = edited(name, made[0], SetWording(1, text, text.replace("안", "X")))
+        assert isinstance(again, CannotChange), "the new words went into the field"
+
+
+@pytest.mark.parametrize("name", GUARDED)
+def test_a_paragraph_with_a_field_or_a_tracked_change_is_not_deleted(name):
+    """The change would go with it, and with it the choice to accept or reject it."""
+    raw, _ = changed(name, GUARDED[name], InsertParagraph(1, "끝"))
+    assert texts(name, raw) == ["앞안뒤", "끝"]
+    assert isinstance(edited(name, raw, DeleteParagraph(1, "앞안뒤")), CannotChange)
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("a.hwp", hwp_with([(0, 1)], "앞" + hwp_field("%hlk") + "안" + HWP_END + "뒤")),
+        ("a.hwpx", in_hwpx("앞" + hwpx_field("HYPERLINK") + "안" + HWPX_END + "뒤")),
+    ],
+)
+def test_the_words_of_a_link_can_be_changed(name, raw):
+    """The author wrote them; where the link leads is kept elsewhere."""
+    new, _ = changed(name, raw, SetWording(1, "앞안뒤", "앞밖뒤"))
+    assert texts(name, new) == ["앞밖뒤"]
+
+
+def test_a_hwp_field_at_the_beginning_stays_behind_new_words():
+    """There is no character before it that says where they go."""
+    raw = hwp_with([(0, 1)], hwp_field("%clk") + "안" + HWP_END)
+    new, _ = changed("a.hwp", raw, SetWording(1, "안", "글안"))
+    assert section(new)[1][2].decode("utf-16-le") == "글" + hwp_field("%clk") + "안" + HWP_END + "\r"
+
+
+OVER = {
+    "a.hwp": hwp(["하나" + hwp_field("%clk"), "둘", HWP_END + "셋", "넷"]),
+    "a.hwpx": in_hwpx("하나" + hwpx_field("CLICK_HERE"), "둘", HWPX_END + "셋", "넷"),
+    "b.hwpx": in_hwpx('하나<hp:deleteBegin Id="1" TcId="1"/>', "둘", '<hp:deleteEnd Id="1" TcId="1"/>셋', "넷"),
+    "a.docx": in_word("{하나}" + WORD_FIELD, "{둘}", WORD_END + "{셋}", "{넷}"),
+}
+
+
+@pytest.mark.parametrize("name", OVER)
+@pytest.mark.parametrize(
+    ("edit", "possible"),
+    [
+        (SetWording(1, "하나", "한 나"), True),
+        (SetWording(1, "하나", "하나 더"), True),
+        (InsertParagraph(1, "새 글"), False),
+        (SetWording(2, "둘", "두"), False),
+        (SetWording(2, "둘", "둘 더"), False),
+        (InsertParagraph(2, "새 글"), False),
+        (DeleteParagraph(2, "둘"), False),
+        (DeleteParagraph(3, "셋"), False),
+        (SetWording(3, "셋", "셋 더"), True),
+        (InsertParagraph(3, "새 글"), True),
+        (DeleteParagraph(4, "넷"), True),
+    ],
+)
+def test_a_field_or_a_tracked_change_can_run_over_paragraphs(name, edit, possible):
+    """A paragraph in the middle of one names it nowhere itself."""
+    assert isinstance(made := edited(name, OVER[name], edit), tuple) is possible, made
+
+
+def test_a_hwp_field_left_open_guards_what_follows():
+    """Real files close a field in its paragraph; one that does not is no reason to write into it."""
+    raw = hwp_with([(0, 1)], "앞" + hwp_field("%clk") + "안")
+    for edit in (InsertParagraph(1, "새 글"), SetWording(1, "앞안", "앞안글"), SetWording(1, "앞안", "앞")):
+        assert isinstance(edited("a.hwp", raw, edit), CannotChange)
+    assert texts("a.hwp", changed("a.hwp", raw, SetWording(1, "앞안", "글안"))[0]) == ["글안"]
+
+
+def test_a_marked_range_of_an_unknown_kind_is_left_alone():
+    """Only a highlight is known to be nothing but a colour."""
+    raw = hwp_with([(0, 1)], ranges=[(1, 3, 5 << 24)])
+    for text in ("가X다라마", "가나X라마", "가나 다라마", "가 나다라마"):
+        assert isinstance(edited("a.hwp", raw, SetWording(1, "가나다라마", text)), CannotChange), text
+    for text in ("X나다라마", "가나다X마", "가나다 라마"):
+        new, _ = changed("a.hwp", raw, SetWording(1, "가나다라마", text))
+        ((low, high, _),) = struct.iter_unpack("<3I", section(new)[-1][2])
+        assert text[low:high] == "나다", text
+    more, _ = changed("a.hwp", raw, InsertParagraph(1, "끝"))
+    assert isinstance(edited("a.hwp", more, DeleteParagraph(1, "가나다라마")), CannotChange)
+
+
+MATH = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'
+
+
+@pytest.mark.parametrize(("text", "possible"), [("앞글뒤", True), ("앞", True), ("X", False)])
+def test_an_equation_in_word_stays_between_the_words_around_it(text, possible):
+    """It is not in the text the caller sees, so words that take the place of both sides would move it."""
+    assert isinstance(edited("a.docx", in_word("{앞}" + MATH + "{뒤}"), SetWording(1, "앞뒤", text)), tuple) is possible
+
+
+def test_a_paragraph_that_keeps_two_tables_apart_is_not_deleted():
+    """Word would join them into one."""
+    table = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+    raw = word_body("%s\n<w:p><w:r><w:t>글</w:t></w:r></w:p> %s<w:p/>" % (table, table))
+    assert isinstance(edited("a.docx", raw, DeleteParagraph(2, "글")), CannotChange)
+    changed(
+        "a.docx",
+        word_body("%s<w:p/><w:p><w:r><w:t>글</w:t></w:r></w:p>%s<w:p/>" % (table, table)),
+        DeleteParagraph(3, "글"),
+    )
+
+
+def test_the_only_paragraph_of_a_content_control_is_not_deleted():
+    """Word calls an empty one damaged."""
+    form = "<w:sdt><w:sdtPr/><w:sdtContent>%s</w:sdtContent></w:sdt><w:p/>"
+    one, two = "<w:p><w:r><w:t>글</w:t></w:r></w:p>", "<w:p><w:r><w:t>글</w:t></w:r></w:p><w:p/>"
+    assert isinstance(edited("a.docx", word_body(form % one), DeleteParagraph(1, "글")), CannotChange)
+    changed("a.docx", word_body(form % two), DeleteParagraph(1, "글"))
+    changed("a.docx", word_body(form % ("<w:p/>" + one)), DeleteParagraph(2, "글"))
+
+
+def test_a_new_word_paragraph_does_not_begin_a_page():
+    """The heading before it does; its other properties are taken over."""
+    raw = word_body('<w:p><w:pPr><w:pageBreakBefore/><w:jc w:val="right"/></w:pPr><w:r><w:t>글</w:t></w:r></w:p>')
+    new, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
+    main = parts(new)["word/document.xml"][2].decode()
+    assert (main.count("<w:pageBreakBefore/>"), main.count('<w:jc w:val="right"/>')) == (1, 2)
+
+
+def test_the_comment_and_the_names_of_a_zipped_document_stay():
+    """A name without the mark for UTF-8 is read as another alphabet and must not be written so."""
+    out = BytesIO()
+    with (
+        zipfile.ZipFile(BytesIO(docx("글", extra={"word/media/NAME.png": b"x"}))) as old,
+        zipfile.ZipFile(out, "w") as copy,
+    ):
+        copy.comment = b"note"
+        for info in old.infolist():
+            copy.writestr(info, old.read(info))
+    raw = out.getvalue()
+    utf8 = raw.replace(b"NAME", "그".encode() + b"x")
+    new, _ = changed("a.docx", utf8, SetWording(1, "글", "새 글"))
+    with zipfile.ZipFile(BytesIO(new)) as archive:
+        assert archive.comment == b"note"
+        assert archive.read("word/media/그x.png") == b"x"
+    with pytest.raises(Unreadable, match="name"):
+        edited("a.docx", raw.replace(b"NAME", b"\xb1\xd7xx"), SetWording(1, "글", "새 글"))
 
 
 def test_a_result_that_differs_anywhere_else_is_never_given_out(monkeypatch):

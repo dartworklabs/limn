@@ -9,6 +9,9 @@ from limn.platform.zip_parts import Package, past, walk
 
 SECTION_RE = re.compile(r"Contents/section(\d{1,5})\.xml")
 SPACES = ("tab", "lineBreak", "nbSpace", "fwSpace")
+TRACKED = {"insertBegin": 1, "deleteBegin": 1, "insertEnd": -1, "deleteEnd": -1}
+# Fields whose text the author wrote. The text of any other field is computed or has a meaning of its own.
+AUTHORS_FIELDS = ("HYPERLINK", "BOOKMARK", "MEMO")
 
 
 def read_hwpx(raw: bytes) -> list[Paragraph]:
@@ -51,7 +54,10 @@ class _Section:
         self._open: list[XmlParagraph] = []
         self._cells: list[Row | None] = []  # for each open table cell, its row of paragraphs
         self._boxes: list[int] = []  # for each open paragraph, the boxes of its last control
-        self._words: str | None = None  # the characters gathered since the last tag inside a text element
+        self._words: list[str] | None = None  # the characters gathered since the last tag inside a text element
+        self._arriving: Meter = Meter()  # stops text that is too long before it is put together
+        self._tracked: int = 0  # tracked changes open here; they and fields can run over many paragraphs
+        self._fields: list[bool] = []  # for each open field, whether its text is not the author's
         self._from: int = 0
         self._text_tag: int = 0
 
@@ -67,6 +73,7 @@ class _Section:
         if not self._open or not own:
             return
         held = self._open[-1]
+        self._guard(own, values)
         if own == "run" and parent == "p":
             held.runs.append(Run(at, past(self._part, at), prefix))
         elif parent == "run" and own not in ("t", "ctrl") or parent == "ctrl":
@@ -84,6 +91,18 @@ class _Section:
             self._sublist(parent, held)
         elif own == "cellAddr" and parent == "tc" and (row := self._cells[-1]) is not None:
             row.part = Cell(_number(values.get("rowAddr")), _number(values.get("colAddr")))
+
+    def _guard(self, own: str, values: Mapping[str, str]) -> None:
+        """Note where a field or a tracked change begins or ends."""
+        self._tracked = max(0, self._tracked + TRACKED.get(own, 0))
+        if own == "fieldBegin":
+            self._fields.append(values.get("type") not in AUTHORS_FIELDS)
+        elif own == "fieldEnd" and self._fields:
+            self._fields.pop()
+
+    def _guarded(self) -> bool:
+        """Whether text here belongs to a field or a tracked change."""
+        return self._tracked > 0 or any(self._fields)
 
     def _sublist(self, parent: str, held: XmlParagraph) -> None:
         """Begin a row of paragraphs in the control the walk is in."""
@@ -119,6 +138,7 @@ class _Section:
             paragraph = self._open.pop()
             self._boxes.pop()
             paragraph.close, paragraph.end = at, past(self._part, at)
+            paragraph.open_end = self._guarded()
         elif own == "subList" and self._open:
             self._rows.pop()
         elif own == "tc" and self._open:
@@ -128,19 +148,23 @@ class _Section:
 
     def _begin(self, at: int) -> None:
         """Gather characters from just past the tag at `at`."""
-        self._words, self._from = "", past(self._part, at)
+        self._words, self._from = [], past(self._part, at)
 
     def _flush(self, at: int) -> None:
         """Keep the characters gathered up to the tag at `at`."""
         if self._words is not None and self._open:
-            if self._from <= at:
-                self._open[-1].atoms.append(Written(self._words, self._from, at, self._text_tag))
+            held, words = self._open[-1], "".join(self._words)
+            if self._guarded():
+                held.atoms.append(Fixed(words))
+            elif self._from <= at:
+                held.atoms.append(Written(words, self._from, at, self._text_tag))
             self._words = None
 
     def characters(self, text: str, _at: int) -> None:
         """Gather text that stands directly in a text element."""
         if self._words is not None:
-            self._words += text
+            self._arriving.add_text(text)
+            self._words.append(text)
 
 
 def _number(value: str | None) -> int:

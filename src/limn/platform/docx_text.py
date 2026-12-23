@@ -2,7 +2,7 @@
 and text boxes where they are anchored, then the footnotes and the endnotes.
 
 A page header or footer lies in a part of its own and is not read. Text of a tracked deletion does not count; text of a
-tracked insertion does, and an edit leaves it alone, as it does the result of a field.
+tracked insertion does, and an edit leaves it alone, as it does the result of a field. An equation reads as nothing.
 """
 
 import posixpath
@@ -20,6 +20,17 @@ COMPATIBILITY = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 SKIPPED = ("del", "moveFrom", "rt")  # what stands in these is not printed as the paragraph's text
 LOCKED = ("ins", "moveTo", "fldSimple")
 QUIET = ("rPr", "lastRenderedPageBreak", "softHyphen")  # children of a run that print nothing and hold no place
+HOLDERS = (
+    "p",
+    "r",
+    "hyperlink",
+    "ins",
+    "moveTo",
+    "smartTag",
+    "customXml",
+    "sdtContent",
+    "fldSimple",
+)  # of what is printed
 NOTE_PARTS = ("footnotes", "endnotes")
 
 
@@ -118,7 +129,8 @@ class _Part:
         self._skipped: int = 0  # open elements whose content is not read
         self._locked: int = 0  # open elements whose text is read but not edited
         self._fields: int = 0  # complex fields open here; one can run over many paragraphs
-        self._words: str | None = None
+        self._words: list[str] | None = None
+        self._arriving: Meter = Meter()  # stops text that is too long before it is put together
         self._text_tag: int = 0
         self._spaced: bool = False
 
@@ -131,7 +143,11 @@ class _Part:
             if self._open and parent != "rPr":
                 self._open[-1].atoms.append(Fixed())
             self._skipped += 1
-        if self._skipped or not own:
+        if self._skipped:
+            return
+        if not own:
+            if self._open and parent in HOLDERS:
+                self._open[-1].atoms.append(Fixed())  # an equation, or a drawing in more than one form
             return
         if own in LOCKED:
             self._locked += 1
@@ -177,6 +193,10 @@ class _Part:
         self.paragraphs.append(paragraph)
         self._open.append(paragraph)
 
+    def _guarded(self) -> bool:
+        """Whether text here belongs to a field or a tracked change."""
+        return self._locked > 0 or self._fields > 0
+
     def _inside(self, own: str, parent: str, prefix: str, values: Mapping[str, str], at: int) -> None:
         """Note an element inside the innermost paragraph."""
         held = self._open[-1]
@@ -193,7 +213,7 @@ class _Part:
         elif own == "pPr" and parent == "p":
             held.properties = (at, at)
         elif parent == "r" and own == "t":
-            self._words, self._text_tag = "", at
+            self._words, self._text_tag = [], at
             self._spaced = values.get("space") == "preserve"
         elif parent == "r" and own not in QUIET:
             if own == "fldChar":
@@ -213,6 +233,7 @@ class _Part:
         elif own == "p":
             paragraph = self._open.pop()
             paragraph.close, paragraph.end = at, past(self._part, at)
+            paragraph.open_end = self._guarded()
         elif own in ("tc", "txbxContent", "footnote", "endnote") and len(self._rows) > 1:
             self._rows.pop()
         elif own == "tbl" and self._tables:
@@ -225,10 +246,10 @@ class _Part:
         held = self._open[-1]
         parent = self._path[-1] if self._path else ""
         if own == "t" and self._words is not None:
-            fixed = self._locked > 0 or self._fields > 0
+            fixed, words = self._guarded(), "".join(self._words)
             start = past(self._part, self._text_tag)
-            written = Written(self._words, start, max(start, at), self._text_tag, self._spaced)
-            held.atoms.append(Fixed(self._words) if fixed or at < start else written)
+            written = Written(words, start, max(start, at), self._text_tag, self._spaced)
+            held.atoms.append(Fixed(words) if fixed or at < start else written)
             self._words = None
         elif own == "color" and parent == "rPr" and self._path[-2:-1] == ["r"]:
             held.runs[-1].colour = (held.runs[-1].colour or (at, at))[0], past(self._part, at)
@@ -240,7 +261,8 @@ class _Part:
     def characters(self, text: str, _at: int) -> None:
         """Gather text that stands in a text element."""
         if self._words is not None and not self._skipped:
-            self._words += text
+            self._arriving.add_text(text)
+            self._words.append(text)
 
 
 def _reads_as(own: str, values: Mapping[str, str]) -> str:
@@ -252,7 +274,8 @@ def _reads_as(own: str, values: Mapping[str, str]) -> str:
     if own == "sym":
         code = values.get("char", "")
         try:
-            return chr(int(code, 16)) if len(code) == 4 else ""
+            sign = int(code, 16) if len(code) == 4 else 0xD800
         except ValueError:
             return ""
+        return "" if 0xD800 <= sign < 0xE000 else chr(sign)
     return ""

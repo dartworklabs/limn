@@ -4,6 +4,7 @@ A part that declares a document type is refused, so no entity can grow and nothi
 walk reports byte offsets, because an editor changes a paragraph by its bytes and leaves all others as they are.
 """
 
+import copy
 import io
 import lzma
 import re
@@ -18,6 +19,7 @@ from limn.platform.paragraph_parts import Meter, Unreadable
 
 DEPTH_LIMIT = 1024  # open elements; a table level takes about ten
 ENTRY_LIMIT = 100_000
+EVENT_LIMIT = 6_000_000  # tags and stretches of text in one part; a full one of INFLATED_LIMIT has about half
 COPY_LIMIT = 1024 * 1024 * 1024  # what a copy may unpack to, with the pictures
 # What zipfile raises for a damaged file, depending on which byte is wrong.
 DAMAGE = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, struct.error, EOFError, OSError, RuntimeError, ValueError)
@@ -47,10 +49,11 @@ class Package:
 
     def rewritten(self, changed: Mapping[str, bytes]) -> bytes:
         """The document with the entries in changed in place of its own and every other as it is. Raises Unreadable when
-        an entry is damaged or all of them unpack to more than COPY_LIMIT."""
+        an entry is damaged or cannot keep its name, or all of them unpack to more than COPY_LIMIT."""
         out = io.BytesIO()
         left = COPY_LIMIT
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as copy:
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+            target.comment = self.archive.comment
             for info in self.archive.infolist():
                 data = changed.get(info.filename)
                 if data is None:
@@ -58,8 +61,9 @@ class Package:
                 left -= len(data)
                 if left < 0:
                     raise Unreadable("the document unpacks to more than %d MiB" % (COPY_LIMIT >> 20))
+                named = _named(info)
                 try:
-                    copy.writestr(info, data)
+                    target.writestr(named, data)
                 except DAMAGE as error:
                     raise Unreadable("the file is damaged: %s cannot be copied" % info.filename) from error
         return out.getvalue()
@@ -77,6 +81,19 @@ class Package:
                 return entry.read(most)
         except DAMAGE as error:
             raise Unreadable("the file is damaged: %s does not unpack" % name) from error
+
+
+def _named(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
+    """The entry to write so that its name keeps its bytes. Python writes a name beyond ASCII as UTF-8, and reads one
+    not marked as UTF-8 as code page 437: such a name is taken back to its bytes, which are UTF-8 or refused."""
+    if info.filename.isascii() or info.flag_bits & 0x800:
+        return info
+    out = copy.copy(info)
+    try:
+        out.filename = info.filename.encode("cp437").decode("utf-8")
+    except UnicodeError as error:
+        raise Unreadable("the file cannot be copied: the name of an entry is not UTF-8") from error
+    return out
 
 
 class Walker(Protocol):
@@ -105,11 +122,11 @@ def _split(name: str) -> tuple[str, str, str]:
 
 def walk(part: bytes, walker: Walker) -> None:
     """Report the elements of the UTF-8 XML in part to walker. Raises Unreadable for XML that is damaged, declares a
-    document type, nests past DEPTH_LIMIT or is in another encoding."""
+    document type, nests past DEPTH_LIMIT, has more than EVENT_LIMIT tags or is in another encoding."""
     parser = expat.ParserCreate(namespace_separator="\n")
     parser.namespace_prefixes = True
     parser.buffer_text = False
-    depth = 0
+    depth = events = 0
     fresh = -1  # the offset of the start tag just reported, when nothing came after it
 
     def declared(_version: str, encoding: str | None, _alone: int) -> None:
@@ -121,9 +138,17 @@ def walk(part: bytes, walker: Walker) -> None:
         """Refuse a document type declaration."""
         raise Unreadable("the document's XML declares a document type")
 
+    def counted() -> None:
+        """Count one tag or stretch of text."""
+        nonlocal events
+        events += 1
+        if events > EVENT_LIMIT:
+            raise Unreadable("the document's XML has more than %d parts" % EVENT_LIMIT)
+
     def opened(name: str, values: dict[str, str]) -> None:
         """Report a start tag."""
         nonlocal depth, fresh
+        counted()
         depth += 1
         if depth > DEPTH_LIMIT:
             raise Unreadable("the document's XML nests too deep")
@@ -144,6 +169,7 @@ def walk(part: bytes, walker: Walker) -> None:
     def characters(text: str) -> None:
         """Report characters."""
         nonlocal fresh
+        counted()
         fresh = -1
         walker.characters(text, at())
 

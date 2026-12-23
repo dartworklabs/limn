@@ -17,8 +17,14 @@ from limn.platform.xml_paragraphs import Fixed, Written, XmlParagraph
 _NAME = re.compile(rb"<(?!/)(?:[^\s/>:]+:)?([^\s/>]+)")
 _LINES = re.compile(rb"<((?:[^\s/<>:]+:)?linesegarray)\b[^>]*>")
 _TRACKED = re.compile(rb"<(?:[^\s/>:]+:)?(?:ins|del|moveFrom|moveTo|pPrChange|sectPr)\b")
+_PAGE_BREAK = re.compile(rb"""<(?:[^\s/>:]+:)?pageBreakBefore(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*/>""")
+_TABLE_ENDS = re.compile(rb"</(?:[^\s/>:]+:)?tbl\s*>\s*\Z")
+_TABLE_BEGINS = re.compile(rb"\s*<(?:[^\s/>:]+:)?tbl[\s>]")
+_CONTENT_BEGINS = re.compile(rb"<(?:[^\s/>:]+:)?sdtContent\s*>\s*\Z")
+_CONTENT_ENDS = re.compile(rb"\s*</(?:[^\s/>:]+:)?sdtContent\s*>")
 _BREAKS = re.compile(rb"""\b(id|pageBreak|columnBreak|merged)\s*=\s*(?:"[^"]*"|'[^']*')""")
 BETWEEN = "a table, a picture, a note, a field, a tab or a line break lies within the changed words"
+INSIDE = "it lies in a field or a tracked change, which would take the change with it"
 HOLDS_MORE = "the paragraph holds more than text (%s), which would go with it"
 
 Change = tuple[int, int, bytes]  # the bytes from start to end of the part give way to these
@@ -70,12 +76,13 @@ class WordForm:
         return ("<%sr>" % name).encode() + style + self.text(name, text) + ("</%sr>" % name).encode()
 
     def paragraph(self, part: bytes, like: XmlParagraph, text: str) -> bytes | CannotChange:
-        """A paragraph that reads text and looks as `like`."""
+        """A paragraph that reads text and looks as `like`, without its page break."""
         properties = part[slice(*like.properties)] if like.properties else b""
         if _TRACKED.search(properties):
             return CannotChange(Reason("the paragraph before it ends a section or carries a tracked change"))
         name = _prefix(like.prefix)
         run = self.run(part, like, text) if text else b""
+        properties = _PAGE_BREAK.sub(b"", properties)
         return ("<%sp>" % name).encode() + properties + run + ("</%sp>" % name).encode()
 
 
@@ -100,6 +107,8 @@ def set_wording(
     if not chosen:
         if splice.start < len(paragraph.text):
             return CannotChange(Reason(BETWEEN))
+        if paragraph.open_end:
+            return CannotChange(Reason(INSIDE))
         changes.append(_behind_all(form, part, paragraph, splice.text))
     for number, (atom, first) in enumerate(chosen):
         low, high = max(splice.start - first, 0), min(splice.end - first, len(atom.text))
@@ -115,6 +124,8 @@ def insert_paragraph(form: HwpxForm | WordForm, part: bytes, like: XmlParagraph,
     """The part with a new paragraph behind `like`."""
     if form is WORD and _in_box(like):
         return CannotChange(Reason("Word keeps the text of a text box twice: change it in Word"))
+    if like.open_end:
+        return CannotChange(Reason(INSIDE))
     new = form.paragraph(part, like, text)
     if isinstance(new, CannotChange):
         return new
@@ -129,6 +140,8 @@ def delete_paragraph(
     follows it there."""
     if form is WORD and _in_box(paragraph):
         return CannotChange(Reason("Word keeps the text of a text box twice: change it in Word"))
+    if paragraph.open_end:
+        return CannotChange(Reason(INSIDE))
     inside = part[paragraph.inner : max(paragraph.inner, paragraph.close)]
     if form is WORD:
         properties = part[slice(*paragraph.properties)] if paragraph.properties else b""
@@ -139,6 +152,11 @@ def delete_paragraph(
         between = part[before.end : paragraph.start] if before is not None else b""
         if last and between.strip():
             return CannotChange(Reason("Word needs a paragraph behind the table before it"))
+        ahead, behind = part[max(0, paragraph.start - 200) : paragraph.start], part[paragraph.end : paragraph.end + 200]
+        if _TABLE_ENDS.search(ahead) and _TABLE_BEGINS.match(behind):
+            return CannotChange(Reason("it keeps the tables before and behind it apart"))
+        if _CONTENT_BEGINS.search(ahead) and _CONTENT_ENDS.match(behind):
+            return CannotChange(Reason("it is the only paragraph of a content control: set its text to ''"))
     if any(isinstance(atom, Fixed) and not atom.text for atom in paragraph.atoms):
         return CannotChange(Reason(HOLDS_MORE % "a picture, a table, a note, a field or a break"))
     names: list[bytes] = _NAME.findall(inside)

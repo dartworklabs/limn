@@ -26,6 +26,10 @@ SHAPES, LINES, RANGES = 68, 69, 70  # the records of a paragraph besides its tex
 OWN = (PARA_TEXT, SHAPES, LINES, RANGES)
 LAST_OF_ROW = 0x80000000  # the bit of the header's length that marks the last paragraph of a row
 END_MARK = 13
+HIGHLIGHT = 2  # the kind of a marked range that only colours the text; a tracked change can be another
+FIELD_BEGINS, FIELD_ENDS = 3, 4
+AUTHORS_FIELDS = (b"%hlk", b"%bmk", b"%%me")  # links, bookmarks and memos: their text is the author's own
+INSIDE = "it lies in a field or a tracked change, which would take the change with it"
 CONTROL_BETWEEN = "a table, a picture, a note or a field lies within the changed words"
 
 
@@ -54,10 +58,12 @@ class HwpBody:
         """Change the characters of the section's paragraph `index` (from 0)."""
         found = self._paragraph(index)
         units = list(units_of(b"".join(r.data for r in self._own(found) if r.tag == PARA_TEXT)))
-        cut = _cut(units, splice)
+        cut = _cut(units, splice, self._fields_before(found.first))
         if isinstance(cut, CannotChange):
             return cut
         start, end = cut
+        if any(low < max(end, start + 1) and high > start for low, high in self._marked(found)):
+            return CannotChange(Reason(INSIDE))
         fresh = list(units_of(splice.text.encode("utf-16-le")))
         units = [*units[:start], *fresh, *units[end:]] if units else [*fresh, END_MARK]
         if units == [END_MARK]:
@@ -67,9 +73,11 @@ class HwpBody:
         self._drop_lines(found.first)
         return None
 
-    def insert(self, index: int, text: str) -> None:
+    def insert(self, index: int, text: str) -> CannotChange | None:
         """Put a paragraph that reads text behind paragraph `index` and everything in it."""
         found = self._paragraph(index)
+        if any(self._fields_before(found.own)):
+            return CannotChange(Reason(INSIDE))
         header = self._records[found.first]
         shapes = [pair for r in self._own(found) if r.tag == SHAPES for pair in struct.iter_unpack("<II", _pairs(r))]
         units = [*units_of(text.encode("utf-16-le")), END_MARK] if text else []
@@ -87,6 +95,7 @@ class HwpBody:
         self._patch(found.first, 0, "<I", length & ~LAST_OF_ROW)
         self._count(found.first, 1)
         self._drop_lines(found.first)
+        return None
 
     def delete(self, index: int, before: int | None) -> CannotChange | None:
         """Take paragraph `index` out. before is the paragraph in front of it in the same row, None for the first."""
@@ -95,6 +104,8 @@ class HwpBody:
         text = [unit for r in inside if r.tag == PARA_TEXT for unit in _starts(units_of(r.data))]
         if any(u < 32 and u not in (*INLINE, END_MARK) for u in text):
             return CannotChange(Reason("a table, a picture, a note or a page setting is anchored in the paragraph"))
+        if any(self._fields_before(found.first)) or self._marked(found):
+            return CannotChange(Reason(INSIDE))
         (length,) = struct.unpack_from("<I", inside[0].data)
         if length & LAST_OF_ROW and before is not None:
             above = self._headers[before]
@@ -128,6 +139,24 @@ class HwpBody:
     def _own(self, found: _Paragraph) -> Sequence[Record]:
         """The paragraph's text, shapes, lines and ranges."""
         return self._records[found.first + 1 : found.own]
+
+    def _fields_before(self, end: int) -> list[bool]:
+        """The fields open in front of record `end`, each with whether its text is not the author's."""
+        fields: list[bool] = []
+        for record in self._records[:end]:
+            if record.tag == PARA_TEXT:
+                units = units_of(record.data)
+                at = 0
+                while at < len(units):
+                    _pass(units, at, fields)
+                    at += width(units[at])
+        return fields
+
+    def _marked(self, found: _Paragraph) -> list[tuple[int, int]]:
+        """The units of the paragraph that a marked range other than a highlight covers."""
+        ranges = [r.data[: len(r.data) // 12 * 12] for r in self._own(found) if r.tag == RANGES]
+        marks = [mark for data in ranges for mark in struct.iter_unpack("<3I", data)]
+        return [(low, high) for low, high, tag in marks if tag >> 24 != HIGHLIGHT]
 
     def _patch(self, index: int, at: int, form: str, value: int) -> None:
         """Write one number into a record."""
@@ -222,11 +251,24 @@ def _starts(units: Sequence[int]) -> list[int]:
     return out
 
 
-def _cut(units: Sequence[int], splice: Splice) -> tuple[int, int] | CannotChange:
-    """The units that the splice's characters are, or why they cannot be replaced."""
+def _pass(units: Sequence[int], at: int, fields: list[bool]) -> None:
+    """Take the character or control at `at` into account for the fields open behind it."""
+    if units[at] == FIELD_BEGINS:
+        name = struct.pack("<%dH" % len(units[at + 1 : at + 3]), *units[at + 1 : at + 3])[::-1]
+        fields.append(name not in AUTHORS_FIELDS)
+    elif units[at] == FIELD_ENDS and fields:
+        fields.pop()
+
+
+def _cut(units: Sequence[int], splice: Splice, fields: list[bool]) -> tuple[int, int] | CannotChange:
+    """The units that the splice's characters are, or why they cannot be replaced. fields are those open in front of
+    the paragraph."""
     places: list[tuple[int, int, bool]] = []  # for each character of the text: its units, and whether it is a letter
+    guarded: dict[int, bool] = {}  # for each unit a character or control begins with, whether a field holds it
     at = 0
     while at < len(units):
+        guarded[at] = any(fields)
+        _pass(units, at, fields)
         step = width(units[at])
         if units[at] >= 32:
             pair = 0xD800 <= units[at] < 0xDC00 and at + 1 < len(units) and 0xDC00 <= units[at + 1] < 0xE000
@@ -241,15 +283,21 @@ def _cut(units: Sequence[int], splice: Splice) -> tuple[int, int] | CannotChange
         return CannotChange(Reason("a tab, a line break or a fixed space lies within the changed words"))
     if any(left[1] != right[0] for left, right in zip(chosen, chosen[1:], strict=False)):
         return CannotChange(Reason(CONTROL_BETWEEN))
+    if any(guarded[place[0]] for place in chosen):
+        return CannotChange(Reason(INSIDE))
     if chosen:
         return chosen[0][0], chosen[-1][1]
     if splice.start:
         place = places[splice.start - 1][1]
+        while guarded.get(place) and units[place] == FIELD_ENDS:  # new words behind a field stay out of it
+            place += width(FIELD_ENDS)
     elif places:
         place = places[0][0]
+        while guarded.get(place) and place >= 8 and units[place - 8] == FIELD_BEGINS and place - 8 in guarded:
+            place -= width(FIELD_BEGINS)
     else:
         place = max(0, len(units) - 1)  # behind the controls, before the mark that ends the paragraph
-    return place, place
+    return CannotChange(Reason(INSIDE)) if guarded.get(place) else (place, place)
 
 
 def _moved(place: int, start: int, end: int, fresh: int, within: int) -> int:

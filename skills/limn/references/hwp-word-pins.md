@@ -29,7 +29,8 @@ Exit status 1 means that nothing was changed; the message says why.
 | `the paragraph reads otherwise now` | Somebody edited it, or the number moved. Look again with `show` and find the paragraph the pin means |
 | `a word processor has the file open` | Ask the user to close it there. Do not delete the lock file |
 | `the file changed meanwhile` | Start over from `show` |
-| It holds a table, a picture, a note, a field, a tracked change; a text box in Word | Do not work around it. Reply with the wording you propose and leave the pin open for a person |
+| `the file is read-only` | Ask the user. Do not change the file's permissions |
+| It holds a table, a picture, a note, a field, a tracked change; `it lies in a field or a tracked change`; a text box in Word | Do not work around it. Reply with the wording you propose and leave the pin open for a person |
 
 Hancom Office leaves no sign that it has a file open. When the user may have the document open in it, ask them to close it first, or their next save overwrites your edit.
 

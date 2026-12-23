@@ -213,7 +213,7 @@ class _Section:
         self._rows: dict[int, _Scope] = {0: _Scope(None)}
         self._controls: dict[int, _Control] = {}  # by the level of the paragraph that holds them
         self._places: list[Place] = []
-        self._texts: list[str] = []
+        self._texts: list[list[str]] = []  # the pieces of each paragraph's text
         self.headers: list[int] = []  # where each paragraph's header record begins
         self._current: dict[int, int] = {}  # by level, the paragraph the next text record belongs to
 
@@ -232,7 +232,7 @@ class _Section:
                 self._listing(level, raw)
             elif tag in (SHAPE, TABLE) and (held := self._holder(level)) is not None:
                 held.described = True
-        return [Paragraph(text, place) for text, place in zip(self._texts, self._places, strict=True)]
+        return [Paragraph("".join(text), place) for text, place in zip(self._texts, self._places, strict=True)]
 
     def _holder(self, level: int) -> _Control | None:
         """The open control a record on `level` belongs to: that of the nearest paragraph above."""
@@ -258,7 +258,7 @@ class _Section:
         self._controls[level] = _Control(place)
         self._current[level] = len(self._places)
         self._places.append(place)
-        self._texts.append("")
+        self._texts.append([])
 
     def _text(self, level: int, text: str) -> None:
         """Give the paragraph open on `level` its text."""
@@ -266,7 +266,7 @@ class _Section:
         if at is None:
             raise Unreadable("the file is damaged: text without a paragraph")
         self._meter.add_text(text)
-        self._texts[at] += text
+        self._texts[at].append(text)
 
     def _listing(self, level: int, raw: bytes) -> None:
         """Open the row of paragraphs a list header announces on its own level."""

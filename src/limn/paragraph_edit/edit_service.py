@@ -1,6 +1,7 @@
 """One change to a document file on disk: nobody else's work is lost, and the file is whole at every moment."""
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import os
@@ -21,6 +22,7 @@ from limn.paragraph_edit.edit_values import (
     Refusal,
 )
 
+NAME_BYTES = 150  # of the document's name in that of a copy; a file name holds 255
 KEPT = 20  # the copies kept of one document
 
 
@@ -62,6 +64,8 @@ def change_file(path: Path, edit: Edit) -> Outcome:
     for mark in (*("~$" + document.name[cut:] for cut in range(3)), ".~lock.%s#" % document.name):
         if (beside := document.with_name(mark)).is_file():
             return OpenElsewhere(beside)
+    if not os.access(document, os.W_OK):
+        raise PermissionError(errno.EACCES, "the file is read-only", str(document))
     folder = copies_folder(document)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _alone(folder):
@@ -90,7 +94,9 @@ def _alone(folder: Path) -> Generator[None]:
 def _keep(folder: Path, name: str, raw: bytes) -> Path:
     """Keep raw as the newest copy and drop the oldest ones."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    copy = folder / ("%s-%s" % (stamp, name))
+    stem, suffix = os.path.splitext(name)
+    short = os.fsencode(stem)[:NAME_BYTES].decode("utf-8", "ignore")
+    copy = folder / ("%s-%s%s" % (stamp, short, suffix))
     with copy.open("xb") as out:
         os.fchmod(out.fileno(), 0o600)
         out.write(raw)

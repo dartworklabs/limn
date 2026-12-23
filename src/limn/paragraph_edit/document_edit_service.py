@@ -176,7 +176,7 @@ def _hwp(raw: bytes, before: list[Paragraph], edit: Edit) -> bytes | CannotChang
         case SetWording(was=was, text=text):
             refused = body.set(index - first, differing_middle(was, text))
         case InsertParagraph(text=text):
-            body.insert(index - first, text)
+            refused = body.insert(index - first, text)
         case DeleteParagraph():
             above = _neighbour(before, index, -1)
             refused = body.delete(index - first, None if above is None else above - first)

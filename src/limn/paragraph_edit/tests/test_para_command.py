@@ -167,6 +167,24 @@ def test_a_link_to_the_document_stays_a_link(document, para, tmp_path):
     assert link.is_symlink() and texts(document)[0] == "일"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any file")
+def test_a_read_only_document_is_left_alone(document, para, tmp_path):
+    """Replacing the file would pass over the protection, which the folder's permissions allow."""
+    document.chmod(0o440)
+    status, _, why = para("set", document, 2, "--was", "둘", "--text", "x")
+    assert status == 1 and "read-only" in why
+    assert texts(document)[1] == "둘" and copies(tmp_path) == []
+
+
+def test_a_document_with_the_longest_name_is_kept_too(document, para, tmp_path):
+    """The copy's name has a time in front, and a file name holds 255 bytes."""
+    long = document.with_name("a" + "가" * 83 + ".hwp")
+    document.rename(long)
+    assert para("set", long, 2, "--was", "둘", "--text", "x")[0] == 0
+    (copy,) = copies(tmp_path)
+    assert copy.name.endswith("가.hwp") and texts(copy)[1] == "둘"
+
+
 @pytest.mark.parametrize("name", ["없는.hwp", "글.txt", "손상.docx"])
 def test_a_file_that_is_no_readable_document_is_one_line_and_status_one(tmp_path, para, name):
     """Never a traceback."""
