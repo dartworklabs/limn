@@ -2,7 +2,7 @@
 // goes out behind an undo, and the page that sent it may be closed, or may get no answer, before anyone learns whether
 // it arrived. Its text stays in localStorage meanwhile, so that a page opened later can say what was not sent and give
 // it back. Only the browser it was written in has it, and only the login that wrote it is shown it.
-import { META, findAnyPin } from '../app/state.ts';
+import { DROPPED, META, findAnyPin } from '../app/state.ts';
 import { API_WAIT } from '../platform/api.ts';
 import { NOTICE_HOLD_MAX, NOTICE_MS } from '../platform/notices.ts';
 import { isRecord } from '../platform/tables.ts';
@@ -37,8 +37,11 @@ function unsentReply(stored: unknown): UnsentReply | null {
   const logins = Array.isArray(mentions) ? mentions.filter((login): login is string => typeof login === 'string') : [];
   return { id, text, mentions: logins, flip: flip === true, by, seen, at, free };
 }
-/** Every reply kept in this browser, by key. A browser that refuses storage keeps none. */
+// The replies in place of the stored ones, once this browser refused to store them: they last as long as the page.
+let UNSTORED: ReadonlyMap<string, UnsentReply> | null = null;
+/** Every reply kept in this browser, by key; one that refuses storage keeps those of this page. */
 function unsentReplies(): Map<string, UnsentReply> {
+  if (UNSTORED) return new Map(UNSTORED);
   const replies = new Map<string, UnsentReply>();
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(UNSENT_KEY) || '{}');
@@ -56,7 +59,10 @@ function changeUnsent(change: (replies: Map<string, UnsentReply>) => void) {
   try {
     if (replies.size) localStorage.setItem(UNSENT_KEY, JSON.stringify(Object.fromEntries(replies)));
     else localStorage.removeItem(UNSENT_KEY);
-  } catch (error) {}
+    UNSTORED = null;
+  } catch (error) {
+    UNSTORED = replies;
+  }
 }
 /** The login the server records this person's replies under, or '' before the first meta. */
 function writerLogin() {
@@ -102,9 +108,11 @@ function sentBefore(key: string | undefined, text: string): boolean {
   const reply = keptReply(key);
   return !!reply && storedText(reply.text) === storedText(text);
 }
-/** The replies this page called unsent and that are in their pins' threads after all, by key. */
+/** This person's replies that this page called unsent and that are in their pins' threads after all, by key. */
 function settledReplies(): string[] {
-  return [...KNOWN].filter(([key, reply]) => !SENDING.has(key) && replyArrived(reply)).map(([key]) => key);
+  return [...KNOWN]
+    .filter(([key, reply]) => !SENDING.has(key) && reply.by === writerLogin() && replyArrived(reply))
+    .map(([key]) => key);
 }
 /** The reply was not sent and waits for its writer, with the text it has in the box now when that is given. */
 function releaseReply(key: string | undefined, now?: Pick<UnsentReply, 'text' | 'mentions' | 'flip'>) {
@@ -120,9 +128,10 @@ function strandedReply(key: string): UnsentReply | null {
   const reply = unsentReplies().get(key);
   return reply && reply.by === writerLogin() && reply.free <= Date.now() ? reply : null;
 }
-/** The oldest stranded reply of a pin with its key, or null. */
-function strandedOn(id: number): { key: string; reply: UnsentReply } | null {
-  for (const key of unsentReplies().keys()) {
+/** The stranded reply `asked` of a pin, else its oldest one, with its key, or null. */
+function strandedOn(id: number, asked?: string): { key: string; reply: UnsentReply } | null {
+  const keys = [...unsentReplies().keys()];
+  for (const key of asked ? [asked, ...keys] : keys) {
     const reply = strandedReply(key);
     if (reply?.id === id && !replyArrived(reply)) return { key, reply };
   }
@@ -137,9 +146,10 @@ function storedText(text: string) {
     .trim();
 }
 /** Whether the pin's thread, as last read, has this reply: an entry of the writer's with its text, later than the last
- * one its page knew. */
+ * one its page knew. A pin in the Trash still has its thread. */
 function replyArrived(reply: UnsentReply): boolean {
-  return (findAnyPin(reply.id)?.thread || []).some(
+  const pin = findAnyPin(reply.id) || DROPPED.find((dropped) => dropped.id === reply.id);
+  return (pin?.thread || []).some(
     (entry) =>
       entry.id > reply.seen && entry.by.login === reply.by && storedText(entry.text || '') === storedText(reply.text),
   );

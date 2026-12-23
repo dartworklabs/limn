@@ -33556,8 +33556,11 @@ function unsentReply(stored) {
   const logins = Array.isArray(mentions) ? mentions.filter((login) => typeof login === 'string') : [];
   return { id, text, mentions: logins, flip: flip === true, by, seen, at, free };
 }
-/** Every reply kept in this browser, by key. A browser that refuses storage keeps none. */
+// The replies in place of the stored ones, once this browser refused to store them: they last as long as the page.
+let UNSTORED = null;
+/** Every reply kept in this browser, by key; one that refuses storage keeps those of this page. */
 function unsentReplies() {
+  if (UNSTORED) return new Map(UNSTORED);
   const replies = new Map();
   try {
     const stored = JSON.parse(localStorage.getItem(UNSENT_KEY) || '{}');
@@ -33575,7 +33578,10 @@ function changeUnsent(change) {
   try {
     if (replies.size) localStorage.setItem(UNSENT_KEY, JSON.stringify(Object.fromEntries(replies)));
     else localStorage.removeItem(UNSENT_KEY);
-  } catch (error) {}
+    UNSTORED = null;
+  } catch (error) {
+    UNSTORED = replies;
+  }
 }
 /** The login the server records this person's replies under, or '' before the first meta. */
 function writerLogin() {
@@ -33621,9 +33627,11 @@ function sentBefore(key, text) {
   const reply = keptReply(key);
   return !!reply && storedText(reply.text) === storedText(text);
 }
-/** The replies this page called unsent and that are in their pins' threads after all, by key. */
+/** This person's replies that this page called unsent and that are in their pins' threads after all, by key. */
 function settledReplies() {
-  return [...KNOWN].filter(([key, reply]) => !SENDING.has(key) && replyArrived(reply)).map(([key]) => key);
+  return [...KNOWN]
+    .filter(([key, reply]) => !SENDING.has(key) && reply.by === writerLogin() && replyArrived(reply))
+    .map(([key]) => key);
 }
 /** The reply was not sent and waits for its writer, with the text it has in the box now when that is given. */
 function releaseReply(key, now) {
@@ -33639,9 +33647,10 @@ function strandedReply(key) {
   const reply = unsentReplies().get(key);
   return reply && reply.by === writerLogin() && reply.free <= Date.now() ? reply : null;
 }
-/** The oldest stranded reply of a pin with its key, or null. */
-function strandedOn(id) {
-  for (const key of unsentReplies().keys()) {
+/** The stranded reply `asked` of a pin, else its oldest one, with its key, or null. */
+function strandedOn(id, asked) {
+  const keys = [...unsentReplies().keys()];
+  for (const key of asked ? [asked, ...keys] : keys) {
     const reply = strandedReply(key);
     if (reply?.id === id && !replyArrived(reply)) return { key, reply };
   }
@@ -33656,9 +33665,10 @@ function storedText(text) {
     .trim();
 }
 /** Whether the pin's thread, as last read, has this reply: an entry of the writer's with its text, later than the last
- * one its page knew. */
+ * one its page knew. A pin in the Trash still has its thread. */
 function replyArrived(reply) {
-  return (findAnyPin(reply.id)?.thread || []).some(
+  const pin = findAnyPin(reply.id) || DROPPED.find((dropped) => dropped.id === reply.id);
+  return (pin?.thread || []).some(
     (entry) =>
       entry.id > reply.seen && entry.by.login === reply.by && storedText(entry.text || '') === storedText(reply.text),
   );
@@ -49080,9 +49090,9 @@ function replyServerNote(id, predicted, data) {
 const NOT_SENT = '보내지 못했습니다 — 글은 그대로 두었습니다. 연결을 확인하고 다시 보내세요';
 // How long a send that got no answer waits for the pin's thread to say whether it arrived, before it is called unsent.
 const ARRIVAL_WAIT_MS = 3000;
-/** The notice source of a pin's unsent reply: the box that has the reply, or its arrival, answers the message. */
-function unsentSource(id) {
-  return 'unsent:' + id;
+/** The notice source of the unsent reply `key`: the box that has the reply, or its arrival, answers the message. */
+function unsentSource(key) {
+  return 'unsent:' + key;
 }
 /** Put a reply that an earlier page could not send in its pin's open box, with its override. The line says it was not
  * sent only where the server's own list shows it: a stored list cannot tell. */
@@ -49098,17 +49108,17 @@ function giveBack(replyBox, stranded) {
   mentionPreview(field);
   renderReplyOutcome();
   if (serverPinsCurrent() && !offlineNow()) replyError(replyBox, translate(NOT_SENT));
-  sourceOk(unsentSource(reply.id));
+  sourceOk(unsentSource(key));
 }
 /**
  * Focus the existing box, or open one with copied draft hints and a reset override. One without a draft or words of its
- * own takes a reply of this pin that an earlier page could not send (giveBack).
+ * own takes a reply of this pin that an earlier page could not send (giveBack): the one `asked` for, else the oldest.
  * A badge can host it on the manuscript without opening a folded sheet.
  */
-function openReply(id, host) {
+function openReply(id, host, asked) {
   if (REPLY && REPLY.id === id) {
     const field = replyNote(REPLY),
-      stranded = REPLY.kept || field.value.trim() ? null : strandedOn(id);
+      stranded = REPLY.kept || field.value.trim() ? null : strandedOn(id, asked);
     if (stranded) giveBack(REPLY, stranded);
     field.focus();
     return;
@@ -49117,7 +49127,7 @@ function openReply(id, host) {
   const pin = findAnyPin(id);
   REPLY_VISITS.set(id, (REPLY_VISITS.get(id) || 0) + 1);
   const draft = REPLY_DRAFT.get('reply:' + id),
-    stranded = draft ? null : strandedOn(id);
+    stranded = draft ? null : strandedOn(id, asked);
   const replyBox = { id, flip: false, toggle: null, el: createReplyBox(pin), kept: draft?.kept };
   setReply(replyBox);
   host?.append(replyBox.el);
@@ -49169,7 +49179,7 @@ function settleArrived(key) {
     if (storedText(draft.text) === sent) REPLY_DRAFT.delete('reply:' + id);
     else REPLY_DRAFT.set('reply:' + id, { text: draft.text, mentions: draft.mentions });
   }
-  sourceOk(unsentSource(id));
+  sourceOk(unsentSource(key));
   lineNote(translateTemplate('#{id} 답글은 전해졌습니다', { id }), NOTICE_KIND.OK, null, {
     life: NOTICE_LIFE.TIMER,
     literal: true,
@@ -49193,13 +49203,14 @@ function offerReply(key) {
   holdReply(key, reply);
   const copy = async () => {
     if (await copyText(text)) forgetReply(key);
+    else offerReply(key);
   };
   const open = async () => {
     if (pin) await openPinFromLink(pdoc(pin), id);
     if (!keptReply(key)) return; // it arrived meanwhile, and the line said so
-    if (pin && DOC === pdoc(pin) && findAnyPin(id)) openReply(id);
+    if (pin && DOC === pdoc(pin) && findAnyPin(id)) openReply(id, undefined, key);
     // The box has words of its own, or could not be opened: the message stays until the reply is given back.
-    if (!(REPLY?.id === id && REPLY.kept) && unsentReplies().has(key)) offerReply(key);
+    if (REPLY?.kept !== key && unsentReplies().has(key)) offerReply(key);
   };
   const words = pin
     ? '보내지 못한 답글이 있습니다 — #{id}'
@@ -49210,7 +49221,7 @@ function offerReply(key) {
     translateTemplate(words, { id }),
     NOTICE_KIND.ERR,
     pin && !isViewer() ? { label: '답글 열기', fn: () => void open() } : { label: '글 복사', fn: () => void copy() },
-    { dot: NOTICE_DOT.SIDE, literal: true, source: unsentSource(id), digest: false },
+    { dot: NOTICE_DOT.SIDE, literal: true, source: unsentSource(key), digest: false },
   );
 }
 /** Defer a nonblank reply; recover its input only before a newer visit, reporting a late failure on the status line. */
@@ -49238,14 +49249,18 @@ function sendReply() {
   // Back into the box - after [되돌리기], or with an inline error when sending failed, so the draft is visibly kept.
   // That error line (an alert) is the one place a failed send is said; with the box off screen (the panel closed) the
   // status line says it instead (rule 1).
+  // A pin that is gone has no box to go back to: the text is offered to copy.
   const back = (err) => {
-    if (err || before) releaseReply(kept);
+    const gone = !findAnyPin(id);
+    if (err || before || gone) releaseReply(kept);
     else forgetReply(kept);
+    if (gone) return offerReply(kept);
     if (REPLY_VISITS.get(id) !== visit) {
       if (err)
         lineNote(translate('보내지 못했습니다') + ' — #' + id, NOTICE_KIND.ERR, null, {
           dot: NOTICE_DOT.SIDE,
           literal: true,
+          source: unsentSource(kept),
         });
       return;
     }
@@ -49260,13 +49275,14 @@ function sendReply() {
       renderReplyOutcome();
     }
     if (err && !(SIDE_OPEN && boxErrorLine && boxErrorLine.getClientRects().length))
-      lineNote(err, NOTICE_KIND.ERR, null, { dot: NOTICE_DOT.SIDE, literal: true });
+      lineNote(err, NOTICE_KIND.ERR, null, { dot: NOTICE_DOT.SIDE, literal: true, source: unsentSource(kept) });
   };
   const anchor = replyBox.el.closest('.mark-review')?.getBoundingClientRect();
   REPLY_DRAFT.delete('reply:' + id);
   setReply(null);
   const kept = keepReply({ id, text, mentions: hints, flip }, before);
   forgetReply(before);
+  if (before) sourceOk(unsentSource(before));
   drawPins(); // the box closes at once; the post waits for its undo
   const section = !pin
     ? 'open'
@@ -49275,44 +49291,62 @@ function sendReply() {
       : pinState(pin) === PIN_STATE.DONE
         ? 'done'
         : 'open';
-  const pendingSend = deferred(
-    async (leaving) => {
-      markMine(id);
-      // Not said twice: the server's list is asked first, unless the page is going and the reply must go now.
-      if (again && !leaving) await listSoon();
-      if (again && settleArrived(kept)) return;
-      let answer = null;
-      try {
-        answer = (
-          await api('POST /api/pins/{id}/reply', {
-            id,
-            body,
-            what: '답글',
-            silent: true,
-            keepalive: true,
-            wait: API_WAIT.SAVE,
-          })
-        ).data; // null where the answer was cut off
-      } catch (error) {
-        const err = isApiError(error) ? error : null; // silent above: the box's own line says it, once
-        if (err && err.status) {
-          back(translate('보내지 못했습니다') + ' — ' + (errText(err.data) || 'HTTP ' + err.status));
-          await loadPins();
-          return;
-        }
-      }
-      if (!answer) {
-        // No answer is no refusal: the pin's thread says whether the reply arrived, also when it says so late.
-        await listSoon();
-        if (!settleArrived(kept)) back(translate(NOT_SENT));
+  const post = async () => {
+    markMine(id);
+    let answer = null;
+    try {
+      answer = (
+        await api('POST /api/pins/{id}/reply', {
+          id,
+          body,
+          what: '답글',
+          silent: true,
+          keepalive: true,
+          wait: API_WAIT.SAVE,
+        })
+      ).data; // null where the answer was cut off
+    } catch (error) {
+      const err = isApiError(error) ? error : null; // silent above: the box's own line says it, once
+      if (err && err.status) {
+        back(translate('보내지 못했습니다') + ' — ' + (errText(err.data) || 'HTTP ' + err.status));
+        await loadPins();
         return;
       }
-      if (answer.ok) forgetReply(kept);
-      else releaseReply(kept);
-      const note = replyServerNote(id, reopens, answer);
-      if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
-      await loadPins();
-      if (!answer.ok) offerReply(kept); // the pin is gone: its reply is not
+    }
+    if (!answer) {
+      // No answer is no refusal: the pin's thread says whether the reply arrived, also when it says so late.
+      await listSoon();
+      if (!settleArrived(kept)) back(translate(NOT_SENT));
+      return;
+    }
+    if (answer.ok) forgetReply(kept);
+    else releaseReply(kept);
+    const note = replyServerNote(id, reopens, answer);
+    if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
+    await loadPins();
+    if (!answer.ok) offerReply(kept); // the pin is gone: its reply is not
+  };
+  const pendingSend = deferred(
+    (leaving) => {
+      if (!again || leaving) return void post();
+      // The same words are not said twice: the server's list says first whether they arrived, and without it they are not
+      // sent. Only a page that is left meanwhile sends the reply without it, at once.
+      let sent = false;
+      const waiting = deferred(
+        (left) => {
+          if (!left) return;
+          sent = true;
+          void post();
+        },
+        () => undefined,
+      );
+      void loadServerPins().then((listed) => {
+        if (sent) return; // the post answers for the reply
+        waiting.cancel();
+        if (settleArrived(kept)) return;
+        if (listed) void post();
+        else back(translate(NOT_SENT));
+      });
     },
     () => back(null),
   );

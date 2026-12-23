@@ -77,6 +77,16 @@ class UnsentReply(BrowserBase):
         store = ps.APP.pin_lifecycle.context().store
         ps.APP.pin_lifecycle.reply_pin(pid, text, post_authority(store, actor(ALICE), "reply", pid))
 
+    def drop(self, pid):
+        """Someone moves the pin to the Trash."""
+        store = ps.APP.pin_trash.context().store
+        ps.APP.pin_trash.drop_pin(pid, post_authority(store, actor(ALICE), "drop", pid))
+
+    def press_send(self, page, card):
+        """Press [보내기] in the open box and end its undo at once."""
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+
     def failed(self, page, pid, text=TEXT):
         """Send a reply that the server never gets, wait until its box says so, and answer the card's selector. The page's
         own polling is off, so that a test decides when the next list comes."""
@@ -114,8 +124,7 @@ class UnsentReply(BrowserBase):
     def send(self, page, pid, text=TEXT):
         """Write a reply, send it, and end its undo so that the request goes at once."""
         card = self.write(page, pid, text)
-        page.locator(card + ' [data-act="reply-send"]').click()
-        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.press_send(page, card)
         return card
 
     def said(self, pid):
@@ -158,8 +167,7 @@ class UnsentReply(BrowserBase):
         self.assertEqual(page.locator(card + " .r-err").inner_text(), NOT_SENT)
         self.assertEqual(page.get_attribute(card + ' [data-act="reply-flip"]', "aria-checked"), "true")
         self.assertEqual(self.line(page), [])
-        page.locator(card + ' [data-act="reply-send"]').click()
-        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.press_send(page, card)
         settle(page)
         self.assertEqual(self.said(self.review), [self.TEXT])
         self.assertEqual(pin_state(find_record(ps.APP.snapshot_pins(), self.review)), "review")
@@ -221,8 +229,7 @@ class UnsentReply(BrowserBase):
         self.on_reply = [self.lose_answer]
         card = self.write(page, self.other)
         page.route("**/api/pins?all=1", lambda route: held.append(route), times=1)
-        page.locator(card + ' [data-act="reply-send"]').click()
-        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.press_send(page, card)
         page.wait_for_selector(card + " .r-err:not([hidden])")
         held[0].fallback()
         self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
@@ -250,8 +257,7 @@ class UnsentReply(BrowserBase):
             card = self.card(page, self.other)
             page.locator(card + ' .acts [data-act="reply-open"]').click()
             self.assertEqual(page.input_value(card + " textarea.r-text"), text)
-            page.locator(card + ' [data-act="reply-send"]').click()
-            page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+            self.press_send(page, card)
             settle(page)
         self.assertEqual(self.said(self.other), ["먼저 쓴 글", "나중에 쓴 글"])
         self.assertEqual(page.evaluate(STORE), {})
@@ -273,8 +279,7 @@ class UnsentReply(BrowserBase):
         page = self.open(1)
         self.on_reply = [self.ignore]
         self.send(page, self.review)
-        store = ps.APP.pin_trash.context().store
-        ps.APP.pin_trash.drop_pin(self.review, post_authority(store, actor(ALICE), "drop", self.review))
+        self.drop(self.review)
         page = self.next_page(page)
         message = "보내지 못한 답글이 있습니다 — #%d 핀은 휴지통에 있습니다" % self.review
         self.wait_said(page, message)
@@ -338,14 +343,104 @@ class UnsentReply(BrowserBase):
         )
         self.assertTrue(any(url.endswith("/reply") for url in sent), sent)
 
+    def test_a_page_left_while_the_list_is_asked_sends_the_reply_at_once(self):
+        """The undo of a second [보내기] is over and the server's list is on its way: a page that goes now still sends."""
+        page = self.open(1)
+        card = self.failed(page, self.other)
+        page.route("**/api/pins?all=1", lambda _route: None)
+        with page.expect_request("**/api/pins?all=1"):
+            self.press_send(page, card)
+        self.assertTrue(page.evaluate("changesDeferred()"))
+        with page.expect_request("**/reply"):
+            page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        until(page, "Object.keys(%s).length===0" % STORE)
+        self.assertEqual(self.said(self.other), [self.TEXT])
+
+    def test_a_second_sending_waits_for_the_list_and_is_not_made_without_it(self):
+        """The first request arrived after all. The list that would say so is late, past every wait of the undo, and then
+        lost: the reply is not sent again, and its box is back with the reason. The next list closes the box."""
+        page = self.open(1)
+        card = self.failed(page, self.other)
+        self.arrive(self.other)
+        held = []
+        page.route("**/api/pins?all=1", lambda route: held.append(route), times=1)
+        with page.expect_request("**/api/pins?all=1"):
+            self.press_send(page, card)
+        page.evaluate("Array.from(DEFERRED).forEach(send=>send.run())")
+        page.wait_for_timeout(300)
+        self.assertEqual(self.said(self.other), [self.TEXT])
+        held[0].abort("connectionreset")
+        page.wait_for_selector(card + " .r-err:not([hidden])")
+        self.assertEqual(page.locator(card + " .r-err").inner_text(), NOT_SENT)
+        page.evaluate("loadPins()")
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual((self.said(self.other), page.evaluate(STORE)), ([self.TEXT], {}))
+
+    def test_the_failure_on_the_status_line_goes_when_the_reply_arrives(self):
+        """The box came back in a list that is not on screen, so the line says it. The reply arrives: only that is said."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        card = self.write(page, self.other)
+        self.on_reply = [self.lose]
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.evaluate("()=>{selectSection('review');drawPins();DEFERRED.forEach(send=>send.run());}")
+        self.wait_said(page, NOT_SENT)
+        self.arrive(self.other)
+        page.evaluate("loadPins()")
+        arrived = "#%d 답글은 전해졌습니다" % self.other
+        self.wait_said(page, arrived)
+        self.assertNotIn(NOT_SENT, self.line(page))
+
+    def test_the_arrival_of_one_reply_leaves_the_message_of_another(self):
+        """Two replies to one pin are said to be unsent. The first arrives: the message of the second stays."""
+        page = self.open(1)
+        self.on_reply = [self.ignore, self.ignore]
+        self.send(page, self.other, "첫 글")
+        self.send(page, self.other, "둘째 글")
+        page = self.next_page(page)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        message = "보내지 못한 답글이 있습니다 — #%d" % self.other
+        self.wait_said(page, message)
+        self.arrive(self.other, "첫 글")
+        page.evaluate("loadPins()")
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
+        self.assertEqual(self.line(page).count(message), 1)
+        self.act(page, message)
+        until(page, "REPLY&&REPLY.el.querySelector('textarea').value==='둘째 글'")
+
+    def test_a_reply_is_neither_said_nor_let_go_once_someone_else_is_signed_in(self):
+        """The login of the page changes while a reply is unsent: its arrival is not told to the next person."""
+        page = self.open(1)
+        self.failed(page, self.other)
+        page.evaluate("META.me.login='bob@example.com'")
+        self.arrive(self.other)
+        page.evaluate("loadPins()")
+        until(page, "(findAnyPin(%d).thread||[]).length>0" % self.other)
+        settle(page)
+        self.assertEqual([said for said in self.line(page) if "답글" in said], [])
+        self.assertEqual(len(page.evaluate(STORE)), 1)
+
+    def test_a_reply_that_arrived_before_its_pin_was_deleted_is_not_called_unsent(self):
+        """The pin is in the Trash with the reply in its thread: this page says it arrived, and the next one nothing."""
+        page = self.open(1)
+        self.failed(page, self.review)
+        kept = page.evaluate("localStorage.getItem('limnUnsentReplies')")
+        self.arrive(self.review)
+        self.drop(self.review)
+        page.evaluate("loadPins()")
+        self.wait_said(page, "#%d 답글은 전해졌습니다" % self.review)
+        page.evaluate("kept=>localStorage.setItem('limnUnsentReplies',kept)", kept)
+        page = self.next_page(page)
+        until(page, "Object.keys(%s).length===0" % STORE)
+        self.assertEqual([said for said in self.line(page) if "답글" in said], [])
+
     def test_the_box_knows_its_reply_when_another_tab_let_its_stored_copy_go(self):
         """The stored copy is gone while the box is open. The box still tells its own reply from a new one."""
         page = self.open(1)
         card = self.failed(page, self.other)
         page.evaluate("localStorage.removeItem('limnUnsentReplies')")
         self.arrive(self.other)
-        page.locator(card + ' [data-act="reply-send"]').click()
-        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.press_send(page, card)
         self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
         self.assertEqual(self.said(self.other), [self.TEXT])
 
@@ -361,8 +456,7 @@ class UnsentReply(BrowserBase):
         self.on_reply = [self.cut_off]
         card = self.write(page, self.review)
         page.route("**/api/pins?all=1", lambda route: route.abort("connectionreset"), times=1)
-        page.locator(card + ' [data-act="reply-send"]').click()
-        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.press_send(page, card)
         page.wait_for_selector(".reply-box .r-err:not([hidden])")
         self.assertEqual(len(page.evaluate(STORE)), 1)
 
@@ -374,6 +468,23 @@ class UnsentReply(BrowserBase):
         card = self.send(page, self.other)
         self.wait_said(page, "#%d 답글은 전해졌습니다" % self.other)
         self.assertEqual((page.locator(card + " .reply-box").count(), self.said(self.other)), (0, [self.TEXT]))
+
+    def test_a_browser_that_refuses_storage_gives_an_unsent_reply_to_the_next_box(self):
+        """Nothing can be stored, and a newer box is in use when the reply fails: the next box of the pin has the text."""
+        page = self.open(1)
+        page.evaluate("()=>{clearInterval(LIGHT_TIMER);Storage.prototype.setItem=()=>{throw new Error('refused')};}")
+        held = []
+        self.on_reply = [lambda route: held.append(route)]
+        with page.expect_request("**/reply"):
+            card = self.send(page, self.other)
+        page.locator(card + ' .acts [data-act="reply-open"]').click()
+        page.locator(card + " textarea.r-text").fill("다른 글")
+        held[0].abort("connectionreset")
+        until(page, "LINE.some(note=>note.alert)")
+        page.locator(card + " textarea.r-text").fill("")
+        page.locator(card + ' [data-act="reply-cancel"]').click()
+        page.locator(card + ' .acts [data-act="reply-open"]').click()
+        self.assertEqual(page.input_value(card + " textarea.r-text"), self.TEXT)
 
     def test_control_characters_the_server_drops_do_not_hide_a_reply(self):
         """A pasted C1 character is not in the stored reply, and the reply is recognised all the same."""
@@ -437,11 +548,22 @@ class UnsentReply(BrowserBase):
         page.evaluate("clearInterval(LIGHT_TIMER)")
         card = self.write(page, self.other)
         page.locator(card + ' [data-act="reply-send"]').click()
-        store = ps.APP.pin_trash.context().store
-        ps.APP.pin_trash.drop_pin(self.other, post_authority(store, actor(ALICE), "drop", self.other))
+        self.drop(self.other)
         page.locator(card + ' .nt-note [data-act="notice-x"]').click()
         self.wait_said(page, "보내지 못한 답글이 있습니다 — #%d 핀은 휴지통에 있습니다" % self.other)
         self.assertEqual([reply["text"] for reply in page.evaluate("Object.values(%s)" % STORE)], [self.TEXT])
+
+    def test_a_reply_without_an_answer_to_a_pin_that_went_is_offered_to_copy(self):
+        """The request is lost and the pin is deleted meanwhile: there is no box to go back to, so the line has the text."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        card = self.write(page, self.other)
+        self.on_reply = [self.lose]
+        page.locator(card + ' [data-act="reply-send"]').click()
+        self.drop(self.other)
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        self.wait_said(page, "보내지 못한 답글이 있습니다 — #%d 핀은 휴지통에 있습니다" % self.other)
+        self.assertEqual((page.evaluate("LINE[0].act.label"), page.evaluate("REPLY")), ("글 복사", None))
 
     def test_a_stored_list_does_not_call_a_reply_unsent(self):
         """Without a connection the page has only a stored list: the box has the text, and no word on its sending."""
