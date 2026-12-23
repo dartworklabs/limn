@@ -3,21 +3,23 @@
 ## 0.5.1 — 2026-12-23
 
 - A pin no longer disappears because of a character in its text. When a note, a
-  reply or a close reason held an invisible line separator (U+2028, U+2029 or
-  U+0085), which text copied from a PDF, a web page or a word processor can
-  bring along, Limn said that it was saved. But the pin was gone from the list,
-  and the next save removed it from `pins.jsonl` too. A reply was enough to lose
-  somebody else's pin. Limn now reads such a pin like any other. A pin that
-  disappeared this way is still in `pins.jsonl.corrupt-<time>.bak`, in the
-  instance's state folder.
+  reply or a close reason held an invisible line separator (U+2028 or U+2029,
+  and in a note or a close reason also U+0085), which text copied from a PDF, a
+  web page or a word processor can bring along, Limn said that it was saved. But
+  the pin was gone from the list, and the next save removed it from
+  `pins.jsonl` too. A reply was enough to lose somebody else's pin. Limn now
+  reads such a pin like any other. A pin that disappeared this way is still in
+  `pins.jsonl.corrupt-<time>.bak`, in the instance's state folder.
 - The history lists a commit whose subject or author's name holds one of these
-  characters.
-- On a two-column PDF with line numbers in the margin, dragging over the left
-  column marks the lines you drag over, and not only a box.
+  characters. `limn migrate` keeps an instance's label that holds one whole, and
+  a translation in a folder whose name holds one is compared through Git.
+- On a PDF with line numbers in the left margin, in one column or two, dragging
+  over the lines next to them marks those lines, and not only a box.
 - In the user guide, a search result shows what it found when you open it in a
   new tab, also when you open several of them.
-- The HTTP API and the format of `pins.md` are unchanged. Inside a table row of
-  `pins.md`, these characters now appear as `⏎`, like a line break.
+- The HTTP API and the format of `pins.md` are unchanged. In a table row of
+  `pins.md`, these characters now appear as a line break does: as `⏎` in the
+  note and as a space in the other cells.
 
 ## 0.5.0 — 2026-12-23
 
