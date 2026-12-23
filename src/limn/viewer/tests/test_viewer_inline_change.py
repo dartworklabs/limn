@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 from helpers import add_pin, extract_js_fn, jreq, js_const, js_esc, js_hidden_chars, js_i18n, js_markup, ps, run_node
-from helpers_access import ALICE, actor
+from helpers_access import ALICE, actor, join_revision_workers
 from helpers_browser import VIEWPORTS, BrowserBase, settle
 
 
@@ -299,8 +299,11 @@ class ScopedPassages(BrowserBase):
         self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 0)  # no listed commit is painted for it
         compare = page.locator("#revision-range [data-range=from]")
         self.assertFalse(compare.is_visible())  # the server takes listed commits only as a comparison's ends
-        page.locator("#revision-commits .rc-row").first.click()
+        # a row opens its comparison PDF: let that job end before the folders of the test go
+        with page.expect_response(lambda r: r.request.method == "POST" and "/api/revision-build" in r.url):
+            page.locator("#revision-commits .rc-row").first.click()
         compare.wait_for(state="visible", timeout=5000)
+        join_revision_workers(self)
 
     def test_the_popover_shows_only_the_pins_own_edit(self):
         """[변경 보기] in a mark's note: the changed words of this pin's place alone, and the full comparison one press on."""
