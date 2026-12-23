@@ -8,6 +8,8 @@ PDF); and the phone's buttons clipped what stands past them with overflow-clip-m
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_bar_faces.py
 """
 
+import json
+
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.security.access import LOCAL_ACTOR
 
@@ -18,7 +20,8 @@ from helpers_browser import BrowserBase, settle
 
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 PHONES = ({"width": 390, "height": 844}, {"width": 320, "height": 720})
-# The contrast of the button's icon with the face painted behind it (its ::before over the bar), as sRGB pixels.
+# The contrast of the button's icon with the face painted behind it (its ::before over the bar), as sRGB pixels; a button
+# that cannot be pressed is drawn through its opacity.
 ICON_CONTRAST = """() => {
   const button = document.querySelector('#btn-rebuild'), g = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
   const over = [];
@@ -27,10 +30,12 @@ ICON_CONTRAST = """() => {
   const read = () => [...g.getImageData(0, 0, 1, 1).data].slice(0, 3);
   const paint = c => {g.fillStyle = c; g.fillRect(0, 0, 1, 1);};
   const light = rgb => {const [r, b, l] = rgb.map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * b + .0722 * l;};
-  over.forEach(paint);
-  const behind = light(read());
+  over.slice(0, -1).forEach(paint);
+  const bar = read(), seen = rgb => rgb.map((v, n) => bar[n] + (v - bar[n]) * getComputedStyle(button).opacity);
+  paint(over.at(-1));
+  const behind = light(seen(read()));
   paint(getComputedStyle(button.querySelector('svg')).color);
-  const icon = light(read());
+  const icon = light(seen(read()));
   return (Math.max(icon, behind) + .05) / (Math.min(icon, behind) + .05);}"""
 # Each button of the folded bar: how many pixels of its middle column answer it.
 HIT_HEIGHTS = """() => Object.fromEntries([...document.querySelectorAll('#bar1 button')].filter(b => b.checkVisibility()).map(b => {
@@ -58,13 +63,20 @@ class BarFaces:
     """The bar's faces, hit areas and counts; the class that mixes this in names the engine."""
 
     def test_the_rebuild_icon_reads_on_its_face_when_the_manuscript_is_newer(self):
-        """1440 x 900, light and dark: the icon keeps 3:1 with its face at rest, under the mouse, and once the PDF is new."""
+        """1440 x 900, light and dark: the icon keeps 3:1 with its face at rest, while a build runs, under the mouse, and
+        once the PDF is new."""
         for scheme in ("light", "dark"):
             with self.subTest(scheme=scheme):
-                page = self.open(0, color_scheme=scheme, **DESKTOP)
+                prefs = json.dumps(json.dumps({"theme": scheme}))
+                page = self.open(0, init="localStorage.setItem('pinPrefs',%s)" % prefs, **DESKTOP)
+                self.assertEqual(page.evaluate("document.documentElement.dataset.theme"), scheme)
                 page.evaluate("updateStaleBadge({stale_build:true,src_age_s:120})")
                 settle(page)
                 self.assertGreaterEqual(page.evaluate(ICON_CONTRAST), 3, "at rest")
+                page.evaluate("document.querySelector('#btn-rebuild').disabled=true")
+                settle(page)
+                self.assertGreaterEqual(page.evaluate(ICON_CONTRAST), 3, "while a build runs")
+                page.evaluate("document.querySelector('#btn-rebuild').disabled=false")
                 page.hover("#btn-rebuild")
                 settle(page)
                 self.assertGreaterEqual(page.evaluate(ICON_CONTRAST), 3, "under the mouse")
@@ -104,6 +116,20 @@ class BarFaces:
 
 class ChromiumBarFaces(BarFaces, BrowserBase):
     """The bar in Chromium."""
+
+    def test_the_rebuild_icon_reads_while_a_finger_is_on_it(self):
+        """A wide screen without a mouse: pressed, the icon keeps 3:1 with its face."""
+        page = self.open(0, has_touch=True, is_mobile=True, **DESKTOP)
+        page.evaluate("updateStaleBadge({stale_build:true,src_age_s:120})")
+        self.assertFalse(page.evaluate("matchMedia('(hover:hover)').matches"))
+        session = page.context.new_cdp_session(page)
+        for domain in ("DOM", "CSS"):
+            session.send(domain + ".enable")
+        root = session.send("DOM.getDocument")["root"]["nodeId"]
+        button = session.send("DOM.querySelector", {"nodeId": root, "selector": "#btn-rebuild"})["nodeId"]
+        session.send("CSS.forcePseudoState", {"nodeId": button, "forcedPseudoClasses": ["active"]})
+        settle(page)
+        self.assertGreaterEqual(page.evaluate(ICON_CONTRAST), 3)
 
 
 class WebKitBarFaces(BarFaces, BrowserBase):

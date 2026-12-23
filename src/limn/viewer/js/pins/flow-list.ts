@@ -629,6 +629,7 @@ function marks() {
   if (isMarkdownDoc()) {
     syncReviewRoute(null);
     drawPinMarks();
+    if (!$('#md')) drawChips(); // the source is still being read: an undo waits in the status line, not out of reach
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
   // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated

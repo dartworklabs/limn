@@ -1483,8 +1483,9 @@ function drawOffers(focus?: HTMLElement | null) {
 
 // Chips on marks, after marks() drew them: on the pin's mark, kept on its page. A chip whose mark is not drawn (another
 // document, a failed reload) moves to the status line - unless it waits for its first reload (pending) - and so does
-// one that would sit under the select mode's bar (chipsClearOfBar).
-function drawChips() {
+// one that would sit under the select mode's bar (chipsClearOfBar). focus = what noticeFocus() saw before the redraw, for
+// a caller that took the chips off the page with what they stood on.
+function drawChips(focus?: HTMLElement | null) {
   NOTICES.forEach((notice) => {
     if (notice.place !== NOTICE_PLACE.CHIP) return;
     if (notice.anchor) {
@@ -1518,6 +1519,7 @@ function drawChips() {
     noticeRefocus(focused);
   });
   chipsClearOfBar();
+  noticeRefocus(focus || null);
 }
 // Keeps a chip where it can be pressed: inside its page, inside what the PDF area shows, and clear of a panel laid over
 // the PDF area (the unfolded foldable's overlay panel while composing). Where the room is narrower than the chip its

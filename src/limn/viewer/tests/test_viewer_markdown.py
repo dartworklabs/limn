@@ -1694,6 +1694,30 @@ class SaveUndoPlace(MarkdownBase):
         self.assertTrue(place["pressed"])
         self.assertGreaterEqual(place["tip"]["y"], place["badge"]["b"])
 
+    def test_the_focus_stays_on_the_undo_when_the_marks_are_drawn_again(self):
+        """Another person's pin or a poll draws the badges anew under the chip: [되돌리기] keeps the keyboard's focus."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"), by_key=True)
+        page.locator("#md .nt-chip [data-act=notice-act]").focus()
+        page.evaluate("loadPins()")
+        settle(page)
+        self.assertTrue(page.evaluate("!!document.activeElement.closest('#md .nt-chip [data-act=notice-act]')"))
+
+    def test_the_undo_waits_in_the_status_line_until_the_document_is_drawn(self):
+        """The badges are gone with the document that is left, and the next one's source is still being read: the undo is
+        in the status line."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"))
+        page.evaluate("document.querySelector('#md').remove();marks()")
+        self.assertEqual(page.evaluate("LINE.filter(n=>n.act&&n.act.label==='되돌리기').length"), 1)
+
+    def test_a_chip_on_the_badges_leaves_the_last_ones_touch_area_whole(self):
+        """The chip stands after the badges in their layer: the last badge still answers its whole reach below itself."""
+        page = self.open_md(**self.SCREENS["phone"])
+        self.save_line(page, "phone", fixture_line("둘째 항목"))
+        reach = "getComputedStyle([...document.querySelectorAll('#md .md-badges:has(>.nt-chip) .md-badge')].pop(),'::after').bottom"
+        self.assertEqual(page.evaluate(reach), "-9px")
+
     def test_the_undo_stays_pressable_with_the_marks_off(self):
         """H takes the badges off; the chip on one keeps its place and its button."""
         page = self.open_md(**self.SCREENS["desktop"])

@@ -905,11 +905,6 @@ body #more[data-zoom-only] .more-head>button{width:var(--hit);padding:0}
   content:'';position:absolute;pointer-events:none;z-index:-1;inset:0;margin:auto;
   width:var(--face-width,var(--tool-face));height:var(--tool-face);border-radius:var(--radius);background:var(--face-fill,transparent)}
 #bar1 :is(#btn-actual,#btn-select),body.lay-narrow:not(.md-surface,.revision-open) #btn-more{--face-width:100%}
-/* The manuscript is newer than the PDF: [PDF 재빌드] is the panel's default action. The face carries the fill that
-   .btn-default would give the button, whose own background is transparent here; its white icon needs it. */
-#bar1 #btn-rebuild.btn-default{--face-fill:var(--primary)}
-#bar1 #btn-rebuild.btn-default:where(:not(:disabled,[aria-disabled="true"])):is(:hover,:active){
-  --face-fill:color-mix(in srgb,var(--primary) 88%,var(--background))}
 @media (hover:hover){
   :is(#doc-nav,#bar1) button:where(:not(:disabled,[aria-disabled="true"])):hover{--face-fill:var(--accent)}
   body:is(.lay-narrow,.band-short) #bar1 #btn-select:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent}
@@ -920,6 +915,12 @@ body #more[data-zoom-only] .more-head>button{width:var(--hit);padding:0}
     box-shadow:none;--face-fill:var(--accent)}
   :is(#nav-side,#btn-side):active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face{background:var(--accent)}
 }
+/* The manuscript is newer than the PDF: [PDF 재빌드] is the panel's default action. The face carries the fill that
+   .btn-default would give the button, whose own background is transparent here; its icon has the
+   colour that reads on that fill. After the pressed faces above, which weigh the same. */
+#bar1 #btn-rebuild.btn-default{--face-fill:var(--primary)}
+#bar1 #btn-rebuild.btn-default:where(:not(:disabled,[aria-disabled="true"])):is(:hover,:active){
+  --face-fill:color-mix(in srgb,var(--primary) 88%,var(--background))}
 #doc-nav>.btn-icon:is([aria-expanded=true],[aria-pressed=true]),
 body #bar1 :is(#btn-select,#btn-actual)[aria-pressed=true],body #bar1 #btn-more[aria-expanded=true]:not([aria-labelledby]){
   --face-fill:var(--active-surface);color:var(--primary)}

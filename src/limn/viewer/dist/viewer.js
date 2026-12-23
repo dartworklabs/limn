@@ -3312,8 +3312,9 @@ function drawOffers(focus) {
 
 // Chips on marks, after marks() drew them: on the pin's mark, kept on its page. A chip whose mark is not drawn (another
 // document, a failed reload) moves to the status line - unless it waits for its first reload (pending) - and so does
-// one that would sit under the select mode's bar (chipsClearOfBar).
-function drawChips() {
+// one that would sit under the select mode's bar (chipsClearOfBar). focus = what noticeFocus() saw before the redraw, for
+// a caller that took the chips off the page with what they stood on.
+function drawChips(focus) {
   NOTICES.forEach((notice) => {
     if (notice.place !== NOTICE_PLACE.CHIP) return;
     if (notice.anchor) {
@@ -3347,6 +3348,7 @@ function drawChips() {
     noticeRefocus(focused);
   });
   chipsClearOfBar();
+  noticeRefocus(focus || null);
 }
 // Keeps a chip where it can be pressed: inside its page, inside what the PDF area shows, and clear of a panel laid over
 // the PDF area (the unfolded foldable's overlay panel while composing). Where the room is narrower than the chip its
@@ -22624,6 +22626,7 @@ function pinPassage(pin, leaves) {
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
+  const focused = noticeFocus(); // on a save's undo: it leaves the page with its badge, and the focus with it
   column.querySelectorAll('.md-badges').forEach((element) => element.remove());
   column.querySelectorAll('.md-pin').forEach((element) => element.classList.remove('md-pin', 'rv', 'st'));
   const pins = PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC))
@@ -22690,7 +22693,7 @@ function drawPinMarks() {
   }
   paintPassages('limn-md-open', open);
   paintPassages('limn-md-review', review, 1);
-  drawChips(); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
+  drawChips(focused); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
@@ -36114,6 +36117,7 @@ function marks() {
   if (isMarkdownDoc()) {
     syncReviewRoute(null);
     drawPinMarks();
+    if (!$('#md')) drawChips(); // the source is still being read: an undo waits in the status line, not out of reach
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
   // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
