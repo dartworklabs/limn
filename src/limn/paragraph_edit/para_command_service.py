@@ -1,6 +1,7 @@
 """The `limn para` command line: what to show or change, and what to print about it."""
 
 import argparse
+import os
 import re
 import sys
 from collections.abc import Callable, Sequence
@@ -31,7 +32,9 @@ L41 on such a document is paragraph 41.
 
 A change touches that one paragraph; the rest of the file stays as it is, and so does the look of the words that stay.
 It is refused when the paragraph does not read as --was says, when the file is open in a word processor, and when it
-would touch a table, a picture, a note or a field. The file as it was is kept, and its path printed."""
+would touch a table, a picture, a note or a field. The file as it was is kept, and its path printed.
+
+A text that begins with a hyphen is written with an equals sign: --text='-3%'."""
 
 EXITS = """\
 exit status:
@@ -117,8 +120,13 @@ def _show(file: Path, wanted: str | None) -> int:
             return _say("give a paragraph as 41 or 41-43", 2)
         if high > len(lines):
             return _say("the document has %d paragraphs" % len(lines))
-    for number in range(low, high + 1):
-        print("%d\t%s" % (number, lines[number - 1]))
+    try:
+        for number in range(low, high + 1):
+            print("%d\t%s" % (number, lines[number - 1]))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # `limn para show … | head` has read enough; Python would complain once more when it flushes at the end
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return 0
 
 

@@ -192,3 +192,16 @@ def test_show_needs_no_more_than_the_package(document):
     )
     done = subprocess.run([sys.executable, "-c", code, document], capture_output=True, text=True, check=True)
     assert done.stdout == "1\t하나\n0 False False\n"
+
+
+def test_show_ends_quietly_when_its_reader_has_read_enough(tmp_path):
+    """`limn para show … | head -1` prints the line and no complaint about the closed pipe."""
+    file = tmp_path / "long.docx"
+    file.write_bytes(docx(*("문단 %d " % n + "글" * 90 for n in range(3000))))
+    code = (
+        "import sys; from limn.paragraph_edit import cmd_para; sys.exit(cmd_para(['show', sys.argv[1]], lambda: None))"
+    )
+    with subprocess.Popen([sys.executable, "-c", code, file], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as show:
+        assert show.stdout.readline().decode().startswith("1\t문단 0")
+        show.stdout.close()
+        assert (show.stderr.read(), show.wait()) == (b"", 0)
