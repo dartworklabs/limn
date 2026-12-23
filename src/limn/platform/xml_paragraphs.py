@@ -53,6 +53,7 @@ class Row:
     control: int = 0
     part: Part = field(default_factory=Elsewhere)
     count: int = 0
+    tables: int = 0  # the tables met between its paragraphs so far, which Word keeps outside of them
 
 
 @dataclass

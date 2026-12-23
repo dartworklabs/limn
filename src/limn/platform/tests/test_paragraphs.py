@@ -53,6 +53,23 @@ def test_a_word_document_puts_its_notes_last() -> None:
 
 
 @pytest.mark.parametrize("name", ["a.hwp", "a.hwpx"])
+def test_a_control_stands_in_its_own_paragraph_and_not_in_the_one_before_it(name: str) -> None:
+    """A box or a note behind a table is anchored beside the table, although a cell's paragraph was read last."""
+    table = Table([[[Para(("칸",), (INNER,))]]])
+    body = [Para(("글",), (table, TextBox(["상자"]), table, Footnote(["각주"])))]
+    raw = hwp(body) if name == "a.hwp" else hwpx(body)
+    assert [p.place for p in read_paragraphs(name, raw)] == [
+        Place(0, 0),
+        Place(0, 0, (Inside(0, Cell(0, 0), 0),)),
+        Place(0, 0, (Inside(0, Cell(0, 0), 0), Inside(0, Cell(0, 0), 0))),
+        Place(0, 0, (Inside(1, Box(0), 0),)),
+        Place(0, 0, (Inside(2, Cell(0, 0), 0),)),
+        Place(0, 0, (Inside(2, Cell(0, 0), 0), Inside(0, Cell(0, 0), 0))),
+        Place(0, 0, (Inside(3, Note(), 0),)),
+    ]
+
+
+@pytest.mark.parametrize("name", ["a.hwp", "a.hwpx"])
 def test_a_place_says_where_a_paragraph_stands(name: str) -> None:
     """Cells, nested tables, notes and boxes are told apart, whichever form the file has."""
     found = {p.text: p.place for p in read_paragraphs(name, write(name, OUTLINE)) if p.text}

@@ -44,7 +44,7 @@ def read_parts(raw: bytes) -> list[tuple[bytes, list[XmlParagraph]]]:
         if name is None:
             continue
         part = package.read(name)
-        walker = _Part(part, name, meter)
+        walker = _Part(part, name, meter, len(out))
         walk(part, walker)
         for paragraph in walker.paragraphs:
             meter.add_text(paragraph.text)
@@ -104,8 +104,9 @@ def _related(package: Package, source: str, kinds: tuple[str, ...]) -> dict[str,
 class _Part:
     """Collects the paragraphs of one part from a walk."""
 
-    def __init__(self, part: bytes, name: str, meter: Meter) -> None:
-        """Begin the part's walk."""
+    def __init__(self, part: bytes, name: str, meter: Meter, section: int = 0) -> None:
+        """Begin the part's walk; section is the number its paragraphs' places begin with."""
+        self._section: int = section
         self.paragraphs: list[XmlParagraph] = []
         self._part: bytes = part
         self._name: str = name
@@ -146,28 +147,31 @@ class _Part:
         outer = self._open[-1] if self._open else self._rows[-1].outer
         if own == "tbl":
             self._tables.append([-1, -1])
+            self._rows[-1].tables += 1
         elif own == "tr" and self._tables:
             self._tables[-1] = [self._tables[-1][0] + 1, -1]
         elif own == "tc" and self._tables:
             self._tables[-1][1] += 1
-            self._rows.append(Row(self._anchor(), 0, Cell(*self._tables[-1])))
+            self._rows.append(Row(self._anchor(), self._rows[-1].tables - 1, Cell(*self._tables[-1])))
         elif own == "txbxContent":
             self._rows.append(Row(outer, 0 if outer is None else outer.controls, Box(0)))
             if outer is not None:
                 outer.controls += 1
         elif own in ("footnote", "endnote"):
-            self._rows.append(Row(self._anchor(), 0, Note()))
+            anchor = self._anchor()
+            self._rows[-1].count += 1
+            self._rows.append(Row(anchor, 0, Note()))
 
     def _anchor(self) -> XmlParagraph:
         """What the place of a table cell or a note starts from: a table lies between paragraphs, so it takes the
         number of the paragraph that would stand there."""
         row = self._rows[-1]
-        return XmlParagraph(self._name, row, row.count, 0, 0, "")
+        return XmlParagraph(self._name, row, row.count, 0, 0, "", section=self._section)
 
     def _paragraph(self, prefix: str, at: int) -> None:
         """Open a paragraph in the current row."""
         row = self._rows[-1]
-        paragraph = XmlParagraph(self._name, row, row.count, at, past(self._part, at), prefix)
+        paragraph = XmlParagraph(self._name, row, row.count, at, past(self._part, at), prefix, section=self._section)
         row.count += 1
         self._meter.add_paragraph(len(self._rows) - 1)
         self.paragraphs.append(paragraph)

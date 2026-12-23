@@ -1,11 +1,12 @@
-"""Reading streams out of an OLE compound file, the container of a .hwp file (Microsoft's [MS-CFB]).
+"""The streams of an OLE compound file, the container of a .hwp file (Microsoft's [MS-CFB]), and a copy of the file with
+some of them changed.
 
 Every number in the file is untrusted. A chain of sectors that comes back on itself ends in Unreadable and never in a
 loop.
 """
 
 import struct
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 from limn.platform.paragraph_parts import Unreadable
@@ -13,12 +14,15 @@ from limn.platform.paragraph_parts import Unreadable
 MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 LAST_REGULAR = 0xFFFFFFFA  # sector numbers above are marks: end of chain, free, a table's own sector
 NO_ENTRY = 0xFFFFFFFF
+FREE, END, TABLE_SECTOR, MORE_TABLES = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD, 0xFFFFFFFC
+HEADER_TABLES = 109  # the sector table's sectors that the header itself lists
 STORAGE, STREAM, ROOT = 1, 2, 5
 
 
 class _Entry(NamedTuple):
-    """One directory entry: a storage (folder), a stream (file) or the root."""
+    """One directory entry: a storage (folder), a stream (file) or the root. number is its place in the directory."""
 
+    number: int
     name: str
     kind: int
     left: int
@@ -39,6 +43,7 @@ class Ole:
         self._next: list[int] = []  # the sector after each sector
         self._mini_next: Sequence[int] = ()  # the piece after each piece of the root's own stream
         self._mini: bytes = b""
+        self._listing: bytes = b""  # the directory as it stands in the file
         self._entries: list[_Entry] = []
         self.streams: dict[str, _Entry] = {}
         try:
@@ -71,8 +76,8 @@ class Ole:
         for number in dict.fromkeys(tables):
             if number <= LAST_REGULAR:
                 self._next += struct.unpack("<%dI" % entries, self._at(number))
-        listing = self._chain(directory, len(raw))
-        self._entries = [_entry(listing[at : at + 128]) for at in range(0, len(listing) - 127, 128)]
+        self._listing = listing = self._chain(directory, len(raw))
+        self._entries = [_entry(at // 128, listing[at : at + 128]) for at in range(0, len(listing) - 127, 128)]
         if not self._entries or self._entries[0].kind != ROOT:
             raise Unreadable("the file is damaged: no OLE directory")
         table = self._chain(mini_table, len(raw)) if mini_table <= LAST_REGULAR else b""
@@ -147,11 +152,94 @@ class Ole:
             number = self._mini_next[number]
         return b"".join(pieces)[: entry.size]
 
+    def rewritten(self, changed: Mapping[str, bytes]) -> bytes:
+        """The file with the streams in changed in place of its own and every other as it is. The directory keeps its
+        entries, their order and their times; only where the streams lie is written anew. Raises Unreadable."""
+        out = _Sectors(self._sector)
+        listing = bytearray(self._listing)
+        small: list[bytes] = []
+        small_next: list[int] = []
+        kept = {entry.number: changed.get(name) for name, entry in self.streams.items()}
+        names = {entry.number: name for name, entry in self.streams.items()}
+        for entry in self._entries:
+            if entry.kind != STREAM:
+                continue
+            data = b""  # an entry outside the tree is out of reach: it gets no place
+            if entry.number in names:
+                data = kept[entry.number] if names[entry.number] in changed else self.read(names[entry.number])
+            assert data is not None, "a changed stream has bytes"
+            if len(data) >= self._cutoff:
+                first = out.put(data)
+            else:
+                count = (len(data) + 63) // 64
+                first = len(small_next) if count else END
+                small.append(data.ljust(count * 64, b"\0"))
+                small_next += [*range(first + 1, first + count), END] if count else []
+            struct.pack_into("<IQ", listing, entry.number * 128 + 116, first, len(data))
+        mini = b"".join(small)
+        struct.pack_into("<IQ", listing, 116, out.put(mini), len(mini))
+        table = struct.pack("<%dI" % len(small_next), *small_next)
+        table = table.ljust(-(-len(table) // self._sector) * self._sector, b"\xff")
+        tables = len(table) // self._sector
+        directories = (
+            len(listing) // self._sector if self._sector > 512 else 0
+        )  # a field the 512-byte form leaves empty
+        head = struct.pack("<6I", out.put(bytes(listing)), 0, self._cutoff, out.put(table), tables, 0)
+        return out.joined(self._raw[:40] + struct.pack("<I", directories), head)
 
-def _entry(raw: bytes) -> _Entry:
-    """One directory entry of 128 bytes."""
+
+class _Sectors:
+    """The sectors of a compound file being written, and the table that chains them."""
+
+    def __init__(self, size: int) -> None:
+        """Sectors of size bytes, none yet."""
+        self._size: int = size
+        self._blocks: list[bytes] = []
+        self._next: list[int] = []
+
+    def put(self, raw: bytes) -> int:
+        """Add raw as one chain: its first sector, or END for no bytes."""
+        count = -(-len(raw) // self._size)
+        if not count:
+            return END
+        first = len(self._next)
+        self._blocks.append(raw.ljust(count * self._size, b"\0"))
+        self._next += [*range(first + 1, first + count), END]
+        return first
+
+    def joined(self, start: bytes, middle: bytes) -> bytes:
+        """The whole file. The header begins with start; middle is what it says from the directory's sector on, up to
+        the first sector that lists more of the table, which is filled in here with the table itself."""
+        entries = self._size // 4
+        tables = more = 0
+        while True:  # the table has to cover its own sectors too
+            total = len(self._next) + tables + more
+            wanted = -(-total // entries)
+            lists = -(-max(0, wanted - HEADER_TABLES) // (entries - 1))
+            if (wanted, lists) == (tables, more):
+                break
+            tables, more = max(wanted, tables), max(lists, more)
+        first_table = len(self._next)
+        first_more = first_table + tables
+        chain = [*self._next, *[TABLE_SECTOR] * tables, *[MORE_TABLES] * more]
+        chain += [FREE] * (tables * entries - len(chain))
+        places = list(range(first_table, first_table + tables))
+        listed, rest = places[:HEADER_TABLES], places[HEADER_TABLES:]
+        header = start + struct.pack("<I", tables) + middle[:-4]
+        header += struct.pack("<2I", first_more if more else END, more)
+        header += struct.pack("<%dI" % HEADER_TABLES, *listed, *[FREE] * (HEADER_TABLES - len(listed)))
+        blocks = [header.ljust(self._size, b"\0"), *self._blocks, struct.pack("<%dI" % len(chain), *chain)]
+        for number in range(more):
+            part = rest[number * (entries - 1) : (number + 1) * (entries - 1)]
+            following = first_more + number + 1 if number + 1 < more else END
+            blocks.append(struct.pack("<%dI" % entries, *part, *[FREE] * (entries - 1 - len(part)), following))
+        return b"".join(blocks)
+
+
+def _entry(number: int, raw: bytes) -> _Entry:
+    """Directory entry `number`, of 128 bytes."""
     length = min(struct.unpack_from("<H", raw, 64)[0], 64)
     name = raw[: max(length - 2, 0)].decode("utf-16-le")
     left, right, child = struct.unpack_from("<3I", raw, 68)
     first, size = struct.unpack_from("<II", raw, 116)
-    return _Entry(name, raw[66], left, right, child, first, size)
+    return _Entry(number, name, raw[66], left, right, child, first, size)
