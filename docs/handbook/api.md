@@ -1631,7 +1631,7 @@ GET /api/pair-place?doc=ms&file=paper_kr.tex&lo=48&hi=48
 
 ## 핀 레코드 스키마
 
-핀은 `pins.jsonl` 에 한 줄 한 레코드로 저장된다.
+핀은 `pins.jsonl` 에 한 줄 한 레코드로 저장된다. 줄은 LF로만 끝난다. 글 안의 U+2028·U+2029·U+0085는 날것으로 남으므로 파일을 직접 읽는 도구도 LF에서만 나눈다([domain.md](domain.md) §저장소 안전성).
 
 ```json
 {"id": 3, "at": "2026-09-21 20:10:00", "page": 4, "file": "<절대경로>/sections/introduction.tex", "file_rel": "sections/introduction.tex",
@@ -1996,7 +1996,7 @@ Markdown 핀은 Markdown 문서(§Markdown 문서의 핀)의 소절에 실리는
 이스케이프 규칙은 모든 칸에 같고, 한 함수(`md_cell`)로 처리한다.
 
 - `|` 는 `\|` 가 된다.
-- 줄바꿈은 메모 칸에서 `⏎`, 나머지 칸(번호, 쪽, 위치, 범위, 인용)에서 공백이 된다.
+- 줄바꿈은 메모 칸에서 `⏎`, 나머지 칸(번호, 쪽, 위치, 범위, 인용)에서 공백이 된다. LF·CRLF뿐 아니라 폼 피드·U+2028처럼 `str.splitlines()`가 줄 끝으로 보는 문자도 같다. 그렇게 줄을 나누는 도구에도 한 핀은 한 행이다.
 
 칸마다 따로 처리하면 한 칸의 분기가 빠져 kind `env:x|y` 같은 값이 열을 늘리기 때문이다.
 

@@ -715,13 +715,14 @@ def parse_log_row(line: str) -> Json | None:
 def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
     """The count most recent commits of the pathspec paths in repo as history rows (parse_log_row), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
-    None when git fails. One `git log` call; rows that do not parse are left out."""
+    None when git fails. One `git log` call; rows end at LF only, since a subject or a name may hold U+2028 or another
+    line end of str.splitlines(), and rows that do not parse are left out."""
     rc, out, _ = git(
         ["-C", str(repo), "log", "-%d" % count, "--topo-order", _LOG_FORMAT, head, "--"] + list(paths), repo
     )
     if rc != 0:
         return None
-    return [row for row in map(parse_log_row, out.splitlines()) if row is not None]
+    return [row for row in map(parse_log_row, out.split("\n")) if row is not None]
 
 
 def revision_window(

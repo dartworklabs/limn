@@ -16,12 +16,16 @@ import tempfile
 import threading
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest import mock
+
+from hypothesis import given, strategies as st
 
 from limn.builds import artifacts as limn_build
 from limn.pins import store
 from limn.pins.editing.rules import PinOutsideTree
+from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import mapping
 from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
@@ -34,6 +38,12 @@ from helpers import TEX, Base, add_pin, edit_pin, ps, record_of, records, req, t
 from helpers_authority import post_authority
 
 STORE_PY = Path(store.__file__)
+
+# The line ends of str.splitlines() that JSON text may hold raw; json.dumps(ensure_ascii=False) escapes the others.
+LINE_SEPARATORS = "\x85\u2028\u2029"
+ANY_TEXT = st.text(
+    st.one_of(st.sampled_from(LINE_SEPARATORS + "\n\r\x0b\x0c\x1c\x1d\x1e"), st.characters(codec="utf-8"))
+)
 
 
 def valid(r: object) -> bool:
@@ -295,6 +305,18 @@ class CorruptLineTest(StoreBase):
         """No pins.jsonl yet is an empty store, not an error."""
         self.assertEqual(self.read(), ([], []))
 
+    @given(st.lists(ANY_TEXT, max_size=4))
+    def test_a_written_record_reads_back_whatever_its_text_holds(self, notes):
+        """Every record written to pins.jsonl or to the Trash reads back equal, and no line counts as broken. Only LF
+        ends a line of these files: U+2028, U+2029 and U+0085 are stored raw inside a record (LINE_SEPARATORS), and a
+        reader that ends the line there loses the pin, which the next write then drops from the file."""
+        rows = [{"id": i, "note": note} for i, note in enumerate(notes, 1)]
+        self.put(dump_jsonl(rows))
+        self.assertEqual(self.read(), (rows, []))
+        self.store.files.dropped.write_text(dump_jsonl(rows), encoding="utf-8")
+        dropped, bad = self.store.read_dropped()
+        self.assertEqual((records(dropped), bad), (rows, []))
+
 
 class LockTest(StoreBase):
     """One re-entrant lock orders every change; nested use under it works and excludes other threads."""
@@ -549,6 +571,23 @@ class Store(Base):
         backups = list(ps.APP.C.state.glob("pins.jsonl.corrupt-*.bak"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_bytes(), original)
+
+    def test_a_line_separator_in_what_people_write_keeps_the_pin(self):
+        """A note, a reply and a close reason holding U+2028, U+2029 or U+0085 are stored and shown as written, and the
+        writes after them leave no backup of a broken file. A reply is enough to lose somebody else's pin otherwise."""
+        for mark in LINE_SEPARATORS:
+            with self.subTest(mark="U+%04X" % ord(mark)):
+                text = "see the paragraph%sbelow" % mark
+                noted, answered = self.add(note=text), self.add(note="an ordinary request")
+                acting = partial(post_authority, ps.APP.pin_lifecycle.context().store, LOCAL_ACTOR, target=answered)
+                ps.APP.pin_lifecycle.reply_pin(answered, text, acting("reply"))
+                ps.APP.pin_lifecycle.close_pin(answered, acting("close"), CloseRequest(reply=text))
+                self.add(note="the next write")
+                pins = {r["id"]: r for r in records(ps.APP.snapshot_pins())}
+                self.assertEqual(pins[noted]["note"], text)
+                self.assertEqual(pins[answered]["thread"][0]["text"], text)
+                self.assertEqual(pins[answered]["close_reply"], text)
+        self.assertEqual(list(ps.APP.C.state.glob("*.corrupt-*.bak")), [])
 
     def test_mistyped_fields_are_quarantined(self):
         """Invalid optional and required field types are skipped with the original file backed up."""
