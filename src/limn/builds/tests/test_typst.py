@@ -14,7 +14,7 @@ from hypothesis import given, strategies as st
 
 from limn.builds import artifacts, engine, source_parse, typst_parse
 from limn.builds.queries import TypstGeometry
-from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
+from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
 from helpers import Base, jreq, pick, ps, req, set_config, split_resp
@@ -228,19 +228,66 @@ class Typst(Base):
         for root in (self.src, other):
             (root / "section.typ").write_text("#let half-written = (\n")
             (root / "added.bib").write_text("% a file the build never read\n")
-        result, _state, shown = start(self.src, True)
-        self.assertIsInstance(result, BuildSkipped)
-        self.assertEqual(shown, original)
-        for no_build in (False, True):
+        for no_build in (True, False, True):
             with self.subTest(no_build=no_build):
-                _result, state, shown = start(self.src, no_build)
+                result, state, shown = start(self.src, no_build)
+                self.assertIsInstance(result, BuildFailed)
                 self.assertEqual((state, shown), ("fail", original))
-        self.assertIsInstance(start(self.src, False)[0], BuildFailed)
         for no_build in (False, True):
             result, _state, shown = start(other, no_build)
             self.assertIsInstance(result, BuildFailed)
             self.assertIsNone(shown)
         self.assertEqual(start(self.src, True)[2], original)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_typst_edit_made_while_the_server_was_down_is_built_at_startup(self):
+        """The watch only sees edits from its first look on, so startup builds an earlier one, with --no-build too,
+        and shows the last pages until that build is done."""
+        self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
+        self.assertIsInstance(self.builds.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+        before = split_resp(self.talk(req("GET", "/pdf?doc=paper")))[2]
+        self.section.write_text("Another section, written while nothing was watching.\n")
+        with patch.object(self.builds, "build_all", return_value=BuildBusy()):
+            self.assertIsInstance(self.builds.init_doc(self.doc, no_build=True, wait=True), BuildBusy)
+            self.assertEqual(split_resp(self.talk(req("GET", "/pdf?doc=paper")))[2], before)
+        self.assertIsInstance(self.builds.init_doc(self.doc, no_build=True, wait=True), BuildOk)
+        self.assertNotEqual(split_resp(self.talk(req("GET", "/pdf?doc=paper")))[2], before)
+        self.assertIsInstance(self.builds.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_an_edit_during_the_startup_check_is_not_recorded_as_built(self):
+        """An older fingerprint is replaced by that of the very text it was matched on: text saved a moment later must
+        not pass for what the pages show."""
+        self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
+        state = ps.APP.C.state
+        built = artifacts.doc_fingerprint(self.doc, state)
+        path = self.doc.dir / "builds.json"
+        history = json.loads(path.read_text())
+        history["builds"][-1]["src_hash"] = self.mixed()
+        path.write_text(json.dumps(history))
+        real = artifacts.scan_sources
+
+        def scan_then_save(*args, **kwargs):
+            """Scan the manuscript, then save an edit as an editor would right after."""
+            found = real(*args, **kwargs)
+            self.section.write_text("Saved during the check.\n")
+            return found
+
+        with patch.object(artifacts, "scan_sources", scan_then_save):
+            self.builds.init_doc(self.doc, no_build=True, wait=True)
+        self.assertEqual(artifacts.load_builds(self.doc)["builds"][0]["src_hash"], built)
+        self.assertNotEqual(artifacts.doc_fingerprint(self.doc, state), built)
+
+    def mixed(self):
+        """The fingerprint a release before the binding would have recorded for the manuscript as it is now."""
+        scan = artifacts.scan_sources(self.doc, self.src, ps.APP.C.state, artifacts.build_inputs(self.doc))
+        return artifacts.mixed_typst_fingerprint(self.doc, scan)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
@@ -255,7 +302,7 @@ class Typst(Base):
         history = json.loads(path.read_text())
         self.assertEqual(len(history["builds"]), 2)
         for entry in history["builds"]:
-            entry["src_hash"] = artifacts.mixed_typst_fingerprint(self.doc, ps.APP.C.state)
+            entry["src_hash"] = self.mixed()
         old = json.dumps(history)
         path.write_text(old)
         written = self.section.read_text()
@@ -269,7 +316,7 @@ class Typst(Base):
         restated = {entry["src_hash"] for entry in artifacts.load_builds(self.doc)["builds"]}
         self.assertEqual(restated, {artifacts.doc_fingerprint(self.doc, ps.APP.C.state)})
         self.section.write_text("#let half-written = (\n")
-        self.assertEqual(restart(), (BuildSkipped, 200))
+        self.assertEqual(restart(), (BuildFailed, 200))
         self.section.write_text(written)
         path.write_text(old)
         self.section.write_text("#let half-written = (\n")

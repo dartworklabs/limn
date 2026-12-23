@@ -10,11 +10,12 @@ from unittest.mock import patch
 
 from hypothesis import given, strategies as st
 
-from limn.builds import engine, source_parse
+from limn.builds import artifacts as build, engine, source_parse
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
+from limn.runtime.startup import StartupRefused
 
-from helpers import Base, needs_tex, ps, req, split_resp
+from helpers import ApplicationFixture, Base, needs_tex, ps, req, split_resp
 
 HEX = st.text("0123456789abcdef", min_size=32, max_size=32)
 
@@ -229,3 +230,51 @@ class StartupPublication(Base):
         self.write_latexmk(tools, "another release")
         self.assertIsInstance(self.start("First"), BuildFailed)
         self.assertEqual(self.shown(), (None, []))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_recipe_that_cannot_be_rewritten_leaves_the_pages_on_screen(self):
+        """Restating an old digest is for the next restart; text the file cannot take only costs a warning."""
+        result = self.start("First")
+        self.assertIsInstance(result, BuildOk)
+        before = self.shown()
+        self.rewrite_cold(result.build, "mixed")
+        path = ps.APP.docs[0].dir / result.build / "recipe.json"
+        path.write_text(json.dumps(json.loads(path.read_text()) | {"note": "\ud800"}))
+        old = path.read_bytes()
+        self.assertIsInstance(self.start("First"), BuildSkipped)
+        self.assertEqual(self.shown(), before)
+        self.assertEqual(path.read_bytes(), old)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_run_of_one_document_starts_on_its_last_pages_when_the_startup_build_fails(self):
+        """A run without --doc waits for its startup build. Its failure is a build state beside the pages of the same
+        document, with --no-build or without; only a document with nothing to show refuses the start."""
+        tools, _home = self.own_tools()
+
+        def prepare(no_build):
+            """What the startup of a fresh run answers, its state and its PDF; its watches are stopped again."""
+            fresh = ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
+            try:
+                refusal = fresh.prepare(None, no_build)
+            finally:
+                fresh.RT.stop(timeout=10)
+            ps.APP.set_docs(list(fresh.docs))
+            code, _, body = split_resp(self.talk(req("GET", "/pdf")))
+            state = json.loads(split_resp(self.talk(req("GET", "/api/build")))[2])["state"]
+            return refusal, state, body if code == 200 else None
+
+        self.main.write_text((self.src / "First" / "main.tex").read_text())
+        refusal, state, original = prepare(False)
+        self.assertEqual((refusal, state), (None, "ok"))
+        self.assertTrue(original)
+        self.main.write_text("\\end\n")
+        self.assertEqual(prepare(True), (None, "ok", original))
+        self.write_latexmk(tools, "another release")
+        for no_build in (True, False):
+            with self.subTest(no_build=no_build):
+                self.assertEqual(prepare(no_build), (None, "fail", original))
+        recipe = build.published_pages(ps.APP.docs[0]) / "recipe.json"
+        recipe.write_text(json.dumps(json.loads(recipe.read_text()) | {"cold": "0" * 32}))
+        refusal, state, shown = prepare(True)
+        self.assertIsInstance(refusal, StartupRefused)
+        self.assertEqual((state, shown), ("fail", None))

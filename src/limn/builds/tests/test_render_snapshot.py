@@ -340,6 +340,21 @@ class RenderSnapshot(Base):
                 self.assertEqual(self.restart(self.source)[1:], (None, 0))
 
     @needs_tex("pdfinfo", "pdftoppm")
+    def test_a_pdf_whose_history_is_lost_is_kept_once_a_restart_has_seen_it_whole(self):
+        """Without a history, or with a broken one, equal bytes prove the document at one restart, and the next one
+        may find the file half-written: it shows the same pages."""
+        original = self.source.read_bytes()
+        path = self.doc.dir / "builds.json"
+        for lose in (Path.unlink, lambda history: history.write_text("{")):
+            with self.subTest(lose=lose):
+                replace_pdf(self.source, original)
+                self.assertEqual(self.restart(self.source)[1:], (original, 1))
+                lose(path)
+                self.assertIsInstance(self.restart(self.source)[0], BuildSkipped)
+                replace_pdf(self.source, original[: len(original) // 3])
+                self.assertEqual(self.restart(self.source)[1:], (original, 1))
+
+    @needs_tex("pdfinfo", "pdftoppm")
     def test_marks_stay_exact_when_the_same_pdf_moves_or_was_drawn_by_an_older_limn(self):
         """The path bound to a fingerprint identifies the document; only other bytes make a mark an estimate."""
         original = self.source.read_bytes()

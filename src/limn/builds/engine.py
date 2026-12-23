@@ -568,7 +568,7 @@ class _ColdDigests(NamedTuple):
     bound: str
     """What a build records: the registration in the first half, how latexmk runs in the second."""
     mixed: str
-    """Limn 0.4.84 to 0.5.0: the registration hashed together with everything else."""
+    """Limn 0.4.84 to 0.5.1: the registration hashed together with everything else."""
     pathless: str
     """Before 0.4.84: no registration."""
 
@@ -721,9 +721,11 @@ class RegisteredPages:
 
 
 @dataclass(frozen=True)
-class RecipeChanged:
-    """The published pages were made from the registered source, but latexmk would run differently now (an rc file, a
-    tool, a side tool's style): startup shows them and builds, with --no-build too."""
+class OutdatedPages:
+    """The published pages were made from the registered source, but something no watch would report changed while the
+    server was down: how latexmk runs (an rc file, a tool, a side tool's style), or the text of a Typst manuscript,
+    whose watch starts from what it finds. Startup shows them and builds, with --no-build too. An edited LaTeX text
+    alone is not this: --no-build leaves it to the person, who sees that the manuscript is newer."""
 
 
 @dataclass(frozen=True)
@@ -731,7 +733,7 @@ class UnattributedPages:
     """Nothing shows that the published pages were made from the registered source: startup withholds them."""
 
 
-StartupPages: TypeAlias = RegisteredPages | RecipeChanged | UnattributedPages
+StartupPages: TypeAlias = RegisteredPages | OutdatedPages | UnattributedPages
 
 
 def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
@@ -756,11 +758,14 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
     if doc.uses_typst:
         if main not in build.build_reads(doc, pages.name):
             return UnattributedPages()
-        if source_parse.published_for(history, pages.name, registered):
+        # One scan for both forms: an edit saved between two would be recorded as what the pages show.
+        scan = build.scan_sources(doc, doc.src, state, build.build_inputs(doc))
+        bound = build.fingerprint_of(scan, typst=doc)
+        if source_parse.publication_matches(history, pages.name, bound):
             return RegisteredPages()
-        if source_parse.publication_matches(history, pages.name, build.mixed_typst_fingerprint(doc, state)):
-            return RegisteredPages(build.doc_fingerprint(doc, state))
-        return UnattributedPages()
+        if source_parse.publication_matches(history, pages.name, build.mixed_typst_fingerprint(doc, scan)):
+            return RegisteredPages(bound)
+        return OutdatedPages() if source_parse.published_for(history, pages.name, registered) else UnattributedPages()
     stored = _stored_recipe(pages)
     if not source_parse.is_object(stored) or stored.get("main") != main:
         return UnattributedPages()
@@ -771,31 +776,38 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
     if cold == now.mixed:
         return RegisteredPages(now.bound)
     if source_parse.names_registration(cold, registered):
-        return RecipeChanged()
+        return OutdatedPages()
     if cold == now.pathless and warm.keeps_pages(history, pages.name, build.doc_fingerprint(doc, state)):
         return RegisteredPages(now.bound)
     return UnattributedPages()
 
 
-def _restate(doc: Manuscript, pages: Path, digest: str) -> None:
-    """Record digest (RegisteredPages.restated) where a build of doc records its own: the LaTeX recipe's cold digest in
-    `pages`, any other document's src_hash in the history. A failed write only warns; the pages are shown either way."""
-    if doc.view_only or doc.uses_typst:
-        build.restate_fingerprint(doc, pages.name, digest)
-        return
-    stored = _stored_recipe(pages)
-    if source_parse.is_object(stored):
-        try:
+def restate_publication(doc: Manuscript, shown: StartupPages) -> None:
+    """Record the digest check_startup_publication proved for the pages on screen (RegisteredPages.restated) where a
+    build of doc records its own: the LaTeX recipe's cold digest in the page folder, any other document's src_hash in
+    the history. Call it once seed_builds has put the build in the history, which may have been lost. A failed write
+    only warns; the pages are shown either way."""
+    match shown:
+        case RegisteredPages(restated=str() as digest):
+            pages = build.published_pages(doc)
+        case RegisteredPages() | OutdatedPages() | UnattributedPages():
+            return
+    try:
+        if doc.view_only or doc.uses_typst:
+            build.restate_fingerprint(doc, pages.name, digest)
+            return
+        stored = _stored_recipe(pages)
+        if source_parse.is_object(stored):
             atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, "cold": digest}, ensure_ascii=False))
-        except OSError as e:
-            print("warning: failed to restate the build recipe: %s" % e, file=sys.stderr)
+    except (OSError, ValueError) as e:  # ValueError: a name or a damaged field that UTF-8 cannot hold
+        print("warning: failed to restate the build on screen: %s" % e, file=sys.stderr)
 
 
 def check_startup_publication(
     doc: Manuscript, state: Path, *, figure_matches: Callable[[BuildDoc, Path], bool]
 ) -> StartupPages:
     """Before seeding history or starting a build, withhold a different registration's pages for this run, and say
-    what the pages on screen are. Pages proved by an older digest get today's (_restate).
+    what the pages on screen are. The caller records what was proved (restate_publication).
 
     The figure importer checks its published map and PDF together. A failed replacement leaves the old
     publication intact for a restart with the old settings. The unversioned
@@ -812,18 +824,13 @@ def check_startup_publication(
                 found = RegisteredPages()
     except (OSError, ValueError):
         pass  # The old publication cannot be attributed to this registration.
-    match found:
-        case RegisteredPages(restated=str() as digest):
-            _restate(doc, pages, digest)
-        case RegisteredPages() | RecipeChanged():
-            pass
-        case UnattributedPages():
-            # Normally the empty legacy path means "no pages". If a previous generation still occupies it, choose an
-            # unused name whose zero timestamp can never collide with a publication. No directory is created.
-            empty = doc.dir / "pages"
-            if empty.exists():
-                empty = doc.dir / _new_build_name(doc, "00000000000000")
-            doc.withheld_pages = (pages.name, empty)
+    if found == UnattributedPages():
+        # Normally the empty legacy path means "no pages". If a previous generation still occupies it, choose an
+        # unused name whose zero timestamp can never collide with a publication. No directory is created.
+        empty = doc.dir / "pages"
+        if empty.exists():
+            empty = doc.dir / _new_build_name(doc, "00000000000000")
+        doc.withheld_pages = (pages.name, empty)
     return found
 
 

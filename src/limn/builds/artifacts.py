@@ -1447,11 +1447,10 @@ def _scan_digest(scan: Mapping[str, ScannedSource], prefix: bytes = b"") -> str:
     return h.hexdigest()[:32]
 
 
-def mixed_typst_fingerprint(D: BuildDoc, state_dir: Path) -> str:
-    """Typst document D's fingerprint as Limn 0.4.84 to 0.5.0 recorded it: the registration hashed into the content,
-    so it can only be matched whole."""
-    prefix = b"\0typst\0" + registration(D) + b"\0"
-    return _scan_digest(scan_sources(D, D.src, state_dir, build_inputs(D)), prefix)
+def mixed_typst_fingerprint(D: BuildDoc, scan: Mapping[str, ScannedSource]) -> str:
+    """The fingerprint of Typst document D's scanned manuscript as Limn 0.4.84 to 0.5.1 recorded it: the registration
+    hashed into the content, so it can only be matched whole."""
+    return _scan_digest(scan, b"\0typst\0" + registration(D) + b"\0")
 
 
 def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:

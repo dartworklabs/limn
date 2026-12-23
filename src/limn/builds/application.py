@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from limn.builds import artifacts
+from limn.builds import artifacts, run
 from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import (
     BuildBusy,
@@ -85,11 +85,12 @@ class BuildCommands:
         return self._requests.command_due(doc)
 
     def initialize(self, doc: Doc, no_build: bool, wait: bool) -> BuildInitialization:
-        """Restore and, when needed, build one document during startup."""
+        """Restore and, when needed, build one document during startup. A failed build refuses the start only when
+        the document has no pages to show; beside its last pages the failure is a build state (GET /api/build)."""
         result = self._requests.init_doc(doc, no_build, wait)
-        refusal = (
-            StartupRefused("Build failed:\n" + build_failure_log(result)) if isinstance(result, FailedBuild) else None
-        )
+        refusal = None
+        if isinstance(result, FailedBuild) and not run.has_pages(doc, self._requests.settings().dpi):
+            refusal = StartupRefused("Build failed:\n" + build_failure_log(result))
         return BuildInitialization(not isinstance(result, BuildSkipped), refusal)
 
     def watch(self, stop: threading.Event, every: float = 3.0) -> None:
