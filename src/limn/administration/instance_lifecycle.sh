@@ -129,13 +129,13 @@ start_instance() { # start_instance <name> <serve 0|1>
     fi
 }
 
-# tailscale serve connects from loopback. Under AUTH=local every loopback request is the owner, and under
-# AUTH=trusted-proxy a tailnet user could send the proxy identity headers themselves — so only the tailscale
-# provider (or no AUTH, which is tailscale) may be exposed with tailscale serve.
+# Only the tailscale provider (or no AUTH, which is tailscale) may be exposed with tailscale serve. Under AUTH=local the
+# server answers 403 to what comes through a proxy, so the address would be of no use to anybody. Under AUTH=trusted-proxy a
+# tailnet user could send the proxy identity headers themselves, since tailscale serve connects from loopback.
 serve_allowed_for() { [[ -z "${1:-}" || "$1" == tailscale ]]; }
 serve_refusal() {
     case "$1" in
-        local) printf 'AUTH=local makes every loopback request the owner, and tailscale serve connects from loopback — exposing it would make every tailnet member the owner' ;;
+        local) printf 'AUTH=local is for this machine only: the server answers 403 to everyone who comes through tailscale serve (AUTH=tailscale is for a tailnet)' ;;
         *) printf 'AUTH=%s trusts identity headers from loopback, and tailscale serve would pass headers a tailnet user sets — put it behind its own proxy instead' "$1" ;;
     esac
 }

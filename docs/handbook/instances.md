@@ -133,6 +133,8 @@ limn add paper2 --manuscript ~/papers/paper2 --git-pull --label Paper2
 
 시작 뒤에는 `127.0.0.1:<PORT>`의 `/api/meta`가 HTTP 200을 돌려줄 때까지 기다린다. 첫 기동은 빌드를 기다리므로 최대 `LIMN_WAIT`초(기본 240)까지 걸린다. 인스턴스의 토큰 파일이 있으면 이 확인에 그 토큰을 붙인다. `401`이 오면 서버는 떠 있지만 이 확인을 받지 않는 것이다(`AGENT_LOOPBACK=0`인데 토큰 파일이 없거나 그 토큰이 폐기됨). 그때는 더 기다리지 않고 고칠 명령을 알려 준다. `limn status`·`list`·`update`·`doc … --restart`의 확인도 같다.
 
+그다음 `tailscale serve`로 테일넷 주소를 연다. 테일넷의 HTTPS 인증서가 꺼져 있으면 Tailscale이 인증서를 켜는 주소를 안내하고, 누가 켤 때까지 기다리기도 한다. 기다리지 않고 끝나면 `limn`은 주소를 열지 못했다는 오류로 끝난다. 이때도 서버는 떠 있으므로, 인증서를 켠 뒤 `limn start <이름>`을 실행하면 주소가 열린다.
+
 설정을 다른 저장소(예: dotfiles)에서 관리한다면 `LIMN_SOURCE_DIR`로 그 폴더를 가리킨다. 그러면 `limn add`가 설정 원본을 거기에 쓰고 `~/.config/limn/`에 링크를 건다. 원본 쪽 변경은 그 저장소에서 커밋하라고 `limn`이 알려 준다.
 
 ### 화면 기본 언어
@@ -620,7 +622,7 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 처음 보는 테일넷 로그인도 들어올 수 있다. 그 사람은 첫 실제 변경(핀·답글 등) 뒤 `people.json`에 **`role` 필드 없이** 기록되고([architecture.md](architecture.md) §불변식 10), 역할이 없으므로 editor다. v0.1과 똑같이 뷰어를 열고 핀·답글·닫기·확인을 할 수 있다. 지금 되는 일은 하나도 막히지 않는다. 역할과 허용 목록(`MEMBERS_ONLY=1`, `--allow`, `limn member`로 준 역할)은 켜야만 적용된다.
 
 - 서버는 `BIND`가 없으면 `127.0.0.1`에 바인드한다. loopback이 아닌 `BIND`는 `AUTH=trusted-proxy`일 때만 받는다. `EXTRA_ARGS`에 `--i-know-this-is-insecure`가 있으면 큰 경고와 함께 뜬다. 테일넷 노출은 `tailscale serve --bg --https=<TS_PORT> http://127.0.0.1:<PORT>` 뿐이다.
-- `tailscale serve`는 `tailscale` 방식에서만 쓴다. `add`와 `start`는 `AUTH=local`·`AUTH=trusted-proxy` 인스턴스에 serve를 거부한다. `AUTH=local`은 loopback 요청이 모두 소유자라서, serve로 열면 테일넷 사람 모두가 소유자가 된다. `AUTH=trusted-proxy`는 테일넷 사람이 프록시 헤더를 직접 보낼 수 있다. 이런 인스턴스는 `--no-serve`로 두고 자체 프록시 뒤에 둔다.
+- `tailscale serve`는 `tailscale` 방식에서만 쓴다. `add`와 `start`는 `AUTH=local`·`AUTH=trusted-proxy` 인스턴스에 serve를 거부한다. 이런 인스턴스는 `--no-serve`로 띄운다. `AUTH=local` 서버는 프록시를 거쳐 온 요청을 `403`으로 거절하므로, serve로 열어도 아무도 볼 수 없다. `AUTH=trusted-proxy`를 serve로 열면 테일넷 사람이 프록시 헤더를 직접 보낼 수 있다. 이 방식은 자체 프록시 뒤에 둔다.
 - 에이전트는 토큰으로 인증한다. 서버 머신의 에이전트는 토큰 파일 `~/.config/limn/<이름>.token`을 쓴다(위 '서버 머신의 에이전트: 토큰 파일' 절). "헤더 없는 loopback 요청 = 에이전트"라는 v0.1 규칙은 `tailscale` 방식에서 아직 되지만 폐지 예정이고, 서버 로그에 경고가 남는다. 에이전트가 토큰을 쓰게 되면 `AGENT_LOOPBACK=0`을 둔다. 이 규칙은 이 기기를 부른 요청에만 해당한다. `tailscale serve`를 거쳐 온 헤더 없는 요청(태그 장치, 공용 CI 노드)은 0.2.1부터 `403`이다. 원격 에이전트에게는 토큰을 준다(`TAILNET_AGENT=1`이 옛 동작을 되살리지만 폐지 예정이다).
 - **funnel은 쓰지 않는다.** 미공개 원고이기 때문이다. `add`와 `start`는 serve 설정을 되읽어, 그 포트가 funnel이면 멈춘다.
 - **sudo로는 `limn-tailnet` 하나만 부른다.** `tailscale serve`가 실패하고 관리자가 그 도우미를 설치해 둔 때에만 `sudo -n`으로 부르므로 비밀번호를 묻지 않는다(위 '운영자가 아닌 계정의 테일넷 공개' 절). 도우미가 없으면 tailscale operator인 계정만 serve를 걸 수 있고, 다른 계정은 오류로 멈춘다. tailscale operator 설정은 바꾸지 않는다.

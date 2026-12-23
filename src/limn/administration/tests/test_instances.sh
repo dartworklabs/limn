@@ -85,10 +85,19 @@ STUB
 # tailscale: keeps serve config in STUB_SERVE (JSON), and logs calls that change it. With STUB_TS_DOWN set, status fails
 # as it does before tailscaled is up; with STUB_TS_HANG set, it never answers (a tailscaled stuck at boot). With
 # STUB_TS_DENIED set, it refuses changes as it does to an account that is neither root nor the operator, and with
-# STUB_TS_FAILS set, for the reason given there. STUB_TS_WARNS is what it says while a change works.
+# STUB_TS_FAILS set, for the reason given there. STUB_TS_WARNS is what it says while a change works. STUB_TS_STATE is its
+# state when it is not connected. With STUB_TS_NO_CERTS set, HTTPS certificates are off for the tailnet: it says how to turn
+# them on and ends without a change, as if it had worked. Or, when that is the file with limn's output, it goes on once its
+# words are there, as if somebody had followed them.
 cat > "$T/bin/tailscale" << 'STUB'
 #!/usr/bin/env bash
 echo "tailscale $*" >> "$STUB_LOG"
+if [[ "$*" == "serve --bg "* && -n "${STUB_TS_NO_CERTS:-}" ]]; then
+    printf '\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nTEST\n\n'
+    [[ -f "$STUB_TS_NO_CERTS" ]] || exit 0
+    for _ in {1..100}; do grep -q login.tailscale.com "$STUB_TS_NO_CERTS" && break; sleep 0.1; done
+    grep -q login.tailscale.com "$STUB_TS_NO_CERTS" || exit 1
+fi
 if [[ "$*" == "serve --"* ]]; then
     if [[ -n "${STUB_TS_DENIED:-}" ]]; then
         printf '%s\n' "sending serve config: Access denied: serve config denied" "" "Use 'sudo tailscale $*'." \
@@ -99,13 +108,20 @@ if [[ "$*" == "serve --"* ]]; then
     [[ -z "${STUB_TS_WARNS:-}" ]] || echo "$STUB_TS_WARNS" >&2
 fi
 case "$*" in
-    "status --json") [[ -n "${STUB_TS_HANG:-}" ]] && exec sleep 60; [[ -n "${STUB_TS_DOWN:-}" ]] && exit 1; echo '{"Self":{"DNSName":"box.tail0000.ts.net."}}' ;;
+    "status --json")
+        [[ -n "${STUB_TS_HANG:-}" ]] && exec sleep 60
+        [[ -n "${STUB_TS_DOWN:-}" ]] && exit 1
+        [[ -n "${STUB_TS_STATE:-}${STUB_TS_NO_CERTS:-}" ]] && certs=null || certs='["box.tail0000.ts.net"]'
+        echo '{"BackendState":"'"${STUB_TS_STATE:-Running}"'","Self":{"DNSName":"box.tail0000.ts.net."},"CertDomains":'"$certs"'}'
+        ;;
     "serve status --json") [[ -n "${STUB_TS_HANG:-}" ]] && exec sleep 60; cat "$STUB_SERVE" ;;
     serve\ --bg\ --https=*)
         a=${3#--https=}; "$PY" -c 'import json,sys
 d=json.load(open(sys.argv[1])); d.setdefault("TCP",{})[sys.argv[2]]={"HTTPS":True}
 d.setdefault("Web",{})["box.tail0000.ts.net:"+sys.argv[2]]={"Handlers":{"/":{"Proxy":sys.argv[3]}}}
-json.dump(d,open(sys.argv[1],"w"))' "$STUB_SERVE" "$a" "$4" ;;
+json.dump(d,open(sys.argv[1],"w"))' "$STUB_SERVE" "$a" "$4"
+        echo "Serve started and running in the background."
+        ;;
     serve\ --https=*\ off)
         a=${2#--https=}; "$PY" -c 'import json,sys
 d=json.load(open(sys.argv[1])); d.get("TCP",{}).pop(sys.argv[2],None)
@@ -1092,9 +1108,9 @@ chk "a v0.1 config adds no --tailnet-agent" "! LIMN_PRINT_ARGV=1 '$PV' run v01 2
 chk "add --auth local writes AUTH=local" "grep -qx 'AUTH=local' '$T/src/acc-add.env'"
 chk "add without --auth writes no AUTH line (server default = tailscale)" "! grep -q '^AUTH=' '$T/src/nonstd.env'"
 chk "add rejects an unknown --auth" "! '$PV' add acc-bad --manuscript '$ms' --port 19132 --ts-port 19032 --auth oidc --no-start >/dev/null 2>&1 && [[ ! -e '$T/src/acc-bad.env' ]]"
-chk "add --auth local refuses tailscale serve (every tailnet member would be the owner)" \
+chk "add --auth local refuses tailscale serve (the server refuses whoever comes through it)" \
     "! '$PV' add acc-ser --manuscript '$ms' --port 19133 --ts-port 19033 --auth local >/dev/null 2>&1 && [[ ! -e '$T/src/acc-ser.env' ]]"
-chk "start refuses to serve an AUTH=local instance" "! '$PV' start acc-add > /dev/null 2> '$T/acc-start.err' && grep -q 'owner' '$T/acc-start.err' && ! grep -q 'serve --bg' '$STUB_LOG'"
+chk "start refuses to serve an AUTH=local instance" "! '$PV' start acc-add > /dev/null 2> '$T/acc-start.err' && grep -q 'answers 403' '$T/acc-start.err' && ! grep -q 'serve --bg' '$STUB_LOG'"
 "$PV" doc add acc-add --doc 'rr=답변서:submission/review_response/review_response.tex' > /dev/null 2>&1
 chk "doc add keeps the access keys when it rewrites the config" "grep -qx 'AUTH=local' '$T/src/acc-add.env' && grep -q '^DOCS=' '$T/src/acc-add.env'"
 
@@ -1574,7 +1590,8 @@ chk "with the helper: remove takes the entry down" \
 STUB_TS_WARNS='a newer client is recommended' tn start tn-a
 chk "the operator's own start does not call sudo even when the helper is installed" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp unmarked' ]] && ! grep -q '^sudo' '$STUB_LOG'"
-chk "...and passes on what tailscale warns about" "has 'a newer client is recommended' < '$T/tn.out'"
+chk "...and passes on what tailscale warns about, but not its report" \
+    "has 'a newer client is recommended' < '$T/tn.out' && ! has 'Serve started' < '$T/tn.out' && ! has 'certificates' < '$T/tn.out'"
 tn start tn-a
 chk "started again: the operator's own entry, which has no mark, is left as it is" "[[ $rc -eq 0 ]] && has 'already set' < '$T/tn.out'"
 "$PY" -c 'import json, sys
@@ -1583,6 +1600,20 @@ d["AllowFunnel"] = {"box.tail0000.ts.net:" + sys.argv[2]: True}
 json.dump(d, open(sys.argv[1], "w"))' "$STUB_SERVE" "$tn_ts"
 tn start tn-a
 chk "an entry that funnel opens to the internet: start does not pass over it" "[[ $rc -ne 0 ]] && has 'exposed via funnel' < '$T/tn.out'"
+echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+STUB_TS_NO_CERTS=yes tn start tn-a
+chk "HTTPS certificates are off, and tailscale ends as if it had worked: start shows how to turn them on, and fails for that reason" \
+    "[[ $rc -ne 0 && \$(served) == 'nothing unmarked' ]] && has 'login.tailscale.com' < '$T/tn.out' && tail -n 1 '$T/tn.out' | has 'certificates are off' && ! has 'tailscale serve :' < '$T/tn.out'"
+STUB_TS_NO_CERTS="$T/tn.out" STUB_TS_DENIED=1 tn start tn-a
+chk "...or tailscale waits until they are on: start shows how while it waits, and then opens the address, here through the helper" \
+    "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp $me' ]] && has 'certificates are off' < '$T/tn.out' && has 'login.tailscale.com' < '$T/tn.out' && ! has 'Access denied' < '$T/tn.out'"
+for how in STUB_TS_DOWN=1 STUB_TS_STATE=Stopped; do
+    echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+    export "${how?}"
+    tn start tn-a
+    unset "${how%%=*}"
+    chk "tailscale does not know whether they are on ($how): start does not say that they are off" "! has 'certificates' < '$T/tn.out'"
+done
 
 echo "── two accounts with the same port pair ──"
 # unit_calls — what the last tn did to the unit, in order. A unit left on would get the port when the other server pauses.
@@ -1683,7 +1714,7 @@ chk "...and remove leaves it alone, also for the operator" \
 again() {
     echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
     "$PV" add tn-a --manuscript "$ms" --no-start --port "$tn_lp" --ts-port "$tn_ts" > /dev/null 2>&1
-    [[ -z "${1:-}" ]] || tailscale serve --bg --https="$tn_ts" "http://127.0.0.1:$1"
+    [[ -z "${1:-}" ]] || tailscale serve --bg --https="$tn_ts" "http://127.0.0.1:$1" > /dev/null
 }
 again "$tn_lp"
 listens "$other"
