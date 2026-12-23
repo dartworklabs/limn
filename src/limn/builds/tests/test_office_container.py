@@ -16,8 +16,10 @@ import pytest
 
 from limn.builds import office_build_service, office_container_service as office, typst_parse
 from limn.builds.compiler_run import CompilerFailed, Produced
+from limn.builds.office_parse import coloured_pieces
 from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
 from limn.builds.tex_container_service import Docker
+from limn.platform.docx_marking import marked_copy
 
 from helpers_office import Footnote, Para, Table, docx, hwp, hwpx
 from helpers_office_image import IMAGE, docker_reached as docker_reached, in_image, needs_docker
@@ -296,6 +298,44 @@ def test_every_paragraph_of_a_real_word_document_is_found_where_it_is_printed(dr
     found = mapped(ran, "a.docx")
     assert set(found) == {*LINES, *REST}
     assert found == printed(out, found)
+
+
+@needs_docker
+def test_a_link_beside_text_in_its_style_is_printed_in_the_colour_of_its_paragraph(docker_reached, tmp_path):
+    """Word leaves the full stop behind a link in the link's style. Every way to write a link is found all the same."""
+    look = '<w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>'
+    text, mark = "<w:r>%s<w:t>%s</w:t></w:r>", '<w:r><w:fldChar w:fldCharType="%s"/></w:r>'
+    shown, target = text % (look, "링크"), 'HYPERLINK "https://example.com"'
+    ways = [
+        '<w:hyperlink r:id="r9">%s</w:hyperlink>' % shown,
+        '<w:hyperlink w:anchor="a">%s</w:hyperlink>' % shown,
+        "<w:fldSimple w:instr='%s'>%s</w:fldSimple>" % (target, shown),
+        "".join((mark % "begin", "<w:r><w:instrText>%s</w:instrText></w:r>" % target, mark % "separate", shown))
+        + mark % "end",
+    ]
+    body = "".join("<w:p>%s%s%s</w:p>" % (text % ("", "앞"), way, text % (look, "끝")) for way in ways)
+    office_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    relation = '<Relationship Id="%s" Type="' + office_ns + '/%s" Target="%s"/>'
+    link = relation % ("r9", "hyperlink", "https://example.com")
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    parts: dict[str, str | bytes] = {
+        "word/document.xml": '<w:document xmlns:w="%s" xmlns:r="%s"><w:body>%s</w:body></w:document>'
+        % (w, office_ns, body),
+        "word/styles.xml": '<w:styles xmlns:w="%s"><w:style w:type="character" w:styleId="Hyperlink"><w:name '
+        'w:val="Hyperlink"/><w:rPr><w:color w:val="1A4480"/></w:rPr></w:style></w:styles>' % w,
+        "word/_rels/document.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+        'relationships">%s</Relationships>'
+        % (link.replace('"/>', '" TargetMode="External"/>') + relation % ("r1", "styles", "styles.xml")),
+    }
+    raw = docx("x", extra=parts)
+    (tmp_path / "marked.docx").write_bytes(marked_copy(raw))
+    in_image(
+        tmp_path, "soffice", "-env:UserInstallation=file:///tmp/p", "--headless", "--convert-to", "pdf", "marked.docx"
+    )
+    in_image(tmp_path, "pdftohtml", "-xml", "-i", "-q", "-noroundcoord", "marked.pdf", "marked")
+    _, pieces = coloured_pieces((tmp_path / "marked.xml").read_bytes())
+    said = {n: "".join(piece.printed.text for piece in pieces if piece.number == n).split() for n in range(5)}
+    assert said == {0: [], **{n: ["앞링크끝"] for n in range(1, 5)}}
 
 
 @needs_docker

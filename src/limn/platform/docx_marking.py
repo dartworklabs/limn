@@ -13,11 +13,18 @@ from limn.platform.paragraph_parts import Meter
 from limn.platform.xml_paragraphs import Run, XmlParagraph
 from limn.platform.zip_parts import Package
 
-# The start and end tags around runs that were inserted or moved while changes were tracked, which print in the colour
-# of their author whatever their own one is. An empty element of the name marks something else.
-_TRACKED = re.compile(
-    rb"""</(?:[^\s/>:]+:)?(?:ins|moveTo)\s*>"""
-    rb"""|<(?:[^\s/>:]+:)?(?:ins|moveTo)(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*>"""
+# The start and end tags whose runs LibreOffice prints in a colour of its own choice: runs that were inserted or moved
+# while changes were tracked take their author's, and a link takes its style's when more text in that style touches it.
+# An empty element of these names marks something else.
+_WRAPPER = re.compile(
+    rb"""</(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink)\s*>"""
+    rb"""|<(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink)(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*>"""
+)
+# The name of the field that makes a link, where a field's instruction starts. Under a name LibreOffice does not know,
+# the field prints the text Word left in it.
+_LINK_FIELD = re.compile(
+    rb"""(?:<(?:[^\s/>:]+:)?instrText(?:\s[^<>]*)?>|<(?:[^\s/>:]+:)?fldSimple\s(?:[^<>]*\s)?(?:[^\s=<>:]+:)?instr\s*=\s*["'])"""
+    rb"""\s*(?P<name>(?i:HYPERLINK))\b"""
 )
 
 
@@ -40,8 +47,9 @@ def marked_copy(raw: bytes) -> bytes:
 
 
 def _coloured(part: bytes, coloured: Iterable[tuple[XmlParagraph, int]]) -> bytes:
-    """The part with the runs of each paragraph in its colour, and tracked insertions as ordinary text."""
-    changes: list[tuple[int, int, bytes]] = [(*found.span(), b"") for found in _TRACKED.finditer(part)]
+    """The part with the runs of each paragraph in its colour, and tracked insertions and links as ordinary text."""
+    changes: list[tuple[int, int, bytes]] = [(*found.span(), b"") for found in _WRAPPER.finditer(part)]
+    changes += [(*found.span("name"), b"LIMNPLAIN") for found in _LINK_FIELD.finditer(part)]
     for paragraph, colour in coloured:
         changes += [_colour(run, colour) for run in paragraph.runs]
     out: list[bytes] = []

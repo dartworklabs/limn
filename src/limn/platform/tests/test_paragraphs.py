@@ -357,6 +357,20 @@ class TestMarkedCopy:
         assert "</w:ins" not in main and "moveTo" not in main
         assert main.count('w:val="%06X"' % colour_of(1)) == 3
 
+    def test_links_print_as_ordinary_text(self) -> None:
+        """LibreOffice prints a link in the colour of its style when text in that style follows. The words stay."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        body = "<w:p><w:hyperlink w:anchor='a' w:tooltip='a > b'><w:r><w:t>가</w:t></w:r></w:hyperlink >"
+        body += '<w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com" </w:instrText></w:r>'
+        body += '<w:fldSimple w:dirty="1" w:instr=" hyperlink \\l a "><w:r><w:t>나</w:t></w:r></w:fldSimple>'
+        body += '<w:fldSimple w:instr=" PAGEREF HYPERLINK "><w:r><w:t>HYPERLINK</w:t></w:r></w:fldSimple></w:p>'
+        copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
+        assert paragraph_lines("a.docx", copy) == ["가나HYPERLINK"]
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = archive.read("word/document.xml").decode()
+        assert "w:hyperlink" not in main and "tooltip" not in main and ">HYPERLINK<" in main
+        assert '> LIMNPLAIN "https' in main and '" LIMNPLAIN \\l a "' in main and '" PAGEREF HYPERLINK "' in main
+
     def test_every_number_has_a_colour_and_the_usual_colours_have_no_number(self) -> None:
         """A list's number or a chart in a colour of the author's must not name a paragraph."""
         for number in (*range(1, 3000), parts.PARAGRAPH_LIMIT):
