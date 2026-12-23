@@ -76,9 +76,13 @@ def followed_from(counted: Sequence[str], now: Sequence[str]) -> Callable[[LineS
 
 
 def _places_of(text: Sequence[str], lines: Sequence[str]) -> list[int]:
-    """The 1-based line of every place in lines where text, at least one line, stands whole."""
-    size = len(text)
-    return [i + 1 for i, line in enumerate(lines) if line == text[0] and list(lines[i : i + size]) == list(text)]
+    """The 1-based lines of the first two places in lines where text, at least one line, stands whole: two are enough
+    to know that a copy could be meant. Read as one string each, so a long range of like lines costs one search and
+    not a comparison at every place; a line holds no LF."""
+    held, wanted = ("\n" + "\n".join(part) + "\n" for part in (lines, text))
+    first = held.find(wanted)
+    second = held.find(wanted, first + 1) if first >= 0 else -1
+    return [held.count("\n", 0, at) + 1 for at in (first, second) if at >= 0]
 
 
 # ---------------------------------------------------------------- Where a pin's file is now (ADR-0006)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 import unittest
 from pathlib import Path
 
@@ -409,6 +410,17 @@ class SavedOnTheLinesPicked(AccessBase):
         fresh_runtime()
         self.assert_not_saved(self.body(4, 5, src_mtime=version))
 
+    def test_a_pick_is_followed_through_fifteen_later_versions(self):
+        """The sixteen versions docs/handbook/api.md names: a pick kept open while others read the file in fifteen
+        newer versions is still saved on its text."""
+        version = self.shown(4, 5)
+        for i in range(15):
+            self.rewrite("% edit " + str(i), *self.lines())
+            self.shown(4, 5)
+        answer, pin = self.saved(self.body(4, 5, src_mtime=version))
+        self.assertEqual(answer["moved"], {"lo": 19, "hi": 20})
+        self.assertEqual(self.lines()[pin["lo"] - 1 : pin["hi"]], self.PARAGRAPH)
+
     def test_a_restart_does_not_refuse_a_pick_of_the_file_as_it_is(self):
         """After a restart the unchanged file needs no kept version: the save goes through as before."""
         version = self.shown(4, 5)
@@ -566,6 +578,33 @@ class FollowedText(unittest.TestCase):
         if not isinstance(moved, SourceChanged):
             self.assertEqual(now[moved.lo - 1 : moved.hi], picked)
             self.assertEqual((moved.fields["raw_lo"], moved.fields["raw_hi"]), (moved.lo, moved.hi))
+
+    @given(_LINES, _LINES.filter(bool), _LINES, st.lists(st.sampled_from("abcx"), max_size=12), st.data())
+    @settings(max_examples=600, deadline=None)
+    def test_the_dragged_lines_stay_inside_the_range(self, above, picked, below, now, data):
+        """Whatever the file became, the dragged lines of a place are lines of its range, as they were."""
+        lo, hi = len(above) + 1, len(above) + len(picked)
+        first = data.draw(st.integers(lo, hi))
+        last = data.draw(st.integers(first, hi))
+        fields = {"file": "/ms/main.tex", "name": "main.tex", "lo": lo, "hi": hi, "page": 1}
+        fields.update(raw_lo=first, raw_hi=last)
+        place = LinePlace(fields, frozenset({"file", "lo", "hi"}), counted_in=1.0)
+        moved = moved_place(place, followed_from(above + picked + below, now))
+        if not isinstance(moved, SourceChanged):
+            edges = [moved.fields[key] for key in ("lo", "raw_lo", "raw_hi", "hi")]
+            self.assertEqual(edges, sorted(edges))
+
+    def test_a_long_range_among_equal_lines_is_followed_without_reading_every_place(self):
+        """A table of 30,000 equal rows around one label, picked down to the label, three of its rows since replaced by
+        one: the picked lines could start at thousands of places, each read almost to its end. A save asks this while
+        it holds the pin lock, so it may not take the seconds that would."""
+        text = "0.0,\n" * 15_000 + "peak\n" + "0.0,\n" * 15_000
+        now = text.splitlines()
+        now[14_997:15_000] = ["9.9,"]
+        follow = followed_from(text.splitlines(), now)
+        start = time.perf_counter()
+        self.assertEqual(follow(LineSpan("main.tex", 100, 15_001)), LineSpan("main.tex", 100, 14_999))
+        self.assertLess(time.perf_counter() - start, 0.5)
 
     @given(st.integers(0, 6), st.integers(0, 6), st.integers(0, 6), st.integers(1, 4))
     def test_text_that_stands_once_is_always_found(self, above, above2, below2, size):
