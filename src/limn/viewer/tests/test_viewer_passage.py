@@ -208,6 +208,46 @@ def test_an_indent_joins_only_whole_lines_of_one_column_at_one_pitch(passage):
     assert result == [None] * 6
 
 
+def test_a_type_size_change_ends_what_an_indent_joins(passage):
+    """A footnote in eight points under ten-point text, and a heading a little larger than the paragraph below it, are
+    within the sizes a table's row may mix. At an indent's distance they are still other text, also when the drag only
+    passes from one to the other."""
+    result = passage("""(() => {
+      const sized = (size, str, x, y) => ({...run(str, x, y), transform: [size, 0, 0, size, x, y]});
+      const note = page(run('ABCDEFGHIJ', 10, 82), run('klm', 10, 70), sized(8, 'NOPQRS', 25, 58));
+      const head = page(sized(12, 'ABC', 10, 82), run('DEFGHIJK', 25, 66), run('lmnop', 10, 54));
+      const quote = (p, x, y) => passageChoices(p, [.12, .14, x - .12, y - .14], true).text?.quote ?? null;
+      return [quote(note, .13, .27), quote(note, .42, .4), quote(head, .53, .32), quote(head, .33, .44)];
+    })()""")
+    assert result == ["ABCDEFGHIJ k", None, None, None]
+
+
+def test_a_line_that_a_formula_took_apart_stays_joined_as_before(passage):
+    """A formula inside a line can leave its text in two lines side by side. The one at the margin does not break a
+    drag whose two ends share the stretch of the column that the other is in."""
+    result = passage("""(() => {
+      const p = page(run('ABCDEFGHIJKLMNOP', 10, 82), run('qrs', 10, 70), run('TUVWXYZ', 55, 69),
+                     run('abcdefg', 55, 58));
+      return passageChoices(p, [.57, .14, .3, .24], true).text?.quote ?? null;
+    })()""")
+    assert result == "JKLMNOP TUVWXYZ abcdefg"
+
+
+def test_paragraphs_of_a_numbered_manuscript_join_without_their_numbers(passage):
+    """A review copy's line numbers are pieces beside the text, but the text is still one whole line. Two paragraphs
+    join over them, and a table's rows that are numbered too stay apart."""
+    result = passage("""(() => {
+      const numbered = (str, x, y, n) => [run(str, x, y, false), run(String(n), 2, y)];
+      const p = page(...numbered('ABCDEFGHIJ', 20, 82, 1), ...numbered('kl', 20, 70, 2),
+                     ...numbered('MNOPQRST', 35, 58, 3));
+      const table = page(run('ABC', 20, 82, false), run('one', 80, 82, false), run('1', 2, 82),
+                         run('DEFGHI', 32, 70, false), run('two', 80, 70, false), run('2', 2, 70));
+      const quote = (p, frac, down = true) => passageChoices(p, frac, down).text?.quote ?? null;
+      return [quote(p, [.22, .14, .5, .24]), quote(p, [.22, .26, .5, .12]), quote(table, [.22, .14, .2, .12])];
+    })()""")
+    assert result == ["ABCDEFGHIJ kl MNOPQRST", "kl MNOPQRST", None]
+
+
 def test_two_columns_of_indented_paragraphs_never_mix(passage):
     """Each column's paragraphs join without a word of the other, whichever column the PDF wrote first, and a drag from
     one column down into the other joins nothing."""
