@@ -2989,7 +2989,7 @@ class DraggedLetters(SearchBase):
         """Drags from one PDF point to another (from the page's top left): the lookup it asked the server for."""
         box = page.locator("#p1").bounding_box()
         points = [(box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792) for x, y in (start, end)]
-        page.evaluate("async () => { const read = dragPage(1); await (read.settled ?? read.ready); }")
+        page.evaluate("() => dragPage(1).settled.then(() => {})")
         page.mouse.move(*points[0])
         page.mouse.down()
         page.mouse.move(*points[1], steps=12)
@@ -2997,6 +2997,15 @@ class DraggedLetters(SearchBase):
             page.mouse.up()
         until(page, "!!COMPOSE.current && !COMPOSE.picking")
         return request.value.post_data_json
+
+    def test_one_sentence_is_quoted_without_a_neighbours_letter(self):
+        """From the W of "We" to the period of "it.", in both directions."""
+        first, last = (201, 136), (255, 136.2)
+        for start, end in ((first, last), (last, first)):
+            with self.subTest(start=start):
+                page = self.paper()
+                self.drag(page, start, end)
+                self.assertEqual(page.evaluate("COMPOSE.current.quote"), "We will fill it.")
 
     def test_one_drag_over_two_paragraphs_asks_for_both(self):
         """The drag ends in the second paragraph's last line: the lines looked up and the quote reach it."""
@@ -3008,6 +3017,37 @@ class DraggedLetters(SearchBase):
             "It is so. It is. So it is. We will fill it. Moss grows on the north wall and stays. "
             "Then the wind turns and the tide falls.",
         )
+
+    def test_late_glyphs_replace_the_estimate_and_keep_older_quotes(self):
+        """A page whose drawing is slow to read answers with estimated letters, then with the drawn ones. A pin saved
+        with an estimated quote still has its letters marked, not its rectangle."""
+        page = self.paper()
+        early, estimate, late, current, quote = page.evaluate("""async () => {
+          const doc = VECTOR_PDF.doc, get = doc.getPage.bind(doc);
+          let release;
+          const gate = new Promise(resolve => { release = resolve; });
+          doc.getPage = async number => {
+            const page = await get(number);
+            return new Proxy(page, {get(target, name) {
+              if (name === 'getOperatorList') return async () => { await gate; return target.getOperatorList(); };
+              const value = target[name];
+              return typeof value === 'function' ? value.bind(target) : value;
+            }});
+          };
+          const early = await dragPage(1).ready;
+          const frac = [201/612, 136/792, 54/612, .2/792];
+          const estimate = passageChoices(early, frac, true).text.quote;
+          release();
+          const late = await dragPage(1).settled;
+          PINS.push({id: 301, via: 'synctex', kind: 'paragraph', scope: 'para', page: 1, lo: 5, hi: 5, quote: estimate,
+                     pdf_build: META.pages_build, frac, boxes: []});
+          marks();
+          return [!!early.edges, estimate, !!late.edges, dragPage(1).page === late,
+                  passageChoices(late, frac, true).text.quote];
+        }""")
+        self.assertEqual((early, late, current, quote), (False, True, True, "We will fill it."))
+        self.assertNotEqual(estimate, quote)
+        self.assertEqual(page.locator('.mark.quoted[data-pin="301"]').count(), 1)
 
 
 class SearchKeys(SearchBase):
