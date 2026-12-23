@@ -738,8 +738,9 @@ def parse_log_row(line: str) -> Json | None:
 def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
     """The count most recent commits of the pathspec paths in repo as history rows (parse_log_row), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
-    None when git fails. One `git log` call; rows end at LF only, since a subject or a name may hold U+2028 or another
-    line end of str.splitlines(), and rows that do not parse are left out."""
+    None when git fails. One `git log` call, its output split at LF: a subject or a name may hold U+2028 or another line
+    end of str.splitlines(). Rows that do not parse are left out - among them one cut by a lone CR in its author's
+    name, which reading git's output as text turns into LF."""
     rc, out, _ = git(
         ["-C", str(repo), "log", "-%d" % count, "--topo-order", _LOG_FORMAT, head, "--"] + list(paths), repo
     )

@@ -118,6 +118,7 @@ class RealRepository(unittest.TestCase):
     def _push_change(self, name, file="f.txt"):
         """Commit and push a change from another clone; returns the new upstream commit."""
         other = self._clone(name)
+        (other / file).parent.mkdir(parents=True, exist_ok=True)
         (other / file).write_text("from %s\n" % name, encoding="utf-8")
         self._run(["git", "add", "-A"], other)
         self._run(["git", "commit", "--quiet", "-m", name], other)
@@ -197,6 +198,51 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, False, gitrun.git), PullFailed("merge_failed", before))
         self.assertEqual((d / "g.txt").read_text(encoding="utf-8"), "untracked here\n")
 
+    def _refused_over_ignored(self, name, pattern, theirs, mine):
+        """Clone, let git ignore `pattern` there (.git/info/exclude), push `theirs` from another clone and write "mine"
+        at `mine` in the first; the pull must refuse with error:merge_failed, keep HEAD and leave the file's text."""
+        d = self._clone(name)
+        (d / ".git" / "info" / "exclude").write_text(pattern + "\n", encoding="utf-8")
+        self._push_change(name + "-up", theirs)
+        kept = d / mine
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text("mine\n", encoding="utf-8")
+        before = self._head(d)
+        self.assertEqual(self._run(["git", "status", "--porcelain"], d), "", "the file must be ignored")
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("merge_failed", before))
+        self.assertEqual(self._head(d), before)
+        self.assertEqual(kept.read_text(encoding="utf-8"), "mine\n")
+
+    def test_an_ignored_file_the_upstream_starts_tracking_is_kept(self):
+        """A file git ignores is refused over like an untracked one: at the same path, inside an ignored folder, where
+        the upstream needs a folder, and where the upstream puts a file in place of the folder holding it."""
+        for name, pattern, theirs, mine in (
+            ("ig-same", "notes.txt", "notes.txt", "notes.txt"),
+            ("ig-inside", "out/", "out/a.txt", "out/a.txt"),
+            ("ig-file-for-folder", "cache", "cache/a.txt", "cache"),
+            ("ig-folder-for-file", "store", "store", "store/deep/a.txt"),
+        ):
+            with self.subTest(name):
+                self._refused_over_ignored(name, pattern, theirs, mine)
+
+    def test_an_ignored_file_differing_only_in_case_is_kept(self):
+        """Where file names ignore case, an upstream file whose name differs only in case is the same file."""
+        (self.root / "Probe").write_text("", encoding="utf-8")
+        if not (self.root / "probe").exists():
+            self.skipTest("the file system tells case apart: the two names are two files")
+        self._refused_over_ignored("ig-case", "notes.txt", "Notes.txt", "notes.txt")
+
+    def test_ignored_files_the_upstream_does_not_touch_do_not_stop_the_pull(self):
+        """An ignored file beside a newly tracked one in the same folder stays, and the fast-forward goes through."""
+        d = self._clone("ig-beside")
+        (d / ".git" / "info" / "exclude").write_text("out/\n", encoding="utf-8")
+        before, after = self._head(d), self._push_change("ig-beside-up", "out/a.txt")
+        (d / "out").mkdir()
+        (d / "out" / "b.txt").write_text("mine\n", encoding="utf-8")
+        self.assertEqual(pull(d, False, gitrun.git), Pulled(before, after))
+        self.assertEqual((d / "out" / "b.txt").read_text(encoding="utf-8"), "mine\n")
+        self.assertTrue((d / "out" / "a.txt").exists())
+
     def test_no_upstream_is_skipped(self):
         """A branch without @{u} is skipped."""
         d = self._clone("c7")
@@ -238,7 +284,7 @@ SCRIPT = {
     "fetch --quiet": (0, "", ""),
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
     "status --porcelain --untracked-files=no": (0, "", ""),
-    "merge --ff-only @{u}": (0, "", ""),
+    "merge --ff-only --no-overwrite-ignore @{u}": (0, "", ""),
 }
 
 
@@ -255,17 +301,20 @@ class ScriptedPull(unittest.TestCase):
         """git status failing is error:status_failed; nothing is merged."""
         git = ScriptedGit(dict(SCRIPT, **{"status --porcelain --untracked-files=no": (128, "", "fatal")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("status_failed", A))
-        self.assertNotIn("merge --ff-only @{u}", git.calls)
+        self.assertNotIn("merge --ff-only --no-overwrite-ignore @{u}", git.calls)
 
     def test_a_merge_that_ran_out_of_time_is_merge_timeout(self):
         """A merge that did not finish (rc None) is error:merge_timeout; nothing more is asked of git."""
-        git = ScriptedGit(dict(SCRIPT, **{"merge --ff-only @{u}": (None, "", "")}))
+        git = ScriptedGit(dict(SCRIPT, **{"merge --ff-only --no-overwrite-ignore @{u}": (None, "", "")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("merge_timeout", A))
-        self.assertEqual(git.calls[-1], "merge --ff-only @{u}")
+        self.assertEqual(git.calls[-1], "merge --ff-only --no-overwrite-ignore @{u}")
 
     def test_a_merge_whose_ancestry_check_fails_is_merge_failed(self):
         """When git cannot say whether HEAD is behind the upstream, the failed merge is error:merge_failed."""
-        failed = {"merge --ff-only @{u}": (128, "", "fatal"), "merge-base --is-ancestor HEAD @{u}": (None, "", "")}
+        failed = {
+            "merge --ff-only --no-overwrite-ignore @{u}": (128, "", "fatal"),
+            "merge-base --is-ancestor HEAD @{u}": (None, "", ""),
+        }
         self.assertEqual(pull(Path("/repo"), False, ScriptedGit(dict(SCRIPT, **failed))), PullFailed("merge_failed", A))
 
     def test_missing_git_reads_as_not_git(self):

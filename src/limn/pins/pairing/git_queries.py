@@ -110,7 +110,7 @@ def repository(root: Path, budget: Budget) -> Repository | LagError:
             return error
         case (code, out):
             pass
-    names = out.splitlines()
+    names = out.removesuffix("\n").split("\n")  # a folder name may hold U+2028, where str.splitlines() ends a line
     if code != 0 or len(names) < 3:
         return "no_git"
     top, git_dir, common_dir = Path(names[0]), Path(names[1]), Path(names[2])
