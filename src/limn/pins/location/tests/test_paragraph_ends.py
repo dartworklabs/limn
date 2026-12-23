@@ -308,6 +308,54 @@ def test_a_line_of_math_commands_at_the_ranges_first_line_goes():
     assert trace(figure, (2, 6), tw, {"Calibration": 1, "converged": 1}) == (6, 6, "env", 5, 7)
 
 
+def test_a_box_around_a_display_or_table_of_symbols_stays_on_it():
+    """SyncTeX names the \\end line for all of a display and for all of a tabularx, whose symbols are no words to weigh.
+    A box around one that reaches the white space beside it comes back with the text next to it as well: the text goes,
+    the \\end line stays, and the default is the display or the table."""
+    for env, rows in (
+        ("equation", ["  Q = m c_p (T_{in} - T_{out})"]),
+        ("gather*", ["  a = b \\\\", "  c = d"]),
+        ("align", ["  \\alpha &= \\beta"]),
+        ("tabularx", ["$\\checkmark$ & $\\times$ \\\\", "\\bottomrule"]),
+    ):
+        body = [f"\\begin{{{env}}}", *rows, f"\\end{{{env}}}"]
+        lines = ["Rareword before it.", "", *body, "", "\\subsection{Measured Results}", "", "Other words follow."]
+        end = 2 + len(body)
+        for printed in ({}, mapping.printed_words("Q = m cp (Tin \u2212 Tout ) (3)")):
+            for synctex in ((end, end + 2), (end, end + 4)):
+                t = mapping.trace_range([], lines, synctex, (*ENVS, "gather", "tabularx"), printed)
+                assert t is not None
+                assert (t.raw_lo, t.raw_hi, t.lo, t.hi) == (end, end, 3, end), (env, synctex)
+
+
+def test_the_line_ending_a_display_goes_when_the_drag_printed_text_beside_it():
+    """A drag on the text next to a display that SyncTeX names the display's \\end line for too is on that text: by a
+    word it printed, a common one that weighs nothing included, by a picture, or by words of two and three letters
+    that the text holds."""
+    display = ["\\begin{align}", "  a_{in} &= b \\\\", "  c &= d", "\\end{align}"]
+    below = [*display, "where results follow and it is so."]
+    for printed in ("where", "it is so.", "is", "and it"):
+        assert mapping.drop_closing_lines([], mapping.printed_words(printed), below, 4, 5) == (5, 5), printed
+    picture = [*display, "", "\\includegraphics{plot.pdf}"]
+    assert mapping.drop_closing_lines([], {}, picture, 4, 6) == (6, 6)
+
+
+def test_a_line_of_the_body_stands_for_it_before_its_end_line_does():
+    """Where SyncTeX names a line of the display or table itself, that line is the drag's: the \\end line and the text
+    around it go, and the pin stays on the row."""
+    lines = [
+        "Rareword before it.",
+        "\\begin{tabular}{ll}",
+        "$\\checkmark$ & $\\times$ \\\\",
+        "$\\times$ & $\\times$ \\\\",
+        "\\end{tabular}",
+        "",
+        "\\subsection{Measured Results}",
+    ]
+    assert mapping.drop_closing_lines([], {}, lines, 4, 7) == (4, 4)
+    assert mapping.drop_closing_lines([], {}, lines, 1, 5) == (2, 4)
+
+
 def test_what_prints_nothing_in_math_or_only_looks_like_math_keeps_no_line():
     """A last line holding in math only what prints nothing visible there (\\displaystyle, \\label{eq:energy},
     \\nonumber), and a \\medskip below text whose $ opens no math - an escaped \\$, a line break's \\\\[2pt], a \\verb's
@@ -2476,6 +2524,105 @@ class RealLuaLatex(unittest.TestCase):
                         assert t is not None
                         self.assertEqual((t.default_level, t.lo, t.hi), ("env", 8, 13), (sy, text))
 
+
+class RealPdfLatex(unittest.TestCase):
+    """Boxes around displays and tables of symbols, traced through a real pdfLaTeX build."""
+
+    @needs_tex("pdflatex", "synctex", "pdftotext")
+    def test_a_box_around_a_display_or_table_reaching_into_the_space_below_stays_on_it(self):
+        """A box around each display and table of BODY_DOC, from its ink to 48% into the white space above the heading
+        or paragraph below it, is answered with lines of that display or table and none of the text beside it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "d.tex").write_text(BODY_DOC, encoding="utf-8")
+            subprocess.run(
+                ["pdflatex", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "d.tex"],
+                cwd=folder,
+                check=True,
+                capture_output=True,
+                timeout=300,
+            )
+            pdf, lines = folder / "d.pdf", BODY_DOC.splitlines()
+            cache, page_words = source.TokenCache(), source.PageWordsCache()
+            for number, name in enumerate(("One", "Two", "Three", "Four"), start=1):
+                words = page_words.read(pdf, number)
+                above = next(w for w in words if w.text == "Above" + name + ".")
+                below = next(w for w in words if w.text == "Below" + name)
+                ink = [w for w in words if w.top > above.bottom - 1.0 and w.bottom < below.top + 1.0]
+                first, last = (lines.index("%% %s %s" % (edge, name)) + 1 for edge in ("begin", "end"))
+                left, right = min(w.left for w in ink), max(w.right for w in ink)
+                top, bottom = min(w.top for w in ink), max(w.bottom for w in ink)
+                for share in (0.0, 0.2, 0.4, 0.48):
+                    with self.subTest(name=name, share=share):
+                        box = (left, top, right, bottom + (below.top - bottom) * share)
+                        sy = source.by_synctex(pdf, number, *box)
+                        text = source.region_text(pdf, number, *box, page_words)
+                        assert sy is not None
+                        t = mapping.trace_range(
+                            cache.weights(text, lines, ("d", 1, 1)),
+                            lines,
+                            (sy[1], sy[2]),
+                            ENVS,
+                            mapping.printed_words(text),
+                        )
+                        assert t is not None
+                        self.assertTrue(first < t.lo <= t.hi < last, ((t.lo, t.hi), sy, text))
+
+
+# A display or table of symbols a page, each between a sentence and a heading or paragraph with white space between.
+BODY_DOC = r"""\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb,booktabs,tabularx}
+\begin{document}
+The sentence before the equation carries AboveOne.
+
+% begin One
+\begin{equation}
+  Q = m\, c_p \left( T_{\mathrm{in}} - T_{\mathrm{out}} \right)
+\end{equation}
+% end One
+
+\subsection{BelowOne}
+\clearpage
+The sentence before the equations carries AboveTwo.
+
+% begin Two
+\begin{gather}
+  a = b + c \\
+  d = e + f
+\end{gather}
+% end Two
+
+\subsection{BelowTwo}
+\clearpage
+The sentence before the table carries AboveThree.
+
+\medskip
+% begin Three
+\begin{tabularx}{\columnwidth}{XXr}
+\toprule
+$\checkmark$ & $\times$ & $\checkmark$ \\
+\midrule
+$\times$ & $\checkmark$ & $\checkmark$ \\
+\bottomrule
+\end{tabularx}
+% end Three
+
+\subsection{BelowThree}
+\clearpage
+The sentence before the table carries AboveFour.
+
+\medskip
+% begin Four
+\begin{tabularx}{\columnwidth}{XXr}
+$\checkmark$ & $\times$ & $\checkmark$ \\
+$\times$ & $\checkmark$ & $\checkmark$ \\
+\end{tabularx}
+% end Four
+
+\medskip
+BelowFour and what follows explain how the methods differ in practice.
+\end{document}
+"""
 
 # The picture FIGURE_DOC draws: a diagram whose words recur in the document's paragraphs.
 PICTURE_DOC = r"""\documentclass{article}
