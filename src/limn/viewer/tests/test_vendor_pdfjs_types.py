@@ -67,7 +67,7 @@ const returns = async (interfaceName, member, call) => {
 const inputs = {};
 
 if (typeof lib.getDocument !== 'function') throw new Error('the module has no getDocument');
-props('PdfLibrary', lib, ['GlobalWorkerOptions']);
+props('PdfLibrary', lib, ['GlobalWorkerOptions', 'OPS']);
 lib.GlobalWorkerOptions.workerSrc = pathToFileURL(libraryPath.replace('pdf.min.mjs', 'pdf.worker.min.mjs')).href;
 props('PdfWorkerOptions', lib.GlobalWorkerOptions, ['workerSrc']);
 
@@ -128,6 +128,23 @@ for (const item of content.items) {
   props('PdfTextStyle', content.styles[item.fontName], ['fontFamily', 'ascent', 'descent']);
 }
 
+// What the page draws: the codes are those the library names, and a text operator holds its font's name, then glyphs.
+const operators = await returns('PdfPage', 'getOperatorList', () => page.getOperatorList());
+props('PdfOperatorList', operators, ['fnArray', 'argsArray']);
+const argumentsOf = (name) => operators.argsArray[operators.fnArray.indexOf(lib.OPS[name])];
+const [fontName] = argumentsOf('setFont');
+props('PdfPage', page, ['commonObjs']);
+await returns('PdfObjects', 'has', () => page.commonObjs.has(fontName));
+await returns('PdfObjects', 'get', () => page.commonObjs.get(fontName));
+const glyphs = argumentsOf('showText')[0].filter((entry) => typeof entry === 'object');
+const drawing = {
+  unknownFont: page.commonObjs.has('no such font'),
+  text: glyphs.map((glyph) => glyph.unicode).join(''),
+  width: glyphs.reduce((sum, glyph) => sum + glyph.width, 0),
+  spaces: glyphs.filter((glyph) => glyph.isSpace).length,
+  itemWidth: content.items[0].width,
+};
+
 // A render onto a canvas that takes every drawing call and does nothing.
 const canvas = { width: 200, height: 400, getContext: () => context };
 const context = new Proxy(
@@ -161,6 +178,7 @@ const out = {
   inputs,
   destinationLengths: shapes.sort(),
   transformLength,
+  drawing,
   cancelName,
   nullContext,
 };
@@ -229,6 +247,8 @@ def kinds_of(type_text: str, member: str) -> set[str]:
             out.add("undefined")
         elif part.endswith("[]") or part == "PdfDestination":
             out.add("array")
+        elif part == "unknown":  # an entry of PdfObjects: a font's object
+            out.add("object")
         elif part in CLASS_LIKE:
             out.add("function")
         elif part.startswith("Record<") or part.startswith("Pdf"):
@@ -314,6 +334,13 @@ class DeclarationMatchesBuild(unittest.TestCase):
         self.assertEqual(self.observed["transformLength"], 6)
         self.assertEqual(self.observed["nullContext"], "TypeError")
         self.assertEqual(self.observed["cancelName"], "Error RenderingCancelledException")
+
+    def test_the_operator_list_gives_each_glyphs_letter_and_width(self):
+        """What rules-glyphs.ts reads: a text operator holds glyphs with their letter, their width in thousandths of an em
+        and whether they are a space, and these add up to the text item's width."""
+        drawing = self.observed["drawing"]
+        self.assertEqual((drawing["text"], drawing["spaces"], drawing["unknownFont"]), ("Reviewer one", 1, False))
+        self.assertAlmostEqual(drawing["width"] * 12 / 1000, drawing["itemWidth"], places=6)
 
     def test_the_declaration_names_the_vendored_version(self):
         """The declaration is written against one build: updating the vendored PDF.js means reading the declaration again."""

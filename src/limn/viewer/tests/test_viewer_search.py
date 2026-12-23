@@ -40,7 +40,8 @@ from limn.viewer.tests import search_corpus
 
 import helpers_figure
 import helpers_js
-from helpers import blank_png, extract_js_fn, minimal_pdf, needs_tex, needs_tex_files, ps, run_node
+from helpers import add_pin, blank_png, extract_js_fn, minimal_pdf, needs_tex, needs_tex_files, ps, run_node
+from helpers_access import ALICE_ACTOR
 from helpers_browser import (
     MISSES_44,
     VIEWPORTS,
@@ -2947,6 +2948,109 @@ class SearchFinds(SearchBase):
         self.assertEqual(page.evaluate("window.__text.asked.filter(n=>n===2).length"), 2)
 
 
+def words_at(y, *words):
+    """One line of a search_pdf page: each word drawn by itself at its own x, as a justified line places them."""
+    return [(x, y, [("F1", word)]) for x, word in words]
+
+
+# Two paragraphs: the first ends in a short line, the second starts with an indent. The spaces after the first line's
+# sentences are twice its others, so an even share of the line puts "We will fill it." left of where it is.
+FIRST_LINE = (
+    *((72, "It"), (82, "is"), (94, "so."), (117, "It"), (127, "is."), (146, "So"), (164, "it"), (173, "is.")),
+    *((192, "We"), (213, "will"), (233, "fill"), (247, "it.")),
+    *((263, "Moss"), (295, "grows"), (330, "on"), (346, "the"), (366, "north"), (396, "wall")),
+)
+PARAGRAPH_LINES = (
+    *words_at(652, *FIRST_LINE),
+    *words_at(637, (72, "and"), (95, "stays.")),
+    *words_at(622, (90, "Then"), (121, "the"), (142, "wind"), (171, "turns")),
+    *words_at(607, (72, "and"), (95, "the"), (115, "tide"), (138, "falls.")),
+)
+
+
+class DraggedLetters(SearchBase):
+    """Drags with the mouse over a real PDF, and the quote and the lines each one asks the server for."""
+
+    def route(self, route):
+        """The lookup answers with the rectangle it was asked for, as the server does."""
+        if "/api/pick" in route.request.url and route.request.method == "POST":
+            asked = route.request.post_data_json
+            (left, right), (top, bottom) = (sorted((asked[a + "0"], asked[a + "1"])) for a in "xy")
+            self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
+        return super().route(route)
+
+    def paper(self):
+        """The viewer with PARAGRAPH_LINES as its first page."""
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([list(PARAGRAPH_LINES), *PAGES[1:]]))
+        page = self.view()
+        page.set_default_timeout(5000)
+        return page
+
+    def drag(self, page, start, end):
+        """Drags from one PDF point to another (from the page's top left): the lookup it asked the server for."""
+        box = page.locator("#p1").bounding_box()
+        points = [(box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792) for x, y in (start, end)]
+        page.evaluate("() => dragPage(1).settled.then(() => {})")
+        page.mouse.move(*points[0])
+        page.mouse.down()
+        page.mouse.move(*points[1], steps=12)
+        with page.expect_request("**/api/pick*") as request:
+            page.mouse.up()
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        return request.value.post_data_json
+
+    def test_one_sentence_is_quoted_without_a_neighbours_letter(self):
+        """From the W of "We" to the period of "it.", in both directions."""
+        first, last = (201, 136), (255, 136.2)
+        for start, end in ((first, last), (last, first)):
+            with self.subTest(start=start):
+                page = self.paper()
+                self.drag(page, start, end)
+                self.assertEqual(page.evaluate("COMPOSE.current.quote"), "We will fill it.")
+
+    def test_one_drag_over_two_paragraphs_asks_for_both(self):
+        """The drag ends in the second paragraph's last line: the lines looked up and the quote reach it."""
+        page = self.paper()
+        asked = self.drag(page, (73, 136), (161, 181))
+        self.assertGreater(max(asked["y0"], asked["y1"]), 172)
+        self.assertEqual(
+            page.evaluate("COMPOSE.current.quote"),
+            "It is so. It is. So it is. We will fill it. Moss grows on the north wall and stays. "
+            "Then the wind turns and the tide falls.",
+        )
+
+    def test_late_glyphs_replace_the_estimate_and_keep_older_quotes(self):
+        """A page whose drawing is slow to read answers with estimated letters, then with the drawn ones. A pin saved
+        with an estimated quote still has its letters marked, not its rectangle."""
+        page = self.paper()
+        early, estimate, late, current, quote = page.evaluate("""async () => {
+          const doc = VECTOR_PDF.doc, get = doc.getPage.bind(doc);
+          let release;
+          const gate = new Promise(resolve => { release = resolve; });
+          doc.getPage = async number => {
+            const page = await get(number);
+            return new Proxy(page, {get(target, name) {
+              if (name === 'getOperatorList') return async () => { await gate; return target.getOperatorList(); };
+              const value = target[name];
+              return typeof value === 'function' ? value.bind(target) : value;
+            }});
+          };
+          const early = await dragPage(1).ready;
+          const frac = [201/612, 136/792, 54/612, .2/792];
+          const estimate = passageChoices(early, frac, true).text.quote;
+          release();
+          const late = await dragPage(1).settled;
+          PINS.push({id: 301, via: 'synctex', kind: 'paragraph', scope: 'para', page: 1, lo: 5, hi: 5, quote: estimate,
+                     pdf_build: META.pages_build, frac, boxes: []});
+          marks();
+          return [!!early.edges, estimate, !!late.edges, dragPage(1).page === late,
+                  passageChoices(late, frac, true).text.quote];
+        }""")
+        self.assertEqual((early, late, current, quote), (False, True, True, "We will fill it."))
+        self.assertNotEqual(estimate, quote)
+        self.assertEqual(page.locator('.mark.quoted[data-pin="301"]').count(), 1)
+
+
 class SearchKeys(SearchBase):
     """The shortcut, Esc, the focus and what typing in the field leaves alone."""
 
@@ -3741,6 +3845,244 @@ STRAY = """async ([b64, dpr, rows]) => {const img = await createImageBitmap(new 
     for (let y = 0; y < H; y++) {const seen = new Map(); for (let i = y * W * 4; i < (y + 1) * W * 4; i += 4) {const k = D[i] + ',' + D[i + 1] + ',' + D[i + 2]; seen.set(k, (seen.get(k) || 0) + 1);}
       let best = 0; for (const n of seen.values()) best = Math.max(best, n); off += W - best;}
     return off;});}"""
+
+
+class PinFromAnotherDocument(FiveDocsBase):
+    """[보기] on a pin of the manuscript while the response letter is on screen (documents/flow-switch.ts switchDoc,
+    pins/flow-reading.ts readPassage): the reader ends up at the pin whatever else the arriving document brings back,
+    and nothing is said about its words before the manuscript's PDF has been read. A hand on the pages meanwhile keeps
+    them."""
+
+    # What the PDF says on page 9 of long_pages(), and a sentence it does not say anywhere.
+    KEPT, GONE = "The tide table of section 9 holds marker9.", "Seventeen lanterns burned beneath the old pier."
+    SAID = (
+        "() => [...document.querySelectorAll('.st-tx,#sr-status,#sr-alert')].map((e) => e.textContent).join(' ')"
+        ".includes('현재 PDF에서 특정할 수 없습니다')"
+    )
+    TOP = "document.querySelector('#left').scrollTop"
+    EARLIER = "pages-20200101000000"
+    # The messages on the status line that say a place cannot be told.
+    UNTOLD = "() => LINE.filter((notice) => (notice.title + notice.desc).includes('특정할 수 없습니다')).length"
+
+    def setUp(self):
+        """A pin whose words the PDF still says, one whose words are gone and one whose lines were rewritten, all
+        placed by estimate; the manuscript's PDF is held in self.held while self.holding is true."""
+        super().setUp()
+        body = {"file": str(self.main), "page": 9, "lo": 4, "hi": 5}
+        self.kept = add_pin({**body, "note": "kept", "frac": [0.1, 0.1, 0.8, 0.2]}, ALICE_ACTOR).record["id"]
+        self.gone = add_pin({**body, "note": "gone", "frac": [0.1, 0.1, 0.8, 0.2]}, ALICE_ACTOR).record["id"]
+        # its range prints on page 9 by the source's own map, but its record has no box, as when its lines were rewritten
+        self.rewritten = add_pin({**body, "note": "rewritten"}, ALICE_ACTOR).record["id"]
+        self.holding, self.held, self.letter_held, self.aged = False, [], False, False
+
+    def route(self, route):
+        """The fixture's routes, with the pins said to be estimates, as after a rebuild, the source's lines given the
+        place they print at, and the manuscript's PDF held on request. The letter's never comes while letter_held.
+        While aged, the pins are of an earlier build whose page images never come, and the source gives no place."""
+        url = urlsplit(route.request.url)
+        if self.aged and url.path.startswith("/pages/%s/" % self.EARLIER):
+            return None
+        if url.path == "/pdf" and self.letter_held and parse_qs(url.query).get("doc") == ["rr"]:
+            return None
+        if url.path == "/pdf" and self.holding and parse_qs(url.query).get("doc") != ["rr"]:
+            self.held.append(route)
+            return None
+        piece = {"page": 9, "frac": [0.08, 0.05, 0.88, 0.2]}
+        if url.path == "/api/snippet" and "boxes=1" in url.query and self.holding and not self.aged:
+            answer = self.answer(route.request)
+            ladder = json.loads(answer["body"])
+            for rung in ladder.get("levels", []):
+                rung["boxes"] = [piece]
+            answer["body"] = json.dumps(ladder)
+            return route.fulfill(**answer)
+        if url.path != "/api/pins":
+            return super().route(route)
+        answer = self.answer(route.request)
+        rows = json.loads(answer["body"])
+        for row in rows:
+            quote = self.KEPT if row["note"] == "kept" else self.GONE
+            boxes = None if row["note"] == "rewritten" else [piece]
+            row.update(est=True, kind="paragraph", scope="para", via="synctex", quote=quote, boxes=boxes)
+            if self.aged:
+                row.update(boxes=None, pdf_build=self.EARLIER)
+        answer["body"] = json.dumps(rows)
+        return route.fulfill(**answer)
+
+    def letter(self, dev=DESKTOP):
+        """The viewer on the response letter, its pin list open on every document's pins."""
+        page = self.view(dev=dev, hash_="#doc=rr")
+        self.list_all(page)
+        return page
+
+    def list_all(self, page):
+        """Open the pin list on every document's pins."""
+        page.evaluate("() => { setSide(true); setShowAll(true); drawPins(); }")
+        page.wait_for_selector("#pins [data-id='%d'] [data-act=view]:visible" % self.kept, timeout=8000)
+
+    def read(self, page, pin):
+        """Press [보기] on pin's card and wait until the manuscript is on screen."""
+        page.locator("#pins [data-id='%d'] [data-act=view]:visible" % pin).first.click()
+        until(page, "DOC==='ms'")
+
+    def release(self, page):
+        """Let the held PDF arrive, and wait until the page is done with it."""
+        until(page, lambda: page.evaluate("1") and self.held)
+        self.holding = False
+        for route in self.held:
+            super().route(route)
+        page.wait_for_function(PDF_READY, timeout=20000)
+        settle(page)
+
+    def in_view(self, page, pin):
+        """Whether a mark of pin shows in the pages' pane."""
+        return page.evaluate(
+            """(id) => {const pane = document.querySelector('#left').getBoundingClientRect();
+              return [...document.querySelectorAll(`#doc .mark[data-pin="${id}"]`)].map((e) => e.getBoundingClientRect())
+                .some((r) => r.bottom > pane.top && r.top < pane.bottom);}""",
+            pin,
+        )
+
+    def test_a_kept_draft_comes_back_without_taking_the_pins_place(self):
+        """On a phone the manuscript keeps a note half written on page 1. [보기] on its pin on page 9 ends at the pin,
+        and the note and its box are back all the same."""
+        page = self.view(dev=device(390, 844, touch=False))
+        box = page.locator("#p1").bounding_box()
+        page.mouse.move(box["x"] + box["width"] * 0.2, box["y"] + box["height"] * 0.3)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.35, steps=4)
+        page.mouse.up()
+        until(page, "!!COMPOSE.current")
+        page.locator("#sel-pop textarea:visible, #note:visible").first.fill("half a note")
+        settle(page)
+        page.evaluate("switchDoc('rr')")
+        until(page, "DOC==='rr'")
+        settle(page)
+        self.list_all(page)
+        self.read(page, self.kept)
+        settle(page)
+        self.assertEqual(page.input_value("#note"), "half a note")
+        self.assertEqual(page.locator("#p1 .sel").count(), 1)
+        self.assertTrue(self.in_view(page, self.kept), "the view is on the kept draft, not on the pin")
+
+    def test_words_the_pdf_still_says_are_not_called_missing_while_it_loads(self):
+        """The manuscript's PDF comes after [보기]: nothing is said to be missing, and once it is read the words are
+        lit in view and stay lit through a redraw of the marks."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.kept)
+        page.wait_for_timeout(300)
+        self.assertFalse(page.evaluate(self.SAID), "said to be missing before the PDF was read")
+        self.release(page)
+        page.wait_for_selector('#p9 .reading-passage.quoted[data-pin="%d"]' % self.kept, timeout=2000)
+        page.evaluate("marks()")
+        self.assertEqual(page.locator('#p9 .reading-passage[data-pin="%d"]' % self.kept).count(), 1)
+        self.assertTrue(self.in_view(page, self.kept))
+        self.assertFalse(page.evaluate(self.SAID))
+
+    def test_words_gone_from_the_pdf_are_said_to_be_missing_once_it_is_read(self):
+        """The other pin's words are in no page of the PDF: it is said so, but only after the PDF was read."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.gone)
+        page.wait_for_timeout(300)
+        self.assertFalse(page.evaluate(self.SAID), "said to be missing before the PDF was read")
+        self.release(page)
+        until(page, "(%s)()" % self.SAID)
+
+    def test_a_place_in_the_source_is_shown_without_waiting_for_a_pdf_that_never_comes(self):
+        """The server never answers for the PDF. A pin whose rewritten lines the source still places is shown there, as
+        an estimate, while the PDF is still on its way."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.rewritten)
+        page.wait_for_selector('#p9 .reading-passage[data-pin="%d"]' % self.rewritten, timeout=8000)
+        self.assertEqual(page.evaluate("[VECTOR_PDF.doc,VECTOR_PDF.failed]"), [None, None])
+        self.assertTrue(self.in_view(page, self.rewritten))
+        self.assertFalse(page.evaluate(self.SAID))
+
+    def test_a_manuscript_that_is_open_already_waits_for_no_other_document(self):
+        """The letter's PDF never comes. Back in the manuscript, whose PDF was read before, a pin's missing words are
+        said to be missing at once."""
+        page = self.view()
+        self.letter_held = True
+        page.evaluate("switchDoc('rr')")
+        until(page, "DOC==='rr'")
+        self.list_all(page)
+        self.read(page, self.gone)
+        page.wait_for_function(self.SAID, timeout=5000)
+
+    def test_a_reading_without_its_pdf_ends_and_starts_again_when_it_comes(self):
+        """The PDF stays away for longer than a reader waits: it is said that the place cannot be told. When it comes
+        after all, the pin's words are lit in view."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.kept)
+        page.wait_for_function(self.SAID, timeout=20000)
+        self.release(page)
+        page.wait_for_selector('#p9 .reading-passage.quoted[data-pin="%d"]' % self.kept, timeout=5000)
+        self.assertTrue(self.in_view(page, self.kept))
+        self.assertEqual(page.evaluate(self.UNTOLD), 0, "the message is taken back")
+
+    def test_a_second_reading_that_finds_nothing_says_so_once(self):
+        """The words are not in the PDF that came late either: one message says so, not two."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.gone)
+        page.wait_for_function(self.SAID, timeout=20000)
+        self.release(page)
+        page.wait_for_timeout(1500)
+        self.assertEqual(page.evaluate(self.UNTOLD), 1)
+
+    def test_page_images_that_never_come_do_not_hold_the_reading(self):
+        """The pin's own build has pictures to compare, and the server does not answer for them. The PDF that opens
+        meanwhile is read all the same; without it the reader is told within the time a reading waits."""
+        self.aged = True
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.kept)
+        page.wait_for_timeout(5000)
+        self.release(page)
+        page.wait_for_selector('#p9 .reading-passage.quoted[data-pin="%d"]' % self.kept, timeout=5000)
+        self.assertTrue(self.in_view(page, self.kept))
+        page = self.letter()
+        self.holding, self.held = True, []
+        self.read(page, self.gone)
+        page.wait_for_function(self.UNTOLD, timeout=14000)
+
+    def test_a_redraw_puts_out_the_light_of_a_pin_that_is_gone(self):
+        """The lit passage of a pin stays through a redraw, but not once the pin is deleted."""
+        page = self.letter()
+        self.read(page, self.kept)
+        page.wait_for_selector('.reading-passage[data-pin="%d"]' % self.kept, timeout=8000)
+        page.evaluate(
+            "id => { const rest = OPEN_ALL.filter((pin) => pin.id !== id); setOpenAll(rest); setPins(rest); marks(); }",
+            self.kept,
+        )
+        self.assertEqual(page.locator('.mark[data-pin="%d"]' % self.kept).count(), 0)
+
+    def test_a_pdf_that_cannot_be_opened_leaves_the_words_said_to_be_missing(self):
+        """The manuscript's PDF is refused and its pages stay pictures: the reading ends, and says so."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.kept)
+        until(page, lambda: page.evaluate("1") and self.held)
+        self.held.pop().fulfill(status=403, body="no")
+        until(page, "(%s)()" % self.SAID)
+
+    def test_a_hand_on_the_pages_keeps_them_when_the_pdf_comes(self):
+        """The reader scrolls on while the PDF loads: its arrival neither moves the pages nor lights a passage."""
+        page = self.letter()
+        self.holding = True
+        self.read(page, self.kept)
+        box = page.locator("#left").bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.wheel(0, 500)
+        until(page, "document.querySelector('#left').scrollTop > 400")
+        page.wait_for_timeout(300)
+        top = page.evaluate(self.TOP)
+        self.release(page)
+        self.assertAlmostEqual(page.evaluate(self.TOP), top, delta=2)
+        self.assertEqual(page.locator(".reading-passage").count(), 0)
 
 
 class SearchCrowdedBar(FiveDocsBase):
