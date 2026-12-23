@@ -1463,14 +1463,7 @@ class MergeCommitPins(AccessBase):
             self.refused("commit=" + commit)
         self.refused("commit=%s&pin=%d" % (merge, pid))
         self.refused("pin=%d" % pid)
-        for method, path, body in (
-            ("POST", "/api/revision-build", {"commit": merge}),
-            ("GET", "/api/revision-build?commit=" + merge, None),
-            ("GET", "/api/revision-pdf?commit=" + merge, None),
-        ):
-            with self.subTest(method + " " + path[:20]):
-                code, d = self.call(method, path, body)
-                self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+        self.has_no_pdf(merge)
 
     def test_a_merge_that_brought_the_document_itself_has_no_old_side_to_hide(self):
         """The first parent holds none of the document's files, so nothing outside the history can be its text."""
@@ -1508,9 +1501,12 @@ class MergeCommitPins(AccessBase):
 
         def polled(query):
             """The git commands one GET /api/revision-build runs in the core."""
-            with mock.patch.object(revisions, "git", wraps=revisions.git) as ran:
+            with (
+                mock.patch.object(revisions, "git", wraps=revisions.git) as ran,
+                mock.patch.object(revisions, "git_exec", wraps=revisions.git_exec) as read,
+            ):
                 self.assertEqual(self.call("GET", "/api/revision-build?" + query)[0], 200)
-            return [call.args[0][0] for call in ran.call_args_list]
+            return [call.args[0][0] for call in ran.call_args_list + read.call_args_list]
 
         polled("commit=" + self.later)
         plain = polled("commit=" + self.later)
@@ -1549,6 +1545,196 @@ class MergeCommitPins(AccessBase):
         ):
             code, d = self.call("GET", "/api/revision-diff" + query)
             self.assertEqual((code, d["reason"]), answer)
+
+    def merge_saying(self, subject, name):
+        """Merge the branch with subject, bytes git keeps as they are; returns the merge commit."""
+        said = self.repo.parent / "subject"
+        said.write_bytes(subject + b"\n")
+        self.git("merge", "--quiet", "--no-ff", "-F", str(said), name)
+        said.unlink()
+        return self.git("rev-parse", "HEAD")
+
+    def test_nothing_in_a_merge_subject_is_read_as_a_commit(self):
+        """A subject may hold a carriage return. What follows it is still the subject - never a row of its own, whose
+        first word git would be given as a commit, or as an option. The pin's commit stays the merge of its number."""
+        merge = self.two_pins_merged()
+        for number, word in enumerate((b"side0", b"HEAD", b"--output=ms/main.tex")):
+            self.branch("side%d" % number, other="notes.txt")
+            self.merge_saying(b"Tidy\r%s Merge pull request #42 from lab/x" % word, "side%d" % number)
+        held = self.main.read_bytes()
+        pid = self.closed("alpha", "PR #42")
+        for query in ("commit=%s&pin=%d" % (self.later, pid), "pin=%d" % pid):
+            with self.subTest(query[:6]):
+                self.assertRegex(self.shown(query)["id"], r"\A[0-9a-f]{40}\Z")
+                self.assertEqual(self.main.read_bytes(), held)
+        self.assertEqual(self.shown("pin=%d" % pid)["id"], merge)
+
+    def test_only_a_full_commit_id_is_given_to_git_as_a_merge(self):
+        """Any other word is no merge, and git - which could take it for an option or a branch - is not asked."""
+        line = revisions.MainLine(self.repo, "HEAD")
+        with mock.patch.object(revisions, "git", side_effect=AssertionError("git was asked")):
+            for word in ("", "HEAD", "main", "--all", "-n1", "a" * 39, "A" * 40, "a" * 40 + "\n"):
+                with self.subTest(word):
+                    self.assertEqual(revisions.read_merged_source(line, ["ms"], [], word), "")
+
+    def test_a_merge_subject_that_is_not_utf8_is_read(self):
+        """One old merge titled in another encoding, with no header that says so, breaks no pin of the document."""
+        merge = self.two_pins_merged()
+        self.branch("side", other="notes.txt")
+        self.merge_saying(b"placeholder", "side")
+        said = subprocess.run(["git", "cat-file", "commit", "HEAD"], cwd=self.repo, check=True, capture_output=True)
+        titled = said.stdout.replace(b"placeholder", "병합".encode("euc-kr"))
+        write = ["git", "hash-object", "-t", "commit", "-w", "--stdin"]
+        made = subprocess.run(write, cwd=self.repo, check=True, capture_output=True, input=titled)
+        self.git("reset", "--quiet", "--hard", made.stdout.decode("ascii").strip())
+        found, lost = self.closed("alpha", "PR #42"), self.closed("lost", "PR #999")
+        self.assertEqual(self.shown("pin=%d" % found)["id"], merge)
+        self.refused("pin=%d" % lost)
+        self.assertEqual(self.shown("commit=%s&pin=%d" % (self.later, lost))["id"], self.later)
+
+    def test_a_tag_of_a_merge_is_not_its_commit(self):
+        """git reads an annotated tag's own hash as the commit it names; the tag's text is no history of the document."""
+        merge = self.two_pins_merged()
+        self.git("tag", "-a", "--no-sign", "-m", "TAG-NOTE", "v1", merge)
+        tag = self.git("rev-parse", "refs/tags/v1")
+        self.assertNotEqual(tag, merge)
+        self.refused("commit=" + tag)
+        self.refused("pin=%d" % self.closed("alpha", tag[:12]))
+
+    def table(self, text, subject):
+        """Commit ms/table.txt holding text; returns the commit."""
+        (self.src / "table.txt").write_text(text + "\n", encoding="utf-8")
+        return self.commit(subject)
+
+    def table_read(self):
+        """The manuscript reads ms/table.txt, a file of no suffix the history lists; both are committed."""
+        self.edit("Gamma paragraph", r"\input{table.txt} Gamma paragraph")
+        self.table("cell A", "Add a table")
+
+    def has_pdf(self, commit):
+        """Assert that commit may be asked for its comparison PDF."""
+        code, d = self.call("GET", "/api/revision-build?commit=" + commit)
+        self.assertEqual(code, 200, d)
+
+    def has_no_pdf(self, commit):
+        """Assert that no request for the comparison PDF of commit gets one: 404 commit_not_recent, nothing built."""
+        for method, path, body in (
+            ("POST", "/api/revision-build", {"commit": commit}),
+            ("GET", "/api/revision-build?commit=" + commit, None),
+            ("GET", "/api/revision-pdf?commit=" + commit, None),
+        ):
+            with self.subTest(method + " " + path[:20]):
+                code, d = self.call(method, path, body)
+                join_revision_workers(self)
+                self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+
+    def test_a_comparison_pdf_prints_no_text_the_merge_dropped(self):
+        """The PDF is built from the whole folder, the source diff from the manuscript's own suffixes. Main edits the
+        table and the merge drops that edit: the diff is what the branch did, but the old side of the PDF would print
+        the dropped cell, which no listed commit holds."""
+        self.table_read()
+        self.branch("topic", ("talks about apples", "talks about pears"))
+        dropped = self.table("SECRET-ON-MAIN", "Edit the table")
+        self.git("merge", "--quiet", "--no-ff", "--no-commit", "topic")
+        (self.src / "table.txt").write_text("cell A\n", encoding="utf-8")
+        self.git("add", "ms")
+        self.git("commit", "--quiet", "-m", "Merge pull request #51 from lab/topic")
+        merge = self.git("rev-parse", "HEAD")
+        self.assertTrue({dropped, merge}.isdisjoint(self.listed()))
+        self.assertIn("+Alpha paragraph talks about pears.", self.shown("commit=" + merge)["diff"])
+        self.has_no_pdf(merge)
+        self.has_pdf(self.listed()[0])  # the commit it brought has its own, as before
+
+    def test_a_comparison_pdf_prints_no_unlisted_text_both_its_sides_hold(self):
+        """The cell came before the merge and went after it, in commits the list leaves out. The merge does not change
+        it, yet both sides would print it. While it is checked out it is the manuscript on screen, and no secret."""
+        self.table_read()
+        self.branch("topic", ("talks about apples", "talks about pears"))
+        self.table("SECRET-ON-MAIN", "Edit the table")
+        merge = self.merge(51, "topic")
+        self.assertEqual(self.git("show", merge + ":ms/table.txt"), "SECRET-ON-MAIN")
+        self.has_pdf(merge)
+        self.table("cell A", "Take the edit back")
+        self.shown("commit=" + merge)
+        self.has_no_pdf(merge)
+
+    def test_a_merge_that_brought_other_files_too_keeps_its_comparison_pdf(self):
+        """The branch changes the table and a figure after its last listed commit. The table is found in the checkout,
+        then in a later listed commit; a picture is not looked for, as in the comparison of a listed commit."""
+        self.table_read()
+        self.git("checkout", "--quiet", "-b", "topic")
+        self.edit("talks about apples", "talks about pears")
+        self.commit("Edit the text")
+        (self.src / "fig.png").write_bytes(b"\x89PNG first")
+        (self.src / ".notes.txt").write_text("No comparison copies a dot-named file.\n", encoding="utf-8")
+        self.table("cell B", "Edit the table and the figure")
+        self.git("checkout", "--quiet", "main")
+        merge = self.merge(53, "topic")
+        self.assertNotIn(merge, self.listed())
+        self.has_pdf(merge)
+        (self.src / "fig.png").write_bytes(b"\x89PNG second")
+        (self.src / ".notes.txt").unlink()
+        self.commit("Another figure")
+        self.edit("Filler one.", "Filler 1.")
+        self.commit("A listed commit with that table")
+        self.table("cell C", "Edit the table again")
+        self.has_pdf(merge)
+
+    def test_a_folder_is_judged_apart_for_each_build_root(self):
+        """Two documents of one folder share the history window, but one may be built from the repository's root, where
+        the merge dropped a line of main's notes."""
+        self.table_read()
+        self.branch("topic", ("talks about apples", "talks about pears"))
+        self.commit("Main's notes", "notes.txt")
+        self.git("merge", "--quiet", "--no-ff", "--no-commit", "topic")
+        self.git("checkout", "topic", "--", "notes.txt")
+        self.git("commit", "--quiet", "-m", "Merge pull request #54 from lab/topic")
+        merge, cache = self.git("rev-parse", "HEAD"), revisions.WindowCache()
+        repo, _, rows = revisions.revision_window(ps.APP.docs[0], windows=cache)
+        self.assertNotIn(merge, [row["id"] for row in rows])
+        self.assertTrue(revisions.folder_in_history(repo, "ms", rows, merge, cache))
+        self.assertFalse(revisions.folder_in_history(repo, ".", rows, merge, cache))
+
+    def test_a_merge_is_judged_at_the_head_its_window_was_read_at(self):
+        """HEAD is on another commit for a moment while the answer is worked out, and back: the merge is refused neither
+        then nor for as long as HEAD stays."""
+        merge = self.two_pins_merged()
+        head, first = self.git("rev-parse", "HEAD"), self.git("rev-list", "--max-parents=0", "HEAD")
+        real = revisions.git
+
+        def moving(args, *rest):
+            """git, with HEAD on the first commit whenever it does more than read HEAD or list the window."""
+            if args[0] == "rev-parse" or "log" in args:
+                return real(args, *rest)
+            self.git("update-ref", "HEAD", first)
+            try:
+                return real(args, *rest)
+            finally:
+                self.git("update-ref", "HEAD", head)
+
+        with mock.patch.object(revisions, "git", moving):
+            self.call("GET", "/api/revision-diff?commit=" + merge)
+        self.shown("commit=" + merge)
+
+    def test_a_number_in_many_merges_costs_a_bounded_number_of_git_calls(self):
+        """A tracker's number is in every branch name. Only the newest merges that hold it are asked about, HEAD's own
+        line is read once for them all, and a merge past the limit is not found."""
+        self.branch("text", ("talks about apples", "talks about pears"))
+        self.git("merge", "--quiet", "--no-ff", "-m", "Merge branch 'text-#12'", "text")
+        merge = self.git("rev-parse", "HEAD")
+        for number in range(4):
+            name = "fix-%d-#12" % number
+            self.branch(name, other="notes.txt")
+            self.git("merge", "--quiet", "--no-ff", "-m", "Merge branch '%s'" % name, name)
+        past, within = self.closed("past", "issue #12"), self.closed("within", "#12")
+        with mock.patch.object(revisions, "REVISION_MERGES_TRIED", 4):
+            with mock.patch.object(revisions, "git", wraps=revisions.git) as ran:
+                self.refused("pin=%d" % past)
+            asked = [call.args[0] for call in ran.call_args_list]
+            self.assertEqual(sum("--parents" in args for args in asked), 4)
+            self.assertEqual(sum("--first-parent" in args for args in asked), 1)
+        with mock.patch.object(revisions, "REVISION_MERGES_TRIED", 5):
+            self.assertEqual(self.shown("pin=%d" % within)["id"], merge)
 
 
 class ScopedErrorBodies(ScopedRepo):
