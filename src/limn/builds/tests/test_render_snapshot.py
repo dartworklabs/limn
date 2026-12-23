@@ -15,6 +15,7 @@ from pathlib import Path
 
 from limn.builds import artifacts as build, engine
 from limn.builds.artifacts import PagesNotRendered
+from limn.builds.queries import BuildQueries
 from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc, RunPaths
 
@@ -167,6 +168,11 @@ class RenderSnapshot(Base):
                 gate.sendall(b"release\n")
             return self.finish(process)
 
+    def fingerprint(self, raw):
+        """The fingerprint of raw published for this document: the digits of the bytes after those of its path."""
+        path = hashlib.sha256(os.fsencode(self.src) + b"\0" + os.fsencode(self.source)).hexdigest()
+        return path[:16] + hashlib.sha256(raw).hexdigest()[16:32]
+
     def race_contract(self, mode, pages):
         """A captured A publication stays coherent and identifiable while the next watch tick publishes B."""
         raw_a, raw_b = coloured_pdf(pages, b"1 0 0"), coloured_pdf(pages, b"0 0 1")
@@ -175,7 +181,7 @@ class RenderSnapshot(Base):
         self.assertNotEqual(expected_a, expected_b)
         captured_stat = self.source.stat()
         captured_signature = "%d:%d:%d" % (captured_stat.st_mtime_ns, captured_stat.st_size, captured_stat.st_ino)
-        captured_hash = hashlib.sha256(raw_a).hexdigest()[:32]
+        captured_hash = self.fingerprint(raw_a)
         result = self.raced(mode, raw_b)
         name, copied, images = self.published(result)
         print(
@@ -208,9 +214,7 @@ class RenderSnapshot(Base):
         self.assertNotEqual(current.name, name)
         self.assertEqual((current / self.doc.pdf_name).read_bytes(), raw_b)
         self.assertEqual({path.name: path.read_bytes() for path in current.glob("page-*.png")}, expected_b)
-        self.assertEqual(
-            build.load_builds(self.doc)["by"][current.name]["src_hash"], hashlib.sha256(raw_b).hexdigest()[:32]
-        )
+        self.assertEqual(build.load_builds(self.doc)["by"][current.name]["src_hash"], self.fingerprint(raw_b))
         self.assertEqual((self.doc.dir / "pdf_sig.txt").read_text(), engine.pdf_signature(self.doc))
         self.assertFalse(engine.pdf_changed(self.doc))
         self.assert_named_pair(name, raw_a, expected_a)
@@ -275,6 +279,86 @@ class RenderSnapshot(Base):
         ps.APP.set_docs([restarted])
         self.assertIsInstance(requests.init_doc(restarted, no_build=True, wait=True), BuildSkipped)
         self.assertEqual(self.get("/pdf?doc=rv")[2], recovered)
+
+    def restart(self, source):
+        """Register the document at source over its persisted pages; the startup result and what a reader gets."""
+        doc = Doc("rv", "Review", "pdf", source.parent, source, paths=self.doc.paths)
+        ps.APP.set_docs([doc])
+        result = ps.APP.build_requests.init_doc(doc, no_build=True, wait=True)
+        code, _, pdf = self.get("/pdf?doc=rv")
+        pages = json.loads(self.get("/api/meta?doc=rv")[2])["pages"]
+        return result, (pdf if code == 200 else None), len(pages)
+
+    @needs_tex("pdfinfo", "pdftoppm")
+    def test_a_half_written_pdf_at_startup_leaves_the_last_good_pages_until_it_is_whole(self):
+        """An export caught in the middle, in place or as a new file, is the same document: a restart shows the last
+        good pages, a second one does not lose them after the failure, and the whole file then takes over."""
+        original = self.source.read_bytes()
+        self.assertEqual(self.restart(self.source)[1:], (original, 1))
+        half = original[: len(original) // 3]
+        for write in (Path.write_bytes, replace_pdf):
+            with self.subTest(write=write.__name__):
+                write(self.source, half)
+                for attempt in (BuildFailed, BuildSkipped):
+                    result, pdf, pages = self.restart(self.source)
+                    self.assertIsInstance(result, attempt)
+                    self.assertEqual((pdf, pages), (original, 1))
+                replace_pdf(self.source, original)
+                self.assertTrue(ps.APP.build_requests.refresh_watched_now(ps.APP.docs[0], 15))
+        whole = coloured_pdf(2, b"0 0 1")
+        replace_pdf(self.source, whole)
+        result, pdf, pages = self.restart(self.source)
+        self.assertIsInstance(result, BuildOk)
+        self.assertEqual((pdf, pages), (whole, 2))
+
+    @needs_tex("pdfinfo", "pdftoppm")
+    def test_a_pdf_fingerprint_without_its_path_proves_equal_bytes_only(self):
+        """An older Limn's publication, or one only guessed at, is kept when the file is what it shows, and from that
+        restart on when the file changes. A file that had changed by then could be another document: withheld."""
+        original = self.source.read_bytes()
+        self.assertIsInstance(self.restart(self.source)[0], BuildOk)
+        path = self.doc.dir / "builds.json"
+        older = {"src_hash": hashlib.sha256(original).hexdigest()[:32]}
+        guessed = {"src_hash": None, "seeded": True}
+
+        def recorded(entry):
+            """Put the pages of the original on screen, with entry as what the history holds of that build."""
+            replace_pdf(self.source, original)
+            self.assertEqual(self.restart(self.source)[1:], (original, 1))
+            history = json.loads(path.read_text())
+            history["builds"][-1].update(entry)
+            path.write_text(json.dumps(history))
+
+        for entry in (older, guessed):
+            with self.subTest(entry=entry):
+                recorded(entry)
+                self.assertIsInstance(self.restart(self.source)[0], BuildSkipped)
+                replace_pdf(self.source, b"not a PDF")
+                self.assertEqual(self.restart(self.source)[1:], (original, 1))
+                recorded(entry)
+                replace_pdf(self.source, b"not a PDF")
+                self.assertEqual(self.restart(self.source)[1:], (None, 0))
+
+    @needs_tex("pdfinfo", "pdftoppm")
+    def test_marks_stay_exact_when_the_same_pdf_moves_or_was_drawn_by_an_older_limn(self):
+        """The path bound to a fingerprint identifies the document; only other bytes make a mark an estimate."""
+        original = self.source.read_bytes()
+        first = self.restart(self.source)[0].build
+        path = self.doc.dir / "builds.json"
+        history = json.loads(path.read_text())
+        history["builds"].append(
+            dict(history["builds"][-1], build="pages", src_hash=hashlib.sha256(original).hexdigest()[:32])
+        )
+        path.write_text(json.dumps(history))
+        moved = self.src / "moved" / self.source.name
+        moved.parent.mkdir()
+        moved.write_bytes(original)
+        second = self.restart(moved)[0].build
+        doc = ps.APP.docs[0]
+        self.assertEqual(BuildQueries(build.BuildMapCache).position(doc).exact_builds, {"pages", first, second})
+        replace_pdf(moved, coloured_pdf(1, b"0 0 1"))
+        third = self.restart(moved)[0].build
+        self.assertEqual(BuildQueries(build.BuildMapCache).position(ps.APP.docs[0]).exact_builds, {third})
 
     @needs_tex("pdfinfo", "pdftoppm")
     def test_companion_copy_failure_retains_previous_publication_and_cleans_staging(self):

@@ -1,13 +1,39 @@
-"""A restart must not present a previous manuscript's pages under a reused document key."""
+"""A restart presents the pages last published for the same document, and never a previous manuscript's under a
+reused document key."""
 
 import json
 import os
+import shutil
 import subprocess
+from pathlib import Path
+from unittest.mock import patch
 
-from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
+from hypothesis import given, strategies as st
+
+from limn.builds import engine, source_parse
+from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
 from helpers import Base, needs_tex, ps, req, split_resp
+
+HEX = st.text("0123456789abcdef", min_size=32, max_size=32)
+
+
+@given(st.binary(), st.binary(), HEX, HEX)
+def test_a_bound_digest_names_its_registration_and_still_tells_contents_apart(registration, other, digest, edited):
+    """The registration can be read back whatever the content became, and binding hides no change of either."""
+    bound = source_parse.bind_registration(registration, digest)
+    assert len(bound) == len(digest)
+    assert source_parse.names_registration(bound, registration)
+    assert source_parse.names_registration(bound, other) == (registration == other)
+    again = source_parse.bind_registration(other, edited)
+    assert (again == bound) == (registration == other and digest[16:] == edited[16:])
+
+
+@given(st.one_of(st.none(), st.integers(), st.text(max_size=40), HEX))
+def test_a_digest_that_was_never_bound_names_no_registration(value):
+    """A digest from before the binding, or a damaged one, is not evidence for the document registered now."""
+    assert not source_parse.names_registration(value, b"/paper\0/paper/main.tex")
 
 
 class StartupPublication(Base):
@@ -82,3 +108,124 @@ class StartupPublication(Base):
         (doc.dir / result.build / doc.pdf_name).unlink()
         self.assertIsInstance(self.start("First"), BuildOk)
         self.assertEqual(self.get("/pdf")[0], 200)
+
+    def shown(self):
+        """The PDF and the page names a reader of the document gets now, or (None, []) when it has none."""
+        code, pdf = self.get("/pdf")
+        pages = [page["name"] for page in json.loads(self.get("/api/meta")[1])["pages"]]
+        return (pdf if code == 200 else None), pages
+
+    def own_tools(self):
+        """Put a latexmk of this test first on PATH and give latexmk a home of its own; returns both folders."""
+        tools, home = Path(self.tmp.name) / "tools", Path(self.tmp.name) / "home"
+        tools.mkdir()
+        home.mkdir()
+        self.write_latexmk(tools)
+        env = {"PATH": str(tools) + os.pathsep + os.environ["PATH"], "HOME": str(home)}
+        patched = patch.dict(os.environ, env)
+        patched.start()
+        self.addCleanup(patched.stop)
+        os.environ.pop("XDG_CONFIG_HOME", None)
+        return tools, home
+
+    def write_latexmk(self, tools, release=""):
+        """(Re)write the test's latexmk, which runs the real one; another release makes it another file."""
+        self.real_latexmk = getattr(self, "real_latexmk", None) or shutil.which("latexmk")
+        (tools / "latexmk").write_text('#!/bin/sh\n# %s\nexec "%s" "$@"\n' % (release, self.real_latexmk))
+        (tools / "latexmk").chmod(0o755)
+
+    def rewrite_cold(self, name, form):
+        """Give publication `name` the cold digest an older Limn would have recorded for it."""
+        doc = ps.APP.docs[0]
+        path = doc.dir / name / "recipe.json"
+        recipe = json.loads(path.read_text())
+        recipe["cold"] = getattr(engine._cold_digests(doc, recipe["styles"], None), form)
+        path.write_text(json.dumps(recipe))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_changed_toolchain_keeps_the_documents_pages_while_and_after_it_rebuilds(self):
+        """Another latexmk, an edited rc file and a PATH without TeX leave the document the same one: its pages stay
+        on screen before the build that follows, when it fails, over a second restart, and until one succeeds."""
+        tools, home = self.own_tools()
+        main = self.src / "First" / "main.tex"
+        written = main.read_text()
+
+        def another_latexmk():
+            """An update of TeX Live in place."""
+            self.write_latexmk(tools, "another release")
+
+        def edited_rc():
+            """The person's own latexmkrc."""
+            (home / ".latexmkrc").write_text("$max_repeat = 6;\n")
+
+        def no_tex():
+            """A server started from a shell that does not know TeX."""
+            os.environ["PATH"] = str(home)
+
+        for change in (another_latexmk, edited_rc, no_tex):
+            for no_build in (False, True):
+                with self.subTest(change=change.__name__, no_build=no_build), patch.dict(os.environ):
+                    self.write_latexmk(tools)
+                    (home / ".latexmkrc").unlink(missing_ok=True)
+                    main.write_text(written)
+                    self.start("First", no_build=False)
+                    before = self.shown()
+                    self.assertTrue(before[0] and before[1])
+                    change()
+                    main.write_text("\\end\n")
+                    with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+                        self.assertIsInstance(self.start("First", no_build=no_build), BuildBusy)
+                        self.assertEqual(self.shown(), before)
+                    for _restart in range(2):
+                        self.assertIsInstance(self.start("First", no_build=no_build), BuildFailed)
+                        self.assertEqual(self.shown(), before)
+                        self.assertEqual(json.loads(self.get("/api/build")[1])["state"], "fail")
+        self.write_latexmk(tools, "a third release")
+        main.write_text(written.replace("First", "Mended"))
+        self.assertIsInstance(self.start("First"), BuildOk)
+        self.assertNotEqual(self.shown()[0], before[0])
+        self.assertIsInstance(self.start("First"), BuildSkipped)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_replacement_stays_withheld_when_the_toolchain_changed_as_well(self):
+        """A tool that changed explains a differing recipe, not another path: the first PDF is not the replacement's."""
+        tools, _home = self.own_tools()
+        self.assertIsInstance(self.start("First"), BuildOk)
+        first = self.shown()
+        self.write_latexmk(tools, "another release")
+        (self.src / "Other" / "main.tex").write_text("\\end\n")
+        self.assertIsInstance(self.start("Other"), BuildFailed)
+        self.assertEqual(self.shown(), (None, []))
+        (self.src / "First" / "main.tex").write_text("\\end\n")
+        self.assertIsInstance(self.start("First"), BuildFailed)
+        self.assertEqual(self.shown(), first)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_a_recipe_from_before_the_binding_is_matched_whole_or_not_at_all(self):
+        """A document unchanged over an upgrade keeps its pages, and from that restart on whatever the tools become.
+        With a tool changed by then, nothing in the old recipe says whether the path is the same: withheld."""
+        tools, _home = self.own_tools()
+        result = self.start("First")
+        self.assertIsInstance(result, BuildOk)
+        before = self.shown()
+        for form in ("pathless", "mixed"):
+            with self.subTest(form=form):
+                self.write_latexmk(tools)
+                self.rewrite_cold(result.build, form)
+                self.assertIsInstance(self.start("First"), BuildSkipped)
+                self.write_latexmk(tools, "another release")
+                with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+                    self.start("First")
+                self.assertEqual(self.shown(), before)
+        self.write_latexmk(tools)
+        self.rewrite_cold(result.build, "mixed")
+        (self.src / "First" / "main.tex").write_text("\\end\n")
+        self.assertIsInstance(self.start("First"), BuildSkipped)
+        self.assertEqual(self.shown(), before)
+        (self.src / "Other" / "main.tex").write_text("\\end\n")
+        self.assertIsInstance(self.start("Other"), BuildFailed)
+        self.assertEqual(self.shown(), (None, []))
+        self.rewrite_cold(result.build, "mixed")
+        self.write_latexmk(tools, "another release")
+        self.assertIsInstance(self.start("First"), BuildFailed)
+        self.assertEqual(self.shown(), (None, []))

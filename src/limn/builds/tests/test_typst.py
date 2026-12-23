@@ -206,6 +206,76 @@ class Typst(Base):
                 self.assertEqual(artifacts.state_snapshot(restart)["state"], "fail")
 
     @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_an_edited_typst_manuscript_keeps_its_pages_over_a_restart(self):
+        """A saved edit that does not compile yet is the same document: the pages stay, with --no-build and through a
+        failed build. The same edit under another path is another document, and the pages from there are withheld."""
+
+        def start(root, no_build):
+            """Register the document at root as a restart does; the result, its state and the PDF a reader gets."""
+            doc = Doc("paper", "Paper", "typst", root, root / self.doc.main.name, paths=ps.APP.C.paths)
+            ps.APP.set_docs([doc])
+            result = self.builds.init_doc(doc, no_build=no_build, wait=True)
+            code, _, body = split_resp(self.talk(req("GET", "/pdf?doc=paper")))
+            return result, artifacts.state_snapshot(doc)["state"], body if code == 200 else None
+
+        other = self.src.parent / "elsewhere"
+        shutil.copytree(self.src, other)
+        original = start(self.src, False)[2]
+        self.assertTrue(original)
+        for root in (self.src, other):
+            (root / "section.typ").write_text("#let half-written = (\n")
+            (root / "added.bib").write_text("% a file the build never read\n")
+        result, _state, shown = start(self.src, True)
+        self.assertIsInstance(result, BuildSkipped)
+        self.assertEqual(shown, original)
+        for no_build in (False, True):
+            with self.subTest(no_build=no_build):
+                _result, state, shown = start(self.src, no_build)
+                self.assertEqual((state, shown), ("fail", original))
+        self.assertIsInstance(start(self.src, False)[0], BuildFailed)
+        for no_build in (False, True):
+            result, _state, shown = start(other, no_build)
+            self.assertIsInstance(result, BuildFailed)
+            self.assertIsNone(shown)
+        self.assertEqual(start(self.src, True)[2], original)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_typst_fingerprint_from_before_the_binding_is_matched_whole(self):
+        """A restart after an upgrade alone keeps the pages, their marks exact, and an edit from then on does not lose
+        them; when the text differed by that restart, the old fingerprint proves nothing."""
+        self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
+        self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
+        path = self.doc.dir / "builds.json"
+        history = json.loads(path.read_text())
+        self.assertEqual(len(history["builds"]), 2)
+        for entry in history["builds"]:
+            entry["src_hash"] = artifacts.mixed_typst_fingerprint(self.doc, ps.APP.C.state)
+        old = json.dumps(history)
+        path.write_text(old)
+        written = self.section.read_text()
+
+        def restart():
+            """What the restart did and the status of /pdf after it."""
+            result = self.builds.init_doc(self.doc, no_build=True, wait=True)
+            return type(result), split_resp(self.talk(req("GET", "/pdf?doc=paper")))[0]
+
+        self.assertEqual(restart(), (BuildSkipped, 200))
+        restated = {entry["src_hash"] for entry in artifacts.load_builds(self.doc)["builds"]}
+        self.assertEqual(restated, {artifacts.doc_fingerprint(self.doc, ps.APP.C.state)})
+        self.section.write_text("#let half-written = (\n")
+        self.assertEqual(restart(), (BuildSkipped, 200))
+        self.section.write_text(written)
+        path.write_text(old)
+        self.section.write_text("#let half-written = (\n")
+        self.assertEqual(restart(), (BuildFailed, 404))
+
+    @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
         "needs limn-typst and Poppler",
     )
