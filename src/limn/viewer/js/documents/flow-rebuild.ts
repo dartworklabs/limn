@@ -69,16 +69,21 @@ function returnToSpot() {
 // came)
 let REFRESH_GEN = 0;
 /** Apply the latest snapshot for this visit, invalidating work on replaced pages before redrawing them.
- * A failed metadata read leaves the current document in place and rejects. */
+ * A failed metadata read leaves the current document in place and rejects; an answer of an earlier build than the
+ * one another read put on screen meanwhile is dropped. */
 async function refreshDoc(meta?: Meta) {
   let anchor = topAnchor();
   const visitDoc = DOC,
-    seq = SWITCHSEQ;
+    seq = SWITCHSEQ,
+    asked = META;
   const snapshot =
     meta === undefined
       ? (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data
       : meta;
   if (visitDoc !== DOC || seq !== SWITCHSEQ) return;
+  // Compared only when the meta was replaced during the read: a lone read may rightly count fewer builds (a server that
+  // lost its history).
+  if (META && META !== asked && snapshot.build_seq < META.build_seq) return;
   const gen = ++REFRESH_GEN;
   if (rendersInBrowser(snapshot.kind)) {
     META_BY.set(visitDoc, snapshot);

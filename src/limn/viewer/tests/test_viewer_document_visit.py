@@ -1,10 +1,23 @@
-"""Exercise delayed document-switch continuations in the served viewer JavaScript."""
+"""Late and lost answers around a document visit: which one the screen keeps.
+
+``DocumentVisitActions`` runs delayed document-switch continuations of the served JavaScript under node.
+``NewestBuildStays`` runs the viewer in Chromium while a build of the open document finishes: an answer made before the
+build and delivered after it, and one that never comes, must not leave the pages of the build before on screen
+(docs/handbook/viewer.md §여러 문서 전환, docs/handbook/build-sync.md §끝난 빌드 세기).
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_document_visit.py
+"""
 
 import json
 import shutil
 import unittest
+from urllib.parse import parse_qs, urlparse
 
-from helpers import JS_UPDATE_STUBS, extract_js_fn, js_seams_wired, run_node
+from limn.administration import serve_documents as startup_documents
+
+from helpers import JS_UPDATE_STUBS, extract_js_fn, js_seams_wired, ps, run_node
+from helpers_browser import BrowserBase, settle, until
+from helpers_figure import BUILD1, BUILD2, viewer_build
 
 DOCUMENT_SEAMS = "documents/state-seams.ts"
 
@@ -88,3 +101,251 @@ class DocumentVisitActions(unittest.TestCase):
             """,
         )
         self.assertEqual(result, {"doc": "other", "target": None, "back": None, "modeCalls": 0})
+
+
+class NewestBuildStays(BrowserBase):
+    """The manuscript ms, open beside a second LaTeX document (sup), is built again while one of the page's reads of it
+    is late or lost. The page's own timers are off: each light poll is the test's, so what one poll does is what is
+    read."""
+
+    # What the page says of the build on screen: the meta's, the first page picture's, the count taken as processed.
+    SHOWN = (
+        "()=>({meta:META.pages_build,picture:new URL(document.querySelector('#p1 img').src).pathname.split('/')[2],"
+        "seq:BUILD.lastSeq})"
+    )
+    DONE = "PDF 재빌드 완료"
+    LOST = "화면 정보 읽기 실패"
+
+    def setUp(self):
+        """Serve the two documents, each with BUILD1 on screen as its fourth finished build."""
+        super().setUp()
+        (self.main.parent / "sup.tex").write_text(self.main.read_text(encoding="utf-8"), encoding="utf-8")
+        docs = startup_documents.make_docs(["ms=본문:main.tex", "sup=부록:sup.tex"], self.main.parent, ps.APP.C.paths)
+        assert isinstance(docs, list), docs
+        ps.APP.set_docs(docs)
+        self.ms = docs[0]
+        for doc in docs:
+            viewer_build(doc, BUILD1)
+            self.count(doc, 4)
+        self.on_full_meta = None  # what to do with the next full meta read of ms: a function of its route, used once
+        self.full_reads = 0
+        self.lost_polls = 0  # how many of the page's next build polls of ms lose their answer
+
+    @staticmethod
+    def count(doc, seq, state="ok"):
+        """Set doc's finished-build count and how the last one ended, as the server publishes them together."""
+        with doc.bstate_lock:
+            doc.bstate.update(state=state, phase=None, seq=seq, elapsed_s=3, errors=[])
+
+    def finish_build(self, seq=5, name=BUILD2):
+        """A build of ms finishes: its pages are on screen first, then it is counted (builds/run.py finish_build)."""
+        viewer_build(self.ms, name)
+        self.count(self.ms, seq)
+
+    def route(self, route):
+        """Count the page's full meta reads of ms and hand the next one to on_full_meta when a test set it; lose the
+        build polls a test asked to lose."""
+        address = urlparse(route.request.url)
+        query = parse_qs(address.query)
+        if address.path == "/api/build" and query.get("doc") == ["ms"] and self.lost_polls:
+            self.lost_polls -= 1
+            return route.abort("connectionreset")
+        if address.path == "/api/meta" and query.get("doc") == ["ms"] and "light" not in query:
+            self.full_reads += 1
+            act, self.on_full_meta = self.on_full_meta, None
+            if act:
+                return act(route)
+        return super().route(route)
+
+    def view(self):
+        """The viewer on ms with its light-poll timer off."""
+        page = self.open(0)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        until(page, "DOC==='ms'&&LIGHT_INFLIGHT===null&&BUILD.inflight===null")
+        settle(page)
+        return page
+
+    def poll(self, page):
+        """One light poll now, and what it set going."""
+        page.evaluate("pollLight()")
+        settle(page)
+
+    def to(self, page, doc):
+        """Switch the page to doc without waiting for the switch's background read."""
+        page.evaluate("doc=>{void switchDoc(doc);}", doc)
+        until(page, "DOC===%s" % json.dumps(doc))
+
+    def said(self, page):
+        """The status line's messages."""
+        return page.evaluate("LINE.map(n=>n.title+' '+n.desc)")
+
+    def shows(self, page, build, seq):
+        """Assert that the page's meta, page pictures and processed count are of build, the seq-th."""
+        self.assertEqual(page.evaluate(self.SHOWN), {"meta": build, "picture": build, "seq": seq})
+
+    def test_a_meta_made_before_a_build_and_delivered_after_it_does_not_bring_the_old_pages_back(self):
+        """Back on ms, the switch's background read is answered at once but delivered late. Meanwhile a build finishes
+        and the poll draws it. The late answer changes nothing, then or at the next poll."""
+        page = self.view()
+        self.to(page, "sup")
+        settle(page)
+        held = []
+        self.on_full_meta = lambda route: held.append((route, self.answer(route.request)))
+        self.to(page, "ms")
+        until(page, "BUILD.inflight===null")
+        page.wait_for_timeout(100)
+        self.assertEqual(len(held), 1)
+        self.finish_build()
+        page.evaluate("pollLight()")
+        until(page, "META.pages_build===%s&&BUILD.inflight===null" % json.dumps(BUILD2))
+        route, answer = held[0]
+        route.fulfill(**answer)
+        settle(page)
+        self.shows(page, BUILD2, 5)
+        self.poll(page)
+        self.shows(page, BUILD2, 5)
+
+    def test_a_lost_read_of_a_new_build_is_asked_again_by_each_poll_and_said_done_only_once_shown(self):
+        """This tab's rebuild finishes and its meta read is lost twice: the line says the read failed, not that the
+        rebuild is done, and each poll asks once more. The read that comes through draws the build, ends the failure
+        and says the rebuild done, once."""
+        page = self.view()
+        page.evaluate("BUILD.asked=true")
+        self.finish_build()
+        self.full_reads = 0
+        for reads in (1, 2):
+            self.on_full_meta = lambda route: route.abort("connectionreset")
+            self.poll(page)
+            self.assertEqual(self.full_reads, reads)
+            line = self.said(page)
+            self.assertFalse(any(self.DONE in text for text in line), line)
+            self.assertEqual(sum(self.LOST in text for text in line), 1, line)
+            self.shows(page, BUILD1, 4)
+        self.poll(page)
+        self.shows(page, BUILD2, 5)
+        line = self.said(page)
+        self.assertEqual([sum(words in text for text in line) for words in (self.DONE, self.LOST)], [1, 0], line)
+        page.evaluate("LINE.slice().forEach(n=>endNotice(n,true))")
+        self.poll(page)
+        self.assertEqual((self.full_reads, self.said(page)), (3, []))
+
+    def test_a_failed_builds_panel_opens_once_the_lost_read_came_through(self):
+        """A build that failed keeps the pages. Its lost read is asked again as any build's is, and its panel opens then;
+        closed, it stays closed at the next poll."""
+        page = self.view()
+        self.count(self.ms, 5, "fail")
+        self.on_full_meta = lambda route: route.abort("connectionreset")
+        self.poll(page)
+        self.assertTrue(page.locator("#build-err").is_hidden())
+        self.poll(page)
+        self.shows(page, BUILD1, 5)
+        self.assertTrue(page.locator("#build-err").is_visible())
+        page.evaluate("hideBuildErr()")
+        self.poll(page)
+        self.assertTrue(page.locator("#build-err").is_hidden())
+
+    def test_leaving_after_a_lost_read_and_coming_back_shows_the_new_build(self):
+        """The read of ms's new build is lost and the reader goes to sup: nothing of ms is drawn there. Back on ms, the
+        new build shows."""
+        page = self.view()
+        self.finish_build()
+        self.on_full_meta = lambda route: route.abort("connectionreset")
+        self.poll(page)
+        self.to(page, "sup")
+        settle(page)
+        self.poll(page)
+        self.assertEqual(page.evaluate("[DOC,META.doc,META.pages_build,BUILD.lastSeq]"), ["sup", "sup", BUILD1, 4])
+        self.to(page, "ms")
+        settle(page)
+        self.shows(page, BUILD2, 5)
+
+    def test_an_earlier_builds_copy_shown_without_a_connection_gives_way_once_the_server_answers(self):
+        """The switch back to ms is answered with an earlier build than the page had shown, as the copy kept in this
+        browser is while the connection is gone (offline/flow.ts offKeptMeta). It is drawn - its files are here - and
+        the first poll the server answers brings the newest build back."""
+        page = self.view()
+        copies = []
+
+        def keep(route):
+            """Keep the answer of the first build, and give it."""
+            copies.append(self.answer(route.request))
+            route.fulfill(**copies[0])
+
+        self.on_full_meta = keep
+        page.evaluate("refreshDoc()")
+        settle(page)
+        self.finish_build()
+        self.poll(page)
+        self.shows(page, BUILD2, 5)
+        self.to(page, "sup")
+        settle(page)
+        self.on_full_meta = lambda route: route.fulfill(**copies[0])
+        self.to(page, "ms")
+        settle(page)
+        self.assertEqual(page.evaluate("META.pages_build"), BUILD1)
+        self.poll(page)
+        self.shows(page, BUILD2, 5)
+
+    def test_a_server_that_counts_its_builds_from_the_start_again_is_followed(self):
+        """The server comes back without its build history: its first build counts 1, after the four this tab saw. It is
+        drawn at the next poll, also when its read was lost once; and on a return to ms from sup, over the cached meta
+        of the higher count."""
+        page = self.view()
+        self.finish_build(seq=1)
+        self.on_full_meta = lambda route: route.abort("connectionreset")
+        self.poll(page)
+        self.shows(page, BUILD1, 4)
+        self.poll(page)
+        self.shows(page, BUILD2, 1)
+        self.count(self.ms, 9)
+        self.poll(page)
+        page.evaluate("()=>{window.KEPT=META;}")
+        self.to(page, "sup")
+        settle(page)
+        self.finish_build(seq=1, name="pages-20260926120000")
+        page.evaluate("META_BY.set('ms',window.KEPT)")
+        self.to(page, "ms")
+        settle(page)
+        self.poll(page)
+        self.shows(page, "pages-20260926120000", 1)
+
+    def test_a_rebuild_that_kept_the_pages_says_so_when_its_build_is_processed_late(self):
+        """Back on ms from a server that lost its history, the first poll is lost and this tab's rebuild changes nothing.
+        The poll that processes that build says it is unchanged, not that a rebuild is done."""
+        page = self.view()
+        self.to(page, "sup")
+        settle(page)
+        self.finish_build(seq=1)
+        self.lost_polls = 1
+        self.to(page, "ms")
+        settle(page)
+        with self.ms.bstate_lock:
+            self.ms.bstate.update(unchanged=True)
+        page.evaluate("BUILD.asked=true")
+        self.poll(page)
+        self.shows(page, BUILD2, 1)
+        self.assertEqual(page.evaluate("[!!SHOWN_BUILD.unchanged,BUILD.asked]"), [True, False])
+        self.assertFalse(any(self.DONE in text for text in self.said(page)), self.said(page))
+
+    def test_a_return_to_a_server_that_lost_its_history_ends_the_failure_shown_before(self):
+        """The fifth build of ms failed. While the reader is on sup the server comes back without its build history and
+        its first build is good. Back on ms the first poll is lost; the next processes that build, so the failure is
+        over: no chip, no panel."""
+        page = self.view()
+        self.count(self.ms, 5, "fail")
+        self.poll(page)
+        self.assertTrue(page.locator("#build-err").is_visible())
+        page.evaluate("hideBuildErr()")
+        self.assertTrue(page.locator("#build-err-chip").is_visible())
+        self.to(page, "sup")
+        settle(page)
+        self.finish_build(seq=1)
+        self.lost_polls = 1
+        self.to(page, "ms")
+        settle(page)
+        self.assertEqual(self.lost_polls, 0)
+        self.poll(page)
+        self.shows(page, BUILD2, 1)
+        self.assertEqual(
+            page.evaluate("[SHOWN_BUILD.error,$('#build-err').hidden,$('#build-err-chip').hidden]"), [None, True, True]
+        )
