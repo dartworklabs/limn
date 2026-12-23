@@ -44,6 +44,7 @@ from limn.administration import (
     doc_start_line,
     docs_of,
     pick_documents,
+    refresh_installed_skills,
     run_doc_builds,
     run_pairs,
     served_files,
@@ -665,8 +666,9 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
 
 
 def main() -> None:
-    """`limn serve`: parse the command line of this process and serve until stopped."""
-    serve(build_arg_parser().parse_args(), lambda _port: None)
+    """`limn serve`: parse the command line of this process, serve until stopped, and once the server listens bring the
+    agent skills installed for this account to its version."""
+    serve(build_arg_parser().parse_args(), lambda _port: refresh_installed_skills())
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "run_doc_builds",
         "run_pairs",
         "served_files",
+        "refresh_installed_skills",
         "startup_claims",
         "viewer_update_routes",
         "BuildSubsystem",

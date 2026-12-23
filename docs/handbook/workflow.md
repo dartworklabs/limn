@@ -97,7 +97,24 @@ PR에서는 안내서 빌드와 검증만 실행한다. 빌드 스크립트가 �
 
 버전의 정본은 [`src/limn/__init__.py`](../../src/limn/__init__.py)의 `__version__`이다. `pyproject.toml`은 hatch로 이 값을 읽는다.
 
-1. `__version__`을 올리고 [CHANGELOG.md](../../CHANGELOG.md)에 날짜와 변경 요약을 적는다. 에이전트 계약이 바뀌지 않았다면 그 사실도 적는다. 같은 커밋에서 [README.md](../../README.md)·[README.ko.md](../../README.ko.md)·[serving.md](../../skills/limn/references/serving.md)의 설치 명령 태그(`dartworklabs/limn@vX.Y.Z`)도 새 버전으로 올린다. 사람과 에이전트가 이 명령으로 설치하므로, 남은 태그는 옛 릴리스를 계속 설치시킨다. [`test_install_tag.py`](../../tests/architecture/test_install_tag.py)가 `__version__`과 다른 설치 태그를 거부한다.
+### 버전 번호
+
+번호는 `X.Y.Z`이고, 올릴 자리는 쓰는 사람과 에이전트에게 닿는 영향으로 정한다. 한 판에 여러 변경이 섞이면 가장 왼쪽 자리를 따르고, 올린 자리의 오른쪽은 0으로 되돌린다.
+
+| 자리 | 올리는 때 | 예 |
+| --- | --- | --- |
+| `X` | 쓰던 사람이나 에이전트가 손을 대야 한다. 호환이 깨진다 | HTTP API의 경로·필드·상태 이름이나 `pins.md` 형식을 바꾸거나 뺌, 명령·옵션·설정 키를 뺌, 옛 상태 폴더를 읽지 못함 |
+| `Y` | 새로 할 수 있는 일이 생기거나 보이는 화면·동작이 달라진다. 쓰던 것은 그대로 된다 | 새 화면 기능, 새 명령·옵션·API 필드, 기본 동작이나 배치 변경 |
+| `Z` | 있던 것을 바로잡기만 한다 | 버그·보안 수정, 성능 개선, 문서와 스킬의 문장 수정 |
+
+- `X`가 0인 동안에도 같은 기준을 쓴다. 호환을 깨는 첫 판이 `1.0.0`이다. 계약을 바꾸는 변경은 번호와 별개로 먼저 설계 승인을 받는다([architecture.md](architecture.md) §멈춤 신호).
+- 이 기준은 `0.4.100` 다음 판부터 매기는 번호에 쓴다. 그 이전 번호는 끝자리만 올린 것이라 변경의 크기를 말하지 않는다.
+- 각 자리는 십진수 한 자리가 아니라 정수다. `0.4.99` 다음은 `0.4.100`이고, 업데이트는 자리마다 숫자로 비교한다.
+- 사용자에게 닿지 않는 변경(테스트·CI·내부 구조)만으로는 판을 내지 않는다.
+
+### 판 내기
+
+1. `__version__`을 올리고 [CHANGELOG.md](../../CHANGELOG.md)에 날짜와 변경 요약을 적는다. 에이전트 계약이 바뀌지 않았다면 그 사실도 적는다. 같은 커밋에서 [README.md](../../README.md)·[README.ko.md](../../README.ko.md)·[serving.md](../../skills/limn/references/serving.md)의 설치 명령 태그(`dartworklabs/limn@vX.Y.Z`)도 새 버전으로 올린다. 사람과 에이전트가 이 명령으로 설치하므로, 남은 태그는 옛 릴리스를 계속 설치시킨다. [`test_install_tag.py`](../../tests/architecture/test_install_tag.py)가 `__version__`과 다른 설치 태그를 거부한다. 태그를 올리면 `serving.md`의 글이 달라지므로, 새 SHA-256을 [`skill_editions.txt`](../../src/limn/administration/skill_editions.txt)에 더하고 있던 줄은 지우지 않는다. 다음 판이 이 목록으로 설치된 스킬을 알아본다([instances.md](instances.md) §설치한 스킬은 서버를 따라간다). [`test_skill_refresh.py`](../../src/limn/administration/tests/test_skill_refresh.py)가 빠진 글을 거부한다.
 2. 같은 트리의 [PR 검사 결과를 재사용](verification.md#같은-머지-트리의-검사-결과-재사용)할 때도 머지 커밋의 설치 검사와 전체 워크플로의 성공을 확인한다. 태그 푸시에서는 CI가 돌지 않으므로, 릴리스할 머지 커밋의 `main` 푸시 CI가 끝나고 성공했는지 확인한 뒤 **검사한 SHA에** 태그를 단다. 해당 실행이 없거나 진행 중이거나 실패했으면 멈춘다. 조회 오류도 마찬가지다. 아래 함수는 태그를 달 때와 Release를 게시할 때 같은 셸에서 쓴다. [검증 절차](verification.md)
 
    ```bash

@@ -48,6 +48,14 @@ def test_every_reference_file_is_linked_from_the_entry_and_every_link_can_be_pri
     assert set(files) == set(contents(SKILL))
 
 
+@pytest.mark.parametrize(
+    ("old", "now"), [("SKILL.md", "SKILL.md"), ("SKILL.ko.md", "SKILL.md"), (REFERENCE, REFERENCE)]
+)
+def test_the_old_path_in_the_repository_leads_to_the_skill(old, now):
+    """Earlier READMEs told people to name skill/SKILL.md or skill/SKILL.ko.md in their AGENTS.md."""
+    assert (ROOT / "skill" / old).resolve() == SKILL / now
+
+
 @pytest.mark.parametrize("name", ["references/nothing.md", "../limn/SKILL.md", "SKILL.ko.md"])
 def test_a_file_the_skill_does_not_have_is_named_with_those_it_has(tmp_path, name):
     """The name is looked up among the skill's own files, so no other path is ever read."""
@@ -121,6 +129,32 @@ def test_a_different_file_is_kept_without_force(tmp_path, name):
     assert contents(tmp_path) == {name: b"my own rules"}
     assert limn_skill(tmp_path, "--install", str(tmp_path), "--force").returncode == 0
     assert contents(tmp_path) == contents(SKILL)
+
+
+def test_an_earlier_versions_files_are_replaced_without_force_and_an_edited_one_is_not(tmp_path):
+    """Nobody wrote a published text by hand, so running the same command after an update is enough."""
+    editions = frozenset({skill_service.digest(b"earlier")})
+    ours = {"SKILL.md": b"ours", REFERENCE: b"ours"}
+    (tmp_path / "references").mkdir()
+    (tmp_path / "SKILL.md").write_bytes(b"earlier")
+    (tmp_path / REFERENCE).write_bytes(b"my own rules")
+    with pytest.raises(CliError, match=REFERENCE):
+        skill_service.install_skill(ours, tmp_path, force=False, editions=editions)
+    assert contents(tmp_path) == {"SKILL.md": b"earlier", REFERENCE: b"my own rules"}
+    (tmp_path / REFERENCE).write_bytes(b"earlier")
+    assert skill_service.install_skill(ours, tmp_path, force=False, editions=editions) == 2
+    assert contents(tmp_path) == ours
+
+
+@pytest.mark.parametrize(("language", "lines"), [("en", 0), ("ko", 1)])
+def test_a_command_that_still_names_a_language_works(tmp_path, language, lines):
+    """Scripts and AGENTS.md files written for 0.4.98 pass --lang; they get the skill, and one line says it is English."""
+    printed = limn_skill(tmp_path, "--lang", language)
+    assert (printed.returncode, printed.stdout) == (0, (SKILL / "SKILL.md").read_bytes())
+    assert printed.stderr.count(b"\n") == lines
+    installed = limn_skill(tmp_path, "--install", str(tmp_path / "limn"), "--lang", language)
+    assert installed.returncode == 0
+    assert contents(tmp_path / "limn") == contents(SKILL)
 
 
 @pytest.mark.parametrize("linked", ["", "SKILL.md", "references", REFERENCE])
@@ -263,9 +297,48 @@ def test_a_name_taken_meanwhile_is_reported_with_what_was_written(tmp_path, monk
     monkeypatch.setattr(skill_service, "installed_file", then_another_makes_it)
     with pytest.raises(CliError) as refused:
         skill_service.install_skill({"SKILL.md": b"ours", REFERENCE: b"ours"}, tmp_path, force=True)
-    assert str(refused.value).startswith("%s was made by another program" % (tmp_path / name))
+    assert str(refused.value).startswith("%s was written by another program" % (tmp_path / name))
     assert "%d of 2 files were written" % written in str(refused.value)
     assert [text for text in contents(tmp_path).values() if text == b"ours"] == [b"ours"] * written
+
+
+def test_an_edit_saved_after_the_check_is_kept(tmp_path, monkeypatch):
+    """The file is looked at again right before it is replaced, with --force too: the user never agreed to lose this."""
+    (tmp_path / "SKILL.md").write_bytes(b"earlier")
+    real = skill_service.installed_file
+    looks = []
+
+    def then_the_user_saves(place, name, target):
+        """Answer from the folder as it is; after the first look the user saves."""
+        found = real(place, name, target)
+        looks.append(target)
+        if len(looks) == 1:
+            target.write_bytes(b"just saved")
+        return found
+
+    monkeypatch.setattr(skill_service, "installed_file", then_the_user_saves)
+    with pytest.raises(skill_service.ChangedMeanwhile):
+        skill_service.install_skill({"SKILL.md": b"ours"}, tmp_path, force=True)
+    assert contents(tmp_path) == {"SKILL.md": b"just saved"}
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_file_system_without_hard_links_gets_the_skill(tmp_path, monkeypatch, taken):
+    """Some network and FAT volumes refuse links. A name another program took there is still kept."""
+
+    def refuse(_source, name, **_folders):
+        """No links here, and perhaps another program's file by now."""
+        if taken:
+            (tmp_path / name).write_bytes(b"theirs")
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(skill_service, "os", SimpleNamespace(**{**vars(os), "link": refuse}))
+    if taken:
+        with pytest.raises(skill_service.ChangedMeanwhile):
+            skill_service.install_skill({"SKILL.md": b"ours"}, tmp_path, force=False)
+    else:
+        skill_service.install_skill({"SKILL.md": b"ours"}, tmp_path, force=False)
+    assert contents(tmp_path) == {"SKILL.md": b"theirs" if taken else b"ours"}
 
 
 @pytest.mark.parametrize("present", [None, b"theirs"])
