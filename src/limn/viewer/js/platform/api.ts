@@ -273,8 +273,9 @@ function apiFailed(
 // Every control writes to the same clipboard. Only the latest attempt can fall back or report a new result.
 let latestCopyAttempt: symbol | undefined;
 
-/** Copy text and report the page's latest attempt. A refusal clears that control's previous confirmation. */
-async function copyText(text: string, control?: HTMLElement | null) {
+/** Copy text, report the page's latest attempt and answer whether it was copied. A refusal clears that control's
+ * previous confirmation. */
+async function copyText(text: string, control?: HTMLElement | null): Promise<boolean> {
   const attempt = Symbol();
   latestCopyAttempt = attempt;
   let copied = false;
@@ -284,15 +285,16 @@ async function copyText(text: string, control?: HTMLElement | null) {
   } catch {
     if (attempt === latestCopyAttempt) copied = copyWithSelection(text);
   }
-  if (attempt !== latestCopyAttempt) return;
+  if (attempt !== latestCopyAttempt) return copied;
   if (!copied) {
     if (control) clearCopiedMark(control);
     lineNote('클립보드에 복사하지 못했습니다.', NOTICE_KIND.ERR, null, { source: 'clipboard' });
-    return;
+    return false;
   }
   sourceOk('clipboard');
   quietNote(translateTemplate('복사함: {text}', { text: text }));
   if (control?.isConnected) copiedMark(control);
+  return true;
 }
 
 /** Try the legacy clipboard command when the Clipboard API is unavailable and restore the original focus. */

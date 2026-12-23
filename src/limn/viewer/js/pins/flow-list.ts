@@ -214,6 +214,12 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
     renderOverlapBanner();
   } // if the list changes (someone else's save/completion), overlap is recomputed too
 }
+// What else looks at each snapshot once it is applied and drawn, registered by the module that needs it.
+const LIST_READERS: (() => void)[] = [];
+/** Run `read` after every applied snapshot, a stored one included. */
+function afterPins(read: () => void) {
+  LIST_READERS.push(read);
+}
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
 // stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
@@ -256,6 +262,7 @@ async function loadPins() {
   PINS_APPLIED_SEQ = seq;
   SERVER_ACTIVE_PIN_IDS = serverIds;
   applyPinLists(rows, dropped, lists);
+  LIST_READERS.forEach((read) => read());
   return true;
 }
 // Reads the list again for a caller that goes on to act on it as it stands (a pin link opening its card). Resolves true
@@ -1118,6 +1125,7 @@ export {
   loadPins,
   loadPinsNow,
   loadServerPins,
+  afterPins,
   serverActivePinIds,
   serverPinsCurrent,
   marks,

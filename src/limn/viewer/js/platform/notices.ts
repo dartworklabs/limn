@@ -403,11 +403,12 @@ function bannerNote(
 // Offers an undo where the action happened (place CHIP, ROW, CARD or TRASH; offerSeen) or, when that place is not on
 // screen, on the status line. options: pin, sec (its list section: 'open', 'review' or 'done') and prev (the pin drawn
 // before it), label (a chip's short text; the whole message is what is read out), life (TIMER: NOTICE_MS, unless given
-// - rule 2, no other press ends it), gone, pending (a chip whose mark comes only with the next list reload:
+// - rule 2, no other press ends it), kind (OK unless given), gone, pending (a chip whose mark comes only with the next list reload:
 // settleChip). act.tip defaults to TIP_TEXT.undo; act.wait = its action sends a request, and the undo stays until that
 // is answered (noticeAct).
 function undoNote(place: string, message: string, act: NoticeAct, options: Partial<Notice>): Notice {
   const action = { tip: TIP_TEXT.undo, ...act },
+    kind = options.kind || NOTICE_KIND.OK,
     life = options.life || NOTICE_LIFE.TIMER;
   if (
     !offerSeen(place, {
@@ -417,7 +418,7 @@ function undoNote(place: string, message: string, act: NoticeAct, options: Parti
     })
   ) {
     // an undo is never gathered (digestHold) and, with no keys, never held back as news (newsDupe)
-    const lined = lineNote(message, NOTICE_KIND.OK, action, { ...options, life, undo: true });
+    const lined = lineNote(message, kind, action, { ...options, life, undo: true });
     if (!lined) throw new Error('an undo on the status line was not said');
     return lined;
   }
@@ -426,7 +427,7 @@ function undoNote(place: string, message: string, act: NoticeAct, options: Parti
     life,
     undo: true,
     msg: translateMessage(message),
-    kind: NOTICE_KIND.OK,
+    kind,
     act: action,
     place,
   });
@@ -1700,20 +1701,21 @@ $('#trash').addEventListener('close', () => {
 // on [x], or when the page is hidden - and [되돌리기] (cancel) runs undo instead, before anything reaches the server.
 // So an agent never sees a reply or a permanent delete that was taken back. note = the undo drawn for it, which an
 // early commit takes away. Its own bound is the guard: whatever holds or moves its undo, it is sent NOTICE_MS +
-// NOTICE_HOLD_MAX after it was made at the latest. Runs once, cancels once, never both.
+// NOTICE_HOLD_MAX after it was made at the latest. Runs once, cancels once, never both. commit is told whether the page
+// is being left (flushDeferred): what it sends must then go at once.
 const DEFERRED: Set<Deferred> = new Set();
-function deferred(commit: () => void, undo: () => void): Deferred {
+function deferred(commit: (leaving: boolean) => void, undo: () => void): Deferred {
   let done = false;
   const bound = setTimeout(() => send.run(), NOTICE_MS + NOTICE_HOLD_MAX);
   const send: Deferred = {
     note: null,
-    run: () => {
+    run: (leaving = false) => {
       if (done) return;
       done = true;
       clearTimeout(bound);
       DEFERRED.delete(send);
       if (send.note) endNotice(send.note, true);
-      commit();
+      commit(leaving);
     },
     cancel: () => {
       if (done) return;
@@ -1732,7 +1734,7 @@ function deferredNote(send: Deferred, place: string, message: string, options: P
     place,
     message,
     { label: '되돌리기', tip: '보내기 전에 취소합니다', fn: send.cancel },
-    { ...options, life: NOTICE_LIFE.TIMER, gone: send.run },
+    { ...options, life: NOTICE_LIFE.TIMER, gone: () => send.run() },
   );
   send.note = notice;
   return notice;
@@ -1743,7 +1745,7 @@ function changesDeferred() {
   return DEFERRED.size > 0;
 }
 function flushDeferred() {
-  Array.from(DEFERRED).forEach((send) => send.run());
+  Array.from(DEFERRED).forEach((send) => send.run(true));
 }
 window.addEventListener('pagehide', flushDeferred);
 document.addEventListener('visibilitychange', () => {
