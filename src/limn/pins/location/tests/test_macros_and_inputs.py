@@ -38,13 +38,17 @@ ENVS = ("figure", "table", "equation", "align")
 
 
 def traced(
-    lines: Sequence[str], text: str, synctex: tuple[int, int], defined: Sequence[Sequence[str]] = ()
+    lines: Sequence[str],
+    text: str,
+    synctex: tuple[int, int],
+    defined: Sequence[Sequence[str]] = (),
+    named: Sequence[int] = (),
 ) -> mapping.Traced:
-    """trace_range over lines for a drag that printed text, SyncTeX naming the lines synctex."""
+    """trace_range over lines for a drag that printed text, SyncTeX naming the lines synctex, and named for what the
+    drag printed."""
     weights = pick_source.TokenCache().weights(text, lines, ("d.tex", 1, 1))
-    found = mapping.trace_range(
-        weights, lines, synctex, ENVS, mapping.printed_words(text), called=mapping.macro_calls(lines, synctex, defined)
-    )
+    called = mapping.macro_calls(lines, synctex, defined)
+    found = mapping.trace_range(weights, lines, synctex, ENVS, mapping.printed_words(text), called=called, named=named)
     assert found is not None
     return found
 
@@ -317,6 +321,27 @@ class MacroWords(unittest.TestCase):
                 self.assertEqual((found.via, found.lo, found.hi, found.weak), ("synctex", end - 2, end, False))
                 self.assertEqual(found.score, 1.0)
 
+    def test_a_box_around_an_equation_of_macros_stays_on_it_beside_another_text(self):
+        """SyncTeX names the equation by its \\end line, which is read as it is written: the text the macros print is
+        words of that line and does not hide that the equation ends there. A text beside it may call the same macro."""
+        equation = (r"\begin{equation}", r"  \OracleMargin = \Mhdr", r"\end{equation}")
+        below = (r"\subsection{Results}", r"\subsection{Bound on \OracleMargin}", r"At \plantname{} it is so.")
+        for beside in below:
+            lines = [*self.MACROS, self.SENTENCE[1], "", *equation, "", beside, "", "Other words."]
+            with self.subTest(below=beside):
+                found = traced(lines, "Moracle = Mhdr (1)", (8, 11), named=(8,))
+                self.assertEqual((found.via, found.lo, found.hi, found.weak), ("synctex", 6, 8, False))
+        lines = [*self.MACROS, "", r"The bound \OracleMargin{} is fixed.", "", *equation, "", "Other words."]
+        found = traced(lines, "Moracle = Mhdr (1)", (5, 9), named=(9,))
+        self.assertEqual((found.via, found.lo, found.hi, found.weak), ("synctex", 7, 9, False))
+
+    def test_a_box_that_printed_a_name_from_a_macro_beside_an_equation_is_not_on_the_equation_alone(self):
+        """The name is a word of the line that calls it, and the equation does not hold it."""
+        equation = (r"\begin{equation}", r"  \OracleMargin = \Mhdr", r"\end{equation}")
+        lines = [*self.MACROS, self.SENTENCE[1], "", *equation, "", r"At \plantname{} it is so.", "", "Other words."]
+        printed = "Moracle = Mhdr (1) Heron Marsh Pilot Plant"
+        self.assertEqual(traced(lines, printed, (8, 10), named=(8,)), traced(lines, printed, (8, 10)))
+
     def test_a_formula_between_brackets_is_a_display_as_an_environment_is(self):
         """SyncTeX names \\[ ... \\] and $$ ... $$ by the line that closes them, whose body calls the symbols; on one
         line of the source, that line. A formula prints no letter of its own and is the place to edit all the same."""
@@ -475,6 +500,23 @@ class MacroFile(Base):
         """Its symbols are too common in main.tex to weigh, and macros.tex names each on the line that defines it: the
         definitions of what the equation calls are no place for it."""
         self.assertEqual(self.picked(10, "Mhdr = Mref + 1 (1)"), ("main.tex", "synctex", 8, 10))
+
+    def test_a_box_around_an_equation_of_symbols_from_the_file_stays_on_it_beside_a_sentence(self):
+        """The box reaches the white space around the equation, for which SyncTeX names the sentence above or below it,
+        and names the \\end line for all that the box prints: also when the answer is found again with macros.tex."""
+        with mock.patch.object(pick_source, "named_lines", return_value={10}):
+            for synctex in ((6, 10), (10, 12), (4, 12)):
+                with self.subTest(synctex=synctex):
+                    self.assertEqual(self.picked(synctex, "Mhdr = Mref + 1 (1)"), ("main.tex", "synctex", 8, 10))
+            # A sentence that holds the word a symbol prints takes the drag until macros.tex is read.
+            main = self.MAIN.replace("The sparrows started", "The moracle of sparrows started").replace(
+                "Mref + 1", "Mbig"
+            )
+            macros = self.MACROS + "\\newcommand{\\Mbig}{m_{\\rm oracle}}\n"
+            for synctex in ((6, 10), (10, 12), (4, 12)):
+                with self.subTest(synctex=synctex, read="again"):
+                    got = self.picked(synctex, "Mhdr = moracle (1)", main, macros)
+                    self.assertEqual(got, ("main.tex", "synctex", 8, 10))
 
     def test_a_sentence_with_a_name_from_the_file_is_picked_at_the_sentence(self):
         """The name's words are in no line of main.tex, and another sentence shares the words around it."""

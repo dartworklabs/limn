@@ -2,7 +2,7 @@
 
 import os
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -26,6 +26,7 @@ from limn.pins.location.mapping import (
     built_ranges,
     calling_lines,
     carry_range,
+    ends_body,
     held_share,
     input_names,
     input_spans,
@@ -359,6 +360,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # by the file's identity read after them (_text_traced), so pdftotext must not run between the two while the file
     # may be saved.
     rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+    # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
+    # the region's words placed the drag.
+    built = publication.built_lines(found.path)
+    # Whether the box is on a display or a table that ends in SyncTeX's range is told by the lines of what it prints.
+    # Asking for them starts tools too, so it is done here, by the lines SyncTeX numbers.
+    named: set[int] = set()
+    if sy and any(map(ends_body, (tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]])):
+        held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
+        named = source.named_lines(pdf, page, answers, sy[0], held)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)
@@ -366,18 +376,17 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     synctex = (sy[1], sy[2]) if sy else None
     middle = source.middle_lines(answers, sy[0]) if sy else []
     stands = False
-    # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
-    # the region's words placed the drag.
-    built = publication.built_lines(found.path)
     command = None if synctex is None else bibliography_command(built if built is not None else lines, synctex)
     if command is not None:
         synctex = command
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
-        synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
         now = {number: carry_range(built, lines, number, number) for number in set(middle)}
         middle = [place.lo for number in middle if (place := now[number]) is not None]
+        # A range that stands whole moved as one piece; the lines of any other are not those SyncTeX named.
+        named = {line + carried.lo - synctex[0] for line in named} if carried and carried.whole else set()
+        synctex = None if carried is None else (carried.lo, carried.hi)
     # What survives of a print command's lines must still hold one: a \label left between two deleted commands is no
     # entry. A command that outlived the other's deletion answers alone, but only commands the build had: one inserted
     # since with other code, or one above the carried lines, printed other entries.
@@ -390,7 +399,9 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         ):
             kept = None
         synctex = kept
-    near = partial(_placed_near, D, found, lines, synctex, middle, stands, rtext, request, publication, ctx)
+    near = partial(
+        _placed_near, D, found, lines, synctex, middle, stands, rtext, request, publication, ctx, named=named
+    )
     placed = near(by_words=command is None)
     if placed is not None and placed.traced.by_macro:
         beside = source.text_beside(ctx.words.read(pdf, page), x0, y0, x1, y1)
@@ -488,13 +499,14 @@ def _placed_near(
     publication: BuildOnScreen,
     ctx: PickContext,
     *,
+    named: Collection[int],
     by_words: bool = True,
     lend: bool = True,
 ) -> _Placed | None:
     """The answer for the drag's text rtext in SyncTeX's file found, whose lines are lines now and SyncTeX's range there
     synctex (stands: its own lines stand there whole; middle: the lines there the middle of the drag is on), or in a
-    file read where that range lies; None when neither path gives a range. by_words as trace_range takes it, lend as
-    macro_calls does.
+    file read where that range lies; None when neither path gives a range. named and by_words as trace_range takes them,
+    lend as macro_calls does.
 
     What SyncTeX's lines print without words of their own (\\maketitle, an externalized picture's \\end) may be written
     in a file read there; a print command's entries are no file's words (by_words=False). A macro those lines call may
@@ -502,7 +514,7 @@ def _placed_near(
     a line of its own are picked where they are written (MacroCalls.kept)."""
     ranged = synctex if by_words else None  # SyncTeX's range where other lines may hold its words
     called = NO_CALLS if ranged is None else macro_calls(lines, ranged, middle=middle, lend=lend)
-    traced = _text_traced(rtext, found, lines, synctex, ctx, by_words=by_words, called=called)
+    traced = _text_traced(rtext, found, lines, synctex, ctx, by_words=by_words, called=called, named=named)
     if traced is None:
         return None
     if ranged is not None:
@@ -515,7 +527,7 @@ def _placed_near(
                     if read:
                         defined = [text for _file, text in read]
                         called = macro_calls(lines, ranged, defined, middle=middle, lend=lend)
-                        traced = _text_traced(rtext, found, lines, ranged, ctx, called=called) or traced
+                        traced = _text_traced(rtext, found, lines, ranged, ctx, called=called, named=named) or traced
                     weighed = [_weighed(rtext, file, text, ctx) for file, text in read if wordless or called.kept]
                     match other_file(traced, lines, ranged, weighed, rtext, called.names):
                         case InOtherFile(index=index, traced=there):
@@ -689,14 +701,16 @@ def _text_traced(
     *,
     by_words: bool = True,
     called: MacroCalls = NO_CALLS,
+    named: Collection[int] = (),
 ) -> Traced | None:
     """trace_range over found's lines for the region's printed text rtext, its words weighed in that file (the
     process's token cache, keyed by the file's identity) and SyncTeX's range in that file, or None for the text path
-    alone; called is what the macros that range calls print. None when neither path gives a range."""
+    alone; called is what the macros that range calls print, named the lines SyncTeX names for what the box prints. None
+    when neither path gives a range."""
     key = source.file_key(found)
     tw = ctx.tokens.weights(rtext, lines, key)
     printed = printed_words(rtext, ctx.tokens.spellings(rtext, lines, key))
-    return trace_range(tw, lines, synctex, ctx.envs, printed, by_words=by_words, called=called)
+    return trace_range(tw, lines, synctex, ctx.envs, printed, by_words=by_words, called=called, named=named)
 
 
 def _weighed(rtext: str, found: ManuscriptFile, lines: Sequence[str], ctx: PickContext) -> Weighed:
