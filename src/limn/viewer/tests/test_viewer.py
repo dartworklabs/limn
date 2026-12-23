@@ -289,8 +289,8 @@ class FrontendLogic(unittest.TestCase):
             function api(url){calls++; return new Promise(r=>{resolveApi=()=>r({data:nextState});});}
             const said=[], panels=[]; let refreshes=0;
             function lineNote(m,k){said.push(k);} function showBuildErr(b){panels.push(b.state);} function hideBuildErr(){}
-            async function refreshDoc(){refreshes++;}
-            const META={pages:[1,2]};
+            async function refreshDoc(){refreshes++; META.build_seq=nextState.seq;} // the build's meta came
+            const META={pages:[1,2],build_seq:3};
             let timers=0; function setInterval(){timers++; return 1;} function clearInterval(){}
             const BUILD={timer:null,lastSeq:3,booted:false,inflight:null}; const SHOWN_BUILD={error:null};
             // 여러 문서(§Multiple documents) 전역 — 단일 문서 뷰어와 같은 값
@@ -3540,7 +3540,7 @@ class FrontendFigure(unittest.TestCase):
                         const DOC_SEQ=new Map(), BUILD_ERR_BY=new Map(), META_BY=new Map();
                         const chip={hidden:false,textContent:''}, btn={disabled:false}; const $=s=>s==='#build-chip'?chip:btn;
                         const withDocQuery=u=>u; const pullSuffix=()=>''; const hideBuildErr=()=>{}; const showBuildErr=()=>{};
-                        const api=async()=>REPLY; const refreshDoc=async()=>{};
+                        const api=async()=>REPLY; const refreshDoc=async()=>{META.build_seq=REPLY.data.seq;}; // the build's meta came
                         const lineNote=(m,k)=>SAID.push([m,k]); const switchDoc=()=>{}; const drawDocTabs=()=>{};
                         const DOCS=[{key:'b',name:'Fig B',kind:%s}]; const docInfo=k=>DOCS.find(d=>d.key===k)||null;"""
                             % (json.dumps(kind), json.dumps(kind)),

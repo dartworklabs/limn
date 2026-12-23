@@ -16,12 +16,14 @@ import { buildUnchanged } from './view-status.ts';
 // to do (already settled into idle/ok/fail). There are only three places it starts: this tab pressing rebuild(),
 // pollLight (the 5-second poll) seeing build.state==='running', and catching an already-running build at boot. A
 // finished build is counted via build_seq (the server bumps it by 1 per build). BUILD.lastSeq is the value this tab has
-// already processed - processing (swapping the screen, saying so) happens exactly once per seq. Neither the started_at
-// string nor "was running ever seen" can count: they miss a build that finishes within a 5-second gap, and process one
-// completion twice when a hidden tab comes back through two paths at once. The active document visit owns one poll
-// timer, request and completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last
-// /api/build answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while
-// the status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
+// already processed - processing (swapping the screen, saying so) happens exactly once per seq, and a seq counts as
+// processed only once the meta on screen is that build's. While it is not (its read was lost, or answered with an older
+// copy), the next light poll finds the two apart and tries again. Neither the started_at string nor "was running ever
+// seen" can count: they miss a build that finishes within a 5-second gap, and process one completion twice when a
+// hidden tab comes back through two paths at once. The active document visit owns one poll timer, request and
+// completion baseline; the error panel follows that visit. SHOWN_BUILD.cur is the running build's last /api/build
+// answer (null when none runs): the status line reads its phase and seconds. SHOWN_BUILD.unchanged is {pull} while the
+// status line answers an unchanged rebuild of this tab (buildUnchanged), else null.
 interface BuildState {
   timer: ReturnType<typeof setInterval> | null;
   lastSeq: number | null;
@@ -38,6 +40,11 @@ const BUILD: BuildState = {
 };
 function setBuildLastSeq(value: typeof BUILD.lastSeq) {
   BUILD.lastSeq = value;
+}
+// The next poll processes whatever build the server counts last, also one of a count this tab has seen: -1 is no
+// build's (null would take that count as processed instead, as at boot).
+function processNextBuild() {
+  BUILD.lastSeq = -1;
 }
 // Reset the visible build controls and baseline when a different document takes the screen.
 function resetBuildForDoc() {
@@ -78,9 +85,11 @@ function pollBuild() {
 // One /api/build poll for the document on screen: shows or hides the progress chip and the 1-second timer, and
 // processes a finished build exactly once per `seq` (refresh the pages; a success says so on the status line for
 // NOTICE_MS, a failure or LaTeX errors open the error panel, and the line's failure item and the chips keep it). A
-// rebuild this tab asked for that kept the pages (unchanged: true, the same seq) gets one "no changes" answer on the
-// status line whose [그래도 빌드] forces a cold rebuild (buildUnchanged). A reply that arrives after a document switch
-// is dropped. Resolves with nothing and never throws; a failed request is ignored (the next poll retries).
+// build whose meta did not come to the screen is not processed and nothing is said of its end: the light poll, which
+// still sees another seq than the one processed, brings this poll again. A rebuild this tab asked for that kept the
+// pages (unchanged: true, the same seq) gets one "no changes" answer on the status line whose [그래도 빌드] forces a
+// cold rebuild (buildUnchanged). A reply that arrives after a document switch is dropped. Resolves with nothing and
+// never throws; a failed request is ignored (the next poll retries).
 async function pollBuildOnce() {
   let build;
   const visitDoc = DOC,
@@ -123,20 +132,26 @@ async function pollBuildOnce() {
     // This tab's own rebuild that pulled nothing new is an answer to it (the 6 s line below); any other new build on
     // screen - a merge pulled, another session's rebuild, a figure or PDF that came again - is the document's update
     // (documents/flow-updates.ts).
-    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK);
-    BUILD.lastSeq = seq;
-    BUILD.asked = false; // claimed before the await - so the same completion is never processed twice
+    const mine = BUILD.asked && !(build.pull && build.pull.state === PULL_STATE.OK),
+      unchanged = BUILD.asked && build.unchanged === true;
     DOC_SEQ.set(visitDoc, seq);
     try {
       await refreshDoc();
     } catch (error) {}
     if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
+    // The screen may still show another build: the read was lost (refreshDoc said so), or an older copy answered it. A
+    // different seq either way is not this build's - a server that lost its history counts from the start again.
+    if (META && META.build_seq !== seq) return;
+    BUILD.lastSeq = seq; // pollBuild is single-flight, so no other poll processed this completion during the await
+    BUILD.asked = false;
     const seconds = Math.round(build.elapsed_s || 0);
     if (build.state === BUILD_STATE.OK) {
       // This tab's rebuild asked for before the first meta came, whose refresh failed too, has no document to word its
       // end by: it ends here and says nothing, as the build's next poll finds it already seen.
       if (mine && !META) return;
-      if (mine)
+      if (unchanged)
+        buildUnchanged(build); // the build processed late (processNextBuild) is one this tab's rebuild kept
+      else if (mine)
         lineNote(
           translate(!buildsFromSource(knownMeta().kind) ? 'PDF가 바뀌어 쪽을 새로 그렸습니다' : 'PDF 재빌드 완료') +
             ' · ' +
@@ -211,4 +226,4 @@ async function rebuild(force?: boolean) {
     await pollBuild();
   } catch (error) {}
 }
-export { BUILD, setBuildLastSeq, pollBuild, resetBuildForDoc, startBuildPolling, rebuild };
+export { BUILD, setBuildLastSeq, processNextBuild, pollBuild, resetBuildForDoc, startBuildPolling, rebuild };
