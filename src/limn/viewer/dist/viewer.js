@@ -31539,9 +31539,12 @@ ${CARD_CHANGES.has(pin.id) ? html`<div class="change-slot" data-id="${pin.id}"><
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;
+  // The note is the pin's words first and a way into [수정] second. A reader who may not edit gets the words alone: the
+  // viewer role's rule hides every edit control (css/frame.css), and it hid the note with them.
+  const noteEdit = isViewer() ? '' : html` data-act="edit" data-tip="${translate('클릭하면 메모와 범위를 고칩니다')}"`;
   const body = editing
     ? html`${comment('')}<div class="edit-slot"></div>${metadata}`
-    : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no" data-act="edit" data-tip="${translate('클릭하면 메모와 범위를 고칩니다')}">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
+    : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no"${noteEdit}>${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
 ${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
   return html`<div class="pin card${pin.stale || isElementLost(pin) ? ' st' : ''}${claimed ? ' claimed' : ''}${editing ? ' editing' : ''}${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}${body}</div>`;
 }
