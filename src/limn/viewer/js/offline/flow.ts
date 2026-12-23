@@ -1549,7 +1549,7 @@ async function offlineQueueSave(
         : translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
       NOTICE_KIND.ERR,
       null,
-      { save: true, source: 'offline-queue' },
+      { save: true, source: 'offline-queue', topic: replaced ? NOTICE_TOPIC.PICK : '' }, // another pick answers it
     );
     return false;
   }

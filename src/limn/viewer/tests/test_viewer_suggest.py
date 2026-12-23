@@ -568,6 +568,22 @@ class SuggestSave(SuggestBase):
         (p,) = self.records()
         self.assertEqual((p["lo"], p["hi"], p["suggest"]), (6, 7, {"base": PARA, "text": NEW}))
 
+    def test_the_message_asking_for_another_pick_goes_with_that_pick(self):
+        """The picked paragraph was taken out before a save with a suggestion: the refusal asks to pick again, and the
+        next pick takes the message away."""
+        page = self.view()
+        self.compose(page)
+        self.switch_on(page)
+        page.fill("#c-sg-text", NEW)
+        self.main.write_text(TEX.replace(PARA + "\n\n", ""), encoding="utf-8")
+        page.click("#btn-save")
+        settle(page)
+        self.assertEqual(self.records(), [])
+        self.assertIn("자리를 다시 골라 주세요", page.inner_text(".nt-banner"))
+        self.open_composer(page)
+        settle(page)
+        self.assertEqual(page.locator(".nt-banner").count(), 0)
+
     def test_a_409_keeps_the_draft_shows_the_current_lines_and_offers_to_rebase(self):
         """Line 5 changes after the fill: the save stores nothing, the banner says why with [지금 원문으로 맞추기] and [핀 저장]
         reads [다시 저장], the editor keeps the text and shows the current lines against it; the action takes them as the

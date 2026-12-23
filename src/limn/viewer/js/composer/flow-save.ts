@@ -29,6 +29,7 @@ import {
   focusRun,
   quietNote,
   settleChip,
+  sourceEntry,
   sourceOk,
   undoNote,
 } from '../platform/notices.ts';
@@ -48,7 +49,7 @@ import {
 import { renderOverlapBanner } from './view-overlap.ts';
 import { clearSavedDraft, restoredDraftOwns, saveDraftSoon, savedDraftSnapshot, syncDraft } from './flow-draft.ts';
 import { assignOutcome, composeAsk, mentionHints } from './input-mentions.ts';
-import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
+import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { REQUEST_KIND, SAVE_MODE } from '../app/rules-tables.ts';
 import { lookupPinSave, savedPin } from './api-save.ts';
@@ -357,7 +358,10 @@ async function savePin(verdict?: string) {
       ({ status, data } = await api('POST /api/pin', ask));
       if (status !== 409 && !savedPin(data)) throw new Error('POST /api/pin answered no pin');
     } catch (error) {
-      if (isApiError(error) && error.status && error.status < 500) throw error;
+      if (isApiError(error) && error.status && error.status < 500) {
+        pickAgainSaid(error.data);
+        throw error;
+      }
       // A timeout already waited out the connection. Let the queue ask by the original key on reconnect.
       const queue = plain && error instanceof Error && error.name === 'AbortError';
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
@@ -480,6 +484,12 @@ async function savePin(verdict?: string) {
     syncComposeSaveButtons();
   }
 }
+// The message of a save refused because the picked text is gone (source_changed) asks for another pick, so it goes when
+// one is made, as a hint on picking does (endTopic). Any other refusal stays until a save goes through.
+function pickAgainSaid(refusal: unknown) {
+  const said = sourceEntry(SAVE_SOURCE);
+  if (said && isRecord(refusal) && refusal.reason === 'source_changed') said.topic = NOTICE_TOPIC.PICK;
+}
 // A new pin's save the server answered 409 while it carried a suggested edit: nothing was saved and the draft stays.
 // When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows the lines'
 // current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft keeps its
@@ -493,6 +503,7 @@ function suggestSaveRefused(selection: ComposerSelection, data: SaveConflict | n
       save: true,
       source,
     });
+    pickAgainSaid(data);
     return;
   }
   if (COMPOSE.current === selection && typeof selection.lo === 'number' && typeof selection.hi === 'number') {

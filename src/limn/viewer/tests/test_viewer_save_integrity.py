@@ -602,7 +602,8 @@ class ManuscriptChangedSincePick(BrowserBase):
 
     def test_a_picked_text_that_is_gone_saves_nothing_and_the_next_pick_continues_the_note(self):
         """The paragraph was taken out: the save says to pick again at its usual place, with the selection and the note
-        still there. The next pick keeps the note and its save goes through."""
+        still there. The next pick has done what it asks: the message goes and the button is [핀 저장] again. It keeps the
+        note and its save goes through."""
         page = self.picked()
         self.rewrite(MANUSCRIPT.replace(PARAGRAPH, ""))
         self.save(page)
@@ -610,12 +611,29 @@ class ManuscriptChangedSincePick(BrowserBase):
         self.assertIn(GONE, page.evaluate(BANNER))
         self.assertTrue(page.is_visible("#composer"))
         self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertIn("다시 저장", page.inner_text("#btn-save"))
         self.open_composer(page)
         settle(page)
+        self.assertEqual(page.evaluate(BANNER), "")
+        self.assertIn("핀 저장", page.inner_text("#btn-save"))
         self.assertEqual(page.input_value("#note"), "Check wording")
         lo, hi = page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi]")
         self.save(page)
         self.assertEqual(self.saved(), (lo, hi, "Check wording"))
+
+    def test_another_failure_of_the_save_stays_through_the_next_pick(self):
+        """A refusal that another pick does not answer still stands after one, so its message stays."""
+        page = self.picked()
+        page.route(
+            "**/api/pin",
+            lambda route: route.fulfill(status=403, json={"error": "저장할 수 없습니다", "reason": "read_only"}),
+        )
+        self.save(page)
+        said = page.evaluate(BANNER)
+        self.assertIn("핀 저장 실패", said)
+        self.open_composer(page)
+        settle(page)
+        self.assertEqual(page.evaluate(BANNER), said)
 
     def test_the_english_screen_says_the_text_is_gone_in_english(self):
         """The refusal at the save's usual place, on the English screen."""

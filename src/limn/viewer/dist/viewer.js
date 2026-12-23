@@ -41849,7 +41849,10 @@ async function savePin(verdict) {
       ({ status, data } = await api('POST /api/pin', ask));
       if (status !== 409 && !savedPin(data)) throw new Error('POST /api/pin answered no pin');
     } catch (error) {
-      if (isApiError(error) && error.status && error.status < 500) throw error;
+      if (isApiError(error) && error.status && error.status < 500) {
+        pickAgainSaid(error.data);
+        throw error;
+      }
       // A timeout already waited out the connection. Let the queue ask by the original key on reconnect.
       const queue = plain && error instanceof Error && error.name === 'AbortError';
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
@@ -41972,6 +41975,12 @@ async function savePin(verdict) {
     syncComposeSaveButtons();
   }
 }
+// The message of a save refused because the picked text is gone (source_changed) asks for another pick, so it goes when
+// one is made, as a hint on picking does (endTopic). Any other refusal stays until a save goes through.
+function pickAgainSaid(refusal) {
+  const said = sourceEntry(SAVE_SOURCE);
+  if (said && isRecord(refusal) && refusal.reason === 'source_changed') said.topic = NOTICE_TOPIC.PICK;
+}
 // A new pin's save the server answered 409 while it carried a suggested edit: nothing was saved and the draft stays.
 // When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows the lines'
 // current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft keeps its
@@ -41985,6 +41994,7 @@ function suggestSaveRefused(selection, data) {
       save: true,
       source,
     });
+    pickAgainSaid(data);
     return;
   }
   if (COMPOSE.current === selection && typeof selection.lo === 'number' && typeof selection.hi === 'number') {
@@ -44242,7 +44252,7 @@ async function offlineQueueSave(
         : translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
       NOTICE_KIND.ERR,
       null,
-      { save: true, source: 'offline-queue' },
+      { save: true, source: 'offline-queue', topic: replaced ? NOTICE_TOPIC.PICK : '' }, // another pick answers it
     );
     return false;
   }

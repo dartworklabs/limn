@@ -1461,6 +1461,22 @@ class SourceChangedSincePick(MarkdownBase):
         self.save(page)
         self.assertEqual(self.saved_text(), (5, 7, self.paragraph))
 
+    def test_the_message_asking_for_another_pick_goes_with_that_pick(self):
+        """The picked paragraph was taken out: nothing is saved and the panel asks to pick again. A click on another
+        paragraph is that pick: the message goes and the note stays."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        self.write(self.ABOVE + "\n".join(FIXTURE.split("\n")[5:]))
+        page.fill("#note", "다시 볼 것")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!!document.querySelector('.nt-banner')", timeout=8000)
+        self.assertIn("자리를 다시 골라 주세요", page.inner_text(".nt-banner"))
+        self.drawn_now(page)
+        self.line_el(page, 1).click()
+        page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===1", timeout=5000)
+        self.assertEqual(page.locator(".nt-banner").count(), 0)
+        self.assertEqual(page.input_value("#note"), "다시 볼 것")
+
     def test_a_save_while_cut_off_keeps_no_lines_of_a_source_that_was_replaced(self):
         """The record kept for later holds its lines' own text, read from the source this tab holds. That source is a newer
         one than the pick's, so nothing is queued: the panel asks for another pick, the note stays, and the pick made on
@@ -1479,6 +1495,7 @@ class SourceChangedSincePick(MarkdownBase):
         self.assertEqual(page.input_value("#note"), "끊긴 동안")
         self.line_el(page, 6).click()
         page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===5", timeout=5000)
+        self.assertEqual(page.locator(".nt-banner").count(), 0)  # picked again, as it asked
         page.click("#btn-save")
         page.wait_for_function("OFF.n===1", timeout=12000)
         self.assertEqual(
