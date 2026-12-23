@@ -24,13 +24,15 @@ async function inlineCommit(ref: string, doc: string | null, pinId: number) {
     wait: 5000,
   });
   const rows = result.data.revisions || [];
-  let match = matchRevision(ref, rows, REVISION_RECENT);
-  if (!match || (hashes.length && match.via !== 'sha')) {
-    match = await referencedCommit(pinId, ref, doc);
-    return match && (!hashes.length || match.via === 'sha') ? match.id : null;
+  const match = matchRevision(ref, rows, REVISION_RECENT);
+  if (!match || match.loose || (hashes.length && match.via !== 'sha')) {
+    const named = await referencedCommit(pinId, ref, doc);
+    if (!match || named?.id !== match.id) return named ? named.id : null;
   }
   const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
-  return candidates.filter((row) => matchRevision(match.tok, [row], 1)).length === 1 ? match.id : null;
+  return candidates.filter((row) => matchRevision(match.tok, [row], 1)?.loose === match.loose).length === 1
+    ? match.id
+    : null;
 }
 
 /** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */

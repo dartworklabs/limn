@@ -34,7 +34,9 @@ from limn.platform.files import BadPath, ManuscriptFile, NotAFile, OutsideTree, 
 from limn.revisions import input as revision_input
 from limn.security.access import LOCAL_ACTOR
 from limn.web import parse
+from limn.web.answers import accepted
 from limn.web.errors import InputRejected
+from limn.web.request_input import query_values
 
 from helpers import Base, jreq, ps, split_resp
 from helpers_authority import post_authority
@@ -412,7 +414,8 @@ class Fields(unittest.TestCase):
         self.assertEqual(revision_input.parse_revision_query({}), bad_commit)
         self.assertEqual(revision_input.parse_diff_query({"pin": ["12"]}), revision_input.PinDiffQuery(12))
         self.assertEqual(revision_input.parse_diff_query({"commit": [sha], "pin": ["12"]}), (sha, 12, None))
-        self.assertEqual(revision_input.parse_diff_query({"commit": [""], "pin": ["12"]}), bad_commit)
+        for sent in ("commit=&pin=12", "pin=12&base="):  # as the HTTP layer reads it, an empty value names its key
+            self.assertEqual(revision_input.parse_diff_query(accepted(query_values(sent))), bad_commit)
         self.assertEqual(revision_input.parse_diff_query({}), bad_commit)
         self.assertEqual(
             revision_input.parse_revision_query({"pin": ["0"]}),

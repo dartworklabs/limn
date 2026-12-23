@@ -1431,6 +1431,14 @@ class MergeCommitPins(AccessBase):
             self.assertEqual(self.listed(), [self.later])
             self.refused("commit=" + merge)
 
+    def test_a_number_finds_a_merge_only_while_its_change_is_recent(self):
+        """A number deeper than the first rows is another pull request's, as among the rows; a hash still names it."""
+        merge = self.two_pins_merged()
+        by_number, by_hash = self.closed("number", "PR #42"), self.closed("hash", merge[:7])
+        with mock.patch.object(revisions, "REVISION_RECENT", 1):
+            self.refused("pin=%d" % by_number)
+            self.assertEqual(self.shown("pin=%d" % by_hash)["id"], merge)
+
     def test_a_branch_named_like_the_hash_does_not_answer_for_it(self):
         """git reads abcdef1 as a branch of that name before a commit; the pin's commit is never that branch's tip."""
         self.branch("topic", ("talks about apples", "talks about pears"))
@@ -1438,11 +1446,107 @@ class MergeCommitPins(AccessBase):
         self.git("branch", "abcdef1")
         self.refused("pin=%d" % self.closed("alpha", "abcdef1"))
 
+    def test_a_merge_that_dropped_an_unlisted_edit_does_not_show_it(self):
+        """Main edits the document, then the merge takes the branch's file whole: git lists neither that edit nor the
+        merge, so its text must not come back as the merge's old side - in the diff, by the pin or as a comparison PDF."""
+        self.branch("topic", ("talks about apples", "talks about pears"))
+        self.edit("Gamma paragraph", "SECRET-ON-MAIN")
+        dropped = self.commit("Main edits the document")
+        self.git("merge", "--quiet", "--no-ff", "--no-commit", "topic")
+        self.git("checkout", "topic", "--", "ms")
+        self.git("commit", "--quiet", "-m", "Merge pull request #51 from lab/topic")
+        merge = self.git("rev-parse", "HEAD")
+        self.assertTrue({dropped, merge}.isdisjoint(self.listed()))
+        self.assertIn("-SECRET-ON-MAIN", self.git("diff", dropped, merge))
+        pid = self.closed("alpha", "PR #51 (%s)" % merge[:7])
+        for commit in (dropped, merge):
+            self.refused("commit=" + commit)
+        self.refused("commit=%s&pin=%d" % (merge, pid))
+        self.refused("pin=%d" % pid)
+        for method, path, body in (
+            ("POST", "/api/revision-build", {"commit": merge}),
+            ("GET", "/api/revision-build?commit=" + merge, None),
+            ("GET", "/api/revision-pdf?commit=" + merge, None),
+        ):
+            with self.subTest(method + " " + path[:20]):
+                code, d = self.call(method, path, body)
+                self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+
+    def test_a_merge_that_brought_the_document_itself_has_no_old_side_to_hide(self):
+        """The first parent holds none of the document's files, so nothing outside the history can be its text."""
+        self.git("rm", "--quiet", "-r", "--cached", "ms")
+        self.git("commit", "--quiet", "--amend", "-m", "Only notes")
+        self.git("checkout", "--quiet", "-b", "topic")
+        self.commit("Add the manuscript")
+        self.git("checkout", "--quiet", "main")
+        merge = self.merge(52, "topic")
+        self.assertNotIn(merge, self.listed())
+        self.assertIn("+Alpha paragraph talks about apples.", self.shown("commit=" + merge)["diff"])
+        self.edit("Filler one.", "Filler 1.")
+        later = self.commit("Later")
+        with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 1):  # the merged commit has left the window
+            self.assertEqual(self.listed(), [later])
+            self.refused("commit=" + merge)
+
+    def test_a_number_names_its_own_merge_before_a_later_subject_that_holds_it(self):
+        """A branch name, a revert and a later commit hold #42 too; PR #42 is the merge of that number."""
+        merge = self.two_pins_merged()
+        pid = self.closed("alpha", "PR #42")
+        self.branch("after", ("Gamma paragraph", "Gamma passage"))
+        self.git("merge", "--quiet", "--no-ff", "-m", "Merge pull request #50 from lab/after-#42", "after")
+        self.assertEqual(self.shown("pin=%d" % pid)["id"], merge)
+        self.edit("Filler 1.", "Filler one again.")
+        revert = self.commit('Revert "Merge pull request #42 from lab/topic"')
+        self.assertIn(revert, self.listed())
+        self.assertEqual(self.shown("pin=%d" % pid)["id"], merge)
+
+    def test_a_status_poll_does_not_walk_the_history_again(self):
+        """A comparison is asked about every second: at one HEAD the second poll of a merge, and of any commit for a pin
+        whose reference names none, runs no more git than one of a listed commit does. A new HEAD is read afresh."""
+        merge = self.two_pins_merged()
+        lost, named = self.closed("lost", "PR #999"), self.closed("alpha", "PR #42")
+
+        def polled(query):
+            """The git commands one GET /api/revision-build runs in the core."""
+            with mock.patch.object(revisions, "git", wraps=revisions.git) as ran:
+                self.assertEqual(self.call("GET", "/api/revision-build?" + query)[0], 200)
+            return [call.args[0][0] for call in ran.call_args_list]
+
+        polled("commit=" + self.later)
+        plain = polled("commit=" + self.later)
+        for query in ("commit=" + merge, "commit=%s&pin=%d" % (merge, named), "commit=%s&pin=%d" % (self.later, lost)):
+            with self.subTest(query):
+                self.assertGreater(len(polled(query)), len(plain))
+                self.assertEqual(polled(query), plain)
+        self.edit("Filler 1.", "Filler 2.")
+        self.commit("Another line (#999)")
+        self.assertEqual(self.shown("pin=%d" % lost)["id"], self.git("rev-parse", "HEAD"))
+
+    def test_an_answer_git_could_not_give_is_asked_again(self):
+        """A read that timed out refuses the merge once; it is not remembered as no merge."""
+        merge = self.two_pins_merged()
+        real = revisions.git
+
+        def slow(args, *rest):
+            """git, whose diff times out."""
+            return (None, "", "") if args[0] == "diff" else real(args, *rest)
+
+        with mock.patch.object(revisions, "git", slow):
+            self.refused("commit=" + merge)
+        self.shown("commit=" + merge)
+
     def test_a_pin_alone_needs_a_reference_and_a_document(self):
-        """No reference is 404 commit_not_recent, an unknown pin 404 pin_not_in_doc, neither pin nor commit 400."""
+        """No reference is 404 commit_not_recent, an unknown pin 404 pin_not_in_doc, neither pin nor commit 400 - nor an
+        empty commit or base beside the pin."""
         self.two_pins_merged()
         self.refused("pin=%d" % self.closed("alpha", ""))
-        for query, answer in (("?pin=999", (404, "pin_not_in_doc")), ("", (400, "bad_commit"))):
+        bad = (400, "bad_commit")
+        for query, answer in (
+            ("?pin=999", (404, "pin_not_in_doc")),
+            ("", bad),
+            ("?commit=&pin=1", bad),
+            ("?pin=1&base=", bad),
+        ):
             code, d = self.call("GET", "/api/revision-diff" + query)
             self.assertEqual((code, d["reason"]), answer)
 

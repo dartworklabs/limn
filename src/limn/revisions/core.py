@@ -71,6 +71,7 @@ REVISION_CACHE_TTL = 24 * 3600
 # per-request fields; never stored in a (shared) status. merge_base: a range whose base was on another line (#188)
 SCOPE_META = ("scope", "pin", "source", "hunks", "other", "merge_base")
 HISTORY_PATHS_MAX = 200  # files a figure document's history names one by one; a document with more has none
+REVISION_ANSWERS_KEEP = 64  # answers about unlisted commits and close references kept with one history window
 REVISION_RECENT = 12  # rows of GET /api/revisions without paging; a pin's close_ref is resolved among these
 REVISION_HISTORY_MAX = 500  # the history window: the commits a request may name (issue #188, ADR-0014)
 REVISION_PAGE_MAX = 50  # rows of one page of GET /api/revisions?limit=
@@ -338,12 +339,13 @@ class RevisionJobs:
 
 class WindowCache:
     """History windows already read, keyed by (repository, pathspec) and valid for the HEAD they were read at - a
-    comparison's status poll asks every second and HEAD rarely moves. Holds at most keep windows (oldest out first). The
-    revision assembly makes one per server run (RevisionContext.windows)."""
+    comparison's status poll asks every second and HEAD rarely moves. Holds at most keep windows (oldest out first), each
+    with the latest REVISION_ANSWERS_KEEP answers worked out from it (answer). The revision assembly makes one per server
+    run (RevisionContext.windows)."""
 
     def __init__(self, keep: int = 8) -> None:
         """An empty cache of at most keep windows."""
-        self._rows: dict[tuple[str, ...], tuple[str, list[Json]]] = {}
+        self._rows: dict[tuple[str, ...], tuple[str, list[Json], dict[tuple[str, str], str]]] = {}
         self._lock = threading.Lock()
         self.keep = keep
 
@@ -372,8 +374,25 @@ class WindowCache:
             self._rows.pop(key, None)
             if len(self._rows) >= self.keep:
                 self._rows.pop(next(iter(self._rows)))
-            self._rows[key] = (head, rows)
+            self._rows[key] = (head, rows, {})
         return rows
+
+    def answer(self, rows: Sequence[Json], question: tuple[str, str], read: Callable[[], str | None]) -> str | None:
+        """What read() finds for question about the window rows, read again only when rows is no window held here (HEAD
+        moved since) or the answer is not. An answer read() cannot give (None: git failed) is not stored."""
+        with self._lock:
+            unheld: dict[tuple[str, str], str] = {}
+            answers = next((held for _, window, held in self._rows.values() if window is rows), unheld)
+            known = answers.get(question)
+        if known is not None:
+            return known
+        found = read()
+        if found is not None:
+            with self._lock:
+                if len(answers) >= REVISION_ANSWERS_KEEP:
+                    answers.pop(next(iter(answers)))
+                answers[question] = found
+        return found
 
 
 def _read_image_git(args: Sequence[str], repo: Path, timeout: float, limit: int) -> bytes | None:
@@ -404,6 +423,10 @@ class ImageWindow:
         """Remember the current window for range counts without issuing another discovery scan."""
         self.listed = self.cache.rows(repo, paths, self.images)
         return self.listed
+
+    def answer(self, rows: Sequence[Json], question: tuple[str, str], read: Callable[[], str | None]) -> str | None:
+        """The shared cache's answer about these rows (WindowCache.answer)."""
+        return self.cache.answer(rows, question, read)
 
     def range_ids(self, repo: Path, span: str, ids: list[str]) -> tuple[list[str], int]:
         """Add just the authorized image-only ids in the range, keeping diff paths source-only."""
@@ -735,8 +758,7 @@ def revision_window(
     (revision_scope) and its REVISION_HISTORY_MAX most recent commits as history rows in ancestry order (_log_rows). The
     lists of GET /api/revisions are its first rows and its pages, a request may name only its commits (a range's base
     also their first parents; one commit alone also a merge that brought them in, in_history), and a pin's close_ref is
-    resolved among them (referenced_commit). No rows when git
-    cannot list them; NoHistory for a document without history (TooManyFiles for one with too many history files).
+    resolved among them (referenced_commit). No rows when git cannot list them; NoHistory for a document without history (TooManyFiles for one with too many history files).
     windows, when given, keeps the rows per HEAD. apart are the files a LaTeX document's history leaves out
     (revision_scope)."""
     found = revision_scope(D, files, apart)
@@ -750,34 +772,67 @@ def revision_window(
     return repo, paths, _log_rows(repo, paths, REVISION_HISTORY_MAX) or []
 
 
-def in_history(repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str) -> bool:
+def in_history(
+    repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
+) -> bool:
     """Whether a request may read commit alone (a full SHA-1): a commit of the window rows, or a merge the list leaves
-    out that brought the document a change (merged_change)."""
-    return any(row["id"] == commit for row in rows) or merged_change(repo, paths, rows, commit)
+    out that brought the document a change (merged_source)."""
+    return any(row["id"] == commit for row in rows) or bool(merged_source(repo, paths, rows, commit, windows))
 
 
-def merged_change(repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str) -> bool:
-    """Whether commit (a full SHA-1) is a merge that changed the document though rows do not hold it. `git log -- <paths>`
-    leaves out a merge whose files equal one parent's - every merged pull request whose document the main line did not
-    touch meanwhile - and lists the merged commits instead.
+def merged_source(
+    repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
+) -> str | None:
+    """The row whose text a merge outside rows brought the document (read_merged_source, commit a full SHA-1): its id, ""
+    when commit is no such merge, None when git cannot tell. windows keeps the answer with the rows, so a status poll does
+    not work it out again."""
 
-    True only when all of these hold, so nothing outside the document's own history is read: commit has more than one
-    parent and is an ancestor of HEAD; no parent after the first lies on HEAD's first-parent line (a merge of the main
-    line into a topic branch brought the main line nothing); the files of paths differ from the first parent's; and the
-    commit that gave the document its content there is one of rows. False when git cannot tell."""
+    def read() -> str | None:
+        """Ask git."""
+        return read_merged_source(repo, paths, rows, commit)
+
+    return read() if windows is None else windows.answer(rows, ("merge", commit), read)
+
+
+def read_merged_source(repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str) -> str | None:
+    """merged_source's git reads. `git log -- <paths>` leaves out a merge whose files equal one parent's - every merged
+    pull request whose document the main line did not touch meanwhile - and lists the merged commits instead.
+
+    commit is such a merge only when all of these hold, so nothing outside the document's own history is read: it has
+    more than one parent and is an ancestor of HEAD; no parent after the first lies on HEAD's first-parent line (a merge
+    of the main line into a topic branch brought the main line nothing); the files of paths differ from the first
+    parent's; and the commit that gave the document its text is one of rows on both sides, in the merge and in its first
+    parent (which may have no text of it yet). A merge that dropped the main line's edit fails the last one: the list
+    does not hold that edit, so its text is not shown as the old side either."""
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     parents = out.split()[1:]
+    if rc is None:
+        return None
     if rc != 0 or len(parents) < 2 or not all(map(REVISION_ID_RE.fullmatch, parents)):
-        return False
-    if git(["merge-base", "--is-ancestor", commit, "HEAD"], repo)[0] != 0:
-        return False
+        return ""
+    rc, _, _ = git(["merge-base", "--is-ancestor", commit, "HEAD"], repo)
+    if rc != 0:
+        return "" if rc == 1 else None
     rc, line, _ = git(["rev-list", "--first-parent", "HEAD"], repo)
-    if rc != 0 or not set(line.split()).isdisjoint(parents[1:]):
-        return False
-    if git(["diff", "--quiet", "--no-ext-diff", "--no-textconv", parents[0], commit, "--", *paths], repo)[0] != 1:
-        return False
-    rc, source, _ = git(["rev-list", "-1", commit, "--", *paths], repo)
-    return rc == 0 and any(row["id"] == source.strip() for row in rows)
+    if rc != 0:
+        return None
+    if not set(line.split()).isdisjoint(parents[1:]):
+        return ""
+    rc, _, _ = git(["diff", "--quiet", "--no-ext-diff", "--no-textconv", parents[0], commit, "--", *paths], repo)
+    if rc != 1:
+        return "" if rc == 0 else None
+    listed = {_row_id(row) for row in rows}
+    brought, told = _text_source(repo, paths, commit), _text_source(repo, paths, parents[0])
+    if brought is None or told is None:
+        return None
+    return brought if brought in listed and (not told or told in listed) else ""
+
+
+def _text_source(repo: Path, paths: Sequence[str], commit: str) -> str | None:
+    """The commit that gave the files of paths the text they have in commit, "" when its history has none of them, None
+    when git cannot tell."""
+    rc, out, _ = git(["rev-list", "-1", commit, "--", *paths], repo)
+    return out.strip() if rc == 0 else None
 
 
 def history_page(rows: Sequence[Json], page: HistoryPage) -> Json | CommitNotRecent:
@@ -996,7 +1051,7 @@ def revision_diff(
         return window
     repo, paths, rows = window
     # Only read commits of the current document's history. Never exposes arbitrary Git objects or another document's history.
-    if not in_history(repo, paths, rows, commit):
+    if not in_history(repo, paths, rows, commit, image_window or ctx.windows):
         return CommitNotRecent()
     cmd = [
         "-C",
@@ -1048,7 +1103,7 @@ def pin_diff(
     projection = ctx.pins(pin, D.key, lambda path: _repo_rel(D, repo, path))
     if projection is None:
         return PinNotInDoc()
-    commit = referenced_commit(repo, paths, rows, projection.close_ref)
+    commit = referenced_commit(repo, paths, rows, projection.close_ref, image_window or ctx.windows)
     if commit is None:
         return CommitNotRecent()
     return revision_diff(D, commit, pin, ctx, files, None, apart, image_window)
@@ -1246,7 +1301,7 @@ def _source_pair(
         if isinstance(window, NoHistory):
             return window
         repo, paths, rows = window
-        if not in_history(repo, paths, rows, commit):
+        if not in_history(repo, paths, rows, commit, windows):
             return CommitNotRecent()
         old, tail = revision_first_parent(repo, commit), {}
     # Both sides are read at the very path the history window lists the commits of: the document's file as it was
@@ -1336,35 +1391,65 @@ _REF_PR_RE = re.compile(r"#(\d+)", re.ASCII)
 
 def ref_commit(ref: object, revisions: Sequence[Record]) -> str | None:
     """The commit a close reference names, among revisions (the history window rows, in their order): a 7-40 digit hash
-    is looked for in every row, a PR number (`(#N)`, `pull request #N`, `#N` in the subject) only in the first
-    REVISION_RECENT - a hash names one commit wherever it is, a #N deeper in the history is another PR's. The viewer's
-    matchRevision applies the same rule (tests compare the two). Pure."""
+    is looked for in every row, a PR number only in the first REVISION_RECENT - a hash names one commit wherever it is, a
+    #N deeper in the history is another PR's. A number is first looked for as the subject of its own merge has it, then
+    anywhere in a subject (_pull_forms). The viewer's matchRevision applies the same rule (tests compare the two).
+    Pure."""
     text = ref if isinstance(ref, str) else ""
     for token in _REF_SHA_RE.findall(text):
         for revision in revisions:
             if str(revision["id"]).startswith(token):
                 return str(revision["id"])
-    for pattern in _pull_patterns(text):
-        for revision in revisions[:REVISION_RECENT]:
-            if pattern.search(revision.get("subject") or ""):
-                return str(revision["id"])
+    for forms in _pull_forms(text):
+        for form in forms:
+            found = _recent_subject(form, revisions)
+            if found is not None:
+                return found
     return None
 
 
-def _pull_patterns(text: str) -> list[re.Pattern[str]]:
-    """What finds each pull request number of a close reference in a commit's subject, in the reference's order. Pure."""
+def _recent_subject(form: re.Pattern[str], revisions: Sequence[Record]) -> str | None:
+    """The first of the REVISION_RECENT newest revisions whose subject has form. Pure."""
+    for revision in revisions[:REVISION_RECENT]:
+        if form.search(revision.get("subject") or ""):
+            return _row_id(revision)
+    return None
+
+
+def _pull_forms(text: str) -> list[tuple[re.Pattern[str], re.Pattern[str]]]:
+    """What finds each pull request number of a close reference in a commit's subject, in the reference's order: first
+    the subject GitHub gives the merge itself (`Merge pull request #N` at its start, a squash's `(#N)` at its end), then
+    the number anywhere, which a branch name, a revert or a later commit may hold too. Pure."""
     return [
-        re.compile(r"\(#%s\)|pull request #%s\b|#%s\b" % (number, number, number), re.ASCII)
+        (
+            re.compile(r"^Merge pull request #%s\b|\(#%s\)$" % (number, number), re.ASCII),
+            re.compile(r"#%s\b" % number, re.ASCII),
+        )
         for number in (match[1] for match in _REF_PR_RE.finditer(text))
     ]
 
 
-def referenced_commit(repo: Path, paths: Sequence[str], rows: Sequence[Json], ref: str | None) -> str | None:
-    """The commit a pin's close_ref names in the document's history, or None. A hash comes first: a window row's
-    (ref_commit's rule), else a merge the list leaves out (merged_change). Then a pull request number: among the first
-    REVISION_RECENT rows, else the newest such merge whose subject holds it and whose change is one of those rows'. git
-    runs only for a hash or number the rows do not answer."""
+def referenced_commit(
+    repo: Path, paths: Sequence[str], rows: Sequence[Json], ref: str | None, windows: WindowCache | ImageWindow | None
+) -> str | None:
+    """The commit a pin's close_ref names in the document's history, or None (none, or git cannot tell). windows keeps
+    the answer with the rows, an answer of none too, so a status poll does not walk the history for it again."""
     text = ref or ""
+
+    def read() -> str | None:
+        """Look among the rows, then ask git."""
+        return read_referenced_commit(repo, paths, rows, text, windows)
+
+    return (read() if windows is None else windows.answer(rows, ("ref", text), read)) or None
+
+
+def read_referenced_commit(
+    repo: Path, paths: Sequence[str], rows: Sequence[Json], text: str, windows: WindowCache | ImageWindow | None
+) -> str | None:
+    """referenced_commit's search: "" when text names no commit, None when git cannot tell. A hash comes first: a window
+    row's (ref_commit's rule), else a merge the list leaves out (merged_source). Then each pull request number, in the
+    form its own merge has before any other (_pull_forms): among the first REVISION_RECENT rows, else the newest such
+    merge that brought one of those rows. git runs only for a hash or a form of the number the rows do not answer."""
     tokens = [match[0] for match in _REF_SHA_RE.finditer(text)]
     if tokens:
         found = ref_commit(" ".join(tokens), rows)
@@ -1374,19 +1459,35 @@ def referenced_commit(repo: Path, paths: Sequence[str], rows: Sequence[Json], re
             rc, out, _ = git(["rev-parse", "--verify", "--quiet", token + "^{commit}"], repo)
             commit = out.strip()
             # a branch named like the hash would answer for it: only an id that starts with the token is its commit
-            if rc == 0 and commit.startswith(token) and merged_change(repo, paths, rows, commit):
+            source = merged_source(repo, paths, rows, commit, windows) if commit.startswith(token) else ""
+            if rc is None or source is None:
+                return None
+            if source:
                 return commit
-    found = ref_commit(text, rows)
-    patterns = _pull_patterns(text)
-    if found is not None or not patterns:
-        return found
+    recent = {_row_id(row) for row in rows[:REVISION_RECENT]}
+    merges: list[tuple[str, str]] | None = None
+    for forms in _pull_forms(text):
+        for form in forms:
+            found = _recent_subject(form, rows)
+            if found is not None:
+                return found
+            merges = _merge_subjects(repo) if merges is None else merges
+            if merges is None:
+                return None
+            for commit, subject in merges:
+                source = merged_source(repo, paths, rows, commit, windows) if form.search(subject) else ""
+                if source is None:
+                    return None
+                if source in recent:
+                    return commit
+    return ""
+
+
+def _merge_subjects(repo: Path) -> list[tuple[str, str]] | None:
+    """The (id, subject) of HEAD's REVISION_HISTORY_MAX newest merges, newest first, or None when git cannot tell."""
     rc, out, _ = git(["log", "--merges", "--topo-order", "-%d" % REVISION_HISTORY_MAX, "--format=%H %s", "HEAD"], repo)
-    merges = [(commit, subject) for commit, _, subject in (line.partition(" ") for line in out.split("\n"))]
-    for pattern in patterns:
-        for commit, subject in merges if rc == 0 else []:
-            if pattern.search(subject) and merged_change(repo, paths, rows[:REVISION_RECENT], commit):
-                return commit
-    return None
+    lines = (line.partition(" ") for line in out.split("\n"))
+    return [(commit, subject) for commit, _, subject in lines if commit] if rc == 0 else None
 
 
 # ---------------------------------------------------------------- the git edge of pin scoping
@@ -1524,7 +1625,7 @@ def revision_pin_scope(
     projected = ctx.pins(pid, D.key, lambda path: _repo_rel(D, repo, path))
     if projected is None:
         return PinNotInDoc()
-    named = referenced_commit(repo, paths, rows, projected.close_ref) if projected.changes else None
+    named = referenced_commit(repo, paths, rows, projected.close_ref, ctx.windows) if projected.changes else None
     changes = [RepoRange(change.file, change.lo, change.hi) for change in matching_pin_changes(projected, head, named)]
     # The path range is part of the question: a LaTeX document's range leaves out another document's main file only while
     # its build on screen does not read it (BuildQueries.history_apart), so the same commit can read other files later.
@@ -1575,7 +1676,7 @@ def revision_spec(
         return CommitNotRecent()
     repo, paths, rows = window[0], tuple(window[1]), window[2]
     listed = any(row["id"] == commit for row in rows)
-    if not listed and (base is not None or not merged_change(repo, paths, rows, commit)):
+    if not listed and (base is not None or not merged_source(repo, paths, rows, commit, ctx.windows)):
         return CommitNotRecent()
     try:
         source = D.registered_src.relative_to(repo).as_posix()

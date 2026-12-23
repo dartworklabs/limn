@@ -7,6 +7,7 @@ from limn.platform.values import is_int
 from limn.revisions.core import REVISION_ID_RE, REVISION_PAGE_MAX, REVISION_RECENT, HistoryPage
 from limn.web.errors import InputRejected
 from limn.web.parse import Json, Query, query_first
+from limn.web.request_input import query_names
 
 REVISION_BUILD_FIELDS = frozenset({"commit", "base", "doc", "pin"})
 PIN_WITH_BASE = InputRejected("핀 단위 변경 보기는 두 커밋 사이 비교와 함께 쓸 수 없습니다.", "pin_with_base")
@@ -87,7 +88,7 @@ class PinDiffQuery(NamedTuple):
 def parse_diff_query(q: Query) -> RevisionQuery | PinDiffQuery | InputRejected:
     """GET /api/revision-diff: parse_revision_query, except that a pin with neither commit nor base in the query asks for
     the commit the pin was closed with. An empty commit is still a bad one."""
-    if "commit" in q or "base" in q:
+    if query_names(q, "commit") or query_names(q, "base"):
         return parse_revision_query(q)
     pin = parse_pin_param(query_first(q, "pin"))
     return PinDiffQuery(pin) if isinstance(pin, int) else parse_revision_query(q)

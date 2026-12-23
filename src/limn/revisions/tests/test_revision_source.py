@@ -160,6 +160,22 @@ class RevisionSource(AccessBase):
         code, body = self.sides(merge, base=self.c["initial"])  # a range's ends stay the list's
         self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"))
 
+    def test_a_merge_that_dropped_an_unlisted_edit_has_no_sides(self):
+        """The old side would be an edit of main the list does not hold: neither its text nor the merge is read."""
+        text = self.md.read_text(encoding="utf-8")
+        self.git("checkout", "--quiet", "-b", "topic")
+        self.md.write_text(text.replace("# Plan", "# Plan, merged"), encoding="utf-8")
+        self.commit("topic", "plan.md")
+        self.git("checkout", "--quiet", "main")
+        self.md.write_text(text.replace("Alpha line.", "SECRET-ON-MAIN"), encoding="utf-8")
+        dropped = self.commit("main edit", "plan.md")
+        self.git("merge", "--quiet", "--no-ff", "--no-commit", "topic")
+        self.git("checkout", "topic", "--", "plan.md")
+        self.git("commit", "--quiet", "-m", "Merge pull request #6 from lab/topic")
+        for commit in (dropped, self.git("rev-parse", "HEAD")):
+            code, body = self.sides(commit)
+            self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"), body)
+
     def test_only_commits_of_this_documents_window_are_read(self):
         """The LaTeX document's commit is not in the Markdown document's window; an unknown SHA-1 neither; a malformed
         commit or base is 400 bad_commit; a base after the head is the range's refusal."""

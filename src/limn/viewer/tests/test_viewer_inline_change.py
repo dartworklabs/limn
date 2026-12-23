@@ -34,6 +34,10 @@ class InlineChange(unittest.TestCase):
             await check("#26 (ccccccc)");  // the server knows no such hash and falls back to the number: not its commit
             named = "c".repeat(40);  // a merge the list leaves out
             await check("#26 (ccccccc)", "#40");
+            rows.push({id: "d".repeat(40), subject: "Merge pull request #50 from lab/after-#41"});
+            await check("#41", "#41 (eeeeeee)");  // the row only mentions the number; a hash must be the answer's own
+            named = "d".repeat(40);
+            await check("#41");
             rows.push({id: "b".repeat(39) + "c", subject: "Another (#26)"});
             await check("bbbbbbb", "#26");
             console.log(JSON.stringify({matches, immediate, requests}));
@@ -54,11 +58,24 @@ class InlineChange(unittest.TestCase):
         self.assertEqual(result["immediate"], 0)
         self.assertEqual(
             result["matches"],
-            ["b" * 40, *([None] * 5), "b" * 40, "a" * 40, None, "c" * 40, "c" * 40, None, None],
+            [
+                "b" * 40,
+                *([None] * 5),
+                "b" * 40,
+                "a" * 40,
+                None,
+                "c" * 40,
+                "c" * 40,
+                "c" * 40,
+                None,
+                "d" * 40,
+                None,
+                None,
+            ],
         )
         page = ["GET /api/revisions", "?limit=50&doc=notes"]
         asked = ["GET /api/revision-diff", "?pin=7&doc=notes"]
-        self.assertEqual(result["requests"], [page, page, *([page, asked] * 3), page, page])
+        self.assertEqual(result["requests"], [page, page, *([page, asked] * 6), page, page])
 
     def test_each_changed_block_in_a_scoped_hunk_keeps_its_own_pair(self):
         result = self.evaluate(
@@ -280,6 +297,10 @@ class ScopedPassages(BrowserBase):
         self.assertNotIn("A later edit", page.locator("#revision-diff").inner_text())
         page.wait_for_function("!document.querySelector('#revision-pin').hidden", timeout=5000)
         self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 0)  # no listed commit is painted for it
+        compare = page.locator("#revision-range [data-range=from]")
+        self.assertFalse(compare.is_visible())  # the server takes listed commits only as a comparison's ends
+        page.locator("#revision-commits .rc-row").first.click()
+        compare.wait_for(state="visible", timeout=5000)
 
     def test_the_popover_shows_only_the_pins_own_edit(self):
         """[변경 보기] in a mark's note: the changed words of this pin's place alone, and the full comparison one press on."""

@@ -25025,21 +25025,23 @@ function setRevisionRange(mode) {
 }
 
 function drawRange() {
-  const { rows, picking, base, range, seenState, seenN: seenCount } = REVISION_VIEW;
+  const { rows, picking, base, commit, range, seenState, seenN: seenCount } = REVISION_VIEW;
   const group = $('#revision-range');
   const compare = findElement(group, '[data-range=from]', HTMLButtonElement);
   const done = findElement(group, '[data-range=one]', HTMLButtonElement);
   const last = findElement(group, '[data-range=last]', HTMLButtonElement);
   const note = $('#revision-note');
   const leaving = document.activeElement === done && !base;
-  group.hidden = !rows.length || (!base && rows.length === 1 && !REVISION_VIEW.more && seenState === SEEN_STATE.NONE);
-  compare.hidden = !!base || (rows.length < 2 && !REVISION_VIEW.more);
+  // A pin can open a merge the list leaves out. The server compares two listed commits only, so nothing is offered from it.
+  const unlisted = !!commit && !rows.some((row) => row.id === commit);
+  compare.hidden = !!base || unlisted || (rows.length < 2 && !REVISION_VIEW.more);
   compare.setAttribute('aria-pressed', String(picking));
   findElement(compare, 'span', HTMLElement).textContent = translate(picking ? '취소' : '다른 커밋과 비교');
   done.hidden = !base;
   note.hidden = !picking && range.mode !== RANGE_MODE.FROM;
   note.textContent = picking ? translate('비교할 커밋을 고르세요') : translate('커밋 두 개 비교 중');
   last.hidden = picking || seenState === SEEN_STATE.NONE || range.mode === RANGE_MODE.FROM;
+  group.hidden = !rows.length || [compare, done, note, last].every((part) => part.hidden);
   last.setAttribute('aria-pressed', String(range.mode === RANGE_MODE.LAST));
   last.disabled =
     (seenState !== SEEN_STATE.OK && seenState !== SEEN_STATE.PENDING) ||
@@ -25523,31 +25525,36 @@ function rangeSummary(answer) {
 }
 // ------------------------------------------------ [변경 보기] (docs/handbook/viewer.md §변경 보기)
 // Opens the changes tab from a pin awaiting review or done. The commit chosen: the commit hash (7+ characters) in the
-// close-time reference (ref) > a commit whose subject holds the reference's PR number ('(#236)'/'pull request #236') >
+// close-time reference (ref) > the merge of the reference's PR number, else a commit whose subject holds the number >
 // among the last REVISION_RECENT commits, the most recent one that touched the pin's file and lines (+-5 lines) > the
 // most recent commit. Line matching exists only for the source diff - a line whose new-side line number falls within
 // the pin's range is highlighted and scrolled to. The comparison PDF (latexdiff) has no SyncTeX mapping, so it only
 // moves to near the pin's page. The commit a close reference names among rows (the window's rows, in order) - the
-// server's _ref_commit rule: a 7-40 digit hash in every row, a PR number only in the first `recent` rows
-// (REVISION_RECENT; a '#N' deeper is another PR's). Pure.
+// server's ref_commit rule: a 7-40 digit hash in every row, a PR number only in the first `recent` rows
+// (REVISION_RECENT; a '#N' deeper is another PR's), first as the subject of its own merge has it ('Merge pull request #N'
+// at its start, a squash's '(#N)' at its end), then anywhere in a subject. loose marks the second: a branch name, a
+// revert or a later commit may hold the number too. Pure.
 function matchRevision(ref, rows, recent) {
   const text = String(ref || '');
   for (const match of text.matchAll(/\b[0-9a-f]{7,40}\b/g)) {
     const row = rows.find((candidate) => candidate.id.startsWith(match[0]));
-    if (row) return { id: row.id, via: 'sha', tok: match[0] };
+    if (row) return { id: row.id, via: 'sha', tok: match[0], loose: false };
   }
   for (const match of text.matchAll(/#(\d+)/g)) {
     const number = match[1],
-      pattern = new RegExp('\\(#' + number + '\\)|pull request #' + number + '\\b|#' + number + '\\b');
-    const row = rows.slice(0, recent).find((candidate) => pattern.test(candidate.subject || ''));
-    if (row) return { id: row.id, via: 'pr', tok: '#' + number };
+      merged = new RegExp('^Merge pull request #' + number + '\\b|\\(#' + number + '\\)$'),
+      mentioned = new RegExp('#' + number + '\\b');
+    for (const form of [merged, mentioned]) {
+      const row = rows.slice(0, recent).find((candidate) => form.test(candidate.subject || ''));
+      if (row) return { id: row.id, via: 'pr', tok: '#' + number, loose: form === mentioned };
+    }
   }
   return null;
 }
 // The commit the server finds for pin id's close reference (GET /api/revision-diff with the pin alone) and how ref names
 // it: a merge that brought the document a change is left out of the rows (api.md §핀 단위 변경 보기), so only the server
-// can tell a short hash or a number for it. Null when it finds none, cannot be asked, or answers for a reference that is
-// not ref (the pin was closed again meanwhile).
+// can tell a short hash or a number for it. Null when it finds none, cannot be asked, or answers a commit none of ref's
+// hashes names though it holds one (the server fell back to the number, or the pin was closed again meanwhile).
 async function referencedCommit(id, ref, doc) {
   const text = String(ref || ''),
     hashes = text.match(/\b[0-9a-f]{7,40}\b/g) || [],
@@ -25562,15 +25569,16 @@ async function referencedCommit(id, ref, doc) {
     });
     const commit = data.id,
       hash = hashes.find((candidate) => commit.startsWith(candidate));
-    return hash ? { id: commit, via: 'sha', tok: hash } : number ? { id: commit, via: 'pr', tok: number } : null;
+    if (hash) return { id: commit, via: 'sha', tok: hash, loose: false };
+    return number && !hashes.length ? { id: commit, via: 'pr', tok: number, loose: false } : null;
   } catch (error) {
     return null;
   }
 }
 // A pin's commit: the one its close_ref names (matchRevision over the whole window - a hash not among the loaded rows
 // reads further pages until found or the window ends, as the server resolves it; then referencedCommit, for a merge the
-// rows leave out - a number alone also matches rows, a hash in the reference comes before it), else the most recent of
-// the first REVISION_RECENT rows that touched the pin's lines, else the newest.
+// rows leave out - also when the rows only mention the number, or hold it but not the reference's hash), else the most
+// recent of the first REVISION_RECENT rows that touched the pin's lines, else the newest.
 async function pickRevisionFor(
   target,
   seq,
@@ -25587,7 +25595,7 @@ async function pickRevisionFor(
     if (!(await moreRows(docKey, 50))) break;
     match = matchRevision(target.ref, REVISION_VIEW.rows, REVISION_RECENT);
   }
-  if (!match || (match.via !== 'sha' && /\b[0-9a-f]{7,40}\b/.test(String(target.ref || ''))))
+  if (!match || match.loose || (match.via !== 'sha' && /\b[0-9a-f]{7,40}\b/.test(String(target.ref || ''))))
     match = (await referencedCommit(target.id, target.ref, docKey)) || match;
   if (match) return match;
   const recent = REVISION_VIEW.rows.slice(0, REVISION_RECENT);
@@ -32956,13 +32964,15 @@ async function inlineCommit(ref, doc, pinId) {
     wait: 5000,
   });
   const rows = result.data.revisions || [];
-  let match = matchRevision(ref, rows, REVISION_RECENT);
-  if (!match || (hashes.length && match.via !== 'sha')) {
-    match = await referencedCommit(pinId, ref, doc);
-    return match && (!hashes.length || match.via === 'sha') ? match.id : null;
+  const match = matchRevision(ref, rows, REVISION_RECENT);
+  if (!match || match.loose || (hashes.length && match.via !== 'sha')) {
+    const named = await referencedCommit(pinId, ref, doc);
+    if (!match || named?.id !== match.id) return named ? named.id : null;
   }
   const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
-  return candidates.filter((row) => matchRevision(match.tok, [row], 1)).length === 1 ? match.id : null;
+  return candidates.filter((row) => matchRevision(match.tok, [row], 1)?.loose === match.loose).length === 1
+    ? match.id
+    : null;
 }
 
 /** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */
