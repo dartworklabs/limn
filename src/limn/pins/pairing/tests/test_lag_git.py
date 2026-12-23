@@ -450,6 +450,16 @@ class LagPaths(unittest.TestCase):
         computed = repo.lag()
         self.assertEqual(computed.repo and computed.repo.prefix, "paper/")
 
+    def test_a_folder_name_with_a_line_separator_is_a_repository(self):
+        """git names the folders one to a line, and only LF ends a line: U+2028 in a folder's name does not cut the top
+        in two, which would answer no_git and take the pair's list of late paragraphs away."""
+        repo = Repo(Path(self.tmp.name) / "a\u2028repo")
+        repo.write(kr(), en())
+        repo.commit()
+        found = git_queries.repository(repo.root, Budget())
+        assert isinstance(found, git_queries.Repository), found
+        self.assertEqual(found.git_dir.resolve(), (repo.top / ".git").resolve())
+
     def test_a_file_name_with_spaces_and_hangul_is_listed(self):
         repo = Repo(Path(self.tmp.name) / "repo", source="논문 본문.tex", translation="paper body.tex")
         repo.write(kr(), en())
