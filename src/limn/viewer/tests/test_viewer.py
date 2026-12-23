@@ -5165,6 +5165,105 @@ class FrontendChangeView(unittest.TestCase):
             out, [["f47c6bf", "sha"], ["2cb7240", "pr"], ["2cb7240", "pr"], ["1d422a6", "pr"], None, None, None]
         )
 
+    def picks(self, cases: list[dict]) -> list[dict]:
+        """What pickRevisionFor answers for each case, and the requests it sent. A case gives the close's ref, whether the
+        pin was closed again meanwhile (again), and the server's answer to a pin alone (named; missing: 400, as a server
+        that needs a commit beside the pin answers). Rows, newest first: a later edit of the pin's lines, a branch named
+        after #41, and #40's own merge."""
+        script = r"""
+        const later = "1".repeat(40), mention = "4".repeat(40), own = "5".repeat(40);
+        const rows = [{id: later, subject: "Edit the line again"},
+          {id: mention, subject: "Merge pull request #50 from lab/after-#41"},
+          {id: own, subject: "Merge pull request #40 from lab/topic"}];
+        const DOC = "main", REVISION_VIEW = {rows, seq: 1, more: false};
+        let asked, answers;
+        const revisionQuery = (query) => query;
+        async function api(route, options) {
+          const query = options.query || "";
+          asked.push(route.split(" ")[1] + query);
+          if (route === "GET /api/pins/{id}")
+            return {data: {pin: {id: 7, done_at: answers.again ? "10:00" : "09:00", close_ref: answers.ref}}};
+          if (query.startsWith("?commit="))
+            return {data: {id: later, diff: "diff --git a/main.tex b/main.tex\n@@ -4 +4 @@\n-old\n+new\n"}};
+          if (!answers.named) throw new Error("400");
+          return {data: {id: answers.named}};
+        }
+        (async () => {
+          const out = [];
+          for (answers of CASES) {
+            asked = [];
+            const shown = {id: 7, at: "09:00", event: undefined, ref: answers.ref};
+            const pick = await pickRevisionFor(
+              {id: 7, file: "/paper/main.tex", name: "main.tex", lo: 4, hi: 4, page: 1, region: false, ref: answers.ref, shown},
+              1, "main");
+            out.push({id: pick.id[0], via: pick.via, asked});
+          }
+          console.log(JSON.stringify(out));
+        })();
+        """
+        names = ("pickRevisionFor", "referencedCommit", "reviewClose", "sameReviewClose", "withDocQuery")
+        return self.run_js(
+            js_const("REVISION_RECENT")
+            + "\n"
+            + "\n".join(extract_js_fn(name) for name in names)
+            + script.replace("CASES", json.dumps(cases))
+        )
+
+    def picked(self, *cases: dict) -> list[tuple[str, str]]:
+        """The commit (its first digit) and the way pickRevisionFor found it, for each case."""
+        return [(pick["id"], pick["via"]) for pick in self.picks(list(cases))]
+
+    def test_a_listed_commit_a_close_names_is_never_asked_of_the_server(self):
+        """A hash in the list, or a number in the subject of its own merge there, names the commit alone."""
+        out = self.picks([{"ref": "4444444"}, {"ref": "PR #40 (4444444)"}, {"ref": "#40"}])
+        self.assertEqual([(pick["id"], pick["via"]) for pick in out], [("4", "sha"), ("4", "sha"), ("5", "pr")])
+        self.assertEqual([pick["asked"] for pick in out], [[], [], []])
+
+    def test_a_server_that_cannot_name_a_pins_commit_leaves_the_list_to_choose(self):
+        """An older server answers a pin alone with 400. The number's own row, else a row that mentions the number, else
+        the newest change of the pin's lines is opened, as that server's viewer did."""
+        self.assertEqual(
+            self.picked({"ref": "PR #40 (ccccccc)"}, {"ref": "#41"}, {"ref": "#42"}, {"ref": "ccccccc"}),
+            [("5", "pr"), ("4", "pr"), ("1", "lines"), ("1", "lines")],
+        )
+
+    def test_a_row_that_only_mentions_the_number_gives_way_to_the_servers_answer(self):
+        """A branch named after #41 holds the number in its merge's subject; #41's own merge is the pin's commit."""
+        self.assertEqual(self.picked({"ref": "#41", "named": "c" * 40}), [("c", "pr")])
+
+    def test_a_number_finds_the_commit_its_hash_does_not(self):
+        """A close names its pull request and a hash of the branch the list does not hold: the server's answer through
+        the number is the pin's commit. An answer the hash itself starts is found by the hash, and a reference without
+        a number takes no other commit."""
+        merge = "c" * 40
+        self.assertEqual(
+            self.picked(
+                {"ref": "PR #42 (eeeeeee)", "named": merge},
+                {"ref": "PR #40 (eeeeeee)", "named": merge},
+                {"ref": "PR #42 (ccccccc)", "named": merge},
+                {"ref": "eeeeeee", "named": merge},
+            ),
+            [("c", "pr"), ("c", "pr"), ("c", "sha"), ("1", "lines")],
+        )
+
+    def test_a_pin_closed_again_meanwhile_does_not_open_its_new_commit(self):
+        """The server answers for the close it holds now. When that is no longer the close this comparison was opened
+        for, a commit found through the number is not taken; one the shown hash starts still is."""
+        merge = "c" * 40
+        out = self.picks(
+            [
+                {"ref": "PR #42 (eeeeeee)", "named": merge, "again": True},
+                {"ref": "#42", "named": merge, "again": True},
+                {"ref": "#41", "named": merge, "again": True},
+                {"ref": "PR #42 (ccccccc)", "named": merge, "again": True},
+            ]
+        )
+        self.assertEqual(
+            [(pick["id"], pick["via"]) for pick in out], [("1", "lines"), ("1", "lines"), ("4", "pr"), ("c", "sha")]
+        )
+        # the close is read after the answer it must account for
+        self.assertEqual(out[0]["asked"][:2], ["/api/revision-diff?pin=7&doc=main", "/api/pins/{id}"])
+
     def test_pin_file_and_line_overlap(self):
         patch = (
             "diff --git a/manuscript/1st/x.tex b/manuscript/1st/x.tex\n--- a/manuscript/1st/x.tex\n+++ b/manuscript/1st/x.tex\n"

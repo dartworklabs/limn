@@ -1,5 +1,5 @@
 import { findAnyPin } from '../app/state.ts';
-import { pinState, reviewClose, sameReviewClose } from '../app/rules-pins.ts';
+import { pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { PIN_STATE, SCOPE_MODE, SCOPE_SOURCE } from '../app/rules-tables.ts';
 import { pdoc, withDocQuery } from '../documents/state.ts';
 import { api } from '../platform/api.ts';
@@ -13,7 +13,8 @@ import { inlinePassages } from './view-inline-change.ts';
 /** A full hash needs only the scoped GET. Resolve a short reference within one history page, or let the server name a
  * commit that page does not hold (an older one, a merge the list leaves out), never by guessing the latest commit. The
  * dedicated comparison remains available for ambiguous references. */
-async function inlineCommit(ref: string, doc: string | null, pinId: number) {
+async function inlineCommit(shown: ReviewClose, doc: string | null) {
+  const { ref } = shown;
   const hashes = [...new Set(ref.match(/\b[0-9a-f]{7,40}\b/g))];
   const pulls = new Set(ref.match(/#\d+/g));
   if (hashes.length > 1 || pulls.size > 1 || (!hashes.length && !pulls.size)) return null;
@@ -26,7 +27,7 @@ async function inlineCommit(ref: string, doc: string | null, pinId: number) {
   const rows = result.data.revisions || [];
   const match = matchRevision(ref, rows, REVISION_RECENT);
   if (!match || match.loose || (hashes.length && match.via !== 'sha')) {
-    const named = await referencedCommit(pinId, ref, doc);
+    const named = await referencedCommit(shown, doc);
     if (!match || named?.id !== match.id) return named ? named.id : null;
   }
   const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
@@ -56,7 +57,7 @@ function inlineEdits(answer: RevisionDiff, commit: string, pinId: number) {
 // A reading jump and the inline preview use the same commit and pin-scope checks.
 async function readPinEdit(pin: Pin, current: () => boolean) {
   const doc = pdoc(pin);
-  const commit = await inlineCommit(pin.close_ref || '', doc, pin.id);
+  const commit = await inlineCommit(reviewClose(pin), doc);
   if (!current() || !commit) return null;
   const { data } = await api('GET /api/revision-diff', {
     query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + pin.id, doc),

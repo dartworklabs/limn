@@ -25578,18 +25578,19 @@ function matchRevision(ref, rows, recent) {
   }
   return null;
 }
-// The commit the server finds for pin id's close reference (GET /api/revision-diff with the pin alone) and how ref names
-// it: a merge that brought the document a change is left out of the rows (api.md §핀 단위 변경 보기), so only the server
-// can tell a short hash or a number for it. Null when it finds none, cannot be asked, or answers a commit none of ref's
-// hashes names though it holds one (the server fell back to the number, or the pin was closed again meanwhile).
-async function referencedCommit(id, ref, doc) {
-  const text = String(ref || ''),
-    hashes = text.match(/\b[0-9a-f]{7,40}\b/g) || [],
-    number = /#\d+/.exec(text)?.[0];
+// The commit the server finds for the close a person saw (GET /api/revision-diff with the pin alone) and how its
+// reference names it: a merge that brought the document a change is left out of the rows (api.md §핀 단위 변경 보기), so
+// only the server can tell a short hash or a number for it. A hash of the reference that no such commit has (the last
+// commit of the branch, say) leaves its PR number to name one. The server answers for the pin's close of that moment, so
+// a commit found through the number counts only when the pin, read after it, still holds the close shown. Null when it
+// finds none, cannot be asked, or the pin was closed again meanwhile.
+async function referencedCommit(shown, doc) {
+  const hashes = shown.ref.match(/\b[0-9a-f]{7,40}\b/g) || [],
+    number = /#\d+/.exec(shown.ref)?.[0];
   if (!hashes.length && !number) return null;
   try {
     const { data } = await api('GET /api/revision-diff', {
-      query: withDocQuery('?pin=' + id, doc),
+      query: withDocQuery('?pin=' + shown.id, doc),
       what: '변경 내용 읽기',
       silent: true,
       wait: 5000,
@@ -25597,7 +25598,9 @@ async function referencedCommit(id, ref, doc) {
     const commit = data.id,
       hash = hashes.find((candidate) => commit.startsWith(candidate));
     if (hash) return { id: commit, via: 'sha', tok: hash, loose: false };
-    return number && !hashes.length ? { id: commit, via: 'pr', tok: number, loose: false } : null;
+    if (!number) return null;
+    const { pin } = (await api('GET /api/pins/{id}', { id: shown.id, what: '핀 읽기', silent: true, wait: 5000 })).data;
+    return sameReviewClose(shown, pin) ? { id: commit, via: 'pr', tok: number, loose: false } : null;
   } catch (error) {
     return null;
   }
@@ -25623,7 +25626,7 @@ async function pickRevisionFor(
     match = matchRevision(target.ref, REVISION_VIEW.rows, REVISION_RECENT);
   }
   if (!match || match.loose || (match.via !== 'sha' && /\b[0-9a-f]{7,40}\b/.test(String(target.ref || ''))))
-    match = (await referencedCommit(target.id, target.ref, docKey)) || match;
+    match = (await referencedCommit(target.shown, docKey)) || match;
   if (match) return match;
   const recent = REVISION_VIEW.rows.slice(0, REVISION_RECENT);
   if (!target.region && target.file) {
@@ -32980,7 +32983,8 @@ function inlinePassages(edits, inferred) {
 /** A full hash needs only the scoped GET. Resolve a short reference within one history page, or let the server name a
  * commit that page does not hold (an older one, a merge the list leaves out), never by guessing the latest commit. The
  * dedicated comparison remains available for ambiguous references. */
-async function inlineCommit(ref, doc, pinId) {
+async function inlineCommit(shown, doc) {
+  const { ref } = shown;
   const hashes = [...new Set(ref.match(/\b[0-9a-f]{7,40}\b/g))];
   const pulls = new Set(ref.match(/#\d+/g));
   if (hashes.length > 1 || pulls.size > 1 || (!hashes.length && !pulls.size)) return null;
@@ -32993,7 +32997,7 @@ async function inlineCommit(ref, doc, pinId) {
   const rows = result.data.revisions || [];
   const match = matchRevision(ref, rows, REVISION_RECENT);
   if (!match || match.loose || (hashes.length && match.via !== 'sha')) {
-    const named = await referencedCommit(pinId, ref, doc);
+    const named = await referencedCommit(shown, doc);
     if (!match || named?.id !== match.id) return named ? named.id : null;
   }
   const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
@@ -33023,7 +33027,7 @@ function inlineEdits(answer, commit, pinId) {
 // A reading jump and the inline preview use the same commit and pin-scope checks.
 async function readPinEdit(pin, current) {
   const doc = pdoc(pin);
-  const commit = await inlineCommit(pin.close_ref || '', doc, pin.id);
+  const commit = await inlineCommit(reviewClose(pin), doc);
   if (!current() || !commit) return null;
   const { data } = await api('GET /api/revision-diff', {
     query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + pin.id, doc),
