@@ -12532,7 +12532,7 @@ function searchMeasure(text, family) {
 // The box of one piece of a hit - characters from to to of line `line`'s folded text - on a read page, as fractions [x,
 // y, w, h]: the union of its run in each text item of the line. The folded run maps back to the line's own characters
 // through the line's map, to the end of the last character's cluster - both letters of a ligature are the ligature's
-// box.
+// box. Where the item's character edges were read from its glyphs they place the piece; else a generic font's widths do.
 function searchPieceBox(page, [line, from, to]) {
   const textLine = page.lines[line];
   let endUnit = to;
@@ -12548,7 +12548,10 @@ function searchPieceBox(page, [line, from, to]) {
       start = Math.max(rawFrom, part.from) - part.from,
       end = Math.min(rawTo, part.from + item.str.length) - part.from;
     if (end <= start) continue;
-    const box = searchBox(item, page.styles[item.fontName] || {}, page.vt, page.w, page.h, start, end, searchMeasure);
+    const edges = page.edges?.[part.i];
+    // searchBox measures text from the item's start, so a text's length names the edge it ends at.
+    const measure = edges ? (text) => edges[text.length] : searchMeasure;
+    const box = searchBox(item, page.styles[item.fontName] || {}, page.vt, page.w, page.h, start, end, measure);
     x0 = Math.min(x0, box[0]);
     y0 = Math.min(y0, box[1]);
     x1 = Math.max(x1, box[0] + box[2]);
@@ -13333,9 +13336,275 @@ function watchSearchDismissal() {
   );
 }
 
+// Where each character of a page's text items stands, from the glyphs PDF.js draws. A text item gives only its whole
+// width: the words of a justified line, the wider space after a sentence and tracked letters are not in it. The
+// operator list has every glyph's advance and every adjustment between two, so the positions are read, not estimated.
+
+/** One drawn glyph in the page's PDF units: the text it stands for, where it starts and where its advance ends. */
+/** What the text operators change (PDF 32000-1, 9.3 and 9.4). `advance` is a glyph width unit in em. */
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+// How far, in PDF units, a glyph may stand from the start of the text item it opens.
+const SAME_SPOT = 0.05;
+// How far, in em, the glyphs' end may stand from the end of their text item before they are not its glyphs.
+const SAME_END = 0.05;
+
+/** The numbers of an operator's argument, or null when it is anything but `count` finite numbers. */
+function numbers(value, count) {
+  const list = Array.isArray(value)
+    ? value
+    : value instanceof Float32Array || value instanceof Float64Array
+      ? Array.from(value)
+      : null;
+  return list?.length === count &&
+    list.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+    ? list
+    : null;
+}
+
+/** The matrix that applies `inner` first and `outer` after it. */
+function combined(outer, inner) {
+  return [
+    outer[0] * inner[0] + outer[2] * inner[1],
+    outer[1] * inner[0] + outer[3] * inner[1],
+    outer[0] * inner[2] + outer[2] * inner[3],
+    outer[1] * inner[2] + outer[3] * inner[3],
+    outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
+    outer[1] * inner[4] + outer[3] * inner[5] + outer[5],
+  ];
+}
+
+/** Moves the text position along the line by a glyph or an adjustment, both in unstretched text units. */
+function advance(state, distance) {
+  state.x += distance * state.stretch;
+}
+
+/** The text position in the page's PDF units. */
+function pen(state) {
+  const matrix = combined(state.page, state.text);
+  return [
+    matrix[0] * state.x + matrix[2] * (state.y + state.rise) + matrix[4],
+    matrix[1] * state.x + matrix[3] * (state.y + state.rise) + matrix[5],
+  ];
+}
+
+/** Adds the glyphs of one showText argument to `spots` and moves the text position past them. */
+function showGlyphs(state, shown, spots) {
+  if (!Array.isArray(shown)) return;
+  const run = shown;
+  for (const entry of run) {
+    if (typeof entry === 'number') {
+      advance(state, (-entry * state.size) / 1000);
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null || !('width' in entry) || typeof entry.width !== 'number') continue;
+    const [x, y] = pen(state);
+    advance(state, entry.width * state.size * state.advance);
+    const [endX, endY] = pen(state);
+    if ('unicode' in entry && typeof entry.unicode === 'string' && entry.unicode.trim())
+      spots.push({ text: entry.unicode, x, y, endX, endY });
+    advance(state, state.charSpacing + ('isSpace' in entry && entry.isSpace === true ? state.wordSpacing : 0));
+  }
+}
+
+/** Every glyph a page draws, in drawing order, blank ones left out. `codes` are the running build's operator codes and
+ * `glyphUnit` answers a font's width unit in em (0.001 unless the font says otherwise). An operator that is unknown or
+ * malformed is passed over: textEdges takes only glyphs that end where their text item does. Pure. */
+function drawnGlyphs(list, codes, glyphUnit) {
+  const spots = [],
+    saved = [];
+  let state = {
+    page: IDENTITY,
+    text: IDENTITY,
+    x: 0,
+    y: 0,
+    lineX: 0,
+    lineY: 0,
+    leading: 0,
+    size: 0,
+    advance: 0.001,
+    charSpacing: 0,
+    wordSpacing: 0,
+    stretch: 1,
+    rise: 0,
+  };
+  const transform = (matrix) => {
+    if (matrix) state.page = combined(state.page, matrix);
+  };
+  const place = (matrix) => {
+    state.text = matrix;
+    state.x = state.y = state.lineX = state.lineY = 0;
+  };
+  const move = (x, y) => {
+    state.x = state.lineX += x;
+    state.y = state.lineY += y;
+  };
+  const setFont = (name, size) => {
+    if (typeof name !== 'string' || typeof size !== 'number') return;
+    state.size = size;
+    state.advance = glyphUnit(name);
+  };
+  const save = () => {
+    saved.push({ ...state });
+  };
+  const restore = () => {
+    state = saved.pop() ?? state;
+  };
+  // One number argument, or 0 for anything else.
+  const scalar = (args) => numbers(args, 1)?.[0] ?? 0;
+  const actions = {
+    save,
+    restore,
+    transform: (args) => {
+      transform(numbers(args, 6));
+    },
+    beginGroup: save,
+    endGroup: restore,
+    paintFormXObjectBegin: (args) => {
+      save();
+      transform(numbers(args[0], 6));
+    },
+    paintFormXObjectEnd: restore,
+    beginText: () => {
+      place(IDENTITY);
+    },
+    setTextMatrix: (args) => {
+      place(numbers(args[0], 6) ?? IDENTITY);
+    },
+    moveText: (args) => {
+      const offset = numbers(args, 2);
+      if (offset) move(offset[0], offset[1]);
+    },
+    setLeadingMoveText: (args) => {
+      const offset = numbers(args, 2);
+      if (!offset) return;
+      state.leading = offset[1];
+      move(offset[0], offset[1]);
+    },
+    nextLine: () => {
+      move(0, state.leading);
+    },
+    setLeading: (args) => {
+      state.leading = -scalar(args);
+    },
+    setCharSpacing: (args) => {
+      state.charSpacing = scalar(args);
+    },
+    setWordSpacing: (args) => {
+      state.wordSpacing = scalar(args);
+    },
+    setHScale: (args) => {
+      state.stretch = scalar(args) / 100;
+    },
+    setTextRise: (args) => {
+      state.rise = scalar(args);
+    },
+    setFont: (args) => {
+      setFont(args[0], args[1]);
+    },
+    setGState: (args) => {
+      for (const entry of Array.isArray(args[0]) ? args[0] : [])
+        if (Array.isArray(entry) && entry[0] === 'Font' && Array.isArray(entry[1])) setFont(entry[1][0], entry[1][1]);
+    },
+    showText: (args) => {
+      showGlyphs(state, args[0], spots);
+    },
+  };
+  const byCode = new Map(Object.entries(actions).map(([name, action]) => [codes[name], action]));
+  list.fnArray.forEach((code, index) => {
+    const args = list.argsArray[index];
+    byCode.get(code)?.(Array.isArray(args) ? args : []);
+  });
+  return spots;
+}
+
+/** Where each character of `item` starts along the item, in PDF units from its own start, with the end of the last one
+ * after them - `item.str.length + 1` numbers that never go back - read from the glyphs from `first` on, and the glyph
+ * after them; or null when those are not the item's glyphs. A space, which PDF.js makes from a gap, reaches from one
+ * glyph's end to the next one's start. The letters of a ligature share its width evenly. */
+function itemEdges(item, glyphs, first) {
+  const [runX, runY, upX, upY, originX, originY] = item.transform;
+  const run = Math.hypot(runX, runY);
+  const along = (x, y) => ((x - originX) * runX + (y - originY) * runY) / run;
+  const edges = [];
+  let next = first,
+    end = 0;
+  while (edges.length < item.str.length) {
+    const at = edges.length;
+    if (!item.str[at].trim()) {
+      edges.push(end);
+      continue;
+    }
+    if (next >= glyphs.length) return null;
+    const glyph = glyphs[next++];
+    const text = item.str.startsWith(glyph.text, at) ? glyph.text : glyph.text.normalize('NFKC');
+    if (!text || !item.str.startsWith(text, at)) return null;
+    // An accent set over its letter goes back; the letters keep their reading order.
+    const start = Math.max(along(glyph.x, glyph.y), edges[at - 1] ?? 0),
+      stop = Math.max(along(glyph.endX, glyph.endY), start);
+    for (let i = 0; i < text.length; i++) edges.push(start + ((stop - start) * i) / text.length);
+    end = stop;
+  }
+  // A trailing space reaches to the end of the item: the glyph that closes it belongs to the next one.
+  if (item.str !== item.str.trimEnd()) end = Math.max(end, item.width);
+  edges.push(end);
+  return Math.abs(end - item.width) <= SAME_END * Math.hypot(upX, upY) ? { edges, next } : null;
+}
+
+/** The character edges of each text item of a page (itemEdges), or null where the drawn glyphs do not match it: blank or
+ * right-to-left text, vertical fonts, or text PDF.js reads and draws differently. Items and glyphs are both in drawing
+ * order, so each item's glyphs are looked for after the ones before it. Pure. */
+function textEdges(items, glyphs) {
+  let cursor = 0,
+    // Looking past glyphs that belong to no item stays proportional to the page.
+    budget = 8 * (glyphs.length + items.length);
+  return items.map((item) => {
+    if (typeof item.str !== 'string' || !item.str.trim() || ('dir' in item && item.dir === 'rtl')) return null;
+    if (!Array.isArray(item.transform) || !(Math.hypot(item.transform[0], item.transform[1]) > 0)) return null;
+    for (let i = cursor; i < glyphs.length && budget > 0; i++, budget--) {
+      if (
+        Math.abs(glyphs[i].x - item.transform[4]) > SAME_SPOT ||
+        Math.abs(glyphs[i].y - item.transform[5]) > SAME_SPOT
+      )
+        continue;
+      const found = itemEdges(item, glyphs, i);
+      if (!found) continue;
+      cursor = found.next;
+      return found.edges;
+    }
+    return null;
+  });
+}
+
+// Reads where a page's characters are drawn, for a drag that starts or ends inside a line.
+
+/** A glyph width unit of a font PDF.js has loaded, in em: a Type 3 font sets its own. A font without a usable answer
+ * gets the usual thousandth, and textEdges rejects its glyphs if that is wrong. */
+function glyphUnit(page, font) {
+  const loaded = page.commonObjs.has(font) ? page.commonObjs.get(font) : null;
+  const matrix = typeof loaded === 'object' && loaded !== null && 'fontMatrix' in loaded ? loaded.fontMatrix : null;
+  const unit = Array.isArray(matrix) ? matrix[0] : null;
+  return typeof unit === 'number' && Number.isFinite(unit) && unit > 0 ? unit : 0.001;
+}
+
+/** `text`, page `number` of `doc`, with its character edges measured, keeping `text` itself as its estimated page. Null
+ * when no line could be measured. Rejects as PDF.js does when the page cannot be read. */
+async function readGlyphPage(
+  library,
+  doc,
+  number,
+  text,
+) {
+  const page = await doc.getPage(number);
+  const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
+  const edges = textEdges(text.items, glyphs);
+  return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+}
+
 // Selection and search share the PDF text runs, character measurements and column boundaries.
 // Keep the original spelling: a folded unit is only a way to look up its printed cluster.
 
+// The widest first-line or list indent in em, as searchJoin's.
+const PARAGRAPH_INDENT = 2.5;
 const passagePages = new WeakMap();
 
 // Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
@@ -13473,46 +13742,123 @@ function passageTextAt(page, x, y) {
   return !!passagePoint(page, x, y);
 }
 
-// PDF.js may emit each row's neighbouring cells before returning to the same column. Search
-// deliberately breaks there. For a directed drag require comparable type, a shared alignment
-// and a single line pitch. This also handles centred and right-aligned table entries.
-function neighbouringRows(page, previous, next) {
+// Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
+// PDF.js puts it on a line of its own when the text ends in a superscript, and a text that starts with one stands a
+// little higher.
+function marginNumber(page, index) {
+  const text = page.lines[index - 1]?.box,
+    { box, t: digits } = page.lines[index] || {};
+  return (
+    !!text && !!box && Math.abs(box.y - text.y) < text.size * 0.5 && box.x1 < text.x0 && /^\d+$/.test(digits.trim())
+  );
+}
+
+// Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
+// need their own alignment, or a formula that PDF.js took apart.
+function wholeLine(page, { index }) {
+  const { box, plain } = page.lines[index],
+    before = page.lines[index - 1]?.box;
+  if (plain) return true;
+  return !!box && marginNumber(page, index + 1) && !(before && Math.abs(before.y - box.y) < box.size * 0.65);
+}
+
+// Whether two whole lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last
+// line and the next one's indented first line share no other edge or centre, and may not even overlap.
+function sameMargin(page, one, other) {
+  return (
+    wholeLine(page, one) &&
+    wholeLine(page, other) &&
+    (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
+      Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
+  );
+}
+
+// The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
+function textSize(page, { index }) {
+  const letters = new Map();
+  for (const part of page.lines[index].parts) {
+    const item = page.items[part.i],
+      size = Math.hypot(item.transform[2], item.transform[3]);
+    letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
+  }
+  return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
+}
+
+// Whether two lines are set in one type size, to a rounding.
+function sameSize(page, one, other) {
+  return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
+}
+
+// PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
+// For a directed drag require comparable type and a single line pitch.
+function onePitch(previous, next) {
+  const pitch = next.centre - previous.centre,
+    fontSize = Math.max(previous.fontSize, next.fontSize);
+  return (
+    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 && pitch >= fontSize * 0.65 && pitch <= fontSize * 2.25
+  );
+}
+
+// Whether the next row continues the flow of text, or is at one pitch and shares an edge or the centre. This also
+// handles centred and right-aligned table entries.
+function alignedRows(page, previous, next) {
   const [x, , span] = previous.bounds,
     [left, , width] = next.bounds;
   if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
   if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
-  const aspect = page.w / page.h;
-  const pitch = next.centre - previous.centre,
-    fontSize = Math.max(previous.fontSize, next.fontSize);
-  if (Math.min(previous.fontSize, next.fontSize) < fontSize * 0.8 || pitch < fontSize * 0.65 || pitch > fontSize * 2.25)
-    return false;
-  return [0, 0.5, 1].some(
-    (alignment) => Math.abs(x + alignment * span - (left + alignment * width)) * aspect <= fontSize * 0.5,
+  return (
+    onePitch(previous, next) &&
+    [0, 0.5, 1].some(
+      (alignment) =>
+        (Math.abs(x + alignment * span - (left + alignment * width)) * page.w) / page.h <=
+        Math.max(previous.fontSize, next.fontSize) * 0.5,
+    )
   );
+}
+
+// Whether the next line starts a paragraph after the last line of another. An indent says nothing across a change of
+// type size: a heading or a footnote starts there too.
+function indentedRows(page, previous, next) {
+  const following =
+    previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
+  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+}
+
+function neighbouringRows(page, previous, next) {
+  return alignedRows(page, previous, next) || indentedRows(page, previous, next);
 }
 
 // Read only rows that intersect the two endpoints' common column. Reject a split or
 // ambiguous row instead of walking sideways into another cell or skipping over it.
 function passageRows(page, lines, first, last) {
   if (first === last) return [first];
-  const left = Math.max(first.bounds[0], last.bounds[0]);
-  const right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  if (right <= left || first.centre >= last.centre) return [];
-  const rows = lines
-    .filter(
-      (line) =>
-        !!line &&
-        line.centre >= first.centre &&
-        line.centre <= last.centre &&
-        line.bounds[0] < right &&
-        line.bounds[0] + line.bounds[2] > left,
-    )
+  if (first.centre >= last.centre) return [];
+  const between = lines
+    .filter((line) => !!line && line.centre >= first.centre && line.centre <= last.centre)
     .sort((previous, next) => previous.centre - next.centre);
-  for (let i = 1; i < rows.length; i++) {
-    if (!neighbouringRows(page, rows[i - 1], rows[i])) return [];
-  }
-  return rows;
+  const left = Math.max(first.bounds[0], last.bounds[0]),
+    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
+  // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
+  // the column, and the two ends themselves may not share one. The margin numbers of this column, or of the next one,
+  // are not in the text.
+  const oneMargin = sameMargin(page, first, last);
+  const rows = between.filter(
+    (line) =>
+      line === first ||
+      line === last ||
+      ((shared.includes(line) || (oneMargin && sameMargin(page, line, first))) && !marginNumber(page, line.index)),
+  );
+  if (
+    (oneMargin || right > left) &&
+    rows.every(
+      (line, order) => sameSize(page, line, first) && (!order || neighbouringRows(page, rows[order - 1], line)),
+    )
+  )
+    return rows;
+  if (right <= left) return [];
+  return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
 function passageFrom(page, runs) {
@@ -13625,26 +13971,40 @@ function quoteDrag(selection, boxes, build) {
 
 // Keep successful reads, failures and work already in flight scoped to their
 // PDF.js document. The search field and its current hit are never changed.
+// How long `ready` waits for the drawn glyphs once it has the text. They come as fast as the text does, except on a page
+// with a large image, which PDF.js decodes again: that page answers with estimated positions until they arrive.
+const GLYPH_WAIT_MS = 120;
 const quotePages = new WeakMap();
 
 function dragPage(number) {
-  const doc = VECTOR_PDF.doc;
-  if (!doc || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind)) return null;
+  const doc = VECTOR_PDF.doc,
+    library = VECTOR_PDF.lib;
+  if (!doc || !library || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind))
+    return null;
   let cache = quotePages.get(doc);
   if (!cache) quotePages.set(doc, (cache = new Map()));
   const existing = cache.get(number);
   if (existing) return existing;
-  const read = {
-    redraw: false,
-    ready: readTextPage(doc, number, true).then(
-      (page) => {
-        read.page = page;
-        if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
-        return page;
-      },
-      () => null,
-    ),
+  const text = readTextPage(doc, number, true);
+  // Marks drawn before a page was read, or from its estimate, are drawn again from what has arrived.
+  const arrive = (page) => {
+    if (read.page === page) return page;
+    read.page = page;
+    if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+    return page;
   };
+  const settled = text.then(
+    async (page) => arrive((await readGlyphPage(library, doc, number, page).catch(() => null)) ?? page),
+    () => null,
+  );
+  const ready = text.then(
+    async (page) => {
+      await Promise.race([settled, new Promise((resolve) => setTimeout(resolve, GLYPH_WAIT_MS))]);
+      return read.page ?? arrive(page);
+    },
+    () => null,
+  );
+  const read = { redraw: false, ready, settled };
   cache.set(number, read);
   return read;
 }
@@ -13712,30 +14072,40 @@ function changeDragMode(selection, mode) {
   return true;
 }
 
+/** The choice a drag was kept with, by its quote: an area without one, else the mode whose letters it is, or null. */
+function savedChoice(page, frac, downhill, quote) {
+  const choice = initialChoice(page, frac, downhill);
+  if (!quote) choice.mode = 'area';
+  else if (choice.text && passageQuote(choice.text) === quote) choice.mode = 'text';
+  else if (choice.inside && passageQuote(choice.inside) === quote) choice.mode = 'inside';
+  else return null;
+  return choice;
+}
+
 async function prepareDrag(selection, downhill, restore = false, pending) {
   if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
   const read = dragPage(selection.page);
   if (!read) return;
   // A PDF text layer is optional. An unresponsive worker must never hold up a note.
-  const page =
-    read.page ||
-    (await (restore
-      ? read.ready
-      : Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))])));
+  const page = restore
+    ? await read.settled
+    : read.page ||
+      (await Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))]));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
-  const choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
-  const { text, inside } = choice;
-  if (pending) selectMode(choice, pending.mode);
-  let mode = choice.mode;
+  let choice;
   if (restore) {
-    if (!selection.quote) mode = 'area';
-    else if (text && passageQuote(text) === selection.quote) mode = 'text';
-    else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
-    else return;
+    // A draft made before the page's glyphs were read has the letters their estimate gave.
+    choice =
+      savedChoice(page, selection.frac, downhill, selection.quote) ??
+      (page.estimated ? savedChoice(page.estimated, selection.frac, downhill, selection.quote) : null);
+    if (!choice) return;
+  } else {
+    choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
+    if (pending) selectMode(choice, pending.mode);
   }
-  choices.set(selection, { ...choice, mode });
+  choices.set(selection, choice);
   selection.downhill = downhill;
-  if (!restore) changeDragMode(selection, mode);
+  if (!restore) changeDragMode(selection, choice.mode);
 }
 function dragPieces(selection) {
   const choice = dragChoice(selection);
@@ -13744,24 +14114,28 @@ function dragPieces(selection) {
   return pieces?.map((frac) => ({ page: selection.page, frac })) || null;
 }
 
-// A saved rectangle has no direction. Recover its line boxes only when every
-// matching interpretation agrees, including when a long quote has been clipped.
-const replayed = new WeakMap();
-function replayPassage(pin, page, frac, quote) {
-  const key = frac.join(',') + ':' + quote;
-  const previous = replayed.get(pin);
-  if (previous?.page === page && previous.key === key) return previous.passage;
+/** The passage of a page that a saved rectangle and quote stand for. A rectangle has no direction, so its line boxes are
+ * recovered only when every matching interpretation agrees, including when a long quote has been clipped. */
+function matchingPassage(page, frac, quote) {
   const forward = passageChoices(page, frac, true);
   const backward = passageChoices(page, frac, false);
   let passage = null;
   for (const candidate of [forward.text, backward.text, forward.inside]) {
     if (!candidate || passageQuote(candidate) !== quote) continue;
-    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) {
-      passage = null;
-      break;
-    }
+    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) return null;
     passage = candidate;
   }
+  return passage;
+}
+const replayed = new WeakMap();
+/** The passage of a pin's rectangle and quote on its page, kept until either of them or the page changes. */
+function replayPassage(pin, page, frac, quote) {
+  const key = frac.join(',') + ':' + quote;
+  const previous = replayed.get(pin);
+  if (previous?.page === page && previous.key === key) return previous.passage;
+  // A pin saved from estimated positions holds the letters they gave, so its page is read that way too.
+  const passage =
+    matchingPassage(page, frac, quote) ?? (page.estimated ? matchingPassage(page.estimated, frac, quote) : null);
   replayed.set(pin, { page, key, passage });
   return passage;
 }
