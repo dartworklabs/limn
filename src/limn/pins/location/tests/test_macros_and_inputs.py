@@ -130,6 +130,44 @@ class MacroWords(unittest.TestCase):
         found = traced(self.SENTENCE, "Heron Marsh Pilot Plant", (4, 6))
         self.assertEqual((found.via, found.lo, found.hi, found.weak), ("synctex", 6, 6, False))
 
+    def test_a_paragraph_that_calls_a_symbol_is_not_the_drags_because_a_figure_stands_above_it(self):
+        """What a line closes is read with it from where it opened, and a line that draws a picture never goes. The
+        words of a symbol with a subscript close nothing: the paragraph that calls one is dropped from a drag on the
+        paragraph above it, whatever stands further up."""
+        for symbol in (
+            r"M_{\rm hdr}",
+            r"\ensuremath{M_{\rm hdr}}",
+            r"\dot{Q}_{\mathrm{heat}}",
+            r"c_{p,\mathrm{water}}^{2}",
+            r"x_{\{a\}}",
+        ):
+            lines = (
+                r"\newcommand{\level}{%s}" % symbol,
+                r"\begin{figure}",
+                r"\includegraphics{plant}",
+                r"\end{figure}",
+                "",
+                "Copper pipes carry the brine to the well.",
+                "",
+                r"The bound \level{} is fixed by the maker.",
+            )
+            with self.subTest(symbol=symbol):
+                found = traced(lines, "Copper pipes carry the brine to the well.", (6, 8))
+                self.assertEqual((found.via, found.lo, found.hi, found.score), ("synctex", 6, 6, 1.0))
+
+    def test_a_symbol_prints_its_text_and_that_text_with_its_scripts_set_against_it(self):
+        """A page's words are read either way, so a line is lent both. Only a script's own braces are left out, and what
+        follows a script is a word of its own. A text without a script is lent once."""
+        for symbol, printed in (
+            ("Heron Marsh", "Heron Marsh"),
+            (r"M_{\rm hdr}", r"M_{\rm hdr} Mhdr"),
+            (r"\ensuremath{M_{\rm hdr}}", r"\ensuremath{M_{\rm hdr}} \ensuremath{Mhdr}"),
+            ("T_{in}T_{out} total", "T_{in}T_{out} total Tin Tout total"),
+        ):
+            with self.subTest(symbol=symbol):
+                called = mapping.macro_calls((r"\newcommand{\level}{%s}" % symbol, "", r"The \level{} is low."), (3, 3))
+                self.assertEqual(called.prose, {3: printed})
+
     def test_no_text_is_at_the_middle_of_a_drag_whose_points_are_unread(self):
         """A caller that knows only SyncTeX's range has every text of it stand on its own words and macros."""
         lines = (*self.LONE[:6], r"The visit to \plantname{} ended early.", *self.LONE[7:])

@@ -2324,12 +2324,27 @@ def macros_called(source: str, macros: Sequence[Macro]) -> list[Macro]:
     return found
 
 
+def glued(text: str) -> str:
+    """text with its subscripts and superscripts set against their symbols, as the page's words are read (M_{\\rm hdr}
+    prints Mhdr), without the braces that closed them: a line that took one over would read as the end of an argument
+    opened above it (source_start)."""
+    text = SCRIPT_RE.sub("", text)
+    kept: list[str] = []
+    start = depth = 0
+    for m in _BRACE_RE.finditer(text):
+        if m.group() == "{":
+            depth += 1
+        elif m.group() == "}" and depth:
+            depth -= 1
+        elif m.group() == "}":
+            kept.append(text[start : m.start()])
+            start = m.end()
+    return " ".join([*kept, text[start:]])
+
+
 def macro_words(called: Sequence[Macro]) -> str:
-    """What macros print, on one line: each one's text, and where it has subscripts or superscripts that text with them
-    set against their symbols, as the page's words are read (M_{\\rm hdr} prints Mhdr)."""
-    return norm(
-        " ".join(part for macro in called for part in dict.fromkeys((macro.text, SCRIPT_RE.sub("", macro.text))))
-    )
+    """What macros print, on one line: each one's text, and that text glued where it has subscripts or superscripts."""
+    return norm(" ".join(part for macro in called for part in dict.fromkeys((macro.text, glued(macro.text)))))
 
 
 # A line that is a text of its own: a heading, or the line that opens or closes an environment.
