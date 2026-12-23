@@ -1658,6 +1658,37 @@ class MergeCommitPins(AccessBase):
         self.shown("commit=" + merge)
         self.has_no_pdf(merge)
 
+    def test_a_comparison_pdf_prints_no_unlisted_text_the_merge_brought(self):
+        """The branch ends with a commit of the table alone, which the list leaves out, and main takes that cell back
+        later. Only the merge's own side holds it, and its PDF is refused as soon as the checkout does not."""
+        self.table_read()
+        self.git("checkout", "--quiet", "-b", "topic")
+        self.edit("talks about apples", "talks about pears")
+        self.commit("Edit the text")
+        self.table("SECRET-ON-TOPIC", "Edit the table")
+        self.git("checkout", "--quiet", "main")
+        merge = self.merge(55, "topic")
+        self.assertEqual(self.git("show", merge + "^1:ms/table.txt"), "cell A")
+        self.has_pdf(merge)
+        self.table("cell A", "Take the edit back")
+        self.shown("commit=" + merge)
+        self.has_no_pdf(merge)
+
+    def test_a_comparison_pdf_may_print_what_a_listed_commits_own_prints(self):
+        """A listed commit replaces a cell no listed commit holds. Its own comparison PDF prints that cell on the old
+        side, so the merge right before it, which holds the cell too, keeps its PDF."""
+        self.table_read()
+        self.branch("topic", ("talks about apples", "talks about pears"))
+        self.table("cell B", "Edit the table")
+        merge = self.merge(56, "topic")
+        self.edit("Filler one.", "Filler 1.")
+        listed = self.table("cell C", "Edit the text and the table")
+        self.assertEqual(self.git("rev-parse", listed + "^1"), merge)
+        self.assertIn(listed, self.listed())
+        self.assertNotIn(merge, self.listed())
+        self.has_pdf(listed)
+        self.has_pdf(merge)
+
     def test_a_merge_that_brought_other_files_too_keeps_its_comparison_pdf(self):
         """The branch changes the table and a figure after its last listed commit. The table is found in the checkout,
         then in a later listed commit; a picture is not looked for, as in the comparison of a listed commit."""
@@ -1678,6 +1709,15 @@ class MergeCommitPins(AccessBase):
         self.edit("Filler one.", "Filler 1.")
         self.commit("A listed commit with that table")
         self.table("cell C", "Edit the table again")
+        self.has_pdf(merge)
+
+    def test_a_folder_git_could_not_list_has_no_pdf_until_it_can(self):
+        """A listing cut at its bound tells nothing about the folder: no PDF is given for it, and the refusal is not kept
+        for the next request."""
+        merge = self.two_pins_merged()
+        for bound in ("READABLE_FILES_MAX", "FOLDER_FILES_MAX"):
+            with self.subTest(bound), mock.patch.object(revisions, bound, 1):
+                self.has_no_pdf(merge)
         self.has_pdf(merge)
 
     def test_a_folder_is_judged_apart_for_each_build_root(self):
