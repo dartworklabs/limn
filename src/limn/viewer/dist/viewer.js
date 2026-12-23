@@ -11553,8 +11553,9 @@ function restoreView(view) {
 // (body) the next Tab would go to the first page's line and scroll there. A history traversal (the browser's back or
 // forward) ends a switch still waiting for its document's meta (NAVGEN): the address already names where the traversal
 // went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
-// draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
-// translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
+// draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw and the
+// destination's draft, while this switch is still the newest: the place asked for (a pin's [보기], the translation
+// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
@@ -11620,10 +11621,11 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
-    changesView().setMode(VIEW_MODE.REVISIONS);
-  else if (arrive && seq === SWITCHSEQ) arrive();
+  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
+  // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
+  if (arrive && !reopensChanges && seq === SWITCHSEQ) arrive();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
   if (cached) {
@@ -11778,6 +11780,24 @@ function setVectorCurrent(value) {
 }
 function setVectorFirstDrawn(value) {
   VECTOR_PDF.tFirst = value;
+}
+// The last step of opening a PDF that was started: the library's import at boot, or a build's fetch and parse.
+let VECTOR_OPENING = Promise.resolve();
+/** Notes work as the step the open PDF now waits for (vectorSettled) and returns it: its caller must await it at once,
+ * so that what the caller does with the result is done before anyone waiting for it goes on. */
+function trackVectorOpening(work) {
+  VECTOR_OPENING = work;
+  return work;
+}
+/** Resolves once no PDF is on its way: the newest one asked for is open (VECTOR_PDF.doc), or could not be opened and
+ * the pages stay PNG (doc null). Until then a null doc says nothing about the document's text. Never rejects; a fetch
+ * the server never answers keeps it waiting. */
+async function vectorSettled() {
+  let step = null;
+  while (step !== VECTOR_OPENING) {
+    step = VECTOR_OPENING;
+    await step.catch(() => {}); // said by the opener (failVector)
+  }
 }
 // Whether a PDF document object is one the cache still holds (and so must not be closed).
 function isVectorCached(doc) {
@@ -17069,7 +17089,7 @@ async function bootVector() {
     return;
   }
   try {
-    const library = await importPdfLibrary();
+    const library = await trackVectorOpening(importPdfLibrary());
     setVectorLibrary(library);
   } catch (error) {
     setVectorLibrary(null);
@@ -17107,7 +17127,9 @@ async function openVectorDocument() {
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
     try {
-      const opened = await loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen);
+      const opened = await trackVectorOpening(
+        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+      );
       if (!opened) return;
       doc = opened;
     } catch (error) {
@@ -17126,7 +17148,11 @@ async function openVectorDocument() {
       return;
     }
     cacheVectorDocument(key, doc);
-  } else cacheVectorDocument(key, doc); // promoted as most recently used
+  } else {
+    cacheVectorDocument(key, doc); // promoted as most recently used
+    // Open already: whoever reads this document waits for no other one still on its way (vectorSettled).
+    void trackVectorOpening(Promise.resolve());
+  }
   if (gen !== VECTOR_PDF.gen) return;
   const old = VECTOR_PDF.doc;
   setVectorDocument(doc);
@@ -33093,10 +33119,14 @@ function locatePixels(previous, drag, pages) {
 // historical build. Decode one page at a time and retain only its small ink grid.
 async function pageSamples(build, name) {
   const image = new Image();
-  const timer = setTimeout(() => image.removeAttribute('src'), 1800);
+  let timer = 0;
+  // Chromium leaves decode() pending when the source is taken away, so the limit is a promise of its own.
+  const late = new Promise((_resolve, reject) => {
+    timer = window.setTimeout(() => reject(new Error('page image is late')), 1800);
+  });
   try {
     image.src = withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name));
-    await image.decode();
+    await Promise.race([image.decode(), late]);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = gridSize;
     const context = canvas.getContext('2d');
@@ -33492,6 +33522,7 @@ function flashPassage(id, pieces, quoted, place) {
     const mark = document.createElement('div');
     mark.className = 'mark reading-passage flash est' + (quoted ? ' quoted' : '');
     mark.dataset.pin = String(id);
+    mark.dataset.build = META?.pages_build; // a redraw of the marks keeps it on this build alone (marks)
     Object.assign(mark.style, {
       left: frac[0] * 100 + '%',
       top: frac[1] * 100 + '%',
@@ -33505,22 +33536,35 @@ function flashPassage(id, pieces, quoted, place) {
   if (first) place(first);
 }
 
+// How long a reading waits for a PDF on its way - a long manuscript on a slow line, or a fetch the server does not
+// answer - before it tries what needs no PDF, and before it says that the place cannot be told.
+const PDF_PATIENCE_MS = 2000;
+const PDF_WAIT_MS = 10000;
 // Only a requested pin can read Git. A late result cannot take the reader away from a new
 // document, a new selection, a newer pin revision, or a place they have scrolled to.
+/** Shows where pin's passage is on the build on screen, through place, or says on the status line that it cannot be
+ * told. A pin whose place is an estimate or lost waits for the PDF still being opened (a document just switched to, a
+ * boot): a text not read yet is no missing text. Past PDF_PATIENCE_MS its place in the source, its figure element or
+ * its look in the page images is shown if there is one; the PDF opening meanwhile comes before such a guess. Past
+ * PDF_WAIT_MS, whatever request is still out, it says that it cannot tell. It takes that back and reads again if the
+ * PDF opens after all. A hand on the pages meanwhile keeps them. */
 async function readPassage(pin, place) {
   const visit = readingVisit,
     seq = SWITCHSEQ,
     build = META?.pages_build,
-    doc = VECTOR_PDF.doc,
     pane = $('#left');
   const { scrollTop, scrollLeft } = pane;
-  function current() {
+  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  const past = pastPlace(pin),
+    structural = sourceObject(pin),
+    disputed = disputedRow(pin);
+  /** Whether the reading asked for still stands, whatever became of the PDF. */
+  function asked() {
     const live = findAnyPin(pin.id);
     return (
       visit === readingVisit &&
       seq === SWITCHSEQ &&
       build === META?.pages_build &&
-      VECTOR_PDF.doc === doc &&
       !!live &&
       pdoc(live) === DOC &&
       live.rev === pin.rev &&
@@ -33531,53 +33575,129 @@ async function readPassage(pin, place) {
       pane.scrollLeft === scrollLeft
     );
   }
-  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
-  if (lost) {
-    const target = await readFigureElement(pin, current).catch(() => null);
-    if (!current()) return;
-    if (target) {
-      if (target.kind === 'page') arrivePage(target.page);
-      else flashPassage(pin.id, target.pieces, false, place);
-      lineNote(
-        translateTemplate(
-          target.kind === 'element'
-            ? '핀 #{id}의 도형 위치를 추정했습니다.'
-            : '핀 #{id}이 속한 그림입니다. 세부 위치는 확인되지 않았습니다.',
-          { id: pin.id },
-        ),
-        NOTICE_KIND.INFO,
-      );
-      return;
-    }
+  /** Shows the place read from the current source, said to be an estimate. */
+  function showSource(pieces) {
+    // A line is context, not a replacement for a short selection.
+    const [{ page, frac }] = pieces,
+      [x, y, width, height] = frac;
+    flashPassage(pin.id, structural ? pieces : [{ page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
+    lineNote(translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   }
-  const disputed = disputedRow(pin);
+  /** Shows where a lost figure element is now, or the figure it was in; answers false when neither can be told. */
+  async function showElement(still) {
+    const target = await readFigureElement(pin, still).catch(() => null);
+    if (!target || !still()) return false;
+    if (target.kind === 'page') arrivePage(target.page);
+    else flashPassage(pin.id, target.pieces, false, place);
+    lineNote(
+      translateTemplate(
+        target.kind === 'element'
+          ? '핀 #{id}의 도형 위치를 추정했습니다.'
+          : '핀 #{id}이 속한 그림입니다. 세부 위치는 확인되지 않았습니다.',
+        { id: pin.id },
+      ),
+      NOTICE_KIND.INFO,
+    );
+    return true;
+  }
+  /** Shows the part of the pages that looks like the pin's place on its own build; answers false without one. */
+  async function showLikeness(still) {
+    const visual = await readVisualRegion(pin, still).catch(() => null);
+    if (!visual || !still()) return false;
+    flashPassage(pin.id, [visual], false, place);
+    lineNote(translateTemplate('핀 #{id}의 이전 이미지와 비슷한 부분입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+    return true;
+  }
+  const pictured = lost || past || (pin.est && pin.kind === 'region');
+  /** Says that the place cannot be told and returns the message - or lights an estimate that needs no text to check. */
+  function sayUnknown() {
+    if (!disputed && pictured && pin.page > 0 && META?.pages[pin.page - 1])
+      return lineNote(
+        translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+        {
+          label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
+          fn: () => {
+            if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
+          },
+        },
+      );
+    if (!disputed && !lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin)))) {
+      flashPassage(pin.id, pinPieces(pin), false, place);
+      return null;
+    }
+    return lineNote(
+      translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
+      NOTICE_KIND.INFO,
+    );
+  }
+  /** Shows what can be told of the place without the PDF; answers false when that is nothing. */
+  async function showWithoutPdf(still, patience) {
+    // A disputed row's source place is the distant line its printed words are read to check.
+    const readable = !pin.el && !disputed && (structural || (past && pin.kind !== 'region' && !!pin.anchor?.head));
+    const hit = readable && still() ? await readSourcePlace(pin, still).catch(() => null) : null;
+    if (hit?.length && still()) {
+      showSource(hit);
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, patience));
+    if (lost && still() && (await showElement(still))) return true;
+    return pictured && !disputed && still() && (await showLikeness(still));
+  }
+  if (lost || pin.est) {
+    const hand = HAND_SCROLL_AT,
+      waiting = () => hand === HAND_SCROLL_AT && asked(),
+      after = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    let opened = false;
+    const opening = vectorSettled().then(() => {
+        opened = true;
+      }),
+      over = Promise.race([opening, after(PDF_WAIT_MS)]).then(() => false);
+    // An environment past its build is read from the source first, PDF or not.
+    const patience = past && structural && !pin.el && !disputed && pin.kind !== 'region' ? 0 : PDF_PATIENCE_MS;
+    await Promise.race([opening, after(patience)]);
+    if (!opened) {
+      const guess = showWithoutPdf(() => !opened && waiting(), PDF_PATIENCE_MS - patience);
+      const shown = await Promise.race([guess.then((found) => found || over), over]);
+      if (shown || !waiting()) return;
+      if (!opened) {
+        const unknown = sayUnknown();
+        const takeBack = () => {
+          if (unknown) endNotice(unknown, true);
+        };
+        void guess.then((found) => {
+          if (found) takeBack();
+        });
+        void opening.then(() => {
+          if (!VECTOR_PDF.doc || !waiting()) return;
+          takeBack();
+          void readPassage(pin, place);
+        });
+        return;
+      }
+    }
+    if (!waiting()) return;
+  }
+  const doc = VECTOR_PDF.doc;
+  const current = () => VECTOR_PDF.doc === doc && asked();
+  if (lost && ((await showElement(current)) || !current())) return;
   if (disputed) {
     await Promise.all([dragPage(disputed.page)?.ready, dragPage(pin.page)?.ready]);
     if (!current()) return;
     const hit = rowQuote(pin, disputed);
     if (hit) flashPassage(pin.id, hit, true, place);
-    else
-      lineNote(
-        translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
-        NOTICE_KIND.INFO,
-      );
+    else sayUnknown();
     return;
   }
-  const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
   let context = false;
-  const structural = sourceObject(pin);
   if (!pieces && pin.kind === 'region' && pin.est && quote) pieces = await locateReading(pin, quote);
   if (!pieces && !pin.el && (past || pin.est) && structural) {
     const hit = await readSourcePlace(pin, current).catch(() => null);
     if (!current()) return;
     if (hit?.length) {
-      flashPassage(pin.id, hit, false, place);
-      lineNote(
-        translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-        NOTICE_KIND.INFO,
-      );
+      showSource(hit);
       return;
     }
   }
@@ -33604,14 +33724,7 @@ async function readPassage(pin, place) {
       const nearby = await readSourcePlace(pin, current).catch(() => null);
       if (nearby?.length) {
         if (!current()) return;
-        // A line is context, not a replacement for a short selection.
-        const focus = nearby[0];
-        const [x, y, width, height] = focus.frac;
-        flashPassage(pin.id, [{ page: focus.page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
-        lineNote(
-          translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
-          NOTICE_KIND.INFO,
-        );
+        showSource(nearby);
         return;
       }
     }
@@ -33621,33 +33734,11 @@ async function readPassage(pin, place) {
     }
   }
   if (!current()) return;
-  if (!pieces && (lost || past || (pin.est && pin.kind === 'region'))) {
-    const visual = await readVisualRegion(pin, current).catch(() => null);
-    if (!current()) return;
-    if (visual) {
-      flashPassage(pin.id, [visual], false, place);
-      lineNote(translateTemplate('핀 #{id}의 이전 이미지와 비슷한 부분입니다.', { id: pin.id }), NOTICE_KIND.INFO);
-      return;
-    }
-  }
+  if (!pieces && pictured && ((await showLikeness(current)) || !current())) return;
   if (pieces && context)
     lineNote(translateTemplate('핀 #{id}의 원문을 바탕으로 추정한 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   if (pieces) flashPassage(pin.id, pieces, true, place);
-  else if ((lost || past || (pin.est && pin.kind === 'region')) && pin.page > 0 && META?.pages[pin.page - 1]) {
-    lineNote(
-      translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
-      NOTICE_KIND.INFO,
-      {
-        label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
-        fn: () => {
-          if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
-        },
-      },
-    );
-  } else if (!lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin))))
-    flashPassage(pin.id, pinPieces(pin), false, place);
-  else
-    lineNote(translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }), NOTICE_KIND.INFO);
+  else sayUnknown();
 }
 
 // [되살리기] (the Trash, a deleted pin's row, a background message): the pin is back as it was. Silent - its card is
@@ -36015,6 +36106,9 @@ function marks() {
     drawChips();
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
+  // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
+  // pins, and would put the light out as it comes on.
+  const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
@@ -36117,6 +36211,15 @@ function marks() {
     });
   markBadgeSides();
   drawChips();
+  // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
+  // for a pin that is gone.
+  for (const { passage, page } of lit)
+    if (
+      page?.isConnected &&
+      passage.getAttribute('data-build') === META?.pages_build &&
+      findAnyPin(Number(passage.getAttribute('data-pin')))
+    )
+      page.appendChild(passage);
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
 // releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the
