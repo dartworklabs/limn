@@ -113,9 +113,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     Order: locate the repo root (skipped:not_git) -> read HEAD -> fetch (error:fetch_failed|fetch_timeout) -> check the
     upstream (skipped:no_upstream) -> with main_only, check branch main tracking */main (skipped:not_main) -> check for
     a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged,
-    error:locked, error:merge_failed; refused_merge) -> read HEAD again. A git
-    call that times out or cannot start reads as that step failing. git runs with list arguments (no shell); nothing
-    from a request reaches them."""
+    error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
+    track, ignored or not. A git call that times out or cannot start reads as that step failing. git runs with list
+    arguments (no shell); nothing from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
@@ -138,7 +138,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         return PullFailed("status_failed", head)
     if is_dirty(porcelain):
         return PullSkipped("dirty", head)
-    rc, _, _ = git(["-C", root, "merge", "--ff-only", "@{u}"], root)
+    # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
+    rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root)
     if rc != 0:
         return refused_merge(git, root, rc, head)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
@@ -152,7 +153,7 @@ def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> Pull
     ancestor of the upstream) is skipped:diverged. Exit 0 means a fast-forward was possible, so something else stopped
     it: error:locked when git's index.lock was left where git keeps it (`rev-parse --git-path`, so a linked worktree's
     own lock is the one seen - a git killed while writing, another git at work), otherwise error:merge_failed (an
-    untracked file it would overwrite, no permission). An ancestry check that fails or cannot run is merge_failed too:
+    untracked or ignored file it would overwrite, no permission). An ancestry check that fails or cannot run is merge_failed too:
     divergence is said only when git said it."""
     if rc is None:
         return PullFailed("merge_timeout", head)
