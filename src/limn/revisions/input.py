@@ -78,6 +78,21 @@ def parse_revision_query(q: Query) -> RevisionQuery | InputRejected:
     return _with_base(commit, pin, query_first(q, "base"))
 
 
+class PinDiffQuery(NamedTuple):
+    """A source diff request that names a pin and leaves its commit to the pin's close reference."""
+
+    pin: int
+
+
+def parse_diff_query(q: Query) -> RevisionQuery | PinDiffQuery | InputRejected:
+    """GET /api/revision-diff: parse_revision_query, except that a pin with neither commit nor base in the query asks for
+    the commit the pin was closed with. An empty commit is still a bad one."""
+    if "commit" in q or "base" in q:
+        return parse_revision_query(q)
+    pin = parse_pin_param(query_first(q, "pin"))
+    return PinDiffQuery(pin) if isinstance(pin, int) else parse_revision_query(q)
+
+
 def parse_source_query(q: Query) -> RevisionQuery | InputRejected:
     """GET /api/revision-source: ?commit= (parse_commit) and the optional &base= (parse_base). It names no pin: the
     rendered compare marks a pin's blocks itself, from the pin's lines."""

@@ -1041,9 +1041,33 @@ function matchRevision(ref: unknown, rows: { id: string; subject?: string }[], r
   }
   return null;
 }
+// The commit the server finds for pin id's close reference (GET /api/revision-diff with the pin alone) and how ref names
+// it: a merge that brought the document a change is left out of the rows (api.md §핀 단위 변경 보기), so only the server
+// can tell a short hash or a number for it. Null when it finds none, cannot be asked, or answers for a reference that is
+// not ref (the pin was closed again meanwhile).
+async function referencedCommit(id: number, ref: unknown, doc: string | null) {
+  const text = String(ref || ''),
+    hashes: string[] = text.match(/\b[0-9a-f]{7,40}\b/g) || [],
+    number = /#\d+/.exec(text)?.[0];
+  if (!hashes.length && !number) return null;
+  try {
+    const { data } = await api('GET /api/revision-diff', {
+      query: withDocQuery('?pin=' + id, doc),
+      what: '변경 내용 읽기',
+      silent: true,
+      wait: 5000,
+    });
+    const commit = data.id,
+      hash = hashes.find((candidate) => commit.startsWith(candidate));
+    return hash ? { id: commit, via: 'sha', tok: hash } : number ? { id: commit, via: 'pr', tok: number } : null;
+  } catch (error) {
+    return null;
+  }
+}
 // A pin's commit: the one its close_ref names (matchRevision over the whole window - a hash not among the loaded rows
-// reads further pages until found or the window ends, as the server resolves it), else the most recent of the first
-// REVISION_RECENT rows that touched the pin's lines, else the newest.
+// reads further pages until found or the window ends, as the server resolves it; then referencedCommit, for a merge the
+// rows leave out - a number alone also matches rows, a hash in the reference comes before it), else the most recent of
+// the first REVISION_RECENT rows that touched the pin's lines, else the newest.
 async function pickRevisionFor(
   target: RevTarget,
   seq: number,
@@ -1060,6 +1084,8 @@ async function pickRevisionFor(
     if (!(await moreRows(docKey, 50))) break;
     match = matchRevision(target.ref, REVISION_VIEW.rows, REVISION_RECENT);
   }
+  if (!match || (match.via !== 'sha' && /\b[0-9a-f]{7,40}\b/.test(String(target.ref || ''))))
+    match = (await referencedCommit(target.id, target.ref, docKey)) || match;
   if (match) return match;
   const recent = REVISION_VIEW.rows.slice(0, REVISION_RECENT);
   if (!target.region && target.file) {
@@ -1330,6 +1356,7 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
 
 export {
   matchRevision,
+  referencedCommit,
   REVISION_RECENT,
   COMPARISON_SCOPE,
   loadRevisions,

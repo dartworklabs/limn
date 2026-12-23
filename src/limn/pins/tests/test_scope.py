@@ -27,7 +27,7 @@ from limn.pins.location.mapping import anchor_of
 from limn.pins.revision import revision_pin, valid_changes
 from limn.revisions import core as revisions, scope as scoping
 from limn.revisions.answer import SCOPE_REJECTIONS, scope_http_error
-from limn.revisions.core import matching_pin_changes
+from limn.revisions.core import matching_pin_changes, ref_commit
 
 from helpers import extract_js_fn, run_node
 from helpers_access import REPO_NEW as NEW, REPO_OLD as OLD
@@ -179,9 +179,9 @@ def anchored(lo, hi, text=OLD, **extra):
 
 def projected(record, rel="ms/main.tex", head="", revisions=()):
     """The pin-owned projection of record as attribution sees it for commit head: its recorded changes are only those
-    revisions counts on that commit (matching_pin_changes over the history rows `revisions`)."""
+    revisions counts on that commit (matching_pin_changes, its reference resolved over the rows `revisions`)."""
     pin = revision_pin(record, relative_path=rel)
-    return replace(pin, changes=tuple(matching_pin_changes(pin, head, revisions)))
+    return replace(pin, changes=tuple(matching_pin_changes(pin, head, ref_commit(pin.close_ref, revisions))))
 
 
 class BlockParsing(unittest.TestCase):

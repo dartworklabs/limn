@@ -5,14 +5,15 @@ import { pdoc, withDocQuery } from '../documents/state.ts';
 import { api } from '../platform/api.ts';
 import { translate } from '../platform/i18n.ts';
 import { html, setHtml } from '../platform/markup.ts';
-import { matchRevision, REVISION_RECENT } from '../revisions/flow.ts';
+import { matchRevision, referencedCommit, REVISION_RECENT } from '../revisions/flow.ts';
 import { CARD_CHANGES } from './state.ts';
 import { inlinePairs } from './rules-inline-change.ts';
 import { inlinePassages } from './view-inline-change.ts';
 
-/** A full hash needs only the scoped GET. Resolve a short reference within one history page, never by guessing
- * the latest commit. The dedicated comparison remains available for older or ambiguous references. */
-async function inlineCommit(ref: string, doc: string | null) {
+/** A full hash needs only the scoped GET. Resolve a short reference within one history page, or let the server name a
+ * commit that page does not hold (an older one, a merge the list leaves out), never by guessing the latest commit. The
+ * dedicated comparison remains available for ambiguous references. */
+async function inlineCommit(ref: string, doc: string | null, pinId: number) {
   const hashes = [...new Set(ref.match(/\b[0-9a-f]{7,40}\b/g))];
   const pulls = new Set(ref.match(/#\d+/g));
   if (hashes.length > 1 || pulls.size > 1 || (!hashes.length && !pulls.size)) return null;
@@ -23,8 +24,11 @@ async function inlineCommit(ref: string, doc: string | null) {
     wait: 5000,
   });
   const rows = result.data.revisions || [];
-  const match = matchRevision(ref, rows, REVISION_RECENT);
-  if (!match || (hashes.length && match.via !== 'sha')) return null;
+  let match = matchRevision(ref, rows, REVISION_RECENT);
+  if (!match || (hashes.length && match.via !== 'sha')) {
+    match = await referencedCommit(pinId, ref, doc);
+    return match && (!hashes.length || match.via === 'sha') ? match.id : null;
+  }
   const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
   return candidates.filter((row) => matchRevision(match.tok, [row], 1)).length === 1 ? match.id : null;
 }
@@ -50,7 +54,7 @@ function inlineEdits(answer: RevisionDiff, commit: string, pinId: number) {
 // A reading jump and the inline preview use the same commit and pin-scope checks.
 async function readPinEdit(pin: Pin, current: () => boolean) {
   const doc = pdoc(pin);
-  const commit = await inlineCommit(pin.close_ref || '', doc);
+  const commit = await inlineCommit(pin.close_ref || '', doc, pin.id);
   if (!current() || !commit) return null;
   const { data } = await api('GET /api/revision-diff', {
     query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + pin.id, doc),

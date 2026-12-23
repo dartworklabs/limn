@@ -143,6 +143,23 @@ class RevisionSource(AccessBase):
         self.assertEqual(code, 200, body)
         self.assertEqual(body["old"], body["new"])
 
+    def test_a_merge_the_list_leaves_out_has_its_first_parent_as_the_old_side(self):
+        """A branch merged while main left the file alone: the list names only its commit, the merge still has two sides."""
+        self.git("checkout", "--quiet", "-b", "topic")
+        self.md.write_text(PLAN.replace("# Plan", "# Plan, merged"), encoding="utf-8")
+        self.commit("topic", "plan.md")
+        self.git("checkout", "--quiet", "main")
+        self.git("merge", "--quiet", "--no-ff", "-m", "Merge pull request #5 from lab/topic", "topic")
+        merge = self.git("rev-parse", "HEAD")
+        rows = self.call("GET", "/api/revisions?doc=nt")[1]["revisions"]
+        self.assertNotIn(merge, [row["id"] for row in rows])
+        code, body = self.sides(merge)
+        self.assertEqual(code, 200, body)
+        self.assertEqual((body["id"], body["base"]), (merge, self.c["latex edit"]))
+        self.assertEqual((body["old"]["lines"][0], body["new"]["lines"][0]), ("# Plan", "# Plan, merged"))
+        code, body = self.sides(merge, base=self.c["initial"])  # a range's ends stay the list's
+        self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"))
+
     def test_only_commits_of_this_documents_window_are_read(self):
         """The LaTeX document's commit is not in the Markdown document's window; an unknown SHA-1 neither; a malformed
         commit or base is 400 bad_commit; a base after the head is the range's refusal."""

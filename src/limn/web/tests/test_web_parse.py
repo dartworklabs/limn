@@ -410,6 +410,10 @@ class Fields(unittest.TestCase):
         self.assertEqual(revision_input.parse_revision_query({"commit": [sha], "pin": ["12"]}), (sha, 12, None))
         self.assertEqual(revision_input.parse_revision_query({"commit": ["abc"], "pin": ["12"]}), bad_commit)
         self.assertEqual(revision_input.parse_revision_query({}), bad_commit)
+        self.assertEqual(revision_input.parse_diff_query({"pin": ["12"]}), revision_input.PinDiffQuery(12))
+        self.assertEqual(revision_input.parse_diff_query({"commit": [sha], "pin": ["12"]}), (sha, 12, None))
+        self.assertEqual(revision_input.parse_diff_query({"commit": [""], "pin": ["12"]}), bad_commit)
+        self.assertEqual(revision_input.parse_diff_query({}), bad_commit)
         self.assertEqual(
             revision_input.parse_revision_query({"pin": ["0"]}),
             InputRejected("pin 은 핀 번호(양의 정수)여야 합니다.", "bad_pin"),

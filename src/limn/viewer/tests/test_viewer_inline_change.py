@@ -26,27 +26,39 @@ class InlineChange(unittest.TestCase):
             rows = [{id: latest, subject: "First (#15)"}, {id: old, subject: "Second (#26)"}];
             const matches = [];
             async function check(...refs) {
-              for (const ref of refs) matches.push(await inlineCommit(ref, doc));
+              for (const ref of refs) matches.push(await inlineCommit(ref, doc, 7));
             }
             await check(old, "", "unknown", "#15 #26", latest + " " + old, "aaaaaaa bbbbbbb");
             const immediate = requests.length;
-            await check("PR #26 (bbbbbbb)", "#15", "#26 (ccccccc)");
+            await check("PR #26 (bbbbbbb)", "#15");
+            await check("#26 (ccccccc)");  // the server knows no such hash and falls back to the number: not its commit
+            named = "c".repeat(40);  // a merge the list leaves out
+            await check("#26 (ccccccc)", "#40");
             rows.push({id: "b".repeat(39) + "c", subject: "Another (#26)"});
             await check("bbbbbbb", "#26");
             console.log(JSON.stringify({matches, immediate, requests}));
             """,
             "inlineCommit",
             "matchRevision",
+            "referencedCommit",
             "withDocQuery",
             extra=js_const("REVISION_RECENT")
             + """
-            let rows; const requests = [];
-            async function api(route, options) { requests.push([route, options.query]); return {data:{revisions:rows}}; }
+            let rows, named = "b".repeat(40); const requests = [];
+            async function api(route, options) {
+              requests.push([route, options.query]);
+              return {data: route === "GET /api/revisions" ? {revisions:rows} : {id:named}};
+            }
             """,
         )
         self.assertEqual(result["immediate"], 0)
-        self.assertEqual(result["matches"], ["b" * 40, *([None] * 5), "b" * 40, "a" * 40, None, None, None])
-        self.assertEqual(result["requests"], [["GET /api/revisions", "?limit=50&doc=notes"]] * 5)
+        self.assertEqual(
+            result["matches"],
+            ["b" * 40, *([None] * 5), "b" * 40, "a" * 40, None, "c" * 40, "c" * 40, None, None],
+        )
+        page = ["GET /api/revisions", "?limit=50&doc=notes"]
+        asked = ["GET /api/revision-diff", "?pin=7&doc=notes"]
+        self.assertEqual(result["requests"], [page, page, *([page, asked] * 3), page, page])
 
     def test_each_changed_block_in_a_scoped_hunk_keeps_its_own_pair(self):
         result = self.evaluate(
@@ -229,6 +241,45 @@ class ScopedPassages(BrowserBase):
         status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", close))
         self.assertEqual(status, 200, body)
         return pin
+
+    def test_a_pin_closed_with_a_merge_shows_what_it_brought(self):
+        """The list leaves out a merge of a branch while main left the document alone. A pin closed with its short hash
+        still shows its change on the card, and the full comparison opens that merge, not the later commit beside it."""
+        git = self.git
+        git("init", "-q", "-b", "main")
+        text = self.main.read_text(encoding="utf-8").splitlines(keepends=True)
+        text[3] = "두 경로의 차이는 10%였다.\n"
+        self.main.write_text("".join(text), encoding="utf-8")
+        git("add", "main.tex")
+        git("commit", "-qm", "First version")
+        git("checkout", "-q", "-b", "topic")
+        text[3] = "두 경로의 차이는 12%였다.\n"
+        self.main.write_text("".join(text), encoding="utf-8")
+        git("commit", "-qam", "Update rate")
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--no-ff", "-m", "Merge pull request #42 from lab/topic", "topic")
+        merge = git("rev-parse", "HEAD")
+        text[5] = "A later edit beside the pin.\n"
+        self.main.write_text("".join(text), encoding="utf-8")
+        git("commit", "-qam", "Edit another line")
+        author = actor(ALICE)
+        ps.APP.people_directory.record(author)
+        place = {"file": str(self.main), "page": 1, "lo": 4, "hi": 4, "note": "Check rate"}
+        pin = add_pin({**place, "frac": [0.2, 0.22, 0.6, 0.04]}, author).record["id"]
+        close = {"ref": f"PR #42 ({merge[:7]})", "changes": [{"file": "main.tex", "lo": 4, "hi": 4}]}
+        status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", close))
+        self.assertEqual(status, 200, body)
+        page = self.open(0)
+        page.click(f'.mark-jump[data-id="{pin}"]', timeout=5000)
+        page.click(".mark-change", timeout=5000)
+        page.wait_for_selector(".review-change-detail", timeout=5000)
+        self.assertEqual(page.locator(".review-change-pair mark").all_text_contents(), ["10", "12"])
+        page.click(".review-change-detail")
+        page.wait_for_selector("#revision-diff .rd-add", timeout=10000)
+        self.assertIn("12%", page.locator("#revision-diff .rd-add").inner_text())
+        self.assertNotIn("A later edit", page.locator("#revision-diff").inner_text())
+        page.wait_for_function("!document.querySelector('#revision-pin').hidden", timeout=5000)
+        self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 0)  # no listed commit is painted for it
 
     def test_the_popover_shows_only_the_pins_own_edit(self):
         """[변경 보기] in a mark's note: the changed words of this pin's place alone, and the full comparison one press on."""

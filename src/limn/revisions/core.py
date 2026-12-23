@@ -733,7 +733,8 @@ def revision_window(
     """The document's history window - the one list every revision path reads: its repository, pathspec
     (revision_scope) and its REVISION_HISTORY_MAX most recent commits as history rows in ancestry order (_log_rows). The
     lists of GET /api/revisions are its first rows and its pages, a request may name only its commits (a range's base
-    also their first parents), and a pin's close_ref is resolved among its first REVISION_RECENT. No rows when git
+    also their first parents; one commit alone also a merge that brought them in, in_history), and a pin's close_ref is
+    resolved among them (referenced_commit). No rows when git
     cannot list them; NoHistory for a document without history (TooManyFiles for one with too many history files).
     windows, when given, keeps the rows per HEAD. apart are the files a LaTeX document's history leaves out
     (revision_scope)."""
@@ -746,6 +747,36 @@ def revision_window(
     if windows is not None:
         return repo, paths, windows.rows(repo, paths)
     return repo, paths, _log_rows(repo, paths, REVISION_HISTORY_MAX) or []
+
+
+def in_history(repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str) -> bool:
+    """Whether a request may read commit alone (a full SHA-1): a commit of the window rows, or a merge the list leaves
+    out that brought the document a change (merged_change)."""
+    return any(row["id"] == commit for row in rows) or merged_change(repo, paths, rows, commit)
+
+
+def merged_change(repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str) -> bool:
+    """Whether commit (a full SHA-1) is a merge that changed the document though rows do not hold it. `git log -- <paths>`
+    leaves out a merge whose files equal one parent's - every merged pull request whose document the main line did not
+    touch meanwhile - and lists the merged commits instead.
+
+    True only when all of these hold, so nothing outside the document's own history is read: commit has more than one
+    parent and is an ancestor of HEAD; no parent after the first lies on HEAD's first-parent line (a merge of the main
+    line into a topic branch brought the main line nothing); the files of paths differ from the first parent's; and the
+    commit that gave the document its content there is one of rows. False when git cannot tell."""
+    rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
+    parents = out.split()[1:]
+    if rc != 0 or len(parents) < 2 or not all(map(REVISION_ID_RE.fullmatch, parents)):
+        return False
+    if git(["merge-base", "--is-ancestor", commit, "HEAD"], repo)[0] != 0:
+        return False
+    rc, line, _ = git(["rev-list", "--first-parent", "HEAD"], repo)
+    if rc != 0 or not set(line.split()).isdisjoint(parents[1:]):
+        return False
+    if git(["diff", "--quiet", "--no-ext-diff", "--no-textconv", parents[0], commit, "--", *paths], repo)[0] != 1:
+        return False
+    rc, source, _ = git(["rev-list", "-1", commit, "--", *paths], repo)
+    return rc == 0 and any(row["id"] == source.strip() for row in rows)
 
 
 def history_page(rows: Sequence[Json], page: HistoryPage) -> Json | CommitNotRecent:
@@ -954,7 +985,7 @@ def revision_diff(
     comparison PDF; a root commit against nothing) (commit is a full SHA-1, checked by the request parser). With pin
     (v0.3), an additive `scope` says which of its hunks belong to that pin (scope_payload); the whole-commit `diff` is
     returned unchanged either way. With base (issue #188, never together with pin - the request parser refuses that),
-    the range's answer instead (range_diff). Only a commit in the document's history window is read. files are a
+    the range's answer instead (range_diff). Only a commit of the document's history (in_history) is read. files are a
     figure or Markdown document's history files, which scope both the list and the diff (revision_scope); None for a
     LaTeX document, whose list and diff leave out apart (revision_scope)."""
     if base is not None:
@@ -963,10 +994,9 @@ def revision_diff(
     if isinstance(window, NoHistory):
         return window
     repo, paths, rows = window
-    # Only read commits that appear in the current document's history. Never exposes arbitrary Git objects or another document's history.
-    if commit not in {row["id"] for row in rows}:
+    # Only read commits of the current document's history. Never exposes arbitrary Git objects or another document's history.
+    if not in_history(repo, paths, rows, commit):
         return CommitNotRecent()
-    revisions = rows  # a pin's close_ref: a hash anywhere in the window, a PR number in its first rows (_ref_commit)
     cmd = [
         "-C",
         str(repo),
@@ -988,7 +1018,7 @@ def revision_diff(
     if pin is not None:
         base = revision_first_parent(repo, commit)
         if base:
-            sc = revision_pin_scope(D, repo, paths, base, commit, pin, revisions, ctx)
+            sc = revision_pin_scope(D, repo, paths, base, commit, pin, rows, ctx)
         else:
             projection = ctx.pins(pin, D.key, lambda path: _repo_rel(D, repo, path))
             sc = PinNotInDoc() if projection is None else PinScope(projection.id, "commit", "none", 0, 0)
@@ -996,6 +1026,31 @@ def revision_diff(
             return sc
         out["scope"] = scope_payload(sc)
     return out
+
+
+def pin_diff(
+    D: RevisionDoc,
+    pin: int,
+    ctx: RevisionContext,
+    files: Sequence[Path] | None = None,
+    apart: Sequence[Path] = (),
+    image_window: ImageWindow | None = None,
+) -> Json | DiffRefusal | RangeRefusal:
+    """GET /api/revision-diff with pin and no commit: the pin-scoped diff (revision_diff) of the commit the pin's
+    close_ref names (referenced_commit) - its id says which. PinNotInDoc for a pin D does not have, CommitNotRecent when
+    the reference names no commit of the document's history. files, apart and image_window are revision_diff's."""
+    match revision_window(D, files, image_window or ctx.windows, apart):
+        case NoHistory() as missing:
+            return missing
+        case (repo, paths, rows):
+            pass
+    projection = ctx.pins(pin, D.key, lambda path: _repo_rel(D, repo, path))
+    if projection is None:
+        return PinNotInDoc()
+    commit = referenced_commit(repo, paths, rows, projection.close_ref)
+    if commit is None:
+        return CommitNotRecent()
+    return revision_diff(D, commit, pin, ctx, files, None, apart, image_window)
 
 
 def range_diff(
@@ -1190,7 +1245,7 @@ def _source_pair(
         if isinstance(window, NoHistory):
             return window
         repo, paths, rows = window
-        if commit not in {row["id"] for row in rows}:
+        if not in_history(repo, paths, rows, commit):
             return CommitNotRecent()
         old, tail = revision_first_parent(repo, commit), {}
     # Both sides are read at the very path the history window lists the commits of: the document's file as it was
@@ -1240,7 +1295,7 @@ def revision_sources(
     source diff compares - the commit's first parent (no side for a root commit) and the commit, or with base the range's
     old side (range_ends: base, or the merge base of a base on another line) and the commit - each side as _side_lines
     gives it ({lines, git_line_starts?}). The viewer draws both and marks the blocks that changed (docs/superpowers/specs/2026-11-05-markdown-rendered-
-    compare.md). Only a commit of the document's history window is read, and base under the range's rules, so no other
+    compare.md). Only a commit of the document's history (in_history) is read, and base under the range's rules, so no other
     object of the repository is named. Answers {id, base, merge_base?, path, old, new}: base the old side's SHA-1 (None
     for a root commit), path the file's repository-relative path as it was registered (the history window's own),
     old/new the sides (None: the file is not there - added or deleted by the commit, or a folder on its path is a
@@ -1268,32 +1323,68 @@ def revision_sources(
             }
 
 
-def matching_pin_changes(pin: PinProjection, head: str, revisions: Sequence[Record]) -> Sequence[PinChange]:
-    """The pin's recorded changes that count on commit head: all of them when its close_ref names head among
-    revisions (revision-owned Git/PR reference resolution, _ref_commit over the history window rows), else none - on
-    any other commit the pin's own range decides."""
-    return pin.changes if _ref_commit(pin.close_ref, revisions) == head else ()
+def matching_pin_changes(pin: PinProjection, head: str, named: str | None) -> Sequence[PinChange]:
+    """The pin's recorded changes that count on commit head: all of them when head is the commit its close_ref names
+    (named: referenced_commit), else none - on any other commit the pin's own range decides. Pure."""
+    return pin.changes if named == head else ()
 
 
 _REF_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.ASCII)
 _REF_PR_RE = re.compile(r"#(\d+)", re.ASCII)
 
 
-def _ref_commit(ref: object, revisions: Sequence[Record]) -> str | None:
+def ref_commit(ref: object, revisions: Sequence[Record]) -> str | None:
     """The commit a close reference names, among revisions (the history window rows, in their order): a 7-40 digit hash
     is looked for in every row, a PR number (`(#N)`, `pull request #N`, `#N` in the subject) only in the first
     REVISION_RECENT - a hash names one commit wherever it is, a #N deeper in the history is another PR's. The viewer's
-    matchRevision applies the same rule (tests compare the two)."""
+    matchRevision applies the same rule (tests compare the two). Pure."""
     text = ref if isinstance(ref, str) else ""
     for token in _REF_SHA_RE.findall(text):
         for revision in revisions:
             if str(revision["id"]).startswith(token):
                 return str(revision["id"])
-    for number in _REF_PR_RE.findall(text):
-        pattern = re.compile(r"\(#%s\)|pull request #%s\b|#%s\b" % (number, number, number), re.ASCII)
+    for pattern in _pull_patterns(text):
         for revision in revisions[:REVISION_RECENT]:
             if pattern.search(revision.get("subject") or ""):
                 return str(revision["id"])
+    return None
+
+
+def _pull_patterns(text: str) -> list[re.Pattern[str]]:
+    """What finds each pull request number of a close reference in a commit's subject, in the reference's order. Pure."""
+    return [
+        re.compile(r"\(#%s\)|pull request #%s\b|#%s\b" % (number, number, number), re.ASCII)
+        for number in (match[1] for match in _REF_PR_RE.finditer(text))
+    ]
+
+
+def referenced_commit(repo: Path, paths: Sequence[str], rows: Sequence[Json], ref: str | None) -> str | None:
+    """The commit a pin's close_ref names in the document's history, or None. A hash comes first: a window row's
+    (ref_commit's rule), else a merge the list leaves out (merged_change). Then a pull request number: among the first
+    REVISION_RECENT rows, else the newest such merge whose subject holds it and whose change is one of those rows'. git
+    runs only for a hash or number the rows do not answer."""
+    text = ref or ""
+    tokens = [match[0] for match in _REF_SHA_RE.finditer(text)]
+    if tokens:
+        found = ref_commit(" ".join(tokens), rows)
+        if found is not None:
+            return found
+        for token in tokens:
+            rc, out, _ = git(["rev-parse", "--verify", "--quiet", token + "^{commit}"], repo)
+            commit = out.strip()
+            # a branch named like the hash would answer for it: only an id that starts with the token is its commit
+            if rc == 0 and commit.startswith(token) and merged_change(repo, paths, rows, commit):
+                return commit
+    found = ref_commit(text, rows)
+    patterns = _pull_patterns(text)
+    if found is not None or not patterns:
+        return found
+    rc, out, _ = git(["log", "--merges", "--topo-order", "-%d" % REVISION_HISTORY_MAX, "--format=%H %s", "HEAD"], repo)
+    merges = [(commit, subject) for commit, _, subject in (line.partition(" ") for line in out.split("\n"))]
+    for pattern in patterns:
+        for commit, subject in merges if rc == 0 else []:
+            if pattern.search(subject) and merged_change(repo, paths, rows[:REVISION_RECENT], commit):
+                return commit
     return None
 
 
@@ -1417,12 +1508,12 @@ def revision_pin_scope(
     base: str,
     head: str,
     pid: int,
-    revisions: Sequence[Record],
+    rows: Sequence[Json],
     ctx: RevisionContext,
 ) -> PinScope | PinNotInDoc:
     """How pin pid of document D sees commit head (compared with its first parent base).
-    Revisions are the document's history window rows (revision_window); recorded changes count only on the commit the
-    pin's close_ref names. Their paths are placed by the pin-owned read view with the same rule as the pin's own file
+    rows are the document's history window (revision_window); recorded changes count only on the commit the pin's
+    close_ref names (referenced_commit). Their paths are placed by the pin-owned read view with the same rule as the pin's own file
     (issue #24) - so a moved or cloned checkout keeps the agent's lines - in the run's registered coordinates, and named
     in the repository lexically (_repo_rel), so a folder replaced by a symlink after startup changes neither the pin's
     file nor its recorded ranges; a path the rule cannot place is dropped and the pin's hunks are inferred as before.
@@ -1432,9 +1523,8 @@ def revision_pin_scope(
     projected = ctx.pins(pid, D.key, lambda path: _repo_rel(D, repo, path))
     if projected is None:
         return PinNotInDoc()
-    changes = [
-        RepoRange(change.file, change.lo, change.hi) for change in matching_pin_changes(projected, head, revisions)
-    ]
+    named = referenced_commit(repo, paths, rows, projected.close_ref) if projected.changes else None
+    changes = [RepoRange(change.file, change.lo, change.hi) for change in matching_pin_changes(projected, head, named)]
     # The path range is part of the question: a LaTeX document's range leaves out another document's main file only while
     # its build on screen does not read it (BuildQueries.history_apart), so the same commit can read other files later.
     key = (str(repo), base, head, json.dumps(list(paths)), _scope_facts(projected, changes))
@@ -1471,8 +1561,8 @@ def revision_spec(
     """What to compare. With pin (v0.3) the new side is old + only that pin's blocks - unless the pin owns the whole
     commit or none of it, in which case the spec (and its cache entry) is the whole-commit one. The cache identity of a
     scoped comparison is (commit, block set) - two pins with the same blocks share one PDF. With base (issue #188, never
-    with pin) the old side is the range's (range_spec). Refused for a commit not in the document's history window (as
-    before 0.3; a malformed one was refused by the request parser), a build root outside the repository, a first
+    with pin) the old side is the range's (range_spec). Refused for a commit not in the document's history (in_history;
+    a range's must be in the window itself; a malformed one was refused by the request parser), a build root outside the repository, a first
     commit, and a pin D does not have. A document not built from LaTeX source has no comparison PDF - a figure
     document's changes are its pages overlaid in the viewer - and is refused as a document without history is
     (CommitNotRecent), before any git call. The window is the document's history as GET /api/revisions lists it: without
@@ -1480,9 +1570,12 @@ def revision_spec(
     if not D.builds_from_source:
         return CommitNotRecent()
     window = revision_window(D, None, ctx.windows, apart)
-    if isinstance(window, NoHistory) or commit not in {r["id"] for r in window[2]}:
+    if isinstance(window, NoHistory):
         return CommitNotRecent()
-    repo, paths, revisions = window[0], tuple(window[1]), window[2]
+    repo, paths, rows = window[0], tuple(window[1]), window[2]
+    listed = any(row["id"] == commit for row in rows)
+    if not listed and (base is not None or not merged_change(repo, paths, rows, commit)):
+        return CommitNotRecent()
     try:
         source = D.registered_src.relative_to(repo).as_posix()
         main = D.registered_main.relative_to(D.registered_src)
@@ -1490,7 +1583,7 @@ def revision_spec(
     except ValueError:
         return NotInRepo()
     if base is not None:
-        return range_spec(repo, source, main, paths, window[2], commit, base, tree_source)
+        return range_spec(repo, source, main, paths, rows, commit, base, tree_source)
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     parents = out.strip().split()
     if rc != 0 or len(parents) < 2 or not REVISION_ID_RE.fullmatch(parents[1]):
@@ -1500,7 +1593,7 @@ def revision_spec(
     meta = None
     extra: list[Any] = []
     if pin is not None:
-        sc = revision_pin_scope(D, repo, paths, base, commit, pin, revisions, ctx)
+        sc = revision_pin_scope(D, repo, paths, base, commit, pin, rows, ctx)
         if isinstance(sc, PinNotInDoc):
             return sc
         meta = scope_meta(sc)
