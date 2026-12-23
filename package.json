@@ -21,12 +21,12 @@
     "@mermaid-js/mermaid-base": "13.0.0",
     "@mermaid-js/shared": "13.0.0",
     "esbuild": "0.28.2",
-    "eslint": "10.15.0",
-    "globals": "17.13.0",
-    "prettier": "3.10.1",
-    "rollup": "4.68.7",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.3",
+    "rollup": "4.71.1",
     "typescript": "6.0.3",
     "typescript-7": "npm:typescript@7.0.2",
-    "typescript-eslint": "8.73.0"
+    "typescript-eslint": "8.76.0"
   }
 }
