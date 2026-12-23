@@ -141,6 +141,11 @@ body.lay-narrow #sel-pop textarea{font-size:var(--text-xl)}
 #sel-pop[data-compact]{padding-block:var(--space-1)}
 #sel-pop[data-compact] .sp-head{flex:none}
 #sel-pop[data-compact] textarea{height:var(--hit);margin-block:var(--space-1)}
+/* Why the save failed, under the note: the title, then the reason. */
+#sel-pop .sp-err{flex:none;margin:0 0 var(--space-2);color:var(--destructive);font-size:var(--text-sm);line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+#sel-pop .sp-err[hidden]{display:none}
+#sel-pop .sp-err>*{display:block}
+#sel-pop .sp-err>b{font-weight:600}
 #sel-pop .sp-acts{display:flex;align-items:center;gap:var(--space-2)}
 #sel-pop .sp-acts .sp{flex:1}
 #sel-pop [data-act=pop-more]{margin-left:calc(-1 * var(--space-2) - 1px);color:var(--muted-foreground)}   /* its padding and 1px border */

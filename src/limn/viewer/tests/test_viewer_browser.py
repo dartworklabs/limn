@@ -1859,6 +1859,24 @@ class ViewerTrashControls(BrowserBase):
                     )
                     page.evaluate("document.getElementById('trash').close()")
 
+    def test_viewer_role_reads_an_open_pins_note_without_the_edit_action(self):
+        """The open card shows the note's words to a viewer; pressing them opens no edit card, as [수정] is not theirs."""
+        for device in DEVICES:
+            with self.subTest(device=device):
+                page = self.open(1, **DEVICES[device])
+                page.evaluate("setSide(true)")
+                card = page.locator("#pins .pin.card")
+                if card.locator(".b-fold").is_visible():  # the desktop's cards are always open
+                    card.locator(".b-fold").click()
+                note = card.locator(".note")
+                settle(page)
+                self.assertTrue(note.is_visible())
+                self.assertEqual(note.inner_text(), "남은 핀")
+                note.click()
+                settle(page)
+                self.assertFalse(page.evaluate("!!EDITOR.current"))
+                self.assertEqual(card.locator("[data-act=edit]:visible").count(), 0)
+
 
 # ---------------------------------------------------------------- the question nudge and the viewer role (v0.2.1 QA)
 

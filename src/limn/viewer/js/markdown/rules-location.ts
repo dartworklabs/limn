@@ -110,5 +110,62 @@ function locateSourceLines(pin: Pin, source: string[], index = sourceIndex(sourc
   return contextLine(lines, head);
 }
 
-export { locateSourceLines, sourceIndex };
+/** The first two places (their first lines) where lines of text stand in source, whole and together. */
+function placesOf(source: string[], text: string[]): number[] {
+  const places: number[] = [];
+  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
+    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
+  return places;
+}
+
+/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
+ * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
+ * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
+ * vouch for. */
+function linesWhere(source: string[], want: { lo: number; text: string }): { lo: number; hi: number } | null {
+  const text = String(want.text).split('\n'),
+    lineCount = text.length;
+  if (
+    want.lo >= 1 &&
+    want.lo - 1 + lineCount <= source.length &&
+    text.every((line, index) => source[want.lo - 1 + index] === line)
+  )
+    return { lo: want.lo, hi: want.lo + lineCount - 1 };
+  const [only, another] = placesOf(source, text);
+  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
+}
+
+/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
+function snippetLines(snippet: string | undefined): Map<number, string> {
+  const lines = new Map<number, string>();
+  for (const row of String(snippet || '').split('\n')) {
+    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
+    if (match) lines.set(Number(match[1]), match[2] || '');
+  }
+  return lines;
+}
+
+/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
+ * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
+ * where the same text stands more than once. Between the changes only text that stands once in both versions is known
+ * again: a line like 'enabled = true' that several sections write names none of them. */
+function carriedLines(before: string[], after: string[], first: number, last: number) {
+  if (first < 1 || last > before.length) return null;
+  const shift = after.length - before.length,
+    shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  const above = last <= top,
+    below = first > before.length - bottom;
+  if (above && (!below || shift === 0)) return { lo: first, hi: last };
+  if (below && !above) return { lo: first + shift, hi: last + shift };
+  const text = before.slice(first - 1, last),
+    [place, another] = placesOf(after, text);
+  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
+  return { lo: place, hi: place + last - first };
+}
+
+export { locateSourceLines, sourceIndex, linesWhere, snippetLines, carriedLines };
 export type { ReadingLines };

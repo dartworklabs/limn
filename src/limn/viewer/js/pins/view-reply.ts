@@ -7,6 +7,7 @@ import { mentionHints, mentionScan } from '../composer/input-mentions.ts';
 import { REQUEST_KIND, PIN_STATE, ROLE } from '../app/rules-tables.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { meLogin, peopleName, isHuman } from '../app/state-people.ts';
+import { forgetReply, releaseReply } from './state-unsent.ts';
 
 // Mirrors limn.pins.lifecycle.rules.reopens_on_reply(): an open pin never changes; an explicit override (true/false)
 // wins; otherwise a person's reply on a closed pin reopens it unless it tags a person or the pin is a question.
@@ -115,14 +116,21 @@ function renderReplyOutcome() {
   flipButton.setAttribute('aria-checked', String(!!replyBox.flip));
 }
 /**
- * Keep a nonblank reply's text and only the recipient hints its remaining tags carry.
+ * Keep a nonblank reply's text and only the recipient hints its remaining tags carry. The stored copy of one that could
+ * not be sent takes the text as it is now, and goes when the box is emptied.
  */
 function parkReply() {
   if (!REPLY) return;
-  const field = replyNote(REPLY);
-  if (field && field.value.trim())
-    REPLY_DRAFT.set('reply:' + REPLY.id, { text: field.value, mentions: mentionHints(field) });
-  else REPLY_DRAFT.delete('reply:' + REPLY.id);
+  const field = replyNote(REPLY),
+    { kept, flip } = REPLY;
+  if (field && field.value.trim()) {
+    const draft = { text: field.value, mentions: mentionHints(field) };
+    REPLY_DRAFT.set('reply:' + REPLY.id, { ...draft, kept });
+    releaseReply(kept, { ...draft, flip });
+  } else {
+    REPLY_DRAFT.delete('reply:' + REPLY.id);
+    forgetReply(kept);
+  }
   setReply(null);
 }
 

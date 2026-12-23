@@ -241,6 +241,7 @@ import { actOnReason, afterComposition } from './verdict/input-reason.ts';
 import { focusLine, holdReasonFocus, restoreReasonFocus } from './verdict/view-reason.ts';
 import { watchPanelNavigation, setBuildReadingPage, pageUnderReadingLine } from './verdict/view-panel.ts';
 import {
+  drawSaveFailure,
   drawSelectionPopover,
   handPopoverToComposer,
   resumePopoverNote,
@@ -287,6 +288,7 @@ import { renderReplyOutcome, replyNote } from './pins/view-reply.ts';
 import { reviewAt, openMarkReview, dismissMarkReview } from './pins/view-mark-review.ts';
 import { showInlineChange, toggleCardChange } from './pins/flow-inline-change.ts';
 import { closeReply, openReply, sendReply } from './pins/flow-reply.ts';
+import { offerUnsentReplies } from './pins/flow-unsent.ts';
 import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip } from './pins/flow-edit.ts';
 import { setComposerPins, setComposerQueue, setComposerVerdict, setPinFields } from './composer/state-seams.ts';
 import { setPinVerdicts } from './pins/state-seams.ts';
@@ -378,7 +380,7 @@ setNoticeFocus({
   focusLine,
   isReasonField,
 });
-setNoticeComposer({ saveButtonLabel });
+setNoticeComposer({ saveButtonLabel, drawSaveFailure });
 // The seams documents calls the features above it through (documents/state-seams.ts), registered the same way.
 setPageSurface({
   build: buildDoc,
@@ -1630,5 +1632,6 @@ async function boot() {
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
   if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
 boot();

@@ -202,6 +202,34 @@ class FrontendLogic(unittest.TestCase):
         )
         self.assertEqual(json.loads(run_node(js)), [[{"id": 1, "lo": 4, "hi": 9, "rel": "equal"}], [], []])
 
+    def test_a_pin_counted_in_another_version_is_not_compared(self):
+        """A selection's lines are of the version it was made in. The list may still be of the one before (pin 1) or
+        already of a later one (pin 2), whose numbers may be other text: neither pin is offered to append to, whatever was
+        announced before. A pin of the same version (3) or of none (4) is compared, and so is every pin for a selection
+        that names no version."""
+        js = "\n".join(
+            [
+                extract_js_fn("rangeRelation"),
+                extract_js_fn("pinState"),
+                extract_js_fn("overlapsFor"),
+                r"""
+            const PINS=[{id:1,file:'/a.tex',lo:4,hi:9,synced_at:8},{id:2,file:'/a.tex',lo:4,hi:9,synced_at:12},
+                        {id:3,file:'/a.tex',lo:4,hi:4,synced_at:10},{id:4,file:'/a.tex',lo:9,hi:11,synced_at:null}];
+            const said=[{id:1,lo:4,hi:9,rel:'equal'},{id:2,lo:4,hi:9,rel:'equal'}];
+            const selection=more=>({file:'/a.tex',lo:4,hi:9,overlaps:said,...more});
+            console.log(JSON.stringify([selection({src_mtime:10}),selection({})]
+              .map(s=>overlapsFor(s,PINS).map(o=>[o.id,o.rel]))));
+            """,
+            ]
+        )
+        self.assertEqual(
+            json.loads(run_node(js)),
+            [
+                [[3, "contains"], [4, "partial"]],
+                [[1, "equal"], [2, "equal"], [3, "contains"], [4, "partial"]],
+            ],
+        )
+
     def test_pick_overlap_priority_equal_inside_contains_partial(self):
         js = "\n".join(
             [
@@ -940,7 +968,7 @@ class FrontendVector(unittest.TestCase):
             loader,
         )
         self.assertIn("build=META.pages_build", body)
-        self.assertIn("await loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
+        self.assertIn("loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
         self.assertIn("doc.numPages!==pageCount", body)  # not used if the page count differs
         # close the old document after a rebuild. PDFDocumentProxy has no destroy (observed: 'old.destroy is not a function').
         self.assertIn("closeVectorDocument(old)", body)
@@ -955,7 +983,7 @@ class FrontendVector(unittest.TestCase):
         body = self.fn("openVectorDocument")
         i_if = body.index("if(!doc){")
         i_null = body.index("setVectorDocument(null)")
-        i_fetch = body.index("await loadPdfBuild(")
+        i_fetch = body.index("loadPdfBuild(")
         self.assertLess(i_if, i_null)
         self.assertLess(i_null, i_fetch)
         self.assertIn("if(previousDoc&&!isVectorCached(previousDoc))closeVectorDocument(previousDoc)", body)
@@ -1046,6 +1074,8 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
                 extract_js_fn("loadPdfBuild"),
+                "let VECTOR_OPENING=null;",
+                extract_js_fn("trackVectorOpening"),
                 extract_js_fn("openVectorDocument"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 r"""
@@ -1497,9 +1527,7 @@ class FrontendPanelWidthLogic(unittest.TestCase):
 
     def test_moving_a_pin_sends_the_text_it_moved_to(self):
         """[위치 다시 잡기] carries the new drag's words, as a new pin does; without them the pin lost its quote."""
-        self.assertIn(
-            sq("pdf_build:candidate.pdf_build||undefined,quote:candidate.quote,"), sq(extract_js_fn("applyRepick"))
-        )
+        self.assertIn(sq("quote:candidate.quote,"), sq(extract_js_fn("applyRepick")))
 
     def test_choosing_a_rung_takes_its_score(self):
         """The badge speaks for the lines chosen: a table's score does not stay on its \\end line, which holds none of the
@@ -1979,7 +2007,7 @@ class FrontendNotices(unittest.TestCase):
     def test_the_chip_takes_presses_and_touch_buttons_answer_44px(self):
         """A save's chip takes presses although its mark lets them through, and on touch every message button answers a
         44px hit from its ::after."""
-        chip = dict(self.rules(r"^:is\(\.mark,#sel-mode\)>\.nt-chip$")[0][1])
+        chip = dict(self.rules(r"^:is\(\.mark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
         self.assertEqual(chip["pointer-events"], "auto")
         coarse = self.css[self.css.index("@media (pointer:coarse){\n  .nt-acts button{") :]
         self.assertIn(
@@ -2449,8 +2477,9 @@ class FrontendHoverForMouse(unittest.TestCase):
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertIn(".ref-head:active{cursor:grabbing}", rules)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 5)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 6)
         self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
+        self.assertIn('#bar1 #btn-rebuild.btn-default:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn(':active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face', rules)
         self.assertIn(".pin .sg-diff:active{cursor:text}", rules)
@@ -4941,7 +4970,10 @@ class FrontendThread(unittest.TestCase):
         self.assertIn('id="c-kind"', HTML)
         send = extract_js_fn("sendReply")
         # one path; the server decides - and silent, as the reply box's own error line says a failed send (one alert)
-        self.assertIn(sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true})"), sq(send))
+        self.assertIn(
+            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,wait:API_WAIT.SAVE,})"),
+            sq(send),
+        )
         self.assertIn(
             sq("body.reopen=replyBox.toggle==='reopen'"), sq(send)
         )  # the one override: [상태 유지] / [다시 열기]
@@ -5128,7 +5160,9 @@ class FrontendReview(unittest.TestCase):
         self.assertIn('class="r-outcome"', body)
         self.assertIn('data-act="reply-flip"', body)
         self.assertIn(
-            sq("const replyBox={id,flip:false,toggle:null,el:createReplyBox(pin)};setReply(replyBox);"),
+            sq(
+                "const replyBox={id,flip:false,toggle:null,el:createReplyBox(pin),kept:draft?.kept};setReply(replyBox);"
+            ),
             sq(extract_js_fn("openReply")),
         )  # through app/state.ts's setter (ADR-0042 D1)
 
@@ -5164,6 +5198,105 @@ class FrontendChangeView(unittest.TestCase):
         self.assertEqual(
             out, [["f47c6bf", "sha"], ["2cb7240", "pr"], ["2cb7240", "pr"], ["1d422a6", "pr"], None, None, None]
         )
+
+    def picks(self, cases: list[dict]) -> list[dict]:
+        """What pickRevisionFor answers for each case, and the requests it sent. A case gives the close's ref, whether the
+        pin was closed again meanwhile (again), and the server's answer to a pin alone (named; missing: 400, as a server
+        that needs a commit beside the pin answers). Rows, newest first: a later edit of the pin's lines, a branch named
+        after #41, and #40's own merge."""
+        script = r"""
+        const later = "1".repeat(40), mention = "4".repeat(40), own = "5".repeat(40);
+        const rows = [{id: later, subject: "Edit the line again"},
+          {id: mention, subject: "Merge pull request #50 from lab/after-#41"},
+          {id: own, subject: "Merge pull request #40 from lab/topic"}];
+        const DOC = "main", REVISION_VIEW = {rows, seq: 1, more: false};
+        let asked, answers;
+        const revisionQuery = (query) => query;
+        async function api(route, options) {
+          const query = options.query || "";
+          asked.push(route.split(" ")[1] + query);
+          if (route === "GET /api/pins/{id}")
+            return {data: {pin: {id: 7, done_at: answers.again ? "10:00" : "09:00", close_ref: answers.ref}}};
+          if (query.startsWith("?commit="))
+            return {data: {id: later, diff: "diff --git a/main.tex b/main.tex\n@@ -4 +4 @@\n-old\n+new\n"}};
+          if (!answers.named) throw new Error("400");
+          return {data: {id: answers.named}};
+        }
+        (async () => {
+          const out = [];
+          for (answers of CASES) {
+            asked = [];
+            const shown = {id: 7, at: "09:00", event: undefined, ref: answers.ref};
+            const pick = await pickRevisionFor(
+              {id: 7, file: "/paper/main.tex", name: "main.tex", lo: 4, hi: 4, page: 1, region: false, ref: answers.ref, shown},
+              1, "main");
+            out.push({id: pick.id[0], via: pick.via, asked});
+          }
+          console.log(JSON.stringify(out));
+        })();
+        """
+        names = ("pickRevisionFor", "referencedCommit", "reviewClose", "sameReviewClose", "withDocQuery")
+        return self.run_js(
+            js_const("REVISION_RECENT")
+            + "\n"
+            + "\n".join(extract_js_fn(name) for name in names)
+            + script.replace("CASES", json.dumps(cases))
+        )
+
+    def picked(self, *cases: dict) -> list[tuple[str, str]]:
+        """The commit (its first digit) and the way pickRevisionFor found it, for each case."""
+        return [(pick["id"], pick["via"]) for pick in self.picks(list(cases))]
+
+    def test_a_listed_commit_a_close_names_is_never_asked_of_the_server(self):
+        """A hash in the list, or a number in the subject of its own merge there, names the commit alone."""
+        out = self.picks([{"ref": "4444444"}, {"ref": "PR #40 (4444444)"}, {"ref": "#40"}])
+        self.assertEqual([(pick["id"], pick["via"]) for pick in out], [("4", "sha"), ("4", "sha"), ("5", "pr")])
+        self.assertEqual([pick["asked"] for pick in out], [[], [], []])
+
+    def test_a_server_that_cannot_name_a_pins_commit_leaves_the_list_to_choose(self):
+        """An older server answers a pin alone with 400. The number's own row, else a row that mentions the number, else
+        the newest change of the pin's lines is opened, as that server's viewer did."""
+        self.assertEqual(
+            self.picked({"ref": "PR #40 (ccccccc)"}, {"ref": "#41"}, {"ref": "#42"}, {"ref": "ccccccc"}),
+            [("5", "pr"), ("4", "pr"), ("1", "lines"), ("1", "lines")],
+        )
+
+    def test_a_row_that_only_mentions_the_number_gives_way_to_the_servers_answer(self):
+        """A branch named after #41 holds the number in its merge's subject; #41's own merge is the pin's commit."""
+        self.assertEqual(self.picked({"ref": "#41", "named": "c" * 40}), [("c", "pr")])
+
+    def test_a_number_finds_the_commit_its_hash_does_not(self):
+        """A close names its pull request and a hash of the branch the list does not hold: the server's answer through
+        the number is the pin's commit. An answer the hash itself starts is found by the hash, and a reference without
+        a number takes no other commit."""
+        merge = "c" * 40
+        self.assertEqual(
+            self.picked(
+                {"ref": "PR #42 (eeeeeee)", "named": merge},
+                {"ref": "PR #40 (eeeeeee)", "named": merge},
+                {"ref": "PR #42 (ccccccc)", "named": merge},
+                {"ref": "eeeeeee", "named": merge},
+            ),
+            [("c", "pr"), ("c", "pr"), ("c", "sha"), ("1", "lines")],
+        )
+
+    def test_a_pin_closed_again_meanwhile_does_not_open_its_new_commit(self):
+        """The server answers for the close it holds now. When that is no longer the close this comparison was opened
+        for, a commit found through the number is not taken; one the shown hash starts still is."""
+        merge = "c" * 40
+        out = self.picks(
+            [
+                {"ref": "PR #42 (eeeeeee)", "named": merge, "again": True},
+                {"ref": "#42", "named": merge, "again": True},
+                {"ref": "#41", "named": merge, "again": True},
+                {"ref": "PR #42 (ccccccc)", "named": merge, "again": True},
+            ]
+        )
+        self.assertEqual(
+            [(pick["id"], pick["via"]) for pick in out], [("1", "lines"), ("1", "lines"), ("4", "pr"), ("c", "sha")]
+        )
+        # the close is read after the answer it must account for
+        self.assertEqual(out[0]["asked"][:2], ["/api/revision-diff?pin=7&doc=main", "/api/pins/{id}"])
 
     def test_pin_file_and_line_overlap(self):
         patch = (

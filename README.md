@@ -46,6 +46,10 @@ Install Limn on the computer that will serve the documents. It runs on macOS and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). A LaTeX manuscript also needs a TeX distribution and
 Poppler. [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
+Without TeX, [Docker](https://docs.docker.com/get-started/get-docker/) is enough: skip the TeX and Poppler steps below. When
+`limn serve` finds no `latexmk`, it runs TeX in a container. The first time it makes the image, which takes
+several minutes, longer on a slow connection, and about 1.3 GB of disk; later starts reuse it.
+
 ### macOS
 
 With [Homebrew](https://brew.sh), install uv and Poppler, then TeX.

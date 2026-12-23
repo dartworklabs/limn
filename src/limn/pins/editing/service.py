@@ -6,22 +6,25 @@ outcome value that the HTTP layer answers (limn.pins.editing.http).
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import TypeVar
 
 from limn.pins.context import Event, PinContext, load_pin, typed_actor
+from limn.pins.editing.moved_rules import AddOutcome, EditOutcome, MovedPin, moved_place
 from limn.pins.editing.rules import (
     AddRefusal,
     AddRequest,
     Anchoring,
     AskedVerdict,
-    EditRefusal,
     EditRequest,
     LinePlace,
     Located,
     PinEdited,
     PinReplayed,
     RegionPlace,
+    SourceChanged,
     SuggestFacts,
+    UnreadLoc,
     VerdictFacts,
     decide_edit,
     decide_new_suggestion,
@@ -33,9 +36,9 @@ from limn.pins.editing.rules import (
 )
 from limn.pins.editing.values import ASSIGNEE_AGENT, NOTE_MAX
 from limn.pins.idem import keyed_pin
-from limn.pins.location.lookup import PinLocation
+from limn.pins.location.lookup import PinLocation, followed_from
 from limn.pins.location.mapping import anchor_of, comment_marker
-from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, Record, Region, ReviewPin
+from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinNotFound, Record, Region, ReviewPin
 from limn.pins.retention import unexpired
 from limn.pins.store import pin_index
 from limn.pins.suggestion import Suggestion
@@ -44,20 +47,61 @@ from limn.platform.files import tex_lines
 from limn.runtime.documents import Doc, doc_by_key, document_authority_target
 from limn.security.access import PostAuthority, require_authority
 
+_SavedPin = TypeVar("_SavedPin", OpenPin, ReviewPin, DonePin)
+
 
 def located(loc: PinLocation | None) -> Located | None:
     """A pin location found on disk (PinContext.locate) as the value limn.pins.editing.rules records: absolute path and rel."""
     return None if loc is None else Located(str(loc.path), loc.rel)
 
 
-def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) -> OpenPin | PinReplayed | AddRefusal:
+def _on_lines_now(
+    ctx: PinContext, place: LinePlace, location: PinLocation | None, lines: Sequence[str], mtime: float
+) -> LinePlace | SourceChanged:
+    """place on the lines of its file as just read (lines, at mtime): as sent when it does not say which version its
+    numbers were counted in, or names this very one; else where the text they named is now
+    (limn.pins.editing.moved_rules.moved_place). SourceChanged when that text is gone, the version is not among the
+    run's copies (ctx.counted: never answered by this run, too many edits back, over the size it keeps), or the file is
+    no longer in the tree.
+
+    Two writes in one clock tick share an mtime, and the stamp then does not say which of the two texts was counted. The
+    lines just read are put among the copies to find that out: a version they give up is SourceChanged too."""
+    if place.counted_in is None:
+        return place
+    if location is None:
+        return SourceChanged()
+    path = str(location.source)
+    if place.counted_in == mtime:
+        ctx.counted.put(path, mtime, lines)
+        ambiguous = ctx.counted.given_up(path, mtime)
+        return SourceChanged() if ambiguous or place.hi > max(len(lines), 1) else place
+    counted = ctx.counted.get(path, place.counted_in)
+    return SourceChanged() if counted is None else moved_place(place, followed_from(counted, lines))
+
+
+def _saved(pin: _SavedPin, place: LinePlace | None, mtime: float) -> _SavedPin | MovedPin:
+    """pin as a save answers it: with the lines it was written on when its place was counted in another version of the
+    file than the one read at mtime (MovedPin), alone otherwise. place is the place it was written with, None for a
+    save that placed no lines."""
+    if place is None or place.counted_in is None or place.counted_in == mtime:
+        return pin
+    return MovedPin(pin, LineSpan(place.file, place.lo, place.hi))
+
+
+def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) -> AddOutcome:
     """Saves a new pin in document D from a parsed POST /api/pin body (limn.pins.editing.input.parse_add) -> the new open pin. A
     LaTeX document gets a line pin with its anchor (which skips the comment lines of the file's kind,
     comment_marker), the author and - since 0.3.2 (ADR-0006) - file_rel next to the absolute file; a view-only
     document gets a region pin, and so does a figure document for a region pick (a drag that found no lines). Queues
     mention/assigned notices and emits them after the write.
 
-    A request with a suggested edit is decided first (limn.pins.editing.rules.decide_new_suggestion): only a line pin
+    A line place that says which version of the file it was counted in (LinePlace.counted_in) is put on the lines read
+    here first (_on_lines_now), and everything below - the suggestion's base, the anchor, the record - is of those
+    lines. When its text cannot be found, the answer is SourceChanged and nothing is written: no id, no transaction,
+    not even a re-sync - unless the request's idempotency key is already held, which is answered as below. A pin put on
+    lines other than the version it was counted in is answered with them (MovedPin).
+
+    A request with a suggested edit is decided next (limn.pins.editing.rules.decide_new_suggestion): only a line pin
     of a document that takes suggestions (D.takes_suggestions: LaTeX, Markdown and text) takes one, within its limits, and
     its base must be what the pin's lines read in the same snapshot the anchor is taken from. A refusal is returned and nothing is written - no id is
     allocated and no transaction runs.
@@ -85,6 +129,17 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
     # Manuscript text is read before taking the pin lock, as it was for line pins before this shared transaction.
     location = ctx.locate({"file": place.file}) if isinstance(place, LinePlace) else None
     lines, mtime = location.source.snapshot_checked() if location is not None else ([], 0.0)
+    line_place = None
+    match place:
+        case LinePlace():
+            match _on_lines_now(ctx, place, location, lines, mtime):
+                case SourceChanged() as refusal:
+                    return _held_or(ctx, request.idem, refusal)
+                case LinePlace() as line_place:
+                    place = line_place
+                    request = replace(request, place=place)
+        case RegionPlace():
+            pass
     suggests = request.suggest is not None and request.verdict is None
     if suggests and request.idem is None:
         refused = _suggestion_refused(request, D, lines)
@@ -96,7 +151,7 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
     reads = None if request.verdict is None else _read_verdict(ctx, D, place, request.verdict, author)
     evs: list[Event | None] = []
 
-    def fn(pins: list[Pin]) -> tuple[OpenPin | PinReplayed | AddRefusal, bool]:
+    def fn(pins: list[Pin]) -> tuple[AddOutcome, bool]:
         """Decide a keyed request's suggestion and the verdict, if one was asked for, then allocate one id, build
         either location kind, and queue notices in the same transaction.
         The build on screen is read once: a pin without pdf_build records the build its whole figure was checked on
@@ -140,7 +195,7 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
         evs.append(ctx.make_event("mention", pin.record, actor, tags.notify, text=request.note))
         if request.assignee is not None and request.assignee != ASSIGNEE_AGENT:
             evs.append(ctx.make_event("assigned", pin.record, actor, [request.assignee], text=request.note))
-        return pin, True
+        return _saved(pin, line_place, mtime), True
 
     with ctx.store.lock:  # re-entrant: the key lookup and the transaction that creates the pin hold it together
         if request.idem is not None:
@@ -150,6 +205,16 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
         out = ctx.store.transact(fn)[1]
         ctx.emit_events(evs)
     return out
+
+
+def _held_or(ctx: PinContext, key: str | None, refusal: SourceChanged) -> PinReplayed | SourceChanged:
+    """refusal, unless the request's idempotency key is already held: a repeat of a save that landed is answered with
+    its pin whatever happened to the manuscript since. Reads the stored pins under the pin lock; writes nothing."""
+    if key is None:
+        return refusal
+    with ctx.store.lock:
+        held = _key_holder(ctx, ctx.store.read_pins()[0], key)
+    return refusal if held is None else PinReplayed(held)
 
 
 def _suggestion_refused(request: AddRequest, D: Doc, lines: Sequence[str]) -> AddRefusal | None:
@@ -215,7 +280,7 @@ def edit_pin(
     suggestions: bool = False,
     *,
     pages: bool = True,
-) -> OpenPin | ReviewPin | DonePin | EditRefusal | PinNotFound:
+) -> EditOutcome:
     """Edits pin pid's note, range, location and note-level fields in place; id/at/done never change.
 
     request is the parsed body with its loc already placed against the pin's own document (limn.pins.editing.input.parse_edit
@@ -232,13 +297,18 @@ def edit_pin(
     the pin's document takes suggested edits (Doc.takes_suggestions: LaTeX, Markdown and text), the only ones whose line
     pins take a suggestion. pages
     says the pin's document has pages (not Doc.renders_in_browser): on one without, the edit removes every page field
-    the record carries (limn.pins.editing.rules.evolve_edit). A failed checked anchor read propagates before
+    the record carries (limn.pins.editing.rules.evolve_edit).
+
+    A re-placement that says which version of the file its lines were counted in is put on the lines the file has under
+    the lock (_edit_on_lines_now), and that one read serves the suggestion's base and the anchor too. The rules answer
+    a closed or changed pin first and then SourceChanged, when its text cannot be found; a pin put on lines other than
+    the version they were counted in is answered with them (MovedPin). A failed checked anchor read propagates before
     saving the edit."""
     require_authority(actor, ctx.authority_scope, "edit", pid)
     clock = ctx.hm() if request.note_append is not None else ""
     evs: list[Event | None] = []
 
-    def fn(pins: list[Pin]) -> tuple[OpenPin | ReviewPin | DonePin | EditRefusal | PinNotFound, bool]:
+    def fn(pins: list[Pin]) -> tuple[EditOutcome, bool]:
         """The transact() step: decide the edit on pin pid and, if accepted, put the edited pin in its place and queue
         its notices."""
         found = load_pin(pins, pid)
@@ -247,19 +317,34 @@ def edit_pin(
         i, pin = found
         # ADR-0006: an edit records where the file is now
         where = None if region else ctx.locate(file_after(pin.record, request))
-        reads = request.sets_lines() or request.sets_suggestion()  # one read serves both checks
-        source = tex_lines(where.source) if where is not None and reads else None
-        count = len(source) if source is not None and request.sets_lines() else None
+        asked, counted, changed = _edit_on_lines_now(ctx, request, where)
+        reads = asked.sets_lines() or asked.sets_suggestion()  # one read serves both checks
+        if counted is not None:
+            source = counted.lines
+        else:
+            source = tex_lines(where.source) if where is not None and reads else None
+        count = len(source) if source is not None and asked.sets_lines() else None
         facts = (
-            SuggestFacts(suggestions, None if source is None else tuple(source)) if request.sets_suggestion() else None
+            SuggestFacts(suggestions, None if source is None else tuple(source)) if asked.sets_suggestion() else None
         )
-        event = decide_edit(pin, request, typed_actor(actor), ctx.now(), clock, count, NOTE_MAX, facts, pages=pages)
+        event = decide_edit(
+            pin,
+            asked,
+            typed_actor(actor),
+            ctx.now(),
+            clock,
+            count,
+            NOTE_MAX,
+            facts,
+            pages=pages,
+            source_changed=changed,
+        )
         if not isinstance(event, PinEdited):
             return event, False
         span = event.span()
         anchoring = None
         if span is not None and where is not None:
-            lines, mtime = where.source.snapshot_checked()
+            lines, mtime = where.source.snapshot_checked() if counted is None else (counted.lines, counted.mtime)
             anchoring = Anchoring(anchor_of(lines, *span, comment_marker(str(where.path))), mtime)
         tags = (
             None
@@ -281,12 +366,56 @@ def edit_pin(
             evs.append(ctx.make_event("mention", rec, actor, tags.notify, text=rec.get("note")))
         if assigns:
             evs.append(ctx.make_event("assigned", rec, actor, [request.assignee], text=rec.get("note")))
-        return edited, True
+        if counted is None:
+            return edited, True
+        return _saved_edit(edited, counted), True
 
     with ctx.store.lock:
         out = ctx.store.transact(fn)[1]
         ctx.emit_events(evs)
     return out
+
+
+@dataclass(frozen=True)
+class _CountedRead:
+    """The one read of a file that an edit re-placing a pin on counted lines (LinePlace.counted_in) is made against:
+    the lines and mtime of the file then, and the place the edit asks for on those lines."""
+
+    lines: Sequence[str]
+    mtime: float
+    place: LinePlace
+
+
+def _edit_on_lines_now(
+    ctx: PinContext, request: EditRequest, where: PinLocation | None
+) -> tuple[EditRequest, _CountedRead | None, SourceChanged | None]:
+    """request with its re-placement on the lines the file has now, the read that says so, and SourceChanged when
+    the re-placement's text cannot be found. (request, None, None), without a read, for an edit whose place does not
+    say which version it was counted in, or that has no line place. Called under the pin lock."""
+    place = request.place
+    match place:
+        case LinePlace():
+            if place.counted_in is None:
+                return request, None, None
+            lines, mtime = where.source.snapshot_checked() if where is not None else ([], 0.0)
+            match _on_lines_now(ctx, place, where, lines, mtime):
+                case SourceChanged() as refusal:
+                    return request, None, refusal
+                case LinePlace() as now:
+                    return replace(request, place=now), _CountedRead(lines, mtime, now), None
+        case RegionPlace() | UnreadLoc() | None:
+            return request, None, None
+
+
+def _saved_edit(pin: Pin, read: _CountedRead) -> Pin | MovedPin:
+    """An edited pin of any state as its answer (_saved), for an edit that placed counted lines."""
+    match pin:
+        case OpenPin():
+            return _saved(pin, read.place, read.mtime)
+        case ReviewPin():
+            return _saved(pin, read.place, read.mtime)
+        case DonePin():
+            return _saved(pin, read.place, read.mtime)
 
 
 def _with_edit(
@@ -360,9 +489,9 @@ class PinEditing:
 
     context: Callable[[], PinContext]
 
-    def add_pin(self, D: Doc, request: AddRequest, actor: PostAuthority) -> OpenPin | PinReplayed | AddRefusal:
+    def add_pin(self, D: Doc, request: AddRequest, actor: PostAuthority) -> AddOutcome:
         """Create one pin and emit notices after its transaction, answer the pin that already holds its idempotency
-        key, or return why its suggested edit or verdict is refused."""
+        key, or return why its lines, suggested edit or verdict are refused."""
         ctx = self.context()
         require_authority(actor, ctx.authority_scope, "add", document_authority_target(D))
         return add_pin(ctx, D, request, actor)
@@ -386,7 +515,7 @@ class PinEditing:
         suggestions: bool = False,
         *,
         pages: bool = True,
-    ) -> OpenPin | ReviewPin | DonePin | EditRefusal | PinNotFound:
+    ) -> EditOutcome:
         """Edit one pin under the store lock and emit accepted notices; suggestions: the pin's document takes suggested
         edits (Doc.takes_suggestions); pages: it has pages (not one the browser draws)."""
         ctx = self.context()

@@ -601,6 +601,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("shownBuild"),
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
+                extract_js_fn("sameVersion"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map();

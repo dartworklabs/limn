@@ -12,6 +12,7 @@ import {
   beginMarkdownDraw,
   setShownDocument,
   forgetSourceStamp,
+  recordDrawnSource,
   recordOversizeSource,
   recordMarkdownSource,
   clearMarkdownHeadings,
@@ -23,6 +24,7 @@ import { isMarkdownDoc, withDocQuery, isTextDoc } from '../documents/state.ts';
 import { waitLine, documentNotice, formatMebibytes, formatCount, lineView } from './view-source.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { api, isRefusal } from '../platform/api.ts';
+import { noticeFocus, noticeRefocus } from '../platform/notices.ts';
 import { MARKDOWN_LIMIT } from '../app/rules-tables.ts';
 import { textSurface, lineMarks } from './state-seams.ts';
 import { compareRedrawnSource, tintChangedLines } from '../documents/flow-updates.ts';
@@ -191,7 +193,9 @@ function showDocumentNode(node: HTMLElement) {
   const shown = isColumnShown(),
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
+  const focused = noticeFocus(); // on a save's undo: it goes with the column, and comes back to the new badge
   $('#doc').replaceChildren(node);
+  recordDrawnSource();
   preparePictures(node);
   prepareDiagrams(node);
   setShownDocument(DOC);
@@ -200,6 +204,7 @@ function showDocumentNode(node: HTMLElement) {
   if (COLUMN_OBSERVER) COLUMN_OBSERVER.observe(node);
   drawOutline();
   lineMarks().draw();
+  noticeRefocus(focused);
   relevelForLineView();
   markChosenLines(shownChoice());
   updateMarkdownStrip();

@@ -23,6 +23,7 @@ PURE_IMPORTS = {
     "collections",
     "dataclasses",
     "datetime",
+    "functools",
     "math",
     "re",
     "typing",
@@ -53,6 +54,7 @@ PURE_IMPORTS = {
 
 PURE_TEXT_IMPORTS = {
     "__future__",
+    "bisect",
     "collections.abc",
     "dataclasses",
     "typing",

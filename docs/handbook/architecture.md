@@ -6,6 +6,10 @@
 
 [ADR-0068](../adr/0068-typst-documents.md)에 따라 Typst 원고만 별도로 설치한 `limn-typst`를 실행한다. 서버의 Python 런타임은 표준 라이브러리만 쓴다. 도구 경로는 운영자 PATH로 정하며 셸이나 원고가 지정한 명령을 실행하지 않는다. 빌드가 복사한 파일만 Typst의 가상 프로젝트에 등록한다. 도구의 출력은 [빌드 검사](build-sync.md#typst-빌드)를 통과해야 한다. 파일 제한은 프로세스 격리를 대신하지 않으므로 신뢰하는 원고만 등록한다.
 
+## TeX 도구 경계
+
+LaTeX 도구는 PATH에서 이름으로 찾는다. PATH에 `latexmk`가 없고 Docker가 있으면 빌드 기능의 `start_tex`가 같은 이름의 명령을 PATH 앞에 두어 컨테이너로 넘긴다([ADR-0082](../adr/0082-tex-container.md) D1·D5). 엔진과 핀 코드는 도구가 어디서 도는지 묻지 않는다. Docker는 선택 사항이고 서버의 Python 런타임은 표준 라이브러리만 쓴다. 상세는 [build-sync.md](build-sync.md) §컨테이너의 TeX다.
+
 ## 한눈에 보는 흐름
 
 ```text

@@ -7,7 +7,9 @@ Run: uv run pytest -q src/limn/pins/editing/tests/test_figure_pins.py
 """
 
 import json
+import os
 import unittest
+from unittest import mock
 
 from limn.pins.editing.input import REGION_EDIT_REFUSAL
 from limn.pins.editing.location import (
@@ -20,11 +22,12 @@ from limn.pins.editing.location import (
     parse_region,
 )
 from limn.pins.element import EL_TEXT_MAX as MAP_MAX_TEXT, ElementImpl, PinElement
+from limn.pins.location import source as pick_source
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
 
-from helpers import Base, add_pin, edit_pin, edit_stored, fits, jreq, ps, record_of, req, split_resp
+from helpers import Base, add_pin, edit_pin, edit_stored, fits, jreq, pick, ps, record_of, req, split_resp
 from helpers_access import ALICE_ACTOR, BOB_ACTOR
 from helpers_figure import AUGUST_BOX, BUILD1, JULY_BOX, SCRIPT, b2_map, figure_doc, pin_from_pick, write_build
 
@@ -257,6 +260,23 @@ class FigurePins(Base):
             rec["anchor"], {"head": "step_089 = draw(89)", "tail": "step_095 = draw(95)", "head_off": 1, "tail_off": 0}
         )
         self.assertTrue(fits(rec))
+
+    def test_a_pick_is_saved_on_its_lines_when_the_script_grew_above_them(self):
+        """The pick's own answer lets the save follow the numbers it gave: three lines added at the top of the script
+        while the note is written, and the pin is on the lines of the cell that was picked."""
+        script = self.src / SCRIPT
+        with mock.patch.object(pick_source, "region_text", return_value=""):
+            x0, y0, x1, y1 = JULY_BOX
+            box = {"page": 1, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "pdf_build": BUILD1}
+            d = pick({"doc": "fig", **box}, doc=self.fig)
+        cell = script.read_text(encoding="utf-8").splitlines()[d["lo"] - 1 : d["hi"]]
+        script.write_text("# one\n# two\n# three\n" + script.read_text(encoding="utf-8"), encoding="utf-8")
+        os.utime(script, (d["src_mtime"] + 1, d["src_mtime"] + 1))
+        place = {key: d[key] for key in ("file", "lo", "hi", "raw_lo", "raw_hi", "kind", "el", "src_mtime")}
+        code, answer = self.post_pin({"doc": "fig", **place, "note": "n"})
+        self.assertEqual((code, answer.get("moved")), (200, {"lo": d["lo"] + 3, "hi": d["hi"] + 3}), answer)
+        now = script.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(now[answer["moved"]["lo"] - 1 : answer["moved"]["hi"]], cell)
 
     def test_a_region_pin_on_a_figure_carries_the_element(self):
         """An element drawn without code is pinned as a region with its el; no file, no lines."""

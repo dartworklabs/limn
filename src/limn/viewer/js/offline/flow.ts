@@ -35,6 +35,7 @@ import { VECTOR_PDF } from '../pdf/state-vector.ts';
 import { pageText } from '../pdf/flow.ts';
 import { kindFor, wireScope } from '../composer/view-levels.ts';
 import { figureFields } from '../pdf/view-figure.ts';
+import { linesWhere } from '../markdown/rules-location.ts';
 import { MARKDOWN_VIEW } from '../markdown/state.ts';
 import { lookupPinSave, savedPin } from '../composer/api-save.ts';
 import { renderComposer } from '../composer/flow-selection.ts';
@@ -1500,8 +1501,11 @@ async function offlineQueueSave(
   // A Markdown or text document has no page: its lines are the place, and the browser drew them from the source it
   // holds. The record keeps those lines' own text, so the send can tell whether they still read the same - and find
   // them again when lines were only added or removed above them.
-  const lined =
-    found && selection.page === undefined && MARKDOWN_VIEW.doc === (selection.doc || DOC) ? selection : null;
+  // Lines picked on a version of the source this tab has since replaced are not in it by those numbers any more.
+  const drawn =
+      found && selection.page === undefined && MARKDOWN_VIEW.doc === (selection.doc || DOC) ? selection : null,
+    replaced = !!drawn && drawn.src_mtime !== undefined && drawn.src_mtime !== MARKDOWN_VIEW.mtime,
+    lined = replaced ? null : drawn;
   const rec: Omit<QueuedPin, 'id'> = {
     v: 1,
     label: META ? META.label : '',
@@ -1539,10 +1543,14 @@ async function offlineQueueSave(
     // A line selection whose source this tab no longer holds: nothing to check it against later.
     bannerNote(
       NOTICE_HOST.COMPOSER,
-      translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
+      replaced
+        ? translateTemplate('{what} 실패', { what: translate('핀 저장') }) +
+            ' — ' +
+            translate('고른 뒤 원고가 바뀌었습니다. 자리를 다시 골라 주세요')
+        : translate('핀 저장 실패 — 이 문서의 원문을 다시 읽은 뒤 저장하세요'),
       NOTICE_KIND.ERR,
       null,
-      { save: true, source: 'offline-queue' },
+      { save: true, source: 'offline-queue', topic: replaced ? NOTICE_TOPIC.PICK : '' }, // another pick answers it
     );
     return false;
   }
@@ -1592,30 +1600,6 @@ function offlineKey() {
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
 }
-// Where the kept lines of a Markdown or text document stand in its source now, or null when they no longer do. The
-// same lines at the same numbers are that place. Else the one place in the source where those very lines stand
-// together - text was added or removed above them, the common change - is. Lines that changed, or that stand in two
-// places, have no place this can vouch for. Pure.
-/** @param lines the source now @param want the kept lines */
-function linesWhere(lines: string[], want: { lo: number; text: string }): { lo: number; hi: number } | null {
-  const text = String(want.text).split('\n'),
-    lineCount = text.length;
-  const same = (start: number) => {
-    for (let i = 0; i < lineCount; i++) if (lines[start - 1 + i] !== text[i]) return false;
-    return true;
-  };
-  if (want.lo >= 1 && want.lo - 1 + lineCount <= lines.length && same(want.lo))
-    return { lo: want.lo, hi: want.lo + lineCount - 1 };
-  let hit = 0,
-    count = 0;
-  for (let start = 1; start + lineCount - 1 <= lines.length; start++)
-    if (same(start)) {
-      count++;
-      hit = start;
-      if (count > 1) return null;
-    }
-  return count === 1 ? { lo: hit, hi: hit + lineCount - 1 } : null;
-}
 // Where a kept Markdown or text record's lines stand now (offlinePlaceLines), in the shape offlineBody takes.
 interface LinePlace {
   file?: string;
@@ -1627,6 +1611,7 @@ interface LinePlace {
   kind: string | null;
   scope?: string;
   quote: string;
+  src_mtime?: number;
   page?: undefined;
   frac?: undefined;
   pdf_build?: undefined;
@@ -1656,11 +1641,12 @@ async function offlinePlaceLines(rec: QueuedPin): Promise<LinePlace | 'net' | nu
     const status = isApiError(error) ? error.status : 0;
     return status >= 400 && status < 500 ? null : 'net';
   }
-  const lines =
+  const source =
     answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
-      ? answer.data.lines.map(String)
+      ? answer.data
       : null;
-  const at = lines ? linesWhere(lines, kept) : null;
+  const at = source ? linesWhere(source.lines.map(String), kept) : null,
+    src_mtime = source?.src_mtime; // the lines were found in this version, and may move again before the save
   if (!at) return null;
   return {
     file: kept.file,
@@ -1672,6 +1658,7 @@ async function offlinePlaceLines(rec: QueuedPin): Promise<LinePlace | 'net' | nu
     kind: kept.kind,
     scope: kept.scope || undefined,
     quote: rec.quote,
+    src_mtime,
   };
 }
 // The drag a record holds, in the PDF points pick reads: the box kept with it, or the one its page fractions and that
@@ -1728,6 +1715,7 @@ function offlineBody(rec: QueuedPin, place: OfflinePlace): Record<string, unknow
     note: rec.note,
     quote: place.quote || rec.quote || '',
     pdf_build: place.pdf_build || rec.build || undefined,
+    src_mtime: place.src_mtime,
     doc: rec.doc || undefined,
     kind_req: rec.kind_req,
     assignee: rec.assignee,

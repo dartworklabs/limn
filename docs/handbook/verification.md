@@ -20,6 +20,10 @@
 
 `cargo test --locked --manifest-path typst/Cargo.toml`로 조각 묶기를 검사한다. 같은 경로에 `cargo build --locked --manifest-path typst/Cargo.toml`로 도구를 만들고 `PATH="$PWD/typst/target/debug:$PATH" uv run pytest -q -rs src/limn/builds/tests/test_typst.py`를 실행한다. CI의 `typst` 작업은 Poppler와 도구를 모두 확인한다. 실제 PDF에서 독립적으로 얻은 좌표, 포함 파일, 제안 충돌, 이전 화면, 실패 후 복구를 검사한다. 같은 PATH에서 Chromium을 설치하고 `LIMN_TEST_REQUIRE_BROWSER=1 uv run pytest -q -rs src/limn/viewer/tests/test_typst_browser.py`를 실행하면 실제 PDF에서 드래그한 줄의 수정 제안이 새로고침 뒤에도 보이는지 검사한다.
 
+## 컨테이너의 TeX 확인
+
+`src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다. 다른 테스트가 띄운 서버는 Docker에 닿지 않는다. 루트 `conftest.py`가 `DOCKER_HOST`를 없는 주소로 두고, 실제 컨테이너 테스트만 원래 값을 되돌린다.
+
 ## 합격의 뜻
 
 Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이 아니다. 내부 구현 세부나 목(mock)을 어설프게 고정한 녹색 테스트는 거짓 경보(false alarm)를 숨길 수 있다. 테스트는 구조가 아니라 관찰 가능한 동작(Kent Beck's Test Desiderata, Khorikov의 리팩토링 내성)을 고정해야 하며, 순수 함수는 출력 기반으로, 도메인 불변식은 성질 기반(PBT; Hypothesis)으로, 그리고 테스트를 의도적으로 실패시켜 보지 않은 테스트(변이 테스트 / red 단계)는 신뢰하지 않는다([code-style-roadmap.md](code-style-roadmap.md) §R9).
@@ -132,7 +136,11 @@ CI는 Chromium에서 네트워크를 끄고 화면 그림이 있는 페이지를
 - 복사한 블록을 고쳐 쓰기
 - 한 번의 저장 안에서 블록을 복사하고 원본을 제자리에서 고치기(복사본이 저장 끝까지 남을 때)
 
-그 표시는 핀이 다시 제 글에 서거나 `lost` 가 되면 풀린다. 정답 비율의 하한과 재시작의 오답·틀린 lost 상한은 실측에 여유를 둔 값이다. 그래서 회귀가 그 경계를 넘으면 실패한다. 시드는 5000번부터라 기준값을 고른 시드와 겹치지 않는다. 한 코어로 약 6초다. [ADR-0064 D1–D6](../adr/0064-resync-follows-edits-by-line-diff.md#결정)
+그 표시는 핀이 다시 제 글에 서거나 `lost` 가 되면 풀린다. 정답 비율의 하한과 재시작의 오답·틀린 lost 상한은 실측에 여유를 둔 값이다. 그래서 회귀가 그 경계를 넘으면 실패한다. 시드는 5000번부터라 기준값을 고른 시드와 겹치지 않는다. 한 코어로 약 30초다. [ADR-0064 D1–D6](../adr/0064-resync-follows-edits-by-line-diff.md#결정)
+
+닮은 줄은 따로 잰다. 위의 생성 원고는 줄마다 낱말이 달라, 옆줄과 낱말이 절반 넘게 같은 표의 행이나 목록 항목을 만들지 않는다. 그래서 주어와 숫자만 다른 행 묶음을 만들고, 한 저장에 행 하나와 그 옆 행을 고친다. 행을 지우며 옆 행 고치기, 자리를 바꾸며 둘 다 고치기 등 일곱 가지다. 행마다의 핀과 이웃한 두 행의 핀 어느 것도 조용히 옆 행으로 가지 않아야 하고, 편집마다 정답 비율의 하한을 둔다.
+
+다시 계산한 표도 따로 잰다. 행 이름과 값 세 열만 다른 표(5·20·60행)에서 한 저장에 모든 행의 값을 새로 뽑는다. 이름은 셋 가운데 하나다. 행마다 다른 낱말, 모든 행이 함께 쓰는 낱말에 붙은 번호, 다른 행에도 있는 낱말 둘이다. 값은 소수, 열마다 가장 큰 값이 굵은 소수, 정수, 네 낱말 가운데 하나인 분류다. 새 값은 다른 행의 옛 값과 자주 겹치지만 행은 움직이지 않았으므로, 모든 핀이 제 행에 그대로 서야 한다. 같은 저장에서 행 하나를 지웠을 때와, 두 행이 가운데 행을 두고 자리를 바꾸며 값을 고쳤을 때는 어느 핀도 다른 행으로 가지 않아야 한다. 분류로 된 표에만 1.5%까지 둔다. 분류 셋을 모두 이웃의 것으로 뽑은 행은 글로 가를 수 없기 때문이다. [ADR-0083 D1–D3](../adr/0083-whose-rewording-a-line-is.md#결정)
 
 [pick 정확도 벤치](../../src/limn/pins/location/tests/test_pick_bench.py)는 `tex` 표식 시험이다. 번호 붙은 낱말로 만든 2단 논문을 시드로 생성해 Limn으로 빌드한다. 한 인쇄 줄에서 이웃한 두 낱말 150쌍을 좁은 드래그와 넓은 드래그로 고른다. 두 낱말은 원문에서 한 줄이나 이웃한 두 줄에 있다. 기본 범위는 300번 모두 두 낱말의 줄을 품어야 하고, 빗나가면 반드시 경고가 있어야 한다. 2단 쪽에서는 SyncTeX 원시 범위의 몇 %가 한 줄 어긋나고 기본 범위가 그것을 고친다. 그래서 원시 범위에는 하한(95%)만 둔다. 다른 TeX Live의 줄바꿈이 고르는 쌍을 바꾸므로 실측보다 낮게 둔다.
 

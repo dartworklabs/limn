@@ -45,6 +45,8 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "BuildMapCache",
         "PageFolderCache",
         "assemble_builds",
+        "TexContainers",
+        "start_tex",
         "CollaborationSubsystem",
         "assemble_collaboration",
         "DocumentsSubsystem",

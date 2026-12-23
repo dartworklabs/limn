@@ -1,7 +1,7 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 import { paintPassages, quotedPassage } from './view-passages.ts';
-import { locateSourceLines, sourceIndex, type ReadingLines } from './rules-location.ts';
-import { lineNote } from '../platform/notices.ts';
+import { carriedLines, locateSourceLines, sourceIndex, type ReadingLines } from './rules-location.ts';
+import { drawChips, lineNote, noticeFocus } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { revealDiagramSource } from './view-diagrams.ts';
 import { lineMarks } from './state-seams.ts';
@@ -23,22 +23,50 @@ let PENDING_PIN_JUMP: { id: number; doc: string | null; seq: number; change?: Re
 let readingJump = 0;
 // What the document marks as chosen: a re-place's candidate while there is one - the lines of the rung its banner names
 // (bannerCompare), as the PDF surface draws its box - else the composer's selection (null: nothing).
-function shownChoice(): { file?: string; lo?: number | null; hi?: number | null; kind?: string } | null {
+function shownChoice(): ShownChoice | null {
   const candidate = REPICK && REPICK.cand;
   if (!candidate) return COMPOSE.current;
   const level = levelOf(candidate, candidate.default_level) || candidate;
-  return { file: candidate.file, lo: level.lo, hi: level.hi, kind: candidate.kind };
+  const { file, kind, src_mtime } = candidate;
+  return { file, lo: level.lo, hi: level.hi, kind, src_mtime, of: candidate };
+}
+// Chosen lines, the version their numbers are counted in, and the pick they are a rung of when they are not the pick
+// itself.
+interface ShownChoice {
+  file?: string;
+  lo?: number | null;
+  hi?: number | null;
+  kind?: string;
+  pdf?: string;
+  src_mtime?: number;
+  of?: object;
+}
+// The whole source of the version each pick was made in, for as long as the pick is held.
+const chosenFrom = new WeakMap<object, string[]>();
+// The lines of the drawing the chosen ones stand on. They keep the numbers of the version they were chosen in, so on a
+// drawing of another version they are followed from that version's source (carriedLines). Null when that cannot tell -
+// the text was edited, a newer source is being drawn, or the page was loaded again since, so that the version's source
+// is gone - as the numbers alone would name other text.
+function chosenPlace(chosen: ShownChoice, first: number, last: number) {
+  if (chosen.src_mtime === undefined) return { lo: first, hi: last };
+  const pick = chosen.of || chosen,
+    isSettled = MARKDOWN_VIEW.drawn === MARKDOWN_VIEW.mtime; // else MARKDOWN_VIEW.lines are not the ones on screen
+  if (chosen.src_mtime === MARKDOWN_VIEW.drawn) {
+    if (isSettled) chosenFrom.set(pick, MARKDOWN_VIEW.lines);
+    return { lo: first, hi: last };
+  }
+  const before = chosenFrom.get(pick);
+  return before && isSettled ? carriedLines(before, MARKDOWN_VIEW.lines, first, last) : null;
 }
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
-function markChosenLines(
-  chosen: { file?: string; lo?: number | null; hi?: number | null; kind?: string; pdf?: string } | null,
-) {
+function markChosenLines(chosen: ShownChoice | null) {
   $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
   const low = chosen && chosen.lo,
     high = chosen && chosen.hi;
   let passage: Range | null = null;
   if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
-    const leaves = lineLeaves(low, high);
+    const place = chosenPlace(chosen, low, high);
+    const leaves = place ? lineLeaves(place.lo, place.hi) : [];
     const pick = COMPOSE.current;
     if (
       chosen === pick &&
@@ -71,6 +99,7 @@ function pinPassage(pin: Pin, leaves: HTMLElement[]) {
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
+  const focused = noticeFocus(); // on a save's undo: it leaves the page with its badge, and the focus with it
   column.querySelectorAll('.md-badges').forEach((element: Element) => element.remove());
   column.querySelectorAll('.md-pin').forEach((element: Element) => element.classList.remove('md-pin', 'rv', 'st'));
   const pins = PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC))
@@ -137,6 +166,7 @@ function drawPinMarks() {
   }
   paintPassages('limn-md-open', open);
   paintPassages('limn-md-review', review, 1);
+  drawChips(focused); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes

@@ -3,6 +3,7 @@
 // of a name - and so is the composer's assignee row: a draft restored at boot is read before the list arrives, when
 // none of its tags resolves yet.
 import {
+  META,
   BAND,
   DEFAULT_DOC,
   DOC,
@@ -213,6 +214,12 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
     renderOverlapBanner();
   } // if the list changes (someone else's save/completion), overlap is recomputed too
 }
+// What else looks at each snapshot once it is applied and drawn, registered by the module that needs it.
+const LIST_READERS: (() => void)[] = [];
+/** Run `read` after every applied snapshot, a stored one included. */
+function afterPins(read: () => void) {
+  LIST_READERS.push(read);
+}
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
 // stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
@@ -255,6 +262,7 @@ async function loadPins() {
   PINS_APPLIED_SEQ = seq;
   SERVER_ACTIVE_PIN_IDS = serverIds;
   applyPinLists(rows, dropped, lists);
+  LIST_READERS.forEach((read) => read());
   return true;
 }
 // Reads the list again for a caller that goes on to act on it as it stands (a pin link opening its card). Resolves true
@@ -628,9 +636,12 @@ function marks() {
   if (isMarkdownDoc()) {
     syncReviewRoute(null);
     drawPinMarks();
-    drawChips();
+    if (!$('#md')) drawChips(); // the source is still being read: an undo waits in the status line, not out of reach
     return;
   } // the Markdown surface marks its lines (markdown/view.ts)
+  // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
+  // pins, and would put the light out as it comes on.
+  const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
@@ -733,6 +744,15 @@ function marks() {
     });
   markBadgeSides();
   drawChips();
+  // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
+  // for a pin that is gone.
+  for (const { passage, page } of lit)
+    if (
+      page?.isConnected &&
+      passage.getAttribute('data-build') === META?.pages_build &&
+      findAnyPin(Number(passage.getAttribute('data-pin')))
+    )
+      page.appendChild(passage);
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
 // releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the
@@ -1105,6 +1125,7 @@ export {
   loadPins,
   loadPinsNow,
   loadServerPins,
+  afterPins,
   serverActivePinIds,
   serverPinsCurrent,
   marks,

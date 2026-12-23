@@ -437,16 +437,18 @@ class DrawingTheLines(unittest.TestCase):
         )
 
     def test_the_marks_come_after_the_outline_and_before_the_ladder(self):
+        """The focus on a message is read before the old column goes and given back once the marks are on the new one."""
         got = run_lines(
             r"""
             let DOC='a',SWITCHSEQ=1,COLUMN_OBSERVER=null;
-            const MARKDOWN_VIEW={want:null,shown:'a',spot:null};
+            const MARKDOWN_VIEW={want:null,shown:'a',spot:null}; function recordDrawnSource(){}
             const DOCROOT={replaceChildren(){LOG.push(['replace']);}}; function $(){return DOCROOT;}
             function isColumnShown(){return true;} function readingAnchor(){return null;}
             function prepareDiagrams(){} function preparePictures(){}
             function fitWideFormulas(){} function restoreReadingAnchor(){} function drawOutline(){LOG.push(['outline']);}
             function relevelForLineView(){LOG.push(['relevel']);} function markChosenLines(){} function shownChoice(){}
             function updateMarkdownStrip(){LOG.push(['strip']);} function readSpot(){} function tintChangedLines(){}
+            function noticeFocus(){LOG.push(['focus']); return 'undo';} function noticeRefocus(was){LOG.push(['refocus',was]);}
             """,
             "let PENDING_PIN_JUMP=null,PENDING_HEADING=null;",
             extract_js_fn("finishPendingPinJump"),
@@ -455,7 +457,9 @@ class DrawingTheLines(unittest.TestCase):
             extract_js_fn("showDocumentNode"),
             "showDocumentNode({dataset:{}}); console.log(JSON.stringify(LOG));",
         )
-        self.assertEqual(got, [["replace"], ["outline"], ["marks"], ["relevel"], ["strip"]])
+        self.assertEqual(
+            got, [["focus"], ["replace"], ["outline"], ["marks"], ["refocus", "undo"], ["relevel"], ["strip"]]
+        )
 
 
 if __name__ == "__main__":

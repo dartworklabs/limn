@@ -238,6 +238,7 @@ function focusLine(page){LOG.push(['focusLine',page]); return false;}
 function isReasonField(target){LOG.push(['isReasonField']); return false;}
 function searchToPage(){LOG.push(['searchToPage']);}
 function saveButtonLabel(){LOG.push(['saveButtonLabel']); return '다시 저장';}
+function drawSaveFailure(){LOG.push(['drawSaveFailure',[...NOTICES.values()].some(n=>n.save)]);}
 function setHtml(element,markup){LOG.push(['setHtml',String(markup)]);}
 let LINES_ON=true;
 """
@@ -299,6 +300,27 @@ class NoticeSeams(unittest.TestCase):
             "const line=lineNote('소식',NOTICE_KIND.INFO); LOG.push(['--']); endNotice(line,false);"
         )
         self.assertEqual(got["log"], [["dropBareDayLines"], ["draw"], ["--"], ["draw"]])
+
+    def test_a_failed_save_on_the_line_is_shown_by_the_note_while_it_stands(self):
+        """lineNote of a failed save tells the composer after the line is drawn, with the message there, and endNotice does
+        once it is gone. Another message tells it nothing."""
+        got = self.run_store(
+            "const n=lineNote('저장 실패',NOTICE_KIND.INFO,null,{save:true}); LOG.push(['--']); endNotice(n,true);"
+            "LOG.push(['--']); endNotice(lineNote('소식',NOTICE_KIND.INFO),true);"
+        )
+        self.assertEqual(
+            got["log"],
+            [
+                ["draw"],
+                ["drawSaveFailure", True],
+                ["--"],
+                ["draw"],
+                ["drawSaveFailure", False],
+                ["--"],
+                ["draw"],
+                ["draw"],
+            ],
+        )
 
     def test_stale_review_messages_read_the_review_pins(self):
         """dropStaleReview reads the review section's pins through the panel."""

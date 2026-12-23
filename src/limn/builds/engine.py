@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +18,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, TypeAlias
+from typing import Any, NamedTuple, TypeAlias
 
 from limn.builds import artifacts as build, built_source, holds, png, source_parse, typst_parse, warm
 from limn.builds.artifacts import (
@@ -46,6 +47,7 @@ from limn.platform.files import atomic_write
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
 from limn.platform.process import end_group
+from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
 
 # The --git-pull step of a LaTeX build (the sync capability's checkout, injected by the composition root): entering it
@@ -561,23 +563,35 @@ def _resolve_styles(D: BuildDoc, spelled: list[str], tracked: frozenset[str]) ->
     )
 
 
-def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None, *, legacy: bool = False) -> str:
-    """warm.cold_digest of the registered root and main, every latexmkrc latexmk may read (_rc_paths) by its bytes,
+class _ColdDigests(NamedTuple):
+    """The cold digest of one document as it is now, in each form a recipe may hold it."""
+
+    bound: str
+    """What a build records: the registration in the first half, how latexmk runs in the second."""
+    mixed: str
+    """Limn 0.4.84 to 0.5.1: the registration hashed together with everything else."""
+    pathless: str
+    """Before 0.4.84: no registration."""
+
+
+def _cold_digests(D: BuildDoc, styles: list[str], magic: int | None) -> _ColdDigests:
+    """warm.cold_digest of every latexmkrc latexmk may read (_rc_paths) by its bytes,
     with ENGINE_RC_FILE when a project rc has latexmk read them through it; latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
-    styles - side tools' style files - by their bytes inside the copy, their stat outside it. Only startup reads a
-    legacy recipe, which did not count the original paths: latexmk itself sees only the copy under the document key."""
+    styles - side tools' style files - by their bytes inside the copy, their stat outside it. latexmk itself sees only
+    the copy under the document key, so the registered root and main are bound to the digest (build.registration).
+    Only startup reads the two older forms."""
     chosen = _rc_paths(D)
     rc = [("%s=%s" % (role, f or "-"), _rc_token(f) if f else None) for role, f in chosen]
-    if not legacy:
-        rc.extend(((f"root={D.src}", None), (f"main={D.main}", None)))
+    paths: list[tuple[str, bytes | None]] = [(f"root={D.src}", None), (f"main={D.main}", None)]
+    run: list[tuple[str, bytes | None]] = []
     if dict(chosen).get("project") is not None:
-        rc.append(("engine=%s" % ENGINE_RC_FILE.name, _rc_token(ENGINE_RC_FILE)))
+        run.append(("engine=%s" % ENGINE_RC_FILE.name, _rc_token(ENGINE_RC_FILE)))
     # Switches other than the plain -pdf ones (latexmk_args: another engine, the -e code of a project rc) are part of
     # the recipe: latexmk's database does not track them, and it would find the targets other switches made up to date.
     # A manuscript built with -pdf leaves them out, so its digest stays what it was.
     args = latexmk_args(D, magic)
     if args != PLAIN_SWITCHES:
-        rc.append(("latexmk=%s" % json.dumps(list(args)), None))
+        run.append(("latexmk=%s" % json.dumps(list(args)), None))
     other_engine = magic not in (None, 1)
     texts = [t for t in (_read_text(f) for _role, f in chosen if f is not None) if t is not None]
     extra = warm.ENGINE_TOOL_VARS if other_engine or dict(chosen).get("project") is not None else ()
@@ -589,7 +603,17 @@ def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None, *, legacy: b
         tools.append(("%s=%s" % (var, real or "-"), _stat_token(real) if real else None))
     copy = os.path.normpath(D.build)
     style_tokens = [(f, _file_digest(Path(f)) if f.startswith(copy + os.sep) else _stat_token(f)) for f in styles]
-    return warm.cold_digest(rc, tools, style_tokens)
+    pathless = warm.cold_digest([*rc, *run], tools, style_tokens)
+    return _ColdDigests(
+        source_parse.bind_registration(build.registration(D), pathless),
+        warm.cold_digest([*rc, *paths, *run], tools, style_tokens),
+        pathless,
+    )
+
+
+def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None) -> str:
+    """The cold digest a build of D records and the next one compares (_cold_digests)."""
+    return _cold_digests(D, styles, magic).bound
 
 
 def _build_reads(D: BuildDoc, fls_text: str) -> warm.Reads:
@@ -686,57 +710,131 @@ def _stored_recipe(folder: Path) -> object:
         return None
 
 
-def _matches_registration(doc: Manuscript, pages: Path, state: Path) -> bool:
-    """Can startup reuse this publication for the registered source?
+@dataclass(frozen=True)
+class RegisteredPages:
+    """The published pages were made from the registered source, or there are none to judge: startup shows what there
+    is, and --no-build keeps it."""
 
-    A PDF watch signature can record a failed render. Only the published copy tells us which bytes made the
-    pages. Typst binds the entry point in the publication's own fingerprint, independent of any later failure.
-    For LaTeX, check the saved copy's recipe so an edit alone does not invalidate --no-build. An older recipe
-    without a registration still needs a successful last build with the current fingerprint."""
+    restated: str | None = None
+    """The digest to record for these pages when the one they hold does not name this registration (an older Limn's, or
+    the same PDF's under another path). Without it, the next change to the tools or the text would leave the pages
+    unattributed until a build succeeds."""
+
+
+@dataclass(frozen=True)
+class OutdatedPages:
+    """The published pages were made from the registered source, but something no watch would report changed while the
+    server was down: how latexmk runs (an rc file, a tool, a side tool's style), or the text of a Typst manuscript,
+    whose watch starts from what it finds. Startup shows them and builds, with --no-build too. An edited LaTeX text
+    alone is not this: --no-build leaves it to the person, who sees that the manuscript is newer."""
+
+
+@dataclass(frozen=True)
+class UnattributedPages:
+    """Nothing shows that the published pages were made from the registered source: startup withholds them."""
+
+
+StartupPages: TypeAlias = RegisteredPages | OutdatedPages | UnattributedPages
+
+
+def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
+    """Were the pages published in `pages` made from the source doc is registered with now?
+
+    Each build binds the registered root and main file to one digest it records (source_parse.bind_registration): a
+    LaTeX build to its recipe's cold digest, a Typst or view-only one to its src_hash in the history. So the answer
+    does not depend on what may change while the document stays the same - its text, a half-written PDF, the tools -
+    nor on a later failure. A digest recorded before that binding answers only when it can be matched whole: Typst's
+    and LaTeX's with nothing changed since, the oldest LaTeX recipe with the last successful build's text as well."""
+    history = build.load_builds(doc)
+    registered = build.registration(doc)
     if doc.view_only:
+        # Equal bytes are the same document wherever they lie, and all that a digest without a registration can prove.
+        if source_parse.published_for(history, pages.name, registered):
+            return RegisteredPages()
         digest = _file_digest(doc.main)
-        return digest is not None and digest == _file_digest(pages / doc.pdf_name)
+        if digest is None or digest != _file_digest(pages / doc.pdf_name):
+            return UnattributedPages()
+        return RegisteredPages(source_parse.bind_registration(registered, digest.hex()[:32]))
     main = doc.main_rel.as_posix()
     if doc.uses_typst:
-        return main in build.build_reads(doc, pages.name) and source_parse.publication_matches(
-            build.load_builds(doc), pages.name, build.doc_fingerprint(doc, state)
-        )
+        if main not in build.build_reads(doc, pages.name):
+            return UnattributedPages()
+        # One scan for both forms: an edit saved between two would be recorded as what the pages show. A build leaves
+        # out the names its helper cannot take (_typst_snapshot), so they are no edit here.
+        found = build.scan_sources(doc, doc.src, state, build.build_inputs(doc))
+        scan = {name: source for name, source in found.items() if typst_parse.valid_name(name)}
+        bound = build.fingerprint_of(scan, typst=doc)
+        if source_parse.publication_matches(history, pages.name, bound):
+            return RegisteredPages()
+        if source_parse.publication_matches(history, pages.name, build.mixed_typst_fingerprint(doc, scan)):
+            return RegisteredPages(bound)
+        return OutdatedPages() if source_parse.published_for(history, pages.name, registered) else UnattributedPages()
     stored = _stored_recipe(pages)
     if not source_parse.is_object(stored) or stored.get("main") != main:
-        return False
-    styles = warm.stored_styles(stored)
-    magic = magic_mode(doc)
-    if not warm.goes_cold(stored, _cold_digest(doc, styles, magic)):
-        return True
-    if warm.goes_cold(stored, _cold_digest(doc, styles, magic, legacy=True)):
-        return False
-    return warm.keeps_pages(build.load_builds(doc), pages.name, build.doc_fingerprint(doc, state))
+        return UnattributedPages()
+    cold = warm.stored_cold(stored)
+    now = _cold_digests(doc, warm.stored_styles(stored), magic_mode(doc))
+    if cold == now.bound:
+        return RegisteredPages()
+    if cold == now.mixed:
+        return RegisteredPages(now.bound)
+    if source_parse.names_registration(cold, registered):
+        return OutdatedPages()
+    if cold == now.pathless and warm.keeps_pages(history, pages.name, build.doc_fingerprint(doc, state)):
+        return RegisteredPages(now.bound)
+    return UnattributedPages()
+
+
+def restate_publication(doc: Manuscript, shown: StartupPages) -> None:
+    """Record the digest check_startup_publication proved for the pages on screen (RegisteredPages.restated) where a
+    build of doc records its own: the LaTeX recipe's cold digest in the page folder, any other document's src_hash in
+    the history. Call it once seed_builds has put the build in the history, which may have been lost. A failed write
+    only warns; the pages are shown either way."""
+    match shown:
+        case RegisteredPages(restated=str() as digest):
+            pages = build.published_pages(doc)
+        case RegisteredPages() | OutdatedPages() | UnattributedPages():
+            return
+    try:
+        if doc.view_only or doc.uses_typst:
+            build.restate_fingerprint(doc, pages.name, digest)
+            return
+        stored = _stored_recipe(pages)
+        if source_parse.is_object(stored):
+            atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, "cold": digest}, ensure_ascii=False))
+    except (OSError, ValueError) as e:  # ValueError: a name or a damaged field that UTF-8 cannot hold
+        print("warning: failed to restate the build on screen: %s" % e, file=sys.stderr)
 
 
 def check_startup_publication(
     doc: Manuscript, state: Path, *, figure_matches: Callable[[BuildDoc, Path], bool]
-) -> None:
-    """Before seeding history or starting a build, withhold a different registration's pages for this run.
+) -> StartupPages:
+    """Before seeding history or starting a build, withhold a different registration's pages for this run, and say
+    what the pages on screen are. The caller records what was proved (restate_publication).
 
     The figure importer checks its published map and PDF together. A failed replacement leaves the old
     publication intact for a restart with the old settings. The unversioned
     pages/ of an original single-document instance has no recipe and keeps its existing migration path."""
     pages = build.published_pages(doc)
     if not pages.is_dir() or (doc.legacy and pages.name == "pages"):
-        return
+        return RegisteredPages()
+    found: StartupPages = UnattributedPages()
     try:
-        if _signature(pages / doc.pdf_name) is not None and (
-            figure_matches(doc, pages) if doc.has_element_map else _matches_registration(doc, pages, state)
-        ):
-            return
+        if _signature(pages / doc.pdf_name) is not None:
+            if not doc.has_element_map:
+                found = _attribute_pages(doc, pages, state)
+            elif figure_matches(doc, pages):
+                found = RegisteredPages()
     except (OSError, ValueError):
         pass  # The old publication cannot be attributed to this registration.
-    # Normally the empty legacy path means "no pages". If a previous generation still occupies it, choose an
-    # unused name whose zero timestamp can never collide with a publication. No directory is created.
-    empty = doc.dir / "pages"
-    if empty.exists():
-        empty = doc.dir / _new_build_name(doc, "00000000000000")
-    doc.withheld_pages = (pages.name, empty)
+    if found == UnattributedPages():
+        # Normally the empty legacy path means "no pages". If a previous generation still occupies it, choose an
+        # unused name whose zero timestamp can never collide with a publication. No directory is created.
+        empty = doc.dir / "pages"
+        if empty.exists():
+            empty = doc.dir / _new_build_name(doc, "00000000000000")
+        doc.withheld_pages = (pages.name, empty)
+    return found
 
 
 def _signature(f: Path) -> tuple[int, int, int] | None:
@@ -984,10 +1082,7 @@ def _last_line(err: bytes) -> str:
 def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | None = None) -> int | str:
     """The number of pages pdfinfo reads in pdf, or why there is none (a detail for PagesNotRendered render)."""
     try:
-        if on_report is None:
-            r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, timeout=timeout, check=False)
-        else:
-            r = page_report(pdf, timeout)
+        r = run_tool(["pdfinfo", str(pdf)], timeout) if on_report is None else page_report(pdf, timeout)
     except FileNotFoundError:
         return "pdfinfo not found"
     except subprocess.TimeoutExpired:
@@ -1009,12 +1104,7 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float) -> st
     if left <= 0:
         return "page %d: no time left" % page
     try:
-        r = subprocess.run(
-            ["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", str(pdf)],
-            capture_output=True,
-            timeout=left,
-            check=False,
-        )
+        r = run_tool(["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", str(pdf)], left)
     except FileNotFoundError:
         return "pdftoppm not found"
     except subprocess.TimeoutExpired:
@@ -1262,9 +1352,9 @@ def render_pdf_doc(D: BuildDoc, cfg: BuildConfig) -> BuildOk | BuildFailed | Bui
     snapshot: _PdfSnapshot | None = None
 
     def captured(value: _PdfSnapshot) -> None:
-        """Retain only facts from the PDF copy this render actually captured."""
+        """Retain only facts from the PDF copy this render actually captured, its fingerprint bound to D's registration."""
         nonlocal snapshot
-        snapshot = value
+        snapshot = _PdfSnapshot(source_parse.bind_registration(build.registration(D), value.src_hash), value.signature)
 
     newdir = render_pages(D, D.main, [], cfg.dpi, on_snapshot=captured)
     src_hash = None if snapshot is None else snapshot.src_hash

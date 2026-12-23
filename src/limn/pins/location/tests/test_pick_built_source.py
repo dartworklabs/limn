@@ -53,13 +53,35 @@ class PickAfterAnEdit(Base):
         self.assertIn(old, text)
         self.main.write_text(text.replace(old, new, 1), encoding="utf-8")
 
-    def pick(self, lo, hi, text=""):
+    def pick(self, lo, hi, text="", named=(), blank=None, words=None, turned=None):
         """pick for a box on page 1 of the build on screen, SyncTeX answering lines lo..hi of the build copy's main.tex
-        and pdftotext printing text ("" - a region whose words decide nothing, so SyncTeX's range is the answer)."""
+        and pdftotext printing text ("" - a region whose words decide nothing, so SyncTeX's range is the answer). named
+        is the (file, line) SyncTeX answers at each of the box's points, 1 pt apart from (10, 20) to the right, its first
+        the answer at a word's middle too, and blank its line in main.tex for a blank place. words are the words printed on the page, or a function that reads them;
+        by default one covers the box. turned is how the page is shown turned, which moves the points as by_synctex
+        moves them."""
         request = location_input.PickRequest(self.pages, 1, (10.0, 20.0, 150.0, 60.0), (600.0, 800.0), None)
+
+        def by_synctex(pdf, page, x0, y0, x1, y1, turned, answers):
+            """SyncTeX's range, and its answers point by point where the caller keeps them."""
+            x0, y0, *_ = turned.source_rect(x0, y0, x1, y1) if turned else (x0, y0)
+            for k, (name, line) in enumerate(named):
+                answers[x0 + k, y0] = (str(self.D.build / name), line)
+            return str(self.D.build / "main.tex"), lo, hi
+
+        def synctex_edit(pdf, page, x, y):
+            """SyncTeX's answer at the page's corner, or at the middle of a word."""
+            name, line = ("main.tex", blank) if (x, y) == (0, 0) or not named else named[0]
+            return line and (str(self.D.build / name), line)
+
+        everywhere = [pick_source.PageWord(0, 0, 600, 80, "")]
+        printed = words if callable(words) else lambda pdf, page: words or everywhere
         with (
-            mock.patch.object(pick_source, "by_synctex", return_value=(str(self.D.build / "main.tex"), lo, hi)),
+            mock.patch.object(pick_source, "by_synctex", side_effect=by_synctex),
+            mock.patch.object(pick_source, "synctex_edit", side_effect=synctex_edit),
             mock.patch.object(pick_source, "region_text", return_value=text),
+            mock.patch.object(pick_source, "rendered_turn", return_value=turned),
+            mock.patch.object(pick_source.PageWordsCache, "read", side_effect=printed),
         ):
             return pick_resolve.pick(self.D, request, ps.APP.location_service.context())
 
@@ -90,6 +112,22 @@ class PickAfterAnEdit(Base):
         self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.raw_hi), ("synctex", 5, 6))
         self.assertEqual(self.lines_of(got), BODY)
 
+    def test_the_answer_names_the_version_it_was_counted_in_and_the_run_keeps_its_lines(self):
+        """src_mtime is the manuscript's as the pick read it - not the build's - and is the last field of the answer;
+        the lines kept under it are the ones the numbers were counted in, after another edit too."""
+        self.keep_built_source()
+        self.edit("\\section{Intro}\n", ADDED)
+        mtime, lines = self.main.stat().st_mtime, self.main.read_text(encoding="utf-8").splitlines()
+        got = self.pick(8, 9)
+        self.edit("\\section{Intro}\n", ADDED)
+        os.utime(self.main, (mtime + 5, mtime + 5))
+        self.assertEqual(got.src_mtime, mtime)
+        answer = location_http.pick_answer(got)
+        self.assertEqual((list(answer)[-1], answer["src_mtime"]), ("src_mtime", mtime))
+        kept = ps.APP.location_service.context().counted.get(str(self.main), mtime)
+        self.assertEqual(list(kept), lines)
+        self.assertEqual(list(kept)[got.traced.raw_lo - 1 : got.traced.raw_hi], BODY)
+
     def test_an_unchanged_file_under_a_newer_manuscript_is_answered_without_the_stale_sentence(self):
         """The manuscript's clock is newer than the build and this file is as the build read it: the lines are the
         build's own, so nothing asks for a rebuild."""
@@ -109,6 +147,113 @@ class PickAfterAnEdit(Base):
         self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (13, 13))
         self.assertEqual(self.lines_of(got), BODY[:1])
         self.assertEqual(location_http.pick_answer(got)["warn"], STALE)
+
+    def test_a_box_that_prints_only_a_table_stays_on_it_after_lines_were_added_above(self):
+        """SyncTeX names the table's \\end line for all the box prints and the paragraph below it for the box's edge: the
+        answer is the table, where it stands now. A line it names in another file is none of this file's. With a point
+        in the paragraph too, or with no points, the range's words decide, which leaves the paragraph."""
+        self.keep_built_source()
+        self.edit("\\section{Intro}\n", ADDED)
+        for named in ([("main.tex", 15)], [("main.tex", 15), ("other.tex", 17)]):
+            got = self.pick(15, 17, named=named)
+            self.assertEqual(self.lines_of(got), ["\\end{tabular}"])
+            self.assertEqual((got.traced.lo, got.traced.hi), (17, 21))
+        for named in ([("main.tex", 15), ("main.tex", 17)], []):
+            self.assertEqual(self.lines_of(self.pick(15, 17, named=named)), ["After table epsilonunique."])
+
+    def test_the_white_space_beside_what_the_box_prints_says_nothing(self):
+        """SyncTeX names the white space next to a table's last word by the paragraph below it: only the points level
+        with the words the box holds, and between them, tell, so the box stays on the table. With a word printed there
+        as well, the box prints the paragraph too."""
+        self.keep_built_source()
+        points = [("main.tex", 15)] * 3 + [("main.tex", 17)] * 5
+        word = pick_source.PageWord(9.0, 18.0, 12.5, 28.0, "x")
+        for other in (
+            pick_source.PageWord(14.0, 30.0, 40.0, 40.0, "y"),
+            pick_source.PageWord(151.0, 18.0, 170.0, 28.0, "z"),
+        ):
+            got = self.pick(15, 17, named=points, words=[word, other])
+            self.assertEqual((got.traced.lo, got.traced.hi), (12, 16))
+        beside = pick_source.PageWord(14.0, 18.0, 40.0, 28.0, "y")
+        got = self.pick(15, 17, named=points, words=[word, beside])
+        self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
+
+    def test_a_word_beside_the_table_is_told_by_the_lines_the_build_read(self):
+        """The last word of a box, out of reach of its points, is asked for on its own. When SyncTeX names the table for
+        it too, the box is on the table; when it names the paragraph, the box prints that as well. The line it names is
+        read from the build's lines: in the manuscript as it stands now that number is the \\begin line of the table,
+        which would say nothing."""
+        self.keep_built_source()
+        self.edit("\\section{Intro}\n", ADDED)
+        words = [pick_source.PageWord(10.5, 18.0, 13.5, 28.0, "x"), pick_source.PageWord(130, 18.0, 140, 28.0, "y")]
+        table = [("main.tex", 15)] * 3
+        got = self.pick(15, 17, named=[("main.tex", 15), *table], words=words)
+        self.assertEqual((got.traced.lo, got.traced.hi), (17, 21))
+        got = self.pick(15, 17, named=[("main.tex", 17), *table], words=words)
+        self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
+
+    def test_the_words_of_a_page_shown_turned_are_level_where_its_points_are(self):
+        """On a page shown turned a quarter the points run down the page along a line of text: the box is on the table
+        while a word of that line covers only the points SyncTeX names the table for, and not once the next word covers
+        the rest."""
+        self.keep_built_source()
+        points = [("main.tex", 15)] * 3 + [("main.tex", 17)] * 5
+        turned = pick_source.TurnedPage(pick_source.PageFrame(800.0, 600.0, 90))
+        word, beside = pick_source.PageWord(135, 19, 155, 22.5, "x"), pick_source.PageWord(135, 24, 155, 50, "y")
+        got = self.pick(15, 17, named=points, words=[word], turned=turned)
+        self.assertEqual((got.traced.lo, got.traced.hi), (12, 16))
+        got = self.pick(15, 17, named=points, words=[word, beside], turned=turned)
+        self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
+
+    def test_the_blank_places_of_the_page_say_nothing(self):
+        """SyncTeX names a page's blank places by the line that put the page out. When that is the paragraph below a
+        table, a box around the table with points there stays on the table. When it is the table's own \\end line, that
+        line does not say that the box is on the table."""
+        self.keep_built_source()
+        got = self.pick(15, 17, named=[("main.tex", 15), ("main.tex", 17)], blank=17)
+        self.assertEqual((got.traced.lo, got.traced.hi), (12, 16))
+        got = self.pick(15, 17, named=[("main.tex", 15)], blank=15)
+        self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
+
+    def test_a_range_that_ends_no_display_or_table_starts_no_tool_more(self):
+        """The page's words are read, and SyncTeX asked again, only for a box whose range in the build holds the \\end line
+        of a display or a table."""
+        self.keep_built_source()
+        asked: list[object] = []
+
+        def words(*args):
+            """pdftotext's run for the words of the page."""
+            asked.append(args)
+            return []
+
+        self.pick(8, 14, named=[("main.tex", 9)], words=words)
+        self.assertEqual(asked, [])
+        self.pick(9, 15, named=[("main.tex", 9)], words=words)
+        self.assertEqual(len(asked), 1)
+
+    def test_a_file_saved_while_the_points_are_asked_is_weighed_as_saved(self):
+        """What the box's points are on is asked before the file's lines are read, as its text is: a manuscript saved
+        while pdftotext reads the page's words is weighed as saved."""
+        phrase = "zygomorphic quartzite lanterns"
+
+        def saved(*_args):
+            """pdftotext's run, during which the file is saved with one more line holding phrase."""
+            self.main.write_text(self.main.read_text(encoding="utf-8") + phrase + "\n", encoding="utf-8")
+            return []
+
+        self.assertEqual(self.lines_of(self.pick(9, 15, phrase, words=saved)), [phrase])
+
+    def test_the_lines_named_in_a_range_edited_since_the_build_say_nothing(self):
+        """A line inside SyncTeX's range rewritten after the build: the range's lines are no longer the ones SyncTeX
+        named, so the box is answered by its range alone, as when nothing says what it prints."""
+        self.keep_built_source()
+        self.edit("\\section{Intro}\n", ADDED)
+        points = [("main.tex", 15)]
+        self.assertEqual(
+            self.lines_of(self.pick(9, 15, named=points)), ["\\begin{tabular}{l}", "cell deltaunique \\\\"]
+        )
+        self.edit("% 꼬리 주석", "% another note\n% and one more")
+        self.assertEqual(self.pick(9, 15, named=points).traced, self.pick(9, 15).traced)
 
     def test_text_deleted_since_the_build_is_refused_not_answered_at_its_old_numbers(self):
         """The dragged paragraph deleted after the build: lines 8-9 now hold other text, and the answer is the

@@ -67,7 +67,12 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
         if D.withheld_pages is not None and build.last_build_failed(D):
             return False
         return not build.page_list(build.cur_pages(D), dpi)
-    return not no_build or not build.cur_pdf(D).exists() or not build.page_list(build.cur_pages(D), dpi)
+    return not no_build or not has_pages(D, dpi)
+
+
+def has_pages(D: BuildDoc, dpi: int) -> bool:
+    """Whether D has a PDF and page images to show now; pages withheld at startup are not."""
+    return build.cur_pdf(D).exists() and bool(build.page_list(build.cur_pages(D), dpi))
 
 
 def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, due: Callable[[], bool]) -> bool:

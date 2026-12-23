@@ -1220,6 +1220,54 @@ class EditingAndSuggestions(MarkdownBase):
         )
         self.assertNotIn("page", rec)
 
+    def test_the_highlight_stays_on_the_picked_text_when_the_source_changes(self):
+        """The highlight says what the note will be pinned to, and a save follows the picked text. So when lines are
+        added above, a picked block, a dragged passage and the candidate of a re-place keep their marks on their own
+        text, not on what now has their numbers; and when the picked text itself is edited no other text is marked."""
+        marked = """() => ({
+          lines: [...document.querySelectorAll('#md .md-sel')].map(e => e.textContent.trim()),
+          passage: [...(CSS.highlights.get('limn-md-choice') || [])].map(r => r.toString().replace(/\\s+/g, ' ')),
+        })"""
+        drag = """() => {
+          const first = document.querySelector('#md [data-line="3"]').firstChild;
+          const last = document.querySelector('#md [data-line="4"] strong').firstChild;
+          getSelection().setBaseAndExtent(first, 0, last, last.length);
+          first.parentElement.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+        }"""
+        pid = self.save_via_api(3, 5, scope="block", kind="md:paragraph")
+        item = fixture_line("첫째 항목")
+
+        def block(page):
+            self.pick_line(page, 4)
+
+        def passage(page):
+            page.evaluate(drag)
+            page.wait_for_function("COMPOSE.current && COMPOSE.current.scope === 'raw'")
+
+        def candidate(page):
+            page.evaluate("openEdit(%d)" % pid)
+            page.wait_for_function("EDITOR.current&&EDITOR.current.levels.length>1")
+            page.evaluate("startRepick()")
+            page.wait_for_function("!!REPICK")
+            self.line_el(page, item).click()
+            page.wait_for_function("REPICK&&REPICK.cand")
+
+        for pick in (block, passage, candidate):
+            with self.subTest(pick=pick.__name__):
+                self.write(self.MD_TEXT)
+                page = self.open_md(1)
+                page.set_default_timeout(6000)
+                pick(page)
+                before = page.evaluate(marked)
+                self.assertTrue(before["lines"])
+                self.assertEqual(bool(before["passage"]), pick is passage)
+                self.write("앞에 더한 문단.\n\n둘째로 더한 문단.\n\n" + self.MD_TEXT)
+                self.redraw(page)
+                self.assertEqual(page.evaluate(marked), before)
+                self.write(self.MD_TEXT.replace("문단 둘째 줄", "고쳐 쓴 줄").replace("첫째 항목", "고친 항목"))
+                self.redraw(page)
+                self.assertEqual(page.evaluate(marked), {"lines": [], "passage": []})
+
     def test_a_replace_candidate_is_marked_on_the_document_and_one_line_reads_as_one(self):
         """During [위치 다시 잡기] the candidate's lines are marked on the document as chosen lines (as the PDF surface draws
         its box), the banner names a one-line candidate as L9 - not L9-L9 - and Esc takes the mark away with the re-place."""
@@ -1405,6 +1453,103 @@ LIMIT_CASES = {
     "display math openers without a close": ("\\[\n" * 8_000, None),
     "display math at the TeX limit": ("$$" + "x" * 10_000 + "$$\n", "drawn"),
 }
+
+
+# Wraps the parse worker so that a test can keep a new source from being drawn while window.__hold is set.
+HOLD_PARSE = """(()=>{const post=Worker.prototype.postMessage;
+  Worker.prototype.postMessage=function(...a){if(window.__hold){window.__held=()=>post.apply(this,a);return;} post.apply(this,a);};})();"""
+
+
+class SourceChangedSincePick(MarkdownBase):
+    """The source edited around a pick: the pin goes on the text that was picked, whichever version was on screen."""
+
+    ABOVE = "새 줄 하나.\n\n"
+
+    def setUp(self):
+        """MarkdownBase's document, whose lines 3-5 are the paragraph picked here."""
+        super().setUp()
+        self.paragraph = FIXTURE.split("\n")[2:5]
+
+    def drawn_now(self, page):
+        """Poll once and wait until the source as it is on disk is on screen."""
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(
+            "document.querySelector('#md').textContent.includes('새 줄 하나.')&&" + DRAWN, timeout=8000
+        )
+        settle(page)
+
+    def saved_text(self):
+        """The one pin the server has: its first and last line, and what stands there in the file now."""
+        (rec,) = records(ps.APP.C.state)
+        return rec["lo"], rec["hi"], self.md.read_text(encoding="utf-8").split("\n")[rec["lo"] - 1 : rec["hi"]]
+
+    def test_a_pick_saved_after_the_document_was_drawn_again_is_on_the_picked_text(self):
+        """Two lines came in above and the new source was drawn while the note was typed."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        self.write(self.ABOVE + FIXTURE)
+        self.drawn_now(page)
+        self.save(page)
+        self.assertEqual(self.saved_text(), (5, 7, self.paragraph))
+
+    def test_a_pick_made_while_a_newer_source_is_being_drawn_is_of_the_text_on_screen(self):
+        """The newer source is read but not drawn yet, so the click is on the old drawing: the panel shows none of the
+        newer source's lines at the old numbers, and the pin goes on the text that was clicked."""
+        page = self.open_md(init=HOLD_PARSE)
+        self.write(self.ABOVE + FIXTURE)
+        page.evaluate("window.__hold=true; void pollLightOnce()")
+        page.wait_for_function("!!window.__held", timeout=8000)
+        got = self.pick_line(page, 4)
+        shown = page.inner_text("#c-range")
+        page.evaluate("window.__hold=false; window.__held()")
+        self.assertEqual((got["lo"], got["hi"]), (3, 5))
+        self.assertNotIn("새 줄 하나.", shown)
+        self.assertNotIn(FIXTURE.split("\n")[0], shown)
+        self.drawn_now(page)
+        self.save(page)
+        self.assertEqual(self.saved_text(), (5, 7, self.paragraph))
+
+    def test_the_message_asking_for_another_pick_goes_with_that_pick(self):
+        """The picked paragraph was taken out: nothing is saved and the panel asks to pick again. A click on another
+        paragraph is that pick: the message goes and the note stays."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        self.write(self.ABOVE + "\n".join(FIXTURE.split("\n")[5:]))
+        page.fill("#note", "다시 볼 것")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!!document.querySelector('.nt-banner')", timeout=8000)
+        self.assertIn("자리를 다시 골라 주세요", page.inner_text(".nt-banner"))
+        self.drawn_now(page)
+        self.line_el(page, 1).click()
+        page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===1", timeout=5000)
+        self.assertEqual(page.locator(".nt-banner").count(), 0)
+        self.assertEqual(page.input_value("#note"), "다시 볼 것")
+
+    def test_a_save_while_cut_off_keeps_no_lines_of_a_source_that_was_replaced(self):
+        """The record kept for later holds its lines' own text, read from the source this tab holds. That source is a newer
+        one than the pick's, so nothing is queued: the panel asks for another pick, the note stays, and the pick made on
+        the new drawing is kept."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        self.write(self.ABOVE + FIXTURE)
+        self.drawn_now(page)
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()", timeout=10000)
+        page.fill("#note", "끊긴 동안")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!!document.querySelector('.nt-banner')", timeout=12000)
+        self.assertIn("자리를 다시 골라 주세요", page.inner_text(".nt-banner"))
+        self.assertEqual(page.evaluate("OFF.n"), 0)
+        self.assertEqual(page.input_value("#note"), "끊긴 동안")
+        self.line_el(page, 6).click()
+        page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===5", timeout=5000)
+        self.assertEqual(page.locator(".nt-banner").count(), 0)  # picked again, as it asked
+        page.click("#btn-save")
+        page.wait_for_function("OFF.n===1", timeout=12000)
+        self.assertEqual(
+            page.evaluate("async()=>(await offAll()).map(r=>[r.note,r.lines.text])"),
+            [["끊긴 동안", "\n".join(self.paragraph)]],
+        )
 
 
 class Limits(MarkdownBase):
@@ -1613,6 +1758,135 @@ class KeptDraft(MarkdownBase):
         page.wait_for_function("PINS.length>0", timeout=8000)
         rec = records(ps.APP.C.state)[-1]
         self.assertEqual((rec["lo"], rec["hi"], rec["scope"], rec["note"]), (4, 4, "raw", "남긴 메모"))
+
+
+class SaveUndoPlace(MarkdownBase):
+    """A save's [되돌리기] stands at the new pin's number badge, on a desktop and on a phone, as it stands at a mark on a
+    PDF page - not in the status line, which a phone folds to an icon."""
+
+    SCREENS = {
+        "desktop": {"viewport": {"width": 1440, "height": 900}},
+        "phone": {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True},
+    }
+    # The chip's and its badge's boxes, whether the chip's button takes a press at its middle, and the description box.
+    PLACE = """() => {
+      const chip = document.querySelector('#md .md-badges>.nt-chip');
+      if (!chip) return null;
+      const box = (e) => { const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, r: r.right, b: r.bottom}; };
+      const badges = chip.parentElement.querySelectorAll('.md-badge'), undo = chip.querySelector('[data-act=notice-act]'),
+        at = undo.getBoundingClientRect(), tip = document.getElementById('tip'), left = document.getElementById('left');
+      return {chip: box(chip), badge: box(badges[badges.length - 1]), pane: box(left), under: chip.classList.contains('nt-under'),
+        pressed: undo.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2)),
+        tip: tip.hidden ? null : box(tip)};
+    }"""
+
+    def save_line(self, page, screen, line, by_key=False):
+        """Pick line, type a note in the box beside it and save, by its button or by the keyboard."""
+        at = self.line_el(page, line)
+        at.scroll_into_view_if_needed()
+        at.tap() if screen == "phone" else at.click()
+        page.wait_for_function("COMPOSE.current&&!COMPOSE.picking", timeout=5000)
+        field = page.locator("textarea:visible").first
+        field.fill("되돌릴 메모")
+        if by_key:
+            field.press("Control+Enter")
+        else:
+            page.click("#sel-pop [data-act=pop-save]" if screen == "phone" else "#btn-save", timeout=5000)
+        page.wait_for_selector("#md .md-badge", state="attached", timeout=8000)
+        settle(page)
+
+    def test_the_undo_stands_at_the_badge_and_takes_the_pin_back(self):
+        """After a save the chip is over the badge, whole in the document area and pressable; a redraw of the marks
+        keeps it there; its press takes the pin back and reopens the note."""
+        for screen, device in self.SCREENS.items():
+            with self.subTest(screen=screen):
+                self.tearDown()
+                self.setUp()
+                page = self.open_md(**device)
+                self.save_line(page, screen, fixture_line("둘째 항목"))
+                for _ in range(2):
+                    place = page.evaluate(self.PLACE)
+                    self.assertIsNotNone(place)
+                    self.assertTrue(place["pressed"])
+                    self.assertLess(0, place["badge"]["y"] - place["chip"]["b"])
+                    self.assertLess(place["badge"]["y"] - place["chip"]["b"], 12)
+                    self.assertGreaterEqual(place["chip"]["x"], place["pane"]["x"])
+                    self.assertLessEqual(place["chip"]["r"], place["pane"]["r"])
+                    page.evaluate("drawPinMarks()")
+                page.locator("#md .nt-chip [data-act=notice-act]").click()
+                page.wait_for_function("COMPOSE.current&&!PINS.length", timeout=8000)
+                self.assertEqual(page.locator("textarea:visible").first.input_value(), "되돌릴 메모")
+
+    def test_on_the_first_line_the_undo_stands_under_the_badge(self):
+        """No room over the first line's badge: the chip stands under it, not cut at the document's top edge."""
+        for screen, device in self.SCREENS.items():
+            with self.subTest(screen=screen):
+                self.tearDown()
+                self.setUp()
+                self.write("첫 문단이다.\n\n둘째 문단이다.\n")
+                page = self.open_md(**device)
+                self.save_line(page, screen, 1)
+                place = page.evaluate(self.PLACE)
+                self.assertTrue(place["pressed"])
+                self.assertGreaterEqual(place["chip"]["y"], place["pane"]["y"])
+
+    def test_a_save_by_the_keyboard_leaves_the_undo_uncovered(self):
+        """The focus goes to the badge and its description shows: under the badge, clear of the chip over it."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"), by_key=True)
+        page.wait_for_function("!document.getElementById('tip').hidden", timeout=5000)
+        place = page.evaluate(self.PLACE)
+        self.assertTrue(place["pressed"])
+        self.assertGreaterEqual(place["tip"]["y"], place["badge"]["b"])
+
+    def test_the_focus_stays_on_the_undo_when_the_marks_are_drawn_again(self):
+        """Another person's pin or a poll draws the badges anew under the chip: [되돌리기] keeps the keyboard's focus."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"), by_key=True)
+        page.locator("#md .nt-chip [data-act=notice-act]").focus()
+        page.evaluate("loadPins()")
+        settle(page)
+        self.assertTrue(page.evaluate("!!document.activeElement.closest('#md .nt-chip [data-act=notice-act]')"))
+
+    def test_the_focus_stays_on_the_undo_when_the_source_changes(self):
+        """The file is changed while the undo is up and the document is drawn anew: Enter still takes the pin back."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"), by_key=True)
+        page.locator("#md .nt-chip [data-act=notice-act]").focus()
+        page.evaluate("document.getElementById('md').dataset.old='1'")
+        self.write(self.md.read_text(encoding="utf-8") + "\n덧붙인 문단이다.\n")
+        page.evaluate("pollLight()")
+        page.wait_for_function("!document.querySelector('#md').dataset.old", timeout=9000)
+        settle(page)
+        self.assertTrue(page.evaluate("!!document.activeElement.closest('#md .nt-chip [data-act=notice-act]')"))
+        page.keyboard.press("Enter")
+        page.wait_for_function("!PINS.length", timeout=8000)
+
+    def test_the_undo_waits_in_the_status_line_until_the_document_is_drawn(self):
+        """The badges are gone with the document that is left, and the next one's source is still being read: the undo is
+        in the status line."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"))
+        page.evaluate("document.querySelector('#md').remove();marks()")
+        self.assertEqual(page.evaluate("LINE.filter(n=>n.act&&n.act.label==='되돌리기').length"), 1)
+
+    def test_a_chip_on_the_badges_leaves_the_last_ones_touch_area_whole(self):
+        """The chip stands after the badges in their layer: the last badge still answers its whole reach below itself."""
+        page = self.open_md(**self.SCREENS["phone"])
+        self.save_line(page, "phone", fixture_line("둘째 항목"))
+        reach = "getComputedStyle([...document.querySelectorAll('#md .md-badges:has(>.nt-chip) .md-badge')].pop(),'::after').bottom"
+        self.assertEqual(page.evaluate(reach), "-9px")
+
+    def test_the_undo_stays_pressable_with_the_marks_off(self):
+        """H takes the badges off; the chip on one keeps its place and its button."""
+        page = self.open_md(**self.SCREENS["desktop"])
+        self.save_line(page, "desktop", fixture_line("둘째 항목"))
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press("h")
+        page.wait_for_function("document.body.classList.contains('marks-off')", timeout=5000)
+        settle(page)
+        self.assertFalse(page.locator("#md .md-badge").is_visible())
+        self.assertTrue(page.evaluate(self.PLACE)["pressed"])
 
 
 class Zoom(MarkdownBase):
