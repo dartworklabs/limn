@@ -1111,7 +1111,7 @@
  "지금 빌드에 없는 쪽": "Not in the current build",
  "지금 빌드의 그림을 보입니다": "Shows the current build's figure",
  "지금 신원에게 온": "Sent to the current identity",
- "지금 원고(.tex)로 PDF를 새로 컴파일해 화면을 바꿉니다. 에이전트가 원고를 고친 뒤 결과를 볼 때 누르세요. 30초~1분쯤 걸리며, 끝나면 보던 자리 그대로 화면만 바뀝니다. 원본 폴더는 건드리지 않고 사본에서 빌드합니다.": "Recompiles the PDF from the current manuscript (.tex) and updates the view. Press this after an agent edits the manuscript, to see the result. It takes about 30 seconds to a minute; when done, only the view updates and you stay where you were. Builds from a copy, without touching the original folder.",
+ "지금 원고로 PDF를 새로 컴파일해 화면을 바꿉니다. 에이전트가 원고를 고친 뒤 결과를 볼 때 누르세요. 30초~1분쯤 걸리며, 끝나면 보던 자리 그대로 화면만 바뀝니다. 원본 폴더는 건드리지 않고 사본에서 빌드합니다.": "Recompiles the PDF from the current manuscript and updates the view. Press this after an agent edits the manuscript, to see the result. It takes about 30 seconds to a minute; when done, only the view updates and you stay where you were. Builds from a copy, without touching the original folder.",
  "지금 위치 → 새 위치": "Current location → new location",
  "지금 이 화면을 쓰는 사람. 핀을 저장·수정·완료하면 이 이름으로 기록됩니다": "The person currently using this screen. Saving, editing, or completing a pin is recorded under this name",
  "지금 이 화면을 쓰는 사람:": "The person using this screen right now:",
