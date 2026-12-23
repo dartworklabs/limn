@@ -35,8 +35,8 @@ from limn.pins.location.mapping import (
     other_file,
     printed_words,
     prints_no_word,
+    prints_nothing,
     reads_files,
-    sets_nothing,
     snippet,
     stands_beside,
     synctex_range,
@@ -366,9 +366,10 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Whether the box is on a display or a table that ends in SyncTeX's range is told by the lines of what it prints.
     # Asking for them starts tools too, so it is done here, by the lines SyncTeX numbers.
     named: set[int] = set()
-    if sy and any(map(ends_body, (tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]])):
+    ranged = dict(enumerate((tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
+    if sy and any(map(ends_body, ranged.values())):
         held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
-        named = source.named_lines(pdf, page, answers, sy[0], held)
+        named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)
@@ -559,7 +560,7 @@ def _placed_elsewhere(
     of the drag's own points are in (answers), and when none of them holds it, those the words right beside the box
     are in (source.hits_beside). One is the answer only where it holds half of the drag's words or more and its lines
     print over half of the box or more: a file that merely repeats the words prints them somewhere else. Where none is,
-    and here holds nothing of the drag on a line that prints nothing (sets_nothing), here is answered as a weak match:
+    and here holds nothing of the drag on a line that prints nothing (prints_nothing), here is answered as a weak match:
     a row of numbers has no word whose absence would say so."""
     own = {hit for hit in answers.values() if hit is not None}
     share = held_share(rtext, [], 1, 0) if here is None else here.held(rtext)
@@ -587,7 +588,7 @@ def _placed_elsewhere(
     if there is None:
         words = ctx.words.read(publication.pdf, request.page)
         there = best(source.hits_beside(publication.pdf, request.page, *request.box, words, turned, own), False)
-    if there is None and here is not None and share == 0 and sets_nothing(here.lines, *here.raw):
+    if there is None and here is not None and share == 0 and prints_nothing(here.lines, *here.raw):
         return replace(here, traced=replace(here.traced, score=0.0, weak=True, split=None))
     return there
 

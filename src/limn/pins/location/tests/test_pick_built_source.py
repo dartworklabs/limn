@@ -162,6 +162,20 @@ class PickAfterAnEdit(Base):
         got = self.pick(15, 17, named=points, words=[word, beside])
         self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
 
+    def test_a_word_beside_the_table_is_told_by_the_lines_the_build_read(self):
+        """The last word of a box, out of reach of its points, is asked for on its own. When SyncTeX names the table for
+        it too, the box is on the table; when it names the paragraph, the box prints that as well. The line it names is
+        read from the build's lines: in the manuscript as it stands now that number is the \\begin line of the table,
+        which would say nothing."""
+        self.keep_built_source()
+        self.edit("\\section{Intro}\n", ADDED)
+        words = [pick_source.PageWord(10.5, 18.0, 13.5, 28.0, "x"), pick_source.PageWord(130, 18.0, 140, 28.0, "y")]
+        table = [("main.tex", 15)] * 3
+        got = self.pick(15, 17, named=[("main.tex", 15), *table], words=words)
+        self.assertEqual((got.traced.lo, got.traced.hi), (17, 21))
+        got = self.pick(15, 17, named=[("main.tex", 17), *table], words=words)
+        self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
+
     def test_the_words_of_a_page_shown_turned_are_level_where_its_points_are(self):
         """On a page shown turned a quarter the points run down the page along a line of text: the box is on the table
         while a word of that line covers only the points SyncTeX names the table for, and not once the next word covers

@@ -29,9 +29,6 @@ SHORT_WORD_RE = re.compile(r"(?<![^\W\d_])(?![가-힣])[^\W\d_]{2,3}(?![^\W\d_])
 # A number as a table prints it, and what held_share reads of a drag's text: such a number, or three letters or more.
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _HELD_RE = re.compile(_NUMBER_RE.pattern + r"|[^\W\d_]{3,}")
-# A run of two letters or more of Latin or of any other script: a word too short for a word token (of, so, cp) or in a
-# script TOKEN_RE does not read, which no weight counts and only dragged_body asks about.
-LETTERS_RE = re.compile(r"[A-Za-z]{2,}|[^\W\d_A-Za-z]{2,}")
 # A LaTeX command's name (\item, \textbf, \nrfbox): it prints no word, so a line's words are read without it.
 COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
@@ -1083,21 +1080,13 @@ def held_share(text: str, lines: Sequence[str], lo: int, hi: int) -> float | Non
     return sum(1 for word in asked if (word in numbers if word[0].isdigit() else word in blob)) / len(asked)
 
 
-def letter_runs(text: str) -> set[str]:
-    """Every run of two letters or more of a text (LETTERS_RE), of any script."""
-    return {m.group(0) for m in LETTERS_RE.finditer(text)}
-
-
 def printed_words(text: str, spellings: Mapping[str, str] | None = None) -> dict[str, int]:
     """Every word token of a drag's printed text with how often it was printed (word_counts), the common ones its
-    weights leave out included, and every other run of letters (letter_runs) once, which only dragged_body asks about.
-    spellings maps a word printed in capitals to the spelling the file writes it in
+    weights leave out included. spellings maps a word printed in capitals to the spelling the file writes it in
     (limn.pins.location.source.TokenCache.spellings): the spelling counts the word's printings on top of its own, so a
     line holding the word as the file writes it holds a word the drag printed, as the drag's weights already say, and
     AMBER and Amber printed together are two printings that one line holding Amber does not account for."""
     counts = word_counts(text)
-    for letters in letter_runs(text):
-        counts.setdefault(letters, 1)
     for word, spelling in (spellings or {}).items():
         counts[spelling] = counts.get(spelling, 0) + counts.get(word, 0)
     return counts
@@ -1487,10 +1476,11 @@ def dragged_body(
     has one that is not. Nor is the \\begin line the body's: TeX has set nothing of it there, and a macro that ends the
     text above may have read on to that line.
 
-    A box that goes on into the text is on no body alone. That is so when a line of the range outside the body may print
-    a word that the drag printed (printed_words: of any length and script) and the body holds neither as a word nor as a
-    command (\\max prints one). lent is what the macros print that a line calls, by the line's number (macro_calls):
-    words of that line, though the lines are read as they are written for where a body ends."""
+    A box that goes on into the text is on no body alone. SyncTeX may name the last words of the text by the body, so
+    that is told by a word token too (printed_words): one that the drag printed, that a line of the range outside the
+    body may print, and that the body holds neither as a word nor as a command. A shorter word tells nothing: a_n prints
+    as "an". lent is what the macros print that a line calls, by the line's number (macro_calls): words of that line,
+    though the lines are read as they are written for where a body ends."""
     within = [k for k in named if lo <= k <= hi]
     if not within or hi > len(lines) or not any(ends_body(lines[k - 1]) for k in range(lo, hi + 1)):
         return None
@@ -1507,13 +1497,12 @@ def dragged_body(
     first, last = max(bodies)
     body = keyless("\n".join(strip_comment(line) for line in lines[first - 1 : last]))
     body += "".join("\n" + lent[k] for k in range(first, last + 1) if k in lent)
-    held = own_words(body).keys() | letter_runs(body)
-    for k in range(lo, hi + 1):
-        if not first <= k <= last:
-            text = source_of(lines, k) + "\n" + lent.get(k, "")
-            prints = own_words(text).keys() | letter_runs(printable(text))
-            if any(w in printed and w not in held for w in prints):
-                return None
+    held = own_words(body).keys() | word_counts(body).keys()
+    beside = (
+        own_words(source_of(lines, k) + "\n" + lent.get(k, "")) for k in range(lo, hi + 1) if not first <= k <= last
+    )
+    if any(w in printed and w not in held for words in beside for w in words):
+        return None
     return max(first, lo), last
 
 
@@ -2773,7 +2762,7 @@ INPUT_RE = re.compile(
 READS_FILE_RE = re.compile(
     r"\\(?:input|include|subfile|InputIfFileExists|(?:sub)?(?:import|includefrom|inputfrom))(?![A-Za-z@])"
 )
-# What prints nothing by itself on a line (sets_nothing): such a command with its files, the document's ends, a page break.
+# What prints nothing by itself on a line (prints_nothing): such a command with its files, the document's ends, a page break.
 _NO_PRINT_RE = re.compile(
     READS_FILE_RE.pattern
     + r"(?:[ \t]*\{[^{}]*\}){0,2}|\\(?:begin|end)\{document\}|\\(?:par|newpage|pagebreak|clearpage|cleardoublepage)(?![A-Za-z@])"
@@ -2786,6 +2775,37 @@ IMAGE_RE = re.compile(
     r"\\(?:includegraphics|includepdf|includesvg|includeinkscape|includestandalone|epsfig|epsfbox|psfig|pgfimage)"
     r"(?![A-Za-z@])"
 )
+# A blank line, or the \begin of an environment.
+OPENS_OR_BLANK_RE = re.compile(r"\s*(?:\\begin\s*\{|$)")
+# Either end of an environment that draws a picture from commands (group 1: which).
+PICTURE_ENV_RE = re.compile(r"\\(begin|end)\{(?:tikzpicture|tikzcd|pgfpicture|pspicture|picture)\*?\}")
+
+
+def sets_nothing(line: str) -> bool:
+    """Whether a source line sets nothing by itself: a blank one, or one that opens an environment. SyncTeX names what
+    stands beside it by such a line."""
+    return OPENS_OR_BLANK_RE.match(strip_comment(line)) is not None
+
+
+def drawing_lines(lines: Mapping[int, str]) -> set[int]:
+    """The numbers of the source lines, of some that follow each other, that draw a picture: with an image command
+    (IMAGE_RE), or from the \\begin to the \\end of a picture's environment (PICTURE_ENV_RE), which may open above the
+    first line or close below the last. SyncTeX names a picture by any of them."""
+    drawn: set[int] = set()
+    first, depth = min(lines, default=0), 0
+    for number in sorted(lines):
+        code = strip_comment(lines[number])
+        if any(m.group(1) is None for m in IMAGE_RE.finditer(code)):
+            drawn.add(number)
+        for m in PICTURE_ENV_RE.finditer(code):
+            if m.group(1) == "end":
+                drawn.update(range(first, number + 1))
+                depth = max(depth - 1, 0)
+            elif depth == 0:
+                first, depth = number, 1
+            else:
+                depth += 1
+    return drawn | (set(range(first, max(lines) + 1)) if depth else set())
 
 
 def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
@@ -2806,7 +2826,7 @@ def reads_files(lines: Sequence[str]) -> bool:
     return any(READS_FILE_RE.search(strip_comment(line)) for line in lines)
 
 
-def sets_nothing(lines: Sequence[str], lo: int, hi: int) -> bool:
+def prints_nothing(lines: Sequence[str], lo: int, hi: int) -> bool:
     """Whether lines lo..hi (1-based, inclusive) print nothing by themselves: they read a file, break the page or end the
     document, or are blank. TeX may well be reading one when it puts a page out, and what SyncTeX then names it for is
     written elsewhere."""

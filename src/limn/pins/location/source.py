@@ -5,7 +5,7 @@ import html
 import re
 import subprocess
 import threading
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import pairwise
@@ -23,9 +23,11 @@ from limn.pins.location.mapping import (
     MarkPiece,
     TokenWeights,
     built_range,
+    drawing_lines,
     line_boxes,
     merge_boxes,
     range_pad,
+    sets_nothing,
     strip_comment,
     synctex_range,
     text_above_item,
@@ -709,34 +711,67 @@ def held_words(
     return [w for w in words if w.left < x1 and x0 < w.right and y0 <= (w.top + w.bottom) / 2 <= y1]
 
 
-def named_lines(pdf: Path, page: int, answers: PointAnswers, name: str, held: Sequence[PageWord]) -> set[int]:
+def named_lines(
+    pdf: Path, page: int, answers: PointAnswers, name: str, lines: Mapping[int, str], held: Sequence[PageWord]
+) -> set[int]:
     """The lines of the input file name that SyncTeX names for what a box prints, empty when it does not say what the
-    box begins or ends on; answers is what it answered at each of the box's points (by_synctex), held the words the box
-    holds (held_words).
+    box begins or ends on; answers is what it answered at each of the box's points (by_synctex), lines the file's lines
+    in the range those give, by number, and held the words the box holds (held_words).
 
     A point tells when it is level with a held word and between the outermost of those at that height: SyncTeX names
     white space for the text or the display on one side of it, not for what the box is around. SyncTeX is asked at the
     middle of the box's highest and lowest word as well, where no point level with them told, so a short line at the
-    edge of the box tells too.
+    edge of the box tells too. The points of a wide box are far apart and miss a narrow table beside another, so it is
+    asked at the middle of the first and the last word from the left as well, where no point as far out told. A line
+    that sets nothing (sets_nothing) tells nothing there: SyncTeX names the side of a display by its \\begin line or the
+    blank line below it too.
+
+    A picture may print no word. SyncTeX names a line that draws it (drawing_lines) for the white space around it as
+    well, beside a display next to it and in the gap between the two. So a point named so tells only where the box goes
+    on into the picture: at two heights or more above the words it holds, or below them (_pictures). Words of digits
+    alone do not count here, as the numbers on the axes of a plot are the picture's.
 
     One kind of white space reaches between words. SyncTeX names the page's blank places by the line TeX had read when
     it put the page out, wherever that line prints: a \\clearpage, or an equation that no longer fitted and is on the
-    next page. The page's corner is such a place, so SyncTeX is asked for its line, and that line tells nothing. LuaTeX
-    has some words named by it too. So is the page's number, which says nothing of what the box is around: a word of
-    digits alone is no highest or lowest word while the box holds another."""
+    next page. The page's corner is such a place, so SyncTeX is asked for its line, and that line tells nothing. Some
+    words are named by it too, in LuaTeX and in a display broken over two pages, and when the highest or the lowest word
+    is one, the box may be on anything. So is the page's number, which says nothing of what the box is around: a word of
+    digits alone is at no edge of the box while the box holds another."""
     if not held:
         return set()
     blank = synctex_edit(pdf, page, 0.0, 0.0)
-    told = {at: hit for at, hit in answers.items() if hit is not None and hit != blank and _in_print(*at, held)}
+    hits = {at: hit for at, hit in answers.items() if hit is not None and hit != blank}
+    told = {at: hit for at, hit in hits.items() if _in_print(*at, held)}
     edges = [w for w in held if not w.text.isdigit()] or held
     for word in (min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)):
         if not any(word.top <= y <= word.bottom for _, y in told):
-            middle = ((word.left + word.right) / 2, (word.top + word.bottom) / 2)
-            hit = synctex_edit(pdf, page, *middle)
+            at, hit = _at_middle(pdf, page, word)
             if hit is None or hit == blank:
                 return set()
-            told[middle] = hit
-    return {line for file, line in told.values() if file == name}
+            told[at] = hit
+    first, last = min(edges, key=lambda w: w.left), max(edges, key=lambda w: w.right)
+    missed = [first] if all(x > first.right for x, _ in told) else []
+    missed += [last] if all(x < last.left for x, _ in told) else []
+    for at, hit in [_at_middle(pdf, page, word) for word in missed]:
+        if hit is not None and hit != blank and not sets_nothing(lines.get(hit[1], "")):
+            told[at] = hit
+    into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(lines), edges)
+    return {line for file, line in told.values() if file == name} | into
+
+
+def _pictures(hits: Collection[tuple[float, int]], pictures: Collection[int], words: Sequence[PageWord]) -> set[int]:
+    """The lines of the pictures a box goes on into from its words: of hits, the height of a point and the line named
+    for it, those of pictures at two heights or more above the words, or below them."""
+    top, bottom = min(w.top for w in words), max(w.bottom for w in words)
+    drawn = [(y, line) for y, line in hits if line in pictures]
+    sides = [(y, line) for y, line in drawn if y < top], [(y, line) for y, line in drawn if y > bottom]
+    return {line for side in sides if len({y for y, _ in side}) > 1 for _, line in side}
+
+
+def _at_middle(pdf: Path, page: int, word: PageWord) -> tuple[tuple[float, float], tuple[str, int] | None]:
+    """The middle of a word of a page, and what SyncTeX answers there."""
+    x, y = (word.left + word.right) / 2, (word.top + word.bottom) / 2
+    return (x, y), synctex_edit(pdf, page, x, y)
 
 
 def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
