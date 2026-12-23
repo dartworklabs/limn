@@ -1981,7 +1981,7 @@ class FrontendNotices(unittest.TestCase):
     def test_the_chip_takes_presses_and_touch_buttons_answer_44px(self):
         """A save's chip takes presses although its mark lets them through, and on touch every message button answers a
         44px hit from its ::after."""
-        chip = dict(self.rules(r"^:is\(\.mark,#sel-mode\)>\.nt-chip$")[0][1])
+        chip = dict(self.rules(r"^:is\(\.mark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
         self.assertEqual(chip["pointer-events"], "auto")
         coarse = self.css[self.css.index("@media (pointer:coarse){\n  .nt-acts button{") :]
         self.assertIn(
@@ -2451,8 +2451,9 @@ class FrontendHoverForMouse(unittest.TestCase):
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertIn(".ref-head:active{cursor:grabbing}", rules)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 5)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 6)
         self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
+        self.assertIn('#bar1 #btn-rebuild.btn-default:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn(':active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face', rules)
         self.assertIn(".pin .sg-diff:active{cursor:text}", rules)
@@ -4943,7 +4944,10 @@ class FrontendThread(unittest.TestCase):
         self.assertIn('id="c-kind"', HTML)
         send = extract_js_fn("sendReply")
         # one path; the server decides - and silent, as the reply box's own error line says a failed send (one alert)
-        self.assertIn(sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true})"), sq(send))
+        self.assertIn(
+            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,wait:API_WAIT.SAVE,})"),
+            sq(send),
+        )
         self.assertIn(
             sq("body.reopen=replyBox.toggle==='reopen'"), sq(send)
         )  # the one override: [상태 유지] / [다시 열기]
@@ -5130,7 +5134,9 @@ class FrontendReview(unittest.TestCase):
         self.assertIn('class="r-outcome"', body)
         self.assertIn('data-act="reply-flip"', body)
         self.assertIn(
-            sq("const replyBox={id,flip:false,toggle:null,el:createReplyBox(pin)};setReply(replyBox);"),
+            sq(
+                "const replyBox={id,flip:false,toggle:null,el:createReplyBox(pin),kept:draft?.kept};setReply(replyBox);"
+            ),
             sq(extract_js_fn("openReply")),
         )  # through app/state.ts's setter (ADR-0042 D1)
 
