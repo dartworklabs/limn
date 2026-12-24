@@ -282,9 +282,9 @@ file_mtime() { stat_fmt %Y %m "$1"; }
 # detect_main_for_round <round dir> — uses the same candidates as detect_main, but if there are several
 # (e.g. a leftover prior manuscript with its own \documentclass still sitting in the same round
 # folder), picks the file with the most recent git commit time (falls back to mtime if the file is
-# outside git or untracked). If even the times tie, doesn't guess — dies, showing the candidate list
-# and pointing to --doc. If there are zero candidates, fails as-is (treated as a non-standard layout,
-# and the caller falls back to the old detection). A failed scanner returns 2, which must stop registration.
+# outside git or untracked). If even the times tie, doesn't guess — says so, showing the candidate list
+# and pointing to --doc, and returns 3. A failed scanner returns 2. Both must stop registration. If there are zero
+# candidates, returns 1 (treated as a non-standard layout, and the caller falls back to the old detection).
 detect_main_for_round() {
     local d=$1 cands=() f complete=0
     # Process substitution hides the exit status. An empty record marks a scan that completed successfully.
@@ -321,7 +321,8 @@ detect_main_for_round() {
     if ((tie == 1)); then
         local names=() nf
         for nf in "${cands[@]}"; do names+=("$(basename "$nf")"); done
-        die "multiple \\documentclass candidates in $(basename "$d")/ (even git commit/modification times tie) — could not choose automatically. Specify with --doc: $(IFS=,; printf '%s' "${names[*]}")"
+        printf 'limn: %s\n' "multiple \\documentclass candidates in $(basename "$d")/ (even git commit/modification times tie) — could not choose automatically. Specify with --doc: $(IFS=,; printf '%s' "${names[*]}")" >&2
+        return 3
     fi
     printf '%s' "$(basename "${cands[$best_i]}")"
 }
@@ -338,10 +339,11 @@ detect_docs_layout() {
     mdir="$ms/manuscript"
     [[ -d "$mdir" ]] || return 1
     round=$(detect_round "$mdir") || return 1
-    main=$(detect_main_for_round "$mdir/$round") || {
-        [[ $? != 2 ]] || die "automatic main .tex detection failed in $mdir/$round"
-        return 1
-    }
+    main=$(detect_main_for_round "$mdir/$round") || case $? in
+        1) return 1 ;;
+        3) exit 1 ;; # a tie, and it has said so: another file at the top of the folder would be a guess too
+        *) die "automatic main .tex detection failed in $mdir/$round" ;;
+    esac
     DETECTED_DOCS+=("ms=본문:manuscript::$round/$main")
     case "$stage" in
         auto)

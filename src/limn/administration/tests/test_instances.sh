@@ -1241,6 +1241,12 @@ else
     rc=$?
     chk "add also fails on a tie and leaves no config behind" "[[ $rc -ne 0 ]] && [[ ! -e '$T/src/git-equal.env' ]]"
     chk "add's failure message also shows the candidates and points to --doc" "grep -q 'x.tex' <<< \"\$out\" && grep -q 'y.tex' <<< \"\$out\" && grep -q -- '--doc' <<< \"\$out\""
+    # A .tex at the top of the folder is not the manuscript the round folder holds, so it does not settle the tie.
+    cp "$tie/manuscript/1st/x.tex" "$tie/slides.tex"
+    out=$("$PV" add git-equal --manuscript "$tie" --port 19104 --ts-port 19004 --no-serve --no-start 2>&1)
+    rc=$?
+    chk "...and it does not register a .tex outside the round folder in place of the two" \
+        "[[ $rc -ne 0 ]] && [[ ! -e '$T/src/git-equal.env' ]] && [[ \$(grep -c '^limn: ' <<< \"\$out\") -eq 1 ]]"
 fi
 
 echo "── 13. access control keys (v0.2): AUTH, AGENT_LOOPBACK, BIND, … → server flags ──"
