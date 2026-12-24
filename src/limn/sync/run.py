@@ -61,6 +61,9 @@ PACK_GIVEN_UP_S = 600
 # The most a merge may take, in seconds. It writes the checkout, which a filter (Git LFS) can make slow, and one stopped
 # half way leaves new files among old ones, which every later pull takes for somebody's work and stops at.
 MERGE_LIMIT_S = 600
+# The most the watch's own fetch without the locks may take, in seconds (fetch_ahead). No longer than PACK_GIVEN_UP_S: a
+# pull meanwhile must not take the pack it is receiving for one given up.
+FETCH_AHEAD_LIMIT_S = 600
 # How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
 # a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
 SETTLE_STARTS = 3
@@ -75,6 +78,15 @@ class Git(Protocol):
     leaves the others to the runner; a close's refresh gives those no more than what is left of its budget (Within)."""
 
     def __call__(self, args: Sequence[str], cwd: Path | str, timeout: float = ...) -> tuple[int | None, str, str]:
+        """Run one git command."""
+        ...
+
+
+class GitUntil(Protocol):
+    """The runner of a git that may take minutes (limn.platform.git.git_until): `git <args>` in cwd until it ends, `stop`
+    is set or timeout seconds have passed -> its exit status, or None when it was stopped or could not start."""
+
+    def __call__(self, stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float) -> int | None:
         """Run one git command."""
         ...
 
@@ -165,6 +177,16 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         return refused_merge(git, root, rc, head)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
+
+
+def fetch_ahead(manuscript: Path, git: GitUntil, stop: threading.Event) -> bool:
+    """Fetch what the pull's own fetch, which the build locks wait for, had no time for: with FETCH_AHEAD_LIMIT_S, and
+    under no lock. True when it got through; the next pull then finds the commits in the repository. A build's or a
+    close's pull may run meanwhile: when both fetches bring the same commit, git lets one of them write the tracking
+    ref and the other fails, and the next round is right either way. FETCH_HEAD is not written: a pull reads its own
+    from it (fetched_no_upstream)."""
+    fetch = ["fetch", "--quiet", "--no-recurse-submodules", "--no-write-fetch-head"]
+    return git(stop, ["-C", str(manuscript), *fetch], manuscript, FETCH_AHEAD_LIMIT_S) == 0
 
 
 def fetched_no_upstream(git: Git, root: str) -> bool:
@@ -526,13 +548,24 @@ class SyncWatch:
                         self.record.update(done)
         return out
 
-    def watch(self, stop: threading.Event, every: float, once: Callable[[], Json], stamp: Stamp) -> None:
+    def watch(
+        self,
+        stop: threading.Event,
+        every: float,
+        once: Callable[[], Json],
+        stamp: Stamp,
+        ahead: Callable[[], bool] = lambda: False,
+    ) -> None:
         """The watch thread's body: a round right away, then one every `every` seconds (a deferred round retries within
-        DEFERRED_RETRY_S) until `stop` is set. A round that crashes is printed to stderr and recorded as
-        ("error", unexpected); the thread goes on."""
+        DEFERRED_RETRY_S) until `stop` is set. A round whose fetch ran out of time is followed by `ahead`, the long
+        fetch without the locks (fetch_ahead; by default there is none), and at once by another round when that got
+        through; meanwhile the status stays as the round left it. A round that crashes is printed to stderr and recorded
+        as ("error", unexpected); the thread goes on."""
         while not stop.is_set():
             try:
                 result = once()
+                if result.get("reason") == "fetch_timeout" and ahead():
+                    result = once()
             except Exception:  # noqa: BLE001 — the next round will retry
                 traceback.print_exc(file=sys.stderr)
                 with self.lock:

@@ -26,7 +26,7 @@ class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
     to date within the seconds it is given and reports the local publication for a figure. ticks is a clock that never
     goes back; with refresh_budget it bounds a close's refresh. build_timeout (--build-timeout, seconds) is added to
-    that bound for a document with a build command. command_due says whether a figure document's build command is due
+    that bound for a document with a build command. git runs the pulls, git_until the watch's long fetch. command_due says whether a figure document's build command is due
     (the builds' command_due: its last run was for another commit than the one checked out); by default none is."""
 
     manuscript: Path
@@ -39,6 +39,7 @@ class SyncContext:
     built_head: Callable[[Doc], str]
     refresh_now: Callable[[Doc, float], Literal["current", "pending", "unknown"] | None]
     git: run.Git
+    git_until: run.GitUntil
     stamp: run.Stamp = run.local_stamp
     refresh_budget: float = REFRESH_BUDGET_S
     ticks: run.Clock = time.monotonic
@@ -148,6 +149,9 @@ class SyncService:
         return out
 
     def watch(self, stop: threading.Event) -> None:
-        """Keep checking remote main until this run stops."""
+        """Keep checking remote main until this run stops, with a long fetch after a round that had no time for its own
+        (run.fetch_ahead)."""
         c = self.context()
-        c.watch.watch(stop, run.SYNC_EVERY_S, self.once, c.stamp)
+        c.watch.watch(
+            stop, run.SYNC_EVERY_S, self.once, c.stamp, lambda: run.fetch_ahead(c.manuscript, c.git_until, stop)
+        )

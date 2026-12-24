@@ -32,6 +32,7 @@ from limn.security.access import LOCAL_ACTOR
 from limn.sync import run as gitsync
 from limn.sync.rules import Pulled, PullFailed, PullSkipped, UpToDate
 from limn.sync.run import PullShare, SyncWatch, held_checkout, pull
+from limn.sync.service import SyncContext, SyncService
 
 from helpers import Base, needs_tex, ps, set_config
 
@@ -499,6 +500,112 @@ class RealRepository(unittest.TestCase):
                 if process.poll() is None:
                     end_group(process)
 
+    def _watching(self, d, docs, share, long_fetch):
+        """A sync service on d that starts no build, whose ordinary fetches have a second. long_fetch is set while the
+        watch's long fetch runs."""
+        watch = SyncWatch()
+
+        def hurried(args, cwd, timeout=30):
+            """The real git, with less time for a fetch."""
+            return gitrun.git(args, cwd, timeout=1 if "fetch" in args else timeout)
+
+        def patient(stop, args, cwd, timeout):
+            """The real long git, seen from outside."""
+            long_fetch.set()
+            try:
+                return gitrun.git_until(stop, args, cwd, timeout)
+            finally:
+                long_fetch.clear()
+
+        return SyncService(
+            lambda: SyncContext(
+                manuscript=d,
+                enabled=True,
+                docs=docs,
+                share=share,
+                watch=watch,
+                start_build=lambda doc: None,
+                last_failed=lambda doc: False,
+                built_head=lambda doc: "",
+                refresh_now=lambda doc, wait: None,
+                git=hurried,
+                git_until=patient,
+                refresh_budget=5.0,
+            )
+        )
+
+    def _until(self, true, seconds=20):
+        """Wait until true() holds, at most `seconds`; whether it does."""
+        until = time.monotonic() + seconds
+        while not true() and time.monotonic() < until:
+            time.sleep(0.02)
+        return true()
+
+    def test_the_watch_brings_in_a_commit_that_needs_longer_than_a_fetch_has(self):
+        """A large commit over a slow line: after the round whose fetch ran out of time the watch fetches on without
+        the locks, and the round right after it pulls. Until then builds are free to run, a build and a close pull as
+        ever and end in the same timeout, and the status goes on saying fetch_timeout."""
+        d, doc = self._clone("c27"), FakeDoc(self.root)
+        share, stop, long_fetch = PullShare(), threading.Event(), threading.Event()
+        goes_on = self._halting_remote(d)
+        old, new = self._head(d), self._head(self.root / "large")
+        service = self._watching(d, [doc, FakeDoc(self.root)], share, long_fetch)
+        watching = threading.Thread(target=service.watch, args=(stop,), daemon=True)
+        watching.start()
+        try:
+            self.assertTrue(long_fetch.wait(20))
+            self.assertFalse(doc.lock.locked() or share.lock.locked())
+            timed_out = {"state": "error", "reason": "fetch_timeout", "head_before": old, "head_after": old}
+            with service.checkout() as record:
+                self.assertEqual({key: record[key] for key in timed_out}, timed_out)
+            service.refresh_watched("none")
+            status = service.status()
+            self.assertEqual({key: status[key] for key in timed_out}, timed_out)
+            self.assertTrue(long_fetch.is_set())
+            goes_on.touch()
+            self.assertTrue(self._until(lambda: self._head(d) == new))
+            self.assertTrue(self._until(lambda: service.status()["head_after"] == new))
+            self.assertEqual(self._changes(d), "")
+        finally:
+            goes_on.touch()
+            stop.set()
+            watching.join(20)
+
+    def test_a_server_that_stops_takes_the_long_fetch_along(self):
+        """The watch's thread ends as soon as it is told to, not when the fetch it is waiting for does."""
+        d, stop, long_fetch = self._clone("c28"), threading.Event(), threading.Event()
+        goes_on = self._halting_remote(d)
+        service = self._watching(d, [FakeDoc(self.root)], PullShare(), long_fetch)
+        watching = threading.Thread(target=service.watch, args=(stop,), daemon=True)
+        watching.start()
+        try:
+            self.assertTrue(long_fetch.wait(20))
+            stop.set()
+            watching.join(5)
+            self.assertFalse(watching.is_alive() or long_fetch.is_set())
+        finally:
+            goes_on.touch()
+
+    def test_a_remote_that_never_delivers_is_asked_once_more_a_round(self):
+        """When the long fetch does not get through either, no round is made right after it: the next one comes at its
+        time, with the status as the last round left it."""
+        rounds, stop = [], threading.Event()
+
+        def once():
+            """A round whose fetch ran out of time."""
+            rounds.append("round")
+            return {"state": "error", "reason": "fetch_timeout"}
+
+        def fetch():
+            """A long fetch that fails, the second time as the server stops."""
+            rounds.append("fetch")
+            if rounds.count("fetch") == 2:
+                stop.set()
+            return False
+
+        SyncWatch().watch(stop, 0.01, once, lambda: "T", fetch)
+        self.assertEqual(rounds, ["round", "fetch", "round", "fetch"])
+
     def _slow_to_check_out(self, d):
         """An upstream commit with three files, each of which d takes a second to write (a smudge filter, as Git LFS
         installs one)."""
@@ -692,6 +799,7 @@ class FakeDoc:
         """builds_from_source: False for a view-only PDF or a figure document; command: a figure document with a build
         command; built: head.txt's text, or None for no head.txt."""
         self.dir, self.builds_from_source = Path(folder), builds_from_source
+        self.key = self.dir.name
         self.rebuildable = builds_from_source or command
         self.lock, self.bstate_lock = threading.Lock(), threading.Lock()
         self.bstate = {"state": state}
