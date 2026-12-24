@@ -10,6 +10,7 @@
 import {
   DOC,
   DROPPED,
+  EDITOR,
   OPEN_CARDS,
   REPLY,
   setReplyFlip,
@@ -322,7 +323,11 @@ function sendReply() {
     }
     if (answer.ok) forgetReply(kept);
     else releaseReply(kept);
-    answered(answer.pin?.rev ?? null);
+    const revision = answer.pin?.rev ?? null,
+      editing = EDITOR.current;
+    answered(revision);
+    // The reply alone raised the revision: an edit card that is open on the pin is not out of date by it.
+    if (editing?.id === id && editing.base_rev === (revision ?? 0) - 1) editing.base_rev++;
     const note = replyServerNote(id, reopens, answer);
     if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
     await loadPins();

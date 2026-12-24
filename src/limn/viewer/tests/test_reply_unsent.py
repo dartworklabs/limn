@@ -642,3 +642,32 @@ class UnsentReply(BrowserBase):
         until(page, "!!REPLY&&REPLY.id===%d" % self.other)
         self.assertEqual(page.evaluate("REPLY.el.querySelector('textarea.r-text').value"), self.TEXT)
         self.assertNotIn(self.TEXT, self.said(self.other))
+
+    def edit_over_a_reply(self, page, between):
+        """Reply to the other pin, open its edit card while the reply waits, let the reply go after `between`, then save
+        the note with one word more. Answers the banners' titles."""
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        card = self.write(page, self.other)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .acts [data-act="edit"]').click()
+        page.locator(card + " textarea.e-note").press_sequentially(" 꼭")
+        between()
+        page.locator(card + ' .nt-note [data-act="notice-x"]').click()
+        until(page, lambda: self.TEXT in self.said(self.other))
+        settle(page)
+        page.locator(card + ' [data-act="esave"]').click()
+        settle(page)
+        return page.evaluate("[...BANNERS.values()].map(notice=>notice.title)")
+
+    def test_a_reply_does_not_refuse_its_writers_own_edit(self):
+        """The reply raises the pin's revision under the open edit card: the note is saved at the first [저장]."""
+        page = self.open(1)
+        self.assertEqual(self.edit_over_a_reply(page, lambda: None), [])
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.other)["note"], "확인 꼭")
+
+    def test_a_reply_does_not_hide_another_persons_change_from_the_edit(self):
+        """Someone else changed the pin before the reply went: the edit is refused as before, and nothing is written."""
+        page = self.open(1)
+        titles = self.edit_over_a_reply(page, lambda: self.arrive(self.other, "먼저 쓴 답글"))
+        self.assertEqual(titles, ["다른 쪽(에이전트나 자동 줄 맞춤)이 이 핀을 먼저 바꿨습니다"])
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.other)["note"], "확인")
