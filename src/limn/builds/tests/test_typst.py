@@ -447,6 +447,25 @@ class Typst(Base):
         page = self.printed()[0]
         self.assertTrue(before in page or dates() in page, page)
 
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_the_error_says_why_a_file_was_not_read(self):
+        """A name with a typing error is the usual reason for a build to fail. The author reads which file was looked for,
+        that a file is not UTF-8, or that packages are not downloaded - not that access was denied, as for all of them."""
+        (self.src / "legacy.typ").write_bytes(b"\xb0\xa1")
+        (self.src / "notes.txt").write_text("x")
+        for source, reason in (
+            ('#include "chapter/none.typ"', "file not found (searched at chapter/none.typ)"),
+            ('#image("gone.png")', "file not found (searched at gone.png)"),
+            ('#include "legacy.typ"', "file is not valid UTF-8"),
+            ('#include "notes.txt"', "not a Typst source file"),
+            ('#import "@preview/cetz:0.2.0"', "failed to load file (Limn downloads no packages)"),
+        ):
+            with self.subTest(source=source):
+                self.section.write_text("\n" + source + "\n")
+                failed = self.builds.build_all(self.doc)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertIn("section.typ:2: " + reason + "\n", failed.output)
+
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
         "needs limn-typst and Poppler",

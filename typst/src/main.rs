@@ -86,15 +86,32 @@ impl World for Project {
         self.sources
             .get(&id)
             .cloned()
-            .ok_or(FileError::AccessDenied)
+            .ok_or_else(|| self.unread(id))
     }
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         self.record(id);
-        self.assets.get(&id).cloned().ok_or(FileError::AccessDenied)
+        self.assets.get(&id).cloned().ok_or_else(|| self.unread(id))
     }
 }
 
 impl Project {
+    /// Why a file the manuscript names cannot be given: the build error the author reads.
+    fn unread(&self, id: FileId) -> FileError {
+        let name = id.vpath().get_without_slash();
+        if matches!(id.root(), VirtualRoot::Package(_)) {
+            FileError::Other(Some("Limn downloads no packages".into()))
+        } else if !self.assets.contains_key(&id) {
+            FileError::NotFound(name.into())
+        } else if Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("typ"))
+        {
+            FileError::InvalidUtf8
+        } else {
+            FileError::NotSource
+        }
+    }
+
     fn record(&self, id: FileId) {
         if self.assets.contains_key(&id) {
             self.inputs
