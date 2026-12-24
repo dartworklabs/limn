@@ -191,6 +191,13 @@ class MessageTable(unittest.TestCase):
         self.assertGreater(len(used), 150)
         self.assertEqual(sorted(k for k in used if k not in UI_EN), [])
 
+    def test_every_named_request_has_a_translation(self):
+        """A failed request is said by the name its caller gives it (what: '핀 읽기'), which api() translates where
+        composed_keys() cannot see it: every such name has an English entry."""
+        names = {m.group(2) for m in re.finditer(r"\bwhat:\s*(['\"])((?:\\.|(?!\1)[^\\])*)\1", HTML)}
+        self.assertGreater(len(names), 20)
+        self.assertEqual(sorted(n for n in names if HANGUL.search(n) and n not in UI_EN), [])
+
     def test_every_tooltip_text_has_a_translation(self):
         """The tooltip table TIP_TEXT (platform/i18n.ts) reaches the screen through translate(TIP_TEXT.x), which composed_keys() cannot see: every text
         in it has an English entry, so a new tooltip is never left in Korean."""
