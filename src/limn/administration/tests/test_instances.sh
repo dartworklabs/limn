@@ -2049,12 +2049,10 @@ cp "$sp/top.tex" "$pr/main.tex"
 printf '\\section{Notes}\n' > "$pr/notes.tex"
 "$PV" add cl-l --manuscript "$pr" --port 19162 --ts-port 19062 --no-start > /dev/null 2>&1
 : > "$STUB_LOG"
-SECONDS=0
 STUB_TS_HANG=1 "$PV" doc add cl-l --doc 'nn=Notes:notes.tex' > /dev/null 2> "$T/cl.err"
 rc=$?
-took=$SECONDS
-chk "doc add with no claims file does not wait on a tailscale that never answers" \
-    "[[ $rc -eq 0 && $took -lt 3 ]] && ! grep -q 'tailscale status' '$STUB_LOG' && grep -q '^DOCS=.*nn=Notes:notes.tex' '$T/src/cl-l.env'"
+chk "doc add with no claims file asks a tailscale that never answers nothing, so it does not wait for it" \
+    "[[ $rc -eq 0 ]] && ! grep -q '^tailscale ' '$STUB_LOG' && grep -q '^DOCS=.*nn=Notes:notes.tex' '$T/src/cl-l.env'"
 
 # A tailnet-claimed instance with a public alias, booting before tailscale ever answered on this machine (no recorded
 # name): the alias is not its whole address, so the claim may name its own tailnet URL - the refusal is retried
