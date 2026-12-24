@@ -341,6 +341,20 @@ for dir in "$T/st" "$T/st/" "$T/st/deep/.." "$T/st-link" "$T/none/../st" "$T/non
     "$PV" remove st-u > /dev/null 2>&1
 done
 "$PV" remove st-t > /dev/null 2>&1
+# A link to a folder that no server has made yet.
+ln -s st-later "$T/st-ahead"
+"$PV" add st-t --manuscript "$ms" --state-dir "$T/st-later" --port 19150 --ts-port 19050 --no-start > /dev/null 2>&1
+out=$("$PV" add st-u --manuscript "$ms" --state-dir "$T/st-ahead" --port 19151 --ts-port 19051 --no-start 2>&1)
+rc=$?
+chk "...also while that folder is missing and the state dir is a link to it" \
+    "[[ $rc -eq 1 ]] && grep -q \"state dir collides with 'st-t'\" <<< \"\$out\""
+"$PV" remove st-u > /dev/null 2>&1
+"$PV" remove st-t > /dev/null 2>&1
+ln -s st-round "$T/st-round"
+out=$("$PV" add st-u --manuscript "$ms" --state-dir "$T/st-round" --port 19151 --ts-port 19051 --no-start 2>&1)
+rc=$?
+chk "a state dir that is a link to itself is refused" "[[ $rc -eq 1 && ! -e '$T/src/st-u.env' ]] && grep -q 'could not enter the state dir' <<< \"\$out\""
+"$PV" remove st-u > /dev/null 2>&1
 
 # This tailscale notes when it is asked for the entries while limn holds its lock.
 mkdir -p "$T/locked"

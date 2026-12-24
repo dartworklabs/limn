@@ -109,11 +109,11 @@ physical_file() {
     return 1
 }
 
-# awaiting_path <path> — the path of a file that need not exist yet, as Python's Path.resolve() gives it: links followed as far
-# as there are folders, `.` and `..` taken out also after a folder that is missing. Printed; fails when a folder on the way
-# cannot be entered.
+# awaiting_path <path> — the path of a file that need not exist yet, as Python's Path.resolve() gives it: links followed, also
+# those to something that is missing, `.` and `..` taken out also after a folder that is missing. Printed; fails when a folder on
+# the way cannot be entered or the links do not end (more than 40, the kernel's limit).
 awaiting_path() {
-    local dir="" rest=$1/ part # the root is an empty dir
+    local dir="" rest=$1/ part to links=0 # the root is an empty dir
     [[ "$1" == /* ]] || dir=$(pwd -P)
     while [[ -n "$rest" ]]; do
         part=${rest%%/*}
@@ -123,8 +123,16 @@ awaiting_path() {
             ..) dir=${dir%/*} ;;
             *)
                 dir="$dir/$part"
-                [[ ! -d "$dir" ]] || dir=$(cd "$dir" && pwd -P) || return 1
-                [[ "$dir" != / ]] || dir=""
+                if [[ -d "$dir" ]]; then
+                    dir=$(cd "$dir" && pwd -P) || return 1
+                    [[ "$dir" != / ]] || dir=""
+                elif [[ -L "$dir" ]]; then
+                    ((++links <= 40)) || return 1
+                    to=$(readlink "$dir") || return 1
+                    dir=${dir%/*}
+                    [[ "$to" != /* ]] || dir=""
+                    rest="$to/$rest"
+                fi
                 ;;
         esac
     done
