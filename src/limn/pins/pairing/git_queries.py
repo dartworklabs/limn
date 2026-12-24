@@ -241,6 +241,11 @@ def _code(line: str) -> str:
     return " ".join(text for text in map(_text, line.splitlines()) if text)
 
 
+def _text_lines(line: str) -> int:
+    """How many lines with text (_text) git's line holds, by the line ends str.splitlines() knows."""
+    return sum(1 for own in line.splitlines() if _text(own))
+
+
 def _text(line: str) -> str:
     """A line as TeX reads it: without its comment (from a % no backslash escapes) and the white space around."""
     slashes = 0
@@ -294,7 +299,8 @@ def _hunk(
     cannot be told: the removal stands after every line from the one before the hunk to its last. Only when no text
     line took their place or the hunk lost text lines or blank lines does it also stand right at the two ends, and
     only when no blank line went with them (the first or last sentence of a paragraph went): marking the ends of
-    every rewritten line would list the block beside each edited first or last line."""
+    every rewritten line would list the block beside each edited first or last line. Text lines are counted as the
+    blocks are numbered (_text_lines): a sentence may share git's line with the next paragraph, which keeps the line."""
     old, old_n, start, count = at
     found.hunks.append(Hunk(file, LineNo(old), Count(old_n), LineNo(start), Count(count)))
     gone, came = [_code(line) for line in removed], [_code(line) for line in added]
@@ -303,7 +309,7 @@ def _hunk(
     for i, code in enumerate(came):
         if code:
             found.lines.add((file, LineNo(start + i)))
-    text_gone, text_came = sum(1 for c in gone if c), sum(1 for c in came if c)
+    text_gone, text_came = (sum(map(_text_lines, side)) for side in (removed, added))
     blank_gone = sum(1 for line in removed if not line.strip())
     blank_came = sum(1 for line in added if not line.strip())
     if text_gone == 0:
