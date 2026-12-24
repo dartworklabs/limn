@@ -239,6 +239,23 @@ class DiagramPlace(MarkdownBase):
             self.assertAlmostEqual(page.evaluate(self.ABOVE), 60, delta=1)
         self.assertEqual(len(started), drawn)
 
+    def test_a_source_the_reader_opened_stays_open_after_an_edit(self):
+        """[원문] is pressed, then text is added above and the program itself is edited: the block still shows its source
+        after each, and [그림] draws the program as it is now."""
+        page = self.open_md()
+        page.evaluate("document.querySelector('#md pre').scrollIntoView()")
+        page.locator("#md .md-diagram > svg").wait_for(timeout=15000)
+        page.locator("#md .md-source").click()
+        above = self.MD_TEXT.replace("앞 문단 1\n", "앞 문단 1\n\n새 문단\n")
+        for text in (above, above.replace("[배포]", "[출시]")):
+            self.edit(page, text)
+            page.locator("#md .md-source").wait_for(timeout=15000)
+            settle(page)
+            self.assertEqual(page.locator("#md .md-source").get_attribute("aria-pressed"), "true")
+            self.assertTrue(page.locator("#md pre code").is_visible())
+        page.locator("#md .md-diagram-tools button").first.click()
+        self.assertIn("출시", page.locator("#md .md-diagram > svg").text_content())
+
     def test_a_line_chosen_in_the_program_stays_in_view_after_an_edit(self):
         """A line of the program is chosen for a pin, and another paragraph is edited: the block still shows its source,
         with the chosen line marked, and not the drawing over it."""

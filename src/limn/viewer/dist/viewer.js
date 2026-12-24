@@ -21786,6 +21786,17 @@ function revealDiagramSource(root, low, high) {
   }
 }
 
+// A document about to be shown in place of its earlier drawing (before, of source lines were) keeps the source open of
+// each diagram the reader has it open for, found again by its fence's line in the new source (lines, lineOfPlace).
+function keepOpenSources(before, node, were, lines) {
+  for (const pre of findAll(before, fence, HTMLElement)) {
+    if (!sourceViews.has(pre) || pre.dataset.diagramSource !== undefined) continue;
+    const line = lineOfPlace({ line: Number(pre.dataset.lo), lines: were }, lines),
+      now = findMaybe(node, fence + '[data-lo="' + line + '"]', HTMLElement);
+    if (now) now.dataset.preferSource = 'true';
+  }
+}
+
 // The programs of a fence: its own, or both versions of it in a comparison. None when a character that hides or reorders
 // text is in it: its source stays, where the character shows in its box.
 function programsOf(pre) {
@@ -42712,6 +42723,7 @@ function showDocumentNode(node) {
     anchor = isMeasured ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
     focusedBadge = badgeFocus();
+  if (MARKDOWN_VIEW.shown === DOC) keepOpenSources($('#doc'), node, MARKDOWN_VIEW.drawnLines, MARKDOWN_VIEW.lines);
   $('#doc').replaceChildren(node);
   recordDrawnSource(isNotice);
   preparePictures(node);
@@ -52960,6 +52972,7 @@ async function drawSideDoc(doc, visit) {
         root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
+      keepOpenSources(body, root, SPLIT.lines, lines);
       body.replaceChildren(root);
       setSplitLines(lines);
       preparePictures(root);

@@ -5,7 +5,7 @@
 // goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
 // address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
 import { preparePictures } from '../markdown/view-figures.ts';
-import { prepareDiagrams } from '../markdown/view-diagrams.ts';
+import { keepOpenSources, prepareDiagrams } from '../markdown/view-diagrams.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { DOC, DOCS, LAYOUT, SIDE_OPEN, showsSourceLines } from '../app/state.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
@@ -124,6 +124,7 @@ async function drawSideDoc(doc: string, visit: number) {
         root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
+      keepOpenSources(body, root, SPLIT.lines, lines);
       body.replaceChildren(root);
       setSplitLines(lines);
       preparePictures(root);

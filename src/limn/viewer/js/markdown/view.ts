@@ -3,7 +3,7 @@
  * A draw publishes only during the visit that requested it, and waits while an input method owns a field in the column.
  */
 import { preparePictures } from './view-figures.ts';
-import { prepareDiagrams } from './view-diagrams.ts';
+import { keepOpenSources, prepareDiagrams } from './view-diagrams.ts';
 import { listenToMarkdownNavigation } from './input-navigation.ts';
 import { listenToMarkdownSelection } from './input-selection.ts';
 import { imeHeldIn, IME_ON_FREE, DOC } from '../app/state.ts';
@@ -206,6 +206,7 @@ function showDocumentNode(node: HTMLElement) {
     anchor = isMeasured ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
     focusedBadge = badgeFocus();
+  if (MARKDOWN_VIEW.shown === DOC) keepOpenSources($('#doc'), node, MARKDOWN_VIEW.drawnLines, MARKDOWN_VIEW.lines);
   $('#doc').replaceChildren(node);
   recordDrawnSource(isNotice);
   preparePictures(node);

@@ -1,10 +1,11 @@
 /** Draw visible Mermaid fences one at a time. Source lines remain the authority for picks and diffs. */
-import { findAll } from '../platform/dom.ts';
+import { findAll, findMaybe } from '../platform/dom.ts';
 import { translate } from '../platform/i18n.ts';
 import { figureButton, pairFigures, enlargeButton } from './view-figures.ts';
 import { diagramSvg } from './view-diagram-svg.ts';
 import { refreshMovedSpot, putSpotBack } from './view-reading.ts';
 import { lineMarks } from './state-seams.ts';
+import { lineOfPlace } from './rules-location.ts';
 
 const compared = new WeakMap<HTMLElement, string[]>();
 const sourceViews = new WeakMap<HTMLElement, () => void>();
@@ -152,6 +153,17 @@ function revealDiagramSource(root: HTMLElement, low: number, high: number) {
   }
 }
 
+// A document about to be shown in place of its earlier drawing (before, of source lines were) keeps the source open of
+// each diagram the reader has it open for, found again by its fence's line in the new source (lines, lineOfPlace).
+function keepOpenSources(before: HTMLElement, node: HTMLElement, were: readonly string[], lines: readonly string[]) {
+  for (const pre of findAll(before, fence, HTMLElement)) {
+    if (!sourceViews.has(pre) || pre.dataset.diagramSource !== undefined) continue;
+    const line = lineOfPlace({ line: Number(pre.dataset.lo), lines: were }, lines),
+      now = findMaybe(node, fence + '[data-lo="' + line + '"]', HTMLElement);
+    if (now) now.dataset.preferSource = 'true';
+  }
+}
+
 // The programs of a fence: its own, or both versions of it in a comparison. None when a character that hides or reorders
 // text is in it: its source stays, where the character shows in its box.
 function programsOf(pre: HTMLElement) {
@@ -255,4 +267,4 @@ function prepareDiagrams(root: HTMLElement) {
   observers.set(surface, observer);
   for (const pre of blocks) observer.observe(pre);
 }
-export { prepareDiagrams, revealDiagramSource, pairDiagrams };
+export { prepareDiagrams, keepOpenSources, revealDiagramSource, pairDiagrams };
