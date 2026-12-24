@@ -724,14 +724,15 @@ def test_an_answer_on_a_kept_connection_leaves_at_once(http_app):
 
 
 @pytest.mark.parametrize(
-    ("stalls", "rate"),
-    [(False, 1 << 16), (False, 1 << 40), (True, 1 << 16)],
-    ids=["keeps up", "reads too slowly", "stops reading"],
+    ("stalls", "rate", "coding"),
+    [(False, 1 << 16, "identity"), (False, 1 << 40, "identity"), (False, 1 << 21, "gzip"), (True, 1 << 16, "identity")],
+    ids=["keeps up", "reads too slowly", "reads a packed answer too slowly", "stops reading"],
 )
-def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatch, stalls, rate):
+def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatch, stalls, rate, coding):
     """A reader that keeps up with the slowest rate served gets the whole answer however long that lasts - a long PDF
     over a slow link takes minutes. One that takes nothing for the socket's time limit is cut off, and so is one that
-    keeps taking bytes below that rate: neither holds its answer slot for as long as it likes."""
+    keeps taking bytes below that rate: neither holds its answer slot for as long as it likes. The size is that of the
+    bytes sent: a packed answer does not get the time its unpacked form would need."""
 
     class ShortPatience(composition.Handler):
         """The server's transport with a one-second limit and a small send buffer, so the client paces the send."""
@@ -753,9 +754,10 @@ def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatc
         client.settimeout(CLIENT_SECONDS)
         client.connect(listener.server_address[:2])
         started = time.monotonic()  # before the server can start its own count, however long this client is paused
-        client.sendall(req("GET", "/viewer.js", headers={**ALICE, "Connection": "close"}))
+        client.sendall(req("GET", "/viewer.js", headers={**ALICE, "Connection": "close", "Accept-Encoding": coding}))
         with http.client.HTTPResponse(client) as result:
             result.begin()
+            assert (result.getheader("Content-Encoding") or "identity") == coding
             size = int(result.getheader("Content-Length"))
             if stalls:
                 assert at_rest() == (4, ANSWERS)
