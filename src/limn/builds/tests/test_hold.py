@@ -111,6 +111,22 @@ class Retention(AccessBase):
             [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)],
         )
 
+    def test_a_slimming_cut_short_loses_no_page_size(self):
+        """A server that stops after the sizes were recorded and before every image was removed leaves some images: the
+        build still answers every page's size, and the next commit removes the rest without recording fewer pages."""
+        holds.set_hold(self.D, B1, 7, "alice@example.com")
+        d = self.D.dir / B1
+        whole = [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)]
+        left = d / "page-2.png"
+        image = left.read_bytes()
+        build.slim_pages(d)
+        left.write_bytes(image)  # as it stands when the process ends between the two removals
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+        self.commit(B2)
+        self.commit(B3)
+        self.assertFalse(left.exists())
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+
     def test_a_hold_is_written_under_the_documents_own_lock_which_fences_its_state_folder(self):
         """set_hold asks for the document's holds lock and waits while it is held, and that lock is among the ones a
         stopping run takes before it lets the state folder go (Doc.write_fences), so a hold request still running

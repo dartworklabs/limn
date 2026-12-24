@@ -311,31 +311,30 @@ def is_slimmed(pdir: Path) -> bool:
 
 def slim_pages(pdir: Path) -> None:
     """Slim page directory pdir: record each page image's pixel size in SLIM_NAME, then delete page-*.png. Everything
-    else in the directory stays. Already slimmed sizes are kept when no image is left to measure. An image that cannot
-    be measured is left out of the record, as page_list leaves it out."""
+    else in the directory stays. The record is written once, while every image is there: a slimming cut short left some
+    images, and only removing them is left to do. An image that cannot be measured is left out of the record, as
+    page_list leaves it out."""
     images = sorted(pdir.glob("page-*.png"))
-    if not images and is_slimmed(pdir):
-        return
-    sizes = []
-    for p in images:
-        try:
-            w, h = png_size(p)
-        except (OSError, struct.error):
-            continue
-        sizes.append({"name": p.name, "w": w, "h": h})
-    atomic_write(pdir / SLIM_NAME, json.dumps({"pages": sizes}))
+    if not is_slimmed(pdir):
+        sizes = []
+        for p in images:
+            try:
+                w, h = png_size(p)
+            except (OSError, struct.error):
+                continue
+            sizes.append({"name": p.name, "w": w, "h": h})
+        atomic_write(pdir / SLIM_NAME, json.dumps({"pages": sizes}))
     for p in images:
         with contextlib.suppress(OSError):
             p.unlink()
 
 
 def page_sizes(pdir: Path, dpi: int) -> list[dict[str, Any]]:
-    """The pages of pdir as page_list gives them ({name, pt_w, pt_h}); for a slimmed directory with no image left, the
-    sizes SLIM_NAME recorded, converted at dpi the way page_list converts an image. Used where a request resolves
-    against a named build (pick, a pin's page check), never for what the screen shows."""
-    pages = page_list(pdir, dpi)
-    if pages or not is_slimmed(pdir):
-        return pages
+    """The pages of pdir as page_list gives them ({name, pt_w, pt_h}); for a slimmed directory, whatever images it still
+    has, the sizes SLIM_NAME recorded, converted at dpi the way page_list converts an image. Used where a request
+    resolves against a named build (pick, a pin's page check), never for what the screen shows."""
+    if not is_slimmed(pdir):
+        return page_list(pdir, dpi)
     try:
         rec = json.loads((pdir / SLIM_NAME).read_text(encoding="utf-8"))
         rows = rec["pages"] if isinstance(rec, dict) and isinstance(rec.get("pages"), list) else []
