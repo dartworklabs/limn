@@ -6614,8 +6614,9 @@ function pageNavigation() {
   return PAGE_NAVIGATION;
 }
 
-// A place in a drawn document: the source line at the document area's top, the px of its element above that top, and the
-// kind of element it was read on (markdown/view-reading.ts lineKey).
+// A place in a drawn document: the source line at the document area's top, the px of its element above that top, the
+// kind of element it was read on (markdown/view-reading.ts lineKey), and the source its line is counted in (lines), when
+// that is at hand: a place put back in a newer source is followed there from it (lineNow).
 // What documents reads of the Markdown surface's drawn document and writes into it (markdown/state.ts MARKDOWN_VIEW):
 // which document is drawn and from which source, the line read now and the line count, the source asked for and the
 // line to come back to once it is drawn.
@@ -20052,8 +20053,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
-// drawn is the stamp of the source the lines on screen were drawn from; while a newer source is being drawn, lines and
-// mtime are already the newer one's.
+// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source; while a newer source
+// is being drawn, lines and mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -20065,6 +20066,7 @@ const MARKDOWN_VIEW = {
   lines: [],
   mtime: null,
   drawn: null,
+  drawnLines: [],
   asked: null,
   at: 0,
   limit: null,
@@ -20113,6 +20115,7 @@ function setShownDocument(doc) {
 /** Record that the lines on screen are now the ones of the source last read. */
 function recordDrawnSource() {
   MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
+  MARKDOWN_VIEW.drawnLines = MARKDOWN_VIEW.lines;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -20161,6 +20164,7 @@ function prepareMarkdownColumn(doc, limit, shown) {
         top: 0,
         el: null,
         line: want.line,
+        lines: want.lines,
         key: '',
         frac: 0,
         past: 0,
@@ -20927,6 +20931,214 @@ function diagramSvg(raw) {
   return drawing;
 }
 
+/** Locate a saved selection for reading without changing the source coordinates used by editing. */
+
+/** Match the spelling used by stored source anchors. Keep punctuation and case. */
+function normalizedLine(text) {
+  return text.replace(/\s+/gu, ' ').trim();
+}
+
+/** A plain quotation can cross a soft line break and inline formatting markers. Never cross a blank line. */
+function words(text) {
+  return normalizedLine(text.replace(/[*`~]/gu, ''));
+}
+
+/** Share normalized source and quote text within a single redraw. No state survives a source refresh. */
+function sourceIndex(source) {
+  let normalized, plain, body;
+  return {
+    lines: () => (normalized ??= source.map(normalizedLine)),
+    passage: (quote) => {
+      plain ??= source.map((line) => words(line) || '\0');
+      body ??= plain.join(' ');
+      return uniquePassage(plain, body, quote);
+    },
+  };
+}
+
+/** Return a range only when the complete passage occurs in one place in the document. */
+function uniquePassage(lines, body, quote) {
+  const needle = words(quote);
+  if (needle.length < 12 || new Set(needle.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
+  const at = body.indexOf(needle);
+  if (at < 0 || body.indexOf(needle, at + 1) >= 0) return null;
+  let start = 0,
+    low = 0;
+  for (const [index, line] of lines.entries()) {
+    const end = start + line.length;
+    if (!low && end > at) low = index + 1;
+    if (end >= at + needle.length) return { lo: low, hi: index + 1, context: false };
+    start = end + 1;
+  }
+  return null;
+}
+
+/** A destination identifies a standalone image across a caption edit. Do not guess by filename alone. */
+function imageDestination(line) {
+  return /^!\[[^\]]*\]\((\S+)\)$/u.exec(line)?.[1];
+}
+
+/** Recover the nearest enclosing pair only when the two anchor lines identify a single range.
+ * The ends can move independently when the middle of a block was edited. */
+function pairedRange(lines, anchor, length, inside) {
+  const { head, tail, head_off, tail_off } = anchor;
+  const single = length === 1 + head_off + tail_off;
+  let result = null;
+  let start = -1;
+  for (const [i, line] of lines.entries()) {
+    if (line === head && (single || head !== tail || start < 0)) start = i;
+    if (line !== tail || start < 0 || (!single && start === i)) continue;
+    const low = start + 1 - head_off,
+      high = i + 1 + tail_off;
+    start = -1;
+    if (low < 1 || high > lines.length || (inside && (low > inside.lo || high < inside.hi))) continue;
+    if (result) return null;
+    result = { lo: low, hi: high, context: false };
+  }
+  return result;
+}
+
+/** Select a distinctive surviving context only for a jump, never as a permanent line highlight. */
+function contextLine(lines, head) {
+  const image = imageDestination(head);
+  const seeds = [head.slice(0, 20), head.slice(-20)].filter(
+    (seed) => seed.length === 20 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size >= 8,
+  );
+  if (!image && !seeds.length) return null;
+  let result = null;
+  for (const [index, line] of lines.entries()) {
+    if (image ? imageDestination(line) !== image : !seeds.some((seed) => line.includes(seed))) continue;
+    if (result) return null;
+    result = { lo: index + 1, hi: index + 1, context: !image };
+  }
+  return result;
+}
+
+/** Resolve a pin against one current source snapshot. Repeated fences and math delimiters do not
+ * identify a block on their own. A quote from its body distinguishes it from a neighbouring block. */
+function locateSourceLines(pin, source, index = sourceIndex(source)) {
+  const { lo: low, hi: high, anchor, quote } = pin;
+  if (!low || !high || high < low || !source.length) return null;
+  const stored = high <= source.length && !pin.stale ? { lo: low, hi: high, context: false } : null;
+  if (!anchor?.head || !anchor.tail) return stored;
+  const { head, tail, head_off, tail_off } = anchor;
+  const wrapped = /^(?:`{3,}|~{3,}|\$\$|\\begin\{)/u.test(head) && low !== high;
+  if (
+    !wrapped &&
+    stored &&
+    normalizedLine(source[low - 1 + head_off] ?? '') === head &&
+    normalizedLine(source[high - 1 - tail_off] ?? '') === tail
+  )
+    return stored;
+  const lines = index.lines();
+  const excerpt = quote && (wrapped || quote.length < 160) ? index.passage(quote) : null;
+  const pair = pairedRange(lines, anchor, high - low + 1, excerpt);
+  if (pair && (!wrapped || excerpt || !quote)) return pair;
+  if (excerpt && (wrapped || (quote && words(head).includes(words(quote))) || low !== high)) return excerpt;
+  return contextLine(lines, head);
+}
+
+/** The first two places (their first lines) where lines of text stand in source, whole and together. */
+function placesOf(source, text) {
+  const places = [];
+  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
+    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
+  return places;
+}
+
+/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
+ * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
+ * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
+ * vouch for. */
+function linesWhere(source, want) {
+  const text = String(want.text).split('\n'),
+    lineCount = text.length;
+  if (
+    want.lo >= 1 &&
+    want.lo - 1 + lineCount <= source.length &&
+    text.every((line, index) => source[want.lo - 1 + index] === line)
+  )
+    return { lo: want.lo, hi: want.lo + lineCount - 1 };
+  const [only, another] = placesOf(source, text);
+  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
+}
+
+/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
+function snippetLines(snippet) {
+  const lines = new Map();
+  for (const row of String(snippet || '').split('\n')) {
+    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
+    if (match) lines.set(Number(match[1]), match[2] || '');
+  }
+  return lines;
+}
+
+/** How many lines two versions of a source share at their start (top) and, past those, at their end (bottom). */
+function sharedEnds(before, after) {
+  const shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared - top && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  return { top, bottom };
+}
+
+/** The line of each text that stands once in lines first..last of source; 0 for a text that stands there again. */
+function singlePlaces(source, first, last) {
+  const places = new Map();
+  for (let line = first; line <= last; line++) {
+    const text = source[line - 1];
+    places.set(text, places.has(text) ? 0 : line);
+  }
+  return places;
+}
+
+/** The line of a later version of a source (after) where a reader of line in this one (before) goes on reading.
+ *
+ * Unlike carriedLines it always answers, for a place on screen and not for a pin. Between the parts the versions share
+ * at both ends, a line is known again by a text that stands once in each version. Any other line - an edited one, or a
+ * '}' that stands many times - keeps its distance from the nearest line above it that is known again, but does not pass
+ * the nearest one below; so a line that was removed gives the one kept before it. O(lines). */
+function followedLine(before, after, line) {
+  const { top, bottom } = sharedEnds(before, after),
+    lastBefore = before.length - bottom,
+    lastAfter = after.length - bottom;
+  if (line <= top) return line;
+  if (line > lastBefore) return line + after.length - before.length;
+  const were = singlePlaces(before, top + 1, lastBefore),
+    are = singlePlaces(after, top + 1, lastAfter);
+  const placeOf = (at) => (were.get(before[at - 1]) && are.get(before[at - 1])) || 0;
+  let above = line,
+    below = line + 1;
+  while (above > top && !placeOf(above)) above--;
+  while (below <= lastBefore && !placeOf(below)) below++;
+  const start = above > top ? placeOf(above) : top,
+    end = below <= lastBefore ? placeOf(below) : lastAfter + 1;
+  return Math.max(1, start + Math.min(line - above, Math.max(0, end - start - 1)));
+}
+
+/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
+ * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
+ * where the same text stands more than once. Between the changes only text that stands once in both versions is known
+ * again: a line like 'enabled = true' that several sections write names none of them. */
+function carriedLines(before, after, first, last) {
+  if (first < 1 || last > before.length) return null;
+  const shift = after.length - before.length,
+    shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  const above = last <= top,
+    below = first > before.length - bottom;
+  if (above && (!below || shift === 0)) return { lo: first, hi: last };
+  if (below && !above) return { lo: first + shift, hi: last + shift };
+  const text = before.slice(first - 1, last),
+    [place, another] = placesOf(after, text);
+  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
+  return { lo: place, hi: place + last - first };
+}
+
 /** Paint quoted Markdown without splitting DOM text nodes, links or the browser's active selection. */
 
 const MARKDOWN_QUOTE_LIMIT = 160;
@@ -21076,20 +21288,31 @@ function readingAnchor() {
         line: +(element.dataset.line || element.dataset.lo || 0),
         off: top - element.getBoundingClientRect().top,
         key: lineKey(element),
+        lines: MARKDOWN_VIEW.drawnLines,
       }
     : null;
 }
-// Scrolls the pane so that the place's line stands at its top again, as far above it as it was (elementForLine). A line
-// that is gone is at the top of the nearest line kept before it, and a place before every line at the document's top.
+// The line of the source on screen where a place read in lines stands: the one it was read on, followed through what was
+// added, removed or moved since (followedLine), as its number then names other text. A place that names no source keeps
+// its number.
+function lineNow(place) {
+  const { line, lines } = place,
+    drawn = MARKDOWN_VIEW.drawnLines;
+  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+}
+// Scrolls the pane so that the place's line (lineNow) stands at its top again, as far above it as it was
+// (elementForLine). A line no element carries is at the top of the nearest one before it, and a place before every line
+// at the document's top.
 function restoreReadingAnchor(anchor) {
   if (!anchor) return;
   const pane = $('#left'),
-    element = elementForLine(anchor.line, anchor.key);
+    line = lineNow(anchor),
+    element = elementForLine(line, anchor.key);
   if (!element) {
     pane.scrollTop = 0;
     return;
   }
-  const into = carriesLine(element, anchor.line) ? anchor.off : 0;
+  const into = carriesLine(element, line) ? anchor.off : 0;
   pane.scrollTop += element.getBoundingClientRect().top + into - pane.getBoundingClientRect().top;
 }
 // ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
@@ -21128,6 +21351,7 @@ function readSpot(force) {
     top: pane.scrollTop,
     el: element,
     line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
+    lines: MARKDOWN_VIEW.drawnLines,
     key: element ? lineKey(element) : '',
     frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
     past: rect ? Math.max(0, into - rect.height) : 0,
@@ -21136,11 +21360,11 @@ function readSpot(force) {
     again: false,
   });
 }
-// The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
-// (elementForLine). null: the very top.
-function spotElement(spot) {
+// The element that stands for the spot's line now (lineNow): its element if still drawn, else the one a redraw drew for
+// that line (elementForLine). null: the very top.
+function spotElement(spot, line) {
   if (spot.el && spot.el.isConnected) return spot.el;
-  return spot.line ? elementForLine(spot.line, spot.key) : null;
+  return line ? elementForLine(line, spot.key) : null;
 }
 // The kind of line element a place was read on: a line span, or a block starting on the line.
 function lineKey(element) {
@@ -21191,17 +21415,14 @@ function keepReadingSpot() {
     readSpot(true);
     return;
   } // a jump in flight goes on to its heading's new place: the spot is a point it passes
-  const element = spotElement(spot);
+  const line = lineNow(spot),
+    element = spotElement(spot, line);
   if (!element) {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
       into =
-        !spot.line || carriesLine(element, spot.line)
-          ? spot.off !== null
-            ? spot.off
-            : spot.frac * rect.height + spot.past
-          : 0; // a nearer line kept: its top
+        !line || carriesLine(element, line) ? (spot.off !== null ? spot.off : spot.frac * rect.height + spot.past) : 0; // a nearer line kept: its top
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
@@ -22661,170 +22882,6 @@ function* drawInline(
     }
     if (isPauseDue(work)) yield;
   }
-}
-
-/** Locate a saved selection for reading without changing the source coordinates used by editing. */
-
-/** Match the spelling used by stored source anchors. Keep punctuation and case. */
-function normalizedLine(text) {
-  return text.replace(/\s+/gu, ' ').trim();
-}
-
-/** A plain quotation can cross a soft line break and inline formatting markers. Never cross a blank line. */
-function words(text) {
-  return normalizedLine(text.replace(/[*`~]/gu, ''));
-}
-
-/** Share normalized source and quote text within a single redraw. No state survives a source refresh. */
-function sourceIndex(source) {
-  let normalized, plain, body;
-  return {
-    lines: () => (normalized ??= source.map(normalizedLine)),
-    passage: (quote) => {
-      plain ??= source.map((line) => words(line) || '\0');
-      body ??= plain.join(' ');
-      return uniquePassage(plain, body, quote);
-    },
-  };
-}
-
-/** Return a range only when the complete passage occurs in one place in the document. */
-function uniquePassage(lines, body, quote) {
-  const needle = words(quote);
-  if (needle.length < 12 || new Set(needle.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
-  const at = body.indexOf(needle);
-  if (at < 0 || body.indexOf(needle, at + 1) >= 0) return null;
-  let start = 0,
-    low = 0;
-  for (const [index, line] of lines.entries()) {
-    const end = start + line.length;
-    if (!low && end > at) low = index + 1;
-    if (end >= at + needle.length) return { lo: low, hi: index + 1, context: false };
-    start = end + 1;
-  }
-  return null;
-}
-
-/** A destination identifies a standalone image across a caption edit. Do not guess by filename alone. */
-function imageDestination(line) {
-  return /^!\[[^\]]*\]\((\S+)\)$/u.exec(line)?.[1];
-}
-
-/** Recover the nearest enclosing pair only when the two anchor lines identify a single range.
- * The ends can move independently when the middle of a block was edited. */
-function pairedRange(lines, anchor, length, inside) {
-  const { head, tail, head_off, tail_off } = anchor;
-  const single = length === 1 + head_off + tail_off;
-  let result = null;
-  let start = -1;
-  for (const [i, line] of lines.entries()) {
-    if (line === head && (single || head !== tail || start < 0)) start = i;
-    if (line !== tail || start < 0 || (!single && start === i)) continue;
-    const low = start + 1 - head_off,
-      high = i + 1 + tail_off;
-    start = -1;
-    if (low < 1 || high > lines.length || (inside && (low > inside.lo || high < inside.hi))) continue;
-    if (result) return null;
-    result = { lo: low, hi: high, context: false };
-  }
-  return result;
-}
-
-/** Select a distinctive surviving context only for a jump, never as a permanent line highlight. */
-function contextLine(lines, head) {
-  const image = imageDestination(head);
-  const seeds = [head.slice(0, 20), head.slice(-20)].filter(
-    (seed) => seed.length === 20 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size >= 8,
-  );
-  if (!image && !seeds.length) return null;
-  let result = null;
-  for (const [index, line] of lines.entries()) {
-    if (image ? imageDestination(line) !== image : !seeds.some((seed) => line.includes(seed))) continue;
-    if (result) return null;
-    result = { lo: index + 1, hi: index + 1, context: !image };
-  }
-  return result;
-}
-
-/** Resolve a pin against one current source snapshot. Repeated fences and math delimiters do not
- * identify a block on their own. A quote from its body distinguishes it from a neighbouring block. */
-function locateSourceLines(pin, source, index = sourceIndex(source)) {
-  const { lo: low, hi: high, anchor, quote } = pin;
-  if (!low || !high || high < low || !source.length) return null;
-  const stored = high <= source.length && !pin.stale ? { lo: low, hi: high, context: false } : null;
-  if (!anchor?.head || !anchor.tail) return stored;
-  const { head, tail, head_off, tail_off } = anchor;
-  const wrapped = /^(?:`{3,}|~{3,}|\$\$|\\begin\{)/u.test(head) && low !== high;
-  if (
-    !wrapped &&
-    stored &&
-    normalizedLine(source[low - 1 + head_off] ?? '') === head &&
-    normalizedLine(source[high - 1 - tail_off] ?? '') === tail
-  )
-    return stored;
-  const lines = index.lines();
-  const excerpt = quote && (wrapped || quote.length < 160) ? index.passage(quote) : null;
-  const pair = pairedRange(lines, anchor, high - low + 1, excerpt);
-  if (pair && (!wrapped || excerpt || !quote)) return pair;
-  if (excerpt && (wrapped || (quote && words(head).includes(words(quote))) || low !== high)) return excerpt;
-  return contextLine(lines, head);
-}
-
-/** The first two places (their first lines) where lines of text stand in source, whole and together. */
-function placesOf(source, text) {
-  const places = [];
-  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
-    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
-  return places;
-}
-
-/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
- * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
- * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
- * vouch for. */
-function linesWhere(source, want) {
-  const text = String(want.text).split('\n'),
-    lineCount = text.length;
-  if (
-    want.lo >= 1 &&
-    want.lo - 1 + lineCount <= source.length &&
-    text.every((line, index) => source[want.lo - 1 + index] === line)
-  )
-    return { lo: want.lo, hi: want.lo + lineCount - 1 };
-  const [only, another] = placesOf(source, text);
-  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
-}
-
-/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
-function snippetLines(snippet) {
-  const lines = new Map();
-  for (const row of String(snippet || '').split('\n')) {
-    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
-    if (match) lines.set(Number(match[1]), match[2] || '');
-  }
-  return lines;
-}
-
-/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
- * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
- * where the same text stands more than once. Between the changes only text that stands once in both versions is known
- * again: a line like 'enabled = true' that several sections write names none of them. */
-function carriedLines(before, after, first, last) {
-  if (first < 1 || last > before.length) return null;
-  const shift = after.length - before.length,
-    shared = Math.min(before.length, after.length);
-  let top = 0,
-    bottom = 0;
-  while (top < shared && before[top] === after[top]) top++;
-  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
-  const above = last <= top,
-    below = first > before.length - bottom;
-  if (above && (!below || shift === 0)) return { lo: first, hi: last };
-  if (below && !above) return { lo: first + shift, hi: last + shift };
-  const text = before.slice(first - 1, last),
-    [place, another] = placesOf(after, text);
-  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
-  return { lo: place, hi: place + last - first };
 }
 
 // A reading hint never owns the source coordinates. All offsets refer to the input

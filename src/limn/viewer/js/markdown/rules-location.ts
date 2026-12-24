@@ -145,6 +145,50 @@ function snippetLines(snippet: string | undefined): Map<number, string> {
   return lines;
 }
 
+/** How many lines two versions of a source share at their start (top) and, past those, at their end (bottom). */
+function sharedEnds(before: readonly string[], after: readonly string[]) {
+  const shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared - top && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  return { top, bottom };
+}
+
+/** The line of each text that stands once in lines first..last of source; 0 for a text that stands there again. */
+function singlePlaces(source: readonly string[], first: number, last: number) {
+  const places = new Map<string, number>();
+  for (let line = first; line <= last; line++) {
+    const text = source[line - 1];
+    places.set(text, places.has(text) ? 0 : line);
+  }
+  return places;
+}
+
+/** The line of a later version of a source (after) where a reader of line in this one (before) goes on reading.
+ *
+ * Unlike carriedLines it always answers, for a place on screen and not for a pin. Between the parts the versions share
+ * at both ends, a line is known again by a text that stands once in each version. Any other line - an edited one, or a
+ * '}' that stands many times - keeps its distance from the nearest line above it that is known again, but does not pass
+ * the nearest one below; so a line that was removed gives the one kept before it. O(lines). */
+function followedLine(before: readonly string[], after: readonly string[], line: number): number {
+  const { top, bottom } = sharedEnds(before, after),
+    lastBefore = before.length - bottom,
+    lastAfter = after.length - bottom;
+  if (line <= top) return line;
+  if (line > lastBefore) return line + after.length - before.length;
+  const were = singlePlaces(before, top + 1, lastBefore),
+    are = singlePlaces(after, top + 1, lastAfter);
+  const placeOf = (at: number) => (were.get(before[at - 1]) && are.get(before[at - 1])) || 0;
+  let above = line,
+    below = line + 1;
+  while (above > top && !placeOf(above)) above--;
+  while (below <= lastBefore && !placeOf(below)) below++;
+  const start = above > top ? placeOf(above) : top,
+    end = below <= lastBefore ? placeOf(below) : lastAfter + 1;
+  return Math.max(1, start + Math.min(line - above, Math.max(0, end - start - 1)));
+}
+
 /** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
  * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
  * where the same text stands more than once. Between the changes only text that stands once in both versions is known
@@ -167,5 +211,5 @@ function carriedLines(before: string[], after: string[], first: number, last: nu
   return { lo: place, hi: place + last - first };
 }
 
-export { locateSourceLines, sourceIndex, linesWhere, snippetLines, carriedLines };
+export { locateSourceLines, sourceIndex, linesWhere, snippetLines, carriedLines, followedLine };
 export type { ReadingLines };

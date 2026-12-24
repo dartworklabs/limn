@@ -2404,6 +2404,38 @@ class ReadingPlaceOnRedraw(MarkdownBase):
         self.edit(page, self.MD_TEXT.replace("문단 1\n", "길어진 문단 " * 200 + "\n", 1), "길어진 문단")
         self.assertAlmostEqual(page.evaluate(at), -3, delta=1)
 
+    def test_text_added_or_removed_above_leaves_the_same_text_at_the_top(self):
+        """Lines added above the reading place, then taken out again, change the number of every line below them. The
+        paragraph at the top stays the one that was there; the place is not the line number, which now names other text.
+        The same while the changes view hides the document."""
+        top = (
+            "(()=>{const t=$('#left').getBoundingClientRect().top+1;"
+            "return [...document.querySelectorAll('#md [data-line]')].find(e=>e.getBoundingClientRect().bottom>t).textContent.trim();})()"
+        )
+        longer = "새 글\n\n" * 10 + self.MD_TEXT
+        for hidden in (False, True):
+            with self.subTest(hidden=hidden):
+                self.write(self.MD_TEXT)
+                page = self.open_md()
+                page.evaluate("$('#left').scrollTop+=$(\"#md [data-line='61']\").getBoundingClientRect().top-100")
+                settle(page)
+                read = page.evaluate(top)
+                self.assertRegex(read, r"^문단 (2|3)\d$")
+                for text, count in ((longer, 10), (self.MD_TEXT, 0)):
+                    if hidden:
+                        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+                        settle(page)
+                    self.write(text)
+                    page.evaluate("pollLightOnce()")
+                    until(
+                        page,
+                        DRAWN + "&&document.querySelector('#md').textContent.split('새 글').length===%d" % (count + 1),
+                    )
+                    if hidden:
+                        page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
+                    settle(page)
+                    self.assertEqual(page.evaluate(top), read)
+
 
 class Accessibility(MarkdownBase):
     """What a screen reader and a keyboard meet on a Markdown document: the names say document, not PDF; the pin badges come

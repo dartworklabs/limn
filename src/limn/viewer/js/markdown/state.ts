@@ -12,8 +12,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
-// drawn is the stamp of the source the lines on screen were drawn from; while a newer source is being drawn, lines and
-// mtime are already the newer one's.
+// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source; while a newer source
+// is being drawn, lines and mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -24,6 +24,7 @@ interface MarkdownViewState extends RenderContext {
   name: string;
   mtime: number | null;
   drawn: number | null;
+  drawnLines: readonly string[];
   asked: number | null;
   at: number;
   limit: string | null;
@@ -35,6 +36,7 @@ interface MarkdownViewState extends RenderContext {
     top: number;
     el: HTMLElement | null;
     line: number;
+    lines: readonly string[] | undefined;
     key: string;
     frac: number;
     past: number;
@@ -51,6 +53,7 @@ const MARKDOWN_VIEW: MarkdownViewState = {
   lines: [],
   mtime: null,
   drawn: null,
+  drawnLines: [],
   asked: null,
   at: 0,
   limit: null,
@@ -110,6 +113,7 @@ function setShownDocument(doc: string | null) {
 /** Record that the lines on screen are now the ones of the source last read. */
 function recordDrawnSource() {
   MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
+  MARKDOWN_VIEW.drawnLines = MARKDOWN_VIEW.lines;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -158,6 +162,7 @@ function prepareMarkdownColumn(doc: string | null, limit: string | null, shown: 
         top: 0,
         el: null,
         line: want.line,
+        lines: want.lines,
         key: '',
         frac: 0,
         past: 0,

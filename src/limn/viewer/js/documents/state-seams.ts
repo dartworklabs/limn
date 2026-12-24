@@ -71,12 +71,14 @@ function pageNavigation(): PageNavigation {
   return PAGE_NAVIGATION;
 }
 
-// A place in a drawn document: the source line at the document area's top, the px of its element above that top, and the
-// kind of element it was read on (markdown/view-reading.ts lineKey).
+// A place in a drawn document: the source line at the document area's top, the px of its element above that top, the
+// kind of element it was read on (markdown/view-reading.ts lineKey), and the source its line is counted in (lines), when
+// that is at hand: a place put back in a newer source is followed there from it (lineNow).
 interface ReadingPlace {
   line: number;
   off: number;
   key?: string;
+  lines?: readonly string[];
 }
 // What documents reads of the Markdown surface's drawn document and writes into it (markdown/state.ts MARKDOWN_VIEW):
 // which document is drawn and from which source, the line read now and the line count, the source asked for and the

@@ -4,6 +4,7 @@ import { setReadingSpot, MARKDOWN_VIEW } from './state.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
 import type { ReadingPlace } from '../documents/state-seams.ts';
 import { DOC, scrollMotion } from '../app/state.ts';
+import { followedLine } from './rules-location.ts';
 import { chosenPassage } from './view-passages.ts';
 import { revealBox, selectionRoom } from '../pdf/input-selection.ts';
 import { setOutlineSelected, markOutline } from '../pdf/view-outline.ts';
@@ -43,20 +44,31 @@ function readingAnchor(): ReadingPlace | null {
         line: +(element.dataset.line || element.dataset.lo || 0),
         off: top - element.getBoundingClientRect().top,
         key: lineKey(element),
+        lines: MARKDOWN_VIEW.drawnLines,
       }
     : null;
 }
-// Scrolls the pane so that the place's line stands at its top again, as far above it as it was (elementForLine). A line
-// that is gone is at the top of the nearest line kept before it, and a place before every line at the document's top.
+// The line of the source on screen where a place read in lines stands: the one it was read on, followed through what was
+// added, removed or moved since (followedLine), as its number then names other text. A place that names no source keeps
+// its number.
+function lineNow(place: { line: number; lines?: readonly string[] }) {
+  const { line, lines } = place,
+    drawn = MARKDOWN_VIEW.drawnLines;
+  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+}
+// Scrolls the pane so that the place's line (lineNow) stands at its top again, as far above it as it was
+// (elementForLine). A line no element carries is at the top of the nearest one before it, and a place before every line
+// at the document's top.
 function restoreReadingAnchor(anchor: ReadingPlace | null) {
   if (!anchor) return;
   const pane = $('#left'),
-    element = elementForLine(anchor.line, anchor.key);
+    line = lineNow(anchor),
+    element = elementForLine(line, anchor.key);
   if (!element) {
     pane.scrollTop = 0;
     return;
   }
-  const into = carriesLine(element, anchor.line) ? anchor.off : 0;
+  const into = carriesLine(element, line) ? anchor.off : 0;
   pane.scrollTop += element.getBoundingClientRect().top + into - pane.getBoundingClientRect().top;
 }
 // ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
@@ -95,6 +107,7 @@ function readSpot(force?: boolean) {
     top: pane.scrollTop,
     el: element,
     line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
+    lines: MARKDOWN_VIEW.drawnLines,
     key: element ? lineKey(element) : '',
     frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
     past: rect ? Math.max(0, into - rect.height) : 0,
@@ -103,11 +116,11 @@ function readSpot(force?: boolean) {
     again: false,
   });
 }
-// The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
-// (elementForLine). null: the very top.
-function spotElement(spot: NonNullable<typeof MARKDOWN_VIEW.spot>) {
+// The element that stands for the spot's line now (lineNow): its element if still drawn, else the one a redraw drew for
+// that line (elementForLine). null: the very top.
+function spotElement(spot: NonNullable<typeof MARKDOWN_VIEW.spot>, line: number) {
   if (spot.el && spot.el.isConnected) return spot.el;
-  return spot.line ? elementForLine(spot.line, spot.key) : null;
+  return line ? elementForLine(line, spot.key) : null;
 }
 // The kind of line element a place was read on: a line span, or a block starting on the line.
 function lineKey(element: HTMLElement) {
@@ -158,17 +171,14 @@ function keepReadingSpot() {
     readSpot(true);
     return;
   } // a jump in flight goes on to its heading's new place: the spot is a point it passes
-  const element = spotElement(spot);
+  const line = lineNow(spot),
+    element = spotElement(spot, line);
   if (!element) {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
       into =
-        !spot.line || carriesLine(element, spot.line)
-          ? spot.off !== null
-            ? spot.off
-            : spot.frac * rect.height + spot.past
-          : 0; // a nearer line kept: its top
+        !line || carriesLine(element, line) ? (spot.off !== null ? spot.off : spot.frac * rect.height + spot.past) : 0; // a nearer line kept: its top
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
