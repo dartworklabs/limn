@@ -157,6 +157,19 @@ class Retention(AccessBase):
         self.assertFalse((self.D.dir / B1).exists())
         self.assertEqual(self.stored_holds(), {})
 
+    def test_a_damaged_hold_file_or_size_record_stops_no_build(self):
+        """JSON nested deeper than Python follows is damage like any other: no build is held by it, a slimmed build has no
+        known page sizes, and new pages are still published."""
+        deep = "[" * 30000
+        build.slim_pages(self.D.dir / B1)
+        (self.D.dir / B1 / build.SLIM_NAME).write_text(deep, encoding="utf-8")
+        self.assertEqual(build.page_sizes(self.D.dir / B1, 72), [])
+        (self.D.dir / holds.HOLDS_NAME).write_text(deep, encoding="utf-8")
+        self.commit(B2)
+        self.assertEqual(build.cur_pages(self.D).name, B2)
+        self.assertTrue((self.D.dir / "built_at.txt").exists())
+        self.assertEqual(self.stored_holds(), {})
+
     def test_the_ninth_hold_drops_the_one_expiring_soonest(self):
         """Past eight live holds the other one expiring soonest goes; the new one stays even when it is short."""
         now = datetime.now().astimezone().replace(microsecond=0)  # stored times keep whole seconds

@@ -338,7 +338,7 @@ def page_sizes(pdir: Path, dpi: int) -> list[dict[str, Any]]:
     try:
         rec = json.loads((pdir / SLIM_NAME).read_text(encoding="utf-8"))
         rows = rec["pages"] if isinstance(rec, dict) and isinstance(rec.get("pages"), list) else []
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     out = []
     for row in rows:

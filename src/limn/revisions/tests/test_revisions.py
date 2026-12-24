@@ -628,11 +628,12 @@ class ManuscriptRevisions(Base):
         self.assertLessEqual(sum(p.is_dir() for p in root.iterdir()), revisions.REVISION_CACHE_KEEP)
 
     def test_corrupt_revision_cache_is_a_miss(self):
+        """A status file that holds anything but a finished comparison is as good as none: the PDF can be made again."""
         spec = revision_spec(self.latest)
         root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
         jobdir = root / spec.key
         jobdir.mkdir()
-        for content in ("[]", "null", "1", "bad JSON", '{"state":"running"}', '{"state":"ready"}'):
+        for content in ("[]", "null", "1", "bad JSON", '{"state":"running"}', '{"state":"ready"}', "[" * 30000):
             (jobdir / "status.json").write_text(content)
             self.assertEqual(ps.APP.revision_requests.status(ps.APP.docs[0], self.latest)["state"], "idle")
 
