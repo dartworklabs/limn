@@ -17,7 +17,7 @@ import { SECTION_SEEN } from '../platform/prefs.ts';
 import { NOTICE_KIND, NOTICE_LIFE, NOTICE_PLACE } from '../platform/tables.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import { CANCEL_HOLD_MS, cancelVerdictPin, verdictUndo } from './flow-cancel.ts';
-import { drawPageVerdicts } from './flow-line.ts';
+import { drawPageVerdicts, showsSavedVerdict } from './flow-line.ts';
 import { followSaveWithReason, settleFailedCancelDraft } from './flow-reason-transfer.ts';
 import { keepUnboundReason, settleDetachedReason } from './flow-reason.ts';
 import {
@@ -282,12 +282,12 @@ async function savePageVerdict(
     sameLogin = () => META?.me.login === context.login,
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
-  const fail = (text: string) => {
-    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
+  const fail = (text: string, notice: Notice | null) => {
+    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notice });
   };
   // Said on the status line with what it was for, result first, and under the pressed line.
   const failed = (why: string) => {
-    lineNote(
+    const notice = lineNote(
       translateTemplate('판정 저장 실패 · {why} — {target}', { why, target: context.target }),
       NOTICE_KIND.ERR,
       null,
@@ -296,7 +296,7 @@ async function savePageVerdict(
         literal: true,
       },
     );
-    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
+    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why, notice);
   };
   const samePress = (next: PagePress) =>
     next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
@@ -413,10 +413,13 @@ async function savePageVerdict(
     }
     const body = pageVerdictBody(answer, context.kind);
     if (!body) {
-      lineNote('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다', NOTICE_KIND.WARN, null, {
-        source: 'page-verdict',
-      });
-      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'));
+      const notice = lineNote(
+        '이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다',
+        NOTICE_KIND.WARN,
+        null,
+        { source: 'page-verdict' },
+      );
+      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'), notice);
       return;
     }
     Object.assign(body, {
@@ -516,8 +519,11 @@ async function savePageVerdict(
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!saved && sameLogin())
+    const x = isApiError(error) ? error : null,
+      unanswered = !x || !x.status || x.status >= 500;
+    // The list may have shown the verdict while the answer was still waited for: nothing failed.
+    const landed = unanswered && !!attempt && showsSavedVerdict(attempt, currentVerdictOn(context.doc, page));
+    if (!saved && !landed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);

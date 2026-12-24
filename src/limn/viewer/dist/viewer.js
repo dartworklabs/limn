@@ -39999,8 +39999,10 @@ const TAKEN_BACK_HOLD = new Map();
 const JUST_SAVED = new Map();
 
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
-// line, until the next press on that line or another document or build. The document and build it was for come with it.
-const LINE_SAVE_ERROR = new Map();
+// line, until the next press on that line, another document or build, or a list that shows the verdict it was for
+// (endSaveError). The document and build it was for come with it, and the status line's message about it.
+const LINE_SAVE_ERROR =
+  new Map();
 
 const CANCEL_HOLD = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
 
@@ -48721,6 +48723,31 @@ function watchLineChips(line) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
+/**
+ * Whether the server's list shows what a save without an answer was for: `current`, its line's verdict now, is this
+ * person's, of that word, and newer than what the line had when it was sent. It is not offered for an undo as that
+ * save's own - another window's press looks the same -, but the page has the verdict that was pressed.
+ */
+function showsSavedVerdict(press, current) {
+  return (
+    serverPinsCurrent() &&
+    !!current &&
+    current.id > press.previousId &&
+    verdictOf(current) === press.key &&
+    isMe(current.author)
+  );
+}
+
+/**
+ * Page `page`'s failed save is on its line after all (showsSavedVerdict): the failure goes, from the line and from the
+ * status line. Beside the saved verdict it asked for another press, and that press takes the verdict back.
+ */
+function endSaveError(page) {
+  const failure = LINE_SAVE_ERROR.get(page);
+  LINE_SAVE_ERROR.delete(page);
+  if (failure?.notice) endNotice(failure.notice, true);
+}
+
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
@@ -48751,6 +48778,7 @@ function drawPageVerdicts() {
     keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
+      if (showsSavedVerdict(press, map.get(page)?.[0])) endSaveError(page);
       if (
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
@@ -49815,12 +49843,12 @@ async function savePageVerdict(
     sameLogin = () => META?.me.login === context.login,
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
-  const fail = (text) => {
-    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
+  const fail = (text, notice) => {
+    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notice });
   };
   // Said on the status line with what it was for, result first, and under the pressed line.
   const failed = (why) => {
-    lineNote(
+    const notice = lineNote(
       translateTemplate('판정 저장 실패 · {why} — {target}', { why, target: context.target }),
       NOTICE_KIND.ERR,
       null,
@@ -49829,7 +49857,7 @@ async function savePageVerdict(
         literal: true,
       },
     );
-    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
+    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why, notice);
   };
   const samePress = (next) =>
     next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
@@ -49946,10 +49974,13 @@ async function savePageVerdict(
     }
     const body = pageVerdictBody(answer, context.kind);
     if (!body) {
-      lineNote('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다', NOTICE_KIND.WARN, null, {
-        source: 'page-verdict',
-      });
-      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'));
+      const notice = lineNote(
+        '이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다',
+        NOTICE_KIND.WARN,
+        null,
+        { source: 'page-verdict' },
+      );
+      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'), notice);
       return;
     }
     Object.assign(body, {
@@ -50049,8 +50080,11 @@ async function savePageVerdict(
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!saved && sameLogin())
+    const x = isApiError(error) ? error : null,
+      unanswered = !x || !x.status || x.status >= 500;
+    // The list may have shown the verdict while the answer was still waited for: nothing failed.
+    const landed = unanswered && !!attempt && showsSavedVerdict(attempt, currentVerdictOn(context.doc, page));
+    if (!saved && !landed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);

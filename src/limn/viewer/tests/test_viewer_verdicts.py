@@ -9809,6 +9809,55 @@ class PageVerdictRetry(VerdictBase):
         self.assertEqual(pins[saved]["verdict"], "채택")
         return saved
 
+    def test_a_save_that_landed_is_no_failure_once_the_list_shows_it(self):
+        """채택 is saved, but its answer and the lookup's are lost, and the pin list shows it - read after the failure was
+        said, or while the save was still waited for. The line reads '판정 #1 채택' with no '판정 저장 실패' beside it, nor on
+        the status line: believed, it had the word pressed once more, which took the saved verdict back."""
+        for listed in ("after", "before"):
+            with self.subTest(list=listed):
+                page = self.on("fig")
+                if listed == "after":
+                    saved = self.lose_answers(page)
+                else:
+                    page.evaluate(NO_POLL)
+                    self.held = []
+                    page.locator(WORD % (1, "채택")).click()
+                    (save,) = self.take_held(page)
+                    self.forward(_Swallowed(save))
+                    (saved,) = self.pins()
+                self.assertTrue(page.evaluate("loadPins()"))
+                if listed == "before":
+                    self.held = []
+                    save.abort()
+                    (lookup,) = self.take_held(page)
+                    lookup.abort()
+                    until(page, "SAVING_LINES.size===0")
+                settle(page)
+                line = page.inner_text('#doc .pv[data-page="1"]')
+                self.assertIn("판정 #%d 채택" % saved, line)
+                self.assertNotIn("저장 실패", line)
+                self.assertNotIn("저장 실패", page.inner_text("#status"))
+                self.assertEqual(page.evaluate(PRESSED, 1), ["true", "false", "false"])
+                page.context.close()
+                self.call("POST", "/api/pins/%d/drop" % saved, {})
+                self.call("POST", "/api/pins/%d/purge" % saved, {})
+
+    def test_another_persons_verdict_does_not_end_a_failure(self):
+        """채택 is lost before the server sees it, and Bob's 채택 on the page comes with the list: the person's own was not
+        saved, and the line and the status line still say so."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        page.route("**/api/pin", lambda route: route.abort(), times=2)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        other = verdict_as(self, BOB, 1, "채택")
+        self.assertTrue(page.evaluate("loadPins()"))
+        settle(page)
+        line = page.inner_text('#doc .pv[data-page="1"]')
+        self.assertIn("판정 #%d 채택" % other, line)
+        self.assertIn("판정 저장 실패", line)
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
     def unanswered_change(self):
         """The page still shows the older hold after an accept reaches the server but neither answer arrives."""
         older = verdict_as(self, ALICE, 1, "보류")

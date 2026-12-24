@@ -64,8 +64,10 @@ const TAKEN_BACK_HOLD: Map<string, { key: string; until: number }> = new Map();
 const JUST_SAVED: Map<string, { key: string; until: number }> = new Map();
 
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
-// line, until the next press on that line or another document or build. The document and build it was for come with it.
-const LINE_SAVE_ERROR: Map<number, { text: string; doc: string | null; build: string }> = new Map();
+// line, until the next press on that line, another document or build, or a list that shows the verdict it was for
+// (endSaveError). The document and build it was for come with it, and the status line's message about it.
+const LINE_SAVE_ERROR: Map<number, { text: string; doc: string | null; build: string; notice: Notice | null }> =
+  new Map();
 
 const CANCEL_HOLD: Map<string, number> = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
 
