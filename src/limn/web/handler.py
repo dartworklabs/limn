@@ -41,15 +41,15 @@ from limn.web.routes import GetRequest, GetRoute, OtherPostRequest, PathPolicy, 
 READ_SLOTS = threading.BoundedSemaphore(4)
 # The most GET answers held in memory at once in the process: bodies made (or being computed) and not yet sent.
 # An answer's whole body is in memory from the route's return until the last byte leaves (a listing of 1,000 pins is
-# about 3 MB, /viewer.js about 2 MB, a PDF its file size), and a client may take its bytes as slowly as the socket
-# timeout allows. Sending happens outside READ_SLOTS, so without this bound the number of bodies held would follow
-# the number of connections, which nothing bounds by default (--max-connections is optional). 32 is eight times the
-# computation slots: far above what the viewer's own traffic holds at once (a browser keeps at most six connections
+# about 3 MB, /viewer.js about 2 MB, a PDF its file size), and a client may take its bytes as slowly as
+# Handler.send_rate allows. Sending happens outside READ_SLOTS, so without this bound the number of bodies held would
+# follow the number of connections, which nothing bounds by default (--max-connections is optional). 32 is eight times
+# the computation slots: far above what the viewer's own traffic holds at once (a browser keeps at most six connections
 # to one origin, and a send on a healthy connection lasts milliseconds), and it caps the bodies held at 32 however
 # many readers stall. A GET that finds all 32 taken waits for one - it is never refused.
 ANSWER_SLOTS = threading.BoundedSemaphore(32)
-# The bytes of an answer handed to the socket at a time. The socket's time limit covers one hand-over, so a client keeps
-# its answer as long as it takes this much within Handler.timeout, however long the whole body lasts.
+# The bytes of an answer handed to the socket at a time. Each must be taken within Handler.timeout, so a client that
+# stops reading is cut off long before the whole answer's time is over.
 SEND_BYTES = 1 << 16
 MAX_BODY = 1 << 20
 _READINESS_HEADER = "X-Limn-Readiness"
@@ -130,6 +130,10 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time, and so is one whose client stops taking its answer (SEND_BYTES).
     timeout = 30
+    # The slowest client served, in bytes per second: an answer of n bytes has timeout + n / send_rate seconds to leave.
+    # A client that keeps taking a little would otherwise hold its answer slot without end. At 64 KiB/s a 20 MB PDF has
+    # about five and a half minutes.
+    send_rate: ClassVar[int] = 1 << 16
 
     connection: socket.socket
     rfile: io.BufferedIOBase
@@ -200,7 +204,8 @@ class Handler(BaseHTTPRequestHandler):
         csp, an HTML page's own policy (limn.web.csp.page_policy), as its Content-Security-Policy. A 200
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
         Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. The body goes
-        out SEND_BYTES at a time: a client slow to take it gets all of it, one that stops taking it is cut off."""
+        out SEND_BYTES at a time. A client that does not take one within `timeout` (TimeoutError), or not
+        all of them within `timeout` and the time send_rate gives the body's size, is cut off."""
         self._page_policy = csp
         if etag is not None and code == 200 and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
@@ -228,11 +233,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("WWW-Authenticate", 'Bearer realm="limn"')
         if self.close_connection:
             self.send_header("Connection", "close")
+        deadline = time.monotonic() + (self.timeout or 0) + len(body) / self.send_rate
         self.end_headers()
         rest = memoryview(body)
-        while rest:
+        while rest and self._time_left(deadline):
             self.wfile.write(rest[:SEND_BYTES])
             rest = rest[SEND_BYTES:]
+        if rest:
+            self.close_connection = True
+        self.connection.settimeout(self.timeout)
+
+    def _time_left(self, deadline: float) -> bool:
+        """Whether deadline (time.monotonic) is still ahead; if so the next socket call lasts until then at the longest,
+        and never longer than `timeout`."""
+        left = deadline - time.monotonic()
+        if left > 0:
+            self.connection.settimeout(min(self.timeout or left, left))
+        return left > 0
 
     def end_headers(self) -> None:
         """Close the header block of every response - _send's and the base class's own error pages (a malformed
@@ -310,10 +327,8 @@ class Handler(BaseHTTPRequestHandler):
         deadline = time.monotonic() + (self.timeout or 0)
         with suppress(OSError):
             self.connection.shutdown(socket.SHUT_WR)
-            while (left := deadline - time.monotonic()) > 0:
-                self.connection.settimeout(left)
-                if not self.rfile.read1(1 << 16):
-                    return
+            while self._time_left(deadline) and self.rfile.read1(1 << 16):
+                pass
 
     def _check_singleton_headers(self, settings: AccessOptions) -> None:
         """Reject ambiguous security headers before either value can become identity.

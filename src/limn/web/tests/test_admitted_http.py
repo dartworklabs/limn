@@ -7,7 +7,7 @@ import struct
 import sys
 import threading
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
 
 import pytest
@@ -620,15 +620,21 @@ def test_an_answer_being_sent_holds_no_computation_slot(http_app, monkeypatch, h
     assert not run.errors
 
 
-@pytest.mark.parametrize("stalls", [False, True], ids=["keeps reading", "stops reading"])
-def test_the_send_time_limit_bounds_a_stall_not_the_whole_answer(http_app, monkeypatch, stalls):
-    """A reader that keeps taking bytes gets the whole answer however long that lasts - a long PDF over a slow link
-    takes minutes - while one that takes none for the socket's time limit is cut off and its answer slot comes back."""
+@pytest.mark.parametrize(
+    ("stalls", "rate"),
+    [(False, 1 << 16), (False, 1 << 40), (True, 1 << 16)],
+    ids=["keeps up", "reads too slowly", "stops reading"],
+)
+def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatch, stalls, rate):
+    """A reader that keeps up with the slowest rate served gets the whole answer however long that lasts - a long PDF
+    over a slow link takes minutes. One that takes nothing for the socket's time limit is cut off, and so is one that
+    keeps taking bytes below that rate: neither holds its answer slot for as long as it likes."""
 
     class ShortPatience(composition.Handler):
         """The server's transport with a one-second limit and a small send buffer, so the client paces the send."""
 
         timeout = 1
+        send_rate = rate
 
         def setup(self):
             """Shrink the kernel's part before the first answer."""
@@ -653,11 +659,13 @@ def test_the_send_time_limit_bounds_a_stall_not_the_whole_answer(http_app, monke
                     result.read()
             else:
                 started, got = time.monotonic(), 0
-                while part := result.read(size // 20):
-                    got += len(part)
-                    time.sleep(0.1)
+                with suppress(http.client.IncompleteRead, ConnectionResetError):
+                    while part := result.read(size // 30):
+                        got += len(part)
+                        time.sleep(0.1)
                 assert time.monotonic() - started > ShortPatience.timeout
-                assert got == size
+                assert (got == size) is (rate == 1 << 16)
+                assert at_rest() == (4, ANSWERS)
     assert not run.errors
 
 
