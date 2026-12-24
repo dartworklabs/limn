@@ -500,7 +500,7 @@ def hide_link_percents(work: Path) -> dict[Path, bytes]:
     """Write LINK_PERCENT for each bare percent sign in a link's address (LINK_ADDRESS) in the sources of both snapshots,
     so that latexdiff compares what follows it on the line. Returns the files it changed with their bytes from before,
     for the caller to write back: TeX reads some of them itself."""
-    before = {}
+    before: dict[Path, bytes] = {}
     for path in work.rglob("*"):
         if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
             data = path.read_bytes()
