@@ -205,6 +205,7 @@ class RangePicker(PickerBase):
         page.goto("https://viewer.test/?lang=ko")
         page.wait_for_function("LIGHT_TIMER")
         self.changes(page)
+        page.wait_for_selector('.revision-page[data-state="ready"] canvas')  # its build asks and says no more
         self.segment(page, "from").click()
         requests = []
         page.on("request", lambda request: requests.append(request.url) if "/api/revision-" in request.url else None)
@@ -229,6 +230,7 @@ class RangePicker(PickerBase):
         """The English control is reachable by touch at 320px, with stable width through its success feedback."""
         page = self.open(0, lang="en", viewport={"width": 320, "height": 720}, is_mobile=True, has_touch=True)
         self.changes(page, phone=True)
+        page.wait_for_selector('.revision-page[data-state="ready"] canvas')  # its build asks and says no more
         commit = self.commits[-1]
         self.segment(page, "from").tap()
         copy = page.get_by_role("button", name=f"Copy commit hash · {commit[:7]}", exact=True)
