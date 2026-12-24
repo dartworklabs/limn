@@ -208,6 +208,7 @@ async function changeMember(endpoint: MemberEndpoint, body: MemberChange, what: 
   dropEarlierReads();
   if (done) done(); // what a change that went through leaves behind (the typed login) is cleared
   if (!(await loadAccess())) afterWriteUnread(what);
+  LAST_PRESS.drawnAt = performance.now();
 }
 /** [들이기] under the list: the login typed in and the role beside it. */
 function addTyped() {
@@ -293,11 +294,29 @@ async function applyOff() {
   setOffOpen(false);
   if (!(await loadAccess())) afterWriteUnread(what);
 }
-/** Every action of the access screen, by its data-act; answers whether it was one of them. presses is the click's place
- * in a row of quick ones at the same spot (event.detail; 0 from the keyboard). The rows move as soon as a person is let
- * in or taken out, or the message above them goes, so the second press of a double click lands on another person's
- * button: it changes nobody. */
-function accessAction(act: string | undefined, control: HTMLElement, presses: number) {
+/** How long after the rows were drawn anew a press at the spot of the last one still counts as its second, ms: about
+ * what it takes to see that another name stands there. */
+const ROWS_HOLD_MS = 1000;
+/** How far apart two presses of a finger at one spot may land, px: less than a row's height. */
+const SAME_SPOT_PX = 24;
+/** Where the last press that changed a person landed, and when the rows were last drawn after a change. */
+const LAST_PRESS = { x: 0, y: 0, drawnAt: -Infinity };
+/** Whether a press on a person's button is the second one of a pair, which changes nobody. The rows move as soon as a
+ * person is let in or taken out, or the message above them goes, so a second press at the same spot lands on another
+ * person's button - the browser calls it a double click (event.detail) only when it is quick. A press from the keyboard
+ * (detail 0) is on the control that has the focus and never strays. Any other press is noted as the last one. */
+function strayPress(press: MouseEvent) {
+  if (press.detail > 1) return true;
+  const sameSpot =
+    Math.abs(press.clientX - LAST_PRESS.x) < SAME_SPOT_PX && Math.abs(press.clientY - LAST_PRESS.y) < SAME_SPOT_PX;
+  if (press.detail && sameSpot && performance.now() - LAST_PRESS.drawnAt < ROWS_HOLD_MS) return true;
+  LAST_PRESS.x = press.clientX;
+  LAST_PRESS.y = press.clientY;
+  return false;
+}
+/** Every action of the access screen, by its data-act; answers whether it was one of them. press is the click itself:
+ * the second of a pair changes nobody (strayPress). */
+function accessAction(act: string | undefined, control: HTMLElement, press: MouseEvent) {
   const login = control.dataset.login || '',
     role = control.dataset.role || '';
   switch (act) {
@@ -307,8 +326,11 @@ function accessAction(act: string | undefined, control: HTMLElement, presses: nu
     case 'access-close':
       $('#access').close();
       return true;
+    case 'access-again':
+      void loadAccess();
+      return true;
     case 'access-role':
-      if (presses > 1) return true;
+      if (strayPress(press)) return true;
       sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
       return true;
     case 'access-pick':
@@ -320,11 +342,11 @@ function accessAction(act: string | undefined, control: HTMLElement, presses: nu
       redraw();
       return true;
     case 'access-remove':
-      if (presses > 1) return true;
+      if (strayPress(press)) return true;
       sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
       return true;
     case 'access-admit': {
-      if (presses > 1) return true;
+      if (strayPress(press)) return true;
       // the name the tailnet gave (none when it gave none), so the member row reads it; the role is the one its own
       // chooser holds
       const user = ACCESS && ACCESS.tailnet.users.find((one) => one.login === login);

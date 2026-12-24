@@ -1,6 +1,7 @@
-import { $, $$ } from '../platform/dom.ts';
+import { $, $$, findClosest, findMaybe, focusedElement } from '../platform/dom.ts';
 import { DIFF_FORMAT, SCOPE_MODE, SCOPE_SOURCE, PIN_STATE, LAYOUT_MODE } from '../app/rules-tables.ts';
 import { REVISION_VIEW } from './state.ts';
+import { pinFileIndex } from './rules-diff.ts';
 import { canConfirmReview, confirmAccessText } from '../documents/view-meta.ts';
 import { docInfo, isParagraphDoc } from '../documents/state.ts';
 import { findAnyPin, LAYOUT, DOC, paragraphWords } from '../app/state.ts';
@@ -11,11 +12,18 @@ import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { tableEntry } from '../platform/tables.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 
+/** Whether the source diff shows another file the reader chose, of a commit that changed the pin's file too. */
+function isPinFileUnshown(target: { file: string }) {
+  const choice = $('#revision-file').value,
+    own = pinFileIndex(REVISION_VIEW.files, target.file);
+  return own >= 0 && choice !== 'all' && Number(choice) !== own;
+}
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
 function drawPinGuide(message?: string) {
   const target = REVISION_VIEW.target,
-    box = $('#revision-pin');
+    box = $('#revision-pin'),
+    held = heldGuideAction();
   if (!target) {
     box.hidden = true;
     return;
@@ -57,15 +65,17 @@ function drawPinGuide(message?: string) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : isParagraphDoc() && !REVISION_VIEW.files.length
-              ? '' // no words to compare: the view itself says why
+            : isPinFileUnshown(target) || (isParagraphDoc() && !REVISION_VIEW.files.length)
+              ? '' // another file's lines, or no words to compare: the view itself says why
               : translate(
                   paragraphWords(
-                    target.hit === false
-                      ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                      : target.near
-                        ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                        : '강조한 줄이 핀 범위입니다',
+                    pinFileIndex(REVISION_VIEW.files, target.file) < 0
+                      ? '이 커밋의 diff에 핀의 파일이 없습니다'
+                      : target.hit === false
+                        ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                        : target.near
+                          ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                          : '강조한 줄이 핀 범위입니다',
                   ),
                 ));
   const pin = findAnyPin(target.id),
@@ -88,14 +98,20 @@ function drawPinGuide(message?: string) {
   );
   box.dataset.id = String(target.id);
   box.hidden = false;
-  drawPinGuideActions();
+  drawPinGuideActions(held);
+}
+/** The data-act of the guide button that has the focus, '' when none has. */
+function heldGuideAction() {
+  const focused = focusedElement();
+  return (focused && findClosest(focused, '.rp-acts', HTMLElement) && focused.dataset.act) || '';
 }
 // The guide line's buttons (docs/handbook/viewer.md §변경 보기): [원고로] and, for a pin awaiting review that this
 // person may confirm (a person with write access, not a view-only region pin), the card's [확인] - the same
 // data-act="confirm" and confirmPin(), soft for the author as on the card. On the phone and tablet sheet they sit in
 // the thumb row (#revision-acts) right above the status line and the tool bar; in the other bands at the guide line's
-// right. Redrawn on a band change and whenever the pin lists change.
-function drawPinGuideActions() {
+// right. Redrawn on a band change and whenever the pin lists change; held, the button that had the focus, has it again
+// afterwards, and [원고로] once that button is gone.
+function drawPinGuideActions(held = heldGuideAction()) {
   const target = REVISION_VIEW.target,
     row = $('#revision-acts'),
     narrow = LAYOUT === LAYOUT_MODE.NARROW;
@@ -122,6 +138,11 @@ function drawPinGuideActions() {
   row.dataset.id = String(target.id);
   row.hidden = !narrow;
   document.body.classList.toggle('rev-thumb', narrow);
+  if (held)
+    (
+      findMaybe(actionBox, `[data-act="${held}"]`, HTMLButtonElement) ??
+      findMaybe(actionBox, 'button', HTMLButtonElement)
+    )?.focus({ preventScroll: true });
 }
 
-export { drawPinGuide, drawPinGuideActions };
+export { drawPinGuide, drawPinGuideActions, isPinFileUnshown };

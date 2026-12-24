@@ -4,7 +4,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { findElement } from '../platform/dom.ts';
 import { errText, translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { api, isRefusal } from '../platform/api.ts';
-import { bannerNote, lineNote, quietNote } from '../platform/notices.ts';
+import { bannerNote, quietNote } from '../platform/notices.ts';
 import { viaDoc } from '../documents/flow-switch.ts';
 import { kindFor, wireScope } from '../composer/view-levels.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
@@ -20,7 +20,7 @@ import {
 import { assigneeOf, isQuestion } from './view-card-parts.ts';
 import { drawPins, jumpPin, loadPins } from './flow-list.ts';
 import { mentionHints, mentionPreview } from '../composer/input-mentions.ts';
-import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
+import { NOTICE_HOST, NOTICE_KIND } from '../platform/tables.ts';
 import { REQUEST_KIND, PIN_STATE } from '../app/rules-tables.ts';
 import { verdictOf } from '../app/rules-pins.ts';
 import { peopleName } from '../app/state-people.ts';
@@ -248,13 +248,14 @@ function cancelEdit() {
 }
 // Saves the open edit card (POST /api/pins/<id>/edit with `base_rev`): only what changed is sent - the note and its
 // hints, the kind, the assignee, the suggested edit (suggestForEdit: set, replaced, or null to remove it) and, when the
-// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card. When the
-// card closes with a suggested edit the closed pin does not take, the status line says it was not saved. On 409
+// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card. On 409
 // suggest_base_changed nothing was saved: the card keeps its draft, shows the lines' current text against it and the
 // banner offers [지금 원문으로 맞추기]. On 409 for a closed pin (error===done), the card retains its note against the
-// latest stored range and a warning banner says only the note can still be changed; on any other 409 (a rival edit) the
-// card adopts the stored pin's rev, range, scope, file and element, and a banner says so. A saved edit is silent (the
-// card shows it; read out only). Always reloads the pins. A viewer role and a save already under way send nothing.
+// latest stored range and a warning banner says only the note can still be changed. The next save then leaves the
+// suggested edit out while there is anything else to send, and the card stays open with it (suggestKept). On any other
+// 409 (a rival edit) the card adopts the stored pin's rev, range, scope, file and element, and a banner says so. A saved
+// edit is silent (the card shows it; read out only). Always reloads the pins. A viewer role and a save already under way
+// send nothing.
 /**
  * Submit one edit revision, including hint-only changes; later input keeps the card open against the successful
  * response's baseline.
@@ -304,15 +305,17 @@ async function saveEdit() {
     }
   }
   const suggestion = suggestForEdit(card.sg, suggestOff(card, editDocKind(card)));
-  const unsent = suggestion !== undefined && card.noteOnly;
+  // A closed pin refuses a suggested edit and all that is sent with it, so the rest goes without it. Alone it is sent
+  // again: the pin may be open by now, and only the server knows.
+  const unsent = suggestion !== undefined && !!card.noteOnly && Object.keys(body).length > 1;
   if (suggestion !== undefined && !unsent) body.suggest = suggestion;
   if (Object.keys(body).length === 1) {
-    if (unsent) suggestUnsavedNote(card.id);
     cancelEdit();
     return;
   }
   const fields = editFields(card),
     hints = mentionHints(editNote(card));
+  let reopened = false;
   setEditorSaving(true);
   syncEditSaveButton();
   try {
@@ -341,7 +344,8 @@ async function saveEdit() {
         card.noteOnly = closed;
         editSnip(true);
       }
-      if (closed)
+      if (closed && suggestion !== undefined) suggestKept(card.id);
+      else if (closed)
         bannerNote(
           NOTICE_HOST.LIST,
           translateTemplate('핀 #{id} 은 이미 닫혀 범위를 바꿀 수 없습니다 — 메모만 고칠 수 있습니다', { id: card.id }),
@@ -360,15 +364,16 @@ async function saveEdit() {
     if (editorOwns(card)) {
       card.theirs = null;
       card.overwrite = false;
-      if (editFields(card) === fields) {
-        setEditorCurrent(null);
-        if (unsent) suggestUnsavedNote(card.id);
-      } else {
+      if (editFields(card) === fields && !unsent) setEditorCurrent(null);
+      else {
         const pin = data.pin;
         card.base_rev = pin.rev;
         card.pinEl = pin.el || null;
         card.orig = cardBaseline(pin, hints);
         card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
+        card.noteOnly = !!pin.done;
+        reopened = unsent && !pin.done;
+        if (unsent && pin.done) suggestKept(card.id);
       }
     }
     quietNote(translateTemplate('핀 #{id} 수정됨', { id: card.id }));
@@ -378,14 +383,20 @@ async function saveEdit() {
     setEditorSaving(false);
     syncEditSaveButton();
   }
+  // what was left out for a closed pin that turned out to be open again
+  if (reopened && editorOwns(card)) await saveEdit();
 }
-/** Say on the status line that the edit card of pin `id` closes without its suggested edit: the pin was closed
- * meanwhile, and a closed pin takes a note but no suggestion. */
-function suggestUnsavedNote(id: number) {
-  lineNote(translateTemplate('핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다', { id }), NOTICE_KIND.WARN, null, {
-    literal: true,
-    life: NOTICE_LIFE.CLICK,
-  });
+/** Say on the list's banner that pin `id` was closed meanwhile and did not take the card's suggested edit: a closed pin
+ * takes a note but no suggestion. The card keeps the text, which can be saved once the pin is open again. */
+function suggestKept(id: number) {
+  bannerNote(
+    NOTICE_HOST.LIST,
+    translateTemplate(
+      '핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다 — 메모만 고칠 수 있습니다. 제안은 핀을 다시 연 뒤 저장하세요',
+      { id },
+    ),
+    NOTICE_KIND.WARN,
+  );
 }
 // A rival edit wrote another note while the card was open (card.theirs): the banner shows that note whole and offers
 // [내 메모로 덮어쓰기]; the card keeps the person's text, and [저장] alone does not write over theirs.

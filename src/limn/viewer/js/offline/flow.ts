@@ -26,7 +26,7 @@ import {
 import { TIP_TEXT, errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { API_WAIT, api, isApiError, isRefusal, setApiOut } from '../platform/api.ts';
 import type { StoredAnswer } from '../platform/api.ts';
-import { NOTICES, bannerNote, endNotice, lineNote } from '../platform/notices.ts';
+import { NOTICES, bannerNote, endNotice, lineNote, undoNote } from '../platform/notices.ts';
 import { setLastPinsRevision } from '../documents/flow-polling.ts';
 import { offlineNow } from '../documents/flow-connection.ts';
 import { WORKER_REGISTRATION, setWorkerRegistration } from '../pins/flow-notification.ts';
@@ -42,8 +42,8 @@ import { renderComposer } from '../composer/flow-selection.ts';
 import { offlineUiSync } from './view.ts';
 import { SELECTION_POPOVER_FIELD, isSelectionPopoverOpen } from '../composer/view-selection-popover.ts';
 import { loadPins } from '../pins/flow-list.ts';
-import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
-import { $ } from '../platform/dom.ts';
+import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE, NOTICE_PLACE, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
+import { $, $$ } from '../platform/dom.ts';
 import { isMe } from '../app/state-people.ts';
 import { docInfo, withDocQuery, isRegion, pdoc, viewerBlocked } from '../documents/state.ts';
 import { levelOf } from '../documents/rules.ts';
@@ -1619,9 +1619,11 @@ async function offlineQueueSave(
     return false;
   }
   await offlineSync();
-  lineNote(
-    translateTemplate('쌓아 둠 · 오프라인 핀 {n}개 — 연결되면 반영합니다', { n: OFF.n }),
-    NOTICE_KIND.OK,
+  // On the mark just drawn, as a saved pin's undo; a pin with no mark on a page has it by its lines, or on the status
+  // line, which already says that kept pins go out later.
+  undoNote(
+    NOTICE_PLACE.CHIP,
+    translate('핀을 쌓아 두었습니다'),
     {
       label: '되돌리기',
       tip: TIP_TEXT.undo,
@@ -1643,11 +1645,18 @@ async function offlineQueueSave(
         return found === 'taken';
       },
     },
-    { literal: true, undo: true, life: NOTICE_LIFE.TIMER },
+    { kept: id, label: translate('쌓아 둠'), anchor: rec.lines ? underPickedLines() : undefined },
   );
   // A selection picked while cut off is kept even once the connection is back (it still has no lines).
   offlineSendAdded();
   return true;
+}
+/** The place right under the lines picked in the Markdown or text document on screen, for a message about them; none
+ * when no line is picked there. */
+function underPickedLines(): DOMRect | undefined {
+  const lines = $$('#md .md-sel').map((line) => line.getBoundingClientRect());
+  const last = lines[lines.length - 1];
+  return last && new DOMRect(last.left, last.bottom + 4, last.width, 0);
 }
 /** Send a record just put into the queue. While connected there is nothing to wait for: it goes out now, rather than
  * sitting there until the next reconnect or reload - or after the send that is running, which read the queue before the

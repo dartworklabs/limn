@@ -148,7 +148,7 @@ body.fig-doc .mark{background:none}
 .review-unplaced button{padding-inline:var(--space-2);font-variant-numeric:tabular-nums}
 body.pv-beside .review-unplaced{grid-column:2}
 body.marks-off .mark,body.marks-off .review-unplaced{visibility:hidden}
-body.marks-off :is(.mark,.md-badges)>.nt-chip{visibility:visible}   /* an undo keeps its place, where its mark is, and can be pressed */
+body.marks-off :is(.mark,.qmark,.md-badges)>.nt-chip{visibility:visible}   /* an undo keeps its place, where its mark is, and can be pressed */
 /* A mark's number: a small badge on the mark's top-left corner (docs/handbook/viewer.md §모바일 레이아웃), so the words before and
    above the mark stay readable. --badge-over: how far the badge comes in over the mark; the rest of it hangs outside. The number is trimmed to
    its cap height (text-box), which the button centres in the circle: as a line box the digit stood 0.5-0.75px over the middle. */

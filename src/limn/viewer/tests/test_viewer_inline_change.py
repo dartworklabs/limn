@@ -1,6 +1,7 @@
 """Changes beside a review pin use the close's own commit and complete, attributable passages only."""
 
 import json
+import re
 import subprocess
 import unittest
 
@@ -185,6 +186,8 @@ class InlineChange(unittest.TestCase):
             "inlinePassages",
             "joinAcrossSpace",
             "markedPassage",
+            "wordsSharedOnce",
+            "wordsAlone",
             "commonSubsequence",
             extra="\n".join((js_const("MAX_DIFF_CELLS"), js_esc(), js_markup(), js_hidden_chars())),
         )
@@ -197,6 +200,24 @@ class InlineChange(unittest.TestCase):
         # words changed side by side read as one run, the spaces between them marked too
         self.assertIn("<mark>예전 설명</mark> 그대로", markup)
         self.assertIn("<mark>새로 쓴 글</mark> 그대로", markup)
+
+    def test_a_long_paragraph_marks_only_its_changed_words(self):
+        """Two edits far apart in a paragraph written as one line of 480 words are the only words marked."""
+        words = " ".join("the rate of the w%d is a w%d," % (i, i % 40) for i in range(60)).split(" ")
+        edited = [*words]
+        edited[1], edited[-3] = "load", "was"
+        markup = self.evaluate(
+            "console.log(JSON.stringify(String(inlinePassages([%s], false))));"
+            % json.dumps({"before": " ".join(words), "after": " ".join(edited)}),
+            "inlinePassages",
+            "joinAcrossSpace",
+            "markedPassage",
+            "wordsSharedOnce",
+            "wordsAlone",
+            "commonSubsequence",
+            extra="\n".join((js_const("MAX_DIFF_CELLS"), js_esc(), js_markup(), js_hidden_chars())),
+        )
+        self.assertEqual(re.findall("<mark>(.*?)</mark>", markup), ["rate", "is", "load", "was"])
 
 
 class AssigneeWords(unittest.TestCase):

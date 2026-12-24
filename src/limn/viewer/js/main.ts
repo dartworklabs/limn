@@ -71,7 +71,7 @@ import { drawPinGuideActions } from './revisions/view-pin-guide.ts';
 import {
   moreRevisions,
   pressRevisionRow,
-  renderRevisionFile,
+  chooseRevisionFile,
   returnToManuscript,
   setRevisionFormat,
   setRevisionRange,
@@ -675,7 +675,7 @@ document.addEventListener('click', (event) => {
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
   if (control.dataset.close && control.closest('#nav-sheet')) $('#nav-sheet').close();
-  if (accessAction(control.dataset.act, control, event.detail)) return; // the owner's access screen (access/flow.ts)
+  if (accessAction(control.dataset.act, control, event)) return; // the owner's access screen (access/flow.ts)
   switch (control.dataset.act) {
     case 'side':
       toggleSide();
@@ -1283,7 +1283,7 @@ document.addEventListener('click', (event) => {
 $('#doc-select').addEventListener('change', (event: Event) => {
   if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
-$('#revision-file').addEventListener('change', renderRevisionFile);
+$('#revision-file').addEventListener('change', chooseRevisionFile);
 $('#list-order').addEventListener('change', () => setListOrder($('#list-order').value));
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
 // stop, the arrows move inside it and Home/End go to its ends. The one stop is a roving tabindex - the chosen word is

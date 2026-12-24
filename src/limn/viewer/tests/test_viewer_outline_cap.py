@@ -827,12 +827,12 @@ class OutlineFollow(OutlineBase):
 
     def test_a_scrollbar_press_or_a_touch_on_the_panel_holds_the_list_too(self):
         """A press (the scroll bar's, a row's) and a touch count as the wheel does: the list waits, then the row comes in."""
-        for event in ("pointerdown", "touchstart"):
+        touch = "new TouchEvent('touchstart', {changedTouches: [new Touch({identifier: 1, target: panel})]})"
+        for event in ("new PointerEvent('pointerdown')", touch):
             with self.subTest(event=event):
                 page = self.long()
                 page.evaluate(
-                    "t => document.querySelector('#outline').dispatchEvent(new (t === 'touchstart' ? TouchEvent : Event)(t))",
-                    event,
+                    "() => {const panel = document.querySelector('#outline'); panel.dispatchEvent(%s);}" % event
                 )
                 self.read_to(page, 2)
                 nothing_follows(page)

@@ -485,49 +485,103 @@ class QueuedPinsScreen(BrowserBase):
         settle(page)
         self.assertEqual(page.evaluate(QUEUE), [])
 
-    def test_a_kept_pin_offers_its_undo_on_the_status_line(self):
-        """Right after a pin is kept the status line's list holds its [되돌리기], behind the count of kept pins, and a
-        press takes the record back out of the queue. The page's clock stands still, so the offer's six seconds do not
-        run out before the press on a slow machine."""
-        page = self.view(clock=clock_now(), **DESKTOP)
+    # The undo of a pin just kept, on the pin's own dotted mark.
+    KEPT_UNDO = ".qmark>.nt-chip [data-act=notice-act]"
+
+    def cut_off(self, **device):
+        """The viewer cut off from the server, its clock still, so an offer's six seconds do not run out on a slow
+        machine."""
+        page = self.view(clock=clock_now(), **(device or DESKTOP))
         page.context.set_offline(True)
         page.wait_for_function("offlineNow()")
         clock_still(page)
-        self.assertTrue(self.keep(page, "되돌릴 핀"))
-        page.click("[data-act=status-more]:visible")
-        page.click("#status-list [data-act=notice-act]", timeout=8000)
-        until(page, "OFF.n===0")
-        self.assertEqual(page.evaluate(QUEUE), [])
+        return page
 
-    def test_the_undo_of_a_kept_pin_that_was_sent_says_it_was_not_undone(self):
-        """The connection was back, so the kept pin went out at once and is on the server when [되돌리기] is pressed. The
-        line says the pin was not taken back instead of closing as if it had been. The page's clock stands still, so the
-        offer is still there however long the send takes."""
+    def undos(self, page):
+        """How many undos stand anywhere on screen."""
+        return page.evaluate("[...NOTICES.values()].filter(notice=>notice.undo).length")
+
+    def test_a_kept_pin_offers_its_undo_on_its_mark(self):
+        """Right after a pin is kept its own mark holds [되돌리기], with a mouse and on a phone, where the status line is a
+        dot. A press takes the record back out of the queue, and the offer goes with the mark."""
+        for name, device in (("desktop", DESKTOP), ("phone", PHONE)):
+            with self.subTest(device=name):
+                page = self.cut_off(**device)
+                self.assertTrue(self.keep(page, "되돌릴 핀"))
+                undo = page.locator(self.KEPT_UNDO)
+                undo.wait_for(state="visible", timeout=8000)
+                box = undo.bounding_box()
+                self.assertTrue(box["x"] >= 0 and box["x"] + box["width"] <= device["viewport"]["width"], box)
+                undo.click()
+                until(page, "OFF.n===0")
+                self.assertEqual((page.evaluate(QUEUE), self.undos(page)), ([], 0))
+
+    def test_the_status_list_says_a_kept_pin_once(self):
+        """The count of kept pins says that they go out later. The offer to undo does not say it a second time there."""
+        page = self.cut_off(**PHONE)
+        self.assertTrue(self.keep(page, "한 번만"))
+        said = page.evaluate("statusList(statusInput()).map(item=>statusText(item,'long').join(''))")
+        self.assertEqual([line for line in said if "핀" in line], ["오프라인 핀 1개 · 연결되면 반영합니다"])
+
+    def test_the_offer_stays_on_the_mark_when_the_marks_are_drawn_anew(self):
+        """Another pin is kept, or the queue is read again: every mark is drawn anew and the newest one still has its
+        offer. The older pin's goes to the status line, as a saved pin's does."""
+        page = self.cut_off()
+        self.assertTrue(self.keep(page, "첫째"))
+        self.assertTrue(self.keep(page, "둘째", y=0.5))
+        page.evaluate("offlineSync()")
+        self.assertEqual(page.locator(self.KEPT_UNDO).count(), 1)
+        newest = page.evaluate("document.querySelector('.qmark:has(>.nt-chip)').dataset.qid")
+        self.assertEqual(int(newest), page.evaluate("async()=>(await offAll()).at(-1).id"))
+        page.click(self.KEPT_UNDO)
+        until(page, "OFF.n===1")
+        self.assertEqual(page.evaluate(QUEUE), ["첫째"])
+
+    def test_a_kept_pin_that_was_sent_offers_no_undo(self):
+        """The connection was back, so the kept pin went out at once. It is a pin of the server's now, which the offer
+        could not take back: the offer goes as the pin leaves the queue."""
         page = self.view(clock=clock_now(), **DESKTOP)
         clock_still(page)
         self.assertTrue(self.keep(page, "이미 보낸 핀"))
         until(page, "OFF.n===0&&!OFF.flushing")
-        page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
-        until(page, "!LINE.some(n=>n.undo)")
-        self.assertIn("이미 보낸 핀이라 되돌리지 못했습니다", page.evaluate("LINE.map(n=>n.title).join('|')"))
+        self.assertEqual(self.undos(page), 0)
         self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["이미 보낸 핀"])
 
-    def test_the_undo_of_a_kept_pin_already_discarded_does_not_say_it_was_sent(self):
-        """The person keeps a pin while cut off, discards it in the list and then presses the status line's [되돌리기],
-        which still stands (the page's clock does not move). Nothing was ever sent: the line says the pin is no longer in
-        the list, not that it is on the server to be deleted there."""
+    def test_the_undo_of_a_kept_pin_on_its_way_says_it_was_not_undone(self):
+        """[되돌리기] is pressed while the pin's write is out: the server may have the pin. The line says that it was not
+        taken back instead of closing as if it had been."""
         page = self.view(clock=clock_now(), **DESKTOP)
-        page.context.set_offline(True)
-        page.wait_for_function("offlineNow()")
         clock_still(page)
+        held = []
+        page.route("**/api/pin", lambda route: held.append(route))
+        self.assertTrue(self.keep(page, "보내는 핀"))
+        until(page, lambda: bool(held))
+        page.evaluate("noticeAct([...NOTICES.values()].find(notice=>notice.undo).n)")
+        until(page, "LINE.some(n=>n.title==='이미 보낸 핀이라 되돌리지 못했습니다')")
+        held[0].fallback()
+        until(page, "OFF.n===0&&!OFF.flushing")
+
+    def test_a_kept_pin_discarded_in_the_list_leaves_one_undo(self):
+        """The person keeps a pin while cut off and discards it in the list. The row's own [되돌리기] is the one undo then:
+        the offer on the mark goes with the mark, so no press says that the pin cannot be brought back."""
+        page = self.cut_off()
         self.assertTrue(self.keep(page, "버린 핀"))
         page.click("#queue-rows [data-q=drop]")
         until(page, "OFF.n===0")
-        page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
-        until(page, "!LINE.some(n=>n.undo)")
-        said = page.evaluate("LINE.map(n=>n.title).join('|')")
-        self.assertNotIn("이미 보낸 핀", said)
-        self.assertIn("쌓인 핀 목록에 이미 없어 되돌리지 못했습니다", said)
+        self.assertEqual(self.undos(page), 0)
+        page.click("#queue-rows [data-q=undo]")
+        until(page, "OFF.n===1")
+        self.assertEqual(page.evaluate(QUEUE), ["버린 핀"])
+
+    def test_the_undo_of_a_kept_pin_another_tab_discarded_does_not_say_it_was_sent(self):
+        """Another tab of this browser discarded the record, which this one has not read yet. Nothing was ever sent: the
+        line says the pin is no longer in the list, not that it is on the server to be deleted there."""
+        page = self.cut_off()
+        self.assertTrue(self.keep(page, "버린 핀"))
+        page.evaluate("async()=>{const [rec]=await offAll(); await offDel(rec.id);}")
+        page.click(self.KEPT_UNDO)
+        until(page, "LINE.some(n=>n.title==='쌓인 핀 목록에 이미 없어 되돌리지 못했습니다')")
+        self.assertNotIn("이미 보낸 핀", page.evaluate("LINE.map(n=>n.title).join('|')"))
 
     # Every operation on the queue fails from here on, as a phone's browser that lost its storage process while the tab
     # was in the background refuses them, until the page is reloaded.
@@ -536,14 +590,11 @@ class QueuedPinsScreen(BrowserBase):
     def test_the_undo_of_a_kept_pin_the_store_refuses_does_not_say_the_pin_is_gone(self):
         """[되돌리기] is pressed when the browser refuses the queue. The pin is still kept and goes out later, so the line
         says that it could not be taken back and why, not that the list no longer holds it, and the list still shows it."""
-        page = self.view(clock=clock_now(), **DESKTOP)
-        page.context.set_offline(True)
-        page.wait_for_function("offlineNow()")
-        clock_still(page)
+        page = self.cut_off()
         self.assertTrue(self.keep(page, "남은 핀"))
         page.evaluate("()=>{%s}" % self.REFUSE)
-        page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
-        until(page, "!LINE.some(n=>n.undo)")
+        page.click(self.KEPT_UNDO)
+        until(page, "LINE.length>0")
         said = page.evaluate("LINE.map(n=>[n.title,n.desc])")
         self.assertIn(["되돌리지 못했습니다", "이 브라우저가 오프라인 보관을 막고 있습니다"], said)
         self.assertFalse([title for title, _ in said if "이미 없어" in title])

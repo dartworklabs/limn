@@ -1,7 +1,7 @@
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translate } from '../platform/i18n.ts';
 import { html, type Html } from '../platform/markup.ts';
-import { commonSubsequence } from '../revisions/rules-sequence.ts';
+import { wordsAlone } from '../revisions/view-source-diff.ts';
 import type { InlineEdit } from './rules-inline-change.ts';
 
 /** Keep intervening punctuation and space, and mark one run per change instead of wrapping every word. */
@@ -35,10 +35,12 @@ function inlinePassages(edits: InlineEdit[], inferred: boolean) {
       right = words(after);
     const gone = new Set<number>(),
       added = new Set<number>();
-    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
-      if (step.a < 0) added.add(step.b);
-      if (step.b < 0) gone.add(step.a);
-    }
+    const { alone } = wordsAlone(
+      left.map((word, at) => ({ word, at, changed: gone })),
+      right.map((word, at) => ({ word, at, changed: added })),
+      budget,
+    );
+    for (const { at, changed } of alone) changed.add(at);
     joinAcrossSpace(left, gone);
     joinAcrossSpace(right, added);
     return html`<div class="review-change-pair">

@@ -542,43 +542,89 @@ class SaveIntegrity(BrowserBase):
         self.assertEqual(self.stored_note(), added)
         self.assertEqual(page.locator(".e-note").input_value(), "My note")
 
-    def test_the_note_of_a_closed_pin_saves_without_the_suggestion_it_refused(self):
-        """A pin closed while a suggested edit was written refuses the suggestion once; the note alone is saved next, and
-        the line says that the suggestion was not."""
+    def test_the_banner_about_a_changed_note_is_readable_on_a_narrow_screen(self):
+        """The banner that asks before a note is replaced names the other note and has a long button. In a panel too
+        narrow for both the button goes under the words, which keep at least eleven letters a line; in a wide one they
+        share the row."""
+        for width, height, touch in ((320, 720, True), (344, 882, True), (841, 673, True), (1024, 768, True)):
+            with self.subTest(width=width):
+                page = self.open(1, viewport={"width": width, "height": height}, has_touch=touch)
+                page.evaluate(
+                    "()=>{setSide(true); bannerNote(NOTICE_HOST.LIST,LONG_NOTE,NOTICE_KIND.WARN,{label:"
+                    "'내 메모로 덮어쓰기',fn(){}},{literal:true});}".replace("LONG_NOTE", repr(self.LONG_NOTE))
+                )
+                settle(page)
+                box = page.evaluate(self.BANNER_BOXES)
+                self.assertGreaterEqual(box["words"]["width"], 11 * box["em"], box)
+                self.assertLessEqual(box["button"]["right"], box["banner"]["right"], box)
+                if box["button"]["top"] < box["words"]["bottom"]:
+                    self.assertGreaterEqual(box["button"]["left"], box["words"]["right"], box)
+
+    LONG_NOTE = "핀 #1 메모를 저장하지 않았습니다 · 그사이 다른 곳에서 메모가 바뀌었습니다 — 지금 메모: 평균은 표 2에 맞춰 적습니다."
+    BANNER_BOXES = """()=>{const banner=document.querySelector('.nt-banner'),
+      box=element=>{const {left,right,top,bottom,width}=element.getBoundingClientRect(); return {left,right,top,bottom,width};};
+      return {em:parseFloat(getComputedStyle(banner).fontSize),banner:box(banner),words:box(banner.querySelector('.nt-t')),
+        button:box(banner.querySelector('.nt-act'))};}"""
+
+    def suggest_then_close(self, note=None):
+        """The edit card with "Suggested words" written as its suggested edit (and `note`, when given), its pin closed
+        by another writer before the first [저장]."""
         page = self.open_edit()
         page.locator('.edit [data-act="sg-toggle"]').click()
         page.wait_for_function("EDITOR.current.sg.base!==null", timeout=8000)
         page.locator(".e-sg-text").fill("Suggested words")
-        page.locator(".e-note").fill("My note")
+        if note is not None:
+            page.locator(".e-note").fill(note)
         page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Done'}})", self.pid)
+        return page
+
+    def check_suggestion_kept(self, page):
+        """The card is still open with the written suggestion, and the list's banner says that it was not saved."""
+        self.assertEqual(page.locator(".e-sg-text").input_value(), "Suggested words")
+        self.assertIn(
+            "핀 #%d 은 이미 닫혀 제안 수정을 저장하지 않았습니다" % self.pid,
+            page.evaluate("Array.from(BANNERS.values(),note=>note.title).join('|')"),
+        )
+        self.assertNotIn("suggest", find_record(ps.APP.snapshot_pins(), self.pid))
+
+    def test_the_note_of_a_closed_pin_saves_and_the_refused_suggestion_stays_in_the_card(self):
+        """A pin closed while a note and a suggested edit were written refuses both once. The next save writes the note
+        alone; the suggestion the pin does not take stays in the open card."""
+        page = self.suggest_then_close(note="My note")
         self.press_save(page)
         self.assertEqual(self.stored_note(), "Original note")
+        self.check_suggestion_kept(page)
         self.press_save(page)
         pin = find_record(ps.APP.snapshot_pins(), self.pid)
-        self.assertEqual((pin["note"], pin["done"], "suggest" in pin), ("My note", True, False))
-        self.assertIsNone(page.evaluate("EDITOR.current"))
-        # The card closed as a saved one does: the line says which half of it was not saved.
-        self.assertIn(
-            "핀 #%d 은 이미 닫혀 제안 수정을 저장하지 않았습니다" % self.pid,
-            page.evaluate("LINE.map(n=>n.title).join('|')"),
-        )
+        self.assertEqual((pin["note"], pin["done"]), ("My note", True))
+        self.check_suggestion_kept(page)
 
-    def test_a_suggestion_alone_on_a_closed_pin_is_not_dropped_without_a_word(self):
-        """Only the suggested edit was changed and the pin was closed meanwhile: the first save is refused, and the next
-        one has nothing it may send. The card closes and one line says the suggestion was not saved."""
-        page = self.open_edit()
-        page.locator('.edit [data-act="sg-toggle"]').click()
-        page.wait_for_function("EDITOR.current.sg.base!==null", timeout=8000)
-        page.locator(".e-sg-text").fill("Suggested words")
-        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Done'}})", self.pid)
+    def test_a_suggestion_a_closed_pin_refuses_stays_until_the_pin_is_open_again(self):
+        """Only the suggested edit was changed and the pin was closed meanwhile: however often it is saved the card keeps
+        the text, and once the pin is open again the same [저장] stores it."""
+        page = self.suggest_then_close()
+        self.press_save(page)
+        self.check_suggestion_kept(page)
+        self.press_save(page)
+        self.check_suggestion_kept(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/reopen',{id,body:{reply:'Not yet'}})", self.pid)
+        # The card's revision is older than the reopened pin's: refused once as any rival change, then stored.
         self.press_save(page)
         self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin.get("suggest") or {}).get("text"), "Suggested words")
         self.assertIsNone(page.evaluate("EDITOR.current"))
-        self.assertNotIn("suggest", find_record(ps.APP.snapshot_pins(), self.pid))
-        self.assertIn(
-            "핀 #%d 은 이미 닫혀 제안 수정을 저장하지 않았습니다" % self.pid,
-            page.evaluate("LINE.map(n=>n.title).join('|')"),
-        )
+
+    def test_a_note_saved_on_a_pin_opened_again_takes_the_suggestion_with_it(self):
+        """The pin refused note and suggestion while closed and is open again at the next [저장]: one press stores both."""
+        page = self.suggest_then_close(note="My note")
+        self.press_save(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/reopen',{id,body:{reply:'Not yet'}})", self.pid)
+        page.evaluate("rev=>{EDITOR.current.base_rev=rev;}", find_record(ps.APP.snapshot_pins(), self.pid)["rev"])
+        page.locator('[data-act="esave"]').click()
+        page.wait_for_function("EDITOR.current===null&&!EDITOR.saving", timeout=8000)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], (pin.get("suggest") or {}).get("text")), ("My note", "Suggested words"))
 
     def test_edit_resaves_later_mention_choice_when_the_note_text_is_unchanged(self):
         """An ambiguous autocomplete choice made during save remains dirty even when its visible text is identical. The
