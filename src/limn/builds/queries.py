@@ -44,7 +44,7 @@ from limn.builds.figure_map import (
     pick_element,
 )
 from limn.builds.values import Json
-from limn.platform.files import PATH_MAX_CHARS
+from limn.platform.files import PATH_MAX_CHARS, dot_named
 from limn.platform.text import PageNumber, SourceLine
 from limn.platform.values import is_num
 from limn.runtime.documents import Doc
@@ -57,7 +57,7 @@ def history_pdf(doc: Doc, figure_map: FigureMap) -> Path | None:
     """The PDF figure_map names, as the path whose Git history is figure document doc's PDF: placed lexically from the
     folder doc's map was registered in (doc.registered_main's parent) - '..' parts folded, nothing resolved - and kept
     only when it lies strictly inside doc.registered_src with no dot-named part below it (the manuscript tree's rule,
-    limn.platform.files.tree_part). None for an empty, absolute or over-long path or one holding a backslash or a NUL,
+    limn.platform.files.dot_named). None for an empty, absolute or over-long path or one holding a backslash or a NUL,
     as artifacts.figure_pdf refuses them. figure_pdf, through which the import reads the file, resolves symlinks; this
     asks the filesystem nothing, so a folder replaced by a symlink after startup cannot make another file's commits
     the document's history. Pure."""
@@ -69,7 +69,7 @@ def history_pdf(doc: Doc, figure_map: FigureMap) -> Path | None:
         below = placed.relative_to(doc.registered_src)
     except ValueError:
         return None
-    if not below.parts or any(part.startswith(".") for part in below.parts):
+    if not below.parts or any(map(dot_named, below.parts)):
         return None
     return placed
 

@@ -39,6 +39,7 @@ from limn.platform.files import ManuscriptFile, ManuscriptReadError
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import TEX, Base, add_pin, edit_pin, needs_tex, ps, records, req, write_records
+from helpers_folder_names import another_name
 
 LOCATION_MODULES = (
     Path(locate.__file__),
@@ -443,6 +444,19 @@ class StateFolderPaths(unittest.TestCase):
             self.assertIsNone(locate.locate_file("/old/place/limn-state/audit.jsonl", None, root, state, None))
             self.assertIsNone(locate.locate_file(str(root / "notes.tex"), None, root, state, None))
             self.assertEqual(locate.locate_file("/old/place/main.tex", None, root, state, None).rel, "main.tex")
+
+    def test_a_recorded_path_that_names_the_state_folder_otherwise_is_not_located(self):
+        """The folder under the second name the disk opens it by: neither the pin's file nor its place in the history is
+        in the tree."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / "limn-state"
+            state.mkdir()
+            (state / "audit.jsonl").write_text('{"action": "token_created"}\n', encoding="utf-8")
+            with another_name(state, "Limn-State") as other:
+                record = {"file": str(other / "audit.jsonl"), "file_rel": "Limn-State/audit.jsonl"}
+                self.assertIsNone(locate.locate_file(record["file"], record["file_rel"], root, state, None))
+                self.assertIsNone(locate.recorded_place(record["file"], record, root, state))
 
 
 # ---------------------------------------------------------------- through server.py's wiring
