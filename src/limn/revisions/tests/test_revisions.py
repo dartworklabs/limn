@@ -1154,6 +1154,38 @@ class ManuscriptRevisions(Base):
                 self.assertIn(kind, built.warnings[0])
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_percent_sign_in_a_link_hides_no_change(self):
+        """TeX prints the percent sign of a link's address; latexdiff takes it for the start of a comment. The words after
+        such a link are compared, a new link builds, and every address is printed as the author wrote it, also with the
+        url package alone and in a file that only TeX reads."""
+        link = "\\url{http://a.example/a%20b}"
+        for name, package, old, new in (
+            ("words after a link", "hyperref", link + " The oldword.", link + " The newword."),
+            ("url package alone", "url", link + " The oldword.", link + " The newword."),
+            ("new url", "hyperref", "The oldword.", "The newword. See " + link + " for more."),
+            ("new href", "hyperref", link + " oldword.", link + " newword \\href{http://b.example/%7Ec}{here}."),
+            (
+                "link gone",
+                "hyperref",
+                link + " oldword \\href[page=2]{http://b.example/%7Ec}{here}.",
+                link + " newword.",
+            ),
+        ):
+            with self.subTest(name=name):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{%s}\n\\newcommand\\parts{parts}\n\\begin{document}\n"
+                    "%s\n\n\\input{\\parts/one}\n\\end{document}\n"
+                )
+                self.commit_files(
+                    {"main.tex": (doc % (package, old)).encode(), "parts/one.tex": b"\\url{http://c.example/%28d}\n"}
+                )
+                built, job = self.build_comparison(self.commit_files({"main.tex": (doc % (package, new)).encode()}))
+                self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                for word in ("oldword", "newword", "http://a.example/a%20b", "http://c.example/%28d"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_marked_change_in_a_listing_is_not_called_no_difference(self):
         """latexdiff marks the changed lines of a verbatim or lstlisting block, the old line above the new one. When
         nothing else changed, the warnings do not say that the comparison has no difference to show."""

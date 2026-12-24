@@ -61,6 +61,10 @@ INPUT_BEFORE_INPUT = re.compile(
 # The folder of an \import, which stands below the main file's. latexdiff looks for it below the folder it runs in, which
 # is the new side's for both sides.
 IMPORT_FOLDER = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\" + IMPORTS + rb"\{)(?=(?:[^{}\\#\n/][^{}\\#\n]*)?\})")
+# The address of a link, in which TeX prints a percent sign and latexdiff starts a comment; and what stands for the sign
+# while latexdiff reads.
+LINK_ADDRESS = re.compile(rb"\\(?:url|nolinkurl|path|href)[ \t]*(?:\[[^\]\n]*\])?[ \t]*\{[^{}\n]*\}")
+LINK_PERCENT = b"LimnLinkPercent"
 # What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
 INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
@@ -492,6 +496,21 @@ def spell_snapshot_inputs(side: Path, folder: str) -> None:
                 path.write_bytes(spelled)
 
 
+def hide_link_percents(work: Path) -> dict[Path, bytes]:
+    """Write LINK_PERCENT for each bare percent sign in a link's address (LINK_ADDRESS) in the sources of both snapshots,
+    so that latexdiff compares what follows it on the line. Returns the files it changed with their bytes from before,
+    for the caller to write back: TeX reads some of them itself."""
+    before = {}
+    for path in work.rglob("*"):
+        if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
+            data = path.read_bytes()
+            hidden = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
+            if hidden != data:
+                before[path] = data
+                path.write_bytes(hidden)
+    return before
+
+
 def source_encoding(work: Path) -> str:
     """What to tell latexdiff the two snapshots are written in: utf8, or latin1 when they hold letters outside ASCII and
     none of them as UTF-8. Every byte is a letter in Latin-1 and is written back as it was, so this serves any 8-bit
@@ -556,10 +575,14 @@ def _diff_and_build(
     cmd = revision_sandbox(work, spec.main.parent, "latexdiff", args)
     if isinstance(cmd, StepFailed):
         return cmd
+    before = hide_link_percents(work)
     ran = core.revision_exec(cmd, work, 60)
+    for path, data in before.items():
+        path.write_bytes(data)
     if isinstance(ran, StepFailed):
         return ran
     rc, diff, err = ran
+    diff = diff.replace(LINK_PERCENT, b"%")
     log = err.decode("utf-8", errors="replace")
     keep = 8000 - len(log_note)
     if rc != 0 or b"\\begin{document}" not in diff or text_lost(log):
