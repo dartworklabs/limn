@@ -368,3 +368,28 @@ class HandleByTouch(LostGesture):
                 self.assertEqual(page.evaluate(PANEL), turned)
                 self.assertFalse(page.evaluate("document.body.classList.contains('resizing')"))
                 self.assertEqual(page.evaluate("[prefs().sheetF ?? null, prefs().midClosed ?? null]"), [None, None])
+
+    def test_a_swipe_ends_with_the_overlay_it_would_dismiss(self):
+        """The tablet turns under the finger that swipes the overlay panel away, and the panel stands beside the page,
+        where no swipe closes it: the release leaves it open and remembers no fold."""
+        page = self.open_viewer({**PHONE, "viewport": {"width": 841, "height": 673}})
+        page.evaluate("setSide(true)")
+        settle(page)
+        self.assertTrue(page.evaluate("MID_OVERLAY && SIDE_OPEN"))
+        touch = self.fingers(page)
+        x, y = self.middle(page, "#pins")
+        touch("touchStart", (x, y))
+        for moved in (20, 60, 150):
+            touch("touchMove", (x + moved, y))
+        self.assertTrue(page.evaluate("document.body.classList.contains('side-swiping')"))
+        page.set_viewport_size({"width": 1000, "height": 800})
+        page.wait_for_function("LAYOUT === LAYOUT_MODE.MID && !MID_OVERLAY")
+        settle(page)
+        turned = page.evaluate(PANEL)
+        touch("touchMove", (x + 155, y))
+        touch("touchEnd")
+        page.wait_for_function("!/side-(swiping|settling)/.test(document.body.className)")
+        settle(page)
+        self.assertEqual(page.evaluate(PANEL), turned)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.assertIsNone(page.evaluate("prefs().midClosed ?? null"))

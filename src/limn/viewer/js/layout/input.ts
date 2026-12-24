@@ -635,6 +635,8 @@ function dismissOutcome(distance: number, size: number, speed: number) {
     setX(out === 'close' ? currentSideWidth() : 0);
     setTimeout(done, ms);
   };
+  // The panel lies over the page, where a swipe dismisses it.
+  const overlaid = () => LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN;
   panel.addEventListener('pointerdown', (event: PointerEvent) => {
     // A second finger ends the swipe.
     if (!event.isPrimary) {
@@ -643,7 +645,7 @@ function dismissOutcome(distance: number, size: number, speed: number) {
       return;
     }
     swipe = null;
-    if (event.pointerType === 'mouse' || !(LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN)) return;
+    if (event.pointerType === 'mouse' || !overlaid()) return;
     if (eventElement(event)?.closest(SKIP)) return;
     swipe = {
       id: event.pointerId,
@@ -682,7 +684,8 @@ function dismissOutcome(distance: number, size: number, speed: number) {
     const released = swipe;
     swipe = null;
     if (released.axis !== 'x') return;
-    if (event.type === 'pointercancel' || draftOpen()) {
+    // Not overlaid any more: the screen turned under the finger, and the panel it became is not the swipe's to close.
+    if (event.type === 'pointercancel' || draftOpen() || !overlaid()) {
       settle('back');
       return;
     }
