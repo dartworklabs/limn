@@ -28,7 +28,7 @@ doc_parse_kv() {
     [[ "$rest" == *:* ]] || die "--doc $DOC_KEY: no ':' between the display name and the path: $spec"
     DOC_NAME=${rest%%:*}
     DOC_PATH=${rest#*:}
-    [[ -n "$DOC_NAME" ]] || die "--doc $DOC_KEY: display name is empty"
+    [[ "$DOC_NAME" == *[![:space:]]* ]] || die "--doc $DOC_KEY: display name is empty"
     (($(char_count "$DOC_NAME") <= DOC_NAME_MAX)) || die "--doc $DOC_KEY: display name must be ${DOC_NAME_MAX} characters or fewer: $DOC_NAME"
     [[ -n "$DOC_PATH" ]] || die "--doc $DOC_KEY: path is empty"
 }

@@ -649,6 +649,7 @@ chk "--main and --doc together are rejected" \
     "! '$PV' add docs-x --manuscript '$ms' --main main.tex --doc 'rr=답변서:submission/review_response/review_response.tex' --no-start >/dev/null 2>&1"
 chk "rejects a format error (no '=')" "! '$PV' add docs-x --manuscript '$ms' --doc 'badspec' --no-start >/dev/null 2>&1"
 chk "rejects a format error (no ':')" "! '$PV' add docs-x --manuscript '$ms' --doc 'rr=답변서 없는콜론' --no-start >/dev/null 2>&1"
+chk "rejects a blank display name, which the server refuses" "! '$PV' add docs-x --manuscript '$ms' --doc 'rr= :main.tex' --no-start >/dev/null 2>&1"
 chk "rejects a key rule violation (uppercase)" "! '$PV' add docs-x --manuscript '$ms' --doc 'RR=답변서:submission/review_response/review_response.tex' --no-start >/dev/null 2>&1"
 chk "rejects a duplicate key" \
     "! '$PV' add docs-x --manuscript '$ms' --doc 'rr=답변서:submission/review_response/review_response.tex' --doc 'rr=중복:main.tex' --no-start >/dev/null 2>&1"
