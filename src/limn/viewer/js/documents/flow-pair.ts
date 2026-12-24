@@ -197,8 +197,8 @@ function showManuscript() {
 }
 // Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
 // range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
-// reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
-// the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
+// reading depth, at once on the arrival's draw or in a glide on the document on screen, beside the list the row was
+// pressed in (makePinRoom), flashing its boxes only when the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
 // not print on the build on screen, or an answer with none, still goes to doc and says why (departureNote). The answer
 // is dropped when another press, switch or navigation came while it was out; a failed request (said by api()) goes
 // nowhere, and a side with no line at all just switches.
@@ -229,6 +229,7 @@ async function goToSide(doc: string, side: LagSide) {
     if (note)
       lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
   };
+  makePinRoom();
   if (doc === DOC) {
     showManuscript();
     land(false);
