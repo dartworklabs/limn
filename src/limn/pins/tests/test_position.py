@@ -1461,8 +1461,8 @@ class SuggestionApplied(unittest.TestCase):
         them: the pin is judged as if it had none, and at once."""
         filler = ["x"] * 60_000
         started = time.perf_counter()
-        now = filler + PARAGRAPHS[:2] + PARAGRAPHS[3:]
-        new = self.after(now, "x\n" * 7_000 + "y", prev=filler + PARAGRAPHS)
+        now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + filler
+        new = self.after(now, "x\n" * 7_000 + "y", prev=PARAGRAPHS + filler)
         self.assertEqual(new[2], "lost")
         self.assertLess(time.perf_counter() - started, 5)
 
