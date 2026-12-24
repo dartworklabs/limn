@@ -18,9 +18,14 @@ def history(requests: RevisionRequests, doc: Doc, query: Query) -> dict[str, Any
 
 
 def diff(requests: RevisionRequests, doc: Doc, query: Query) -> dict[str, Any]:
-    """GET /api/revision-diff with pin before commit validation, and the range's answer with &base=."""
-    commit, pin, base = accepted(revision_input.parse_revision_query(query))
-    return answer.revision_answer(requests.diff(doc, commit, pin, base, parse_flag(query, "images")))
+    """GET /api/revision-diff with pin before commit validation, the range's answer with &base=, and for a pin alone the
+    commit it was closed with."""
+    images = parse_flag(query, "images")
+    match accepted(revision_input.parse_diff_query(query)):
+        case revision_input.PinDiffQuery(pin):
+            return answer.revision_answer(requests.pin_diff(doc, pin, images))
+        case revision_input.RevisionQuery(commit, chosen, base):
+            return answer.revision_answer(requests.diff(doc, commit, chosen, base, images))
 
 
 def sources(requests: RevisionRequests, doc: Doc, query: Query) -> dict[str, Any]:

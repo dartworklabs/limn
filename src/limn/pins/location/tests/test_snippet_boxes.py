@@ -216,7 +216,7 @@ class SnippetBoxes(SnippetBase):
             plain = self.snippet("file=main.tex&lo=14&hi=14&levels=1")
             lines = self.snippet("file=main.tex&lo=14&hi=14")
         self.assertEqual(asked["boxes_build"], self.pages.name)
-        self.assertEqual(list(with_text)[-3:], ["default_level", "boxes_build", "text"])
+        self.assertEqual(list(with_text)[-4:], ["default_level", "boxes_build", "text", "src_mtime"])
         self.assertNotIn("boxes_build", plain)
         self.assertNotIn("boxes_build", lines)
         (self.pages / built_source.SOURCE_NAME).unlink()  # a build that kept no record of the lines it read
@@ -292,7 +292,7 @@ class SnippetBoxes(SnippetBase):
         (self.pages / "page-1.png").unlink()
         with self.viewed(TABLE_BOXES):
             body = self.snippet("file=main.tex&lo=14&hi=14&levels=1&boxes=1")
-        rng = source_range.SourceRange(self.main, TEX.splitlines(), 14, 14)
+        rng = source_range.SourceRange(self.main, TEX.splitlines(), 14, 14, self.main.stat().st_mtime)
         self.assertEqual(body, source_range.snippet_api(rng, True, ps.APP.C.envs))
         self.assertEqual(self.calls, [])
 

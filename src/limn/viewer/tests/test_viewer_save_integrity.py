@@ -649,3 +649,189 @@ class SaveIntegrity(BrowserBase):
         self.release_response(page)
         self.assertEqual(self.stored_note().count("Append once"), 1)
         self.assertEqual(len(ps.APP.snapshot_pins()), 1)
+
+
+# A short manuscript: the pick's paragraph (lines 4-5, the computed answer's default rung) between others.
+MANUSCRIPT = (
+    "\\documentclass{article}\n\\begin{document}\n\n"
+    "First line of the paragraph.\nSecond line of the paragraph.\n\n"
+    "Another paragraph, one line.\n\nA third paragraph.\n\\end{document}\n"
+)
+PARAGRAPH = "First line of the paragraph.\nSecond line of the paragraph.\n"
+# The banner of a save whose picked text is gone: what to do first, then why.
+GONE = ["자리를 다시 골라 주세요", "원고가 바뀌어 고른 글을 찾지 못했습니다"]
+SAID = "[...document.querySelectorAll('.nt-banner .nt-ti,.nt-banner .nt-d')].map(e=>e.innerText)"
+BANNER = "[...document.querySelectorAll('.nt-banner')].map(b=>b.innerText).join('\\n')"
+# The excerpt's rows as they read: each line's number and text.
+EXCERPT = "[...document.querySelectorAll('#c-xp .xp-row')].map(r=>r.querySelector('.ln').textContent+' '+r.querySelector('.tx').textContent)"
+
+
+class ManuscriptChangedSincePick(BrowserBase):
+    """The manuscript is edited between the pick and the save: the pin goes on the text that was picked, and where that
+    text is gone nothing is saved and the note waits for another pick."""
+
+    def setUp(self):
+        """BrowserBase's fresh instance with MANUSCRIPT."""
+        super().setUp()
+        self.main.write_text(MANUSCRIPT, encoding="utf-8")
+
+    def picked(self, lang="ko", pins=0):
+        """The viewer in lang, listing as many pins as given, with the paragraph picked, its excerpt read and a note
+        typed. No poll runs, so the save meets a change this tab has not heard of."""
+        page = self.open(pins, lang=lang)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.open_composer(page)
+        settle(page)
+        self.assertEqual(page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi]"), [4, 5])
+        page.fill("#note", "Check wording")
+        return page
+
+    def rewrite(self, text):
+        """The manuscript as text now."""
+        self.main.write_text(text, encoding="utf-8")
+
+    def add_above(self):
+        """Two lines written above the picked paragraph."""
+        self.rewrite(MANUSCRIPT.replace("\n\nFirst", "\n\nNew opening.\n\nFirst"))
+
+    def save(self, page):
+        """Press [핀 저장] and wait for its answer to be shown."""
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        settle(page)
+
+    def saved(self):
+        """The one pin the server has, as (first line, last line, note)."""
+        (pin,) = ps.APP.snapshot_pins()
+        rec = find_record(ps.APP.snapshot_pins(), pin.core.id)
+        return rec["lo"], rec["hi"], rec["note"]
+
+    def test_a_pin_is_saved_on_the_picked_text_where_it_stands_now(self):
+        """Two lines came in above: the paragraph is at 6-7, and that is where the pin is and where the list shows it."""
+        page = self.picked()
+        self.add_above()
+        self.save(page)
+        self.assertEqual(self.saved(), (6, 7, "Check wording"))
+        self.assertFalse(page.is_visible("#composer"))
+        self.assertEqual(page.evaluate("OPEN_ALL.map(p=>[p.lo,p.hi])"), [[6, 7]])
+
+    def test_a_picked_text_that_is_gone_saves_nothing_and_the_next_pick_continues_the_note(self):
+        """The paragraph was taken out: the save says to pick again at its usual place, with the selection and the note
+        still there. The next pick has done what it asks: the message goes and the button is [핀 저장] again. It keeps the
+        note and its save goes through."""
+        page = self.picked()
+        self.rewrite(MANUSCRIPT.replace(PARAGRAPH, ""))
+        self.save(page)
+        self.assertEqual(ps.APP.snapshot_pins(), [])
+        self.assertEqual(page.evaluate(SAID), GONE)
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertIn("다시 저장", page.inner_text("#btn-save"))
+        self.open_composer(page)
+        settle(page)
+        self.assertEqual(page.evaluate(BANNER), "")
+        self.assertIn("핀 저장", page.inner_text("#btn-save"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        lo, hi = page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi]")
+        self.save(page)
+        self.assertEqual(self.saved(), (lo, hi, "Check wording"))
+
+    def test_another_failure_of_the_save_stays_through_the_next_pick(self):
+        """A refusal that another pick does not answer still stands after one, so its message stays."""
+        page = self.picked()
+        page.route(
+            "**/api/pin",
+            lambda route: route.fulfill(status=403, json={"error": "저장할 수 없습니다", "reason": "read_only"}),
+        )
+        self.save(page)
+        said = page.evaluate(BANNER)
+        self.assertIn("핀 저장 실패", said)
+        self.open_composer(page)
+        settle(page)
+        self.assertEqual(page.evaluate(BANNER), said)
+
+    def test_a_refused_save_is_still_said_while_another_pin_is_placed_again(self):
+        """Choosing a new place for another pin is not the pick the refusal asks for: the selection that could not be
+        saved is still in the composer, so its message stays."""
+        pin = add_pin({"file": str(self.main), "lo": 9, "hi": 9, "page": 1, "note": "n"}, actor(ALICE)).core.id
+        page = self.picked(pins=1)
+        self.rewrite(MANUSCRIPT.replace(PARAGRAPH, ""))
+        self.save(page)
+        self.assertEqual(page.evaluate(SAID), GONE)
+        page.evaluate("id=>{repickFromBadge(id);pick({page:1,x0:10,y0:10,x1:200,y1:60});}", pin)
+        page.wait_for_function("REPICK&&REPICK.cand", timeout=8000)
+        settle(page)
+        self.assertEqual(page.evaluate(SAID), GONE)
+
+    def test_the_english_screen_says_the_text_is_gone_in_english(self):
+        """The refusal at the save's usual place, on the English screen."""
+        page = self.picked(lang="en")
+        self.rewrite(MANUSCRIPT.replace(PARAGRAPH, ""))
+        self.save(page)
+        self.assertEqual(
+            page.evaluate(SAID),
+            ["Pick the place again", "the manuscript changed and the text you picked can't be found"],
+        )
+
+    def test_lines_read_after_the_change_are_not_shown_as_the_picked_ones(self):
+        """Widening by a line asks for the next one, which the panel has not read yet. The manuscript changed since, so
+        that line reads '…', not what now stands at its number; the save still goes on the text that was picked."""
+        page = self.picked()
+        self.assertEqual(
+            page.evaluate(EXCERPT),
+            ["3 ", "4 First line of the paragraph.", "5 Second line of the paragraph.", "6 "],
+        )
+        self.add_above()
+        page.click('#c-xp [data-act="xp-to"][data-line="6"]')
+        settle(page)
+        self.assertEqual(
+            page.evaluate(EXCERPT),
+            ["3 ", "4 First line of the paragraph.", "5 Second line of the paragraph.", "6 ", "7 …"],
+        )
+        page.click('#c-xp [data-act="xp-drop"][data-line="6"]')
+        settle(page)
+        self.save(page)
+        self.assertEqual(self.saved(), (6, 7, "Check wording"))
+
+    def test_a_kept_draft_is_saved_on_the_text_it_was_picked_on(self):
+        """A reload between the pick and the save: the draft that comes back still names the version it was picked in."""
+        page = self.picked()
+        page.evaluate("syncDraft()")
+        self.add_above()
+        page.reload()
+        page.wait_for_function("DRAFT.ready&&!!COMPOSE.current&&!!COMPOSE.current.lo", timeout=8000)
+        settle(page)
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.save(page)
+        self.assertEqual(self.saved(), (6, 7, "Check wording"))
+
+    def replacing(self):
+        """The viewer re-placing a pin of line 9 onto the picked paragraph, whose candidate is found; (page, pin id)."""
+        pin = add_pin({"file": str(self.main), "lo": 9, "hi": 9, "page": 1, "note": "n"}, actor(ALICE)).core.id
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.evaluate("async id=>{openEdit(id);await startRepick();}", pin)
+        page.evaluate("LAST_POINTER='mouse'; pick({page:1,x0:10,y0:10,x1:200,y1:60})")
+        page.wait_for_function("REPICK&&REPICK.cand", timeout=8000)
+        settle(page)
+        return page, pin
+
+    def test_a_replaced_pin_goes_on_the_picked_text_where_it_stands_now(self):
+        """The third paragraph, below the candidate, was reworded: the pin goes on the paragraph that was picked."""
+        page, pin = self.replacing()
+        self.rewrite(MANUSCRIPT.replace("\\end{document}", "A last line.\n\\end{document}"))
+        page.evaluate("applyRepick()")
+        page.wait_for_function("!REPICK", timeout=8000)
+        rec = find_record(ps.APP.snapshot_pins(), pin)
+        self.assertEqual((rec["lo"], rec["hi"]), (4, 5))
+
+    def test_replacing_onto_text_that_is_gone_leaves_the_pin_and_asks_for_another_place(self):
+        """The candidate's paragraph was reworded away in place, line for line, so the pin itself did not move: the pin
+        stays, the re-place goes on, and its own banner says why and what to do."""
+        page, pin = self.replacing()
+        self.rewrite(MANUSCRIPT.replace(PARAGRAPH, "\n\n"))
+        page.evaluate("applyRepick()")
+        page.wait_for_function("REPICK&&!REPICK.cand", timeout=8000)
+        settle(page)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), pin)["lo"], 9)
+        self.assertIn(GONE[1] + " — " + GONE[0], page.inner_text("#banner"))
