@@ -1,6 +1,7 @@
 """Keep atomic state-file replacement clean and private on success and failure, and let the bundled-library name
 guard (vendor_file) answer only a file of its folder with an admitted suffix."""
 
+import errno
 import os
 import tempfile
 import unittest
@@ -97,6 +98,48 @@ FONT_SUFFIXES = (".woff2", ".css")
 NAME_PARTS = st.sampled_from(
     ["a", "b", "x", "font", ".", "..", "/", "%2e", "%2f", "\\", "woff2", "css", "md", "-", "_", " ", "\x00"]
 )
+
+
+class ReplaceFiles(unittest.TestCase):
+    """replace_files changes a set of files together or, when one replacement fails, none of them."""
+
+    def setUp(self):
+        """A state folder with two files to replace and the name of one that is not there yet."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+        self.first, self.second, self.new = (self.state / name for name in ("a.jsonl", "b.md", "a.bak"))
+        self.first.write_text("old a", encoding="utf-8")
+        self.second.write_text("old b", encoding="utf-8")
+
+    def left(self):
+        """Every entry of the state folder with its text, mode and time of change."""
+        found = {path.name: (path.read_text(encoding="utf-8"), path.stat()) for path in self.state.iterdir()}
+        return {name: (text, info.st_mode, info.st_mtime_ns) for name, (text, info) in found.items()}
+
+    def test_the_set_is_replaced_or_restored_with_and_without_hard_links(self):
+        """On a file system without hard links (exFAT, many network and FUSE mounts) the files are replaced as on any
+        other; on both a failure at the last file puts the earlier ones back, and no working folder stays behind."""
+        texts = {self.new: b"kept", self.first: "new a", self.second: "new b"}
+        no_links = OSError(errno.EPERM, os.strerror(errno.EPERM))
+        real = os.replace
+
+        def failing(source, target):
+            """Replaces a file, except the last of the set."""
+            if Path(target) == self.second:
+                raise OSError("disk full")
+            real(source, target)
+
+        for name, link in (("links", os.link), ("no links", mock.Mock(side_effect=no_links))):
+            with self.subTest(name), mock.patch.object(files.os, "link", link):
+                before = self.left()
+                with mock.patch.object(files.os, "replace", failing), self.assertRaisesRegex(OSError, "disk full"):
+                    files.replace_files(texts)
+                self.assertEqual(self.left(), before)
+                files.replace_files(texts)
+                texts_now = {name: text for name, (text, _, _) in self.left().items()}
+                self.assertEqual(texts_now, {"a.bak": "kept", "a.jsonl": "new a", "b.md": "new b"})
+                self.new.unlink()
 
 
 def library(root: Path) -> Path:
