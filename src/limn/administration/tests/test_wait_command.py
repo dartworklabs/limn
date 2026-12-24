@@ -191,6 +191,17 @@ def test_what_cannot_work_is_refused_before_waiting(instance, args, status, word
     assert "secret" not in result.stderr
 
 
+@pytest.mark.parametrize("end", ["\r", "\n", "\r\n", " ", "\u00a0"])
+def test_a_token_with_a_stray_character_is_refused_without_printing_it(instance, end):
+    """An .env file with Windows line ends leaves one. The HTTP library names the whole header in its error."""
+    result = instance.run(
+        "wait", "--url", "https://host.invalid", "--quiet", "0", "--timeout", "0", LIMN_TOKEN=TOKEN + end
+    )
+    assert (result.returncode, result.stdout) == (1, "")
+    assert "LIMN_TOKEN" in result.stderr
+    assert TOKEN not in result.stderr
+
+
 def test_the_token_goes_only_to_this_accounts_listener(instance, monkeypatch):
     """Ours: sent. Another account's: refused for good. Nobody's: a server that may be restarting. Ours
     a moment later: it came up between the two looks. No file: none."""
