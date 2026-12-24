@@ -4,6 +4,7 @@ import { isMe, who } from '../app/state-people.ts';
 import { DOC, META, findAnyPin, OPEN_ALL } from '../app/state.ts';
 import { verdictLabel, viewerBlocked } from '../documents/state.ts';
 import { dropPin, restorePin } from '../pins/flow-actions.ts';
+import { PINS_APPLIED_SEQ } from '../pins/flow-list.ts';
 import { claimActive } from '../pins/view-card-parts.ts';
 import { api } from '../platform/api.ts';
 import { findMaybe, $, searchToPage } from '../platform/dom.ts';
@@ -15,23 +16,34 @@ import { drawPageVerdicts } from './flow-line.ts';
 import { placeFailedCancelDraft, reviveReason, bringBackReason } from './flow-reason-transfer.ts';
 import { putDraft, getDraft } from './state-drafts.ts';
 import { LINE_UNDO_OFFERS, pageLineSlot, CANCEL_HOLD, CANCEL_OUT } from './state-lines.ts';
-import { REASON_SESSION, hasUnsavedReason, WITHDRAWN_PINS, setReasonSession } from './state-reason.ts';
+import {
+  REASON_SESSION,
+  hasUnsavedReason,
+  UNHEARD_WITHDRAWALS,
+  WITHDRAWN_PINS,
+  setReasonSession,
+} from './state-reason.ts';
 import { pageTargetOf, pageTargetShort, pageVerdictPins, canCancelVerdict } from './view-pins.ts';
 import { isReasonField } from './view-reason-field.ts';
 import { focusLine } from './view-reason.ts';
 
 // This person sends pin id to the Trash (dropPin, with its arguments and answer): a verdict among them was not taken back
 // elsewhere, so nothing says so and its reason draft waits for the undo (WITHDRAWN_PINS) - until the deletion fails,
-// when the verdict is as it was. A [다시 시도] without its own `again` comes the same way.
+// when the verdict is as it was. When its answer is lost and the list cannot be read either, the next list tells which it
+// was (UNHEARD_WITHDRAWALS). A [다시 시도] without its own `again` comes the same way.
 async function withdrawPin(
   id: number,
   undoSave: boolean,
   again: () => unknown = () => withdrawPin(id, undoSave),
   options?: Parameters<typeof dropPin>[3],
 ): Promise<boolean> {
+  const applied = PINS_APPLIED_SEQ;
   WITHDRAWN_PINS.set(id, false);
   const ok = await dropPin(id, undoSave, again, options);
-  if (!ok) WITHDRAWN_PINS.delete(id);
+  if (!ok) {
+    WITHDRAWN_PINS.delete(id);
+    if (PINS_APPLIED_SEQ === applied) UNHEARD_WITHDRAWALS.set(id, applied);
+  }
   return ok;
 }
 

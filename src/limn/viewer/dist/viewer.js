@@ -38831,9 +38831,21 @@ function findReasonPin(id) {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
 }
 
-// Before the lines are drawn: a withdrawn pin that left the lists and is in them again was restored - by the notice's
-// [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is on its way out.
-function forgetRestoredPins() {
+// The withdrawals nothing was heard of: the answer was lost and no list was read after it either. Until one is, the
+// verdict is like any other (its failed reason is said); the next list tells whether it went. The value: the number of
+// the list on screen when the withdrawal failed (pins/flow-list.ts PINS_APPLIED_SEQ).
+const UNHEARD_WITHDRAWALS = new Map();
+
+// Before the lines are drawn from list number `applied`: a withdrawn pin that left the lists and is in them again was
+// restored - by the notice's [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is
+// on its way out. A withdrawal nothing was heard of is settled by the first list since: the pin it no longer has went
+// by this person's hand.
+function forgetRestoredPins(applied) {
+  for (const [id, before] of UNHEARD_WITHDRAWALS) {
+    if (before === applied) continue;
+    UNHEARD_WITHDRAWALS.delete(id);
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+  }
   for (const [id, left] of WITHDRAWN_PINS) {
     if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
     else if (left) WITHDRAWN_PINS.delete(id);
@@ -47575,7 +47587,7 @@ function drawPageVerdicts() {
   // beside the pages or under them (verdict/view-panel.ts): the reading page holds until the spot is back
   const turn = startBesideTurn();
   try {
-    forgetRestoredPins();
+    forgetRestoredPins(PINS_APPLIED_SEQ);
     syncReasonSession();
     keepLostDrafts();
     const map = pageVerdictPins();
@@ -48140,16 +48152,21 @@ function reviveReason(id) {
 
 // This person sends pin id to the Trash (dropPin, with its arguments and answer): a verdict among them was not taken back
 // elsewhere, so nothing says so and its reason draft waits for the undo (WITHDRAWN_PINS) - until the deletion fails,
-// when the verdict is as it was. A [다시 시도] without its own `again` comes the same way.
+// when the verdict is as it was. When its answer is lost and the list cannot be read either, the next list tells which it
+// was (UNHEARD_WITHDRAWALS). A [다시 시도] without its own `again` comes the same way.
 async function withdrawPin(
   id,
   undoSave,
   again = () => withdrawPin(id, undoSave),
   options,
 ) {
+  const applied = PINS_APPLIED_SEQ;
   WITHDRAWN_PINS.set(id, false);
   const ok = await dropPin(id, undoSave, again, options);
-  if (!ok) WITHDRAWN_PINS.delete(id);
+  if (!ok) {
+    WITHDRAWN_PINS.delete(id);
+    if (PINS_APPLIED_SEQ === applied) UNHEARD_WITHDRAWALS.set(id, applied);
+  }
   return ok;
 }
 

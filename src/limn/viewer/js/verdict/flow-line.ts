@@ -4,7 +4,7 @@ import { META, PINS, REVIEW_ALL, DONE, COARSE_POINTER_QUERY, currentVisit } from
 import { pageVerdictsOn } from '../documents/state.ts';
 import { glideInto, arrivalWatch, scrollTopFor } from '../layout/flow-scroll.ts';
 import { figureTop, arrivePage } from '../pdf/view-page-jump.ts';
-import { serverPinsCurrent } from '../pins/flow-list.ts';
+import { PINS_APPLIED_SEQ, serverPinsCurrent } from '../pins/flow-list.ts';
 import { findMaybe, focusedElement, findClosest, $$, findAll, searchToPage, $, typingNow } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { setHtml } from '../platform/markup.ts';
@@ -163,7 +163,7 @@ function drawPageVerdicts() {
   // beside the pages or under them (verdict/view-panel.ts): the reading page holds until the spot is back
   const turn = startBesideTurn();
   try {
-    forgetRestoredPins();
+    forgetRestoredPins(PINS_APPLIED_SEQ);
     syncReasonSession();
     keepLostDrafts();
     const map = pageVerdictPins();

@@ -90,9 +90,21 @@ function findReasonPin(id: number) {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
 }
 
-// Before the lines are drawn: a withdrawn pin that left the lists and is in them again was restored - by the notice's
-// [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is on its way out.
-function forgetRestoredPins() {
+// The withdrawals nothing was heard of: the answer was lost and no list was read after it either. Until one is, the
+// verdict is like any other (its failed reason is said); the next list tells whether it went. The value: the number of
+// the list on screen when the withdrawal failed (pins/flow-list.ts PINS_APPLIED_SEQ).
+const UNHEARD_WITHDRAWALS: Map<number, number> = new Map();
+
+// Before the lines are drawn from list number `applied`: a withdrawn pin that left the lists and is in them again was
+// restored - by the notice's [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is
+// on its way out. A withdrawal nothing was heard of is settled by the first list since: the pin it no longer has went
+// by this person's hand.
+function forgetRestoredPins(applied: number) {
+  for (const [id, before] of UNHEARD_WITHDRAWALS) {
+    if (before === applied) continue;
+    UNHEARD_WITHDRAWALS.delete(id);
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+  }
   for (const [id, left] of WITHDRAWN_PINS) {
     if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
     else if (left) WITHDRAWN_PINS.delete(id);
@@ -157,6 +169,7 @@ export {
   LAST_KEY_SAVE,
   LAST_LINE_SAVE,
   REASON_SESSION,
+  UNHEARD_WITHDRAWALS,
   WITHDRAWN_PINS,
   findReasonPin,
   forgetRestoredPins,

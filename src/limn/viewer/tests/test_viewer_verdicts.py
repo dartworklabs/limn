@@ -6826,6 +6826,48 @@ class ReasonDrafts(VerdictBase):
         self.reload(page)
         self.assertEqual(page.evaluate(DRAFTS), {"fig:p1": "12월 값이 튐"})
 
+    def test_ones_own_take_back_with_no_answer_is_not_said_to_be_elsewhere(self):
+        """The network drops as [판정 취소] reaches the server: its answer is lost and the list cannot be read either, so the
+        verdict stands on the line again. The next list no longer has it. The person took it back, not someone else: no
+        line says so, and the reason typed for it still waits for the verdict to be restored."""
+        page = self.on("fig")
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        pid = self.keyed(page, "12월 값이 튐")
+        page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
+
+        def lose(route):
+            """The server takes the deletion; its answer never arrives."""
+            self.forward(_Swallowed(route))
+            route.abort()
+
+        page.route("**/api/pins/%d/drop" % pid, lose, times=1)
+        page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+        page.click('#doc .pv[data-page="1"] button.pv-cancel')
+        until(page, "OPEN_ALL.length===1&&document.querySelectorAll('[role=alert]').length>0")
+        settle(page)
+        self.assertEqual(self.call("GET", "/api/pins")[1], [])
+        self.reload(page)
+        until(page, "OPEN_ALL.length===0")
+        self.assertFalse(page.evaluate(TAKEN_BACK))
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % pid: "12월 값이 튐"})
+
+    def test_a_take_back_that_never_arrived_leaves_the_verdict_like_any_other(self):
+        """[판정 취소] never reaches the server and the list cannot be read; the next list still has the verdict. When Bob
+        deletes it later, that is news: the line says it was taken back elsewhere and the reason becomes the page's draft."""
+        page = self.on("fig")
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        pid = self.keyed(page, "12월 값이 튐")
+        page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
+        page.route("**/api/pins/%d/drop" % pid, lambda route: route.abort(), times=1)
+        page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+        page.click('#doc .pv[data-page="1"] button.pv-cancel')
+        until(page, "OPEN_ALL.length===1&&document.querySelectorAll('[role=alert]').length>0")
+        self.reload(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {}, BOB)[0], 200)
+        self.reload(page)
+        self.assertTrue(page.evaluate(TAKEN_BACK))
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:p1": "12월 값이 튐"})
+
     def test_a_draft_without_its_popover_waits_on_the_page_when_the_verdict_is_taken_back_elsewhere(self):
         """A reason folded away, and one left by opening another document before the list said its verdict was gone: Bob
         deletes the verdict. As for a reason being typed, the text becomes the page's draft - the line marks it, the
