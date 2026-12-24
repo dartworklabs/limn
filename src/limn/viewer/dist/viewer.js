@@ -12416,20 +12416,20 @@ function searchWide(lines) {
   const once = [],
     columns = [],
     near = (one, other) => Math.abs(one - other) <= SEARCH_EDGE_POINTS,
-    isIn = (seen, { pitch, r }) =>
-      seen.some((pair) => Math.abs(pair.pitch - pitch) <= SEARCH_PITCH.SAME && near(pair.r, r));
+    isIn = (seen, { pitch, right }) =>
+      seen.some((pair) => Math.abs(pair.pitch - pitch) <= SEARCH_PITCH.SAME && near(pair.right, right));
   lines.forEach((line, index) => {
     const above = lines[index - 1]?.box,
       { box } = line;
     if (!above || !box || !lines[index - 1].plain || !line.plain || above.ang !== box.ang) return;
-    const pair = { pitch: (above.y - box.y) / above.size, r: box.x1 };
+    const pair = { pitch: (above.y - box.y) / above.size, right: box.x1 };
     if (
       pair.pitch <= SEARCH_PITCH.JOIN ||
       pair.pitch > SEARCH_PITCH.MOST ||
       Math.abs(above.size - box.size) > 0.1 ||
       box.x1 - box.x0 < SEARCH_PITCH.WIDTH * box.size ||
       !near(above.x0, box.x0) ||
-      !near(above.x1, pair.r) ||
+      !near(above.x1, pair.right) ||
       isIn(columns, pair)
     )
       return;
@@ -12632,8 +12632,8 @@ function searchJoin(
     const reaches = wide.some(
       (column) =>
         Math.abs(pitch / lineBox.size - column.pitch) <= SEARCH_PITCH.SAME &&
-        Math.abs(column.r - lineBox.x1) <= SEARCH_EDGE_POINTS &&
-        nextBox.x1 - column.r <= SEARCH_EDGE_POINTS,
+        Math.abs(column.right - lineBox.x1) <= SEARCH_EDGE_POINTS &&
+        nextBox.x1 - column.right <= SEARCH_EDGE_POINTS,
     );
     if (!reaches || Math.abs(nextBox.x0 - lineBox.x0) > 2.5 * lineBox.size + rounding) return SEARCH_BREAK.HARD;
   } else if (
