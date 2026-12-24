@@ -10,7 +10,8 @@ This module and its tests are the only places that know the old name. What it do
 2. Reports state dirs under `~/.local/share/pin-viewer/` and, only with `--move-state`, moves them to
    `~/.local/share/limn/<name>` and updates STATE_DIR in the new config. Before moving it checks that
    both units (pin-viewer@ and limn@) are stopped and that PORT is free. A move that was stopped before
-   STATE_DIR was updated is finished by the next run.
+   STATE_DIR was updated is finished by the next run. With a folder in both places it changes nothing:
+   only the user can tell which one has the pins.
 3. Prints the systemd switch commands (stop/disable pin-viewer@, then start limn@). It does not run them.
 
 Idempotent: running it again gives the same result. Old files and directories are never deleted.
@@ -18,6 +19,7 @@ Idempotent: running it again gives the same result. Old files and directories ar
 """
 
 import argparse
+import errno
 import os
 import re
 import shutil
@@ -36,6 +38,7 @@ KEY_RE = re.compile(r"^[ \t\v\f\r]*([A-Z_][A-Z0-9_]*)=(.*)$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 OLD_WORD_RE = re.compile(r"pin[-_ ]?viewer|pin_server|manuscript-pin-picker|핀 뷰어", re.I)
 HEADER_2 = "# Not sourced by a shell — do not use shell syntax in values."
+MOVED = "  %sstate dir   %s -> %s (STATE_DIR in the new config updated)"
 HISTORY = (
     "This repository moved here on 2026-09-25 from the manuscript-pin-picker skill of "
     "writing-agent-playbook and bin/pin-viewer.sh of dotfiles (README, History)."
@@ -173,8 +176,11 @@ def _args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 def _write_config(dst: Path, text: str) -> None:
     """Make text the whole content of the config dst, a link followed to its target and the permissions kept. It is written
-    beside the file and moved into its place, so a stop leaves the old config or the new one."""
-    file = dst.resolve()
+    beside the file and moved into its place, so a stop leaves the old config or the new one. A link into a folder that is
+    not there is replaced."""
+    file = Path(os.path.realpath(dst))
+    if not file.parent.is_dir():
+        file = dst
     tmp = file.with_name(file.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     if file.exists():
@@ -198,17 +204,70 @@ def _migrate_config(dst: Path, want: str, data_root: Path, name: str, dry: bool)
     return True
 
 
+def _state_of(dst: Path, default: str) -> str:
+    """The state folder the new config dst names, or default while there is no such config or it names none."""
+    return parse(config_text(dst)).get("STATE_DIR", default) if dst.exists() else default
+
+
+def _copy_state(source: Path, target: Path) -> None:
+    """Copy a state folder to a place on another file system. target is whole from its first moment: the copy is made beside it
+    and renamed, and one that an earlier run was stopped in is made anew. OSError, with nothing left, when it cannot be made."""
+    copy = target.with_name(".%s.moving" % target.name)
+    if copy.exists():
+        shutil.rmtree(copy)
+    try:
+        shutil.copytree(source, copy, symlinks=True)
+        os.rename(copy, target)
+    except OSError:
+        shutil.rmtree(copy, ignore_errors=True)
+        raise
+
+
+def _move_state(source: Path, target: Path, dst: Path) -> int:
+    """Move a state folder and name its new place in the config dst; return one problem when it could not be moved. Wherever
+    this is stopped, the config names a whole folder, or a next run says what to do. On another file system the old folder
+    is deleted last, once the config names the copy."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copied = False
+    try:
+        try:
+            os.rename(source, target)
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            _copy_state(source, target)
+            copied = True
+    except OSError as error:
+        print("  state dir   %s — not moved: %s" % (source, error))
+        return 1
+    _write_config(dst, set_state(config_text(dst), str(target)))
+    print(MOVED % ("", source, target))
+    if copied:
+        try:
+            shutil.rmtree(source)
+        except OSError as error:
+            print("              could not delete all of the old folder, which Limn no longer uses: %s" % error)
+    return 0
+
+
 def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: Path, state: str) -> int:
-    """Report or move one state directory; return one problem when a requested move is blocked, or when an earlier one was
-    stopped between the folder and the config that names it - a requested move then finishes it."""
-    cur_state = parse(config_text(dst)).get("STATE_DIR", state) if dst.exists() else state
-    sp = Path(cur_state)
+    """Report or move one state directory; return one problem when a requested move is blocked, when an earlier one was
+    stopped between the folder and the config that names it - a requested move then finishes it - or when there is a folder
+    in both places."""
+    sp = Path(_state_of(dst, state))
     if not under(sp, a.old_data_root):
         print("  state dir   %s — kept as is (pins and build history continue)" % sp)
         return 0
     target: Path
     target = a.data_root / name
     halfway = not sp.exists() and target.is_dir()
+    if sp.exists() and target.exists() and not sp.samefile(target):
+        print("  state dir   %s — in the config, but %s already exists too" % (sp, target))
+        print(
+            "              a move that was cut off can leave the pins in either one. Before you start it, compare the two,"
+        )
+        print("              keep the one with your pins (pins.jsonl), and let STATE_DIR in %s name it" % dst)
+        return 1
     if not a.move_state:
         if halfway:
             print("  state dir   %s — already moved to %s, but the new config still names the old place" % (sp, target))
@@ -231,15 +290,13 @@ def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: P
     if why:
         print("  state dir   %s — not moved: %s" % (sp, "; ".join(why)))
         return 1
-    print(
-        "  %sstate dir   %s -> %s (STATE_DIR in the new config updated)"
-        % ("(dry-run) " if a.dry_run else "", sp, target)
-    )
-    if not a.dry_run:
-        if not halfway:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(sp), str(target))
-        _write_config(dst, set_state(config_text(dst), str(target)))
+    if a.dry_run:
+        print(MOVED % ("(dry-run) ", sp, target))
+        return 0
+    if not halfway:
+        return _move_state(sp, target, dst)
+    _write_config(dst, set_state(config_text(dst), str(target)))
+    print(MOVED % ("", sp, target))
     return 0
 
 
@@ -252,19 +309,22 @@ def _migrate_one(a: argparse.Namespace, name: str, claimed: set[Path]) -> tuple[
     vals = parse(text)
     had_state = bool(vals.get("STATE_DIR"))
     state = vals.get("STATE_DIR") or str(a.old_data_root / name)
-    claimed.add(Path(state).resolve())
     want = render(name, text, state, had_state)
     print("[%s]" % name)
     link = " (symlink -> %s)" % os.path.realpath(src) if src.is_symlink() else ""
     print("  old config  %s%s" % (src, link))
     if not _migrate_config(dst, want, a.data_root, name, a.dry_run):
+        claimed.add(Path(state).resolve())
         return 1, False
     if link:
         print(
             "  note        the old config was a symlink — to keep configs in that repository, "
             "point LIMN_SOURCE_DIR at its directory"
         )
-    return _migrate_state(a, name, vals, dst, state), True
+    problem = _migrate_state(a, name, vals, dst, state)
+    # The folder the config names now, so that what a move left of the old one is listed.
+    claimed.add(Path(_state_of(dst, state)).resolve())
+    return problem, True
 
 
 def _report_remaining(old_data_root: Path, claimed: set[Path]) -> None:

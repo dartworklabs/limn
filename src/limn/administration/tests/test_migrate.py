@@ -3,7 +3,9 @@
 This file and src/limn/administration/migrate.py are the only places allowed to use the old name.
 """
 
+import errno
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -261,6 +263,162 @@ def test_a_move_that_was_stopped_halfway_is_finished_by_the_next_run(box):
     assert read_env(config)["STATE_DIR"] == str(target)
     assert (target / "pins.jsonl").read_text() == '{"id": 2}\n'
     assert box["run"]("migrate", "--move-state", "paper-b").returncode == 0
+
+
+@pytest.mark.parametrize("options", [(), ("--move-state",)])
+def test_two_state_folders_are_left_for_the_user_to_compare(box, options):
+    """A server that started after a move was cut off made an empty old folder, and the pins are in the new one only. No run may
+    call the old one fine, move it, or name one of the two in the config: it cannot know which has the pins."""
+    assert box["run"]("migrate", "paper-b").returncode == 0
+    config, source, target = (
+        box["cfg"] / "limn" / "paper-b.env",
+        box["old_root"] / "paper-b",
+        box["data"] / "limn" / "paper-b",
+    )
+    target.parent.mkdir(exist_ok=True)
+    source.rename(target)
+    source.mkdir()
+    before = box["snapshot"]()
+    r = box["run"]("migrate", *options, "paper-b")
+    assert r.returncode == 1
+    assert "fine to keep using it" not in r.stdout
+    assert str(source) in r.stdout and str(target) in r.stdout and "compare" in r.stdout
+    assert read_env(config)["STATE_DIR"] == str(source)
+    assert box["snapshot"]() == before
+
+
+def test_a_state_folder_under_both_names_needs_no_comparison(box):
+    """The new data root is a link to the old one: there is one folder, and it is fine to keep using it."""
+    (box["data"] / "limn").symlink_to(box["old_root"])
+    r = box["run"]("migrate", "paper-b")
+    assert r.returncode == 0 and "fine to keep using it" in r.stdout
+
+
+@pytest.fixture
+def two_file_systems(box, monkeypatch):
+    """`limn migrate` in this process, with the old and the new data root as on two file systems: a rename between folders fails
+    as the kernel fails it there."""
+    rename = os.rename
+
+    def across(source, target, **folders):
+        """os.rename, refused unless both names are in one folder."""
+        if Path(source).parent != Path(target).parent:
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(source), None, str(target))
+        rename(source, target, **folders)
+
+    monkeypatch.setattr(os, "rename", across)
+    for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "PATH", "STUB_ACTIVE"):
+        monkeypatch.setenv(key, box["env"][key])
+    monkeypatch.delenv("LIMN_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("LIMN_DATA_ROOT", raising=False)
+    assert migrate.main(["paper-b"]) == 0
+    return box
+
+
+def test_a_state_folder_moves_to_another_file_system(two_file_systems):
+    """The folder arrives whole, with its links as links, the config names it, and nothing is left of the old one or of the copy."""
+    box = two_file_systems
+    source, target = box["old_root"] / "paper-b", box["data"] / "limn" / "paper-b"
+    (source / "build").mkdir()
+    (source / "build" / "latest").symlink_to("r1")
+    assert migrate.main(["--move-state", "paper-b"]) == 0
+    assert (target / "pins.jsonl").read_text() == '{"id": 2}\n'
+    assert os.readlink(target / "build" / "latest") == "r1"
+    assert read_env(box["cfg"] / "limn" / "paper-b.env")["STATE_DIR"] == str(target)
+    assert not source.exists() and [p.name for p in target.parent.iterdir()] == ["paper-b"]
+
+
+def test_a_move_between_file_systems_killed_while_it_deletes_keeps_the_pins(two_file_systems, monkeypatch, capsys):
+    """The old folder goes last. Killed in the middle of that, the config already names the whole new folder, and the next run says
+    that something is left of the old one."""
+    box = two_file_systems
+    source, target = box["old_root"] / "paper-b", box["data"] / "limn" / "paper-b"
+
+    def killed(folder, *_args, **_options):
+        """shutil.rmtree, stopped after the pins."""
+        (Path(folder) / "pins.jsonl").unlink()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", killed)
+        with pytest.raises(KeyboardInterrupt):
+            migrate.main(["--move-state", "paper-b"])
+    assert read_env(box["cfg"] / "limn" / "paper-b.env")["STATE_DIR"] == str(target)
+    assert (target / "pins.jsonl").read_text() == '{"id": 2}\n'
+    capsys.readouterr()
+    assert migrate.main(["paper-b"]) == 0
+    leftover = capsys.readouterr().out.partition("Other directories in the old data root")[2]
+    assert str(source) in leftover
+
+
+def test_a_move_between_file_systems_killed_while_it_copies_starts_over(two_file_systems, monkeypatch):
+    """What a cut-off copy leaves is no state folder: the old one stays in use, and the next move copies all of it again."""
+    box = two_file_systems
+    source, target = box["old_root"] / "paper-b", box["data"] / "limn" / "paper-b"
+    (source / "pages").mkdir()
+    (source / "pages" / "1.png").write_bytes(b"png")
+
+    def killed(original, copy, *_args, **_options):
+        """shutil.copytree, stopped after a file of its own that the folder does not have."""
+        Path(copy).mkdir(parents=True)
+        (Path(copy) / "half").write_text("half")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copytree", killed)
+        with pytest.raises(KeyboardInterrupt):
+            migrate.main(["--move-state", "paper-b"])
+    assert not target.exists() and (source / "pins.jsonl").exists()
+    assert migrate.main(["paper-b"]) == 0
+    assert migrate.main(["--move-state", "paper-b"]) == 0
+    assert sorted(p.name for p in target.iterdir()) == ["pages", "pins.jsonl"]
+    assert [p.name for p in target.parent.iterdir()] == ["paper-b"]
+
+
+def test_a_state_folder_that_cannot_be_copied_stays_in_use(two_file_systems, monkeypatch, capsys):
+    """A full disk: the reason is said, the config still names the old folder, and no half copy is left."""
+    box = two_file_systems
+    source, target = box["old_root"] / "paper-b", box["data"] / "limn" / "paper-b"
+
+    def full(original, copy, *_args, **_options):
+        """shutil.copytree on a disk without room."""
+        Path(copy).mkdir(parents=True)
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(copy))
+
+    monkeypatch.setattr(shutil, "copytree", full)
+    capsys.readouterr()
+    assert migrate.main(["--move-state", "paper-b"]) == 1
+    said = capsys.readouterr().out
+    assert "not moved: " in said and os.strerror(errno.ENOSPC) in said and " -> " not in said
+    assert read_env(box["cfg"] / "limn" / "paper-b.env")["STATE_DIR"] == str(source)
+    assert (source / "pins.jsonl").exists() and list(target.parent.iterdir()) == []
+
+
+def test_an_old_state_folder_that_cannot_be_deleted_is_named(two_file_systems, monkeypatch, capsys):
+    """A build container left files of another account in it. The move has worked, so it says what is left and where."""
+    box = two_file_systems
+    source, target = box["old_root"] / "paper-b", box["data"] / "limn" / "paper-b"
+
+    def refused(folder, *_args, **_options):
+        """shutil.rmtree on a file this account may not delete."""
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder))
+
+    monkeypatch.setattr(shutil, "rmtree", refused)
+    capsys.readouterr()
+    assert migrate.main(["--move-state", "paper-b"]) == 0
+    said = capsys.readouterr().out
+    assert " -> " in said and "could not delete" in said and str(source) in said
+    assert read_env(box["cfg"] / "limn" / "paper-b.env")["STATE_DIR"] == str(target)
+
+
+def test_a_config_link_into_a_missing_folder_is_replaced(box):
+    """The repository the link leads to is gone, so there is nothing to write to: the config takes the link's place."""
+    config = box["cfg"] / "limn" / "paper-b.env"
+    config.parent.mkdir(parents=True)
+    config.symlink_to(box["tmp"] / "gone" / "paper-b.env")
+    r = box["run"]("migrate", "paper-b")
+    assert r.returncode == 0, r.stderr
+    assert not config.is_symlink() and read_env(config)["LABEL"] == "Long-DemoPaper1"
 
 
 def test_state_outside_the_old_root_is_never_moved(box):
