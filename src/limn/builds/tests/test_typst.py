@@ -190,7 +190,7 @@ class Typst(Base):
         kinds = {"journal.csl", "plugin.wasm", "data.cbor", "raw.tmTheme", "raw.sublime-syntax"}
         for name in kinds:
             (self.src / name).write_text("x")
-        scan = engine._typst_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
+        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
         self.assertEqual(set(scan), {"paper.typ", "section.typ"} | kinds)
 
     def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
@@ -199,7 +199,7 @@ class Typst(Base):
         if not stray_file(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png"):
             self.skipTest("this file system refuses a name that is not UTF-8")
         dest = self.src.parent / "copy"
-        scan = engine._typst_snapshot(self.doc, ps.APP.C.state, dest)
+        scan = engine._mapped_snapshot(self.doc, ps.APP.C.state, dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
@@ -207,7 +207,7 @@ class Typst(Base):
         """No build reads such a file, so one saved later is no edit: it neither marks the PDF on screen as older than the
         manuscript, which no rebuild could clear, nor has the watch build again."""
         saved = max(f.stat().st_mtime for f in (self.doc.main, self.section))
-        watched = engine.typst_signature(self.doc, ps.APP.C.state)
+        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
         folder = os.fsencode(self.src)
         os.mkdir(folder + b"/a\\b")
         made = [name for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ") if stray_file(folder + name)]
@@ -215,7 +215,7 @@ class Typst(Base):
         for name in made:
             os.utime(folder + name, (saved + 3600, saved + 3600))
         self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
-        self.assertEqual(engine.typst_signature(self.doc, ps.APP.C.state), watched)
+        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
 
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
