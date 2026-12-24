@@ -195,7 +195,8 @@ limn serve --manuscript . --auth local --doc 'report=Report:report.hwp'
 
 Drag over a sentence, a table cell or a text box. The pin points to its paragraph, and your agent edits that
 paragraph in the original file with `limn para`. The rest of the file stays as it was, and the last 20 versions are kept.
-Close the file in your word processor first.
+Close the file in your word processor first. On a page header or footer, a displayed equation, an automatic number or the text in
+a picture, the pin points to that area of the page instead of a paragraph.
 
 ```bash
 limn para show report.hwp 41-43
