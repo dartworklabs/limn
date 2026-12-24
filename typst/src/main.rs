@@ -94,7 +94,9 @@ impl Project {
             let data = fs::read(&path)?;
             if ext.eq_ignore_ascii_case("typ") {
                 // An unrelated invalid draft must not prevent another document from opening.
+                // A byte-order mark is not text; it stands on the first line, so no line number moves without it.
                 if let Ok(text) = std::str::from_utf8(&data) {
+                    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
                     self.sources.insert(id, Source::new(id, text.to_owned()));
                 }
             }

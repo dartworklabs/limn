@@ -406,6 +406,24 @@ class Typst(Base):
         self.assertNotEqual(original.src_hash, replacement.src_hash)
         self.assertIsInstance(start(second)[0], BuildSkipped)
 
+    def printed(self) -> list[str]:
+        """Build the manuscript and return the words of each page of its PDF, a page's words joined by one space."""
+        self.assertIsInstance(built := self.builds.build_all(self.doc), BuildOk, built)
+        text = subprocess.check_output(["pdftotext", artifacts.cur_pages(self.doc) / "paper.pdf", "-"], text=True)
+        return [" ".join(page.split()) for page in text.split("\f")[:-1]]
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_byte_order_mark_is_no_text_of_the_manuscript(self):
+        """Some editors begin a UTF-8 file with a byte-order mark. Typst's own compiler reads past it; read as text, it
+        turned the first heading into a plain line and gave a file that begins with a page rule an empty first page."""
+        mark = b"\xef\xbb\xbf"
+        self.section.write_bytes(mark + b"= Section\n")
+        self.doc.main.write_bytes(mark + b'#set page(width: 200pt)\n= Opening\n#include "section.typ"\n')
+        self.assertEqual(self.printed(), ["Opening Section"])
+
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
         "needs limn-typst and Poppler",
