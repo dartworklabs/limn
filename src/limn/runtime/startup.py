@@ -97,6 +97,11 @@ class StartupRefused(NamedTuple):
     status: int = 1
 
 
+class PortTaken(StartupRefused):
+    """The refusal of a port another process listens on - the one a run that chose the port itself answers by taking
+    the next free one."""
+
+
 # ---------------------------------------------------------------- access (docs/adr/0002-access-control.md)
 
 
@@ -256,9 +261,9 @@ def port_in_use_message(bind: str, port: int) -> str:
 
 
 def listen_refusal(bind: str, port: int, e: OSError) -> StartupRefused:
-    """The one line for a port that cannot be listened on: taken (EADDRINUSE), or the OS's reason."""
+    """The one line for a port that cannot be listened on: taken (EADDRINUSE, a PortTaken), or the OS's reason."""
     if e.errno == errno.EADDRINUSE:
-        return StartupRefused(port_in_use_message(bind, port))
+        return PortTaken(port_in_use_message(bind, port))
     return StartupRefused("limn serve: cannot listen on %s port %d: %s" % (bind, port, e.strerror or e))
 
 

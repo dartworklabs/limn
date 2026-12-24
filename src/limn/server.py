@@ -30,7 +30,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar, TypeAlias
@@ -81,7 +81,7 @@ from limn.revisions import (
 )
 from limn.runtime import documents as runtime_documents, startup
 from limn.runtime.activity import RequestActivity, StatusReporter
-from limn.runtime.args import doc_build_values, pair_values, serve_parser, tex_image, tex_mode
+from limn.runtime.args import asked_port, doc_build_values, pair_values, serve_parser, tex_image, tex_mode
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.paths import SERVE_LOCK_FILE
@@ -214,7 +214,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
             return refused
         case tuple() as pairs:
             pass
-    port = a.port or startup.free_port()
+    port = asked_port(a) or startup.free_port()
     if isinstance(port, StartupRefused):
         return port
     repo = startup.git_remote_url(src)
@@ -544,6 +544,26 @@ def listen(app: WebApplication) -> Server | StartupRefused:
         return startup.listen_refusal(config.access.bind, config.port, error)
 
 
+def listen_on_free_port(app: ServerAssembly) -> Server | StartupRefused:
+    """Listen for a run without --port. Its port was free when the run began (configure_run), but another server may
+    have opened it during the first build: then take the next free one, and draw pins.md again first, whose addresses
+    would send an agent to that server. With no free port left the refusal is the one of the last port tried;
+    listening that fails for another reason is refused at once."""
+    result = listen(app.web)
+    match result:
+        case startup.PortTaken():
+            match startup.free_port(app.environment.C.port + 1):
+                case int() as port:
+                    app.environment.C = replace(app.environment.C, port=port)
+                    app.pins.startup.maintain()
+                    return listen_on_free_port(app)
+                case StartupRefused():
+                    pass
+        case StartupRefused() | Server():
+            pass
+    return result
+
+
 @dataclass(frozen=True)
 class StartedServer:
     """One listening socket and the application whose runtime must stop when that socket closes."""
@@ -579,13 +599,14 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
     the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex),
-    the store and builds, the summary, then the listening server. Only a run with a systemd notification address publishes activity from that listener.
+    the store and builds, the listening server, then the summary, which names the port it listens on. Only a run with a systemd notification address publishes activity from that listener.
     A refusal or failure after creating the application stops any watch threads it began."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
         return access_opts
-    if a.port:
-        refused = startup.probe_port(access_opts.bind, a.port)
+    port = asked_port(a)
+    if port is not None:
+        refused = startup.probe_port(access_opts.bind, port)
         if refused is not None:
             return refused
     run = configure_run(a, access_opts)
@@ -620,11 +641,11 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
         if prepared is not None:
             app.environment.RT.stop()
             return prepared
-        report(app, run.docs)
-        result = listen(app.web)
+        result = listen(app.web) if port is not None else listen_on_free_port(app)
         if isinstance(result, StartupRefused):
             app.environment.RT.stop()
             return result
+        report(app, run.docs)
         if address := os.environ.get("NOTIFY_SOCKET"):
             result.report_activity = StatusReporter(
                 address,
