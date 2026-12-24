@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import stat
 import subprocess
@@ -76,6 +77,73 @@ def latex_errors(text: str) -> list[dict[str, Any]]:
     return out
 
 
+OUTPUT_END = 4 * 1024 * 1024  # bytes kept of each end of a build's output and of TeX's log; ordinary ones are shorter
+
+
+def _ends_text(head: bytes, tail: bytes, dropped: int) -> str:
+    """The text of an output that starts with head and ends with tail, a line telling of the `dropped` bytes between
+    them when there are any. Bytes that are not UTF-8 are replaced, and every line end reads as a line feed."""
+    gap = "\n[… %d바이트를 줄였습니다 …]\n" % dropped if dropped else ""
+    text = head.decode("utf-8", "replace") + gap + tail.decode("utf-8", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class _Output:
+    """What a command prints, as it arrives. A manuscript stuck in a printing loop writes many MB a second until the
+    time limit, so only the first and the last OUTPUT_END bytes are kept."""
+
+    def __init__(self) -> None:
+        """Nothing printed yet."""
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._size = 0
+
+    def add(self, data: bytes) -> None:
+        """Take what was printed next."""
+        self._size += len(data)
+        room = OUTPUT_END - len(self._head)
+        self._head += data[:room]
+        self._tail += data[room:]
+        if len(self._tail) > 2 * OUTPUT_END:
+            del self._tail[:-OUTPUT_END]
+
+    def read(self, process: subprocess.Popen[str], timeout: float) -> bool:
+        """Take all that process prints on its piped stdout until the pipe closes and process ends. Whether both came
+        within timeout seconds."""
+        assert process.stdout is not None, "stdout is piped"
+        deadline = time.monotonic() + timeout
+        source = process.stdout.fileno()
+        ready = select.poll()  # select() fails on a descriptor past 1023, which a long-lived server may hold
+        ready.register(source, select.POLLIN)
+        while (left := deadline - time.monotonic()) > 0:
+            if ready.poll(left * 1000):
+                data = os.read(source, 1 << 16)
+                if not data:
+                    break
+                self.add(data)
+        try:
+            process.wait(max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return False
+        return left > 0
+
+    def text(self) -> str:
+        """What is kept of it (_ends_text)."""
+        tail = bytes(self._tail[-OUTPUT_END:])
+        return _ends_text(bytes(self._head), tail, self._size - len(self._head) - len(tail))
+
+
+def _log_text(log: Path) -> str:
+    """TeX's log, only its two ends when it is a runaway run's (_Output). Raises OSError."""
+    with open(log, "rb") as f:
+        head = f.read(OUTPUT_END)
+        rest = os.fstat(f.fileno()).st_size - len(head)
+        if rest > OUTPUT_END:
+            f.seek(-OUTPUT_END, os.SEEK_END)
+        tail = f.read(OUTPUT_END)
+    return _ends_text(head, tail, max(0, rest - len(tail)))
+
+
 def run_logged(
     cmd: list[str],
     cwd: Path,
@@ -90,8 +158,9 @@ def run_logged(
 
     env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
     inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
-    None, combined output, timed out). A program that is not there answers None and a sentence; any other failure to
-    start it (no permission, not an executable format) raises OSError."""
+    None, combined output, timed out); of a long output the two ends are kept (_Output). A program that is not there
+    answers None and a sentence; any other failure to start it (no permission, not an executable format) raises
+    OSError."""
     try:
         p = subprocess.Popen(
             cmd,
@@ -106,12 +175,14 @@ def run_logged(
         )
     except FileNotFoundError:
         return None, "%s 를 찾지 못했습니다." % cmd[0], False
-    try:
-        out, _ = p.communicate(timeout=timeout)
-        return p.returncode, out or "", False
-    except subprocess.TimeoutExpired:
-        out, _ = end_group(p)
-        return None, out + "\n[시간 초과 %d초 — 빌드를 중단했습니다]" % timeout, True
+    output = _Output()
+    if output.read(p, timeout):
+        if p.stdout is not None:
+            p.stdout.close()
+        return p.returncode, output.text(), False
+    rest, _ = end_group(p)
+    output.add(rest.encode("utf-8"))
+    return None, output.text() + "\n[시간 초과 %d초 — 빌드를 중단했습니다]" % timeout, True
 
 
 def _rsync_literal(name: str) -> str:
@@ -973,7 +1044,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         return now is not None and now != before[f]
 
     try:
-        logtxt = texlog.read_text(encoding="utf-8", errors="replace") if written(texlog) else out
+        logtxt = _log_text(texlog) if written(texlog) else out
     except OSError:
         logtxt = out
     errors = latex_errors(logtxt)

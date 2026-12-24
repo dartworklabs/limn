@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -254,6 +255,81 @@ class CompileTimeout(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 15)
             self.assertEqual((rc, timed_out), (None, True))
             self.assertIn("시간 초과", out)
+
+
+def peak_mb(work) -> tuple[object, float]:
+    """What work() returns and the most memory, in MiB, this process's Python objects took while it ran."""
+    tracemalloc.start()
+    try:
+        return work(), tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+
+class RunawayOutput(unittest.TestCase):
+    """A manuscript stuck in a printing loop writes many MB a second until the build's time runs out, to latexmk's output
+    and to TeX's log alike. The server, which serves every document, must not hold all of it."""
+
+    def setUp(self):
+        """A folder for the commands."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+
+    def run_code(self, code: str, timeout: int) -> tuple[tuple[int | None, str, bool], float]:
+        """run_logged's answer for a Python program, and the memory it took."""
+        return peak_mb(lambda: build_engine.run_logged([sys.executable, "-c", code], self.folder, timeout))
+
+    def test_the_two_ends_of_a_long_output_are_kept(self):
+        """Of 64 MB the first lines (the first errors) and the last lines (latexmk's own words) are kept, a line between
+        them says that the middle is gone, and the exit status stands."""
+        code = (
+            "import sys\nprint('! first error')\nfor _ in range(1024): sys.stdout.write(('x' * 63 + '\\n') * 1024)\n"
+            "print('last words')\nsys.exit(12)\n"
+        )
+        (rc, out, timed_out), peak = self.run_code(code, 60)
+        self.assertEqual((rc, timed_out), (12, False))
+        self.assertTrue(out.startswith("! first error\nxxx"))
+        self.assertTrue(out.endswith("xxx\nlast words\n"))
+        self.assertIn("줄였습니다", out)
+        self.assertLess(peak, 64)
+
+    def test_an_endless_output_ends_with_the_time_limit(self):
+        """A command that never stops printing is stopped at the time limit, its first lines kept."""
+        code = "print('! first error', flush=True)\nwhile True: print('x' * 63)\n"
+        (rc, out, timed_out), peak = self.run_code(code, 2)
+        self.assertEqual((rc, timed_out), (None, True))
+        self.assertTrue(out.startswith("! first error\n"))
+        self.assertIn("시간 초과 2초", out.splitlines()[-1])
+        self.assertLess(peak, 64)
+
+    def test_output_up_to_the_limit_is_kept_whole(self):
+        """The output of an ordinary build, line ends of other systems read as line feeds, has nothing cut."""
+        code = "import sys\nsys.stdout.buffer.write(('가나다' * 9 + '\\r\\n').encode() * 20000)\n"
+        (rc, out, _), _ = self.run_code(code, 60)
+        self.assertEqual((rc, out), (0, ("가나다" * 9 + "\n") * 20000))
+
+    def test_the_first_errors_of_a_runaway_log_are_reported(self):
+        """TeX's log of such a run is as long: the build reports the errors at its start without reading all of it."""
+        main = self.folder / "ms" / "main.tex"
+        main.parent.mkdir()
+        main.write_text("x", encoding="utf-8")
+        fake = self.folder / "bin" / "latexmk"
+        fake.parent.mkdir()
+        fake.write_text(
+            "#!/bin/sh\nprintf '! Undefined control sequence.\\nl.4 \\\\x\\n' > main.log\n"
+            "dd if=/dev/zero of=main.log bs=1048576 seek=99 count=1 conv=notrunc 2> /dev/null\nexit 12\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        D = PlainDoc(src=main.parent, main=main, dir=self.folder / "state" / "docs" / "a")
+        cfg = build.BuildConfig(state=self.folder / "state", dpi=150, timeout=30)
+        path = str(fake.parent) + os.pathsep + os.environ.get("PATH", "")
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            res, peak = peak_mb(lambda: build_engine.compile_tex(D, cfg, None))
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual(res.errors, [{"line": 4, "msg": "Undefined control sequence."}])
+        self.assertLess(peak, 64)
 
 
 class TwoDocumentsAtOnce(unittest.TestCase):
