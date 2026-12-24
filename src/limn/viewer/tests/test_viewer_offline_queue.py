@@ -943,11 +943,15 @@ var pendingWrites=0,API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:3000
 function offReadKey(endpoint,url){return endpoint==='GET /api/pins'&&url==='/api/pins?all=1'?url:null;}   // the one read with a store here
 // What fetch does: 'down' rejects as a lost connection does, 'up' answers, 'mute' neither - the request waits until
 // its signal ends it, and for ever if it was given none (a tailnet with no internet behind it), 'half' answers with a
-// head whose body never comes (a connection lost while the answer is on its way).
+// head whose body never comes (a connection lost while the answer is on its way), 'cut' with a body the connection drops
+// in the middle of (the browser says so at once, as of a request it could not make), 'page' with a whole body that is
+// not JSON.
 var NET='down',ASKED=0;
 globalThis.fetch=function(url,init){ASKED++;
   if(NET==='half')return Promise.resolve({status:200,json:function(){return new Promise(function(res,rej){
     if(init&&init.signal)init.signal.addEventListener('abort',function(){rej(new Error('ended'));});});}});
+  if(NET==='cut')return Promise.resolve({status:200,json:function(){return Promise.reject(new TypeError('Failed to fetch'));}});
+  if(NET==='page')return Promise.resolve({status:200,json:function(){return Promise.reject(new SyntaxError('Unexpected token'));}});
   if(NET==='mute')return new Promise(function(res,rej){if(init&&init.signal)init.signal.addEventListener('abort',function(){rej(new Error('ended'));});});
   return NET==='down'?Promise.reject(new TypeError('Failed to fetch'))
   :Promise.resolve({status:200,json:function(){return Promise.resolve(['fresh']);}});};
@@ -1036,6 +1040,26 @@ class StoredReadsServe(unittest.TestCase):
             """
         )
         self.assertEqual(got, {"first": "stored", "second": "failed", "said": 1, "out": True})
+
+    def test_a_read_whose_body_is_cut_off_is_a_read_that_failed(self):
+        """The connection drops in the middle of the body. The browser says so at once, before any wait runs out: that too
+        is no answer. Taken for an answer with no data, it was neither said nor served from the store."""
+        got = self._run(
+            """
+            NET='cut'; OFF.boot=true;
+            read().then(function(first){OFF.boot=false; API_OUT=false;
+              return read().then(function(second){console.log(JSON.stringify({first:first,second:second,said:SAID.length,out:API_OUT}));});});
+            """
+        )
+        self.assertEqual(got, {"first": "stored", "second": "failed", "said": 1, "out": True})
+
+    def test_a_whole_body_that_is_not_json_is_an_answer_with_no_data(self):
+        """The server was reached and answered something this viewer cannot read: the connection is not out."""
+        got = self._run(
+            "NET='page'; api('GET /api/pins',{query:'?all=1',what:'핀 읽기'}).then(function(r){"
+            "console.log(JSON.stringify({status:r.status,data:r.data,said:SAID.length,out:API_OUT}));});"
+        )
+        self.assertEqual(got, {"status": 200, "data": None, "said": 0, "out": False})
 
     def test_once_a_request_went_unanswered_the_first_reads_do_not_ask(self):
         """A visit's first reads are made one after another. After one that got no answer the store answers the rest

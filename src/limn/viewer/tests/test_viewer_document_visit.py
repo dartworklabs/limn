@@ -2,7 +2,8 @@
 
 ``DocumentVisitActions`` runs delayed document-switch continuations of the served JavaScript under node.
 ``NewestBuildStays`` runs the viewer in Chromium while a build of the open document finishes: an answer made before the
-build and delivered after it, and one that never comes, must not leave the pages of the build before on screen
+build and delivered after it, and one that never comes or is cut off, must not leave the pages of the build before - or
+none - on screen
 (docs/handbook/viewer.md §여러 문서 전환, docs/handbook/build-sync.md §끝난 빌드 세기).
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_document_visit.py
@@ -204,6 +205,24 @@ class NewestBuildStays(BrowserBase):
         self.shows(page, BUILD2, 5)
         self.poll(page)
         self.shows(page, BUILD2, 5)
+
+    def test_a_switch_whose_answer_is_cut_off_says_so_and_keeps_the_document_on_screen(self):
+        """The connection drops in the middle of the answer that names sup's pages. ms stays on screen with its pages, the
+        status line says that sup could not be opened, and its [다시 시도] opens it. The switch used to go on with no
+        answer at all: an empty screen, and not a word."""
+        page = self.view()
+        page.evaluate(
+            """()=>{const real=window.fetch; let cut=1; window.fetch=(url,init)=>{
+              if(!cut||!String(url).startsWith('/api/meta?doc=sup')) return real(url,init);
+              cut--; return Promise.resolve(new Response(new ReadableStream({start(body){
+                body.enqueue(new TextEncoder().encode('{"kind":"tex","pages":[')); body.error(new TypeError('Failed to fetch'));}}),
+                {status:200,headers:{'Content-Type':'application/json'}}));};}"""
+        )
+        page.evaluate("()=>{void switchDoc('sup').catch(()=>{});}")
+        until(page, "LINE.some(n=>n.title==='문서 열기 실패')")
+        self.assertEqual(page.evaluate("[DOC,META.doc,document.querySelectorAll('#doc .pg').length]"), ["ms", "ms", 2])
+        page.evaluate("noticeAct(LINE.find(n=>n.title==='문서 열기 실패').n)")
+        until(page, "DOC==='sup'&&META.doc==='sup'")
 
     def test_a_lost_read_of_a_new_build_is_asked_again_by_each_poll_and_said_done_only_once_shown(self):
         """This tab's rebuild finishes and its meta read is lost twice: the line says the read failed, not that the
