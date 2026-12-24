@@ -6,7 +6,7 @@ import { errText, translateTemplate, translate, TIP_TEXT } from '../platform/i18
 import { api, isRefusal } from '../platform/api.ts';
 import { bannerNote, quietNote } from '../platform/notices.ts';
 import { viaDoc } from '../documents/flow-switch.ts';
-import { kindFor, wireScope } from '../composer/view-levels.ts';
+import { kindFor, onLines, sourceReads, wireScope } from '../composer/view-levels.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
 import { editCardLevels } from '../markdown/view-levels.ts';
 import {
@@ -210,6 +210,7 @@ async function editSnip(withLevels: boolean) {
         card.doc,
       ),
       what: '원문 읽기',
+      ...(onLines(card) && { source: sourceReads(card) }),
       expect: [400],
     });
     if (EDITOR.current !== card) return;

@@ -8,8 +8,8 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_drafts.py
 
 from limn.administration import serve_documents as startup_documents
 
-from helpers import blank_png, ps
-from helpers_access import ALICE
+from helpers import add_pin, blank_png, ps
+from helpers_access import ALICE, actor
 from helpers_browser import BrowserBase, settle
 
 DESK = {"viewport": {"width": 1440, "height": 900}}
@@ -234,3 +234,19 @@ class SourceReadsOfASelection(TwoDocuments):
                 self.widen(page)
                 self.assertEqual(page.evaluate(self.FAILED), 0)
                 page.context.close()
+
+    def test_an_edit_cards_failed_read_is_over_once_its_file_is_read(self):
+        """The lines of a pin opened for editing could not be read, and it is closed. Another pin of that file is
+        opened and its lines come: the message about the file is gone."""
+        first, second = (
+            add_pin({"file": str(self.main), "lo": n, "hi": n, "note": "핀"}, actor(ALICE)) for n in (3, 8)
+        )
+        page = self.open(2, **DESK)
+        page.route("**/api/snippet?*", lambda route: route.fulfill(status=500, json={"error": "잠깐 못 읽음"}))
+        page.click('#list .pin.card[data-id="%d"] [data-act=edit]' % first.record["id"])
+        page.wait_for_function(self.FAILED.replace("() => ", "() => 1 === "))
+        page.unroute("**/api/snippet?*")
+        page.click("#list .edit [data-act=ecancel]")
+        page.click('#list .pin.card[data-id="%d"] [data-act=edit]' % second.record["id"])
+        page.wait_for_function("() => !!EDITOR.current.snippet")
+        self.assertEqual(page.evaluate(self.FAILED), 0)

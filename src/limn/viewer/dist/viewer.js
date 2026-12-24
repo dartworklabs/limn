@@ -52151,6 +52151,7 @@ async function editSnip(withLevels) {
         card.doc,
       ),
       what: '원문 읽기',
+      ...(onLines(card) && { source: sourceReads(card) }),
       expect: [400],
     });
     if (EDITOR.current !== card) return;
