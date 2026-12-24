@@ -49900,6 +49900,63 @@ async function offerUnsentReplies(keys = [...unsentReplies().keys()]) {
 function editorOwns(card) {
   return EDITOR.current === card;
 }
+/** What an open card's fields are compared with to tell what the person changed: the pin as stored. */
+function cardBaseline(pin, mentions) {
+  return {
+    lo: pin.lo,
+    hi: pin.hi,
+    scope: pin.scope || null,
+    note: pin.note || '',
+    mentions,
+    kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
+    assignee: assigneeOf(pin),
+  };
+}
+/** Whether the card's note or the people picked in it differ from what the card was compared with last. */
+function noteChanged(card) {
+  const field = editNote(card);
+  return (
+    field.value !== card.orig.note || JSON.stringify(mentionHints(field)) !== JSON.stringify(card.orig.mentions || [])
+  );
+}
+/** Take the stored pin into a card whose save it refused. The note, kind, assignee and suggestion the person changed
+ * stay; what they left alone, and the place, follow the pin, so that saving again writes only their own changes. A note
+ * both sides changed stays too, with the stored one in `theirs` until the person chooses (editTheirs). Answers whether
+ * the pin already says all that the card does: a save whose answer was lost is refused like a rival's. */
+function takeStored(card, pin) {
+  const field = editNote(card),
+    was = card.orig,
+    note = pin.note || '',
+    placed =
+      (card.lo === was.lo && card.hi === was.hi && card.scope === was.scope) ||
+      (card.lo === pin.lo && card.hi === pin.hi && card.scope === (pin.scope || null));
+  let mentions = (pin.mentions || []).filter((login) => note.includes('@' + peopleName(login)));
+  if (!noteChanged(card)) {
+    field.value = note;
+    field._mentions = new Set(pin.mentions || []);
+    mentions = mentionHints(field);
+    autoGrow(field);
+    mentionPreview(field);
+  } else if (note !== was.note && note !== field.value) {
+    card.theirs = note;
+    card.overwrite = false;
+  }
+  const stored = cardBaseline(pin, mentions);
+  if (card.kind_req === was.kind_req) card.kind_req = stored.kind_req;
+  if (card.assignee === was.assignee) card.assignee = stored.assignee;
+  if (suggestForEdit(card.sg, suggestOff(card, editDocKind(card))) === undefined) card.sg = suggestOfPin(pin);
+  else card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
+  Object.assign(card, {
+    base_rev: pin.rev,
+    lo: pin.lo,
+    hi: pin.hi,
+    scope: pin.scope || null,
+    file: pin.file,
+    pinEl: pin.el || null,
+    orig: stored,
+  });
+  return placed && !editDirty();
+}
 /** Capture editable card values independently of its mutable range, mention hints, and controls - the suggested edit's
  * switch, text and base among them. */
 function editFields(card) {
@@ -49974,15 +50031,7 @@ placeholder="이 줄들을 바꿀 글 (비우면 이 줄들을 지웁니다)" da
     levels: [],
     n_lines: null,
     snippet: '',
-    orig: {
-      lo: pin.lo,
-      hi: pin.hi,
-      scope: pin.scope || null,
-      note: pin.note || '',
-      mentions: mentionHints(noteField),
-      kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
-      assignee: assigneeOf(pin),
-    },
+    orig: cardBaseline(pin, mentionHints(noteField)),
     assignee: assigneeOf(pin),
     doc: pdoc(pin),
     region: isRegion(pin),
@@ -50081,11 +50130,7 @@ async function saveEdit() {
   if (!card || EDITOR.saving || viewerBlocked()) return;
   const note = editNote(card).value,
     body = { base_rev: card.base_rev };
-  if (
-    note !== card.orig.note ||
-    JSON.stringify(mentionHints(editNote(card))) !== JSON.stringify(card.orig.mentions || [])
-  )
-    body.note = note;
+  if (noteChanged(card)) body.note = note;
   // A rival edit changed the note since the card opened (theirs, shown in the banner): the card's note is not saved
   // over it until the person chooses [내 메모로 덮어쓰기] - otherwise a second [저장] would write over an agent's
   // addition unseen.
@@ -50114,7 +50159,7 @@ async function saveEdit() {
     }
   }
   const suggestion = suggestForEdit(card.sg, suggestOff(card, editDocKind(card)));
-  if (suggestion !== undefined) body.suggest = suggestion;
+  if (suggestion !== undefined && !card.noteOnly) body.suggest = suggestion;
   if (Object.keys(body).length === 1) {
     cancelEdit();
     return;
@@ -50137,72 +50182,31 @@ async function saveEdit() {
         editSuggestRefused(card, data);
         return;
       }
-      if (isRefusal(data) && data.error === PIN_STATE.DONE) {
+      const closed = isRefusal(data) && data.error === PIN_STATE.DONE;
+      if (editorOwns(card)) {
+        const untouched = editFields(card) === fields;
+        if (takeStored(card, data.pin) && untouched) {
+          setEditorCurrent(null);
+          quietNote(translateTemplate('핀 #{id} 수정됨', { id: card.id }));
+          await loadPins();
+          return;
+        }
+        card.noteOnly = closed;
+        editSnip(true);
+      }
+      if (closed)
         bannerNote(
           NOTICE_HOST.LIST,
           translateTemplate('핀 #{id} 은 이미 닫혀 범위를 바꿀 수 없습니다 — 메모만 고칠 수 있습니다', { id: card.id }),
           NOTICE_KIND.WARN,
         );
-        if (editorOwns(card)) {
-          const pin = data.pin;
-          card.base_rev = pin.rev;
-          card.lo = pin.lo;
-          card.hi = pin.hi;
-          card.scope = pin.scope || null;
-          card.file = pin.file;
-          card.pinEl = pin.el || null;
-          card.orig = {
-            lo: pin.lo,
-            hi: pin.hi,
-            scope: pin.scope || null,
-            note: pin.note || '',
-            mentions: (pin.mentions || []).filter((login) =>
-              (pin.note || '').includes('@' + peopleName(login)),
-            ),
-            kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
-            assignee: assigneeOf(pin),
-          };
-          editSnip(true);
-        }
-        await loadPins();
-        return;
-      }
-      const pin = data.pin,
-        theirs = String(pin.note || ''),
-        changed = theirs !== card.orig.note && body.note !== undefined;
-      if (changed && editorOwns(card)) {
-        card.theirs = theirs;
-        card.overwrite = false;
-      }
-      if (changed) editTheirs(card);
+      else if (editorOwns(card) && card.theirs != null && !card.overwrite) editTheirs(card);
       else
         bannerNote(
           NOTICE_HOST.LIST,
           '다른 쪽(에이전트나 자동 줄 맞춤)이 이 핀을 먼저 바꿨습니다 — 최신 위치를 불러왔습니다',
           NOTICE_KIND.WARN,
         );
-      if (editorOwns(card)) {
-        // a suggestion being changed is kept; else the stored one is taken
-        const keep = suggestForEdit(card.sg, suggestOff(card, editDocKind(card))) !== undefined;
-        card.base_rev = pin.rev;
-        card.lo = pin.lo;
-        card.hi = pin.hi;
-        card.scope = pin.scope || null;
-        card.file = pin.file;
-        card.pinEl = pin.el || null;
-        if (keep) card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
-        else card.sg = suggestOfPin(pin);
-        card.orig = {
-          lo: pin.lo,
-          hi: pin.hi,
-          scope: pin.scope || null,
-          note: pin.note || '',
-          mentions: (pin.mentions || []).filter((login) => (pin.note || '').includes('@' + peopleName(login))),
-          kind_req: card.orig.kind_req,
-          assignee: assigneeOf(pin),
-        };
-        editSnip(true);
-      }
       await loadPins();
       return;
     }
@@ -50213,15 +50217,7 @@ async function saveEdit() {
       else {
         const pin = data.pin;
         card.base_rev = pin.rev;
-        card.orig = {
-          lo: pin.lo,
-          hi: pin.hi,
-          scope: pin.scope || null,
-          note: pin.note || '',
-          mentions: hints.slice(),
-          kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
-          assignee: assigneeOf(pin),
-        };
+        card.orig = cardBaseline(pin, hints);
         card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
       }
     }

@@ -444,6 +444,119 @@ class SaveIntegrity(BrowserBase):
         self.assertTrue(pin["done"])
         self.assertEqual((pin["lo"], pin["hi"]), (5, 5))
 
+    def rival_edit(self, page, **fields):
+        """Change the stored pin as another writer would, leaving this page's list and open card as they were."""
+        page.evaluate(
+            "([id,body])=>api('POST /api/pins/{id}/edit',{id,body})",
+            [self.pid, {"base_rev": find_record(ps.APP.snapshot_pins(), self.pid)["rev"], **fields}],
+        )
+
+    def open_edit(self):
+        """Open the pin's edit card on a page that reads the list only when an action does."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.evaluate("id=>openEdit(id)", self.pid)
+        settle(page)
+        return page
+
+    def press_save(self, page):
+        """Press the card's own [저장] and wait for its answer and the redraw."""
+        page.locator('[data-act="esave"]').click()
+        page.wait_for_function("!EDITOR.saving", timeout=8000)
+        settle(page)
+
+    def test_a_refused_kind_change_never_writes_back_the_note_an_agent_added_to(self):
+        """The person changed only the kind; saving again after the refusal keeps the agent's addition in the note."""
+        page = self.open_edit()
+        page.locator('.e-kind [data-kind="question"]').click()
+        self.rival_edit(page, note_append="Agent addition")
+        added = self.stored_note()
+        self.press_save(page)
+        self.assertEqual(page.locator(".e-note").input_value(), added)
+        self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], pin["kind_req"]), (added, "question"))
+        self.assertIsNone(page.evaluate("EDITOR.current"))
+
+    def test_a_refused_note_leaves_the_assignee_and_kind_another_writer_chose(self):
+        """Only what the person changed on the card is saved over the pin that another writer handed on meanwhile."""
+        ps.APP.people_directory.record(actor(BOB))
+        page = self.open_edit()
+        page.locator(".e-note").fill("Reworded")
+        self.rival_edit(page, assignee="bob@example.com", kind_req="question")
+        self.press_save(page)
+        self.assertEqual(page.locator(".e-note").input_value(), "Reworded")
+        self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], pin["assignee"], pin["kind_req"]), ("Reworded", "bob@example.com", "question"))
+
+    def test_a_note_typed_while_another_change_is_refused_does_not_replace_an_unseen_note(self):
+        """The note was untouched when the kind was sent; words typed before the refusal came still ask first."""
+        page = self.open_edit()
+        page.locator('.e-kind [data-kind="question"]').click()
+        self.rival_edit(page, note_append="Agent addition")
+        added = self.stored_note()
+        self.hold_response(page, "/api/pins/%d/edit" % self.pid)
+        page.evaluate("()=>{saveEdit();}")
+        self.wait_response(page)
+        page.locator(".e-note").fill("Typed meanwhile")
+        self.release_response(page)
+        self.press_save(page)
+        self.assertEqual(self.stored_note(), added)
+        self.assertEqual(page.locator(".e-note").input_value(), "Typed meanwhile")
+        self.assertIn("Agent addition", page.locator('[role="alert"]').filter(has_text="지금 메모").inner_text())
+        page.get_by_role("button", name="내 메모로 덮어쓰기").click()
+        page.wait_for_function("EDITOR.current===null&&!EDITOR.saving", timeout=8000)
+        self.assertEqual(self.stored_note(), "Typed meanwhile")
+
+    def test_an_edit_whose_answer_was_lost_is_not_blamed_on_another_writer(self):
+        """Saving again after a lost answer finds the edit already stored: the card closes and no conflict is said."""
+        page = self.open_edit()
+        page.locator(".e-note").fill("Reworded")
+
+        def lose(route):
+            """Let the server take the edit and drop its answer."""
+            self.answer(route.request)
+            route.abort()
+
+        page.route("**/api/pins/%d/edit" % self.pid, lose, times=1)
+        self.press_save(page)
+        self.assertEqual(page.locator(".e-note").input_value(), "Reworded")
+        self.assertEqual(self.stored_note(), "Reworded")
+        revision = find_record(ps.APP.snapshot_pins(), self.pid)["rev"]
+        self.press_save(page)
+        self.assertIsNone(page.evaluate("EDITOR.current"))
+        self.assertEqual(page.locator('[role="alert"]').filter(has_text="다른").count(), 0)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.pid)["rev"], revision)
+
+    def test_a_pin_closed_with_a_new_note_asks_before_the_note_is_replaced(self):
+        """A range change refused by a close still shows the note the other side left before writing over it."""
+        page = self.open_edit()
+        page.locator(".e-note").fill("My note")
+        page.evaluate("()=>{EDITOR.current.lo=4;EDITOR.current.scope=null;renderEdit();}")
+        self.rival_edit(page, note_append="Agent addition")
+        added = self.stored_note()
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Done'}})", self.pid)
+        self.press_save(page)
+        self.press_save(page)
+        self.assertEqual(self.stored_note(), added)
+        self.assertEqual(page.locator(".e-note").input_value(), "My note")
+
+    def test_the_note_of_a_closed_pin_saves_without_the_suggestion_it_refused(self):
+        """A pin closed while a suggested edit was written refuses the suggestion once; the note alone is saved next."""
+        page = self.open_edit()
+        page.locator('.edit [data-act="sg-toggle"]').click()
+        page.wait_for_function("EDITOR.current.sg.base!==null", timeout=8000)
+        page.locator(".e-sg-text").fill("Suggested words")
+        page.locator(".e-note").fill("My note")
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Done'}})", self.pid)
+        self.press_save(page)
+        self.assertEqual(self.stored_note(), "Original note")
+        self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], pin["done"], "suggest" in pin), ("My note", True, False))
+        self.assertIsNone(page.evaluate("EDITOR.current"))
+
     def test_edit_resaves_later_mention_choice_when_the_note_text_is_unchanged(self):
         """An ambiguous autocomplete choice made during save remains dirty even when its visible text is identical. The
         second choice replaced the text that held the first tag, so its hint went with it (docs/handbook/viewer.md §담당:

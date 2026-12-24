@@ -359,6 +359,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("syncEditSaveButton"),
                 "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -395,6 +396,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("syncEditSaveButton"),
                 "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
+                extract_js_fn("cardBaseline"),
+                extract_js_fn("takeStored"),
+                extract_js_fn("editDirty"),
+                extract_js_fn("isQuestion"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
@@ -429,6 +435,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("syncEditSaveButton"),
                 "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
+                extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),
                 """
                 let DOC='a',SWITCHSEQ=1;
