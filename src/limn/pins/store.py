@@ -481,18 +481,20 @@ class PinStore(PinReader):
             return None
 
     def _largest_id(self) -> int:
-        """The largest id among the readable live, archived (pins_*.jsonl.bak) and dropped records, 0 for none: what
-        is left to say which ids were handed out when pins.seq does not."""
+        """The largest id on disk: among the readable live, archived (pins_*.jsonl.bak) and dropped records, 0 for
+        none."""
         archives = self.files.state.glob("pins_*.jsonl.bak")
         return max(self._max_id_in(path) for path in (self.files.pins_jsonl, self.files.dropped, *archives))
 
     def init_seq(self) -> None:
-        """Writes the largest id on disk (_largest_id) into a pins.seq that is missing or holds no number, under the
-        lock; a pins.seq that holds one is kept."""
+        """Raises pins.seq to the largest id on disk (_largest_id), under the lock, when it is missing, holds no number
+        or holds a lower one; a number that is not lower is kept. Run at startup, so that next_id can trust the
+        number without reading the Trash and the archives for every new pin."""
         require_writer()
         with self.lock:
-            if self._recorded_id() is None:
-                atomic_write(self.files.seq, str(self._largest_id()))
+            recorded, largest = self._recorded_id(), self._largest_id()
+            if recorded is None or recorded < largest:
+                atomic_write(self.files.seq, str(largest))
 
     def next_id(self, pins: Sequence[Pin]) -> int:
         """Hands out the next pin id and records it in pins.seq: one more than both the last id handed out (pins.seq,

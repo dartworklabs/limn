@@ -492,8 +492,33 @@ class IdTest(StoreBase):
                 self.store.init_seq()
                 self.assertEqual(self.store.files.seq.read_text(), "5")
 
+    def test_init_seq_raises_a_number_that_is_lower_than_an_id_on_disk(self):
+        """A pins.seq whose number is below a live, dropped or archived id (left by a version that counted a garbled
+        file as 0) is raised to the largest of them at startup."""
+        archive = self.state / "pins_260101_000000.jsonl.bak"
+        for path in (self.store.files.pins_jsonl, self.store.files.dropped, archive):
+            with self.subTest(file=path.name):
+                path.write_text('{"id": 5}\n')
+                self.store.files.seq.write_text("3")
+                self.store.init_seq()
+                self.assertEqual(self.store.files.seq.read_text(), "5")
+                path.unlink()
+
+    def test_a_trashed_pin_outlives_the_pins_saved_after_a_seq_that_was_too_low(self):
+        """Live #2, #5 in the Trash and a pins.seq of 3: no pin saved after the startup gets the number 5, so upkeep
+        does not take the Trash entry for a stale copy of a live pin and delete it."""
+        self.put('{"id": 2}\n')
+        self.store.files.dropped.write_text('{"id": 5}\n')
+        self.store.files.seq.write_text("3")
+        self.store.init_seq()
+        for _ in range(3):
+            self.store.transact(lambda pins: (pins.append(parse_pin({"id": self.store.next_id(pins)})), True))
+        self.store.maintain(30, time.time())
+        self.assertEqual([p.core.id for p in self.store.read_pins()[0]], [2, 6, 7, 8])
+        self.assertEqual(records(self.store.read_dropped()[0]), [{"id": 5}])
+
     def test_init_seq_takes_the_max_over_live_archived_and_dropped(self):
-        """A state directory without pins.seq gets it once from the largest id anywhere; an existing one is kept."""
+        """A state directory without pins.seq gets it from the largest id anywhere; a higher number is never lowered."""
         self.put('{"id": 2}\n')
         (self.state / "pins_260101_000000.jsonl.bak").write_text('{"id": 8}\n')
         self.store.files.dropped.write_text('{"id": 5}\n')
