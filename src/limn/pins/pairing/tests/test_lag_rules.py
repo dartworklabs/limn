@@ -4,6 +4,7 @@ The source is kr.tex, the translation en.tex. Commits c0, c1 and c2 are HEAD's h
 """
 
 import random
+import time
 from collections.abc import Mapping, Sequence
 
 from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, lag_rows
@@ -387,6 +388,26 @@ def test_rows_are_in_the_sources_reading_order():
         ("source_removed", None),
         ("changed", 7),
     ]
+
+
+def test_a_long_source_rewritten_in_half_is_listed_in_linear_time():
+    """3,000 paragraphs, every second one rewritten since the translation, and one of the translation alone after every
+    tenth: a paragraph is looked up by its own lines and its place by its own bundle, never by going over all the
+    changed lines or all the bundles again, which took five seconds here."""
+    n = 3000
+    bundles: list[Bundle] = []
+    for k in range(n):
+        bundles.append(bundle("block", (k,), (len(bundles),)))
+        if k % 10 == 0:
+            bundles.append(bundle("block", (), (len(bundles),)))
+    lines = [line for k in range(0, n, 2) for line in (1 + 3 * k, 2 + 3 * k)]
+    alignment = align(paras(KR, n), paras(EN, len(bundles)), *bundles)
+    given = facts(blamed(*[C1] * len(bundles)), {C1: changed(*lines, removed=lines)})
+    started = time.perf_counter()
+    rows = lag_rows(alignment, given)
+    taken = time.perf_counter() - started
+    assert sum(row.why == "changed" for row in rows) == n // 2
+    assert taken < 2.0
 
 
 def test_head_is_the_first_80_characters_of_the_first_source_block_and_absent_for_an_empty_source_side():
