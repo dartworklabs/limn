@@ -4,6 +4,9 @@ opens and closes one environment is answered without asking its own \\begin and 
 
 import os
 import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -212,7 +215,8 @@ def frac(x, y, w, h, page=A4[0]):
 
 
 def viewing(monkeypatch, rows):
-    """Stub the forward pass with `rows` (line -> boxes) and answer the list the lines are recorded in."""
+    """Stub the forward pass with `rows` (line -> boxes) and answer the list the lines are recorded in, in the
+    order SyncTeX was started for them, which is not fixed."""
     calls = []
 
     def view(pdf, tex, line):
@@ -235,7 +239,7 @@ def test_an_environment_range_does_not_ask_its_own_begin_and_end_lines(monkeypat
     \\begin stood in the source stream. Only the lines between them are asked."""
     calls = viewing(monkeypatch, FLOAT_ROWS)
     for_range(FLOAT, 1, 5)
-    assert calls == [2, 3, 4]
+    assert sorted(calls) == [2, 3, 4]
 
 
 def test_an_environment_range_answers_no_piece_outside_the_environment(monkeypatch):
@@ -251,7 +255,7 @@ def test_a_range_inside_an_environment_asks_its_own_first_and_last_lines(monkeyp
     its first and last line are rows, which are asked like any other, and it draws the float's own mark."""
     calls = viewing(monkeypatch, FLOAT_ROWS)
     pieces = for_range(FLOAT, 2, 4)
-    assert calls == [2, 3, 4]
+    assert sorted(calls) == [2, 3, 4]
     assert pieces == ((2, pytest.approx(frac(*THE_FLOAT))),)
 
 
@@ -267,7 +271,7 @@ def test_a_range_that_does_not_close_what_it_opens_asks_every_line(monkeypatch):
     ):
         calls = viewing(monkeypatch, BODY_ROWS)
         pieces = for_range(lines, 1, 3)
-        assert calls == [1, 2, 3]
+        assert sorted(calls) == [1, 2, 3]
         assert pieces == ((1, pytest.approx(frac(*THE_FLOAT))),)
 
 
@@ -323,7 +327,7 @@ def test_a_delimiter_line_that_also_carries_ink_is_still_asked(monkeypatch):
     for lines, asked in cases:
         calls = viewing(monkeypatch, rows)
         for_range(lines, 1, 3)
-        assert calls == asked, lines
+        assert sorted(calls) == asked, lines
 
 
 # ---------------------------------------------------------------- A range that starts with a list item
@@ -511,12 +515,51 @@ def test_a_point_starts_synctex_once_and_answers_its_line(monkeypatch):
     assert started == [(2, 100.0, 200.0)]
 
 
+def test_many_answers_at_once_share_one_bound_on_synctex_processes(monkeypatch):
+    """Twelve drags answered at the same time run no more than SYNCTEX_PROCESSES of SyncTeX at once in all, a mark's
+    lines among them, and each gets the answer it gets alone. One drag alone still runs SYNCTEX_WORKERS side by side."""
+    lock = threading.Lock()
+    running = most = 0
+    wanted, together = source.SYNCTEX_WORKERS, threading.Event()
+
+    def run(command, **kwargs):
+        """One start of the tool: it goes on until as many run as are wanted together, and a moment more."""
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+            if running >= wanted:
+                together.set()
+        together.wait(5)
+        time.sleep(0.002)
+        with lock:
+            running -= 1
+        return SimpleNamespace(stdout="Input:main.tex\nLine:7\n")
+
+    monkeypatch.setattr(source.subprocess, "run", run)
+    box = (100.0, 100.0, 400.0, 300.0)
+    alone = source.by_synctex(Path("x.pdf"), 1, *box)
+    assert (alone, most) == (("main.tex", 7, 7), source.SYNCTEX_WORKERS)
+    wanted, together = source.SYNCTEX_PROCESSES, threading.Event()
+
+    def ask(k):
+        """The k-th answer: a drag, or every third one the boxes of a line of a mark."""
+        if k % 3 == 2:
+            return [source.synctex_view(Path("x.pdf"), "main.tex", line) for line in range(1, 9)]
+        return source.by_synctex(Path("x.pdf"), 1, *box)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        answers = list(pool.map(ask, range(12)))
+    assert [a for k, a in enumerate(answers) if k % 3 != 2] == [alone] * 8
+    assert most == source.SYNCTEX_PROCESSES > source.SYNCTEX_WORKERS
+
+
 def test_a_box_of_no_width_starts_synctex_once_per_row(monkeypatch):
     """A box of no width samples its columns at one x: each of its three rows is asked once, and the answer spans the
     rows' lines (one per row, the line number being the row's height) as it does when every sample is asked."""
     started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(y)))
     assert source.by_synctex(Path("x.pdf"), 1, 50.0, 10.0, 50.0, 30.0) == ("main.tex", 13, 26)
-    assert started == [(1, 50.0, 13.33), (1, 50.0, 20.0), (1, 50.0, 26.67)]
+    assert sorted(started) == [(1, 50.0, 13.33), (1, 50.0, 20.0), (1, 50.0, 26.67)]
 
 
 def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
@@ -524,6 +567,40 @@ def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
     started = synctex_edit_tool(monkeypatch, lambda x, y: 3)
     assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0) == ("main.tex", 3, 3)
     assert sorted(started) == [(1, 2.5, 2.5), (1, 2.5, 7.5), (1, 7.5, 2.5), (1, 7.5, 7.5)]
+
+
+def meet(tool):
+    """tool as one that answers only once a second call of it runs at the same time; a call left alone for five seconds
+    raises threading.BrokenBarrierError."""
+    both = threading.Barrier(2, timeout=5)
+
+    def met(*args):
+        """Wait for the second call, then answer as tool does."""
+        both.wait()
+        return tool(*args)
+
+    return met
+
+
+def test_the_places_of_a_box_are_asked_at_the_same_time(monkeypatch):
+    """SyncTeX reads the whole build's record at every start, a fifth of a second for a book, so a box's places do not
+    wait for each other; the answers keep the order of the places."""
+    monkeypatch.setattr(source, "synctex_edit", meet(lambda pdf, page, x, y: ("main.tex", int(x * 2 + y))))
+    answers = {}
+    assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0, answers=answers) == ("main.tex", 7, 22)
+    assert list(answers) == [(2.5, 2.5), (2.5, 7.5), (7.5, 2.5), (7.5, 7.5)]
+    assert [line for _file, line in answers.values()] == [7, 12, 17, 22]
+
+
+def test_the_lines_of_a_range_are_asked_at_the_same_time(monkeypatch):
+    """The lines of a mark do not wait for each other either, and their boxes are the ones read one after another."""
+    rows = {line: [(1, 56.69, 100.0 + 16.0 * line, 481.89, 11.5)] for line in range(1, 5)}
+    lines = ["Line %d." % line for line in rows]
+    monkeypatch.setattr(source, "synctex_view", lambda pdf, tex, line: rows[line])
+    alone = for_range(lines, 1, 4)
+    monkeypatch.setattr(source, "synctex_view", meet(source.synctex_view))
+    assert len(alone) == 1
+    assert for_range(lines, 1, 4) == alone
 
 
 def test_a_caller_is_given_what_synctex_answered_at_each_place(monkeypatch):
@@ -610,6 +687,30 @@ def test_the_first_and_the_last_word_from_the_left_are_asked_when_no_point_is_as
     assert asked(lines | {1: "\\begin{tabular}{ll}", 7: "  % a comment"}, 305.0) == ({3}, [105.0, 705.0])
     words.append(source.PageWord(4010.0, 10.0, 4020.0, 20.0, "x"))
     assert asked(lines, 305.0) == ({1, 3}, [105.0, 4015.0])
+
+
+def test_the_word_a_box_begins_on_and_the_one_it_ends_on_are_asked(monkeypatch):
+    """The text of a box may begin or end with one word of another paragraph, which no point is on: named_lines asks
+    SyncTeX at the first word of the highest row and at the last of the lowest, unless a point that told is on them. A
+    line that sets nothing tells nothing there."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(x)) + int(float(y)))
+    rows = [(top, left) for top in (10.0, 30.0, 50.0) for left in (100.0, 200.0, 300.0, 400.0)]
+    words = [source.PageWord(left, top, left + 20.0, top + 10.0, "x") for top, left in rows]
+    row = {(x, y): ("main.tex", 7) for x in (215.0, 315.0) for y in (15.0, 35.0, 55.0)}
+    row |= dict.fromkeys([(105.0, 35.0), (415.0, 35.0)], ("main.tex", 7))
+
+    def asked(lines, points=()):
+        """The lines of the box's words when its points told line 7, and where else SyncTeX was asked."""
+        started.clear()
+        answers = row | dict.fromkeys(points, ("main.tex", 7))
+        named = source.named_lines(Path("x.pdf"), 1, answers, "main.tex", lines, words)
+        return named, sorted((x, y) for _, x, y in started if (x, y) != (0.0, 0.0))
+
+    lines = {125: "The start.", 465: "The end."}
+    assert asked(lines) == ({7, 125, 465}, [(110.0, 15.0), (410.0, 55.0)])
+    assert asked(lines, [(105.0, 15.0), (415.0, 55.0)]) == ({7}, [])
+    assert asked(lines, [(105.0, 55.0), (415.0, 15.0)]) == ({7, 125, 465}, [(110.0, 15.0), (410.0, 55.0)])
+    assert asked(lines | {125: ""}) == ({7, 465}, [(110.0, 15.0), (410.0, 55.0)])
 
 
 def test_a_picture_tells_where_the_box_goes_on_into_it(monkeypatch):

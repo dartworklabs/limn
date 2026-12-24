@@ -336,9 +336,8 @@ def follow_by_diff(
 
     The diff (line_diff) pairs each line with an equal line, in order. When an edge has no pair, line wrapping alone
     can account for the changed range if its passage is unique in both versions and stays between the same neighbours
-    (_reflowed). When no line of the range is paired, its whole text found once among the lines that arrived is a
-    moved block if that text holds a line that occurs once in prev. A copy that stood elsewhere before is paired
-    with its own old self and is not taken. Otherwise the range's first and
+    (_reflowed). When no line of the range is paired, its whole text found at one place is a moved block if that text
+    holds a line that occurs once in prev (_moved). Otherwise the range's first and
     last lines go to their pairs; an unpaired one goes to the first (or last) line of the range still there when its
     stretch was deleted, and, when the stretch was replaced, to the line as far from the range's paired lines as it was
     - lines that arrived beyond the range's edge stay outside it - unless the line as far from the stretch's other end
@@ -349,7 +348,8 @@ def follow_by_diff(
     a line, (2) a line of mostly the same words that replaced a line occurring once and is no line outside the range
     reworded, or (3) the diff's own answer, every line of the range paired and each one's run of paired neighbours,
     reaching at most RUN_REACH lines past the range, holding such a line. A figure replaced in place pairs only its
-    structure lines, which every figure holds, and is lost. The caller can share line_diff(prev, now) and now's
+    structure lines, which every figure holds, and is lost, unless its whole text stands at one other place: two figures
+    that changed places (_moved). The caller can share line_diff(prev, now) and now's
     normalised lines across a file's pins."""
     if not 1 <= lo <= hi <= len(prev):
         return None
@@ -372,10 +372,11 @@ def follow_by_diff(
             text = " ".join(block)
             original = before.find(text)
             return reflow if before.find(text, original + 1) < 0 else None
-        arrived = _arrived(block, fresh, diff, lo - 1, hi - 1)
-        if arrived is not None:
-            return arrived
-    return _carried(prev, now, diff, lo - 1, hi - 1)
+    paired = any(pair is not None for pair in diff.pairs[lo - 1 : hi])
+    if not paired and (moved := _moved(diff, lo - 1, hi - 1, nlines)) is not None:
+        return moved
+    carried = _carried(prev, now, diff, lo - 1, hi - 1)
+    return _moved(diff, lo - 1, hi - 1, nlines) if carried is None and paired else carried
 
 
 def _reflowed(block: list[str], nlines: Sequence[str]) -> tuple[int, int] | Literal["ambiguous"] | None:
@@ -819,23 +820,25 @@ def _next_to(pairs: Sequence[int | None], a: int, b: int) -> bool:
     return pa is not None and pb is not None and pb == pa + 1
 
 
-def _arrived(old: Sequence[str], fresh: Sequence[str], diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
-    """Where old (the normalised lines at first..last, 0-based) went when no line of it is paired: its whole text
-    found once among the lines of fresh (now, normalised) no pair points at - a moved block - as a 1-based range.
-    The text must hold a line that occurs once in prev: a line every figure holds (\\centering) found unpaired
-    elsewhere is another block's. The block is looked for only where that line now stands, and not at all (None)
-    when checking those places would take over SETTLE_CELLS
-    comparisons: the search runs under the pin lock."""
-    pairs = diff.pairs
-    if any(pairs[i] is not None for i in range(first, last + 1)) or not any(diff.once[first : last + 1]):
+def _moved(diff: LineDiff, first: int, last: int, nlines: Sequence[str] | None) -> tuple[int, int] | None:
+    """Where the range first..last (0-based) of the previous lines went as a whole: the one place of now where its text
+    stands, line by line (norm()-ed; nlines are now's lines so, when the caller has them), as a 1-based range. None when
+    it stands nowhere or at several places.
+
+    The text must hold a line that occurs once among the previous lines, so that it stood nowhere else before: a line
+    every figure holds (\\centering) found elsewhere is another block's. The block is looked for only where that line now
+    stands, and not at all (None) when checking those places would take over SETTLE_CELLS comparisons: the search runs
+    under the pin lock."""
+    if not any(diff.once[first : last + 1]):
         return None
+    old = [norm(line) for line in diff.prev[first : last + 1]]
+    fresh = [norm(line) for line in diff.now] if nlines is None else nlines
     key = next(i for i in range(first, last + 1) if diff.once[i]) - first
-    taken = {p for p in pairs if p is not None}
     n = len(old)
     starts = [j - key for j, t in enumerate(fresh) if t == old[key] and key <= j <= len(fresh) - n + key]
     if len(starts) * n > SETTLE_CELLS:
         return None
-    hits = [s for s in starts if all(j not in taken and fresh[j] == old[j - s] for j in range(s, s + n))]
+    hits = [s for s in starts if all(fresh[j] == old[j - s] for j in range(s, s + n))]
     return (hits[0] + 1, hits[0] + n) if len(hits) == 1 else None
 
 
