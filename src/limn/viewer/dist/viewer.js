@@ -236,10 +236,11 @@ function buildsFromSource(kind) {
 function numbersParagraphs(kind) {
   return kind === DOC_KIND.HWP || kind === DOC_KIND.WORD;
 }
-// Whether a document of this `kind` has the changes view (the server's shows_revisions): latexdiff compares LaTeX only,
-// and a figure and a browser-drawn document compare in their own ways.
+// Whether a document of this `kind` has the changes view (the server's shows_revisions): every kind but Typst.
+// latexdiff compares LaTeX only; a figure, a browser-drawn document and one read by its paragraphs compare in their own
+// ways.
 function hasChangesView(kind) {
-  return kind !== DOC_KIND.TYPST && !numbersParagraphs(kind);
+  return kind !== DOC_KIND.TYPST;
 }
 // What the words about lines say in a document whose numbers are paragraph numbers.
 const PARAGRAPH_WORDS = Object.freeze({
@@ -253,13 +254,25 @@ const PARAGRAPH_WORDS = Object.freeze({
     '흐린 문단을 누르면 그 문단까지 넓어지고, −를 누르면 그 문단이 빠집니다',
   '이 줄 빼기 (L{n})': '이 문단 빼기 (L{n})',
   '제안 수정은 80줄까지': '제안 수정은 80문단까지',
+  '소스 변경 내용을 읽는 중입니다.': '변경 내용을 읽는 중입니다.',
+  '소스 변경 내용을 읽지 못했습니다.': '변경 내용을 읽지 못했습니다.',
+  '소스 변경 내용을 읽지 못했습니다: {error}': '변경 내용을 읽지 못했습니다: {error}',
+  '변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.':
+    '변경 내용이 커서 앞부분만 표시했습니다.',
+  '이 줄을 바꾼 가장 최근 커밋': '이 문단을 바꾼 가장 최근 커밋',
+  '에이전트가 기록한 줄': '에이전트가 기록한 문단',
+  '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다':
+    '이 커밋의 변경에서 핀이 가리키는 문단을 찾지 못했습니다 — 가장 가까운 문단을 보입니다',
+  '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다':
+    '핀이 가리키는 문단은 바뀌지 않았고 바로 곁(±5문단)이 바뀌었습니다 — 가장 가까운 문단을 보입니다',
+  '강조한 줄이 핀 범위입니다': '테두리를 두른 문단이 핀이 가리키는 문단입니다',
   '제안 수정은 80줄까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다':
     '제안 수정은 80문단까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다',
 });
-// The UI words `text` (a key of the English table) as the document on screen says them: about paragraphs instead of
-// lines when its numbers are paragraph numbers.
-function paragraphWords(text) {
-  return (numbersParagraphs(META?.kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
+// The UI words `text` (a key of the English table) as a document of this `kind`, or the one on screen, says them: about
+// paragraphs instead of lines when its numbers are paragraph numbers.
+function paragraphWords(text, kind = META?.kind) {
+  return (numbersParagraphs(kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
 // limn.runtime.documents.Doc.renders_in_browser): a Markdown one and a text one (ADR-0029). It has no pages - #doc
@@ -6479,6 +6492,10 @@ function isMarkdownDoc() {
 function isTextDoc() {
   return !!META && showsSourceLines(META.kind);
 }
+// Whether the document on screen is a HWP or Word one, whose lines are its paragraphs.
+function isParagraphDoc() {
+  return numbersParagraphs(META?.kind);
+}
 function docInfo(doc) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
@@ -8998,7 +9015,7 @@ function drawPinGuide(message) {
       {
         sha: translateTemplate('참조의 커밋 {tok}', { tok: target.tokOf || '' }),
         pr: translate('참조의 PR'),
-        lines: translate('이 줄을 바꾼 가장 최근 커밋'),
+        lines: translate(paragraphWords('이 줄을 바꾼 가장 최근 커밋')),
         latest: translate('참조로 커밋을 찾지 못해 가장 최근 커밋'),
       },
       target.via,
@@ -9013,7 +9030,7 @@ function drawPinGuide(message) {
   const scopeText = pinScope
     ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
       ' (' +
-      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
+      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? paragraphWords('에이전트가 기록한 줄') : '핀 자리로 추정') +
       ')'
     : '';
   let text = message
@@ -9030,13 +9047,17 @@ function drawPinGuide(message) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
+            : isParagraphDoc() && !REVISION_VIEW.files.length
+              ? '' // no words to compare: the view itself says why
+              : translate(
+                  paragraphWords(
+                    target.hit === false
+                      ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                      : target.near
+                        ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                        : '강조한 줄이 핀 범위입니다',
+                  ),
+                ));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
@@ -20014,6 +20035,202 @@ function lostElementTag(pin) {
     : null;
 }
 
+// ------------------------------------------------ The column a person reads on the main pane's pages
+// Where across a page of the main pane the person last pointed: the mouse's last move over a page, the last tap of a
+// finger or pen on one, or the element on one that last took the focus. The reading point a translation-pair switch
+// asks the pair place of stands at that x (pdf/view-pair-place.ts pairReadingPoint), so on a page set in two columns
+// it stands in the column being read rather than always in the left one. Kept as a fraction of the page's width, so it
+// holds across zoom, pages and documents; the side pane's pages do not count.
+
+// How far a finger or pen may travel between its press and its lift for the press to count as a tap (px): a longer
+// travel is a drag, which says nothing about where the person reads.
+const TAP_TRAVEL = 10;
+
+// The last x pointed at across a main-pane page, as a fraction of that page's width; null until one is.
+let POINTED_X = null;
+// The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down. Only the
+// primary pointer of its type presses: a second finger joining (not primary) is a pinch, which pdf/input-zoom.ts zooms
+// itself so the browser cancels nothing, and it ends the press - no finger of a pinch is a tap. Each new primary press
+// replaces the last, so a lift the page never heard of leaves nothing behind. A pen is the primary pointer of its own
+// type: its tap counts while a finger rests on the screen.
+let PRESSED = null;
+
+// The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
+function mainPage(element) {
+  return element ? findClosest(element, '#doc .pg', HTMLElement) : null;
+}
+// Keeps clientX across page as the pointed x, when the page has a width and the x lies within it.
+function keepPointed(page, clientX) {
+  const rect = page.getBoundingClientRect();
+  if (rect.width <= 0 || clientX < rect.left || clientX > rect.right) return;
+  POINTED_X = (clientX - rect.left) / rect.width;
+}
+// The pointed x (a fraction of a page's width), or null while nothing on the main pane's pages was pointed at.
+function pointedX() {
+  return POINTED_X;
+}
+// Listens for the mouse's moves, the taps and the focus on the main pane's pages (once, at boot).
+function watchPairPointer() {
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      if (event.pointerType !== 'mouse') return;
+      const page = mainPage(eventElement(event));
+      if (page) keepPointed(page, event.clientX);
+    },
+    { passive: true },
+  );
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.pointerType === 'mouse') return;
+      PRESSED =
+        event.isPrimary && mainPage(eventElement(event))
+          ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
+          : null;
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener(
+    'pointerup',
+    (event) => {
+      const pressed = PRESSED;
+      if (!pressed || pressed.pointer !== event.pointerId) return;
+      PRESSED = null;
+      if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > TAP_TRAVEL) return;
+      const page = mainPage(eventElement(event));
+      if (page) keepPointed(page, event.clientX);
+    },
+    { capture: true, passive: true },
+  );
+  // The browser taking the gesture over (a scroll or a pinch) cancels the press: it was no tap.
+  document.addEventListener(
+    'pointercancel',
+    (event) => {
+      if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener('focusin', (event) => {
+    const target = eventElement(event),
+      page = mainPage(target);
+    if (!target || !page) return;
+    const rect = target.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) keepPointed(page, (rect.left + rect.right) / 2);
+  });
+}
+
+// ------------------------------------------------ The translation pair's place on the pages
+// What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
+// pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
+// flash on the answer's boxes as the pages arrive.
+// How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
+const PAIR_FLASH_MS = 1200;
+
+// The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
+// down.
+function readingHeight(area) {
+  return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+}
+// How far under the PDF pane's top the reading point stands (px).
+function pairReadingDepth() {
+  return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
+}
+// The reading point: PAIR_TIMING.pointDepth of the free PDF area's height (popoverFreeArea) down, on the page under the
+// area's middle at that height, read there. Across that page it stands where the person last pointed on the main
+// pane's pages (pdf/input-pair-point.ts pointedX: a mouse move, a tap, the focus) - the column being read, on a page
+// set in two columns - while that x lies within the free area; at the area's middle otherwise (nothing pointed at yet,
+// or the place pointed at is scrolled or zoomed out of view); a point across it where pointed carries the middle too,
+// to ask when that column has no text there (documents/api-pair.ts askPlaceAtPoint). Null when no page is under the
+// point, or no build is on screen (the document is drawn from its source or has never built), or the pages are not
+// laid out (the changes view hides the PDF area: every box is empty).
+function pairReadingPoint() {
+  if (!META || !META.pages_build) return null;
+  const area = popoverFreeArea(),
+    middle = (area.left + area.right) / 2,
+    y = readingHeight(area),
+    pointed = pointedX();
+  for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
+    const rect = pageElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (middle < rect.left || middle > rect.right || y < rect.top || y > rect.bottom) continue;
+    const across = pointed === null ? middle : rect.left + pointed * rect.width,
+      x = across >= area.left && across <= area.right ? across : middle,
+      point = {
+        page: Number(pageElement.dataset.page),
+        x: (x - rect.left) / rect.width,
+        y: (y - rect.top) / rect.height,
+        depth: y - $('#left').getBoundingClientRect().top,
+        pageHeight: rect.height,
+      };
+    if (x !== middle) point.middle = (middle - rect.left) / rect.width;
+    return point;
+  }
+  return null;
+}
+// #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
+// scroll.
+function depthScrollTop(pageBox, y, depth) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    want = pdfArea.getBoundingClientRect().top + depth;
+  return Math.max(
+    0,
+    Math.min(
+      pdfArea.scrollHeight - pdfArea.clientHeight,
+      Math.round(pdfArea.scrollTop + rect.top + y * rect.height - want),
+    ),
+  );
+}
+// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
+// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
+// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
+// ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
+function placeAtDepth(page, y, depth, instant) {
+  const pageBox = document.getElementById('p' + page);
+  if (!pageBox) return;
+  if (instant) {
+    endJumpForScroll();
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    return;
+  }
+  glideTo(depthScrollTop(pageBox, y, depth));
+  arrivalWatch(() => {
+    const currentBox = document.getElementById('p' + page);
+    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
+  });
+}
+// Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
+function clearPairFlash() {
+  document.removeEventListener('pointerdown', clearPairFlash, true);
+  for (const box of findAll(document, '.sel[data-pair-flash]', HTMLElement)) box.remove();
+}
+// The main pane's box of page `page`, or null while it is not drawn.
+function mainPageBox(page) {
+  return document.getElementById('p' + page);
+}
+// Flashes a box over each piece on its page box (pageBox: the main pane's, or the side pane's for split/flow-pair.ts),
+// as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts showElementBox), marked data-pair-flash. The
+// boxes are no selection: the selection is the composer's own box (COMPOSE.box), which these never become. They go when
+// the flash ends and at the next press, whichever comes first; a flash replaces the one before it, in either pane.
+function flashPairBoxes(boxes, pageBox = mainPageBox) {
+  clearPairFlash();
+  let drawn = 0;
+  for (const piece of boxes) {
+    const pageElement = pageBox(piece.page);
+    if (!pageElement) continue;
+    drawn += 1;
+    const box = newBox(pageElement);
+    box.dataset.pairFlash = '';
+    boxOnFrac(box, piece.frac);
+    void box.offsetWidth;
+    box.classList.add('flash');
+    box.addEventListener('animationend', () => box.remove(), { once: true });
+    if (!box.getAnimations().length) setTimeout(() => box.remove(), PAIR_FLASH_MS);
+  }
+  if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
+}
+
 /** Own the source and reading state shared by the document surfaces, and the contexts used to render tokens. */
 const MARKDOWN_LIMITS = Object.freeze({
   nesting: 20,
@@ -23871,6 +24088,96 @@ function touchesPin(files, target, slack) {
   return hunkRanges(files[index].text).some(([start, end]) => end >= first - reach && start <= last + reach);
 }
 
+// Comparing two sequences and two texts: what the changes view's comparisons share. Pure.
+
+// the most cells one block or word comparison fills; past it the blocks between the common ends are all changed
+const MAX_DIFF_CELLS = 4e6;
+// One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
+// added (ins, b only), changed in place (mod), or moved (from where it was, to where it is now); a and b index the old
+// and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
+// A compare's work budget (COMPARE_WORK_STEPS steps), spent by commonSubsequence, blockOps and markChangedWords.
+// The longest common subsequence of left and right (same tests two items) as ops in order - {t:'eq',a,b}, {t:'del',a},
+// {t:'ins',b} - its common ends taken first, and within each gap the deletions before the insertions. Its table's cells
+// are spent from budget (when given); past MAX_DIFF_CELLS or what the budget has left the middle is all deleted and
+// inserted (never a wrong match) and the budget is spent out, so the compare pairs nothing more. Pure but for the
+// budget.
+function commonSubsequence(
+  left,
+  right,
+  same,
+  budget,
+) {
+  const ops = [];
+  let start = 0;
+  while (start < left.length && start < right.length && same(left[start], right[start])) start++;
+  let leftEnd = left.length,
+    rightEnd = right.length;
+  while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
+    leftEnd--;
+    rightEnd--;
+  }
+  for (let i = 0; i < start; i++) ops.push({ t: 'eq', a: i, b: i });
+  const leftGap = leftEnd - start,
+    rightGap = rightEnd - start;
+  if (budget) budget.left -= left.length + right.length; // the ends just walked
+  if (leftGap * rightGap > MAX_DIFF_CELLS || (budget && leftGap * rightGap > budget.left)) {
+    if (budget && leftGap * rightGap) budget.left = 0;
+    for (let i = start; i < leftEnd; i++) ops.push({ t: 'del', a: i, b: -1 });
+    for (let j = start; j < rightEnd; j++) ops.push({ t: 'ins', a: -1, b: j });
+  } else {
+    if (budget) budget.left -= leftGap * rightGap;
+    const rowWidth = rightGap + 1,
+      table = new Uint32Array((leftGap + 1) * rowWidth);
+    for (let i = leftGap - 1; i >= 0; i--)
+      for (let j = rightGap - 1; j >= 0; j--)
+        table[i * rowWidth + j] = same(left[start + i], right[start + j])
+          ? table[(i + 1) * rowWidth + j + 1] + 1
+          : Math.max(table[(i + 1) * rowWidth + j], table[i * rowWidth + j + 1]);
+    let leftAt = 0,
+      rightAt = 0;
+    while (leftAt < leftGap && rightAt < rightGap) {
+      if (same(left[start + leftAt], right[start + rightAt])) {
+        ops.push({ t: 'eq', a: start + leftAt, b: start + rightAt });
+        leftAt++;
+        rightAt++;
+      } else if (table[(leftAt + 1) * rowWidth + rightAt] >= table[leftAt * rowWidth + rightAt + 1]) {
+        ops.push({ t: 'del', a: start + leftAt, b: -1 });
+        leftAt++;
+      } else {
+        ops.push({ t: 'ins', a: -1, b: start + rightAt });
+        rightAt++;
+      }
+    }
+    for (; leftAt < leftGap; leftAt++) ops.push({ t: 'del', a: start + leftAt, b: -1 });
+    for (; rightAt < rightGap; rightAt++) ops.push({ t: 'ins', a: -1, b: start + rightAt });
+  }
+  for (let k = 0; k < left.length - leftEnd; k++) ops.push({ t: 'eq', a: leftEnd + k, b: rightEnd + k });
+  return ops;
+}
+// The words and marks of a text (pure): letters and digits together, every other visible character alone.
+function wordsOfText(text) {
+  return String(text).match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
+}
+// How alike two texts are, from their words (wordsOfText, found once per block however many blocks it is weighed
+// against): twice the words they share over all their words (1 for two empty texts). Pure.
+function wordLikeness(left, right) {
+  if (!left.length && !right.length) return 1;
+  const counts = new Map();
+  let shared = 0;
+  for (const word of left) counts.set(word, (counts.get(word) || 0) + 1);
+  for (const word of right) {
+    const count = counts.get(word) || 0;
+    if (count) {
+      shared++;
+      counts.set(word, count - 1);
+    }
+  }
+  return (2 * shared) / (left.length + right.length);
+}
+// the likeness above which a taken-out block and an added one of the same kind in one gap are one block changed in
+// place
+const PAIR_LIKENESS = 0.4;
+
 // ------------------------------------------------ The rendered compare of a Markdown document ([그린 비교])
 // The changes view's rendered compare (docs/handbook/viewer.md §변경 보기, ADR-0031). The document's own file on the
 // two sides the source diff compares (GET /api/revision-source: the commit's first parent and the commit, or a range's
@@ -23897,8 +24204,6 @@ const RENDERED_COMPARE = {
   line: '',
   said: null,
 };
-// the most cells one block or word comparison fills; past it the blocks between the common ends are all changed
-const MAX_DIFF_CELLS = 4e6;
 // The most steps one compare spends matching (every subsequence's table cells) and pairing (the words of each pair of
 // blocks it weighs): past it no more blocks are paired and no more words marked - what is left is added and taken out
 // as it is, at once.
@@ -23914,9 +24219,6 @@ function isDrawnFromMarkdown() {
   return isMarkdownDoc() && !isTextDoc();
 }
 // ---------------- Blocks and their keys
-// One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
-// added (ins, b only), changed in place (mod), or moved (from where it was, to where it is now); a and b index the old
-// and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
 // Whether element is a block another unit stands for: a list, a nested paragraph or code, a quote, a table - a tight
 // list item's own text leaves these out.
 function isNestedBlock(element) {
@@ -24193,91 +24495,10 @@ function unitReferences(unit, selector, skip) {
   return out.join(' ');
 }
 // ---------------- Comparing sequences
-// A compare's work budget (COMPARE_WORK_STEPS steps), spent by commonSubsequence, blockOps and markChangedWords.
+// A new compare's work budget (COMPARE_WORK_STEPS steps).
 function newCompareBudget() {
   return { left: COMPARE_WORK_STEPS };
 }
-// The longest common subsequence of left and right (same tests two items) as ops in order - {t:'eq',a,b}, {t:'del',a},
-// {t:'ins',b} - its common ends taken first, and within each gap the deletions before the insertions. Its table's cells
-// are spent from budget (when given); past MAX_DIFF_CELLS or what the budget has left the middle is all deleted and
-// inserted (never a wrong match) and the budget is spent out, so the compare pairs nothing more. Pure but for the
-// budget.
-function commonSubsequence(
-  left,
-  right,
-  same,
-  budget,
-) {
-  const ops = [];
-  let start = 0;
-  while (start < left.length && start < right.length && same(left[start], right[start])) start++;
-  let leftEnd = left.length,
-    rightEnd = right.length;
-  while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
-    leftEnd--;
-    rightEnd--;
-  }
-  for (let i = 0; i < start; i++) ops.push({ t: 'eq', a: i, b: i });
-  const leftGap = leftEnd - start,
-    rightGap = rightEnd - start;
-  if (budget) budget.left -= left.length + right.length; // the ends just walked
-  if (leftGap * rightGap > MAX_DIFF_CELLS || (budget && leftGap * rightGap > budget.left)) {
-    if (budget && leftGap * rightGap) budget.left = 0;
-    for (let i = start; i < leftEnd; i++) ops.push({ t: 'del', a: i, b: -1 });
-    for (let j = start; j < rightEnd; j++) ops.push({ t: 'ins', a: -1, b: j });
-  } else {
-    if (budget) budget.left -= leftGap * rightGap;
-    const rowWidth = rightGap + 1,
-      table = new Uint32Array((leftGap + 1) * rowWidth);
-    for (let i = leftGap - 1; i >= 0; i--)
-      for (let j = rightGap - 1; j >= 0; j--)
-        table[i * rowWidth + j] = same(left[start + i], right[start + j])
-          ? table[(i + 1) * rowWidth + j + 1] + 1
-          : Math.max(table[(i + 1) * rowWidth + j], table[i * rowWidth + j + 1]);
-    let leftAt = 0,
-      rightAt = 0;
-    while (leftAt < leftGap && rightAt < rightGap) {
-      if (same(left[start + leftAt], right[start + rightAt])) {
-        ops.push({ t: 'eq', a: start + leftAt, b: start + rightAt });
-        leftAt++;
-        rightAt++;
-      } else if (table[(leftAt + 1) * rowWidth + rightAt] >= table[leftAt * rowWidth + rightAt + 1]) {
-        ops.push({ t: 'del', a: start + leftAt, b: -1 });
-        leftAt++;
-      } else {
-        ops.push({ t: 'ins', a: -1, b: start + rightAt });
-        rightAt++;
-      }
-    }
-    for (; leftAt < leftGap; leftAt++) ops.push({ t: 'del', a: start + leftAt, b: -1 });
-    for (; rightAt < rightGap; rightAt++) ops.push({ t: 'ins', a: -1, b: start + rightAt });
-  }
-  for (let k = 0; k < left.length - leftEnd; k++) ops.push({ t: 'eq', a: leftEnd + k, b: rightEnd + k });
-  return ops;
-}
-// The words and marks of a text (pure): letters and digits together, every other visible character alone.
-function wordsOfText(text) {
-  return String(text).match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
-}
-// How alike two texts are, from their words (wordsOfText, found once per block however many blocks it is weighed
-// against): twice the words they share over all their words (1 for two empty texts). Pure.
-function wordLikeness(left, right) {
-  if (!left.length && !right.length) return 1;
-  const counts = new Map();
-  let shared = 0;
-  for (const word of left) counts.set(word, (counts.get(word) || 0) + 1);
-  for (const word of right) {
-    const count = counts.get(word) || 0;
-    if (count) {
-      shared++;
-      counts.set(word, count - 1);
-    }
-  }
-  return (2 * shared) / (left.length + right.length);
-}
-// the likeness above which a taken-out block and an added one of the same kind in one gap are one block changed in
-// place
-const PAIR_LIKENESS = 0.4;
 // the fewest characters a block taken out and an identical one added elsewhere need to count as one moved block
 const MOVE_MIN_CHARS = 6;
 // The block ops of two sides (pure over the units, but for the budget): commonSubsequence over the keys, then in each
@@ -25432,10 +25653,10 @@ function revisionFiles(patch) {
 }
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
- * have. A run with no counterpart, or with no word in common, has none: all of it is the change. Pure. */
-function changedWords(lines) {
-  const marks = new Map(),
-    budget = { left: DIFF_WORD_STEPS };
+ * have. A run with no counterpart, or with no word in common, has none: all of it is the change. The comparison steps
+ * are spent from budget. Pure but for the budget. */
+function changedWords(lines, budget = { left: DIFF_WORD_STEPS }) {
+  const marks = new Map();
   const words = (from, to) => {
     const out = [];
     for (let index = from; index < to; index++) {
@@ -25541,6 +25762,287 @@ function renderRevisionDiff(patch) {
   })}`;
 }
 
+// The changes of a HWP or Word document, read from its patch (docs/handbook/viewer.md §변경 보기). The server writes it
+// in git's own form with one paragraph a line, so line N is paragraph N. Pure.
+
+/** A paragraph of one side: its number there and its text ('' for one that holds no text). */
+/** One paragraph across the two sides: as it was and as it is now. Null: it is not on that side. Unchanged when both
+ * sides have the same text. */
+/** What the patch of one document says: the places that changed, each with the unchanged paragraphs git put around it,
+ * what git says of the file itself, and the sentences that came with the patch (that it was cut, that there is none). */
+/** The most pairs one run of changed paragraphs weighs. Past it the paragraphs pair by their order alone. */
+const MAX_WEIGHED_PAIRS = 40000;
+
+function isEmptyParagraph(paragraph) {
+  return !paragraph.text.trim();
+}
+/** Whether nothing happened to the paragraph of a step. */
+function isUnchanged(step) {
+  return !!step.was && !!step.now && step.was.text === step.now.text;
+}
+
+/** Which removed and added paragraphs of one run are one paragraph rewritten, as [removed, added] places in order: those
+ * most alike by their words. Between two such pairs, as many removed as added pair by their order, and else as many
+ * with text on both sides do. */
+function pairParagraphs(removed, added) {
+  const out = [],
+    likely = likelyPairs(removed, added);
+  let fromRemoved = 0,
+    fromAdded = 0;
+  for (const [endRemoved, endAdded] of [...likely, [removed.length, added.length]]) {
+    let left = placesBetween(fromRemoved, endRemoved),
+      right = placesBetween(fromAdded, endAdded);
+    if (left.length !== right.length) {
+      left = left.filter((at) => !isEmptyParagraph(removed[at]));
+      right = right.filter((at) => !isEmptyParagraph(added[at]));
+    }
+    if (left.length === right.length) left.forEach((at, index) => out.push([at, right[index]]));
+    if (endRemoved < removed.length && endAdded < added.length) out.push([endRemoved, endAdded]);
+    fromRemoved = endRemoved + 1;
+    fromAdded = endAdded + 1;
+  }
+  return out;
+}
+/** The whole numbers from `from` up to `to`, which is left out. */
+function placesBetween(from, to) {
+  return Array.from({ length: Math.max(0, to - from) }, (_, index) => from + index);
+}
+/** The pairs, in order on both sides, whose likeness adds up to the most, each at least PAIR_LIKENESS alike. */
+function likelyPairs(removed, added) {
+  const width = added.length + 1;
+  if (removed.length * added.length > MAX_WEIGHED_PAIRS) return [];
+  const oldWords = removed.map((paragraph) => wordsOfText(paragraph.text)),
+    newWords = added.map((paragraph) => wordsOfText(paragraph.text)),
+    likeness = (left, right) =>
+      oldWords[left].length && newWords[right].length ? wordLikeness(oldWords[left], newWords[right]) : 0;
+  const best = new Float64Array((removed.length + 1) * width),
+    alike = new Float64Array(best.length);
+  for (let left = removed.length - 1; left >= 0; left--)
+    for (let right = added.length - 1; right >= 0; right--) {
+      const at = left * width + right,
+        weight = likeness(left, right);
+      alike[at] = weight >= PAIR_LIKENESS ? weight : 0;
+      best[at] = Math.max(best[at + width], best[at + 1], alike[at] ? alike[at] + best[at + width + 1] : 0);
+    }
+  const out = [];
+  for (let left = 0, right = 0; left < removed.length && right < added.length;) {
+    const at = left * width + right;
+    if (alike[at] && best[at] === alike[at] + best[at + width + 1]) out.push([left++, right++]);
+    else if (best[at] === best[at + width]) left++;
+    else right++;
+  }
+  return out;
+}
+/** One run of removed and added paragraphs as steps, in reading order. */
+function runSteps(removed, added) {
+  const steps = [];
+  let left = 0,
+    right = 0;
+  for (const [endRemoved, endAdded] of [...pairParagraphs(removed, added), [removed.length, added.length]]) {
+    while (left < endRemoved) steps.push({ was: removed[left++], now: null });
+    while (right < endAdded) steps.push({ was: null, now: added[right++] });
+    if (left < removed.length && right < added.length) steps.push({ was: removed[left++], now: added[right++] });
+  }
+  return steps;
+}
+/** Read a document's patch. One the server cut ends inside a place: what is there of it is kept. A line outside the
+ * places and git's own head is a sentence about the patch. */
+function readParagraphPatch(patch) {
+  const places = [],
+    head = [],
+    notes = [];
+  let steps = null,
+    removed = [],
+    added = [],
+    was = 0,
+    now = 0,
+    inHead = patch.startsWith('diff --git ');
+  const endRun = () => {
+    steps?.push(...runSteps(removed, added));
+    removed = [];
+    added = [];
+  };
+  for (const line of patch.split('\n')) {
+    const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (at || !line) {
+      endRun();
+      inHead = false;
+      steps = null;
+    }
+    if (at) {
+      [was, now] = [Number(at[1]), Number(at[2])];
+      steps = [];
+      places.push(steps);
+    } else if (inHead) head.push(line);
+    else if (!steps) {
+      if (line) notes.push(line);
+    } else if (line.startsWith('-')) removed.push({ n: was++, text: line.slice(1) });
+    else if (line.startsWith('+')) added.push({ n: now++, text: line.slice(1) });
+    else if (line.startsWith(' ')) {
+      endRun();
+      const text = line.slice(1);
+      steps.push({ was: { n: was++, text }, now: { n: now++, text } });
+    }
+  }
+  endRun();
+  const about = head.join('\n'),
+    after = (label) => head.find((line) => line.startsWith(label))?.slice(label.length) ?? null,
+    pair = (from, to) => (from !== null && to !== null ? { from, to } : null);
+  return {
+    places,
+    made: after('new file mode ') !== null,
+    removed: after('deleted file mode ') !== null,
+    renamed: pair(patchPath(about, 'rename from '), patchPath(about, 'rename to ')),
+    mode: pair(after('old mode '), after('new mode ')),
+    notes,
+  };
+}
+
+// The changes of a HWP or Word document drawn for a reader (docs/handbook/viewer.md §변경 보기): each changed paragraph as
+// it was and as it is now with the changed words marked, the paragraph's number, and the nearest unchanged paragraph on
+// each side. These are sentences, so nothing here is a numbered line of code.
+
+/** comparison steps one patch may spend on its words: these paragraphs are long and few, unlike a source file's lines */
+const WORD_STEPS = 8e6;
+/** an unchanged paragraph past this width (a Hangul letter counts two) opens folded to its first lines */
+const LONG_NEIGHBOUR = 200;
+
+/** What a drawing leaves out or adds: the unchanged paragraphs around a change, those of the pin the view was opened for
+ * among them, and the way from a changed paragraph to its place on the pages. */
+
+/** One side of a change: its label, which names the paragraph's number, and its text. `way` stands at the label's end. */
+function changedSide(isNew, label, paragraph, text, way = '') {
+  return html`<div class="pd-line ${isNew ? 'review-change-after rd-add' : 'review-change-before rd-del'}" data-n="${paragraph.n}"><div class="pd-head"><strong>${label}</strong>${way}</div>${isEmptyParagraph(paragraph) ? html`<div class="pd-none">${translate('글 없음')}</div>` : html`<div class="pd-text" translate="no">${text}</div>`}</div>`;
+}
+/** Consecutive paragraphs without text that were added or taken out, as one line. */
+function emptyRun(isNew, run) {
+  const [first, last] = [run[0].n, run[run.length - 1].n];
+  return html`<div class="pd-line pd-empty ${isNew ? 'rd-add' : 'rd-del'}" data-n="${first}">${translateTemplate(isNew ? '글 없는 문단 {n}개 추가' : '글 없는 문단 {n}개 삭제', { n: run.length })} · ${translateTemplate('문단 {n}', { n: first === last ? first : first + '–' + last })}</div>`;
+}
+/** An unchanged paragraph beside a change. A long one shows its first lines until it is opened. */
+function neighbour(paragraph) {
+  const text = html`<span class="pd-at">${translateTemplate('문단 {n}', { n: paragraph.n })}</span> <span translate="no">${markHiddenHtml(paragraph.text)}</span>`,
+    width = paragraph.text.length + (paragraph.text.match(/[^\0-\u0fff]/g) || []).length;
+  return width > LONG_NEIGHBOUR
+    ? html`<details class="pd-line pd-same rd-context" data-n="${paragraph.n}"><summary><span class="pd-fold">${text}</span></summary></details>`
+    : html`<div class="pd-line pd-same rd-context" data-n="${paragraph.n}">${text}</div>`;
+}
+/** The unchanged steps of a place worth showing: the nearest one with text on each side of every change, and the pin's
+ * own paragraphs. */
+function shownNeighbours(steps, pin) {
+  const shown = new Set();
+  for (const order of [steps, [...steps].reverse()]) {
+    let seeking = false;
+    for (const step of order)
+      if (!isUnchanged(step)) seeking = true;
+      else if (step.now && !isEmptyParagraph(step.now)) {
+        if (seeking || (pin && step.now.n >= pin.lo && step.now.n <= pin.hi)) shown.add(step);
+        seeking = false;
+      }
+  }
+  return shown;
+}
+/** One place that changed, in reading order. */
+function drawPlace(steps, drawing, budget) {
+  const parts = [],
+    shown = drawing.neighbours ? shownNeighbours(steps, drawing.pin) : new Set();
+  for (let at = 0; at < steps.length; at++) {
+    const { was, now } = steps[at];
+    if (isUnchanged(steps[at])) {
+      if (now && shown.has(steps[at])) parts.push(neighbour(now));
+      continue;
+    }
+    const way =
+      drawing.reachable && now && !isEmptyParagraph(now)
+        ? html`<button class="btn-ghost btn-sm" data-act="paragraph-place" data-n="${now.n}" data-tip="${translate('지금 원고에서 이 문단이 있는 자리로 갑니다')}">${translate('원고에서 보기')}</button>`
+        : '';
+    if (was && now) {
+      const marks = changedWords(['@@ ', '-' + was.text, '+' + now.text], budget),
+        label = (version, number) =>
+          translate(version) + ' · ' + translateTemplate('문단 {n}', { n: number });
+      parts.push(
+        html`<div class="review-change-pair">${changedSide(false, label('이전 버전', was.n), was, markedDiffLine(was.text, marks.get(1)))}${changedSide(true, label('이후 버전', now.n), now, markedDiffLine(now.text, marks.get(2)), way)}</div>`,
+      );
+      continue;
+    }
+    const isNew = !!now,
+      one = now || was;
+    if (!one) continue;
+    if (!isEmptyParagraph(one)) {
+      parts.push(
+        html`<div class="review-change-pair">${changedSide(isNew, translateTemplate(isNew ? '추가한 문단 {n}' : '지운 문단 {n}', { n: one.n }), one, markHiddenHtml(one.text), way)}</div>`,
+      );
+      continue;
+    }
+    const run = [one];
+    for (; at + 1 < steps.length; at++) {
+      const next = steps[at + 1],
+        more = isNew ? next.now : next.was;
+      if (!more || (isNew ? next.was : next.now) || !isEmptyParagraph(more)) break;
+      run.push(more);
+    }
+    parts.push(emptyRun(isNew, run));
+  }
+  return html`<div class="pd-place">${parts}</div>`;
+}
+/** What git says of the file itself, in sentences. */
+function fileSentences(patch) {
+  return [
+    patch.made ? translate('이 변경에서 새로 생긴 문서입니다.') : '',
+    patch.removed ? translate('이 변경에서 지워진 문서입니다.') : '',
+    patch.renamed ? translateTemplate('파일 이름이 {from}에서 {to}(으)로 바뀌었습니다.', patch.renamed) : '',
+    patch.mode ? translateTemplate('파일 권한이 {from}에서 {to}(으)로 바뀌었습니다.', patch.mode) : '',
+  ].filter(Boolean);
+}
+/** A HWP or Word document's patch as its changed paragraphs, after the sentences said about the document and the patch.
+ * A character that would hide or reorder the text is in its box (markHiddenHtml). */
+function renderParagraphDiff(patch, drawing) {
+  const read = readParagraphPatch(patch),
+    budget = { left: WORD_STEPS },
+    say = (sentence) => html`<div class="pd-note">${sentence}</div>`;
+  return html`${fileSentences(read).map(say)}${read.places.map((steps) => drawPlace(steps, drawing, budget))}${read.notes.map(say)}`;
+}
+
+/** Why the paragraphs of one version of a document could not be read (GET /api/revision-diff `unread`), as the end of a
+ * sentence. */
+function unreadReason(side) {
+  switch (side.reason) {
+    case 'document_password':
+      return translate('암호가 걸린 문서입니다.');
+    case 'document_password_or_old':
+      return translate('암호가 걸렸거나 옛 형식인 문서입니다.');
+    case 'document_distribution':
+      return translate('배포용 문서라 글이 잠겨 있습니다.');
+    case 'document_damaged':
+      return translate('파일이 손상됐거나 이 형식의 문서가 아닙니다.');
+    case 'source_too_large':
+      return side.bytes && side.limit
+        ? translateTemplate('파일이 {size}로 한도 {limit}를 넘습니다.', {
+            size: formatMebibytes(side.bytes),
+            limit: formatMebibytes(side.limit),
+          })
+        : translate('문서가 커서 읽기 한도를 넘습니다.');
+    case 'not_a_file':
+      return translate('이 경로가 파일이 아닙니다.');
+    default:
+      return translate('Git에서 파일을 꺼내지 못했습니다.');
+  }
+}
+/** The one sentence said in place of a comparison: only the formatting changed, or which version could not be read and
+ * why. '' when the answer has words to compare. */
+function withoutWords(answer) {
+  if (answer.format_only) return translate('글은 그대로이고 서식·그림·표 모양처럼 글이 아닌 것만 바뀌었습니다.');
+  const { old: before, new: after } = answer.unread || {};
+  if (before && after && before.reason === after.reason)
+    return translateTemplate('두 버전을 모두 읽지 못해 비교할 수 없습니다: {why}', { why: unreadReason(after) });
+  return [
+    before ? translateTemplate('이전 버전을 읽지 못해 비교할 수 없습니다: {why}', { why: unreadReason(before) }) : '',
+    after ? translateTemplate('이후 버전을 읽지 못해 비교할 수 없습니다: {why}', { why: unreadReason(after) }) : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 // ------------------------------------------------ The changes view (docs/handbook/viewer.md §변경 보기)
 // What rangeSummary reads of GET /api/revision-diff with a base: the two ends, the commits and files between them, the
 // merge base when the base was on another line, and whether the diff was cut.
@@ -25553,12 +26055,28 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 // the commits [변경 보기] picks a pin's commit among - the server resolves a close_ref among the same
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
+/** Whether the document on screen has no comparison PDF: latexdiff compares LaTeX only. */
+function lacksComparisonPdf() {
+  return isMarkdownDoc() || isParagraphDoc();
+}
+/** A patch drawn as the document on screen is read: a HWP or Word document's as its changed paragraphs, any other's as
+ * numbered lines. A changed paragraph leads to its place on the pages only while the newest commit is shown, since the
+ * pages are never an older one's. */
+function drawPatch(patch) {
+  if (!isParagraphDoc()) return renderRevisionDiff(patch);
+  const { target, commit, rows } = REVISION_VIEW;
+  return renderParagraphDiff(patch, {
+    neighbours: true,
+    pin: target && !target.past && target.lo && target.hi ? { lo: target.lo, hi: target.hi } : null,
+    reachable: commit === rows[0]?.id,
+  });
+}
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
   setHtml(
     $('#revision-diff'),
-    renderRevisionDiff(
+    drawPatch(
       choice === 'all'
         ? REVISION_VIEW.whole
         : (REVISION_VIEW.files[index] && REVISION_VIEW.files[index].text) || REVISION_VIEW.whole,
@@ -25567,6 +26085,12 @@ function renderRevisionFile() {
 }
 // The fields of GET /api/revision-diff?pin='s scope (limn.revisions.scope scope_payload) the rest of the commit is drawn
 // from; the patch and its truncation come only in mode pin.
+/** The sentence that follows a patch the server cut. */
+function cutSentence() {
+  return (
+    '\n\n' + translate(paragraphWords('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.'))
+  );
+}
 // The rest of the commit, folded under one control. Hidden when the pin owns the whole commit or the view is not a
 // pin's.
 function drawRevisionOther(scope) {
@@ -25577,10 +26101,7 @@ function drawRevisionOther(scope) {
   toggle.setAttribute('aria-expanded', 'false');
   setRevisionOther(
     scope && scope.mode === SCOPE_MODE.PIN
-      ? String(scope.other_diff || '') +
-          (scope.other_truncated
-            ? '\n\n' + translate('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.')
-            : '')
+      ? String(scope.other_diff || '') + (scope.other_truncated ? cutSentence() : '')
       : '',
   );
   toggle.hidden = !REVISION_VIEW.other;
@@ -25595,7 +26116,7 @@ function toggleRevisionOther() {
     open = toggle.getAttribute('aria-expanded') !== 'true';
   toggle.setAttribute('aria-expanded', String(open));
   rest.hidden = !open;
-  if (open && !rest.firstChild) setHtml(rest, renderRevisionDiff(REVISION_VIEW.other));
+  if (open && !rest.firstChild) setHtml(rest, drawPatch(REVISION_VIEW.other));
 }
 // [커밋 전체 비교]: shown only for the PDF of a pin that owns part of the commit, and not after a fallback (there is
 // nothing to switch to).
@@ -25658,7 +26179,7 @@ function drawRevisionFormat() {
 }
 // Switches the format shown, keeping the comparison's scale for the selected commit.
 function setRevisionFormat(format) {
-  chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, isMarkdownDoc(), isDrawnFromMarkdown()));
+  chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, lacksComparisonPdf(), isDrawnFromMarkdown()));
   drawRevisionFormat();
   if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED && REVISION_VIEW.commit) {
     if (RENDERED_COMPARE.key !== revisionKey())
@@ -25758,6 +26279,7 @@ async function loadRevisions() {
   list.hidden = false;
   list.textContent = '최근 변경사항을 읽는 중입니다.';
   out.textContent = '';
+  for (const box of [out, $('#revision-other')]) box.classList.toggle('pd', isParagraphDoc());
   $('#revision-pin').hidden = !target;
   if (target) drawPinGuide('변경사항을 읽는 중입니다.');
   else drawPinGuideActions();
@@ -25783,13 +26305,15 @@ async function loadRevisions() {
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
   setRevisionOverlay(data.overlay || null);
   const isFigure = !!REVISION_VIEW.overlay;
-  chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, isMarkdownDoc(), isDrawnFromMarkdown()));
-  // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text one its
-  // source diff
+  chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, lacksComparisonPdf(), isDrawnFromMarkdown()));
+  // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text, HWP or Word
+  // one its source diff
   drawRevisionFormat();
   $('#revision-controls').hidden = !REVISION_VIEW.history && !isFigure;
   $('#revision-note').hidden = !REVISION_VIEW.history;
-  $('#revision-pdf-tab').hidden = isFigure || isMarkdownDoc();
+  // a HWP or Word document's paragraphs are compared in one way: there is no form to choose
+  findElement($('#revision-controls'), '.revision-formats', HTMLElement).hidden = isParagraphDoc();
+  $('#revision-pdf-tab').hidden = isFigure || lacksComparisonPdf();
   $('#revision-overlay-tab').hidden = !isFigure;
   $('#revision-source-tab').hidden = !REVISION_VIEW.history;
   $('#revision-rendered-tab').hidden = !REVISION_VIEW.history || !isDrawnFromMarkdown();
@@ -26365,7 +26889,7 @@ function scrollOverlayTo(page) {
 }
 async function loadRevisionSource(id, seq, docKey) {
   const out = $('#revision-diff');
-  out.textContent = '소스 변경 내용을 읽는 중입니다.';
+  out.textContent = paragraphWords('소스 변경 내용을 읽는 중입니다.');
   $('#revision-file-row').hidden = true;
   const pinTarget = revisionPinFor(id),
     base = REVISION_VIEW.base,
@@ -26396,10 +26920,11 @@ async function loadRevisionSource(id, seq, docKey) {
       COMPARISON_SCOPE.partial = true;
       syncRevisionWhole();
     }
-    const cut = '\n\n' + translate('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.');
+    const cut = cutSentence();
     const whole = pinScope
       ? pinScope.diff + (pinScope.truncated ? cut : '')
       : (answer.diff ||
+          withoutWords(answer) ||
           translate(
             base
               ? '이 범위에서 표시할 원고 텍스트 변경이 없습니다.'
@@ -26424,8 +26949,8 @@ async function loadRevisionSource(id, seq, docKey) {
     if (revisionCurrent(seq, docKey, id)) {
       const why = isApiError(error) && error.data ? errText(error.data) : '';
       out.textContent = why
-        ? translateTemplate('소스 변경 내용을 읽지 못했습니다: {error}', { error: why })
-        : translate('소스 변경 내용을 읽지 못했습니다.');
+        ? translateTemplate(paragraphWords('소스 변경 내용을 읽지 못했습니다: {error}'), { error: why })
+        : translate(paragraphWords('소스 변경 내용을 읽지 못했습니다.'));
       // the last-seen range could not be compared: say why on its segment, and show the newest commit alone instead
       if (
         base &&
@@ -26447,7 +26972,8 @@ async function loadRevisionSource(id, seq, docKey) {
 }
 // A range's summary on the status line (its source diff): the two ends, the commits and files in it, the merge base
 // when the base was on another line, and a warning when the range is wide enough for its comparison PDF to fail (more
-// than 60 manuscript files, or a diff cut at the server's limit). answer: the /api/revision-diff answer with base.
+// than 60 manuscript files, or a diff cut at the server's limit; a HWP or Word document has no such PDF). answer: the
+// /api/revision-diff answer with base.
 function rangeSummary(answer) {
   const files = Array.isArray(answer.files) ? answer.files : [];
   let summary = translateTemplate('{base} → {head} · 커밋 {commits}개 · 파일 {files}개', {
@@ -26458,7 +26984,8 @@ function rangeSummary(answer) {
   });
   if (answer.merge_base)
     summary += ' · ' + translateTemplate('공통 조상 {mb}부터 비교', { mb: String(answer.merge_base).slice(0, 8) });
-  if (files.length > 60 || answer.truncated) summary += ' · ' + translate('범위가 넓어 비교 PDF가 실패할 수 있습니다');
+  if ((files.length > 60 || answer.truncated) && !isParagraphDoc())
+    summary += ' · ' + translate('범위가 넓어 비교 PDF가 실패할 수 있습니다');
   return summary;
 }
 // ------------------------------------------------ [변경 보기] (docs/handbook/viewer.md §변경 보기)
@@ -26557,6 +27084,15 @@ async function pickRevisionFor(
   }
   return { id: recent[0].id, via: 'latest' };
 }
+/** Bring a row of the diff to the middle of the view. A changed paragraph comes with its other version, from its top when
+ * the two do not fit. */
+function bringToChange(row) {
+  requestAnimationFrame(() => {
+    const pair = row.closest('.review-change-pair'),
+      tall = !!pair && pair.getBoundingClientRect().height > window.innerHeight / 2;
+    (pair || row).scrollIntoView({ block: tall ? 'start' : 'center' });
+  });
+}
 // A target without lines (a region pin's) marks none and neither hits nor comes near.
 function highlightPinLines(target) {
   if (target.past) {
@@ -26564,7 +27100,7 @@ function highlightPinLines(target) {
     drawPinGuide();
     if (REVISION_VIEW.scope?.mode === SCOPE_MODE.PIN) {
       const change = $('#revision-diff').querySelector('.rd-del, .rd-add');
-      if (change) requestAnimationFrame(() => change.scrollIntoView({ block: 'center' }));
+      if (change) bringToChange(change);
     }
     return;
   }
@@ -26577,11 +27113,13 @@ function highlightPinLines(target) {
   }
   // The pin's file is the one shown when the diff has it. Otherwise every row is another file's.
   const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file),
-    rows = fileIndex < 0 ? [] : $$('#revision-diff .rd-line:not(.rd-hunk)');
+    rows = fileIndex < 0 ? [] : $$('#revision-diff :is(.rd-line:not(.rd-hunk),.pd-line)'),
+    numberOf = (line) =>
+      +(line.getAttribute('data-n') ?? findElement(line, '.rd-no', HTMLElement).textContent);
   let first = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
-    const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
+    const lineNumber = numberOf(line);
     if (lineNumber >= firstLine && lineNumber <= lastLine) {
       line.classList.add('rd-pin');
       if (!first) first = line;
@@ -26593,7 +27131,7 @@ function highlightPinLines(target) {
   if (!first) {
     let bestDistance = Infinity;
     for (const line of rows) {
-      const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
+      const lineNumber = numberOf(line);
       if (!lineNumber) continue;
       const distance = Math.min(Math.abs(lineNumber - firstLine), Math.abs(lineNumber - lastLine));
       if (distance < bestDistance) {
@@ -26603,8 +27141,7 @@ function highlightPinLines(target) {
     }
   }
   drawPinGuide();
-  const top = first;
-  if (top) requestAnimationFrame(() => top.scrollIntoView({ block: 'center' }));
+  if (first) bringToChange(first);
 }
 // REVISION_VIEW.back remembers the manuscript document that opened [변경 보기], so [원고로] returns there.
 // [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from.
@@ -26612,6 +27149,35 @@ function returnToManuscript() {
   const back = takeReturnDocument();
   setViewMode(VIEW_MODE.MANUSCRIPT);
   if (back && back !== DOC && docInfo(back)) switchDoc(back);
+}
+/** Go from changed paragraph `number`, which reads `text`, to its place on the pages, whose boxes flash as an arrival's do. The
+ * manuscript may have changed since the commit, so the place counts only while that paragraph still reads the same, on
+ * the build on screen. Otherwise the view stays and says so. */
+async function showParagraphPlace(number, text) {
+  const { seq } = REVISION_VIEW,
+    doc = DOC,
+    file = documentTreePath() || META?.main || '';
+  const { data } = await api('GET /api/snippet', {
+    query: withDocQuery(
+      '?file=' + encodeURIComponent(file) + '&lo=' + number + '&hi=' + number + '&text=1&levels=1&boxes=1',
+      doc,
+    ),
+    what: '문단 자리 찾기',
+    expect: [400],
+  });
+  if (seq !== REVISION_VIEW.seq || doc !== DOC) return;
+  const known = !isRefusal(data) && data.text === text && data.boxes_build === META?.pages_build,
+    own = known && data.levels?.find((level) => level.lo === number && level.hi === number),
+    boxes = ((own && own.boxes) || []).filter(isPiece);
+  if (!boxes.length) {
+    lineNote('지금 원고의 쪽에서 이 문단의 자리를 찾지 못했습니다', NOTICE_KIND.INFO);
+    return;
+  }
+  setViewMode(VIEW_MODE.MANUSCRIPT);
+  requestAnimationFrame(() => {
+    placeAtDepth(boxes[0].page, boxes[0].frac[1], $('#left').clientHeight / 4);
+    flashPairBoxes(boxes);
+  });
 }
 /** Open the diff for the selected close, even if another list arrives while switching to the pin's document. */
 async function showChange(id) {
@@ -29902,7 +30468,7 @@ function drawSuggest(
   elements.tg.setAttribute('aria-checked', String(draft.on));
   elements.why.hidden = shown;
   if (!shown && off) {
-    const why = SUGGEST_WHY[off]?.map(paragraphWords);
+    const why = SUGGEST_WHY[off]?.map((text) => paragraphWords(text));
     elements.why.textContent = translate(why[0]);
     elements.why.dataset.tip = why[1];
   }
@@ -33988,8 +34554,9 @@ async function inlineCommit(shown, doc) {
     : null;
 }
 
-/** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */
-function inlineEdits(answer, commit, pinId) {
+/** The patch of pin pinId's own edits in `commit`. A pin can own only part of the commit. Never substitute an unrelated
+ * or incomplete commit for its edits: null. */
+function inlinePatch(answer, commit, pinId) {
   const scope = answer.scope;
   if (
     answer.id !== commit ||
@@ -34003,11 +34570,17 @@ function inlineEdits(answer, commit, pinId) {
     scope.mode === SCOPE_MODE.PIN ? scope : scope.mode === SCOPE_MODE.COMMIT && scope.other === 0 ? answer : null;
   // Large comparisons keep their dedicated view. Do not show a partial edit in the small confirmation card.
   if (!patch || patch.truncated !== false || !patch.diff || patch.diff.length > 16384) return null;
-  return inlinePairs(patch.diff, scope.hunks);
+  return { diff: patch.diff, hunks: scope.hunks, inferred: scope.source === SCOPE_SOURCE.INFERRED };
+}
+/** Pin pinId's own edits in `commit` as passages before and after, or null when they cannot be told (inlinePatch). */
+function inlineEdits(answer, commit, pinId) {
+  const patch = inlinePatch(answer, commit, pinId);
+  return patch && inlinePairs(patch.diff, patch.hunks);
 }
 
-// A reading jump and the inline preview use the same commit and pin-scope checks.
-async function readPinEdit(pin, current) {
+/** The commit of the pin's close and the server's answer about the pin's part of it; null when no commit can be named or
+ * the reader has gone on. */
+async function readPinDiff(pin, current) {
   const doc = pdoc(pin);
   const commit = await inlineCommit(reviewClose(pin), doc);
   if (!current() || !commit) return null;
@@ -34016,9 +34589,28 @@ async function readPinEdit(pin, current) {
     silent: true,
     wait: 5000,
   });
-  if (!current()) return null;
-  const edits = inlineEdits(data, commit, pin.id);
-  return edits && { edits, inferred: data.scope?.source === SCOPE_SOURCE.INFERRED };
+  return current() ? { data, commit } : null;
+}
+// A reading jump and the inline preview use the same commit and pin-scope checks.
+async function readPinEdit(pin, current) {
+  const found = await readPinDiff(pin, current),
+    edits = found && inlineEdits(found.data, found.commit, pin.id);
+  return edits && { edits, inferred: found.data.scope?.source === SCOPE_SOURCE.INFERRED };
+}
+/** What a card shows of the pin's change; null when it cannot be told. A HWP or Word document's is drawn as the changes
+ * view draws it, a paragraph at a time, or says why there are no words to compare. */
+function cardChange(answer, commit, pin) {
+  const patch = inlinePatch(answer, commit, pin.id);
+  if (!numbersParagraphs(docKindOf(pdoc(pin)))) {
+    const edits = patch && inlinePairs(patch.diff, patch.hunks);
+    return edits && inlinePassages(edits, patch.inferred);
+  }
+  const why = withoutWords(answer);
+  if (why) return html`<div role="status">${why}</div>`;
+  return (
+    patch &&
+    html`${patch.inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${renderParagraphDiff(patch.diff, { neighbours: false })}`
+  );
 }
 
 /** Never start a comparison build or change the reading position. Replacing the loading node (e.g. switching
@@ -34028,7 +34620,7 @@ async function showInlineChange(container, pin) {
     doc = pdoc(pin);
   const status = document.createElement('span');
   status.setAttribute('role', 'status');
-  status.textContent = translate('소스 변경 내용을 읽는 중입니다.');
+  status.textContent = translate(paragraphWords('소스 변경 내용을 읽는 중입니다.', docKindOf(doc)));
   container.replaceChildren(status);
   function current() {
     const active = findAnyPin(shown.id);
@@ -34042,8 +34634,8 @@ async function showInlineChange(container, pin) {
   }
   let preview;
   try {
-    const change = await readPinEdit(pin, () => !!current());
-    if (change) preview = inlinePassages(change.edits, change.inferred);
+    const found = await readPinDiff(pin, () => !!current());
+    preview = found && cardChange(found.data, found.commit, pin);
   } catch {
     // The document may not have accessible history. Keep the regular comparison action available.
   }
@@ -51448,202 +52040,6 @@ async function applyRepick() {
   }
 }
 
-// ------------------------------------------------ The column a person reads on the main pane's pages
-// Where across a page of the main pane the person last pointed: the mouse's last move over a page, the last tap of a
-// finger or pen on one, or the element on one that last took the focus. The reading point a translation-pair switch
-// asks the pair place of stands at that x (pdf/view-pair-place.ts pairReadingPoint), so on a page set in two columns
-// it stands in the column being read rather than always in the left one. Kept as a fraction of the page's width, so it
-// holds across zoom, pages and documents; the side pane's pages do not count.
-
-// How far a finger or pen may travel between its press and its lift for the press to count as a tap (px): a longer
-// travel is a drag, which says nothing about where the person reads.
-const TAP_TRAVEL = 10;
-
-// The last x pointed at across a main-pane page, as a fraction of that page's width; null until one is.
-let POINTED_X = null;
-// The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down. Only the
-// primary pointer of its type presses: a second finger joining (not primary) is a pinch, which pdf/input-zoom.ts zooms
-// itself so the browser cancels nothing, and it ends the press - no finger of a pinch is a tap. Each new primary press
-// replaces the last, so a lift the page never heard of leaves nothing behind. A pen is the primary pointer of its own
-// type: its tap counts while a finger rests on the screen.
-let PRESSED = null;
-
-// The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
-function mainPage(element) {
-  return element ? findClosest(element, '#doc .pg', HTMLElement) : null;
-}
-// Keeps clientX across page as the pointed x, when the page has a width and the x lies within it.
-function keepPointed(page, clientX) {
-  const rect = page.getBoundingClientRect();
-  if (rect.width <= 0 || clientX < rect.left || clientX > rect.right) return;
-  POINTED_X = (clientX - rect.left) / rect.width;
-}
-// The pointed x (a fraction of a page's width), or null while nothing on the main pane's pages was pointed at.
-function pointedX() {
-  return POINTED_X;
-}
-// Listens for the mouse's moves, the taps and the focus on the main pane's pages (once, at boot).
-function watchPairPointer() {
-  document.addEventListener(
-    'pointermove',
-    (event) => {
-      if (event.pointerType !== 'mouse') return;
-      const page = mainPage(eventElement(event));
-      if (page) keepPointed(page, event.clientX);
-    },
-    { passive: true },
-  );
-  document.addEventListener(
-    'pointerdown',
-    (event) => {
-      if (event.pointerType === 'mouse') return;
-      PRESSED =
-        event.isPrimary && mainPage(eventElement(event))
-          ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
-          : null;
-    },
-    { capture: true, passive: true },
-  );
-  document.addEventListener(
-    'pointerup',
-    (event) => {
-      const pressed = PRESSED;
-      if (!pressed || pressed.pointer !== event.pointerId) return;
-      PRESSED = null;
-      if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > TAP_TRAVEL) return;
-      const page = mainPage(eventElement(event));
-      if (page) keepPointed(page, event.clientX);
-    },
-    { capture: true, passive: true },
-  );
-  // The browser taking the gesture over (a scroll or a pinch) cancels the press: it was no tap.
-  document.addEventListener(
-    'pointercancel',
-    (event) => {
-      if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
-    },
-    { capture: true, passive: true },
-  );
-  document.addEventListener('focusin', (event) => {
-    const target = eventElement(event),
-      page = mainPage(target);
-    if (!target || !page) return;
-    const rect = target.getBoundingClientRect();
-    if (rect.width > 0 || rect.height > 0) keepPointed(page, (rect.left + rect.right) / 2);
-  });
-}
-
-// ------------------------------------------------ The translation pair's place on the pages
-// What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
-// pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
-// flash on the answer's boxes as the pages arrive.
-// How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
-const PAIR_FLASH_MS = 1200;
-
-// The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
-// down.
-function readingHeight(area) {
-  return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
-}
-// How far under the PDF pane's top the reading point stands (px).
-function pairReadingDepth() {
-  return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
-}
-// The reading point: PAIR_TIMING.pointDepth of the free PDF area's height (popoverFreeArea) down, on the page under the
-// area's middle at that height, read there. Across that page it stands where the person last pointed on the main
-// pane's pages (pdf/input-pair-point.ts pointedX: a mouse move, a tap, the focus) - the column being read, on a page
-// set in two columns - while that x lies within the free area; at the area's middle otherwise (nothing pointed at yet,
-// or the place pointed at is scrolled or zoomed out of view); a point across it where pointed carries the middle too,
-// to ask when that column has no text there (documents/api-pair.ts askPlaceAtPoint). Null when no page is under the
-// point, or no build is on screen (the document is drawn from its source or has never built), or the pages are not
-// laid out (the changes view hides the PDF area: every box is empty).
-function pairReadingPoint() {
-  if (!META || !META.pages_build) return null;
-  const area = popoverFreeArea(),
-    middle = (area.left + area.right) / 2,
-    y = readingHeight(area),
-    pointed = pointedX();
-  for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
-    const rect = pageElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    if (middle < rect.left || middle > rect.right || y < rect.top || y > rect.bottom) continue;
-    const across = pointed === null ? middle : rect.left + pointed * rect.width,
-      x = across >= area.left && across <= area.right ? across : middle,
-      point = {
-        page: Number(pageElement.dataset.page),
-        x: (x - rect.left) / rect.width,
-        y: (y - rect.top) / rect.height,
-        depth: y - $('#left').getBoundingClientRect().top,
-        pageHeight: rect.height,
-      };
-    if (x !== middle) point.middle = (middle - rect.left) / rect.width;
-    return point;
-  }
-  return null;
-}
-// #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
-// scroll.
-function depthScrollTop(pageBox, y, depth) {
-  const pdfArea = $('#left'),
-    rect = pageBox.getBoundingClientRect(),
-    want = pdfArea.getBoundingClientRect().top + depth;
-  return Math.max(
-    0,
-    Math.min(
-      pdfArea.scrollHeight - pdfArea.clientHeight,
-      Math.round(pdfArea.scrollTop + rect.top + y * rect.height - want),
-    ),
-  );
-}
-// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
-// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
-// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
-// ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
-function placeAtDepth(page, y, depth, instant) {
-  const pageBox = document.getElementById('p' + page);
-  if (!pageBox) return;
-  if (instant) {
-    endJumpForScroll();
-    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
-    return;
-  }
-  glideTo(depthScrollTop(pageBox, y, depth));
-  arrivalWatch(() => {
-    const currentBox = document.getElementById('p' + page);
-    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
-  });
-}
-// Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
-function clearPairFlash() {
-  document.removeEventListener('pointerdown', clearPairFlash, true);
-  for (const box of findAll(document, '.sel[data-pair-flash]', HTMLElement)) box.remove();
-}
-// The main pane's box of page `page`, or null while it is not drawn.
-function mainPageBox(page) {
-  return document.getElementById('p' + page);
-}
-// Flashes a box over each piece on its page box (pageBox: the main pane's, or the side pane's for split/flow-pair.ts),
-// as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts showElementBox), marked data-pair-flash. The
-// boxes are no selection: the selection is the composer's own box (COMPOSE.box), which these never become. They go when
-// the flash ends and at the next press, whichever comes first; a flash replaces the one before it, in either pane.
-function flashPairBoxes(boxes, pageBox = mainPageBox) {
-  clearPairFlash();
-  let drawn = 0;
-  for (const piece of boxes) {
-    const pageElement = pageBox(piece.page);
-    if (!pageElement) continue;
-    drawn += 1;
-    const box = newBox(pageElement);
-    box.dataset.pairFlash = '';
-    boxOnFrac(box, piece.frac);
-    void box.offsetWidth;
-    box.classList.add('flash');
-    box.addEventListener('animationend', () => box.remove(), { once: true });
-    if (!box.getAnimations().length) setTimeout(() => box.remove(), PAIR_FLASH_MS);
-  }
-  if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
-}
-
 // ------------------------------------------------ Side by side: reading its document
 // The side pane reads its document with the paths the main pane reads one with (docs/handbook/api.md): GET /api/meta
 // for a PDF document's pages, GET /api/source for a Markdown or text document's lines. Nothing is said when a read
@@ -53977,6 +54373,12 @@ document.addEventListener('click', (event) => {
       break;
     case 'rev-back':
       returnToManuscript();
+      break;
+    case 'paragraph-place':
+      void showParagraphPlace(
+        Number(control.dataset.n),
+        control.closest('.pd-line')?.querySelector('.pd-text')?.textContent || '',
+      );
       break;
     case 'outline':
       toggleOutline();

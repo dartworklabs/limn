@@ -825,12 +825,28 @@ interface RangeFile {
   del: number | null;
 }
 
+// Why one version of a HWP or Word document has no paragraphs to compare, with the two sizes of a file past the limit.
+interface UnreadSide {
+  reason: string;
+  bytes?: number;
+  limit?: number;
+}
+// The versions that could not be read, each named only when it is one of them.
+interface UnreadSides {
+  old?: UnreadSide;
+  new?: UnreadSide;
+}
+
 // GET /api/revision-diff: a commit's unified diff and whether it was cut; with ?pin= the pin's scope; with ?base= the
-// range's old side, the merge base when that was used, how many commits the range holds and which, and its files.
+// range's old side, the merge base when that was used, how many commits the range holds and which, and its files. A HWP
+// or Word document whose diff is empty says why: only what its paragraphs do not hold changed (format_only), or the
+// versions that could not be read (unread).
 interface RevisionDiff {
   id: string;
   diff: string;
   truncated: boolean;
+  format_only?: boolean;
+  unread?: UnreadSides;
   scope?: RevisionPinScope | RevisionCommitScope;
   base?: string;
   merge_base?: string;

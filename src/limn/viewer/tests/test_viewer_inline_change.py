@@ -117,6 +117,7 @@ class InlineChange(unittest.TestCase):
             ]));
             """,
             "inlinePairs",
+            "inlinePatch",
             "inlineEdits",
         )
         expected = [{"before": "previous", "after": "next"}, {"before": "-- literal", "after": "++ literal"}]
@@ -137,6 +138,7 @@ class InlineChange(unittest.TestCase):
             console.log(JSON.stringify(refused.every(data => inlineEdits({...answer,...data}, "expected", 7) === null)));
             """,
             "inlinePairs",
+            "inlinePatch",
             "inlineEdits",
         )
         self.assertTrue(result)

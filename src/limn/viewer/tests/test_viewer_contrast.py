@@ -80,6 +80,15 @@ GROUPED_OUTLINE = """() => {window.keptOutline = OUTLINE_ENTRIES;
   OUTLINE_ENTRIES = [{title: 'Group A', page: 1, depth: 0, up: -1, frac: 0, number: ''}, {title: 'Results', page: 1, depth: 1, up: 0, frac: 0.2, number: ''},
     {title: 'Group B', page: 2, depth: 0, up: -1, frac: 0, number: ''}, {title: 'Results', page: 2, depth: 1, up: 2, frac: 0.2, number: ''}];
   renderOutline();}"""
+# The changes of a HWP or Word document, drawn by the viewer's own code in the changes view of the document that is open: the
+# sentence of a change of the file mode, an edit between two neighbours, one put in, and empty ones taken out. No
+# document of the walk is of these kinds, whose pages need Docker.
+PARAGRAPH_CHANGES = r"""() => {const box = document.querySelector('#revision-diff');
+  const patch = ['diff --git a/a.docx b/a.docx', 'old mode 100644', 'new mode 100755', '--- a/a.docx', '+++ b/a.docx',
+    '@@ -1,5 +1,4 @@', ' The heading above', '-The words before the edit', '+The words after the edit', '+A paragraph put in',
+    '-', '-', ' The paragraph below', ''];
+  box.classList.add('pd');
+  setHtml(box, renderParagraphDiff(patch.join('\n'), {neighbours: true, pin: {lo: 2, hi: 2}, reachable: true}));}"""
 OWN_OUTLINE = "() => {OUTLINE_ENTRIES = window.keptOutline; renderOutline();}"
 
 
@@ -1035,8 +1044,8 @@ class ContrastWalk(BrowserBase):
 
     def scene_changes(self):
         """The changes view: its commit list with the painted range, each commit row hovered; the source diff's added and
-        removed rows; the review pin's diff, its range highlighted on an unchanged line, and its comparison with the
-        [커밋 전체 비교] toggle off."""
+        removed rows; the paragraphs of a HWP or Word document in its place (PARAGRAPH_CHANGES); the review pin's diff, its
+        range highlighted on an unchanged line, and its comparison with the [커밋 전체 비교] toggle off."""
         page = self.open(2, **DEVICES[self.device])
         if page.locator("#view-revisions").is_visible():
             page.click("#view-revisions")
@@ -1055,6 +1064,11 @@ class ContrastWalk(BrowserBase):
         page.wait_for_selector("#revision-diff .rd-add")
         settle(page)
         self.look(page, "source diff", "#revision-view")
+        page.evaluate(PARAGRAPH_CHANGES)
+        page.wait_for_selector("#revision-diff.pd .pd-note")
+        page.wait_for_selector("#revision-diff.pd .pd-same")
+        settle(page)
+        self.look(page, "changed paragraphs", "#revision-view")
         page.evaluate("id=>showChange(id)", self.review)
         page.wait_for_selector("#revision-diff .rd-pin.rd-context")
         settle(page)

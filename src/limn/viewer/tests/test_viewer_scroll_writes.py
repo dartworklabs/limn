@@ -97,7 +97,7 @@ OTHERS = {
     ("pins/flow-done-read.ts", "setDoneReading"): 1,
     ("revisions/input.ts", "mountRevisionPdf"): 1,
     ("revisions/input.ts", "restoreRevisionAnchor"): 2,
-    ("revisions/flow.ts", "highlightPinLines"): 2,
+    ("revisions/flow.ts", "bringToChange"): 1,
     ("revisions/flow.ts", "toggleRevisionCommits"): 1,
     ("revisions/flow.ts", "scrollOverlayTo"): 1,
     ("verdict/view-panel.ts", "revealFocused"): 2,

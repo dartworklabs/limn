@@ -1,4 +1,4 @@
-"""A HWP or Word document in the viewer: paragraphs where other manuscripts say lines, and no changes view.
+"""A HWP or Word document in the viewer: paragraphs where other manuscripts say lines, and the changes of its paragraphs.
 
 The page is a blank one and the drag's answer is given, so no drawing tool is needed; the file and the server are real.
 
@@ -56,10 +56,11 @@ class ParagraphDocument(BrowserBase):
                 self.assertIn(says, text)
                 self.assertNotIn(never, text)
 
-    def test_the_changes_view_is_hidden_and_comes_back_with_the_latex_document(self):
-        """latexdiff compares LaTeX only."""
+    def test_the_changes_view_says_what_a_text_document_says_outside_git(self):
+        """The tab is there, and a folder without a history is told in one sentence."""
         page = self.view("보고서.hwpx")
-        self.assertFalse(page.is_visible("#view-revisions"))
-        page.click("#doc-links [data-doc=ms]")
-        page.wait_for_function("DOC==='ms'")
-        self.assertTrue(page.is_visible("#view-revisions"))
+        page.click("#view-revisions")
+        page.wait_for_function(
+            "document.querySelector('#revision-list').innerText.includes('Git 변경사항을 볼 수 없습니다')"
+        )
+        self.assertEqual(page.locator("#revision-commits .rc-row").count(), 0)

@@ -1,7 +1,7 @@
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translate } from '../platform/i18n.ts';
 import { html, type Html } from '../platform/markup.ts';
-import { commonSubsequence } from '../revisions/view-rendered-compare.ts';
+import { commonSubsequence } from '../revisions/rules-sequence.ts';
 import type { InlineEdit } from './rules-inline-change.ts';
 
 /** Keep intervening punctuation and space, and mark one run per change instead of wrapping every word. */
