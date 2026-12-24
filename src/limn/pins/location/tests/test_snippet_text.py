@@ -6,6 +6,7 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_snippet_text.py
 """
 
 import json
+import os
 
 from limn.pins.editing.values import SUGGEST_LINES_MAX
 
@@ -40,14 +41,24 @@ class SnippetText(Base):
         self.assertEqual(self.snippet("file=long.tex&lo=6&hi=8&text=1")["text"], "line 6\nline 7\nline 8")
 
     def test_every_other_field_is_as_without_text(self):
-        """With and without text=1 (and with levels=1) the answers differ only by the trailing text field."""
+        """With and without text=1 (and with levels=1) the answers differ only by the text field, which comes after
+        every field but the file version."""
         for extra in ("", "&levels=1"):
             with self.subTest(extra=extra):
                 plain = self.snippet("file=main.tex&lo=4&hi=5" + extra)
                 with_text = self.snippet("file=main.tex&lo=4&hi=5&text=1" + extra)
-                self.assertEqual(list(with_text)[-1], "text")
+                self.assertEqual(list(with_text)[-2:], ["text", "src_mtime"])
                 self.assertEqual({k: v for k, v in with_text.items() if k != "text"}, plain)
                 self.assertNotIn("text", plain)
+
+    def test_the_last_field_is_the_version_the_lines_were_counted_in(self):
+        """src_mtime is the file's mtime, the last key whatever else was asked for, and moves with an edit."""
+        for extra in ("", "&levels=1", "&levels=1&text=1&boxes=1"):
+            with self.subTest(extra=extra):
+                got = self.snippet("file=long.tex&lo=4&hi=5" + extra)
+                self.assertEqual((list(got)[-1], got["src_mtime"]), ("src_mtime", self.long.stat().st_mtime))
+        os.utime(self.long, (1_000_000.5, 1_000_000.5))
+        self.assertEqual(self.snippet("file=long.tex&lo=4&hi=5")["src_mtime"], 1_000_000.5)
 
     def test_text_is_given_up_to_eighty_lines_only(self):
         """80 lines carry text; 81 do not, and the rest of the answer is unchanged; text=0 never does."""

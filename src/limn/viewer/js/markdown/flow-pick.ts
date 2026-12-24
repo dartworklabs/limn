@@ -32,7 +32,7 @@ import { LAST_POINTER } from '../platform/tooltip.ts';
 
 // The line view offers the chosen lines alone (lineView): a pick of this document whose ladder came from the drawn
 // document (a draft kept from before the parser failed) keeps its lines but takes the ladder a pick there gives - those
-// lines, as lines.
+// lines, as lines. Lines counted in another version of the source than the one on screen keep their own text too.
 function relevelForLineView() {
   const selection = COMPOSE.current;
   if (
@@ -53,7 +53,10 @@ function relevelForLineView() {
   )
     return;
   const range = { lo: selection.lo, hi: selection.hi };
+  const text = selection.snippet,
+    replaced = selection.src_mtime !== undefined && selection.src_mtime !== MARKDOWN_VIEW.drawn;
   selection.levels = markdownLevels(range, null, null);
+  if (replaced) for (const rung of selection.levels) rung.snippet = text || '';
   selection.raw_lo = range.lo;
   selection.raw_hi = range.hi;
   selection.default_level = 'raw';
@@ -97,6 +100,7 @@ function pickLines(
     n_lines: MARKDOWN_VIEW.lines.length,
     quote: quoted,
     overlaps: [],
+    src_mtime: MARKDOWN_VIEW.drawn ?? undefined, // the version whose lines are on screen
   };
   if (passage) rememberPassage(selection, passage);
   if (REPICK) {

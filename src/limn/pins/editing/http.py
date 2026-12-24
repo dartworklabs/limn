@@ -5,15 +5,15 @@ from dataclasses import dataclass, replace
 from typing import Any, NoReturn, TypeAlias
 
 from limn.pins.editing import input as editing_input
+from limn.pins.editing.moved_rules import AddOutcome, EditOutcome, MovedPin
 from limn.pins.editing.rules import (
-    AddRefusal,
     ClosedPinReshaped,
     EditBaseChanged,
-    EditRefusal,
     NoteTooLong,
     PinOutsideTree,
     PinReplayed,
     RangeOutsideFile,
+    SourceChanged,
     StaleEdit,
     SuggestBaseChanged,
     SuggestNoop,
@@ -30,7 +30,7 @@ from limn.pins.editing.rules import (
     VerdictUnsupported,
 )
 from limn.pins.editing.service import EditTarget, PinEditing
-from limn.pins.model import DonePin, OpenPin, PinNotFound, Record, ReviewPin
+from limn.pins.model import DonePin, LineSpan, OpenPin, PinNotFound, Record, ReviewPin
 from limn.runtime.documents import Doc
 from limn.security.access import PostAuthority
 from limn.web.answers import accepted
@@ -44,6 +44,9 @@ Body: TypeAlias = dict[str, object]
 SUGGEST_BASE_CHANGED = (
     "제안 수정의 base 가 지금 원문과 다릅니다 — 그사이 그 줄들이 바뀌었습니다. current 의 지금 글을 보고 다시 쓰세요."
 )
+# The 409 of a line place counted in another version of its file (src_mtime) whose text is not in the file now, or whose
+# version the server does not have: nothing was saved, and the place has to be picked again.
+SOURCE_CHANGED = "원고가 바뀌어 고른 글을 찾지 못했습니다 — 자리를 다시 골라 주세요"
 # The refusals of a new pin's verdict (docs/superpowers/specs/2026-10-26-verdict-pins.md §HTTP API): agent contract
 # strings, never reworded.
 VERDICT_HUMAN = "판정은 사람이 정합니다 — 에이전트는 판정 핀을 만들지 않습니다."
@@ -108,16 +111,26 @@ def edit(app: EditingRequests, pid: int, actor: PostAuthority, body: dict[str, A
     return edit_answer(result, app.public)
 
 
-def add_answer(result: OpenPin | PinReplayed | AddRefusal) -> Body:
-    """POST /api/pin: the new pin's id - or, when its idempotency key is already held, that pin's id with
-    `replay: true` - or the refusal of its suggested edit - 400 for the suggestion's own rules (suggest_refused), 409
-    suggest_base_changed with `current` when its lines no longer read as its base - or of its verdict
-    (verdict_refused)."""
+def moved_lines(lines: LineSpan) -> Body:
+    """The lines a pin was written on, for a place counted in another version of its file: {"lo", "hi"}."""
+    return {"lo": lines.lo, "hi": lines.hi}
+
+
+def add_answer(result: AddOutcome) -> Body:
+    """POST /api/pin: the new pin's id - with `moved`, the lines it was written on, when its place was counted in
+    another version of the file - or, when its idempotency key is already held, that pin's id with `replay: true` -
+    or 409 source_changed when the text its lines were counted on cannot be found, or the refusal of its suggested
+    edit - 400 for the suggestion's own rules (suggest_refused), 409 suggest_base_changed with `current` when its lines
+    no longer read as its base - or of its verdict (verdict_refused)."""
     match result:
         case OpenPin(core=core):
             return {"id": core.id}
+        case MovedPin(pin=OpenPin(core=core) | ReviewPin(core=core) | DonePin(core=core), lines=lines):
+            return {"id": core.id, "moved": moved_lines(lines)}
         case PinReplayed(pid=pid):
             return {"id": pid, "replay": True}
+        case SourceChanged():
+            raise HTTPError(409, SOURCE_CHANGED, reason="source_changed")
         case SuggestBaseChanged(current=current):
             raise HTTPError(409, SUGGEST_BASE_CHANGED, reason="suggest_base_changed", current=current)
         case SuggestUnsupported() | SuggestRangeTooLong() | SuggestTextTooLong() | SuggestNoop():
@@ -167,13 +180,17 @@ def suggest_refused(result: SuggestRefusal) -> NoReturn:
             raise HTTPError(400, "suggest.text 가 base 와 같습니다 — 바꿀 글이 없습니다.", reason="suggest_noop")
 
 
-def edit_answer(
-    result: OpenPin | ReviewPin | DonePin | EditRefusal | PinNotFound, show: Callable[[Record], object]
-) -> Body:
-    """POST /api/pins/{id}/edit for every outcome, preserving the contract's statuses and bodies."""
+def edit_answer(result: EditOutcome, show: Callable[[Record], object]) -> Body:
+    """POST /api/pins/{id}/edit for every outcome, preserving the contract's statuses and bodies. An accepted edit
+    whose loc was counted in another version of the file adds `moved`, the lines the pin was written on; one whose
+    text cannot be found is 409 source_changed, without a `pin`: the pin itself did not change."""
     match result:
         case OpenPin(record=record) | ReviewPin(record=record) | DonePin(record=record):
             return {"ok": True, "pin": show(record)}
+        case MovedPin(pin=OpenPin(record=record) | ReviewPin(record=record) | DonePin(record=record), lines=lines):
+            return {"ok": True, "pin": show(record), "moved": moved_lines(lines)}
+        case SourceChanged():
+            raise HTTPError(409, SOURCE_CHANGED, reason="source_changed")
         case PinNotFound(pid=pid):
             raise HTTPError(404, "핀 #%d 이 없습니다." % pid, reason="pin_not_found")
         case VerdictFixed():

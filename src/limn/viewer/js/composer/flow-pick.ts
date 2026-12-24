@@ -50,7 +50,9 @@ import { banner, bannerCompare, bannerRepick } from './flow-repick-banner.ts';
 async function pick(region: PickDrag, downhill?: boolean) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
-  endTopic(NOTICE_TOPIC.PICK); // the first-visit hint on how to pick has been done
+  // The first-visit hint on how to pick has been done, and a refused save's message to pick again. A re-place leaves
+  // both: the composer's selection is still the one that could not be saved.
+  if (!repick) endTopic(NOTICE_TOPIC.PICK);
   // When a new selection (not a re-place) starts, the previous COMPOSE.current is cleared at once, so a [핀 저장] while
   // the pick runs never saves the stale COMPOSE.current - the old place - and instead goes through the
   // COMPOSE.pendingSave queue (docs/handbook/viewer.md §패널 정리) to save the place just chosen.

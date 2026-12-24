@@ -126,6 +126,10 @@ class LinePlace:
     without (the browser draws it from its source) needs no page and may hold none of page, frac and pdf_build
     (PAGE_FIELDS). The record snapshot cannot be changed through the caller's dict or the fields property after
     construction.
+
+    counted_in is the version of the file, by its mtime, that lo, hi, raw_lo and raw_hi were counted in; None when the
+    request did not say, and the numbers are then taken as they are. It says how to read the place and is no part of
+    it: the record never holds it.
     """
 
     _items: tuple[tuple[str, object], ...]
@@ -134,8 +138,11 @@ class LinePlace:
     lo: int
     hi: int
     pages: bool
+    counted_in: float | None
 
-    def __init__(self, fields: Record, named: frozenset[str], pages: bool = True) -> None:
+    def __init__(
+        self, fields: Record, named: frozenset[str], pages: bool = True, *, counted_in: float | None = None
+    ) -> None:
         """Keep the field order and reject a place that would fail the service's required field reads (a via outside
         mapping.VIAS or a scope outside edit.SCOPES included), or a page field on a document without pages."""
         if not isinstance(fields, dict):
@@ -146,6 +153,8 @@ class LinePlace:
             raise ValueError("a named frac requires replacement coordinates")
         if not isinstance(pages, bool):
             raise ValueError("line place pages must be true or false")
+        if counted_in is not None and not is_finite_num(counted_in):
+            raise ValueError("line place counted_in must be a finite number")
         if not pages and fields.keys() & set(PAGE_FIELDS):
             raise ValueError("a line place on a document without pages has no page, frac or pdf_build")
         file, name, lo, hi, page = (fields.get(key) for key in ("file", "name", "lo", "hi", "page"))
@@ -191,6 +200,7 @@ class LinePlace:
         object.__setattr__(self, "lo", lo)
         object.__setattr__(self, "hi", hi)
         object.__setattr__(self, "pages", pages)
+        object.__setattr__(self, "counted_in", counted_in)
 
     @property
     def fields(self) -> Record:
@@ -459,6 +469,14 @@ class SuggestBaseChanged:
 
 
 @dataclass(frozen=True)
+class SourceChanged:
+    """The lines a request points at were counted in a version of the file (LinePlace.counted_in) whose text cannot be
+    found in the file now: it was rewritten or removed, or the server no longer has that version to compare with - it
+    was restarted, or that version is too many edits back. Saving the numbers as they are would point the pin at other
+    text, so nothing is written."""
+
+
+@dataclass(frozen=True)
 class NonStringVerdict:
     """A POST /api/pin body's verdict that is not a string (a JSON null is no verdict at all). It names no word, so it
     is refused as verdict_unknown in its turn (decide_new_verdict), after the checks that come before that one."""
@@ -517,9 +535,9 @@ class EditBaseChanged:
 
 # A suggestion's own refusals, before its base is compared with the file: the pin cannot take one, or it breaks a limit.
 SuggestRefusal: TypeAlias = SuggestUnsupported | SuggestRangeTooLong | SuggestTextTooLong | SuggestNoop
-# Why POST /api/pin is refused although its body parsed: its suggestion or its verdict is (the location and fields
-# parsed already).
-AddRefusal: TypeAlias = SuggestRefusal | SuggestBaseChanged | VerdictRefusal
+# Why POST /api/pin is refused although its body parsed: the text its lines were counted on is gone, or its suggestion
+# or its verdict is refused.
+AddRefusal: TypeAlias = SourceChanged | SuggestRefusal | SuggestBaseChanged | VerdictRefusal
 
 
 @dataclass(frozen=True)
@@ -536,6 +554,7 @@ EditRefusal: TypeAlias = (
     | ClosedPinReshaped
     | StaleEdit
     | NoteTooLong
+    | SourceChanged
     | PinOutsideTree
     | RangeOutsideFile
     | SuggestRefusal
@@ -623,6 +642,7 @@ def decide_edit(
     suggest_facts: SuggestFacts | None = None,
     *,
     pages: bool = True,
+    source_changed: SourceChanged | None = None,
 ) -> PinEdited | EditRefusal:
     """What an edit does to this pin, or why it is refused - checked in this order, before anything changes.
 
@@ -632,7 +652,9 @@ def decide_edit(
     is sent only for a pin that carried a verdict when the request was read, and a verdict never leaves a pin; were
     this pin to have none, it is not the pin the request was read against: StaleEdit. Then a closed pin refuses a reshaping edit and any suggestion
     change; a base_rev other than the pin's rev is stale; a note_append is merged under the note (or under the note this request replaces it with)
-    after a "(추가 HH:MM)" stamp - clock is HH:MM - and refused if the result exceeds note_max. A lo/hi edit needs line_count, the line count
+    after a "(추가 HH:MM)" stamp - clock is HH:MM - and refused if the result exceeds note_max. Then source_changed,
+    the shell's answer that a re-placement's lines cannot be found in the file now, refuses the edit: a pin somebody
+    closed or changed is answered as that first, since the editor must load it again either way. A lo/hi edit needs line_count, the line count
     of the pin's file (None when the file is outside the manuscript tree), and a pin placed on lines (core.place a
     LineSpan): the range must lie in 1..max(line_count, 1). The range counts as changed when it differs from the
     stored one or the pin had lost its place (core.stale). Last, a suggestion the edit sets needs suggest_facts (the
@@ -661,6 +683,8 @@ def decide_edit(
         note = base + ("\n" if base else "") + "(추가 %s) " % clock + request.note_append
         if len(note) > note_max:
             return NoteTooLong(len(note), note_max)
+    if source_changed is not None:
+        return source_changed
     lines, changed = None, isinstance(place, LinePlace)
     if request.sets_lines():
         span = pin.core.place
