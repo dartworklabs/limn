@@ -61,7 +61,9 @@ mkdir -p "$T/bin"
 # systemctl: logs each call. is-active reports inactive unless the unit is in STUB_ACTIVE (or is "failed" because it was
 # in STUB_DIES_ON_RESTART when restarted); restart fails for the units in STUB_RESTART_FAIL. The unit is the last argument.
 # With STUB_TAKEN_AT_START set, start finds the sockets of that file on the machine: another server got there first. With
-# STUB_DISABLE_FAILS set, disable fails, as it does also when no unit file is installed.
+# STUB_DISABLE_FAILS set, disable fails, as it does also when no unit file is installed. With STUB_STOPS set, a unit that is told
+# to stop is inactive from then on. STUB_STATE_NAME is the state of the units in STUB_ACTIVE when it is not active, and
+# STUB_ENABLED names the units that start at login.
 mkdir -p "$T/stub-state"
 cat > "$T/bin/systemctl" << 'STUB'
 #!/usr/bin/env bash
@@ -70,10 +72,17 @@ for u; do :; done
 case " $* " in
     *" is-active "*)
         [[ -e "$STUB_STATE/dead.$u" ]] && { echo failed; exit 3; }
-        for x in $STUB_ACTIVE; do [[ "$x" == "$u" ]] && { echo active; exit 0; }; done
+        [[ -e "$STUB_STATE/stopped.$u" ]] && { echo inactive; exit 3; }
+        for x in $STUB_ACTIVE; do [[ "$x" == "$u" ]] && { echo "${STUB_STATE_NAME:-active}"; exit 0; }; done
         echo inactive
         exit 3
         ;;
+    *" is-enabled "*)
+        for x in ${STUB_ENABLED:-}; do [[ "$x" == "$u" ]] && { echo enabled; exit 0; }; done
+        echo disabled
+        exit 1
+        ;;
+    *" stop "*) [[ -z "${STUB_STOPS:-}" ]] || : > "$STUB_STATE/stopped.$u" ;;
     *" restart "*)
         for x in $STUB_RESTART_FAIL; do [[ "$x" == "$u" ]] && exit 1; done
         for x in $STUB_DIES_ON_RESTART; do [[ "$x" == "$u" ]] && : > "$STUB_STATE/dead.$u"; done
@@ -404,6 +413,22 @@ out=$(STUB_DISABLE_FAILS=1 STUB_ACTIVE=limn@off-t.service "$PV" remove off-t 2>&
 rc=$?
 chk "remove of an instance that goes on running fails and keeps its config and ports" \
     "[[ $rc -eq 1 && -f '$T/src/off-t.env' && -L '$T/config/off-t.env' ]] && grep -q 'limn@off-t.service is still active' <<< \"\$out\" && ! grep -q 'freed the port' <<< \"\$out\""
+# Its unit file was deleted by hand, or the unit folder cannot be written: disable fails, and with it goes its --now.
+out=$(STUB_DISABLE_FAILS=1 STUB_STOPS=1 STUB_ACTIVE=limn@off-t.service "$PV" stop off-t 2>&1)
+rc=$?
+chk "a unit that disable leaves running is told to stop" "[[ $rc -eq 0 ]] && grep -q 'limn@off-t.service stopped' <<< \"\$out\""
+rm -f "$T"/stub-state/stopped.*
+out=$(STUB_DISABLE_FAILS=1 STUB_STOPS=1 STUB_ACTIVE=limn@off-t.service STUB_ENABLED=limn@off-t.service "$PV" stop off-t 2>&1)
+rc=$?
+chk "...and stop fails, and says so, when it is stopped but starts again at the next login" \
+    "[[ $rc -eq 1 ]] && grep -q 'limn@off-t.service is stopped, but .* starts again' <<< \"\$out\" && ! grep -q 'stopped and disabled' <<< \"\$out\""
+rm -f "$T"/stub-state/stopped.*
+out=$(STUB_DISABLE_FAILS=1 STUB_STOPS=1 STUB_ACTIVE=limn@off-t.service STUB_ENABLED=limn@off-t.service "$PV" remove off-t 2>&1)
+rc=$?
+chk "...which does not keep remove from deleting it: without its config the unit does not start" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: limn@off-t.service is stopped, but' <<< \"\$out\""
+rm -f "$T"/stub-state/stopped.*
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
 for args in "remove off-t --dry-run" "remove off-t other" "stop off-t other"; do
     : > "$STUB_LOG"
     # shellcheck disable=SC2086 # the words of a command line

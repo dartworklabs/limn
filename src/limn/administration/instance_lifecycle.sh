@@ -78,18 +78,26 @@ cmd_run() {
     exec "$PYTHON" "$SERVER" "${args[@]}"
 }
 
+# unit_enabled <unit> — does the unit start by itself, at boot or login?
+unit_enabled() { [[ "$(sysu is-enabled "$1" 2> /dev/null)" == enabled* ]]; }
+
 # stop_unit <name> — stops and disables the instance's unit. Fails with the reason in STOP_WHY: 1 when it goes on running, 2 when
-# systemd does not answer (no user manager), so that nothing is known.
+# systemd does not answer (no user manager), so that nothing is known, 3 when it stopped but starts again at the next boot or login.
 stop_unit() {
     local unit state
     unit=$(unit_of "$1")
     sysu disable --now "$unit" > /dev/null 2>&1 && return 0
+    # It stops a unit only once it is disabled, which cannot be done without its file or in a folder that cannot be written.
+    sysu stop "$unit" > /dev/null 2>&1
     state=$(sysu is-active "$unit" 2> /dev/null)
     case "$state" in
-        inactive | failed | unknown) return 0 ;; # before the first instance of an account there is no unit file to disable
+        inactive | failed | unknown) ;; # before the first instance of an account there is no unit file to disable
         "") STOP_WHY="systemd does not say whether $unit stopped"; return 2 ;;
         *) STOP_WHY="$unit is still $state"; return 1 ;;
     esac
+    unit_enabled "$unit" || return 0
+    STOP_WHY="$unit is stopped, but systemd could not disable it, so it starts again at the next boot or login"
+    return 3
 }
 
 # refuse_taken_port <name> [<seconds>] — stops when another account has the instance's local port: its server listens there, or
