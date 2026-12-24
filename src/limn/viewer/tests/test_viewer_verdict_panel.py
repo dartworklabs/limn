@@ -2931,6 +2931,10 @@ class TallPanel(PanelBase):
         page.locator(WORD % (2, "채택")).click()
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
+        # The save's undo chip stands in the panel and would leave after six seconds, in the middle of a test: it stays.
+        page.evaluate(
+            "()=>NOTICES.forEach(n=>{if(n.place==='chip'){clearTimeout(n.timer);n.life=NOTICE_LIFE.STICKY;}})"
+        )
         page.locator(LINE_ACT % (2, "pv-reason-open")).click()
         settle(page)
         for i in range(10):
