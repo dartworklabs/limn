@@ -33,6 +33,7 @@ from helpers import UI_EN, GatedBuild, add_pin, blank_png, extract_js_fn, js_con
 from helpers_access import ALICE, BOB, actor
 from helpers_authority import post_authority
 from helpers_browser import (
+    MEASURE,
     MISSES_24,
     MISSES_44,
     ROW_INK,
@@ -6709,6 +6710,14 @@ ROW_BOXES = """() => {const q = s => document.querySelector(s), vis = e => !!e &
     below: bottom - Math.max(...fills.map(i => i.box[3])), items};}"""
 
 
+# How far the ink centre of [100%]'s figure stands under y (px), from its font's metrics and its laid-out baseline (MEASURE's
+# label(), docs/handbook/viewer.md §글자 가운데). A screenshot at DPR 1 cannot say it to 0.5px: the baseline is drawn on a whole
+# pixel, and a row in which no stroke fills a pixel across is read as one the figure covers only in part, which moved the
+# centre with the digits shown ('74%' against '84%') and with the system's glyph rasterizer.
+FIGURE_CENTRE = """(y) => {const m = window.__m.label(document.querySelector('#btn-actual'));
+  return +(m.ink + m.top + m.height / 2 - y).toFixed(2);}"""
+
+
 class CompactRowCentre(ViewerBase):
     """The compact tool row's spacing (docs/handbook/viewer.md §모바일 레이아웃, 2b of the cross-resolution pass): the owner
     took the sheet's split chip [핀 N | 검토 M] to the rows of the unfolded Fold and the landscape tablets and asked for the
@@ -6724,7 +6733,8 @@ class CompactRowCentre(ViewerBase):
 
     def row(self, device, dark=False, safe=0, open_=None):
         """The row's geometry (ROW_BOXES) with each control's ink centre minus the row's (CSS px), on device with a stale
-        PDF, a bottom safe area of safe px and, if open_ is given, the panel set to it; read once the fonts are ready."""
+        PDF, a bottom safe area of safe px and, if open_ is given, the panel set to it; read once the fonts are ready. The
+        zoom button's figure is read as it is laid out (FIGURE_CENTRE), the other controls from the screenshot."""
         page = self.view(device, init=NO_PNG_CHIP, dark=dark)
         page.wait_for_function("!document.querySelector('#status').hidden")
         if safe:
@@ -6742,6 +6752,9 @@ class CompactRowCentre(ViewerBase):
         ink = page.evaluate(ROW_INK, [base64.b64encode(shot).decode(), device["device_scale_factor"], items])
         mid = (g["top"] + g["bottom"]) / 2
         g["off"] = {k: None if v is None else round(v["mid"] + y0 - mid, 2) for k, v in ink.items()}
+        if g["off"].get("actual") is not None:  # drawn: its figure's own centre
+            page.evaluate(MEASURE)
+            g["off"]["actual"] = page.evaluate(FIGURE_CENTRE, mid)
         return g
 
     def assert_centred(self, g, controls):

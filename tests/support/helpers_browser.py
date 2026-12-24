@@ -248,13 +248,14 @@ def open_details(page):
 
 def until(page, js, timeout=8.0):
     """Poll expression js with page.evaluate (not wait_for_function: the page's CSP refuses a string it would evaluate), or
-    call js when it is a function, until it is truthy; fails after timeout seconds. Route handlers run only inside a Playwright
-    call, so a function that waits on one makes a call on each try."""
+    call js when it is a function, until it is truthy; fails after timeout seconds. Between two tries it waits inside
+    Playwright, whose route handlers run only during one of its calls: a function that reads what a handler wrote down, and
+    itself asks the page nothing, still sees it come."""
     end = time.monotonic() + timeout
     while not (js() if callable(js) else page.evaluate(js)):
         if time.monotonic() > end:
             raise AssertionError("not true after %ss: %s" % (timeout, js))
-        time.sleep(0.05)
+        page.wait_for_timeout(50)
 
 
 def hold_pin_reads(page):
@@ -424,6 +425,18 @@ def ime_key_press(cdp, key, at=None, repeat=False, *, code=None, shift=False):
         **({"modifiers": 8} if shift else {}),
     }
     cdp.send("Input.dispatchKeyEvent", ev if at is None else {**ev, "timestamp": at})
+
+
+def press_marks_key(page):
+    """A short press of the key that switches the pin marks (H): 40 ms by the times its two events carry, which is what the
+    viewer measures. Playwright lets go of a key only after the page took the press, so on a busy machine the two are as far
+    apart as the machine makes them, and past MARKS_HOLD_MS the press is a look."""
+    cdp, at = page.context.new_cdp_session(page), time.time()
+    key = {"key": "h", "code": "KeyH", "windowsVirtualKeyCode": 72}
+    down = {"type": "keyDown", "text": "h", "unmodifiedText": "h", **key, "timestamp": at}
+    cdp.send("Input.dispatchKeyEvent", down)
+    cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", **key, "timestamp": at + 0.04})
+    cdp.detach()
 
 
 # A macOS host, as far as the viewer and Chromium can tell from another one. The viewer reads the host from
