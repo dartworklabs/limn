@@ -25956,6 +25956,8 @@ function renderRevisionDiff(patch) {
 /** A paragraph of one side: its number there and its text ('' for one that holds no text). */
 /** One paragraph across the two sides: as it was and as it is now. Null: it is not on that side. Unchanged when both
  * sides have the same text. */
+/** Paragraphs of one side that are one paragraph of the other - one that was split, or several that were joined: the
+ * steps `from` to `to` of a place, `to` included, and each side's paragraphs among them, in order. */
 /** What the patch of one document says: the places that changed, each with the unchanged paragraphs git put around it,
  * what git says of the file itself, and the sentences that came with the patch (that it was cut, that there is none). */
 /** The most pairs one run of changed paragraphs weighs. Past it the paragraphs pair by their order alone. */
@@ -26032,6 +26034,67 @@ function runSteps(removed, added) {
     if (left < removed.length && right < added.length) steps.push({ was: removed[left++], now: added[right++] });
   }
   return steps;
+}
+/** How often each word and mark stands in a text. */
+function countedWords(text) {
+  const counts = new Map();
+  for (const word of wordsOfText(text)) counts.set(word, (counts.get(word) || 0) + 1);
+  return counts;
+}
+/** Take from `left` the words of `text` when more than half of them are there. Whether it did. */
+function takeWords(left, text) {
+  const words = countedWords(text);
+  let all = 0,
+    found = 0;
+  for (const [word, count] of words) {
+    all += count;
+    found += Math.min(count, left.get(word) || 0);
+  }
+  if (found * 2 <= all) return false;
+  for (const [word, count] of words) left.set(word, Math.max(0, (left.get(word) || 0) - count));
+  return true;
+}
+/** The paragraphs of a place that were split or joined. A paragraph pairs with the one most like it (pairParagraphs), and
+ * the rest of a split one stands beside that pair as an added paragraph. It is a part when more than half of its words are
+ * ones the old text had and its rewriting has not; and the same with the sides changed for paragraphs that were joined.
+ * Empty paragraphs between the parts are among them. */
+function regroupedSteps(steps) {
+  const out = [];
+  let floor = 0;
+  steps.forEach((step, at) => {
+    if (!step.was || !step.now || isUnchanged(step) || at < floor) return;
+    for (const [whole, part, one, other] of [
+      [step.was, step.now, 'now', 'was'],
+      [step.now, step.was, 'was', 'now'],
+    ]) {
+      const left = countedWords(whole.text);
+      for (const [word, count] of countedWords(part.text)) left.set(word, (left.get(word) || 0) - count);
+      const reach = (direction) => {
+        let end = at;
+        for (let next = at + direction; next >= floor && next < steps.length; next += direction) {
+          const beside = steps[next][one];
+          if (!beside || steps[next][other]) break;
+          if (isEmptyParagraph(beside)) continue;
+          if (!takeWords(left, beside.text)) break;
+          end = next;
+        }
+        return end;
+      };
+      const from = reach(-1),
+        to = reach(1);
+      if (from === to) continue;
+      const among = steps.slice(from, to + 1);
+      out.push({
+        from,
+        to,
+        was: among.flatMap((each) => each.was || []),
+        now: among.flatMap((each) => each.now || []),
+      });
+      floor = to + 1;
+      return;
+    }
+  });
+  return out;
 }
 /** Read a document's patch. One the server cut ends inside a place: what is there of it is kept. A line outside the
  * places and git's own head is a sentence about the patch. */
@@ -26130,26 +26193,59 @@ function shownNeighbours(steps, pin) {
   }
   return shown;
 }
+/** The label of one version's paragraph, by its number there. */
+function versionLabel(isNew, paragraph) {
+  return translate(isNew ? '이후 버전' : '이전 버전') + ' · ' + translateTemplate('문단 {n}', { n: paragraph.n });
+}
+/** The way from a paragraph of the version on the pages to its place there; '' when there is none. */
+function wayToPlace(paragraph, drawing) {
+  return drawing.reachable && !isEmptyParagraph(paragraph)
+    ? html`<button class="btn-ghost btn-sm" data-act="paragraph-place" data-n="${paragraph.n}" data-tip="${translate('지금 원고에서 이 문단이 있는 자리로 갑니다')}">${translate('원고에서 보기')}</button>`
+    : '';
+}
+/** A paragraph that was split, or paragraphs that were joined: everything it was, then everything it is now, their words
+ * compared as one text. */
+function drawRegrouping({ was, now }, drawing, budget) {
+  const marks = changedWords(
+      ['@@ ', ...was.map(({ text }) => '-' + text), ...now.map(({ text }) => '+' + text)],
+      budget,
+    ),
+    side = (isNew, paragraphs, first) =>
+      html`<div class="pd-side">${paragraphs.map((paragraph, index) =>
+        isEmptyParagraph(paragraph)
+          ? emptyRun(isNew, [paragraph])
+          : changedSide(
+              isNew,
+              versionLabel(isNew, paragraph),
+              paragraph,
+              markedDiffLine(paragraph.text, marks.get(first + index)),
+              isNew ? wayToPlace(paragraph, drawing) : '',
+            ),
+      )}</div>`;
+  return html`<div class="review-change-pair">${side(false, was, 1)}${side(true, now, 1 + was.length)}</div>`;
+}
 /** One place that changed, in reading order. */
 function drawPlace(steps, drawing, budget) {
   const parts = [],
-    shown = drawing.neighbours ? shownNeighbours(steps, drawing.pin) : new Set();
+    shown = drawing.neighbours ? shownNeighbours(steps, drawing.pin) : new Set(),
+    regroupings = new Map(regroupedSteps(steps).map((regrouping) => [regrouping.from, regrouping]));
   for (let at = 0; at < steps.length; at++) {
+    const regrouping = regroupings.get(at);
+    if (regrouping) {
+      parts.push(drawRegrouping(regrouping, drawing, budget));
+      at = regrouping.to;
+      continue;
+    }
     const { was, now } = steps[at];
     if (isUnchanged(steps[at])) {
       if (now && shown.has(steps[at])) parts.push(neighbour(now));
       continue;
     }
-    const way =
-      drawing.reachable && now && !isEmptyParagraph(now)
-        ? html`<button class="btn-ghost btn-sm" data-act="paragraph-place" data-n="${now.n}" data-tip="${translate('지금 원고에서 이 문단이 있는 자리로 갑니다')}">${translate('원고에서 보기')}</button>`
-        : '';
+    const way = now ? wayToPlace(now, drawing) : '';
     if (was && now) {
-      const marks = changedWords(['@@ ', '-' + was.text, '+' + now.text], budget),
-        label = (version, number) =>
-          translate(version) + ' · ' + translateTemplate('문단 {n}', { n: number });
+      const marks = changedWords(['@@ ', '-' + was.text, '+' + now.text], budget);
       parts.push(
-        html`<div class="review-change-pair">${changedSide(false, label('이전 버전', was.n), was, markedDiffLine(was.text, marks.get(1)))}${changedSide(true, label('이후 버전', now.n), now, markedDiffLine(now.text, marks.get(2)), way)}</div>`,
+        html`<div class="review-change-pair">${changedSide(false, versionLabel(false, was), was, markedDiffLine(was.text, marks.get(1)))}${changedSide(true, versionLabel(true, now), now, markedDiffLine(now.text, marks.get(2)), way)}</div>`,
       );
       continue;
     }
