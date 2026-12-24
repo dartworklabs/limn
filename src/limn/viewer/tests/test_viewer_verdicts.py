@@ -11427,6 +11427,7 @@ class RcRound4(VerdictBase):
         page.keyboard.press("1")
         until(page, "OPEN_ALL.length===1")
         settle(page)
+        wait_out_double_press(page)
         page.keyboard.press("1")
         until(page, "OPEN_ALL.length===0")
         settle(page)
