@@ -157,8 +157,9 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
         applySideWidth();
         return;
       }
+      const width = currentSideWidth(); // opening re-fits the page, and draws the saved width for it
       setSide(true, true);
-      setSideWidth(currentSideWidth());
+      setSideWidth(width);
       return;
     }
     if (released.zone === 'collapse') {

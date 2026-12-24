@@ -796,6 +796,42 @@ class DesktopPanelCollapse(ViewerBase):
                 self.assertFalse(page.evaluate("SIDE_OPEN"))
                 self.assertEqual(page.evaluate(PROBE)["prefs"]["side"], 400)
 
+    def test_the_page_is_fitted_again_when_the_wide_panel_opens_and_folds(self):
+        """A page fitted beside a folded panel fits beside the open one too, whichever control opened it, and nothing
+        scrolls sideways; folded again it takes its width back, and the reader stays on the same spot throughout. A
+        zoom the reader chose is left as it is."""
+        fit = (
+            "()=>{const l=document.querySelector('#left'),s=readingSpot(); return {over:l.scrollWidth-l.clientWidth,"
+            "page:Math.round(document.querySelector('#p1').getBoundingClientRect().width),at:s.page+s.frac};}"
+        )
+        for how in ("button", "handle", "key"):
+            with self.subTest(how=how):
+                page = self.view(LAP, prefs={"sideClosed": True})
+                page.evaluate("()=>{const l=document.querySelector('#left'); l.scrollTop=l.scrollHeight*0.4;}")
+                settle(page)
+                seen = [page.evaluate(fit)]
+                for open_ in (True, False):
+                    if how == "button":
+                        page.click("#nav-side")
+                    elif how == "key":
+                        page.keyboard.press("Control+\\")
+                    else:
+                        box = page.locator("#grip").bounding_box()
+                        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + 40)
+                    page.wait_for_function("o=>SIDE_OPEN===o&&!SIDE_SLIDE", arg=open_)
+                    settle(page)
+                    seen.append(page.evaluate(fit))
+                self.assertEqual([state["over"] for state in seen], [0, 0, 0])
+                self.assertLess(seen[1]["page"], seen[0]["page"])
+                self.assertEqual(seen[2]["page"], seen[0]["page"])
+                for state in seen[1:]:
+                    self.assertAlmostEqual(state["at"], seen[0]["at"], delta=0.12)
+        page = self.view(LAP, prefs={"sideClosed": True, "w": 700})
+        page.click("#nav-side")
+        page.wait_for_function("SIDE_OPEN&&!SIDE_SLIDE")
+        settle(page)
+        self.assertEqual(page.evaluate(fit)["page"], 700)
+
     def test_drag_below_half_the_minimum_collapses_and_the_rail_reopens_to_the_saved_width(self):
         """The three zones while dragging, the collapsed wide layout, and a single click on the rail."""
         for dev in (DESK, LAP):

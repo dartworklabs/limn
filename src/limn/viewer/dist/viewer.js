@@ -4777,7 +4777,9 @@ function applySide() {
 // layout has one (wide, and the 701-900px overlay, whose opening slide is CSS's own); things that merely need the panel
 // (a detailed note, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
 // time). Collapsing never touches the saved width - once collapsed, the panel's width is put back to it for the next
-// opening. Opening counts as seeing the list (noticeSeen).
+// opening. In wide the page is fitted again to the PDF area either way (relayout): at once without a slide, before a
+// caller scrolls to a place on it, else as the slide ends; compact does so when it sees the area's size change. Opening
+// counts as seeing the list (noticeSeen).
 function setSide(open, remember, slide) {
   if (open) {
     $('#list').hidden = false;
@@ -4823,9 +4825,11 @@ function setPanelOpen(open, remember, slide) {
   applySide();
   if (sheet && open) $('#right').scrollTop = foldedListTop;
   hideTip();
+  // Wide: the PDF area has its new width now, or once the slide ends (finishSideSlide).
+  if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_SLIDE) relayout();
   // A collapse without a slide gets the saved width back now, and so does a panel reopened mid-slide (back from a
   // drag's minimum).
-  if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
+  else if ((!open && !SIDE_SLIDE) || (open && cut)) applySideWidth();
 }
 // The panel's slide (0.18s; none with reduced motion, and none beside the document at 901-1099px, where the page
 // re-fits instead). While it slides out the body keeps side-open, so the layout does not jump until it is gone.
@@ -4841,13 +4845,15 @@ function startSideSlide(kind, ms) {
   document.body.classList.add('side-' + kind);
   SIDE_SLIDE = { kind, t: setTimeout(finishSideSlide, ms) };
 }
-// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back) -
-// a handle pressed mid-slide starts from the settled state, not from a half-slid one.
+// Ends a running slide now and settles the panel as the slide's end would (a collapsed one gets its saved width back;
+// in wide the page is fitted to the room left either way) - a handle pressed mid-slide starts from the settled state,
+// not from a half-slid one.
 function finishSideSlide() {
   if (!SIDE_SLIDE) return;
   endSideSlide();
   applySide();
-  if (!SIDE_OPEN) applySideWidth();
+  if (LAYOUT === LAYOUT_MODE.WIDE) relayout();
+  else if (!SIDE_OPEN) applySideWidth();
 }
 // Stops a running slide at once without settling anything - the caller re-applies the panel (setSide, applyLayout); a
 // handle drag uses finishSideSlide() instead.
@@ -4990,8 +4996,8 @@ function bandStale() {
 }
 // Even a mere #left width change from expanding/collapsing the panel (compact) re-fits the page width. The layout is
 // never changed directly in the callback - it is deferred to the next frame (avoids a ResizeObserver loop warning).
-// wide reacts only to window-size changes. Never re-fit while the handle is being dragged (body.resizing) -
-// setSideWidth fits it once on release.
+// wide re-fits when the window's size changes and when its panel opens or collapses (setPanelOpen). Never re-fit while
+// the handle is being dragged (body.resizing) - setSideWidth fits it once on release.
 if (window.ResizeObserver)
   new ResizeObserver(() => {
     if (LAYOUT && LAYOUT !== LAYOUT_MODE.WIDE && !document.body.classList.contains('resizing')) scheduleRelayout();
@@ -17868,8 +17874,9 @@ function letHandleGo(handle, event, cancel) {
         applySideWidth();
         return;
       }
+      const width = currentSideWidth(); // opening re-fits the page, and draws the saved width for it
       setSide(true, true);
-      setSideWidth(currentSideWidth());
+      setSideWidth(width);
       return;
     }
     if (released.zone === 'collapse') {
