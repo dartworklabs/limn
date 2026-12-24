@@ -9,9 +9,10 @@ from pathlib import Path
 from unittest import mock
 
 from limn.security.access_store import write_access
+from limn.security.people_store import PeopleUnreadable, load_people
 
 from helpers import ps
-from helpers_access import ALICE, B_LOGIN, BOB, AccessBase, member_add, token_create
+from helpers_access import ALICE, B_LOGIN, BOB, AccessBase, member_add, token_create, token_revoke
 
 
 @contextlib.contextmanager
@@ -99,8 +100,63 @@ class LinkToNothing(AccessBase):
         link = self.away(ps.APP.C.tokens_file)
         with self.assertRaisesRegex(ValueError, "cannot read"):
             token_create(ps.APP.C.state, "ci")
+        with self.assertRaisesRegex(ValueError, "cannot read"):
+            token_revoke(ps.APP.C.state, "ci")
         self.assertTrue(link.is_symlink())
         self.assertEqual(self.call("GET", "/api/pins", token="limn_x")[1]["reason"], "bad_token")
+
+
+class StateFolderAway(AccessBase):
+    """The drive that holds the whole state folder is taken away while the server runs. Then every access file is
+    missing, which says as little about who may come in as a single one that is away."""
+
+    @contextlib.contextmanager
+    def drive_out(self):
+        """The state folder is not there inside the block."""
+        state = ps.APP.C.state
+        away = state.with_name("away")
+        state.rename(away)
+        try:
+            yield
+        finally:
+            away.rename(state)
+
+    def test_a_managed_instance_admits_nobody(self):
+        """A person who is not a member stays out, and a member does too."""
+        write_access(ps.APP.C.access_file, True, "2026-01-02 03:04:05", B_LOGIN)
+        self.assertEqual(self.call("GET", "/api/meta", headers=ALICE)[1]["reason"], "not_member")
+        with self.drive_out():
+            self.assertEqual(self.call("GET", "/api/meta", headers=ALICE)[1]["reason"], "access_unreadable")
+
+    def test_nobody_is_an_editor_for_want_of_a_list(self):
+        """Without a people.json everyone is an editor; without the folder it is kept in, nobody is."""
+        member_add(ps.APP.C.state, B_LOGIN, "viewer")
+        with self.drive_out():
+            self.assertIsInstance(load_people(ps.APP.C.people_file), PeopleUnreadable)
+
+    def test_no_token_is_accepted_or_said_to_be_gone(self):
+        """The token comes back with the drive, so revoking it must not answer that there is none."""
+        _, token = token_create(ps.APP.C.state, "ci")
+        with self.drive_out():
+            self.assertEqual(self.call("GET", "/api/pins", token=token)[1]["reason"], "bad_token")
+            with self.assertRaises((ValueError, OSError)):
+                token_revoke(ps.APP.C.state, "ci")
+
+
+class Warnings(AccessBase):
+    """A broken access file is said once per breakage."""
+
+    def test_a_file_broken_again_after_it_was_deleted_warns_again(self):
+        """Deleting access.json is how an operator gets out of a broken one; the next broken one is news."""
+        path = ps.APP.C.access_file
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            for text in ("{broken", None, "{broken again"):
+                if text is None:
+                    path.unlink()
+                else:
+                    path.write_text(text, encoding="utf-8")
+                self.call("GET", "/api/meta", headers=ALICE)
+        self.assertEqual(err.getvalue().count("cannot read"), 2)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, final, get_args
 from urllib.parse import urlparse
 
+from limn.platform.files import is_away
 from limn.security.guidance import UNAUTHENTICATED, loopback_refused_text
 from limn.security.people_store import PeopleUnreadable
 from limn.security.values import (
@@ -154,9 +155,9 @@ class FileCache(Generic[T]):
     """One value derived from a file, derived again only when the file's stat key (_stat_key) changes.
 
     The key is the path together with that stat, so one cache follows a state folder that changes (tests, a
-    restart). A missing file gives `empty` without calling load. A file that cannot be stat'ed still calls load, and
-    load decides what an unreadable file means. A value that is not usable is not kept: the read behind it may have
-    failed for a reason that leaves no trace on the file (no file descriptor left), so the next get() loads again.
+    restart). load decides what a missing file and an unreadable one mean. A value that is not usable is not kept: the
+    read behind it may have failed for a reason that leaves no trace on the file (no file descriptor left), so the next
+    get() loads again. Neither is one of a file that cannot be stat'ed, whose versions nothing tells apart.
     The owner (server.py) keeps one per file for the process. get() is thread-safe, and a caller must not mutate the
     value it returns."""
 
@@ -165,27 +166,27 @@ class FileCache(Generic[T]):
         self._lock = threading.Lock()
         self._entry: tuple[tuple[str, object], T] | None = None
 
-    def get(self, path: Path, load: Callable[[], T], empty: T, usable: Callable[[T], bool] = lambda value: True) -> T:
-        """The value for path: the cached one while path's stat key is unchanged, else load() (or empty when path
-        does not exist), which is then cached under the new key if it is usable."""
+    def get(self, path: Path, load: Callable[[], T], usable: Callable[[T], bool] = lambda value: True) -> T:
+        """The value for path: the cached one while path's stat key is unchanged, else load(), which is then cached
+        under the new key if it is usable."""
         key = (str(path), _stat_key(path))
         with self._lock:
             if self._entry is not None and self._entry[0] == key:
                 return self._entry[1]
-            value = load() if key[1] is not None else empty
-            self._entry = (key, value) if usable(value) else None
+            value = load()
+            self._entry = (key, value) if key[1] != "unreadable" and usable(value) else None
             return value
 
 
 def _stat_key(p: Path) -> object:
     """What identifies this version of file p: (inode, mtime_ns, size, mode, ctime_ns); None if it does not exist,
-    "unreadable" if it cannot be stat'ed, which holds of a link whose target is away too. The mode and ctime make a
+    "unreadable" if it cannot be stat'ed, which holds of a file that is away (is_away) too. The mode and ctime make a
     chmod or chown - which change neither the content nor mtime but decide whether the file can be read - a new
     version, so a people.json or tokens.json made readable again is read again without a restart."""
     try:
         st = p.stat()
     except FileNotFoundError:
-        return "unreadable" if p.is_symlink() else None
+        return "unreadable" if is_away(p) else None
     except OSError:
         return "unreadable"
     return (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_ctime_ns)
@@ -981,7 +982,7 @@ def read_tokens(path: Path) -> list[Json] | TokensUnreadable:
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as e:
-        if path.is_symlink():  # the file is kept elsewhere, and elsewhere is away (limn.platform.files.text_if_there)
+        if is_away(path):
             return TokensUnreadable("cannot read %s: %s" % (path, e))
         return []
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises

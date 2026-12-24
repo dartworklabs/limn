@@ -97,7 +97,7 @@ class SecurityApplication:
             resources.tokens_warning.note(read.reason if type(read) is access.TokensUnreadable else None)
             return read
 
-        tokens = resources.tokens_cache.get(path, load, [], lambda read: type(read) is not access.TokensUnreadable)
+        tokens = resources.tokens_cache.get(path, load, lambda read: type(read) is not access.TokensUnreadable)
         return [] if type(tokens) is access.TokensUnreadable else tokens
 
     def people_roles(self) -> access.PeopleRoles:
@@ -105,7 +105,6 @@ class SecurityApplication:
         return self.resources().roles_cache.get(
             self.settings().people_file,
             lambda: access.people_roles_of(self.load_people()),
-            {},
             lambda roles: type(roles) is not people.PeopleUnreadable,
         )
 
@@ -120,8 +119,7 @@ class SecurityApplication:
             resources.access_warning.note(read.reason)
             return read
 
-        nothing = AccessFile("not-managed", None, None, None)
-        return resources.access_cache.get(path, load, nothing, lambda read: read.managed != "unusable")
+        return resources.access_cache.get(path, load, lambda read: read.managed != "unusable")
 
     def managed_access(self) -> ManagedAccess:
         """Whether access.json hands admission to people.json now."""
