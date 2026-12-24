@@ -399,6 +399,17 @@ emit() { # emit <KEY> <value> — emits no line at all if empty
     if [[ "$2" == *[[:space:]]* || "$2" == *'#'* ]]; then printf '%s="%s"\n' "$1" "$2"; else printf '%s=%s\n' "$1" "$2"; fi
 }
 
+# save_conf <file> <text> — makes the text the whole content of a config file, a link followed to its target. It is written beside
+# the file and moved into its place, so a full disk or a killed command leaves the old config as it was. Fails when it cannot.
+save_conf() {
+    local f tmp
+    f=$(physical_file "$1") || return 1
+    tmp="$f.new.$$"
+    if { [[ ! -e "$f" ]] || cp -p "$f" "$tmp"; } && printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$f"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}
+
 instances() { # names that have a config (home config + repo source)
     {
         local f
@@ -1211,13 +1222,16 @@ detect_main() { main_detection_py one "$1"; }
 # stat rejects -c, so the GNU form fails there and the BSD form runs; on GNU the -c form succeeds for any existing file.
 stat_fmt() { stat -c "$1" "$3" 2> /dev/null || stat -f "$2" "$3" 2> /dev/null; }
 
-with_lock() { # keeps concurrent adds from overlapping between port-picking and config-writing
+# with_lock — keeps two commands from overlapping between what they read of the configs (the free ports, one instance's documents)
+# and what they write. Held until unlock or the end of the command.
+with_lock() {
     mkdir -p "$CONFIG_DIR"
     if command -v flock > /dev/null 2>&1; then
         exec 9> "$CONFIG_DIR/.lock"
         flock -w 30 9 || die "another limn holds the lock: $CONFIG_DIR/.lock"
     fi
 }
+unlock() { exec 9>&-; }
 
 # with_timeout <seconds> <command...> — runs the command, killed after the given seconds: GNU timeout (Linux),
 # gtimeout (Homebrew coreutils), or perl's alarm (every macOS has perl) — macOS has no timeout(1). Without any of

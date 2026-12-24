@@ -129,7 +129,7 @@ limn add paper2 --manuscript ~/papers/paper2 --git-pull --label Paper2
 | `--no-start` | 설정만 쓰고 켜지 않는다. 나중에 `limn start <이름>`으로 켠다 |
 | `--ignore-claims` | 다른 인스턴스가 맡은 문서도 큰 경고와 함께 띄운다. `EXTRA_ARGS`에 남는다(아래 '문서 담당 선언' 절) |
 
-같은 이름의 설정이 이미 있으면 `limn add`는 멈춘다. 다시 켜려면 `limn start <이름>`을 쓰고, 새로 만들려면 먼저 `limn remove`한다. 동시에 여러 `add`가 돌 때 포트 선택과 설정 쓰기가 겹치지 않도록 `<설정 폴더>/.lock`에 잠금을 건다(`flock`이 있으면, 최대 30초 대기).
+같은 이름의 설정이 이미 있으면 `limn add`는 멈춘다. 다시 켜려면 `limn start <이름>`을 쓰고, 새로 만들려면 먼저 `limn remove`한다. 동시에 도는 명령이 설정을 읽고 쓰는 사이에 겹치지 않도록 `add`, 설정을 고치는 `doc` 명령, `start --ignore-claims`가 `<설정 폴더>/.lock`에 잠금을 건다(`flock`이 있으면, 최대 30초 대기). 설정 파일은 옆에 새로 쓴 뒤 바꿔 넣으므로, 쓰다가 멈춰도 옛 설정이 그대로 남는다.
 
 시작 뒤에는 `127.0.0.1:<PORT>`의 `/api/meta`가 HTTP 200을 돌려줄 때까지 기다린다. 첫 기동은 빌드를 기다리므로 최대 `LIMN_WAIT`초(기본 240)까지 걸린다. 인스턴스의 토큰 파일이 있으면 이 확인에 그 토큰을 붙인다. `401`이 오면 서버는 떠 있지만 이 확인을 받지 않는 것이다(`AGENT_LOOPBACK=0`인데 토큰 파일이 없거나 그 토큰이 폐기됨). 그때는 더 기다리지 않고 고칠 명령을 알려 준다. `limn status`·`list`·`update`·`doc … --restart`의 확인도 같다.
 

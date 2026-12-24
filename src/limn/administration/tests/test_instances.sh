@@ -781,6 +781,36 @@ rc=$?
 chk "...and removing the last missing one says nothing of the kind" \
     "[[ $rc -eq 0 ]] && ! grep -q 'warning' <<< \"\$out\" && grep -qx 'DOCS=rr=답변서:submission/review_response/review_response.tex' '$env_single'"
 
+echo "── 9b. a config is rewritten whole, by one command at a time ──"
+"$PV" add whole-t --manuscript "$ms" --label "Whole T" --main main.tex --port 19170 --ts-port 19070 --no-start > /dev/null 2>&1
+env_whole="$T/src/whole-t.env"
+cp "$env_whole" "$T/whole.before"
+# The header's date is asked for in the middle of the writing: this one kills the shell that asks, as a power cut would.
+mkdir -p "$T/killdate" "$T/slowdate"
+# shellcheck disable=SC2016 # the stubs' own variables
+printf '#!/bin/sh\nkill -9 "$PPID"\n' > "$T/killdate/date"
+printf '#!/bin/sh\nsleep 2\nexec /bin/date "$@"\n' > "$T/slowdate/date"
+chmod +x "$T/killdate/date" "$T/slowdate/date"
+PATH="$T/killdate:$PATH" "$PV" doc add whole-t --doc 'nt=노트:readme.md' > "$T/whole.out" 2>&1
+rc=$?
+chk "a doc add killed while it writes fails and leaves the config as it was" "[[ $rc -ne 0 ]] && cmp -s '$env_whole' '$T/whole.before'"
+chk "...and an add killed there leaves no half config" \
+    "! PATH='$T/killdate:$PATH' '$PV' add whole-u --manuscript '$ms' --main main.tex --no-start >/dev/null 2>&1 && [[ ! -e '$T/src/whole-u.env' ]]"
+chmod 640 "$env_whole"
+if command -v flock > /dev/null 2>&1; then
+    # Both read the config long before either writes it, unless the second waits for the first.
+    PATH="$T/slowdate:$PATH" "$PV" doc add whole-t --doc 'n1=하나:readme.md' > "$T/whole.1" 2>&1 &
+    PATH="$T/slowdate:$PATH" "$PV" doc add whole-t --doc 'n2=둘:readme.txt' > "$T/whole.2" 2>&1 &
+    wait
+    chk "two doc adds at once keep both documents" "grep -q ';n1=' '$env_whole' && grep -q ';n2=' '$env_whole'"
+else
+    "$PV" doc add whole-t --doc 'n1=하나:readme.md' > /dev/null 2>&1
+    printf '  · no flock here — two commands at once not tested\n'
+fi
+chk "a rewritten config keeps its permissions and the link to its source" \
+    "[[ \$(mode_of '$env_whole') == 640 && -L '$T/config/whole-t.env' && -z \$(ls '$T/src' | grep -v '\.env\$') ]]"
+"$PV" remove whole-t > /dev/null 2>&1
+
 echo "── 10. run with DOCS; MAIN/DOCS conflict; documents in list/status/snippet ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-1 2> "$T/docs-run.err")
 rc=$?

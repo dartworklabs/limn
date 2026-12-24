@@ -527,11 +527,19 @@ pairs_without() {
     join_semi "${kept[@]+"${kept[@]}"}"
 }
 
+# load_to_change <name> — load, for a command that goes on to rewrite the config: from here to write_conf_docs no other command
+# writes one, so the second of two at once starts from what the first one wrote. Dies when there is no config.
+load_to_change() {
+    with_lock
+    load "$1" || die "no config found: $1"
+}
+
 # write_conf_docs <name> <DOCS string> — leaves the loaded C_* (filled in by load) as-is and rewrites
 # the config file (C_FILE — usually the symlink in home, followed to the source) with DOCS in MAIN's place. DOC_BUILDS
 # and PAIRS are written from C_DOC_BUILDS and C_PAIRS, which a caller that changes them sets first.
 write_conf_docs() {
     rewrite_conf "$1" doc "" "$2"
+    unlock # the restart that may follow waits for the server
 }
 
 # rewrite_conf <name> <command> <MAIN> <DOCS> — rewrites the config file (C_FILE, followed to the source) from the
@@ -539,8 +547,8 @@ write_conf_docs() {
 # and PAIRS are written from C_DOC_BUILDS and C_PAIRS, which a caller that changes them sets first.
 rewrite_conf() {
     # shellcheck disable=SC2153 # C_FILE is filled in by load
-    local n=$1 by=$2 main=$3 docs_str=$4 f=$C_FILE
-    {
+    local n=$1 by=$2 main=$3 docs_str=$4 f=$C_FILE text
+    text=$(
         # The backticks are literal text in the config header, not a command substitution.
         # shellcheck disable=SC2016
         printf '# limn@%s — updated by `limn %s` on %s. See README for the format and keys.\n' "$n" "$by" "$(date +%F)"
@@ -558,7 +566,8 @@ rewrite_conf() {
         emit GIT_PULL "$C_GIT_PULL"
         emit EXTRA_ARGS "$C_EXTRA_ARGS"
         emit_access
-    } > "$f" || die "could not write the config: $f"
+    ) || die "could not write the config: $f"
+    save_conf "$f" "$text" || die "could not write the config: $f"
 }
 
 # Restart hint or --restart handling — shared by doc add/remove.
@@ -647,7 +656,7 @@ cmd_doc_add() {
         esac
     done
     ((${#newdocs[@]} > 0)) || die "at least one --doc <key>=<display name>:<path> is required"
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
     local specs=()
     if [[ -n "$C_DOCS" ]]; then
@@ -703,7 +712,7 @@ cmd_doc_remove() {
             *) die "unknown argument: $1" ;;
         esac
     done
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a single-document instance has no document to remove"
     local specs=() spec kept=() found=0
     IFS=';' read -ra specs <<< "$C_DOCS"
@@ -751,7 +760,7 @@ cmd_doc_build() {
         esac
     done
     [[ "$path" != --clear || "$ignore" == 0 ]] || die "--ignore-claims goes with setting a build command: --clear serves no new document"
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a build command belongs to a figure document added with limn doc add"
     local rest
     rest=$(doc_builds_without "$C_DOC_BUILDS" "$key")
@@ -801,7 +810,7 @@ cmd_doc_pair() {
             *) die "unknown argument: $1" ;;
         esac
     done
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a pair names two documents of DOCS"
     local pairs_str
     pairs_str=$(join_semi ${C_PAIRS:+"$C_PAIRS"} "$source=$translation")
@@ -826,7 +835,7 @@ cmd_doc_unpair() {
             *) die "unknown argument: $1" ;;
         esac
     done
-    load "$n" || die "no config found: $n"
+    load_to_change "$n"
     local dropped
     dropped=$(pairs_with "$C_PAIRS" "$key")
     [[ -n "$dropped" ]] || die "the document $key is in no pair (PAIRS: ${C_PAIRS:-none})"

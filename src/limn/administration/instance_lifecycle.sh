@@ -260,7 +260,8 @@ cmd_add() {
     claims_check "$n" "add '$n'" "$ignore" "$extra_args"
 
     mkdir -p "$SOURCE_DIR" || die "could not create the source dir: $SOURCE_DIR"
-    {
+    local text
+    text=$(
         # The backticks are literal text in the config header, not a command substitution.
         # shellcheck disable=SC2016
         printf '# limn@%s — created by `limn add` on %s. See README for the format and keys.\n' "$n" "$(date +%F)"
@@ -277,7 +278,8 @@ cmd_add() {
         emit GIT_PULL "$gitpull"
         emit EXTRA_ARGS "$extra_args"
         emit AUTH "$auth"
-    } > "$(src_of "$n")" || die "could not write the config: $(src_of "$n")"
+    ) || die "could not write the config: $(src_of "$n")"
+    save_conf "$(src_of "$n")" "$text" || die "could not write the config: $(src_of "$n")"
     if [[ "$SOURCE_DIR" != "$CONFIG_DIR" ]]; then
         mkdir -p "$CONFIG_DIR" && ln -sfn "$(src_of "$n")" "$(conf_of "$n")"
     fi
@@ -285,7 +287,7 @@ cmd_add() {
     say "config  $(src_of "$n")"
     [[ "$SOURCE_DIR" == "$CONFIG_DIR" ]] || say "link  $(conf_of "$n") → source"
     say "ports  local 127.0.0.1:$port · tailnet :$ts (the config file is the reservation)"
-    exec 9>&- # release the lock — don't block other adds during the boot wait (up to a few minutes)
+    unlock # don't block other adds during the boot wait (up to a few minutes)
 
     if [[ "$start" == 1 ]]; then
         start_instance "$n" "$serve"
@@ -313,6 +315,7 @@ cmd_start() {
             *) die "unknown argument: $1" ;;
         esac
     done
+    [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
     load "$n" || die "no config found — limn add $n ..."
     if [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" != active ]] && listening "$C_PORT"; then
         refuse_taken_port "$n" "$TS_QUERY_S"
@@ -327,6 +330,7 @@ cmd_start() {
         rewrite_conf "$n" start "$C_MAIN" "$C_DOCS"
         say "EXTRA_ARGS now holds --ignore-claims — the server ignores document claims until it is removed: $C_FILE"
     fi
+    unlock
     start_instance "$n" "$serve"
     # Without serve nothing has looked at the tailnet port, and it may lead to somebody else's server.
     if [[ "$serve" == 1 || "$(ts_proxy_of "$C_TS_PORT" "$TS_QUERY_S")" == "http://127.0.0.1:$C_PORT" ]]; then
