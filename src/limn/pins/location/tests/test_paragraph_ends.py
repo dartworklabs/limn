@@ -489,8 +489,9 @@ def test_a_named_line_stays_where_the_lines_named_for_white_space_beyond_it_go()
 
 def test_a_box_from_a_float_down_over_the_text_defaults_to_all_of_it():
     """A box from a figure down over the paragraphs below it, whose lines SyncTeX names for what the box prints: the
-    default holds the paragraphs with the figure, not the figure alone, which has a few of the words. It is the figure
-    while that holds half of what the range does, or while nothing says that the box prints a line outside it."""
+    default holds the paragraphs with the figure, not the figure alone, which has a few of the words. So it does while
+    the text adds as much as would place a drag on its own. It is the figure while the text adds less, or while nothing
+    says that the box prints a line outside it."""
     lines = (
         "\\begin{figure}[t]",
         "\\includegraphics{loop}\\caption{The pump and its valve.}",
@@ -509,8 +510,12 @@ def test_a_box_from_a_float_down_over_the_text_defaults_to_all_of_it():
     assert t.score == 1.0
     t = boxed(lines, (2, 7), (), " ".join(words), tw=weights(*words))
     assert (t.default_level, t.lo, t.hi) == ("env", 1, 3)
-    few = ("pump", "valve", "Zones", "heated")
-    t = boxed(lines, (2, 5), (2, 5), " ".join(few), tw=weights(*few))
+    even = ("pump", "valve", "Zones", "heated")
+    t = boxed(lines, (2, 5), (2, 5), " ".join(even), tw=weights(*even))
+    assert (t.default_level, t.lo, t.hi) == ("para", 1, 5)
+    longer = (lines[0], "\\includegraphics{loop}\\caption{The pump, its valve, a motor and the gauge.}", *lines[2:])
+    most = ("pump", "valve", "motor", "gauge", "Zones")
+    t = boxed(longer, (2, 5), (2, 5), " ".join(most), tw=weights(*most))
     assert (t.default_level, t.lo, t.hi) == ("env", 1, 3)
 
 

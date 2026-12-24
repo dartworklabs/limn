@@ -2680,11 +2680,16 @@ def _with_words(lines: Sequence[str], words: Mapping[int, str]) -> list[str]:
 
 def goes_beyond(tw: TokenWeights, lines: Sequence[str], named: Collection[int], default: tuple[int, int]) -> bool:
     """Whether a box goes on out of default, the lines (1-based, inclusive) of its answer's default rung: SyncTeX names
-    lines outside it for what the box prints (named), and those hold more of the drag's words tw than it does."""
+    lines outside it for what the box prints (named), and those hold more of the drag's words tw than it does, or as much
+    beside it as would place a drag on its own (WEAK_SCORE) - the second of two minipages set side by side."""
     outside = [line for line in named if not default[0] <= line <= default[1]]
     if not outside:
         return False
-    return score_range(tw, lines, *default) < score_range(tw, lines, min(outside), max(outside))
+    first, last = min(outside), max(outside)
+    inside = score_range(tw, lines, *default)
+    if inside < score_range(tw, lines, first, last):
+        return True
+    return score_range(tw, lines, min(first, default[0]), max(last, default[1])) - inside >= WEAK_SCORE
 
 
 def trace_range(
