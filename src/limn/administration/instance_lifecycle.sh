@@ -109,25 +109,29 @@ stop_unit() {
 }
 
 # refuse_taken_port <name> [<seconds>] — stops when another account has the instance's local port: its server listens there, or
-# its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). The unit is turned
-# off then. Left on, it would try again and again, and get the port, and with it that address, as soon as the other server
-# pauses. Neither concerns an instance that BIND puts on another address than 127.0.0.1.
+# its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). Neither concerns an
+# instance that BIND puts on another address than 127.0.0.1.
 refuse_taken_port() {
-    local other why off="its unit is off"
+    local other
     case "${C_BIND:-127.0.0.1}" in
         127.0.0.1 | localhost | 0.0.0.0 | ::) ;;
         *) return 0 ;;
     esac
     if loopback_taken "$C_PORT"; then
-        why="another account's server is on local port $C_PORT, so '$1' cannot run there"
-    else
-        other=$(ts_other_account_to "$C_PORT" "${2:-}")
-        [[ -n "$other" ]] || return 0
-        why="the tailnet address of another account (uid $other) leads to local port $C_PORT and would show '$1'"
+        refuse_pair "$1" "another account's server is on local port $C_PORT, so '$1' cannot run there"
     fi
+    other=$(ts_other_account_to "$C_PORT" "${2:-}")
+    [[ -z "$other" ]] || refuse_address_of "$other" "$1" "$C_PORT"
+}
+# refuse_address_of <uid> <name> <local port> — refuse_pair, because that account's tailnet address leads to the port.
+refuse_address_of() { refuse_pair "$2" "the tailnet address of another account (uid $1) leads to local port $3 and would show '$2'"; }
+# refuse_pair <name> <why> — turns the instance's unit off and stops, for that reason. Left on, the unit would try again and
+# again, and get the port, and with it the other account's address, as soon as the other server pauses.
+refuse_pair() {
+    local off="its unit is off"
     stop_unit "$1" || off="its unit could not be turned off (limn stop $1)"
     # Two accounts can choose the same pair: each reserves it only in its own config files. The later one needs another.
-    die "$why; $off — to get another port pair, limn remove $1 and limn add it again"
+    die "$2; $off — to get another port pair, limn remove $1 and limn add it again"
 }
 
 start_instance() { # start_instance <name> <serve 0|1>
@@ -150,9 +154,9 @@ start_instance() { # start_instance <name> <serve 0|1>
     if [[ "$serve" == 1 ]]; then
         serve_allowed_for "$C_AUTH" || die "$(serve_refusal "$C_AUTH") — start it with --no-serve"
         valid_port "${C_TS_PORT:-x}" || die "TS_PORT is not set — start with --no-serve or add it to the config"
-        # Again, however long tailscale takes: serve_on waits for it too, and would take that address for this instance's.
+        # Again, however long tailscale takes: serve_on waits for it too, and looks at this instance's tailnet port alone.
         refuse_taken_port "$n"
-        serve_on "$C_TS_PORT" "$C_PORT"
+        serve_on "$n" "$C_TS_PORT" "$C_PORT"
     fi
 }
 

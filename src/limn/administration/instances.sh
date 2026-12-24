@@ -1178,15 +1178,17 @@ echo "\$rule" | sudo visudo -cf - && echo "\$rule" | sudo install -o root -g roo
 SETUP
 }
 
-# serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else, or when
-# tailscale does not say whether it does.
+# serve_on <name> <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else,
+# or when tailscale does not say whether it does.
 serve_on() {
-    local ts=$1 lp=$2 map cur line note="" want="http://127.0.0.1:$2"
+    local ts=$2 lp=$3 map cur owner line note="" want="http://127.0.0.1:$3"
     command -v tailscale > /dev/null 2>&1 || die "tailscale is not installed — use --no-serve to run local-only"
     # tailscale serve replaces what the port leads to, so limn asks for one only once it knows that nothing is there.
     map=$(ts_map) || die "tailscale does not say what it serves (tailscale serve status), so tailnet :$ts, which may be somebody else's, is left as it is — once it answers, limn start opens it"
-    cur=$(awk -v p="$ts" '$1 == p { print $2; exit }' <<< "$map")
+    read -r _ cur _ owner <<< "$(awk -v p="$ts" '$1 == p { print; exit }' <<< "$map")"
     if [[ "$cur" == "$want" ]]; then
+        # Seen here first when tailscale did not answer refuse_taken_port.
+        [[ "$owner" == - || "$owner" == "$(id -u)" ]] || refuse_address_of "$owner" "$1" "$lp"
         note=" (already set)"
         # This is only a hint, so a tailscaled that does not answer must not hold up the start.
         ! no_certificates "$TS_QUERY_S" \
@@ -1228,8 +1230,11 @@ serve_off() {
         warn "tailnet :$ts is published for another account (uid $owner) — leaving it alone"
     elif [[ "$owner" == - ]] && loopback_taken "$lp"; then
         warn "tailnet :$ts leads to another account's server — leaving it alone (the operator takes it down with: tailscale serve --https=$ts off)"
+    elif change_serve off "$ts" "$lp"; then
+        say "tailscale serve :$ts unset"
     else
-        change_serve off "$ts" "$lp" || warn "failed to unserve(:$ts)"
+        warn "failed to unserve(:$ts)"
+        # It may be gone nevertheless: tailscale took it down, and only its answer came too late.
         [[ "$(serve_state "$ts")" != none ]] || say "tailscale serve :$ts unset"
     fi
 }

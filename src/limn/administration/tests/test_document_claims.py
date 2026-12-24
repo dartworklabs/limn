@@ -309,6 +309,22 @@ class TestReadClaims:
         (root / ".git").chmod(0)
         assert isinstance(read_claims(root / "paper"), ClaimsRead)
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root may read any folder")
+    @pytest.mark.parametrize("git_file", [False, True], ids=["clone", "worktree"])
+    def test_a_repository_below_a_folder_this_account_may_only_pass_through_is_one(self, tmp_path, git_file):
+        """Another account's home is often open to pass through but not to read, and no file below it can be read the
+        way Limn reads one. The claims there are unusable, not absent: with a .git file, a worktree's or a submodule's,
+        as with a clone's folder."""
+        home = tmp_path.resolve() / "home"
+        root = repo(home, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}), git_file=git_file)
+        home.chmod(0o311)
+        try:
+            report = read_claims(root / "paper")
+        finally:
+            home.chmod(0o755)
+        assert isinstance(report, ClaimsUnusable)
+        assert report.root == root
+
     def test_no_repository_and_no_file_are_no_claims(self, tmp_path):
         bare = tmp_path.resolve() / "plain"
         bare.mkdir()
