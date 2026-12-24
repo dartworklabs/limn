@@ -65,8 +65,9 @@ ALIKE_EXACT = {
 PARAGRAPH_DOCUMENTS = 150
 PARAGRAPH_EXACT = 98  # the same for one save to a paragraph of one line, whatever it brings beside it
 SUGGESTED_DOCUMENTS = 200
-# What a live server follows without a miss, though the document said the last two texts before, on other lines.
-SUGGESTED_FOLLOWED = (("fresh", "applied"), ("end", "applied"), ("signed", "broken"))
+# What a live server follows without a miss, though the document said all but the first text before, and says the second
+# one at two places now.
+SUGGESTED_FOLLOWED = (("fresh", "applied"), ("elsewhere", "applied"), ("end", "applied"), ("signed", "broken"))
 SUGGESTED_BROKEN_EXACT = 0.8  # the rest keep all but a few words that were parted from a line
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
