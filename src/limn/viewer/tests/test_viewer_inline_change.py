@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 from helpers import add_pin, extract_js_fn, jreq, js_const, js_esc, js_hidden_chars, js_i18n, js_markup, ps, run_node
-from helpers_access import ALICE, actor
+from helpers_access import ALICE, actor, join_revision_workers
 from helpers_browser import VIEWPORTS, BrowserBase, settle
 
 
@@ -26,27 +26,81 @@ class InlineChange(unittest.TestCase):
             rows = [{id: latest, subject: "First (#15)"}, {id: old, subject: "Second (#26)"}];
             const matches = [];
             async function check(...refs) {
-              for (const ref of refs) matches.push(await inlineCommit(ref, doc));
+              for (const ref of refs) {
+                held = {id: 7, done_at: "2026-12-01 09:00:00", close_ref: ref};
+                matches.push(await inlineCommit(reviewClose(held), doc));
+              }
             }
             await check(old, "", "unknown", "#15 #26", latest + " " + old, "aaaaaaa bbbbbbb");
             const immediate = requests.length;
-            await check("PR #26 (bbbbbbb)", "#15", "#26 (ccccccc)");
+            await check("PR #26 (bbbbbbb)", "#15");
+            await check("#26 (ccccccc)");  // no commit has this hash: the server's answer is the number's
+            named = "c".repeat(40);  // a merge the list leaves out
+            await check("#26 (ccccccc)", "#40", "#26 (eeeeeee)");
+            again = "2026-12-01 10:00:00";  // the pin was closed again while its change was read
+            await check("#40", "#26 (eeeeeee)", "#26 (ccccccc)");
+            again = "";
+            rows.push({id: "d".repeat(40), subject: "Merge pull request #50 from lab/after-#41"});
+            await check("#41", "#41 (eeeeeee)");  // the row only mentions the number
+            named = "d".repeat(40);
+            await check("#41");
             rows.push({id: "b".repeat(39) + "c", subject: "Another (#26)"});
             await check("bbbbbbb", "#26");
             console.log(JSON.stringify({matches, immediate, requests}));
             """,
             "inlineCommit",
             "matchRevision",
+            "referencedCommit",
+            "reviewClose",
+            "sameReviewClose",
             "withDocQuery",
             extra=js_const("REVISION_RECENT")
             + """
-            let rows; const requests = [];
-            async function api(route, options) { requests.push([route, options.query]); return {data:{revisions:rows}}; }
+            let rows, held, named = "b".repeat(40), again = ""; const requests = [];
+            async function api(route, options) {
+              requests.push([route, options.query || options.id]);
+              if (route === "GET /api/pins/{id}") return {data: {pin: again ? {...held, done_at: again} : held}};
+              return {data: route === "GET /api/revisions" ? {revisions:rows} : {id:named}};
+            }
             """,
         )
         self.assertEqual(result["immediate"], 0)
-        self.assertEqual(result["matches"], ["b" * 40, *([None] * 5), "b" * 40, "a" * 40, None, None, None])
-        self.assertEqual(result["requests"], [["GET /api/revisions", "?limit=50&doc=notes"]] * 5)
+        self.assertEqual(
+            result["matches"],
+            [
+                "b" * 40,
+                *([None] * 5),
+                "b" * 40,
+                "a" * 40,
+                "b" * 40,
+                "c" * 40,
+                "c" * 40,
+                "c" * 40,
+                None,
+                None,
+                "c" * 40,
+                "c" * 40,
+                "c" * 40,
+                "d" * 40,
+                None,
+                None,
+            ],
+        )
+        page = ["GET /api/revisions", "?limit=50&doc=notes"]
+        asked = ["GET /api/revision-diff", "?pin=7&doc=notes"]
+        # the hash an answer starts with ties it to the close already; a number does not, so the pin is read after it
+        by_hash, by_number = [page, asked], [page, asked, ["GET /api/pins/{id}", 7]]
+        self.assertEqual(
+            result["requests"],
+            [
+                *(page, page),
+                *by_number,
+                *(by_hash + by_number + by_number),
+                *(by_number + by_number + by_hash),
+                *(by_number * 3),
+                *(page, page),
+            ],
+        )
 
     def test_each_changed_block_in_a_scoped_hunk_keeps_its_own_pair(self):
         result = self.evaluate(
@@ -229,6 +283,79 @@ class ScopedPassages(BrowserBase):
         status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", close))
         self.assertEqual(status, 200, body)
         return pin
+
+    def merged_pull_request(self) -> tuple[str, str]:
+        """A history whose list leaves out pull request #42: its branch corrects line 4 and ends on a commit outside the
+        manuscript, main left the document alone, and a later commit edits line 6. Returns the merge and that last commit
+        of the branch."""
+        git = self.git
+        git("init", "-q", "-b", "main")
+        text = self.main.read_text(encoding="utf-8").splitlines(keepends=True)
+        text[3] = "두 경로의 차이는 10%였다.\n"
+        self.main.write_text("".join(text), encoding="utf-8")
+        git("add", "main.tex")
+        git("commit", "-qm", "First version")
+        git("checkout", "-q", "-b", "topic")
+        text[3] = "두 경로의 차이는 12%였다.\n"
+        self.main.write_text("".join(text), encoding="utf-8")
+        git("commit", "-qam", "Update rate")
+        (self.main.parent / "notes.txt").write_text("rates\n", encoding="utf-8")
+        git("add", "notes.txt")
+        git("commit", "-qm", "Keep notes")
+        tip = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--no-ff", "-m", "Merge pull request #42 from lab/topic", "topic")
+        merge = git("rev-parse", "HEAD")
+        text[5] = "A later edit beside the pin.\n"
+        self.main.write_text("".join(text), encoding="utf-8")
+        git("commit", "-qam", "Edit another line")
+        return merge, tip
+
+    def open_change_of(self, ref: str):
+        """Close a pin on line 4 with ref, see the rate's correction on its card and then in the full comparison, and
+        never the later edit. Returns the page, on that comparison."""
+        author = actor(ALICE)
+        ps.APP.people_directory.record(author)
+        place = {"file": str(self.main), "page": 1, "lo": 4, "hi": 4, "note": "Check rate"}
+        pin = add_pin({**place, "frac": [0.2, 0.22, 0.6, 0.04]}, author).record["id"]
+        close = {"ref": ref, "changes": [{"file": "main.tex", "lo": 4, "hi": 4}]}
+        status, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", close))
+        self.assertEqual(status, 200, body)
+        page = self.open(0)
+        page.click(f'.mark-jump[data-id="{pin}"]', timeout=5000)
+        page.click(".mark-change", timeout=5000)
+        page.wait_for_selector(".review-change-detail", timeout=5000)
+        self.assertEqual(page.locator(".review-change-pair mark").all_text_contents(), ["10", "12"])
+        page.click(".review-change-detail")
+        page.wait_for_selector("#revision-diff .rd-add", timeout=10000)
+        self.assertIn("12%", page.locator("#revision-diff .rd-add").inner_text())
+        self.assertNotIn("A later edit", page.locator("#revision-diff").inner_text())
+        page.wait_for_function("!document.querySelector('#revision-pin').hidden", timeout=5000)
+        return page
+
+    def test_a_pin_closed_with_its_branchs_last_commit_shows_the_merge(self):
+        """A close names its pull request and the branch's last commit, which touched no manuscript file and so is in no
+        list. The number still finds the merge on the card and in the full comparison, not the later commit nearby -
+        with the short hash and with the whole one."""
+        _, tip = self.merged_pull_request()
+        for hash_ in (tip[:7], tip):
+            with self.subTest(length=len(hash_)):
+                page = self.open_change_of(f"PR #42 ({hash_})")
+                self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 0)
+
+    def test_a_pin_closed_with_a_merge_shows_what_it_brought(self):
+        """The list leaves out a merge of a branch while main left the document alone. A pin closed with its short hash
+        still shows its change on the card, and the full comparison opens that merge, not the later commit beside it."""
+        merge, _ = self.merged_pull_request()
+        page = self.open_change_of(f"PR #42 ({merge[:7]})")
+        self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 0)  # no listed commit is painted for it
+        compare = page.locator("#revision-range [data-range=from]")
+        self.assertFalse(compare.is_visible())  # the server takes listed commits only as a comparison's ends
+        # a row opens its comparison PDF: let that job end before the folders of the test go
+        with page.expect_response(lambda r: r.request.method == "POST" and "/api/revision-build" in r.url):
+            page.locator("#revision-commits .rc-row").first.click()
+        compare.wait_for(state="visible", timeout=5000)
+        join_revision_workers(self)
 
     def test_the_popover_shows_only_the_pins_own_edit(self):
         """[변경 보기] in a mark's note: the changed words of this pin's place alone, and the full comparison one press on."""

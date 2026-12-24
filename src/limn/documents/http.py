@@ -1,7 +1,7 @@
 """HTTP responses for viewer meta, document list, published outline labels and a browser-drawn document's source."""
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, TypeAlias
 
 from limn.documents import input as document_input
 from limn.documents.assets import (
@@ -24,6 +24,9 @@ from limn.web.errors import HTTPError
 from limn.web.reply import Reply, etag_matches
 
 Json = dict[str, Any]
+# Keeps the lines a file had at an mtime, (path, mtime, lines), for the saves of line numbers counted in them. The
+# composition root hands in the run's copies; this slice reads nothing back.
+KeepCounted: TypeAlias = Callable[[str, float, Sequence[str]], None]
 
 
 def meta(
@@ -52,12 +55,13 @@ def outline(service: DocumentViews, doc: Doc) -> Json:
     return service.outline(doc)
 
 
-def source(doc: Doc) -> Json:
+def source(doc: Doc, keep: KeepCounted) -> Json:
     """GET /api/source: the source of document doc, which the browser draws, as {doc, file, src_mtime, lines, line_ends}.
 
     file is the source's path as a pin on it stores it (the checked manuscript file); lines are its lines as the server
     numbers them (limn.documents.source.source_lines); line_ends the line ends among them that are not LF or CRLF, by
-    name with their counts (other_line_ends, {} for none); src_mtime the stamp read before them. The refusals, each its own
+    name with their counts (other_line_ends, {} for none); src_mtime the stamp read before them. The answered lines go
+    to keep under that stamp, so a pin saved on numbers counted in them can be followed. The refusals, each its own
     reason: 400 not_rendered_in_browser for a document the viewer shows as pages (its lines are read with /api/snippet);
     the 400 every file route answers for a path outside the manuscript tree - outside --manuscript, under a dot-named
     folder, in the state folder (file_outside_manuscript) - or for no regular file there (file_not_found); 413
@@ -72,6 +76,7 @@ def source(doc: Doc) -> Json:
     checked = accepted(parse.source_file(str(doc.main), doc.paths.src, doc.paths.state))
     match read_source(checked):
         case SourceLines(lines=lines, src_mtime=src_mtime, line_ends=line_ends):
+            keep(str(checked), src_mtime, lines)
             return {
                 "doc": doc.key,
                 "file": str(checked),

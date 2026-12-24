@@ -34,8 +34,8 @@ interface EditCard {
 // A suggested edit being written (composer/flow-suggest.ts; the composer's SUGGEST_DRAFT, composer/state-suggest.ts; an edit card's sg): whether its editor is on, the text it
 // holds, the text it was filled from (base, null before the first fill) and the lines that base is (file, lo, hi), the
 // suggestion the pin had when its edit card opened (had), the current text a 409 answered with and the lines it is
-// (current), the lines being read now ('file:lo-hi', reading) and the last read that failed: its lines, whether it was
-// a fill and why (fail).
+// (current), the lines being read now ('file:lo-hi', and '@' the version they were counted in; reading) and the last
+// read that failed: its lines, whether it was a fill and why (fail).
 interface SuggestDraft {
   on: boolean;
   text: string;
@@ -68,7 +68,8 @@ interface PagePick extends PickAnswer, ComposerChoice {
 }
 
 // Lines picked on a drawn Markdown or text document (markdown/flow-pick.ts pickLines): the lines and their ladder, with no
-// page, box or build, no score and no warning.
+// page, box or build, no score and no warning. src_mtime is the version of the source the lines on screen were drawn
+// from.
 interface LinePick extends ComposerChoice {
   kind: 'lines';
   doc: string | null;
@@ -86,6 +87,7 @@ interface LinePick extends ComposerChoice {
   n_lines: number;
   quote: string;
   overlaps: PickOverlap[];
+  src_mtime?: number;
   // what only a drag on the PDF has
   page?: undefined;
   frac?: undefined;

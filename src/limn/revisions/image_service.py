@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple, TypeAlias, final
 
+from limn.platform.files import in_state_folder
 from limn.platform.images import ASSET_MAX_BYTES, AssetTooLarge, asset_suffix
 from limn.revisions.image_parse import References, references
 from limn.runtime.documents import Doc
@@ -115,7 +116,12 @@ class ImageReads:
     def _refs(self, repo: Path, text: str) -> References:
         """Apply the same source and path rules for discovery, metadata and individual reads."""
         doc = self.doc
-        refs = references(text, doc.registered_main, doc.registered_manuscript, doc.paths.state, repo)
+        try:
+            in_state = in_state_folder(doc.registered_manuscript, doc.paths.state.resolve())
+        except (OSError, RuntimeError):  # no telling what the state folder holds: no image is shown
+            self.limited = True
+            return References([], True)
+        refs = references(text, doc.registered_main, doc.registered_manuscript, in_state, repo)
         self.limited |= refs.limited
         return refs
 

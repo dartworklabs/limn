@@ -85,6 +85,16 @@ class PlaceInvariants(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 LinePlace({**valid, **bad}, frozenset())
 
+    def test_the_version_a_place_was_counted_in_is_no_part_of_its_record(self):
+        """counted_in is a finite number beside the fields: the fields are the same with and without it."""
+        fields = {"file": "/ms/main.tex", "name": "main.tex", "lo": 2, "hi": 3, "page": 1}
+        place = LinePlace(fields, frozenset(), counted_in=12.5)
+        self.assertEqual((place.counted_in, place.fields), (12.5, fields))
+        self.assertIsNone(LinePlace(fields, frozenset()).counted_in)
+        for bad in (True, "12.5", float("nan"), float("inf")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                LinePlace(fields, frozenset(), counted_in=bad)
+
     def test_a_line_place_takes_via_map_and_the_figure_scopes(self):
         """A figure pin's line place carries via map, an el/el8/fig scope and an el:<part> kind."""
         for scope in ("el", "el8", "fig"):

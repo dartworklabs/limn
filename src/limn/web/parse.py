@@ -80,6 +80,11 @@ class DocumentFacts(Protocol):
         """The lines of a manuscript file; [] when it cannot be read as UTF-8."""
         ...
 
+    def snapshot(self, path: ManuscriptFile) -> tuple[list[str], float]:
+        """The lines of a manuscript file and the mtime they were read at, from one read; ([], 0.0) when it cannot be
+        read as UTF-8."""
+        ...
+
     def page_count(self, build: str | None) -> int:
         """How many pages build `build` (a valid page directory name) has, or the build on screen for None or a build
         that is gone."""

@@ -27,7 +27,7 @@ from limn.pins.location.mapping import anchor_of
 from limn.pins.revision import revision_pin, valid_changes
 from limn.revisions import core as revisions, scope as scoping
 from limn.revisions.answer import SCOPE_REJECTIONS, scope_http_error
-from limn.revisions.core import matching_pin_changes
+from limn.revisions.core import matching_pin_changes, ref_commit
 
 from helpers import extract_js_fn, run_node
 from helpers_access import REPO_NEW as NEW, REPO_OLD as OLD
@@ -179,9 +179,9 @@ def anchored(lo, hi, text=OLD, **extra):
 
 def projected(record, rel="ms/main.tex", head="", revisions=()):
     """The pin-owned projection of record as attribution sees it for commit head: its recorded changes are only those
-    revisions counts on that commit (matching_pin_changes over the history rows `revisions`)."""
+    revisions counts on that commit (matching_pin_changes, its reference resolved over the rows `revisions`)."""
     pin = revision_pin(record, relative_path=rel)
-    return replace(pin, changes=tuple(matching_pin_changes(pin, head, revisions)))
+    return replace(pin, changes=tuple(matching_pin_changes(pin, head, ref_commit(pin.close_ref, revisions))))
 
 
 class BlockParsing(unittest.TestCase):
@@ -462,9 +462,15 @@ class ScopeDecisions(unittest.TestCase):
             {"id": "0a569cc" + "1" * 33, "subject": "Clarify experimental questions (#238)"},
             {"id": "2cb7240" + "2" * 33, "subject": "Resolve manuscript viewer pins 19–41 (#236)"},
             {"id": "f47c6bf" + "3" * 33, "subject": "manuscript: 원고 핀 12건 반영 (#235)"},
+            {"id": "5e1f0aa" + "5" * 33, "subject": 'Revert "Merge pull request #203 from example-lab/docs"'},
+            {"id": "6f2a1bb" + "6" * 33, "subject": "Merge pull request #250 from example-lab/after-#203"},
+            {"id": "7a3b2cc" + "7" * 33, "subject": "Follow up on #240 (#251)"},
             {"id": "1d422a6" + "4" * 33, "subject": "Merge pull request #203 from example-lab/docs"},
         ]
         refs = [
+            "#250",
+            "#240",
+            "#25",
             "PR #235 (f47c6bf)",
             "paper PR #236; code PR #75",
             "paper PR #236",
@@ -490,7 +496,21 @@ class ScopeDecisions(unittest.TestCase):
         py = [matched(ref) for ref in refs]
         self.assertEqual(
             [x and x[:7] for x in py],
-            ["f47c6bf", "2cb7240", "2cb7240", "1d422a6", None, None, None, "f47c6bf", "2cb7240", None],
+            [
+                "6f2a1bb",
+                "7a3b2cc",
+                None,
+                "f47c6bf",
+                "2cb7240",
+                "2cb7240",
+                "1d422a6",
+                None,
+                None,
+                None,
+                "f47c6bf",
+                "2cb7240",
+                None,
+            ],
         )
         if shutil.which("node"):
             js = run_node(

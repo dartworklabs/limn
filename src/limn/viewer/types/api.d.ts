@@ -555,6 +555,7 @@ interface PickOverlap {
 
 // POST /api/pick's answer for a drag that was placed: lines traced in a LaTeX source (file, lines, ladder), an element
 // of a figure's map (the same plus el), or a region of a view-only PDF or a figure that fell back (doc, pdf, n_chars).
+// An answer with lines says which version of the file it counted them in (src_mtime), which a save sends back.
 interface PickAnswer {
   file?: string;
   name: string;
@@ -583,6 +584,7 @@ interface PickAnswer {
   view_only?: boolean;
   pdf?: string;
   n_chars?: number;
+  src_mtime?: number;
 }
 
 // A refusal's body (limn.web.errors.HTTPError, docs/handbook/api.md §오류 응답): the Korean message and its stable
@@ -594,7 +596,9 @@ interface ErrorBody {
 
 // A 409 on one pin that carries the pin as stored (POST /api/pins/{id}/edit, /close, /reopen or /confirm): conflict
 // (someone changed it), done or open (its state forbids the change; detail says why), or suggest_base_changed for an
-// edit whose suggested edit no longer fits its lines (current: what they read now).
+// edit whose suggested edit no longer fits its lines (current: what they read now). One answer has no pin: an edit's
+// source_changed, for a new place (loc) whose text is not in the file any more. Only composer/flow-repick.ts sends a
+// loc, and it reads reason first.
 interface PinConflict {
   error: string;
   reason: string;
@@ -603,8 +607,8 @@ interface PinConflict {
   current?: string;
 }
 
-// A 409 of POST /api/pin: idem_unknown (no pin was made with that idempotency key), or suggest_base_changed with the
-// lines' current text.
+// A 409 of POST /api/pin: idem_unknown (no pin was made with that idempotency key), source_changed (the picked text
+// cannot be found in the file now), or suggest_base_changed with the lines' current text.
 interface SaveConflict {
   error: string;
   reason: string;
@@ -646,6 +650,7 @@ interface PickRefusal {
 // edit. boxes_build is the build those boxes were measured against - the page directory on screen as the server
 // answered, which a build finishing inside the round trip makes a later one than this page is showing - and comes
 // only for a request that asked for marks (?levels=1&boxes=1) and had a build with pages to measure them against.
+// src_mtime is the version of the file these lines were read from.
 interface SnippetAnswer {
   file: string;
   name: string;
@@ -658,6 +663,7 @@ interface SnippetAnswer {
   default_level?: string;
   boxes_build?: string;
   text?: string;
+  src_mtime: number;
 }
 
 // GET /api/source: the source of a document the viewer draws itself (Markdown, text) - its document key, the file a
@@ -719,16 +725,24 @@ interface DroppedAnswer {
   dropped: Pin[];
 }
 
+// The lines a pin was saved on, answered when the version its place was counted in (src_mtime) is not the file's now.
+interface MovedLines {
+  lo: number;
+  hi: number;
+}
+
 // POST /api/pin: the new pin's number, with replay true when its idempotency key already made it.
 interface PinSaved {
   id: number;
   replay?: boolean;
+  moved?: MovedLines;
 }
 
-// POST /api/pins/{id}/edit, /restore: the pin as stored after the change.
+// POST /api/pins/{id}/edit, /restore: the pin as stored after the change (moved: an edit's new place alone).
 interface PinChanged {
   ok: boolean;
   pin: Pin;
+  moved?: MovedLines;
 }
 
 // POST /api/pins/{id}/close, /reopen, /confirm: whether the pin was found, and then the pin and its state.
