@@ -541,7 +541,7 @@ def one_word_will_do(tw: TokenWeights, lines: Sequence[str], near: int | None) -
     the wrong file keeps its warning."""
     if len(tw) != 1 or near is None or not 0 < near <= len(lines) or not prints_no_word(lines, near, near):
         return False
-    if any(which == "begin" for which, _name in ENV_TOK_RE.findall(strip_comment(lines[near - 1]))):
+    if "\\begin{" in strip_comment(lines[near - 1]):
         return False
     word = tw[0][0]
     holding = [line for line in lines if word in line]
@@ -2629,6 +2629,15 @@ def _with_words(lines: Sequence[str], words: Mapping[int, str]) -> list[str]:
     return [strip_comment(line) + " " + words[n] if n in words else line for n, line in enumerate(lines, 1)]
 
 
+def goes_beyond(tw: TokenWeights, lines: Sequence[str], named: Collection[int], default: tuple[int, int]) -> bool:
+    """Whether a box goes on out of default, the lines (1-based, inclusive) of its answer's default rung: SyncTeX names
+    lines outside it for what the box prints (named), and those hold more of the drag's words tw than it does."""
+    outside = [line for line in named if not default[0] <= line <= default[1]]
+    if not outside:
+        return False
+    return score_range(tw, lines, *default) < score_range(tw, lines, min(outside), max(outside))
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],
@@ -2727,8 +2736,11 @@ def trace_range(
     # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
     # paragraph that line ended (drop_closing_lines); that may only add the line. Where that line closes an environment,
     # the environment's rung would be the default without the lines below it, so the paragraph rung, which holds every
-    # line of the range, is the default, as on main.
-    if via == "synctex" and synctex and raw_lo < synctex[0]:
+    # line of the range, is the default, as on main. So it is where the box goes on out of the environment its range begins
+    # in (goes_beyond).
+    rung: tuple[int, int] = (lad["lo"], lad["hi"])
+    beyond = goes_beyond(tw, texts, [line for line in named if raw_lo <= line <= raw_hi], rung)
+    if via == "synctex" and synctex and (raw_lo < synctex[0] or beyond):
         default, kind = holding_default(lines, raw_lo, raw_hi, envs)
         lad["default_level"], lad["lo"], lad["hi"], lad["kind"] = default["level"], default["lo"], default["hi"], kind
     lo, hi = lad["lo"], lad["hi"]
