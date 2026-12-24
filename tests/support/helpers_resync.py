@@ -585,6 +585,61 @@ def run_paragraphs(sync: Sync, documents: int, op: str, seed0: int) -> collectio
     return tally
 
 
+# What the suggested text of a pin is (run_suggestions): a sentence of its own, a part of the pin's lines - as they stand
+# or joined into one -, or a paragraph that stands elsewhere in the document. And what the first save does: puts it in
+# the place of the pin's lines, touches nothing of them, or writes other words there.
+SUGGESTIONS = [
+    ("fresh", "applied"),
+    ("fresh", "untouched"),
+    ("own", "applied"),
+    ("own", "untouched"),
+    ("elsewhere", "untouched"),
+    ("elsewhere", "rewritten"),
+]
+
+
+def run_suggestions(
+    sync: Sync, documents: int, text: str, first: str, keep: bool, seed0: int
+) -> collections.Counter[str]:
+    """Two saves of documents manuscripts of seven paragraphs of one line, each with a pin on one to three of them that
+    suggests a text (SUGGESTIONS: text, and first, what the first save does with it); a line comes in above the pin in
+    both saves. keep: a live server, else one that has no version it synced at. The pin classified after each save."""
+    tally: collections.Counter[str] = collections.Counter()
+    for c in range(documents):
+        corpus = Corpus.seeded(seed0 + c)
+        rng = corpus.rng
+        rows = [Line(corpus.sentence(rng.randint(8, 30)) + ".", corpus.new_id(), 0) for _ in range(7)]
+        size = rng.randint(2 if text == "own" else 1, 3)
+        at = rng.randint(1, len(rows) - size - 1)
+        pinned = rows[at : at + size]
+        if text == "fresh":
+            put = [Line(corpus.sentence(rng.randint(8, 30)) + ".", pinned[0].lid, 0)]
+        elif text == "own":
+            start = rng.randint(0, 1)
+            part = pinned[start : start + size - 1]
+            joined = Line(" ".join(row.text for row in part), part[0].lid, 0)
+            put = [joined] if rng.random() < 0.5 else part
+        else:
+            put = [rng.choice([*rows[:at], *rows[at + size :]])]
+        lines = [row.text for row in rows]
+        record: dict[str, object] = {"id": 1, "file": PATH, "lo": at + 1, "hi": at + size, "synced_at": 1, "rev": 0}
+        record["anchor"] = anchor_of(lines, at + 1, at + size)
+        record["suggest"] = {
+            "base": "\n".join(row.text for row in pinned),
+            "text": "\n".join(row.text for row in put),
+        }
+        now = put if first == "applied" else pinned
+        if first == "rewritten":
+            now = [Line(corpus.sentence(rng.randint(8, 30)) + ".", corpus.new_id(), 0)]
+        true = TruePin(frozenset(row.lid for row in pinned), "")
+        chain = Chain(corpus, [*rows[:at], *now, *rows[at + size :]], 1, [record], [true], [False], {1: lines})
+        for _ in range(2):
+            chain.doc = [Line(corpus.sentence(5), corpus.new_id(), 0), *chain.doc]
+            chain.version += 1
+            tally.update(chain.sync(sync, keep))
+    return tally
+
+
 def _change_words(corpus: Corpus, line: Line) -> Line:
     """The line with one in ten of its words replaced, one at least."""
     words = line.text.split(" ")

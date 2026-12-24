@@ -1402,24 +1402,66 @@ PARAGRAPHS = [
     "The closing paragraph thanks the operators.",
 ]
 REWRITTEN = "Annual electricity use fell by eighteen percent against the metered baseline."
+# A document with a paragraph wrapped over four lines, lines 3 to 6.
+WRAPPED = [
+    PARAGRAPHS[0],
+    "",
+    "Savings were measured in twelve buildings",
+    "over two winters, with the meters read",
+    "every hour by the operators and checked",
+    "against the bills of the utility.",
+    "",
+    PARAGRAPHS[4],
+]
 
 
 class SuggestionApplied(unittest.TestCase):
     """resync of a pin whose own suggested edit was put in as it stands: its text is where the pin's lines are."""
 
-    def after(self, now, text=REWRITTEN, prev=PARAGRAPHS, **extra):
-        """(lo, hi, sync) of the pin on the third line of PARAGRAPHS that suggests text, once the file reads now."""
-        record = {"id": 1, "file": "/ms/main.tex", "lo": 3, "hi": 3, "anchor": anchor_of(PARAGRAPHS, 3, 3)}
-        record.update(synced_at=100.0, rev=2, suggest={"base": PARAGRAPHS[2], "text": text}, **extra)
-        new = resync_record(record, now, [norm(line) for line in now], 200.0, "/ms/main.tex", prev)
-        return new["lo"], new["hi"], new["sync"]
+    def after(self, now, text=REWRITTEN, prev=PARAGRAPHS, later=None):
+        """(lo, hi, sync) of the pin on the third line of PARAGRAPHS that suggests text, once the file reads now; with
+        later, once it reads later in the save after that one."""
+        return self.saved(PARAGRAPHS, (3, 3), text, [now] if later is None else [now, later], prev)
+
+    def saved(self, before, span, text, versions, prev):
+        """(lo, hi, sync) of the pin on the lines span of before that suggests text, re-synced at each of versions. prev
+        is the copy the run holds of before; None for none, then or at a later save."""
+        lo, hi = span
+        record = {"id": 1, "file": "/ms/main.tex", "lo": lo, "hi": hi, "anchor": anchor_of(before, lo, hi)}
+        record.update(synced_at=100.0, rev=2, suggest={"base": "\n".join(before[lo - 1 : hi]), "text": text})
+        held = prev
+        for at, now in enumerate(versions, start=2):
+            new = resync_record(record, now, [norm(line) for line in now], at * 100.0, "/ms/main.tex", held)
+            record, held = new or record, None if prev is None else now
+        return record["lo"], record["hi"], record["sync"]
 
     def test_a_suggestion_put_in_as_it_stands_keeps_its_pin(self):
         """The line is replaced by the suggested one, which shares no word with it, below a line that came in the
-        same save; the pin goes with it whether or not a copy of the version before is held."""
+        same save: the pin goes with it, and stays there at the next save."""
         now = ["A new title", ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
         self.assertEqual(self.after(now), (5, 5, "moved +2"))
-        self.assertEqual(self.after(now, prev=None), (5, 5, "moved +2"))
+        self.assertEqual(self.after(now, later=["% note", *now]), (6, 6, "moved +1"))
+
+    def test_without_the_version_before_a_suggestion_is_not_looked_for(self):
+        """After a restart nothing tells a text that was put in from one that always stood there. A pin whose lines are
+        as they were stays on them when its suggested text stands elsewhere, is a part of them, or was put in the place
+        of an equal paragraph; one whose lines are gone is lost."""
+        for name, before, span, text, now, want in (
+            ("elsewhere", [*PARAGRAPHS, "", REWRITTEN], (3, 3), REWRITTEN, None, (4, 4, "moved +1")),
+            ("a part", WRAPPED, (3, 6), "\n".join(WRAPPED[3:6]), None, (4, 7, "moved +1")),
+            (
+                "a twin",
+                [*PARAGRAPHS, "", PARAGRAPHS[2]],
+                (7, 7),
+                REWRITTEN,
+                [*PARAGRAPHS[:2], REWRITTEN, *PARAGRAPHS[3:], "", PARAGRAPHS[2]],
+                (7, 7, "ok"),
+            ),
+            ("gone", PARAGRAPHS, (3, 3), REWRITTEN, [*PARAGRAPHS[:2], REWRITTEN, *PARAGRAPHS[3:]], (3, 3, "lost")),
+        ):
+            with self.subTest(name=name):
+                versions = [["% note", *before] if now is None else now]
+                self.assertEqual(self.saved(before, span, text, versions, None), want)
 
     def test_a_suggestion_of_several_lines_is_taken_whole(self):
         """The suggested edit parts the paragraph in two with a blank line between: the pin takes all three lines."""
@@ -1440,37 +1482,50 @@ class SuggestionApplied(unittest.TestCase):
         self.assertEqual(self.after(now), (3, 3, "lost"))
 
     def test_text_that_stands_twice_or_stood_before_does_not_take_the_pin(self):
-        """The suggested line stands at two places now, or stood elsewhere before the edit deleted the pinned one."""
+        """The suggested line stands at two places now, or stood elsewhere before the edit deleted the pinned one: the
+        pin is lost, and no later save puts it there."""
         twice = [REWRITTEN, ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
         self.assertEqual(self.after(twice)[2], "lost")
         before = PARAGRAPHS + ["", REWRITTEN]
-        self.assertEqual(self.after(before[:2] + before[4:], prev=before)[2], "lost")
+        gone = before[:2] + before[4:]
+        self.assertEqual(self.after(gone, prev=before)[2], "lost")
+        self.assertEqual(self.after(gone, prev=before, later=["% note", *gone])[2], "lost")
+
+    def test_a_suggestion_that_is_a_part_of_the_pins_lines_does_not_shrink_it(self):
+        """The suggested text is some of the pin's own lines, as they stand or joined into one. A line added elsewhere
+        leaves the pin on all of them, since the text stood there before; once the edit is made the pin has the lines
+        that are left."""
+        joined = " ".join(WRAPPED[2:4])
+        for text in ("\n".join(WRAPPED[3:6]), "\n".join(WRAPPED[2:4]), joined):
+            with self.subTest(text=text):
+                now = ["% note", *WRAPPED]
+                self.assertEqual(self.saved(WRAPPED, (3, 6), text, [now], WRAPPED), (4, 7, "moved +1"))
+        cut = [*WRAPPED[:2], *WRAPPED[3:]]
+        self.assertEqual(self.saved(WRAPPED, (3, 6), "\n".join(WRAPPED[3:6]), [cut], WRAPPED)[:2], (3, 5))
 
     def test_text_put_in_past_another_paragraph_does_not_take_the_pin(self):
         """The suggested line was written behind the closing paragraph and the pinned one is gone: the text is not
-        where the pin's lines were."""
+        where the pin's lines were, at this save or a later one."""
         now = PARAGRAPHS[:2] + PARAGRAPHS[4:] + ["", REWRITTEN]
         self.assertEqual(self.after(now)[2], "lost")
+        self.assertEqual(self.after(now, later=["% note", *now])[2], "lost")
 
     def test_a_suggestion_to_delete_leaves_nothing_to_follow(self):
         """An empty suggestion deletes the lines: once they are gone the pin is lost, not on a blank line."""
         self.assertEqual(self.after(PARAGRAPHS[:2] + PARAGRAPHS[3:], "")[2], "lost")
 
     def test_looking_for_a_long_suggestion_is_bounded(self):
-        """A suggestion of thousands of equal lines in a file of as many is not compared line by line at each of
-        them: the pin is judged as if it had none, and at once."""
-        filler = ["x"] * 60_000
+        """A suggestion of thousands of equal lines, wrapped otherwise than the as many that the same save put in, is
+        not compared line by line at each of them: the pin is judged as if it had none, and at once."""
+        now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + ["x"] * 60_000
         started = time.perf_counter()
-        now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + filler
-        new = self.after(now, "x\n" * 7_000 + "y", prev=PARAGRAPHS + filler)
+        new = self.after(now, "x\n" * 7_000 + "x x")
         self.assertEqual(new[2], "lost")
         self.assertLess(time.perf_counter() - started, 5)
 
-    def test_a_short_text_is_not_looked_for_without_a_copy(self):
-        """Without the version before, a suggested line of one word names no place: it may have stood there."""
-        now = PARAGRAPHS[:2] + ["}"] + PARAGRAPHS[3:]
-        self.assertEqual(self.after(now, "}", prev=None)[2], "lost")
-        self.assertEqual(self.after(now, "}"), (3, 3, "ok"))
+    def test_a_text_of_one_word_is_followed_too(self):
+        """A suggested line of one word that no line of the version before was is the pin's, however little it says."""
+        self.assertEqual(self.after(PARAGRAPHS[:2] + ["}"] + PARAGRAPHS[3:], "}"), (3, 3, "ok"))
 
 
 class SelectionRelation(unittest.TestCase):

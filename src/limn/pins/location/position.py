@@ -331,8 +331,9 @@ def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
 @final
 class Previous:
     """A file's lines as its pins were last matched on them (the run's copy, limn.pins.location.copies_store) and
-    their line diff to now, the file as read now (line_diff). The diff is counted at the first pin that follows by
-    it and shared by the others: one re-sync diffs the same two versions for every pin on the file."""
+    their line diff to now, the file as read now (line_diff). The diff, and the lines and the whole text a suggested
+    edit is looked for in (_applied), are counted at the first pin that asks and shared by the others: one re-sync
+    compares the same two versions for every pin on the file."""
 
     def __init__(self, lines: Sequence[str], now: Sequence[str]) -> None:
         """The copy lines, to be diffed against now when a pin first asks."""
@@ -346,6 +347,21 @@ class Previous:
         if self._diff is None:
             self._diff = line_diff(self.lines, self._now)
         return self._diff
+
+    @cached_property
+    def nlines(self) -> Sequence[str]:
+        """The copy's lines, norm()-ed."""
+        return [norm(line) for line in self.lines]
+
+    @cached_property
+    def passage(self) -> str:
+        """The copy's norm()-ed lines joined with one space each, as _reflowed reads them."""
+        return " ".join(self.nlines)
+
+    @cached_property
+    def passage_now(self) -> str:
+        """The same of the file as read now."""
+        return " ".join(norm(line) for line in self._now)
 
 
 def follow_by_diff(
@@ -1147,27 +1163,24 @@ def no_weights(_quote: str) -> TokenWeights:
     return ()
 
 
-def _applied(
-    text: str, lines: Sequence[str], nlines: Sequence[str], span: LineSpan, prev: Previous | None
-) -> tuple[int, int] | None:
-    """Where the suggested text of a pin at span stands in lines (nlines norm()-ed) once the edit was made as it was
-    suggested, as a 1-based range; None when it does not say.
+def _applied(text: str, nlines: Sequence[str], span: LineSpan, prev: Previous) -> tuple[int, int] | None:
+    """Where the suggested text of a pin at span stands in the file as read now (nlines, norm()-ed) once the edit was
+    made as it was suggested, as a 1-based range; None when it does not say. prev is the version the pin was last
+    matched on, with its lines at span.
 
     The author wrote these lines to stand in the place of the pin's, so where they stand whole is the pin's place
-    however few words they share with the lines they replaced. They must stand at one place of lines, as they are or
-    wrapped anew (_reflowed), and be no text the file held before. With the lines the pin was last matched on (prev),
-    that is read off them, and the place must be the pin's: between the lines the diff paired above and below the
-    range. Without them, the text must say enough to name a place (REFLOW_MIN_WORDS). An empty text deletes the
-    lines and leaves nothing to follow."""
+    however few words they share with the lines they replaced. That holds only of a text that this edit put in: it must
+    stand at one place now and at none in prev, as it is or wrapped anew (_reflowed) - it may be a part of the pin's own
+    lines - and the place must be the pin's, between the lines the diff paired above and below the range. An empty text
+    deletes the lines and leaves nothing to follow."""
     block = [norm(line) for line in text.split("\n")]
-    if not any(block):
+    joined = " ".join(block)
+    if not any(block) or joined not in prev.passage_now:
         return None
-    if prev is None and len(_words(text)) < REFLOW_MIN_WORDS:
+    if joined in prev.passage and (_standing(block, prev.nlines) or _reflowed(block, prev.nlines)):
         return None
     place = _standing(block, nlines) or _reflowed(block, nlines)
-    if place is None or place == "ambiguous" or prev is None:
-        return None if place == "ambiguous" else place
-    if _standing(block, [norm(line) for line in prev.lines]) is not None:
+    if place is None or place == "ambiguous":
         return None
     pairs = prev.diff.pairs
     past_above = any(pair is not None and pair >= place[0] - 1 for pair in pairs[: span.lo - 1])
@@ -1209,12 +1222,11 @@ def resync(
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
     - When the file is not newer than synced_at the pin is left alone - unless path is another file than the stored
       one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo.
-    - Otherwise a pin whose own suggested edit now stands in the file as it was suggested is where that text is
-      (_applied), and its anchor is taken from there.
     - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them, diffed
-      against lines (Previous) - is followed (follow_by_diff) if the pin is not lost, the record is not moved and its
-      anchor stands in prev at lo..hi; the anchor is then taken again from the lines it follows to. Without such a
-      copy the anchor is looked up
+      against lines (Previous) - is followed if the pin is not lost, the record is not moved and its anchor stands in
+      prev at lo..hi: to the pin's own suggested edit when that was put in as it was suggested (_applied), else by the
+      diff (follow_by_diff). The anchor is then taken again from the lines it follows to. Without such a copy the
+      anchor is looked up
       (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
       of lo/hi drops via and keeps a quote of the old place. The anchor is taken again there only on an exact
       match (Found.exact). Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
@@ -1239,7 +1251,7 @@ def resync(
     if copy is not None and not anchor_stands(anchor, span.lo, span.hi, copy.lines):
         copy = None
     suggested = suggestion_of(pin.record.get("suggest"))
-    applied = None if suggested is None else _applied(suggested.text, lines, nlines, span, copy)
+    applied = None if suggested is None or copy is None else _applied(suggested.text, nlines, span, copy)
     if applied is not None:
         found = Found(applied[0], applied[1], True)
     elif copy is not None:
