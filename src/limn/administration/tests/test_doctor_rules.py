@@ -27,6 +27,7 @@ from limn.administration.doctor_values import (
     DocKey,
     FigureMap,
     ForeignPin,
+    Hangul,
     InstallFirst,
     InstanceName,
     KeptPin,
@@ -66,12 +67,15 @@ from limn.administration.doctor_values import (
     Typst,
     UnclearPin,
     ViewOnlyPdf,
+    Word,
 )
 
 HOME = Path("/home/alice")
 REPO = HOME / "work" / "paper"
 POPPLER = (Tool("pdfinfo"), Tool("pdftoppm"), Tool("pdftotext"))
 TEX = (Tool("latexmk"), Tool("synctex"), *POPPLER)
+HWP = (Tool("rhwp"), Tool("pdfunite"), Tool("sha256sum"), *POPPLER)
+DOCX = (Tool("soffice"), Tool("pdftohtml"), *POPPLER)
 
 
 @dataclass(frozen=True)
@@ -222,7 +226,12 @@ MACROS = REPO / "macros.tex"
         (latex("main.tex"), "refs.bib", None, UnclearPin()),
         (latex("main.tex"), "notes.md", BrowserText(), ForeignPin((REPO / "notes.md",))),
         (latex("main.tex"), "scan.pdf", ViewOnlyPdf(), ForeignPin((REPO / "scan.pdf",))),
+        (latex("main.tex"), "reply.docx", Word(), ForeignPin((REPO / "reply.docx",))),
+        (Candidate(REPO / "a.hwp", Hangul()), "a.hwp", Hangul(), OwnPin()),
+        (Candidate(REPO / "a.hwp", Hangul()), "gone.hwp", Hangul(), ForeignPin((REPO / "gone.hwp",))),
+        (Candidate(REPO / "a.docx", Word()), "refs.bib", None, ForeignPin((REPO / "refs.bib",))),
         (Candidate(REPO / "f.limnmap.json", FigureMap()), "plot.py", BrowserText(), UnclearPin()),
+        (Candidate(REPO / "f.limnmap.json", FigureMap()), "a.docx", Word(), ForeignPin((REPO / "a.docx",))),
         (Candidate(REPO / "f.limnmap.json", FigureMap()), "letter.tex", Latex(), ForeignPin((LETTER,))),
     ],
 )
@@ -272,9 +281,9 @@ def _above(file: Path, read: Path) -> Path:
     return next(folder for folder in file.parents if read.is_relative_to(folder))
 
 
-@pytest.mark.parametrize("kind", [ViewOnlyPdf(), FigureMap(), BrowserText()])
+@pytest.mark.parametrize("kind", [Hangul(), Word(), ViewOnlyPdf(), FigureMap(), BrowserText()])
 def test_a_document_without_a_main_is_named_as_a_document(kind: Kind) -> None:
-    """--main builds what it names, so a PDF or a Markdown file goes to --doc."""
+    """--main takes LaTeX and Typst only, so every other document goes to --doc."""
     assert place(Candidate(REPO / "a.x", kind), (), REPO, HOME) == SingleDoc(REPO / "a.x")
 
 
@@ -292,6 +301,13 @@ def test_a_document_without_a_main_is_named_as_a_document(kind: Kind) -> None:
         (ViewOnlyPdf(), (), Docker(True, True), ToolsMissing(POPPLER)),
         (FigureMap(), POPPLER, NO_DOCKER, ToolsReady(POPPLER)),
         (BrowserText(), (), NO_DOCKER, ToolsReady(())),
+        (Hangul(), HWP, NO_DOCKER, ToolsReady(HWP)),
+        (Hangul(), (), NO_DOCKER, ToolsMissing(HWP)),
+        (Hangul(), POPPLER, Docker(answers=True, image_present=False), ContainerToMake()),
+        (Word(), DOCX, NO_DOCKER, ToolsReady(DOCX)),
+        (Word(), (), NO_DOCKER, ToolsMissing(DOCX)),
+        # Unlike TeX, the image also stands in where only a part is missing.
+        (Word(), (Tool("soffice"), *POPPLER), Docker(True, True), ToolsInContainer()),
     ],
 )
 def test_the_tools_are_those_of_the_kind(
@@ -299,6 +315,17 @@ def test_the_tools_are_those_of_the_kind(
 ) -> None:
     """Nobody is told to install TeX to read a PDF, and Docker stands in for TeX only where the server does so."""
     assert tools_for(kind, frozenset(installed), docker) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "usual", "other"), [(Word(), "soffice", "libreoffice"), (Hangul(), "sha256sum", "shasum")]
+)
+def test_a_tool_with_another_name_counts(kind: Kind, usual: str, other: str) -> None:
+    """Distributions name LibreOffice differently, and macOS has another program for the digests."""
+    renamed = tuple(Tool(other) if tool == usual else tool for tool in (*HWP, *DOCX))
+    assert tools_for(kind, frozenset(renamed), NO_DOCKER) == ToolsReady(
+        tuple(Tool(other) if tool == usual else tool for tool in (HWP if kind == Hangul() else DOCX))
+    )
 
 
 RUNNING = RunningInstance(InstanceName("paper"), Address("http://127.0.0.1:18310/"), OnlyHere(), token_saved=False)

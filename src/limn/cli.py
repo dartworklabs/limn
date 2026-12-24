@@ -136,10 +136,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
     if cmd == "doctor":
         from limn.administration import CliError, cmd_doctor
-        from limn.builds import container_tex
+        from limn.builds import container_office, container_tex
 
         try:
-            return cmd_doctor(args[1:], own_listener, container_tex)
+            return cmd_doctor(args[1:], own_listener, container_tex, container_office)
         except (CliError, ValueError, OSError) as e:
             print(f"limn: {e}", file=sys.stderr)
             return 1

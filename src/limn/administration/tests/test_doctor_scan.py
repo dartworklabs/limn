@@ -10,6 +10,8 @@ from limn.administration.doctor_values import (
     BrowserText,
     Candidate,
     FigureMap,
+    Hangul,
+    Kind,
     Latex,
     NoDocument,
     NotADocument,
@@ -19,6 +21,7 @@ from limn.administration.doctor_values import (
     TooManyFolders,
     Typst,
     ViewOnlyPdf,
+    Word,
 )
 
 MAIN = "\\documentclass{article}\n\\begin{document}\n%s\n\\end{document}\n"
@@ -89,12 +92,14 @@ def test_a_typst_file_in_a_subfolder_counts_only_as_main(repo: Path) -> None:
         ({"review_pdf": "%PDF", "notes_md": "# N"}, "review.pdf", ViewOnlyPdf()),
         ({"notes_md": "# N"}, "notes.md", BrowserText()),
         ({"scans__review_PDF": "%PDF"}, "scans/review.PDF", ViewOnlyPdf()),
+        ({"thesis_docx": "PK"}, "thesis.docx", Word()),
+        ({"thesis_docx": "PK", "thesis_pdf": "%PDF"}, "thesis.docx", Word()),
+        ({"sent__report_HWP": "H", "notes_md": "# N"}, "sent/report.HWP", Hangul()),
+        ({"report_hwpx": "PK"}, "report.hwpx", Hangul()),
     ],
 )
-def test_without_a_main_a_pdf_or_markdown_is_the_document(
-    repo: Path, files: dict[str, str], name: str, kind: ViewOnlyPdf | BrowserText
-) -> None:
-    """What needs no build is looked for last."""
+def test_without_a_main_another_file_is_the_document(repo: Path, files: dict[str, str], name: str, kind: Kind) -> None:
+    """A file whose pins lead to its text goes before a PDF, and the PDF beside it is its export."""
     write(repo, **files)
     assert locate(repo) == OneDocument(Candidate(repo / name, kind))
 
@@ -127,11 +132,27 @@ def test_a_folder_with_more_folders_than_are_searched_is_not_called_empty(
     assert locate(repo) == TooManyFolders(repo)
 
 
-def test_a_word_file_is_named_so_that_the_person_can_export_it(repo: Path) -> None:
-    """An empty answer would send them looking for the mistake elsewhere."""
+def test_a_pdf_that_is_no_export_is_named_too(repo: Path) -> None:
+    """A cover letter beside the PDF of the paper: the person may mean either."""
+    write(repo, letter_docx="PK", letter_pdf="%PDF", paper_pdf="%PDF")
+    letter, paper = Candidate(repo / "letter.docx", Word()), Candidate(repo / "paper.pdf", ViewOnlyPdf())
+    assert locate(repo) == OneDocument(letter, (paper,))
+    write(repo, thesis_hwp="H")
+    assert locate(repo) == SeveralDocuments((letter, Candidate(repo / "thesis.hwp", Hangul()), paper))
+
+
+def test_the_file_word_keeps_beside_an_open_document_is_none(repo: Path) -> None:
+    """While a document is open, Word leaves a small ~$ file of the same type there."""
     write(repo, thesis_docx="PK")
-    assert locate(repo) == NoDocument(repo, (repo / "thesis.docx",))
-    assert locate(repo / "thesis.docx") == NotADocument(repo / "thesis.docx")
+    (repo / "~$thesis.docx").write_text("alice")
+    assert locate(repo) == OneDocument(Candidate(repo / "thesis.docx", Word()))
+
+
+def test_an_old_word_file_is_named_so_that_the_person_can_save_it_anew(repo: Path) -> None:
+    """An empty answer would send them looking for the mistake elsewhere."""
+    write(repo, thesis_doc="D")
+    assert locate(repo) == NoDocument(repo, (repo / "thesis.doc",))
+    assert locate(repo / "thesis.doc") == NotADocument(repo / "thesis.doc")
 
 
 def test_a_section_file_leads_to_the_main_that_reads_it(repo: Path) -> None:

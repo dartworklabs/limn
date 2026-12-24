@@ -17,7 +17,8 @@ It ends with `Next`, the one thing to do. Its commands carry the right folder, m
 | `missing: …` | Tell the user what is missing and the choices it prints. Installing a TeX distribution or using `sudo` is theirs to decide and do |
 | `Rename it` or `Move …` | Tell the user which file and why. Their files are theirs to rename or move, so do it only when they say so, then run `limn doctor` again |
 | `.limn/claims.json cannot be used` | Show the user the reason it prints. The file says which address keeps the pins of the document, so do not delete it or get around it |
-| `… does not open` a Word or Hangul file | Ask the user to save it as PDF, or do it if a converter is at hand, then run `limn doctor` on the PDF |
+| `Limn does not open …` | Ask the user to save it as `.docx` or as PDF, or do it if a converter is at hand, then run `limn doctor` on that file. With `.docx` you can find and edit the text of a pin; with PDF you only see where it lies |
+| `make the image` … `limn para setup` | Run it before `limn add`, in the background: it takes minutes. An instance does not make the image by itself |
 
 `limn: command not found`: install it (§5). A `limn` that prints its list of commands instead of an answer is older than `doctor`: `limn update` brings it up to date and restarts the instances of this account, so ask first when others use them.
 
@@ -42,7 +43,7 @@ log=$(mktemp); nohup limn serve … > "$log" 2>&1 &
 sleep 5; cat "$log"
 ```
 
-Take the address from the line that starts with `address`; the port is chosen at each start. With `--main` on a LaTeX file the line appears once the first build has ended, which takes as long as the manuscript needs; with `--doc` it appears at once and the build goes on behind it. When `doctor` says that Limn makes a TeX image first, tell the user before you start that it takes minutes and about 1.3 GB, and keep looking at the log.
+Take the address from the line that starts with `address`; the port is chosen at each start. With `--main` on a LaTeX file the line appears once the first build has ended, which takes as long as the manuscript needs; with `--doc` it appears at once and the build goes on behind it. When `doctor` says that the first start makes an image, tell the user before you start how long it takes and how much disk, as `Tools` prints it, and keep looking at the log.
 
 Where `Next` prints a `limn serve` and a `tailscale serve` for other devices, both have to stay: start the first one in the background as above, wait for its `address`, then run the second.
 

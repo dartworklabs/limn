@@ -269,20 +269,20 @@ def start_containers(docker: Docker, image: str, image_id: str, state: Path, bui
 
 
 @dataclass(frozen=True)
-class ContainerTex:
-    """What Docker offers on this machine: whether it answers, and whether Limn's own TeX image is made."""
+class ImageHere:
+    """What Docker offers on this machine: whether it answers, and whether the image asked about is made."""
 
     answers: bool
     image_present: bool
 
 
-def container_tex() -> ContainerTex:
-    """Look at Docker without starting or making anything. It may take ASK_S twice."""
+def container_tex() -> ImageHere:
+    """Look for Limn's own TeX image without starting or making anything. It may take ASK_S twice."""
     found = shutil.which("docker")
     docker = Docker(os.path.abspath(found)) if found else None
     if docker is None or not docker.answers():
-        return ContainerTex(answers=False, image_present=False)
-    return ContainerTex(answers=True, image_present=docker.image_id(image_name()) is not None)
+        return ImageHere(answers=False, image_present=False)
+    return ImageHere(answers=True, image_present=docker.image_id(image_name()) is not None)
 
 
 def start_tex(

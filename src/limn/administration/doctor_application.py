@@ -4,10 +4,17 @@ finds a document open exactly where a server would serve it."""
 from collections.abc import Callable, Sequence
 
 from limn.administration import doctor_command_service
-from limn.administration.doctor_values import DockerTex
+from limn.administration.doctor_service import AskDocker
+from limn.administration.doctor_values import DockerImage
 from limn.administration.document_claims_application import served_documents
 
 
-def cmd_doctor(argv: Sequence[str], own_listener: Callable[[int], bool], ask_docker: Callable[[], DockerTex]) -> int:
-    """`limn doctor` -> exit status. `ask_docker` tells whether TeX could run in a container; it may take seconds."""
-    return doctor_command_service.cmd_doctor(argv, own_listener, ask_docker, served_documents)
+def cmd_doctor(
+    argv: Sequence[str],
+    own_listener: Callable[[int], bool],
+    ask_tex: Callable[[], DockerImage],
+    ask_office: Callable[[], DockerImage],
+) -> int:
+    """`limn doctor` -> exit status. `ask_tex` tells whether TeX could run in a container and `ask_office` whether the
+    tools for HWP and Word documents could; each may take seconds."""
+    return doctor_command_service.cmd_doctor(argv, own_listener, AskDocker(ask_tex, ask_office), served_documents)

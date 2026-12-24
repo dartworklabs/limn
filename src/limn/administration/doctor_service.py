@@ -24,11 +24,12 @@ from limn.administration.doctor_answer_parse import (
     state_folder,
     tailnet_identity,
 )
-from limn.administration.doctor_rules import place, tools_for
+from limn.administration.doctor_rules import DIGESTS, LATEXMK, POPPLER, WRITERS, place, tools_for
 from limn.administration.doctor_scan_service import kind_of, sources_of
 from limn.administration.doctor_values import (
     Address,
     BehindProxy,
+    BrowserText,
     Candidate,
     CanForward,
     CannotPublish,
@@ -36,8 +37,11 @@ from limn.administration.doctor_values import (
     ClaimedElsewhere,
     ClaimsUnreadable,
     CommandLine,
-    DockerTex,
+    ContainerToMake,
+    DockerImage,
     DocKey,
+    FigureMap,
+    Hangul,
     Host,
     InstanceName,
     Latex,
@@ -63,7 +67,13 @@ from limn.administration.doctor_values import (
     StoppedInstance,
     Tool,
     Tools,
+    ToolsInContainer,
+    ToolsMissing,
+    ToolsReady,
     TranslationPair,
+    Typst,
+    ViewOnlyPdf,
+    Word,
 )
 from limn.administration.document_claims_parse import ClaimsMalformed, origin_text, parse_origin
 from limn.administration.document_claims_rules import DocumentPath, Origin
@@ -86,8 +96,11 @@ ASK_S = 5.0  # seconds a program or a server on this machine may take to answer
 SERVE_PORTS = range(18300, 18400)  # where `limn serve` chooses a port (limn.runtime.startup.free_port)
 FORWARD_PORTS = range(18200, 18300)  # tailnet ports for a server started by hand; `limn add` takes 18005 to 18099
 ASKED_AT_ONCE = 8  # ports
-PROGRAMS = tuple(
-    Tool(name) for name in ("latexmk", "synctex", "limn-typst", "pdfinfo", "pdftoppm", "pdftotext", "tailscale")
+PROGRAMS = (
+    *(Tool("latexmk"), Tool("synctex"), Tool("limn-typst")),
+    *(Tool("rhwp"), Tool("pdfunite"), *DIGESTS, *WRITERS, Tool("pdftohtml")),
+    *POPPLER,
+    Tool("tailscale"),
 )
 
 OwnListener = Callable[[int], bool]
@@ -123,11 +136,28 @@ def installed_programs() -> frozenset[Tool]:
     return frozenset(tool for tool in PROGRAMS if shutil.which(tool))
 
 
-def tools_here(document: Candidate, installed: frozenset[Tool], ask_docker: Callable[[], DockerTex]) -> Tools:
-    """The tools for one document. Docker is asked only for LaTeX on a machine without latexmk, because the answer takes
-    time."""
-    docker = ask_docker() if document.kind == Latex() and Tool("latexmk") not in installed else NoDocker()
-    return tools_for(document.kind, installed, docker)
+@dataclass(frozen=True)
+class AskDocker:
+    """How to learn about each of Limn's images. An answer may take seconds."""
+
+    tex: Callable[[], DockerImage]
+    office: Callable[[], DockerImage]
+
+
+def tools_here(document: Candidate, installed: frozenset[Tool], ask: AskDocker) -> Tools:
+    """The tools for one document. Docker is asked only where its answer counts, because it takes time."""
+    kind = document.kind
+    without = tools_for(kind, installed, NoDocker())
+    match without, kind:
+        case ToolsMissing(missing), Latex() if LATEXMK in missing:
+            return tools_for(kind, installed, ask.tex())
+        case ToolsMissing(), (Hangul() | Word()):
+            return tools_for(kind, installed, ask.office())
+        case (
+            (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing()),
+            (Latex() | Typst() | Hangul() | Word() | ViewOnlyPdf() | FigureMap() | BrowserText()),
+        ):
+            return without
 
 
 def place_of(document: Candidate) -> Place:

@@ -685,6 +685,53 @@ def test_docker_is_not_recommended_where_only_a_part_of_tex_is_missing(account):
     assert "latexmk texlive-latex-extra" in found.section("Next")
 
 
+@pytest.mark.parametrize(
+    ("name", "tools", "missing"),
+    [
+        ("plan.hwp", ("rhwp", "pdfunite"), "rhwp, pdfunite"),
+        ("plan.docx", ("libreoffice", "pdftohtml"), "soffice, pdftohtml"),
+    ],
+)
+def test_docker_stands_in_for_the_tools_of_a_hangul_or_word_document(account, name, tools, missing):
+    """Nobody to ask, a daemon without the image, one that has it, and a machine that needs none of them."""
+    (account.paper / "notes.md").unlink()
+    (account.paper / name).write_bytes(b"not read here")
+    nothing = account.doctor()
+    assert (nothing.status, nothing.section("Tools").startswith("missing: " + missing)) == (1, True)
+    assert "Docker" in nothing.section("Next")
+    assert "latexmk" not in nothing.text
+    assert "limn serve" not in nothing.text
+
+    account.program("docker", '[ "$1" = version ]')
+    to_make = account.doctor()
+    assert (to_make.status, "paragraph numbers" in to_make.section("Document")) == (0, True)
+    assert "minutes and about 0.7 GB" in to_make.section("Tools")
+    assert "TeX" not in to_make.text
+    # A service would show nobody why its start takes minutes, so it makes no image: a command of its own does.
+    assert to_make.command("limn para") == ["limn", "para", "setup"]
+    assert "main=%s:%s" % (name, name) in to_make.command("limn add")
+
+    account.program("docker", "echo sha256:1")
+    made = account.doctor()
+    assert "Nothing to install" in made.section("Tools")
+    assert "limn para" not in made.text
+
+    account.program("docker", "touch '%s'" % (account.programs / "asked"))
+    for tool in (*tools, "sha256sum", "pdfinfo", "pdftoppm", "pdftotext"):
+        account.program(tool)
+    assert account.doctor().section("Tools").startswith("ready: %s, %s" % tools)
+    assert not (account.programs / "asked").exists()
+
+
+def test_an_old_word_file_is_to_be_saved_as_docx(account):
+    """Limn opens a .docx, whose pins lead to the text; a PDF would give that up."""
+    (account.paper / "notes.md").unlink()
+    (account.paper / "plan.doc").write_bytes(b"old")
+    for path in (account.paper, account.paper / "plan.doc"):
+        found = account.doctor(path)
+        assert (found.status, "plan.doc" in found.text, ".docx" in found.section("Next")) == (1, True, True)
+
+
 def test_a_program_that_does_not_answer_is_given_up_on(monkeypatch):
     """A tailscale without its daemon, or a git that asks for a password."""
     monkeypatch.setattr(doctor_service, "ASK_S", 0.2)

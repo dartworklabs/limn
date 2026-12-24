@@ -1,7 +1,7 @@
 """Find the document a folder or file stands for, and the files it reads outside its own folder."""
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from limn.administration.doctor_values import (
     Candidate,
     FigureMap,
     Found,
+    Hangul,
     Kind,
     Latex,
     NoDocument,
@@ -23,19 +24,22 @@ from limn.administration.doctor_values import (
     TooManyFolders,
     Typst,
     ViewOnlyPdf,
+    Word,
 )
 from limn.administration.document_claims_service import repository_root
 from limn.administration.main_file_service import has_document_class, latex_text, main_candidates
-from limn.runtime.documents import MAP_SUFFIX, TEXT_SUFFIXES, name_suffix
+from limn.runtime.documents import MAP_SUFFIX, PARAGRAPH_KINDS, TEXT_SUFFIXES, name_suffix
 
+PARAGRAPHS = tuple(PARAGRAPH_KINDS)  # the suffixes of HWP and Word documents
 DEPTH = 3  # folders below the given one that are searched
 FOLDERS_MAX = 2000  # folders looked into, so that a whole disk given by mistake is given up on
 FILES_MAX = 300  # source files followed from one main
 SOURCE_MAX = 2_000_000  # characters read of one source file
 # Folders that hold copies or other people's files, beside every dot-named one.
 PASSED_OVER = frozenset({"node_modules", "__pycache__", "venv", "site-packages", "build", "dist", "out"})
-# What a word processor writes and can save as PDF.
-EXPORTABLE = frozenset({".doc", ".docx", ".hwp", ".hwpx", ".odt", ".pages", ".pptx", ".rtf"})
+# What Limn does not open, and the program that wrote it can save as a type it does.
+EXPORTABLE = frozenset({".doc", ".odt", ".pages", ".pptx", ".rtf"})
+WORD_OWNER = "~$"  # starts the name of the small file that Word keeps beside a document while it is open
 
 
 def kind_of(file: Path) -> Kind | None:
@@ -47,6 +51,8 @@ def kind_of(file: Path) -> Kind | None:
         return Latex()
     if suffix == ".typ":
         return Typst()
+    if (paragraphs := PARAGRAPH_KINDS.get(suffix)) is not None:
+        return Word() if paragraphs == "word" else Hangul()
     if suffix == ".pdf":
         return ViewOnlyPdf()
     return BrowserText() if suffix == ".md" or suffix in TEXT_SUFFIXES else None
@@ -91,12 +97,12 @@ def mains_in(folder: Path) -> list[Candidate]:
 
 
 def files_named(folder: Path, *endings: str) -> list[Path]:
-    """The visible files of a folder whose name ends so, in any case, in order."""
+    """The visible files of a folder whose name ends so, in any case, in order. Word's owner files are none."""
     try:
         found = [entry for entry in folder.iterdir() if entry.name.lower().endswith(endings) and entry.is_file()]
     except OSError:
         return []
-    return sorted(file for file in found if not file.name.startswith("."))
+    return sorted(file for file in found if not file.name.startswith((".", WORD_OWNER)))
 
 
 def single_files(files: Iterable[Path]) -> list[Candidate]:
@@ -104,6 +110,14 @@ def single_files(files: Iterable[Path]) -> list[Candidate]:
     opens no document that lies outside its manuscript folder."""
     found = (Candidate(real, kind) for file in files if (kind := kind_of(real := file.resolve())) is not None)
     return list(dict.fromkeys(found))
+
+
+def pdfs_beside(documents: Sequence[Path]) -> list[Candidate]:
+    """The PDFs in the folders of these HWP and Word files. One with the name of such a file is its export."""
+    exported = {(file.parent, file.stem) for file in documents}
+    folders = dict.fromkeys(file.parent for file in documents)
+    found = [file for folder in folders for file in files_named(folder, ".pdf")]
+    return single_files(file for file in found if (file.parent, file.stem) not in exported)
 
 
 def in_folder(folder: Path) -> Found:
@@ -118,10 +132,10 @@ def in_folder(folder: Path) -> Found:
     ]
     if mains:
         return choose(mains)
-    for endings in ((MAP_SUFFIX,), (".pdf",), (".md",)):
+    for endings in ((MAP_SUFFIX,), PARAGRAPHS, (".pdf",), (".md",)):
         files = files_named(folder, *endings) or [file for sub in below for file in files_named(sub, *endings)]
         if candidates := single_files(files):
-            return choose(candidates)
+            return choose(candidates, pdfs_beside(files) if endings == PARAGRAPHS else ())
     if searched.cut_short:
         return TooManyFolders(folder)
     return NoDocument(folder, tuple(files_named(folder, *sorted(EXPORTABLE))))
@@ -205,7 +219,7 @@ def sources_of(main: Candidate) -> Sources:
     match main.kind:
         case Latex() | Typst() as kind:
             pass
-        case ViewOnlyPdf() | FigureMap() | BrowserText():
+        case Hangul() | Word() | ViewOnlyPdf() | FigureMap() | BrowserText():
             return Sources(frozenset({main.file}), ())
     ending = ".tex" if kind == Latex() else ""
     seen = {main.file}

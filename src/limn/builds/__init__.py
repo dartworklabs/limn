@@ -11,7 +11,11 @@ if TYPE_CHECKING:
         ElementSelection as ElementSelection,
         SelectionUnavailable as SelectionUnavailable,
     )
-    from .office_container_service import set_up_office as set_up_office, start_office as start_office
+    from .office_container_service import (
+        container_office as container_office,
+        set_up_office as set_up_office,
+        start_office as start_office,
+    )
     from .queries import document_build_queries as document_build_queries, pin_build_queries as pin_build_queries
     from .tex_container_service import (
         TexContainers as TexContainers,
@@ -28,6 +32,7 @@ __all__ = [
     "PageFolderCache",
     "TexContainers",
     "assemble_builds",
+    "container_office",
     "container_tex",
     "document_build_queries",
     "pin_build_queries",
@@ -45,6 +50,7 @@ _EXPORTS = {
     "PageFolderCache": ("artifacts", "PageFolderCache"),
     "TexContainers": ("tex_container_service", "TexContainers"),
     "assemble_builds": ("application", "assemble_builds"),
+    "container_office": ("office_container_service", "container_office"),
     "container_tex": ("tex_container_service", "container_tex"),
     "document_build_queries": ("queries", "document_build_queries"),
     "pin_build_queries": ("queries", "pin_build_queries"),

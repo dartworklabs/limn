@@ -21,6 +21,7 @@ from limn.builds.tex_container_service import (
     RUNNER,
     SERVER,
     Docker,
+    ImageHere,
     Mount,
     TexContainers,
     command_folder,
@@ -51,6 +52,14 @@ def docker_here() -> Docker | None:
     if docker is None or docker.ask("version", "--format", "{{.Server.Version}}") is None:
         return None
     return docker
+
+
+def container_office() -> ImageHere:
+    """Look for the image without starting or making anything. It may take ASK_S twice."""
+    docker = docker_here()
+    if docker is None:
+        return ImageHere(answers=False, image_present=False)
+    return ImageHere(answers=True, image_present=docker.image_id(image_name()) is not None)
 
 
 def host_has(kind: OfficeKind) -> bool:
