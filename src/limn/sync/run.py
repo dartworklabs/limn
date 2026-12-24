@@ -54,6 +54,9 @@ from limn.sync.rules import (
 PULL_SHARE_S = 20  # seconds - if another document already pulled within this window, reuse its result
 SYNC_EVERY_S = 60  # interval for checking remote main. Checked even when no browser is open.
 DEFERRED_RETRY_S = 3.0  # a round deferred by a running build retries this soon (or at `every`, if sooner)
+# A pack no git has written to for this many seconds is given up (drop_given_up_packs). A git at work writes as its
+# line delivers, and stands still only while it resolves the deltas or waits for the disk.
+PACK_GIVEN_UP_S = 600
 # How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
 # a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
 SETTLE_STARTS = 3
@@ -112,27 +115,22 @@ def local_stamp() -> str:
 def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
-    Order: locate the repo root (skipped:not_git) -> read HEAD -> fetch (error:fetch_failed|fetch_timeout) -> check the
-    upstream (skipped:no_upstream) -> with main_only, check that main is checked out and tracks a remote's main
-    (skipped:not_main) -> check for a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge
-    (error:merge_timeout, skipped:diverged, error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
-    track, ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull
-    that moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
-    failing. The part of a pack a fetch had received when its time ran out is removed: the next one starts from nothing,
-    and a round a minute would fill the disk with them. git runs with list arguments (no shell); nothing from a request reaches them."""
+    Order: locate the repo root (skipped:not_git) -> read HEAD -> remove what fetches given up long ago had received
+    (drop_given_up_packs) -> fetch (error:fetch_failed|fetch_timeout) -> check the upstream (skipped:no_upstream) ->
+    with main_only, check that main is checked out and tracks a remote's main (skipped:not_main) -> check for a dirty
+    tree (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
+    error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
+    ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
+    moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
+    failing. git runs with list arguments (no shell); nothing from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
         return PullSkipped("not_git", None)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
-    packs = packs_folder(git, root)
-    others = unfinished_packs(packs)
+    drop_given_up_packs(git, root)
     rc, _, _ = git(["-C", root, "fetch", "--quiet", "--no-recurse-submodules"], root)
-    if rc is None:
-        for left in unfinished_packs(packs) - others:
-            with contextlib.suppress(OSError):
-                left.unlink()
     failed = fetch_failure(rc, head)
     if failed is not None:
         return failed
@@ -157,17 +155,20 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     return merged(head, rc, out)
 
 
-def packs_folder(git: Git, root: str) -> Path | None:
-    """Where the repository at root keeps its packs (`rev-parse --git-path`, so a linked worktree's is its
-    repository's), or None when git does not say."""
+def drop_given_up_packs(git: Git, root: str) -> None:
+    """Remove what fetches that never finished had received into the repository at root. git keeps it beside its packs
+    (`rev-parse --git-path`, so a linked worktree's is its repository's), never goes on from it and removes it only in
+    a `git gc` two weeks later; a fetch that fails every minute would fill the disk.
+
+    A file says nothing of whose it is, and a person may be fetching here now. So only one nobody has written to for
+    PACK_GIVEN_UP_S goes. What cannot be looked at or removed stays."""
     rc, out, _ = git(["-C", root, "rev-parse", "--git-path", "objects/pack"], root)
-    return Path(root) / out.removesuffix("\n") if rc == 0 and out.strip() else None
-
-
-def unfinished_packs(packs: Path | None) -> frozenset[Path]:
-    """The files in the folder packs that a git is still receiving a pack into, or was when it was killed: git never
-    reads them, and removes them only in a `git gc` two weeks later."""
-    return frozenset(packs.glob("tmp_*")) if packs is not None else frozenset()
+    if rc != 0 or not out.strip():
+        return
+    for part in (Path(root) / out.removesuffix("\n")).glob("tmp_*"):
+        with contextlib.suppress(OSError):
+            if time.time() - part.stat().st_mtime > PACK_GIVEN_UP_S:
+                part.unlink()
 
 
 def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:

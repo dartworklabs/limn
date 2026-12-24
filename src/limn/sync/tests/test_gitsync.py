@@ -26,6 +26,7 @@ from unittest import mock
 from limn.builds import artifacts as limn_build, engine as build_engine
 from limn.builds.artifacts import BuildOk
 from limn.platform import git as gitrun
+from limn.platform.process import end_group
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.sync import run as gitsync
@@ -320,47 +321,106 @@ class RealRepository(unittest.TestCase):
         shutil.rmtree(self.bare)
         self.assertEqual(pull(d, False, gitrun.git), PullFailed("fetch_failed", self._head(d)))
 
-    def _stalling_remote(self, d):
-        """Give d a remote that sends the first part of a new commit's pack and then stands still. git keeps what it
-        receives in a file from the first object on (fetch.unpackLimit)."""
-        stalls = self.root / "stalling-upload-pack"
-        stalls.write_text(
+    def _halting_remote(self, d, then=""):
+        """Give d a remote with a new commit that sends the first part of its pack and then, by `then`, breaks off
+        ("break") or waits until the file this returns is there, and sends the rest. git keeps what it receives in a
+        file from the first object on (fetch.unpackLimit)."""
+        goes_on, sender = self.root / "goes-on", self.root / "halting-upload-pack"
+        sender.write_text(
             "#!%s\n"
             "import os, subprocess, sys, time\n"
-            "sent, sender = 0, subprocess.Popen(['git', 'upload-pack', *sys.argv[1:]], stdout=subprocess.PIPE)\n"
-            "while sent < 200_000 and (data := os.read(sender.stdout.fileno(), 65536)):\n"
+            "breaks = sys.argv[1] == 'break'\n"
+            "pack = subprocess.Popen(['git', 'upload-pack', sys.argv[-1]], stdout=subprocess.PIPE)\n"
+            "sent, until = 0, time.monotonic() + 40\n"
+            "while data := os.read(pack.stdout.fileno(), 65536):\n"
             "    sent += os.write(1, data)\n"
-            "time.sleep(60)\n" % sys.executable,
+            "    if sent > 200_000 and breaks:\n"
+            "        sys.exit(1)\n"
+            "    while sent > 200_000 and not os.path.exists(%r) and time.monotonic() < until:\n"
+            "        time.sleep(0.05)\n" % (sys.executable, str(goes_on)),
             encoding="utf-8",
         )
-        stalls.chmod(0o755)
-        self._run(["git", "config", "remote.origin.uploadpack", str(stalls)], d)
+        sender.chmod(0o755)
+        self._run(["git", "config", "remote.origin.uploadpack", ("%s %s" % (sender, then)).strip()], d)
         self._run(["git", "config", "fetch.unpackLimit", "1"], d)
         other = self._clone("large")
         (other / "figure.bin").write_bytes(os.urandom(1_000_000))
         self._run(["git", "add", "-A"], other)
         self._run(["git", "commit", "--quiet", "-m", "a large figure"], other)
         self._run(["git", "push", "--quiet"], other)
+        return goes_on
 
-    def test_a_fetch_that_runs_out_of_time_leaves_nothing_behind(self):
-        """The part of a pack a stopped fetch had received goes with it - a round a minute would fill the disk - from
-        a clone and from a linked worktree, whose packs are its repository's. A file that was there before stays."""
+    def test_what_an_unfinished_fetch_received_goes_ten_minutes_later(self):
+        """The part of a pack a fetch had received when it ended stays while a git may still be writing it and goes
+        with the first pull ten minutes after the last write - a round a minute would fill the disk - from a linked
+        worktree too, whose packs are its repository's. The pull that gets through leaves none that old either."""
         d = self._clone("c12")
         linked = self.root / "linked"
         self._run(["git", "worktree", "add", "--quiet", "-b", "linked", str(linked), "origin/main"], d)
-        self._stalling_remote(d)
+        self._halting_remote(d, then="break")
         packs = d / ".git" / "objects" / "pack"
-        packs.mkdir(exist_ok=True)
-        (packs / "tmp_pack_before").write_bytes(b"another git's")
+
+        def unfinished():
+            """The names of the packs still being received, or given up."""
+            return {p.name for p in packs.glob("tmp_*")}
+
+        def last_written(name, seconds_ago):
+            """Make the file look last written then."""
+            os.utime(packs / name, (time.time() - seconds_ago,) * 2)
+
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("fetch_failed", self._head(d)))
+        (first,) = unfinished()
+        last_written(first, 590)
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("fetch_failed", self._head(d)))
+        self.assertIn(first, unfinished())
+        (second,) = unfinished() - {first}
+        last_written(first, 610)
+        self.assertEqual(pull(linked, False, gitrun.git), PullFailed("fetch_failed", self._head(linked)))
+        self.assertNotIn(first, unfinished())
+        self.assertIn(second, unfinished())
+        for name in unfinished():
+            last_written(name, 610)
+        self._run(["git", "config", "--unset", "remote.origin.uploadpack"], d)
+        self.assertIsInstance(pull(d, False, gitrun.git), Pulled)
+        self.assertEqual(unfinished(), set())
+
+    def test_a_fetch_someone_else_started_meanwhile_still_finishes(self):
+        """A person who sees that a large commit does not arrive fetches it themselves. The pull whose own fetch runs
+        out of time during theirs, and the pull after it, leave alone what their git is still receiving."""
+        d = self._clone("c13")
+        goes_on = self._halting_remote(d)
+        packs = d / ".git" / "objects" / "pack"
+        theirs = []
 
         def hurried(args, cwd):
-            """The real git, given two seconds."""
+            """The real git, given two seconds; the first fetch begins once theirs is receiving."""
+            if "fetch" in args and not theirs:
+                theirs.append(
+                    subprocess.Popen(
+                        ["git", "fetch", "--quiet"],
+                        cwd=str(d),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        start_new_session=True,
+                    )
+                )
+                until = time.monotonic() + 30
+                while not list(packs.glob("tmp_pack_*")) and time.monotonic() < until:
+                    time.sleep(0.02)
             return gitrun.git(args, cwd, timeout=2)
 
-        for checkout in (d, linked):
-            with self.subTest(checkout=checkout.name):
-                self.assertEqual(pull(checkout, False, hurried), PullFailed("fetch_timeout", self._head(checkout)))
-                self.assertEqual([p.name for p in packs.glob("tmp_*")], ["tmp_pack_before"])
+        try:
+            for _ in range(2):
+                self.assertEqual(pull(d, False, hurried), PullFailed("fetch_timeout", self._head(d)))
+            goes_on.touch()
+            said, _ = theirs[0].communicate(timeout=30)
+            self.assertEqual((theirs[0].returncode, said), (0, ""))
+            self.assertIsInstance(pull(d, False, gitrun.git), Pulled)
+        finally:
+            for process in theirs:
+                if process.poll() is None:
+                    end_group(process)
 
 
 class ScriptedGit:
