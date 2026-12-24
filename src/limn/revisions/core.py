@@ -2001,7 +2001,9 @@ def revision_spec(
     commit, and a pin D does not have. A document not built from LaTeX source has no comparison PDF - a figure
     document's changes are its pages overlaid in the viewer - and is refused as a document without history is
     (CommitNotRecent), before any git call. The window is the document's history as GET /api/revisions lists it: without
-    the files that are another LaTeX document's alone (apart: RevisionContext.history_apart of the document)."""
+    the files that are another LaTeX document's alone (apart: RevisionContext.history_apart of the document).
+    DiffFailed when git cannot tell whether a merge outside the window is the document's or what a commit's parent
+    is: a read that failed says nothing about the commit, and the next request asks again."""
     if not D.builds_from_source:
         return CommitNotRecent()
     window = revision_window(D, None, ctx.windows, apart)
@@ -2009,8 +2011,12 @@ def revision_spec(
         return CommitNotRecent()
     repo, paths, rows = window[0], tuple(window[1]), window[2]
     listed = any(row["id"] == commit for row in rows)
-    if not listed and (base is not None or not merged_source(repo, paths, rows, commit, ctx.windows)):
-        return CommitNotRecent()
+    if not listed:
+        brought = "" if base is not None else merged_source(repo, paths, rows, commit, ctx.windows)
+        if brought is None:
+            return DiffFailed()
+        if not brought:
+            return CommitNotRecent()
     try:
         source = D.registered_src.relative_to(repo).as_posix()
         main = D.registered_main.relative_to(D.registered_src)
@@ -2018,13 +2024,19 @@ def revision_spec(
     except ValueError:
         return NotInRepo()
     left_out = state_folders(D, repo)
-    if not listed and not folder_in_history(repo, source, rows, commit, ctx.windows, left_out):
-        return CommitNotRecent()
+    if not listed:
+        folder = folder_in_history(repo, source, rows, commit, ctx.windows, left_out)
+        if folder is None:
+            return DiffFailed()
+        if not folder:
+            return CommitNotRecent()
     if base is not None:
         return range_spec(repo, source, main, paths, rows, commit, base, tree_source, left_out, ctx.windows)
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     parents = out.strip().split()
-    if rc != 0 or len(parents) < 2 or not REVISION_ID_RE.fullmatch(parents[1]):
+    if rc != 0:
+        return DiffFailed()
+    if len(parents) < 2 or not REVISION_ID_RE.fullmatch(parents[1]):
         return NoParent()
     base = parents[1]
     blocks: tuple[ScopeItem, ...] = ()

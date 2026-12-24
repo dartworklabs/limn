@@ -1620,8 +1620,8 @@ class MergeCommitPins(AccessBase):
         code, d = self.call("GET", "/api/revision-build?commit=" + commit)
         self.assertEqual(code, 200, d)
 
-    def has_no_pdf(self, commit):
-        """Assert that no request for the comparison PDF of commit gets one: 404 commit_not_recent, nothing built."""
+    def has_no_pdf(self, commit, reason="commit_not_recent"):
+        """Assert that no request for the comparison PDF of commit gets one: 404 with reason, nothing built."""
         for method, path, body in (
             ("POST", "/api/revision-build", {"commit": commit}),
             ("GET", "/api/revision-build?commit=" + commit, None),
@@ -1630,7 +1630,7 @@ class MergeCommitPins(AccessBase):
             with self.subTest(method + " " + path[:20]):
                 code, d = self.call(method, path, body)
                 join_revision_workers(self)
-                self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+                self.assertEqual((code, d.get("reason")), (404, reason), d)
 
     def test_a_range_never_ends_at_a_merge_the_list_leaves_out(self):
         """A merge outside the list is read alone, against its first parent. As the end of a range it is refused on
@@ -1730,12 +1730,48 @@ class MergeCommitPins(AccessBase):
         self.has_pdf(merge)
 
     def test_a_folder_git_could_not_list_has_no_pdf_until_it_can(self):
-        """A listing cut at its bound tells nothing about the folder: no PDF is given for it, and the refusal is not kept
-        for the next request."""
+        """A listing cut at its bound tells nothing about the folder: the PDF is refused as unreadable, not as a commit
+        of no history, and the refusal is not kept for the next request."""
         merge = self.two_pins_merged()
         for bound in ("READABLE_FILES_MAX", "FOLDER_FILES_MAX"):
             with self.subTest(bound), mock.patch.object(revisions, bound, 1):
-                self.has_no_pdf(merge)
+                self.has_no_pdf(merge, "diff_unreadable")
+        self.has_pdf(merge)
+
+    def test_a_merge_git_could_not_judge_has_no_pdf_until_it_can(self):
+        """Whichever git read of the merge times out, its PDF is refused as unreadable: neither a commit of no history
+        nor a first commit. The next request asks git again."""
+        merge = self.two_pins_merged()
+        real = revisions.git
+        for command, asked in (
+            ("is it a merge", ["rev-list", "--parents"]),
+            ("is it in HEAD", ["merge-base", "--is-ancestor"]),
+            ("main's line", ["rev-list", "--first-parent"]),
+            ("did it change the text", ["diff", "--quiet"]),
+            ("who wrote the text", ["rev-list", "-1"]),
+        ):
+
+            def slow(args, *rest, asked=asked):
+                """git, whose command asked times out."""
+                return (None, "", "") if list(args[:2]) == asked else real(args, *rest)
+
+            with self.subTest(command), mock.patch.object(revisions, "git", slow):
+                self.has_no_pdf(merge, "diff_unreadable")
+        self.has_pdf(merge)
+
+    def test_a_first_parent_git_could_not_read_is_no_first_commit(self):
+        """The merge is known already when the read of its parents times out: that is no commit without a parent."""
+        merge = self.two_pins_merged()
+        self.has_pdf(merge)
+        real = revisions.git
+
+        def slow(args, *rest):
+            """git, which cannot list a commit's parents."""
+            return (None, "", "") if "--parents" in args else real(args, *rest)
+
+        with mock.patch.object(revisions, "git", slow):
+            for commit in (merge, self.later):
+                self.has_no_pdf(commit, "diff_unreadable")
         self.has_pdf(merge)
 
     def test_a_folder_is_judged_apart_for_each_build_root(self):
