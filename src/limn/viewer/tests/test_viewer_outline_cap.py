@@ -810,7 +810,10 @@ class OutlineFollow(OutlineBase):
         for event in ("pointerdown", "touchstart"):
             with self.subTest(event=event):
                 page = self.long()
-                page.evaluate("t => document.querySelector('#outline').dispatchEvent(new Event(t))", event)
+                page.evaluate(
+                    "t => document.querySelector('#outline').dispatchEvent(new (t === 'touchstart' ? TouchEvent : Event)(t))",
+                    event,
+                )
                 self.read_to(page, 2)
                 nothing_follows(page)
                 self.assertEqual(page.evaluate(FOLLOW)["top"], 0)
