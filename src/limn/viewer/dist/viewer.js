@@ -6164,13 +6164,15 @@ function drawShell(view) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
-/** Draws the screen from the last answer; nothing to draw before the first read. */
+/** Draws the screen from the last answer, each role control as one Tab stop; nothing to draw before the first read. */
 function drawAccess() {
   const view = ACCESS;
   if (!view) return;
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
-  if (body) setHtml(body, screenBody(view));
+  if (!body) return;
+  setHtml(body, screenBody(view));
+  findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 
 // ------------------------------------------------ Access management: keeping Tab inside the open dialog
@@ -6254,20 +6256,26 @@ function dropEarlierReads() {
  * nothing is read. While the dialog is open a failed read is told inside it (and the screen is marked stale); before
  * that it is the status line's. A read that comes back after a later one was drawn, or that was sent before a change that
  * went through, is dropped: what the screen shows or says is newer. Answers false when the screen may now be behind the
- * store: this read failed, or nobody but an owner may read it. */
-async function loadAccess() {
+ * store: this read failed, or nobody but an owner may read it. With keep, a read that fails leaves the open dialog as it
+ * stands, its message included. */
+async function loadAccess(keep = false) {
   if (!isOwner()) return false;
   const dialogOpen = $('#access').open;
   const what = translate('접근 정보 읽기'),
     read = ++readsSent;
   try {
-    const answer = await api('GET /api/access', { what, where: NOTICE_HOST.LINE, silent: dialogOpen });
+    const answer = await api('GET /api/access', {
+      what,
+      where: NOTICE_HOST.LINE,
+      silent: dialogOpen || keep,
+      retry: () => void loadAccess(), // no other press reads it again while the entry is not there
+    });
     if (read < readFrom) return true;
     readFrom = read;
     setAccess(answer.data);
   } catch (error) {
     if (read < readFrom) return true;
-    if (dialogOpen) {
+    if (dialogOpen && !keep) {
       setStale(true);
       failed(what, error);
     }
@@ -6275,6 +6283,7 @@ async function loadAccess() {
   }
   const view = ACCESS;
   if (!view) return false;
+  if (STALE) setNote(''); // it said why the lists were away
   setStale(false);
   // The transition's checks are rebuilt from the answer: whoever gets in today is checked, which is the state
   // the owner would keep and makes the default press a no-op. A row the owner has decided by hand is not
@@ -6294,7 +6303,7 @@ function openAccess() {
   if (!ACCESS) return;
   setTransitionOpen(false);
   setOffOpen(false);
-  setNote('');
+  if (!STALE) setNote(''); // with the lists away, the reason is all there is to read until the read below answers
   setResult(null);
   redraw();
   showSheet($('#access'));
@@ -6305,10 +6314,18 @@ function openAccess() {
   void loadAccess();
 }
 /** Says why a write was refused, inside the screen itself: a banner over the panel would stand behind the modal dialog,
- * and under a phone's sheet, where the owner cannot read it. */
+ * and under a phone's sheet, where the owner cannot read it. The lists are read again under the message: a refusal is
+ * often about a store another owner has changed since they were read. */
 function refused(what, body) {
   setNote(what + ' — ' + (errText(body) || translate('바꾸지 못했습니다')));
   redraw();
+  void loadAccess(true);
+}
+/** Says that a write failed or its answer never came. The store may have changed all the same, so the lists are read
+ * again under the message. */
+function unanswered(what, error) {
+  failed(what, error);
+  void loadAccess(true);
 }
 /** A write went through and the read after it did not: the lists on show are the old ones, so they are taken off the
  * screen and the owner is told the change was made. */
@@ -6317,13 +6334,26 @@ function afterWriteUnread(what) {
   setNote(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
   redraw();
 }
-/** Sends one member change and reads the screen again, so the rows show what the store now holds. */
-async function sendMember(
-  endpoint,
-  body,
-  what,
-  done,
-) {
+/** The changes on their way, each by what it asks for, until the lists read after it are drawn. */
+const SENDING$1 = new Set();
+/** Runs send for a change unless the same one is on its way already: the second press of a double click (or of a held
+ * Enter) asks for what the first is asking, and its answer - "already a member", or nobody newly let in - would be told
+ * over the first one's. */
+async function sendOnce(change, send) {
+  if (SENDING$1.has(change)) return;
+  SENDING$1.add(change);
+  try {
+    await send();
+  } finally {
+    SENDING$1.delete(change);
+  }
+}
+/** Sends one member change, once (sendOnce). */
+function sendMember(endpoint, body, what, done) {
+  void sendOnce(endpoint + ' ' + JSON.stringify(body), () => changeMember(endpoint, body, what, done));
+}
+/** The change itself: sends it and reads the screen again, so the rows show what the store now holds. */
+async function changeMember(endpoint, body, what, done) {
   setNote('');
   setResult(null);
   try {
@@ -6333,7 +6363,7 @@ async function sendMember(
       return;
     }
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   dropEarlierReads();
@@ -6348,7 +6378,7 @@ function addTyped() {
     if (field) field.focus();
     return;
   }
-  void sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
+  sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
     if (field) field.value = ''; // the draw that follows reads the field, so it is emptied first
     setTypedLogin('');
   });
@@ -6380,7 +6410,7 @@ async function applyManaged() {
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed }); // what the screen says next is the server's count, not the preview's
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   setTransitionOpen(false);
@@ -6413,14 +6443,16 @@ async function applyOff() {
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed });
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   setOffOpen(false);
   if (!(await loadAccess())) afterWriteUnread(what);
 }
-/** Every action of the access screen, by its data-act; answers whether it was one of them. */
-function accessAction(act, control) {
+/** Every action of the access screen, by its data-act; answers whether it was one of them. presses is the click's place
+ * in a row of quick ones at the same spot (event.detail; 0 from the keyboard). The rows move as soon as a person is let
+ * in or taken out, so the second press of a double click lands on another person's button: it changes nobody. */
+function accessAction(act, control, presses) {
   const login = control.dataset.login || '',
     role = control.dataset.role || '';
   switch (act) {
@@ -6431,7 +6463,7 @@ function accessAction(act, control) {
       $('#access').close();
       return true;
     case 'access-role':
-      void sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
+      sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
       return true;
     case 'access-pick':
       PICKED_ROLE.set(login, role);
@@ -6442,13 +6474,15 @@ function accessAction(act, control) {
       redraw();
       return true;
     case 'access-remove':
-      void sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
+      if (presses > 1) return true;
+      sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
       return true;
     case 'access-admit': {
+      if (presses > 1) return true;
       // the name the tailnet gave (none when it gave none), so the member row reads it; the role is the one its own
       // chooser holds
       const user = ACCESS && ACCESS.tailnet.users.find((one) => one.login === login);
-      void sendMember(
+      sendMember(
         'POST /api/members/add',
         { login, role: pickedRole(login), ...(user && user.name ? { name: user.name } : {}) },
         translate('멤버 들이기'),
@@ -6467,7 +6501,7 @@ function accessAction(act, control) {
       redraw();
       return true;
     case 'access-manage-apply':
-      void applyManaged();
+      void sendOnce(act, applyManaged);
       return true;
     case 'access-off':
       setOffOpen(true);
@@ -6478,7 +6512,7 @@ function accessAction(act, control) {
       redraw();
       return true;
     case 'access-off-apply':
-      void applyOff();
+      void sendOnce(act, applyOff);
       return true;
     case undefined: // the control matched [data-act], so the attribute is there
     default:
@@ -11897,14 +11931,17 @@ window.addEventListener('popstate', () => {
 window.addEventListener('hashchange', followHash);
 // Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
 // side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
-// with the side document the pane shows. A link to a pin is left to the pins' own listener, which opens the pin's
-// document itself (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before
-// that listener reads it.
+// with the side document the pane shows. With its document on screen already no switch writes it, and an entry from
+// before the pane opened, or a side document that is none of the instance's, would leave the address without the one
+// shown. A link to a pin is left to the pins' own listener, which opens the pin's document itself
+// (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before that listener
+// reads it.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
   if (hashPin()) return;
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc === DOC) setHash(DOC);
+  else if (doc && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -55228,7 +55265,7 @@ function sideBoundedScale(meta, scale) {
     bounds = widthBounds(sideRoom(), widest * POINT_PX);
   return Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest;
 }
-// Draws meta's pages of document doc in the pane, at the fitted scale, and puts the pane's top at spot (or the top).
+// Draws meta's pages of document doc in the pane, at its scale, and puts the pane's top at spot (or the top).
 function drawSidePages(meta, doc, spot) {
   const column = document.createElement('div');
   column.className = 'sp-pages';
@@ -55249,28 +55286,32 @@ function drawSidePages(meta, doc, spot) {
     column.appendChild(box);
   });
   $('#split-body').replaceChildren(column);
+  standSidePages(meta, spot);
+}
+/** Fit the scale to the pane's width, or hold a chosen one within the new bounds, give the pages their widths and put the
+ * pane's top at spot (or the top). Behind the changes view the pane has no width to fit to: its scale and pages wait for
+ * the pane to show again (sideResized). */
+function standSidePages(meta, spot) {
+  if (!sideRoom()) return;
   if (SPLIT.fit || !SPLIT.scale) setSplitScale(sideOpenScale(meta), true);
   else setSplitScale(sideBoundedScale(meta, SPLIT.scale), false);
   sizeSidePages();
   placePageSpot(spot);
   drawSidePage();
 }
+/** Ask again for the page pictures that did not come. The browser never does, and the pane draws the same build once. */
+function retrySidePictures() {
+  for (const img of findAll($('#split-body'), '.sp-pg img', HTMLImageElement))
+    if (img.complete && !img.naturalWidth) img.setAttribute('src', img.src);
+}
 // Gives every page box its width at the pane's scale.
 function sizeSidePages() {
   for (const box of findAll($('#split-body'), '.sp-pg', HTMLElement))
     box.style.width = pageWidth(Number(box.dataset.ptw) || 612, SPLIT.scale) + 'px';
 }
-// The pane's width changed: a fitted scale is fitted again, a chosen one held within the new bounds; the top stays at
-// the page and place it was at.
-function refitSidePages() {
-  const meta = SPLIT.meta;
-  if (!meta || !findMaybe($('#split-body'), '.sp-pg', HTMLElement)) return;
-  const spot = readPageSpot(),
-    scale = SPLIT.fit ? sideOpenScale(meta) : sideBoundedScale(meta, SPLIT.scale);
-  if (scale === SPLIT.scale) return;
-  setSplitScale(scale, SPLIT.fit);
-  sizeSidePages();
-  placePageSpot(spot);
+// The pane's width changed, or the pane shows again: its pages, when any are drawn, stand at spot in the new width.
+function refitSidePages(spot) {
+  if (SPLIT.meta && findMaybe($('#split-body'), '.sp-pg', HTMLElement)) standSidePages(SPLIT.meta, spot);
 }
 // Zooms the pane's pages by `steps` zoom steps (ZOOM_STEP each; negative zooms out), keeping the page and place at the
 // top; the scale is a chosen one from then on.
@@ -55708,9 +55749,14 @@ function closeSideSearch(back) {
   if (back) $('#split-search-open').focus({ preventScroll: true });
 }
 
-/** A new document, another build, the Changes view or closing the pane retires the entire side search. */
+/** A new document, another build, the Changes view or closing the pane retires the entire side search. The focus in it,
+ * or on the magnifier that goes with it, stays in the pane: a hidden control hands it to the page, whose keys are the
+ * main pane's. */
 function releaseSideSearch() {
+  const focused = document.activeElement,
+    focusInside = focused === $('#split-search-open') || $('#split-search').contains(focused);
   closeSideSearch(false);
+  if (focusInside) $('#split-body').focus({ preventScroll: true });
 }
 
 /** Fold a sheet that can cover the field or its hits. A panel beside the documents can stay open. */
@@ -55769,15 +55815,19 @@ let SIDE_READING = null,
   SIDE_DRAWN = null;
 // Whether the pane has booted (bootSplit): before, the address's side document is the one to keep (sideDoc).
 let BOOTED = false;
-// Whether a swap is waiting on the main pane's switch: [⇄] pressed again meanwhile does nothing, so the view the first
-// lent is never taken for the side document's own.
-let SWAPPING = false;
+// The swap waiting for the main pane to show its document, or null: that document, the pane's turn it was pressed in and
+// what takes the view it lent back. [⇄] pressed again meanwhile does nothing. Once the person has moved on - another
+// document in either pane, a step through the history - it hands nothing over any more: a new press takes its loan back
+// first, so that the lent view is never taken for the document's own.
+let SWAPPING = null;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
 // it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
-// a redraw or a close would take that for the person's spot).
+// a redraw or a close would take that for the person's spot). Behind the changes view nothing in the pane can be
+// measured, and the spot is the one it had as it was covered.
 function currentSideSpot() {
   if (!SPLIT.doc) return null;
   const body = $('#split-body');
+  if (!body.getClientRects().length) return sideSpot(SPLIT.doc);
   if (drawnFromSource(SPLIT.doc)) return body.querySelector('.sp-md') ? readLineSpot() : null;
   return SPLIT.meta && body.querySelector('.sp-pg') ? readPageSpot() : null;
 }
@@ -55799,10 +55849,12 @@ function noteStamp(doc) {
     source = drawnFromSource(doc);
   return entry ? sideStamp(doc, source, source ? entry.src_mtime : entry.pages_build) : null;
 }
-/** Retire the previous visit's search, then draw the document at its latest reading spot if the
- * visit is still current. A failure leaves an explanation in place of the pages. */
-async function drawSideDoc(doc, visit, at) {
+/** Retire the previous visit's search, then draw the document if the visit is still current: at the pane's spot as the
+ * drawing goes in, or - with a notice in its place - at the one kept for the document (sideSpot). A failure leaves an
+ * explanation in place of the pages. */
+async function drawSideDoc(doc, visit) {
   const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
+    at = () => currentSideSpot() || sideSpot(doc),
     body = $('#split-body'),
     asked = noteStamp(doc);
   SIDE_READING = asked;
@@ -55849,9 +55901,11 @@ async function drawSideDoc(doc, visit, at) {
     if (SPLIT.visit === visit) SIDE_READING = null;
   }
 }
-/** Show doc at spot, preserving the departing document's place and stopping its pending parse. */
-function openSideDoc(doc, spot) {
+/** Show doc at spot, or without one where the pane last had it, preserving the departing document's place and stopping
+ * its pending parse. The spot is kept at once, so a first read that fails or gives way to a newer build does not lose it. */
+function openSideDoc(doc, spot = null) {
   keepCurrentSideSpot();
+  if (spot) keepSideSpot(doc, spot);
   stopSideParse();
   setSplitDoc(doc);
   drawTabHints();
@@ -55865,7 +55919,7 @@ function openSideDoc(doc, spot) {
   $('#split-page').textContent = '';
   setSideHash(doc);
   SIDE_DRAWN = null;
-  return drawSideDoc(doc, SPLIT.visit, () => spot);
+  return drawSideDoc(doc, SPLIT.visit);
 }
 // The document the pane showed last on this device, kept in pinPrefs.splitDoc.
 function rememberedSideDoc() {
@@ -55895,7 +55949,7 @@ function openSplit(doc) {
   relayout();
   restoreAnchor(anchor);
   savePrefs({ splitDoc: side });
-  void openSideDoc(side, sideSpot(side));
+  void openSideDoc(side);
 }
 /** Keep both reading spots, stop side search and parsing, and return focus inside the pane to the split control. */
 function closeSplit() {
@@ -55931,7 +55985,7 @@ function toggleSplit() {
 function chooseSideDoc(doc) {
   if (!SPLIT.open || !docInfo(doc) || doc === SPLIT.doc) return;
   savePrefs({ splitDoc: doc });
-  void openSideDoc(doc, sideSpot(doc));
+  void openSideDoc(doc);
 }
 // A side spot as the main pane keeps a view (KeptView): a page spot without a scale, so the main pane fits the page
 // to its own width; a line spot in the layout on screen.
@@ -55962,7 +56016,9 @@ function mainSpotNow() {
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
 // the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
 // view the main pane kept for the side's document too (unless a view was kept for it since); a document chosen in the
-// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. One document in both panes: the two spots trade.
+// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. The
+// pane takes its document as the main pane draws its own, not when switchDoc ends: that waits for the latest meta of a
+// document whose kept one it has drawn. One document in both panes: the two spots trade.
 async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
@@ -55973,29 +56029,40 @@ async function swapPanes() {
     swapSpots(sideHere, mainHere);
     return;
   }
-  if (SWAPPING) return;
+  if (SWAPPING) {
+    if (SWAPPING.turn === SPLIT.turn && switchPending(SWAPPING.side)) return;
+    SWAPPING.takeBack();
+  }
   const before = keptView(side),
     turn = SPLIT.turn,
-    lent = sideHere ? asKeptView(sideHere) : null;
-  if (lent) keepView(side, lent);
-  SWAPPING = true;
-  let switched = false;
-  try {
-    switched = await switchDoc(side);
-  } finally {
-    SWAPPING = false;
-  }
-  if (!switched) {
-    // nothing kept a view of the side document since: the one lent goes back
-    if (lent && keptView(side) === lent) {
+    lent = sideHere ? asKeptView(sideHere) : null,
+    takeBack = () => {
+      if (!lent || keptView(side) !== lent) return; // a view kept since stays
       if (before) keepView(side, before);
       else forgetView(side);
+    },
+    swap = { side, turn, takeBack };
+  if (lent) keepView(side, lent);
+  SWAPPING = swap;
+  let arrived = false;
+  try {
+    await switchDoc(side, {
+      arrive: () => {
+        arrived = true;
+        SWAPPING = null;
+        if (SPLIT.turn !== turn) return; // moved on since: what the person did stays
+        savePrefs({ splitDoc: main });
+        void openSideDoc(main, mainHere);
+      },
+      // [다시 시도] is this press again, or the document alone once the pane shows another
+      retry: () => void (SPLIT.turn === turn ? swapPanes() : switchDoc(side)),
+    });
+  } finally {
+    if (!arrived) {
+      if (SWAPPING === swap) SWAPPING = null;
+      takeBack();
     }
-    return;
   }
-  if (DOC !== side || !SPLIT.open || SPLIT.turn !== turn) return; // moved on since: what the person did stays
-  savePrefs({ splitDoc: main });
-  await openSideDoc(main, mainHere);
 }
 // One document in both panes: the main pane goes to the side's spot and the side to the main's. While the changes view
 // hides the main pane, only the side moves: the main pane's way back stays its own.
@@ -56026,16 +56093,17 @@ function followMainPane() {
   if (SPLIT.open && SPLIT.doc && drawSplitPair()) fitSplitHead();
 }
 // The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
-// the side document is read again - drawn at the pane's spot as the drawing goes in, or, where a notice stands in its
-// place, at the spot kept before it (sideSpot) - once its build or source is not the one the pane shows (a read that
-// failed shows none), unless it is being read already.
+// the side document is read again (drawSideDoc) once its build or source is not the one the pane shows (a read that
+// failed shows none), unless it is being read already. For the one it shows, only the page pictures that did not come
+// are asked for again.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
   followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
-  if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
-  void drawSideDoc(doc, nextSplitVisit(), () => currentSideSpot() || sideSpot(doc));
+  if (stamp === null || stamp === SIDE_READING) return;
+  if (stamp === SIDE_DRAWN) retrySidePictures();
+  else void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.
@@ -56048,18 +56116,15 @@ function shownSideDoc() {
 function standSplitPanes() {
   if (multiDoc()) applyOrientation();
 }
-// The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
-// reflowed already, goes back to the line it was at.
+// The pane's width changed, or the changes view uncovered it, maybe with a drawing made meanwhile: a PDF document's pages
+// fit again; a document drawn from its source, which reflowed already, goes back to its line. Either stands at the kept
+// spot, which every scroll keeps.
 function sideResized() {
   if (!SPLIT.open || !SPLIT.doc) return;
   fitSplitHead();
-  if (!drawnFromSource(SPLIT.doc)) {
-    refitSidePages();
-    drawSidePage();
-    return;
-  }
   const spot = sideSpot(SPLIT.doc);
-  if (spot && typeof spot.line === 'number') placeLineSpot(spot);
+  if (!drawnFromSource(SPLIT.doc)) refitSidePages(spot && typeof spot.page === 'number' ? spot : null);
+  else if (spot && typeof spot.line === 'number') placeLineSpot(spot);
 }
 // The pane scrolled: its page indicator and its kept spot follow.
 function sideScrolled() {
@@ -56397,12 +56462,13 @@ function listenToSplit() {
   });
   launch.observe($('#grip'));
   launch.observe($('#pdf-center'));
+  // Closed or behind the changes view the pane has no width. Showing it again is a change even at the width it had.
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;
-    if (!now || now === width) return;
+    if (now === width) return;
     width = now;
-    sideResized();
+    if (now) sideResized();
   }).observe($('#split-body'));
 }
 
@@ -56417,8 +56483,9 @@ function listenToSplit() {
 
 // The source the side pane's pair-place note is said under: the next press's note takes its place.
 const SIDE_PAIR_SOURCE = 'split-pair';
-// Whether a press of [짝 자리로] waits for its answer: another press asks nothing until it comes.
-let SIDE_PAIR_ASKING = false;
+// The visits of the press of [짝 자리로] that waits for its answer - the main pane's switch count and the side pane's
+// visit -, or null: another press asks nothing until it comes, unless one of the two has moved on, which drops it.
+let SIDE_PAIR_ASKING = null;
 
 // The side pane's box of page `page`, or null when the pane draws none.
 function sidePageBox(page) {
@@ -56446,8 +56513,8 @@ function placeSidePair(page, y, boxes) {
 }
 // [짝 자리로]: asks where the main pane's reading point stands in its linked partner (askPlaceAtPoint, on the build the
 // main pane shows) and moves the side pane to that place (placeOnPage). Nothing is asked unless the side pane shows
-// that partner's pages, the connection holds (offlineNow), no press waits and a page of a build stands under the
-// reading point. The answer is put only while the visits it was asked in hold - the side pane's (its document and
+// that partner's pages, the connection holds (offlineNow), no press of these visits waits and a page of a build stands
+// under the reading point. The answer is put only while the visits it was asked in hold - the side pane's (its document and
 // visit: another document chosen, the pane closed and a redraw for a new build each start a new one) and the main
 // pane's (its document and switch count) -, the link is still on, and it gives a place on a page (not level none, no
 // to.place_error) measured on the build the side pane shows. An answer that gives no place, or none on a page, leaves
@@ -56455,14 +56522,16 @@ function placeSidePair(page, y, boxes) {
 // came to the start once it is put; any other answer is dropped unsaid, as is a request that fails.
 async function moveSideToPair() {
   const side = SPLIT.doc;
-  if (SIDE_PAIR_ASKING || !SPLIT.open || !side || !META || offlineNow()) return;
+  if (!SPLIT.open || !side || !META || offlineNow()) return;
+  if (SIDE_PAIR_ASKING?.switchCount === SWITCHSEQ && SIDE_PAIR_ASKING.visit === SPLIT.visit) return;
   if (linkedPartner(docInfo(DOC)) !== side || drawnFromSource(side) || !SPLIT.meta || !sidePageBox(1)) return;
   const point = pairReadingPoint(),
     main = DOC,
     switchCount = SWITCHSEQ,
     visit = SPLIT.visit;
   if (!point || !main) return;
-  SIDE_PAIR_ASKING = true;
+  const asking = { switchCount, visit };
+  SIDE_PAIR_ASKING = asking;
   markSidePairBusy(true);
   let answer;
   try {
@@ -56470,8 +56539,10 @@ async function moveSideToPair() {
   } catch (error) {
     return; // silent, as a tab switch's: the side pane stays where it is
   } finally {
-    SIDE_PAIR_ASKING = false;
-    markSidePairBusy(false);
+    if (SIDE_PAIR_ASKING === asking) {
+      SIDE_PAIR_ASKING = null;
+      markSidePairBusy(false);
+    }
   }
   if (!SPLIT.open || SPLIT.doc !== side || SPLIT.visit !== visit || DOC !== main || SWITCHSEQ !== switchCount) return;
   const to = answer.to,
@@ -56857,7 +56928,7 @@ document.addEventListener('click', (event) => {
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
   if (control.dataset.close && control.closest('#nav-sheet')) $('#nav-sheet').close();
-  if (accessAction(control.dataset.act, control)) return; // the owner's access screen (access/flow.ts)
+  if (accessAction(control.dataset.act, control, event.detail)) return; // the owner's access screen (access/flow.ts)
   switch (control.dataset.act) {
     case 'side':
       toggleSide();
@@ -57804,8 +57875,9 @@ async function boot() {
   buildDoc();
   if (!hadWidth) autoFitWidth();
   bootVector();
-  const pinsLoaded = await loadPins();
+  // Before the pins are waited for: a Markdown document may be drawn by then, and another document may be on screen.
   restoreView(view);
+  const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
