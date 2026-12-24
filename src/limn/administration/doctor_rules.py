@@ -58,7 +58,6 @@ from limn.administration.doctor_values import (
     UnclearPin,
     ViewOnlyPdf,
 )
-from limn.runtime.documents import LATEX_SOURCE_SUFFIXES, name_suffix
 
 MAIN_KEY = DocKey("main")  # the document of a run that serves one
 LATEXMK = Tool("latexmk")
@@ -140,8 +139,8 @@ def whose(
     document: Candidate, reads: Collection[Path], rivals: Mapping[Path, Collection[Path]], file: Path, kind: Kind | None
 ) -> KeptPin:
     """Whose a kept pin on `file` is. `reads` are the source files of `document`, `rivals` the other mains of the
-    manuscript folder with theirs, `kind` what the file's name says. The files decide, because a state folder does not
-    record which document was served."""
+    manuscript folder with theirs, `kind` what the file is when served by itself, None for one that only goes with a
+    main. The files decide, because a state folder does not record which document was served."""
     readers = tuple(main for main, files in rivals.items() if file in files)
     if file in reads:
         return SharedPin(readers) if readers else OwnPin()
@@ -152,7 +151,7 @@ def whose(
             return ForeignPin((file,))
         case _, (ViewOnlyPdf() | FigureMap()):
             return ForeignPin((file,))
-        case ((Latex() | Typst()), BrowserText()) if name_suffix(file.name) not in LATEX_SOURCE_SUFFIXES:
+        case ((Latex() | Typst()), BrowserText()):
             return ForeignPin((file,))
         case ((Latex() | Typst() | FigureMap()), _):
             return UnclearPin()

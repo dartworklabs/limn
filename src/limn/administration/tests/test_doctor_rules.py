@@ -219,14 +219,14 @@ MACROS = REPO / "macros.tex"
         (latex("main.tex"), "macros.tex", Latex(), SharedPin((LETTER,))),
         (latex("main.tex"), "letter.tex", Latex(), ForeignPin((LETTER,))),
         (latex("main.tex"), "gone.tex", Latex(), UnclearPin()),
-        (latex("main.tex"), "refs.bib", BrowserText(), UnclearPin()),
+        (latex("main.tex"), "refs.bib", None, UnclearPin()),
         (latex("main.tex"), "notes.md", BrowserText(), ForeignPin((REPO / "notes.md",))),
         (latex("main.tex"), "scan.pdf", ViewOnlyPdf(), ForeignPin((REPO / "scan.pdf",))),
         (Candidate(REPO / "f.limnmap.json", FigureMap()), "plot.py", BrowserText(), UnclearPin()),
         (Candidate(REPO / "f.limnmap.json", FigureMap()), "letter.tex", Latex(), ForeignPin((LETTER,))),
     ],
 )
-def test_whose_a_kept_pin_is(document: Candidate, file: str, kind: Kind, expected: KeptPin) -> None:
+def test_whose_a_kept_pin_is(document: Candidate, file: str, kind: Kind | None, expected: KeptPin) -> None:
     """The file with the pin decides: who reads it, and what it is itself."""
     reads = {document.file, MACROS} if document.kind == Latex() else {document.file}
     assert whose(document, reads, {LETTER: {LETTER, MACROS}}, REPO / file, kind) == expected

@@ -12,11 +12,13 @@ from limn.administration.doctor_rules import MAIN_KEY, kept_for, pins_of, whose
 from limn.administration.doctor_scan_service import kind_of, mains_beside, sources_of
 from limn.administration.doctor_values import (
     AccessUnusable,
+    BrowserText,
     Candidate,
     DocKey,
     InstanceName,
     KeptAccess,
     KeptUnderKey,
+    Kind,
     Login,
     PinsInDoubt,
     PinsOfDocument,
@@ -26,6 +28,7 @@ from limn.administration.doctor_values import (
 )
 from limn.administration.document_claims_service import repository_root
 from limn.administration.instance_config_store import config_dir, xdg
+from limn.runtime.documents import DOC_KEY_RE, LATEX_SOURCE_SUFFIXES, name_suffix
 from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE, PinFiles
 from limn.runtime.startup import state_dir
 from limn.security.access_store import read_access
@@ -77,8 +80,15 @@ def _pins_in(folder: Path) -> Pins:
         return {}
     kept: Pins = {}
     for key, file in pins_kept(text):
-        kept.setdefault(key, []).append(file)
+        if DOC_KEY_RE.fullmatch(key):
+            kept.setdefault(key, []).append(file)
     return dict(sorted(kept.items(), key=lambda one: one[0] != MAIN_KEY))
+
+
+def _served_alone(file: Path) -> Kind | None:
+    """What a file with a pin is when it is a document by itself, None for the packages and references of LaTeX."""
+    kind = kind_of(file)
+    return None if kind == BrowserText() and name_suffix(file.name) in LATEX_SOURCE_SUFFIXES else kind
 
 
 def _of_document(document: Candidate, manuscript: Path, kept: Mapping[Path, Pins]) -> list[KeptUnderKey]:
@@ -90,7 +100,7 @@ def _of_document(document: Candidate, manuscript: Path, kept: Mapping[Path, Pins
     found: list[KeptUnderKey] = []
     for folder, pins in kept.items():
         for key, files in pins.items():
-            match pins_of(key, [whose(document, reads, rivals, file, kind_of(file)) for file in files]):
+            match pins_of(key, [whose(document, reads, rivals, file, _served_alone(file)) for file in files]):
                 case (PinsOfDocument() | PinsInDoubt()) as ours:
                     found.append(KeptUnderKey(folder, key, ours))
                 case PinsOfOthers():

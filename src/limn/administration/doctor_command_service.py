@@ -401,13 +401,15 @@ def not_yet_lines(line: CommandLine, reach: Publishing) -> list[str]:
 
 def elsewhere_lines(line: CommandLine, reach: Publishing, built: bool) -> list[str]:
     """How to open the document on a phone or another computer."""
+    if why := not_yet_lines(line, reach):
+        return why
     match reach, let_in_by(line, reach):
-        case CanPublish(_, login), KeptAccess() as kept if not not_yet_lines(line, reach):
+        case CanPublish(_, login), KeptAccess() as kept:
             return add_lines(line, kept, login, built)
         case CanForward(), KeptAccess() as kept:
             return forward_lines(line, kept, reach)
-        case _:
-            return not_yet_lines(line, reach)
+        case (CannotPublish(), _) | (_, AccessUnusable()):
+            return []
 
 
 def open_lines(line: CommandLine, tools: Tools, reach: Publishing, built: bool) -> list[str]:

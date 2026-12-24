@@ -61,6 +61,13 @@ def test_a_pin_in_a_section_belongs_to_the_main_that_reads_it(paper: Path) -> No
     assert asked(paper, "supplement.tex") == ("main", StateFolder(usual(paper, 2), kept, holds_pins=False))
 
 
+def test_pins_on_the_references_of_a_paper_are_its_own(paper: Path) -> None:
+    """A .bib file can be served as text by itself, and is a part of the paper all the same."""
+    files(paper, main_tex=MAIN % "\\bibliography{refs}", refs_bib="@book{a}")
+    kept = left(paper, "main:refs.bib")
+    assert asked(paper, "main.tex")[1].folder == kept
+
+
 def test_two_typst_files_of_one_folder_keep_their_pins_apart(paper: Path) -> None:
     """Nothing in a Typst file marks it as a main."""
     files(paper, a_typ='#import "template.typ": *', b_typ="= B", template_typ="#let x = 1")

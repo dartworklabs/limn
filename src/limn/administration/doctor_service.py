@@ -65,7 +65,7 @@ from limn.administration.doctor_values import (
     Tools,
     TranslationPair,
 )
-from limn.administration.document_claims_parse import origin_text
+from limn.administration.document_claims_parse import ClaimsMalformed, origin_text, parse_origin
 from limn.administration.document_claims_rules import DocumentPath, Origin
 from limn.administration.document_claims_service import (
     ClaimsRead,
@@ -74,7 +74,6 @@ from limn.administration.document_claims_service import (
     NoClaimsFile,
     NoRepository,
     claims_file,
-    public_origins,
     read_claims,
     repository_root,
 )
@@ -82,7 +81,6 @@ from limn.administration.instance_config_store import INSTANCE_RE, config_dir, e
 from limn.administration.skill_refresh_service import AGENT_FOLDERS
 from limn.administration.skill_service import ENTRY
 from limn.runtime.startup import StartupRefused, state_dir
-from limn.security.access import parse_public_hosts
 
 ASK_S = 5.0  # seconds a program or a server on this machine may take to answer
 SERVE_PORTS = range(18300, 18400)  # where `limn serve` chooses a port (limn.runtime.startup.free_port)
@@ -179,6 +177,18 @@ def _port(text: str | None) -> int | None:
     return int(text) if text and text.isascii() and text.isdigit() else None
 
 
+def public_addresses(hosts: str) -> tuple[Origin, ...]:
+    """The addresses that PUBLIC_HOSTS names, without entries `limn start` would refuse."""
+    found: list[Origin] = []
+    for host in filter(None, map(str.strip, hosts.split(","))):
+        match parse_origin("https://" + host):
+            case Origin() as origin:
+                found.append(origin)
+            case ClaimsMalformed():
+                pass
+    return tuple(found)
+
+
 def read_instance(config: Path, documents_of: DocumentsOf) -> Instance | None:
     """The instance of one config file, or None for one that cannot run."""
     manuscript, port = env_get(config, "MANUSCRIPT"), _port(env_get(config, "PORT"))
@@ -193,10 +203,7 @@ def read_instance(config: Path, documents_of: DocumentsOf) -> Instance | None:
         case list():
             documents = frozenset(file.resolve() for _, file in served)
     auth = env_get(config, "AUTH") or "tailscale"
-    try:
-        public = public_origins(parse_public_hosts([env_get(config, "PUBLIC_HOSTS") or ""]))
-    except ValueError:  # `limn start` refuses such a config
-        public = ()
+    public = public_addresses(env_get(config, "PUBLIC_HOSTS") or "")
     state = env_get(config, "STATE_DIR")
     return Instance(
         InstanceName(config.stem),

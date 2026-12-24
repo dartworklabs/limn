@@ -168,17 +168,13 @@ def mains_beside(document: Candidate, manuscript: Path) -> list[Candidate]:
     near = (manuscript, document.file.parent)
     found: list[Candidate] = []
     for folder in dict.fromkeys((*near, *folders_below(manuscript).folders)):
-        for file in files_named(folder, ".tex", ".typ"):
-            if file == document.file:
-                continue
-            match kind_of(file):
-                case Latex() if has_document_class(file):
-                    found.append(Candidate(file, Latex()))
-                case Typst() if folder in near or file.stem.lower() == "main":
-                    found.append(Candidate(file, Typst()))
-                case _:
-                    pass
-    return found
+        found += [Candidate(file, Latex()) for file in files_named(folder, ".tex") if has_document_class(file)]
+        found += [
+            Candidate(file, Typst())
+            for file in files_named(folder, ".typ")
+            if folder in near or file.stem.lower() == "main"
+        ]
+    return [main for main in found if main.file != document.file]
 
 
 def references_in(file: Path, kind: Latex | Typst) -> References:

@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import TypeGuard
 
 from limn.administration.doctor_values import CannotPublish, DocKey, Host, Login, Reason
-from limn.runtime.documents import DOC_KEY_RE
 
 MANUSCRIPT_RE = re.compile(r"^원고: `(.+)`$", re.MULTILINE)
 
@@ -118,6 +117,6 @@ def pins_kept(pins_jsonl: str) -> tuple[tuple[DocKey, Path], ...]:
     found: list[tuple[DocKey, Path]] = []
     for row in map(_decoded, pins_jsonl.splitlines()):
         key, file = row.get("doc", "main"), row.get("file")
-        if isinstance(key, str) and DOC_KEY_RE.fullmatch(key) and isinstance(file, str):
+        if isinstance(key, str) and isinstance(file, str):
             found.append((DocKey(key), Path(file)))
     return tuple(found)
