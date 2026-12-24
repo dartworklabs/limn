@@ -723,13 +723,13 @@ FIRST_FRAME = """(y) => {window.__first = null; document.addEventListener('click
   const box = document.getElementById('p1').getBoundingClientRect();
   window.__first = {doc: DOC, stands: box.top + y * box.height - document.querySelector('#left').getBoundingClientRect().top};
 }), {capture: true, once: true});}"""
-# Records, for the next click: how long its handlers took (capture on the window to the window's bubble) and how long
-# until the first frame after them, with the document on screen and whether its page 1 stands then.
-CLICK_TO_FRAME = """() => {window.__paint = null; let start = 0;
-  window.addEventListener('click', () => { start = performance.now(); }, {capture: true, once: true});
-  window.addEventListener('click', () => { const handled = performance.now() - start;
-    requestAnimationFrame(() => { window.__paint = {doc: DOC, page: !!document.getElementById('p1'), handled,
-      frame: performance.now() - start}; }); }, {once: true});}"""
+# Records, for the next click: the document on screen and whether its page 1 stands at the first frame after its handlers,
+# told once that frame is drawn (a message posted in it is handled after its layout and paint).
+CLICK_TO_FRAME = """() => {window.__paint = null;
+  window.addEventListener('click', () => requestAnimationFrame(() => {
+    const seen = {doc: DOC, page: !!document.getElementById('p1')}, drawn = new MessageChannel();
+    drawn.port1.onmessage = () => { window.__paint = seen; }; drawn.port2.postMessage(0);
+  }), {once: true});}"""
 
 # A card's [짝 자리 보기] by its pin's id, and how far under the PDF pane's top the reading depth stands (px): a third of
 # the free area's height down.
@@ -1652,45 +1652,62 @@ class PairSwitchLanding(PairDocsBase):
         self.assertEqual(self.place_requests(), [])
 
     def test_first_draw_timing_is_unchanged(self):
-        """A cached switch by a click on en takes no longer to its first frame paired than unpaired: rounds alternate an
-        unpaired switch (no pair facts on the entries), a paired one whose answer is still out and a paired one whose
-        answer was asked ahead, each from the same scroll of ms; the medians of the paired ones stay within one frame
-        (17ms) of the unpaired one's."""
+        """A cached switch by a click on en shows it in the first frame after the click, and takes no more work to that
+        frame paired than unpaired. A paired switch whose answer is still out and one whose answer a pointer on the link
+        asked ahead are each held against an unpaired switch (no pair facts on the entries) from the same scroll of ms,
+        with the pointer where the paired one's was. The work is the CPU time of the page's main thread from before the
+        click until the frame is drawn, and the medians of the paired ones stay within one frame (17ms) of theirs. A clock
+        would also count the wait for a busy machine's cores, which alone was more than a frame."""
         page = self.view()
         self.cached(page)
         page.evaluate("clearInterval(LIGHT_TIMER)")
         page.evaluate("window.__pairs = {ms: docInfo('ms').pair, en: docInfo('en').pair}")
-        times = {"unpaired": [], "asking": [], "remembered": []}
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Performance.enable", {"timeDomain": "threadTicks"})
+
+        def cpu_ms():
+            """The CPU time the page's main thread has used so far (ms)."""
+            metrics = cdp.send("Performance.getMetrics")["metrics"]
+            return next(m["value"] for m in metrics if m["name"] == "TaskDuration") * 1000
+
+        # Each paired switch after the unpaired one it is held against: whether it is paired and hovered first.
+        modes = {
+            "unpaired": (False, False),
+            "asking": (True, False),
+            "unpaired, hovered": (False, True),
+            "remembered": (True, True),
+        }
+        work = {mode: [] for mode in modes}
         for round_index in range(6):
-            for mode in times:
+            for mode, (paired, hovered) in modes.items():
                 page.evaluate(
                     "(paired) => {for (const key of ['ms', 'en']) docInfo(key).pair = paired ? window.__pairs[key] "
                     ": undefined; drawDocTabs();}",
-                    mode != "unpaired",
+                    paired,
                 )
+                page.mouse.move(0, 0)
                 page.evaluate("k => switchDoc(k)", "ms")
                 page.wait_for_function("DOC==='ms'")
                 page.evaluate("(top) => {document.querySelector('#left').scrollTop = top;}", 20 + 9 * round_index)
                 settle(page)
-                if mode == "remembered":
+                if hovered:
                     page.hover(EN_LINK)
-                    until(page, MEMO_FITS)
+                    if paired:
+                        until(page, MEMO_FITS)
                     settle(page)
-                else:
-                    page.mouse.move(0, 0)
                 page.evaluate(CLICK_TO_FRAME)
+                before = cpu_ms()
                 page.click(EN_LINK)
                 until(page, "window.__paint!==null")
-                paint = page.evaluate("window.__paint")
-                self.assertEqual((paint["doc"], paint["page"]), ("en", True), mode)
+                used = cpu_ms() - before
+                self.assertEqual(page.evaluate("window.__paint"), {"doc": "en", "page": True}, mode)
                 if round_index:  # the first round warms up
-                    times[mode].append(paint)
+                    work[mode].append(used)
                 settle(page)
-        frame = {mode: statistics.median(p["frame"] for p in got) for mode, got in times.items()}
-        handled = {mode: statistics.median(p["handled"] for p in got) for mode, got in times.items()}
-        print("first frame median ms", frame, "handlers median ms", handled)
-        self.assertLessEqual(frame["asking"] - frame["unpaired"], 17, (frame, handled))
-        self.assertLessEqual(frame["remembered"] - frame["unpaired"], 17, (frame, handled))
+        median = {mode: round(statistics.median(got), 1) for mode, got in work.items()}
+        print("first frame median CPU ms", median)
+        self.assertLessEqual(median["asking"] - median["unpaired"], 17, median)
+        self.assertLessEqual(median["remembered"] - median["unpaired, hovered"], 17, median)
 
 
 # What the lag section shows: whether it is shown, its head's name, count, words beside it (#lag-say), whether it is open

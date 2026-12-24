@@ -15,6 +15,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_marks_hide.py
 
 import json
 import shutil
+import time
 import unittest
 from pathlib import Path
 
@@ -125,11 +126,15 @@ class MarksHide(BrowserBase):
         """Whether each mark is drawn, by pin."""
         return {m["pin"]: m["shown"] for m in page.evaluate(MARKS)}
 
-    def tap(self, page, ms=40):
-        """Press the marks key and let go after ms."""
-        page.keyboard.down("h")
-        page.wait_for_timeout(ms)
-        page.keyboard.up("h")
+    def tap(self, page):
+        """A short press of the marks key: 40 ms by the times its two events carry, which is what the viewer measures. Two
+        calls of Playwright's keyboard are as far apart as the machine makes them, and past MARKS_HOLD_MS that is a look."""
+        cdp, at = page.context.new_cdp_session(page), time.time()
+        key = {"key": "h", "code": "KeyH", "windowsVirtualKeyCode": 72}
+        down = {"type": "keyDown", "text": "h", "unmodifiedText": "h", **key, "timestamp": at}
+        cdp.send("Input.dispatchKeyEvent", down)
+        cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", **key, "timestamp": at + 0.04})
+        cdp.detach()
         settle(page)
 
     def test_h_takes_the_marks_off_and_h_again_brings_them_back(self):

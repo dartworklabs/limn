@@ -248,13 +248,14 @@ def open_details(page):
 
 def until(page, js, timeout=8.0):
     """Poll expression js with page.evaluate (not wait_for_function: the page's CSP refuses a string it would evaluate), or
-    call js when it is a function, until it is truthy; fails after timeout seconds. Route handlers run only inside a Playwright
-    call, so a function that waits on one makes a call on each try."""
+    call js when it is a function, until it is truthy; fails after timeout seconds. Between two tries it waits inside
+    Playwright, whose route handlers run only during one of its calls: a function that reads what a handler wrote down, and
+    itself asks the page nothing, still sees it come."""
     end = time.monotonic() + timeout
     while not (js() if callable(js) else page.evaluate(js)):
         if time.monotonic() > end:
             raise AssertionError("not true after %ss: %s" % (timeout, js))
-        time.sleep(0.05)
+        page.wait_for_timeout(50)
 
 
 def hold_pin_reads(page):

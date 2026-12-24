@@ -47,7 +47,7 @@ import helpers_figure
 from helpers import add_pin, edit_stored, minimal_pdf, ps
 from helpers_access import ALICE, BOB, REPO_NEW, REPO_OLD, actor
 from helpers_authority import post_authority
-from helpers_browser import VIEWPORTS, BrowserBase, search_shortcut, settle
+from helpers_browser import VIEWPORTS, BrowserBase, search_shortcut, settle, until
 from helpers_csp import add_test_style
 
 # The devices the walk runs on: a desktop with a mouse and a phone run every scene; the unfolded foldable's mid band (its
@@ -912,6 +912,9 @@ class ContrastWalk(BrowserBase):
         note tagging one of the two Sam Jungs, whose preview line says what joining that pin and a separate save each do."""
         page = self.open(2, **DEVICES[self.device])
         if self.device == "desktop":
+            # A drag offers its pick modes only over a page whose text the PDF worker has read, and settle() does not wait
+            # for that worker: with a slow one the modes were missing from the walk.
+            until(page, "!!dragPage(1)?.page")
             box = page.locator("#p1").bounding_box()
             x, y = box["x"] + box["width"] * 0.2, box["y"] + box["height"] * 0.3
             page.mouse.move(x, y)
