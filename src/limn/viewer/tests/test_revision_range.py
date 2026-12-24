@@ -646,8 +646,8 @@ class RangePicker(PickerBase):
         self.assertEqual(sum(rows.nth(i).is_visible() for i in range(rows.count())), 8)
 
 
-class ReadAgain(PickerBase):
-    """A new build while the changes view is read: the history is read again under what is on screen, which stays."""
+class LongManuscript(PickerBase):
+    """A manuscript longer than the screen, and a pin closed on the commit that rewrote one of its paragraphs."""
 
     def setUp(self):
         """A manuscript of 300 paragraphs in one commit (self.long), then a rewrite of its paragraph 40 (self.edit), on
@@ -679,6 +679,36 @@ class ReadAgain(PickerBase):
     def rewrite(self, old: str, new: str) -> None:
         """Replace old with new in the manuscript."""
         self.main.write_text(self.main.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
+class PinFiles(LongManuscript):
+    """The file menu of a pin's source diff, whose change is in two files with the same line numbers."""
+
+    def test_the_pins_lines_stay_marked_through_the_file_menu(self):
+        """The whole patch and the pin's own file mark the pin's line, and only there does the guide speak of it."""
+        (self.main.parent / "intro.tex").write_text("".join("Intro %d.\n" % n for n in range(60)), encoding="utf-8")
+        self.rewrite("Paragraph forty of", "Paragraph 40th of")
+        self.git("add", "intro.tex")
+        commit = self.commit("Two files")
+        self.assertEqual(self.talk(jreq("POST", "/api/pins/%d/reopen" % self.pin, {}))[0], 200)
+        changes = [{"file": "main.tex", "lo": 42, "hi": 42}, {"file": "intro.tex", "lo": 1, "hi": 60}]
+        close = jreq("POST", "/api/pins/%d/close" % self.pin, {"ref": commit[:8], "changes": changes})
+        self.assertEqual(self.talk(close)[0], 200)
+        page = self.open(0, **DESKTOP)
+        page.wait_for_function("id => REVIEW_ALL.some((pin) => pin.id === id)", arg=self.pin)
+        page.evaluate("id => { showChange(id); }", self.pin)
+        page.wait_for_selector("#revision-diff .rd-pin")
+        menu, marked = page.locator("#revision-file"), page.locator("#revision-diff .rd-pin .rd-code")
+        guide, claim = page.locator("#revision-pin .rp-msg"), "강조한 줄이 핀 범위입니다"
+        opened = marked.all_inner_texts()
+        self.assertEqual((len(opened), guide.inner_text()), (1, claim))
+        for choice, lines, says in (("전체 파일", opened, claim), ("intro.tex", [], ""), ("main.tex", opened, claim)):
+            menu.select_option(label=choice)
+            self.assertEqual((marked.all_inner_texts(), guide.inner_text()), (lines, says), choice)
+
+
+class ReadAgain(LongManuscript):
+    """A new build while the changes view is read: the history is read again under what is on screen, which stays."""
 
     def new_build(self, page) -> None:
         """A commit and the build of it arrive as the build poll takes them, up to the list that shows the commit."""

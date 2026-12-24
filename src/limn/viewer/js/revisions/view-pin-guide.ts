@@ -1,6 +1,7 @@
 import { $, $$ } from '../platform/dom.ts';
 import { DIFF_FORMAT, SCOPE_MODE, SCOPE_SOURCE, PIN_STATE, LAYOUT_MODE } from '../app/rules-tables.ts';
 import { REVISION_VIEW } from './state.ts';
+import { pinFileIndex } from './rules-diff.ts';
 import { canConfirmReview, confirmAccessText } from '../documents/view-meta.ts';
 import { docInfo } from '../documents/state.ts';
 import { findAnyPin, LAYOUT, DOC } from '../app/state.ts';
@@ -11,6 +12,12 @@ import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { tableEntry } from '../platform/tables.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 
+/** Whether the source diff shows another file the reader chose, of a commit that changed the pin's file too. */
+function isPinFileUnshown(target: { file: string }) {
+  const choice = $('#revision-file').value,
+    own = pinFileIndex(REVISION_VIEW.files, target.file);
+  return own >= 0 && choice !== 'all' && Number(choice) !== own;
+}
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
 function drawPinGuide(message?: string) {
@@ -57,13 +64,15 @@ function drawPinGuide(message?: string) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
+            : isPinFileUnshown(target)
+              ? ''
+              : translate(
+                  target.hit === false
+                    ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                    : target.near
+                      ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                      : '강조한 줄이 핀 범위입니다',
+                ));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
@@ -120,4 +129,4 @@ function drawPinGuideActions() {
   document.body.classList.toggle('rev-thumb', narrow);
 }
 
-export { drawPinGuide, drawPinGuideActions };
+export { drawPinGuide, drawPinGuideActions, isPinFileUnshown };

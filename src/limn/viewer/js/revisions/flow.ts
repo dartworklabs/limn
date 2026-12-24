@@ -83,7 +83,7 @@ import {
   setRevisionPinScope,
 } from './state.ts';
 import { COMPARISON_PDF, releaseComparisonPdf, setComparisonLoading, setComparisonDocument } from './state-pdf.ts';
-import { drawPinGuide, drawPinGuideActions } from './view-pin-guide.ts';
+import { drawPinGuide, drawPinGuideActions, isPinFileUnshown } from './view-pin-guide.ts';
 import { pinFileIndex, touchesPin } from './rules-diff.ts';
 import { renderRevisionDiff, revisionFiles } from './view-source-diff.ts';
 // What rangeSummary reads of GET /api/revision-diff with a base: the two ends, the commits and files between them, the
@@ -117,6 +117,11 @@ function renderRevisionFile() {
         : (REVISION_VIEW.files[index] && REVISION_VIEW.files[index].text) || REVISION_VIEW.whole,
     ),
   );
+}
+/** Show the file a person chose, the pin's lines marked in it as when the diff opened. */
+function chooseRevisionFile() {
+  renderRevisionFile();
+  if (REVISION_VIEW.target) highlightPinLines(REVISION_VIEW.target);
 }
 // The fields of GET /api/revision-diff?pin='s scope (limn.revisions.scope scope_payload) the rest of the commit is drawn
 // from; the patch and its truncation come only in mode pin.
@@ -1175,9 +1180,18 @@ function highlightPinLines(target: RevTarget) {
     drawPinGuide();
     return;
   }
-  // The pin's file is the one shown when the diff has it. Otherwise every row is another file's.
+  if (isPinFileUnshown(target)) {
+    drawPinGuide();
+    return;
+  }
+  // Only the pin's own file: in the whole patch the others, each under its header, have the same line numbers.
   const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file),
-    rows = fileIndex < 0 ? [] : $$('#revision-diff .rd-line:not(.rd-hunk)');
+    whole = $('#revision-file').value === 'all';
+  let file = whole ? -1 : fileIndex;
+  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)').filter((line) => {
+    if (whole && line.classList.contains('rd-file')) file++;
+    return fileIndex >= 0 && file === fileIndex;
+  });
   let first: Element | null = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
@@ -1412,7 +1426,7 @@ export {
   moreRevisions,
   pressRevisionRow,
   renderCommitList,
-  renderRevisionFile,
+  chooseRevisionFile,
   returnToManuscript,
   setRevisionFormat,
   setRevisionRange,

@@ -8513,6 +8513,43 @@ function setRevisionPinScope(value) {
   REVISION_VIEW.scope = value;
 }
 
+// A file's part of a source diff: its path and its patch text.
+
+/** Read the line ranges of patch hunks on one side, the new one unless told: a hunk without a line there gives its
+ * anchor, the line it stands after. */
+function hunkRanges(text, side = 'new') {
+  const out = [];
+  for (const match of String(text || '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const [from, size] = side === 'old' ? [match[1], match[2]] : [match[3], match[4]],
+      start = +from,
+      count = size === undefined ? 1 : +size;
+    out.push([start, start + Math.max(count, 1) - 1]);
+  }
+  return out;
+}
+
+function pinFileIndex(files, file) {
+  file = String(file || '');
+  let best = -1,
+    bestLength = 0;
+  files.forEach((entry, index) => {
+    const name = entry.name;
+    if (name && (file === name || file.endsWith('/' + name)) && name.length > bestLength) {
+      best = index;
+      bestLength = name.length;
+    }
+  });
+  return best;
+}
+// A target without lines (a region pin's) touches none.
+function touchesPin(files, target, slack) {
+  const index = pinFileIndex(files, target.file),
+    { lo: first, hi: last } = target;
+  if (index < 0 || first == null || last == null) return false;
+  const reach = slack == null ? 5 : slack;
+  return hunkRanges(files[index].text).some(([start, end]) => end >= first - reach && start <= last + reach);
+}
+
 // ------------------------------------------------ A person's avatar
 // The avatar URLs that have failed: never requested again, so console errors do not pile up on every redraw.
 const FAILED_AVATARS = new Set();
@@ -9023,6 +9060,12 @@ function markHiddenHtml(input) {
   return html`${out}`;
 }
 
+/** Whether the source diff shows another file the reader chose, of a commit that changed the pin's file too. */
+function isPinFileUnshown(target) {
+  const choice = $('#revision-file').value,
+    own = pinFileIndex(REVISION_VIEW.files, target.file);
+  return own >= 0 && choice !== 'all' && Number(choice) !== own;
+}
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
 function drawPinGuide(message) {
@@ -9069,13 +9112,15 @@ function drawPinGuide(message) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
+            : isPinFileUnshown(target)
+              ? ''
+              : translate(
+                  target.hit === false
+                    ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                    : target.near
+                      ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                      : '강조한 줄이 핀 범위입니다',
+                ));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
@@ -23869,43 +23914,6 @@ async function buildApart(
   return root;
 }
 
-// A file's part of a source diff: its path and its patch text.
-
-/** Read the line ranges of patch hunks on one side, the new one unless told: a hunk without a line there gives its
- * anchor, the line it stands after. */
-function hunkRanges(text, side = 'new') {
-  const out = [];
-  for (const match of String(text || '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
-    const [from, size] = side === 'old' ? [match[1], match[2]] : [match[3], match[4]],
-      start = +from,
-      count = size === undefined ? 1 : +size;
-    out.push([start, start + Math.max(count, 1) - 1]);
-  }
-  return out;
-}
-
-function pinFileIndex(files, file) {
-  file = String(file || '');
-  let best = -1,
-    bestLength = 0;
-  files.forEach((entry, index) => {
-    const name = entry.name;
-    if (name && (file === name || file.endsWith('/' + name)) && name.length > bestLength) {
-      best = index;
-      bestLength = name.length;
-    }
-  });
-  return best;
-}
-// A target without lines (a region pin's) touches none.
-function touchesPin(files, target, slack) {
-  const index = pinFileIndex(files, target.file),
-    { lo: first, hi: last } = target;
-  if (index < 0 || first == null || last == null) return false;
-  const reach = slack == null ? 5 : slack;
-  return hunkRanges(files[index].text).some(([start, end]) => end >= first - reach && start <= last + reach);
-}
-
 // ------------------------------------------------ The rendered compare of a Markdown document ([그린 비교])
 // The changes view's rendered compare (docs/handbook/viewer.md §변경 보기, ADR-0031). The document's own file on the
 // two sides the source diff compares (GET /api/revision-source: the commit's first parent and the commit, or a range's
@@ -25610,6 +25618,11 @@ function renderRevisionFile() {
     ),
   );
 }
+/** Show the file a person chose, the pin's lines marked in it as when the diff opened. */
+function chooseRevisionFile() {
+  renderRevisionFile();
+  if (REVISION_VIEW.target) highlightPinLines(REVISION_VIEW.target);
+}
 // The fields of GET /api/revision-diff?pin='s scope (limn.revisions.scope scope_payload) the rest of the commit is drawn
 // from; the patch and its truncation come only in mode pin.
 // The rest of the commit, folded under one control. Hidden when the pin owns the whole commit or the view is not a
@@ -26660,9 +26673,18 @@ function highlightPinLines(target) {
     drawPinGuide();
     return;
   }
-  // The pin's file is the one shown when the diff has it. Otherwise every row is another file's.
+  if (isPinFileUnshown(target)) {
+    drawPinGuide();
+    return;
+  }
+  // Only the pin's own file: in the whole patch the others, each under its header, have the same line numbers.
   const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file),
-    rows = fileIndex < 0 ? [] : $$('#revision-diff .rd-line:not(.rd-hunk)');
+    whole = $('#revision-file').value === 'all';
+  let file = whole ? -1 : fileIndex;
+  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)').filter((line) => {
+    if (whole && line.classList.contains('rd-file')) file++;
+    return fileIndex >= 0 && file === fileIndex;
+  });
   let first = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
@@ -54454,7 +54476,7 @@ document.addEventListener('click', (event) => {
 $('#doc-select').addEventListener('change', (event) => {
   if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
-$('#revision-file').addEventListener('change', renderRevisionFile);
+$('#revision-file').addEventListener('change', chooseRevisionFile);
 $('#list-order').addEventListener('change', () => setListOrder($('#list-order').value));
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
 // stop, the arrows move inside it and Home/End go to its ends. The one stop is a roving tabindex - the chosen word is
