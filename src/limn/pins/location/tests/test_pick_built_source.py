@@ -29,6 +29,27 @@ from helpers import TEX, Base, needs_tex, pick, ps, req, split_resp
 BODY = ["Body line seven betaunique.", "Body line eight gammaunique."]  # lines 8-9 of TEX
 ADDED = "\\section{Intro}\nAdded one.\n\nAdded two.\nAdded three.\n\n"  # five lines more than the heading alone
 STALE = location_http.PICK_WARNINGS["stale"]
+# Paragraphs whose last printed line holds one word, and what ended each: a blank line, an \item, a formula.
+ONE_WORD_ENDS = r"""\documentclass{article}
+\begin{document}
+The pump of the first plant stays\\
+in.
+
+A rare name closes\\
+quagga.
+
+\begin{itemize}
+\item The third pump rests\\
+on.
+\item The fourth pump runs.
+\end{itemize}
+Before a formula\\
+at
+\begin{equation}
+a = b
+\end{equation}
+\end{document}
+"""
 
 
 class PickAfterAnEdit(Base):
@@ -377,6 +398,26 @@ class RealBuild(Base):
         else:
             self.assertEqual(gone["via"], "text", gone)
             self.assertNotEqual((gone["raw_lo"], gone["raw_hi"]), (before["raw_lo"], before["raw_hi"]))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_the_one_word_on_the_last_printed_line_of_a_paragraph_is_found(self):
+        """SyncTeX names a word alone on the last printed line of its paragraph by the line that ended the paragraph: in
+        ONE_WORD_ENDS a blank line, the next \\item or a formula's \\begin line. The answer is the line the word is
+        written on, without a warning, also when the file was edited since the build."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(ONE_WORD_ENDS, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        for added in ("", "% added\n"):
+            self.main.write_text(added + ONE_WORD_ENDS, encoding="utf-8")
+            for word in ("in.", "quagga.", "on.", "at"):
+                with self.subTest(word=word, added=added):
+                    (at,) = [w for w in printed if w.text == word]
+                    box = {"x0": at.left - 1, "y0": at.top - 1, "x1": at.right + 1, "y1": at.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertEqual((self.raw_lines(answer), answer["warn"]), ([word], ""))
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_pick_in_an_input_file_that_is_not_tex_follows_its_text_after_an_edit(self):

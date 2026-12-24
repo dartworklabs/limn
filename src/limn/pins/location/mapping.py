@@ -1461,6 +1461,30 @@ def ends_body(line: str) -> bool:
     return end is not None and BARE_RE.fullmatch(printable(SPACE_RE.sub(" ", code[end.end() :]))) is not None
 
 
+def last_words_above(lines: Sequence[str], number: int, text: str) -> int | None:
+    """The line (1-based) above line number of a file whose last words are all a drag printed (text), where SyncTeX names
+    line number alone for the drag and that line does not hold them; None where the line above, comments left out, ends
+    with other words, or the drag printed none.
+
+    TeX sets a paragraph's last printed line when it reads what ends the paragraph - a blank line, the next \\item, a
+    formula's \\begin - and one word alone on that line has nothing beside it that SyncTeX could name instead. An
+    environment's \\end line is left as it is, as it stands for all the environment prints (rung_ladder)."""
+    said = _printed(text)
+    if not said or not 1 <= number <= len(lines) or _END_ALONE_RE.fullmatch(strip_comment(lines[number - 1])):
+        return None
+    if set(said) <= set(_printed(printable(lines[number - 1]))):
+        return None
+    above = number - 1
+    while above and lines[above - 1].strip() and not strip_comment(lines[above - 1]).strip():
+        above -= 1
+    return above if above and _printed(printable(lines[above - 1]))[-len(said) :] == said else None
+
+
+def _printed(text: str) -> list[str]:
+    """The words and numbers of a text in order, in lower case, the shortest too."""
+    return [word.group().lower() for word in re.finditer(r"[^\W_]+", text)]
+
+
 def leaves_paragraph(lines: Iterable[str]) -> bool:
     """Whether source lines that follow each other may hold more than the text of one paragraph: an \\item, a heading,
     either end of an environment, or a line that prints no text of its own (BARE_RE: a blank one, a picture)."""

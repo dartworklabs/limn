@@ -475,6 +475,24 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("inlet", 0.25)], lines, (2, 2), self.envs)
         self.assertEqual((t.lo, t.hi, t.default_level), (2, 2, "para"))
 
+    def test_the_last_words_of_a_paragraph_are_on_the_line_above_what_ended_it(self):
+        """Line 4 of each file is the only one SyncTeX named. The answer is the line above it, comments left out, when that
+        line ends with what the drag printed, however common the word. It is none when line 4 holds the word itself,
+        when the paragraph ends with other words - the drag is a table's cell, named by the line the page was put out
+        at - or when line 4 is an \\end, which stands for its environment."""
+        for three, four, text, answer in (
+            ("The pump stays in.", "", "in.\n", 3),
+            ("The pump \\textbf{stays in}.\\label{a}", "\\item Next", "Stays in.", 3),
+            ("% a note", "", "warm", 2),
+            ("The pump stays in.", "\\item It is in use", "in.", None),
+            ("The pump stays in.", "", "stays", None),
+            ("The pump stays in.", "", "", None),
+            ("The pump stays in.", "\\end{frame}", "in.", None),
+            ("", "", "warm", None),
+        ):
+            with self.subTest(three=three, four=four, text=text):
+                self.assertEqual(mapping.last_words_above(("", "It is warm", three, four), 4, text), answer)
+
     def test_a_picture_keeps_its_pin_and_has_no_measure(self):
         """A drag over words inside a picture: SyncTeX names its \\includegraphics line. The same words in a sentence elsewhere
         do not take the pin there, and they tell nothing about the place, so there is no score, not a 0% match."""

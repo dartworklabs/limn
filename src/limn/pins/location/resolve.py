@@ -30,6 +30,7 @@ from limn.pins.location.mapping import (
     held_share,
     input_names,
     input_spans,
+    last_words_above,
     leaves_paragraph,
     macro_calls,
     norm,
@@ -373,7 +374,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # beside what SyncTeX names its white space for, is told by the lines of what it prints. Asking for them starts tools
     # too, so it is done here, by the lines SyncTeX numbers, and not for a range within a paragraph.
     named: set[int] = set()
-    ranged = dict(enumerate((tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
+    numbered = tex_lines(found) if built is None else built
+    ranged = dict(enumerate(numbered[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
     if sy and len(ranged) > 1 and leaves_paragraph(ranged.values()):
         held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
         named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
@@ -385,8 +387,13 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     middle = source.middle_lines(answers, sy[0]) if sy else []
     stands = False
     command = None if synctex is None else bibliography_command(built if built is not None else lines, synctex)
+    # The one line named may only have ended the paragraph whose last word was dragged: that word is on the line above. A
+    # print command is what its entries are named by, so there it is not asked.
+    only = named or set(ranged)
     if command is not None:
         synctex = command
+    elif len(only) == 1 and (ended := last_words_above(numbered, min(only), rtext)) is not None:
+        synctex, named, middle = (ended, ended), {ended}, [ended]
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
         stands = carried is not None and carried.whole
