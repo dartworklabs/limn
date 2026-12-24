@@ -2379,6 +2379,32 @@ class ReadingSpot(MarkdownBase):
         self.assertAlmostEqual(page.evaluate(TOP_LINE), 247, delta=1)
 
 
+class ReadingPlaceOnRedraw(MarkdownBase):
+    """The source edited while it is read: the text at the top of the document area is still at the top once it is drawn
+    again."""
+
+    FENCE = 81
+    MD_TEXT = "".join("문단 %d\n\n" % n for n in range(40)) + "```\ncode\n```\n\n" + "뒤 문단\n\n" * 60
+
+    def edit(self, page, text, mark):
+        """Write text to the source, and wait until the document that holds mark is drawn from it."""
+        self.write(text)
+        page.evaluate("pollLightOnce()")
+        until(page, DRAWN + "&&document.querySelector('#md').textContent.includes(%s)" % json.dumps(mark))
+        settle(page)
+
+    def test_the_top_of_a_code_block_stays_at_the_top(self):
+        """A code block's box starts on its fence, a line no text on screen carries. With the pane's top inside the box's
+        upper edge, a paragraph above that grows leaves the box where it was."""
+        page = self.open_md()
+        at = "document.querySelector('#md pre').getBoundingClientRect().top-$('#left').getBoundingClientRect().top"
+        page.evaluate("$('#left').scrollTop+=%s+3" % at)
+        settle(page)
+        self.assertEqual(page.evaluate("readingAnchor().line"), self.FENCE)
+        self.edit(page, self.MD_TEXT.replace("문단 1\n", "길어진 문단 " * 200 + "\n", 1), "길어진 문단")
+        self.assertAlmostEqual(page.evaluate(at), -3, delta=1)
+
+
 class Accessibility(MarkdownBase):
     """What a screen reader and a keyboard meet on a Markdown document: the names say document, not PDF; the pin badges come
     in line order; the document's language is not the screen's; the outline's names are the headings; the focus stays at

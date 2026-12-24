@@ -1,4 +1,6 @@
 /** Own the source and reading state shared by the document surfaces, and the contexts used to render tokens. */
+import type { ReadingPlace } from '../documents/state-seams.ts';
+
 const MARKDOWN_LIMITS = Object.freeze({
   nesting: 20,
   blocks: 30000,
@@ -26,7 +28,7 @@ interface MarkdownViewState extends RenderContext {
   at: number;
   limit: string | null;
   shown: string | null;
-  want: { line: number; off: number; top: number } | null;
+  want: ReadingPlace | null;
   spot: {
     doc: string | null;
     w: number;

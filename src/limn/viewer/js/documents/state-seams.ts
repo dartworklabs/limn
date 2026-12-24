@@ -71,6 +71,13 @@ function pageNavigation(): PageNavigation {
   return PAGE_NAVIGATION;
 }
 
+// A place in a drawn document: the source line at the document area's top, the px of its element above that top, and the
+// kind of element it was read on (markdown/view-reading.ts lineKey).
+interface ReadingPlace {
+  line: number;
+  off: number;
+  key?: string;
+}
 // What documents reads of the Markdown surface's drawn document and writes into it (markdown/state.ts MARKDOWN_VIEW):
 // which document is drawn and from which source, the line read now and the line count, the source asked for and the
 // line to come back to once it is drawn.
@@ -81,7 +88,7 @@ interface MarkdownReading {
   asked: number | null;
   readonly at: number;
   readonly lines: readonly string[];
-  want: { line: number; off: number; top: number } | null;
+  want: ReadingPlace | null;
 }
 // A document drawn in the browser from its source (markdown/view.ts; a text document uses the same machinery).
 interface MarkdownSurface {
@@ -92,7 +99,7 @@ interface MarkdownSurface {
   /** Shows a tree image rewritten on disk. */
   checkTreeImages(): Promise<number>;
   /** The line at the reading area's top and how far it stands below it, or null. */
-  readingAnchor(): { line: number; off: number; top: number } | null;
+  readingAnchor(): ReadingPlace | null;
   /** The phone's position button for a drawn document: its name, lines and accessible name. */
   positionLabel(
     doc: string,
@@ -346,7 +353,7 @@ function pairPlaces(): PairPlaces {
   if (!PAIR_PLACES) throw new Error('setPairPlaces() has not run: documents cannot place a pair place on the pages');
   return PAIR_PLACES;
 }
-export type { ReadingPoint };
+export type { ReadingPlace, ReadingPoint };
 export {
   pairPlaces,
   setPairPlaces,

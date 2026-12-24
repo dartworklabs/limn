@@ -469,8 +469,7 @@ function applyViewWidth(view: KeptView | undefined) {
 function restoreView(view: KeptView | undefined) {
   if (!view) return;
   if (isMarkdownDoc()) {
-    markdownSurface().reading().want =
-      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, top: 0 } : null;
+    markdownSurface().reading().want = typeof view.line === 'number' ? { line: view.line, off: +view.off || 0 } : null;
     return;
   } // once it is drawn (showDocumentNode)
   if (typeof view.page === 'number') restoreAnchor({ page: view.page, frac: view.frac });

@@ -6614,6 +6614,8 @@ function pageNavigation() {
   return PAGE_NAVIGATION;
 }
 
+// A place in a drawn document: the source line at the document area's top, the px of its element above that top, and the
+// kind of element it was read on (markdown/view-reading.ts lineKey).
 // What documents reads of the Markdown surface's drawn document and writes into it (markdown/state.ts MARKDOWN_VIEW):
 // which document is drawn and from which source, the line read now and the line count, the source asked for and the
 // line to come back to once it is drawn.
@@ -11698,8 +11700,7 @@ function applyViewWidth(view) {
 function restoreView(view) {
   if (!view) return;
   if (isMarkdownDoc()) {
-    markdownSurface().reading().want =
-      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, top: 0 } : null;
+    markdownSurface().reading().want = typeof view.line === 'number' ? { line: view.line, off: +view.off || 0 } : null;
     return;
   } // once it is drawn (showDocumentNode)
   if (typeof view.page === 'number') restoreAnchor({ page: view.page, frac: view.frac });
@@ -20039,6 +20040,7 @@ function lostElementTag(pin) {
 }
 
 /** Own the source and reading state shared by the document surfaces, and the contexts used to render tokens. */
+
 const MARKDOWN_LIMITS = Object.freeze({
   nesting: 20,
   blocks: 30000,
@@ -21073,21 +21075,22 @@ function readingAnchor() {
     ? {
         line: +(element.dataset.line || element.dataset.lo || 0),
         off: top - element.getBoundingClientRect().top,
-        top: pane.scrollTop,
+        key: lineKey(element),
       }
     : null;
 }
+// Scrolls the pane so that the place's line stands at its top again, as far above it as it was (elementForLine). A line
+// that is gone is at the top of the nearest line kept before it, and a place before every line at the document's top.
 function restoreReadingAnchor(anchor) {
-  const pane = $('#left');
-  if (!anchor) {
-    return;
-  }
-  const element = lineLeaves(anchor.line, anchor.line)[0];
+  if (!anchor) return;
+  const pane = $('#left'),
+    element = elementForLine(anchor.line, anchor.key);
   if (!element) {
-    pane.scrollTop = anchor.top;
+    pane.scrollTop = 0;
     return;
   }
-  pane.scrollTop += element.getBoundingClientRect().top + anchor.off - pane.getBoundingClientRect().top;
+  const into = carriesLine(element, anchor.line) ? anchor.off : 0;
+  pane.scrollTop += element.getBoundingClientRect().top + into - pane.getBoundingClientRect().top;
 }
 // ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
 // The column reflows the moment its width changes - a rotation, the panel collapsing beside it, a window resized, the
@@ -21125,7 +21128,7 @@ function readSpot(force) {
     top: pane.scrollTop,
     el: element,
     line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
-    key: element ? (element.dataset.line ? 'line' : 'lo') : '',
+    key: element ? lineKey(element) : '',
     frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
     past: rect ? Math.max(0, into - rect.height) : 0,
     off: null,
@@ -21134,15 +21137,23 @@ function readSpot(force) {
   });
 }
 // The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
-// - the same kind (a line span, a block starting there), else the first that carries the line (lineLeaves), else - the
-// line is gone, the source got shorter - the nearest line kept before it (nearestLineElement). null: the very top.
+// (elementForLine). null: the very top.
 function spotElement(spot) {
   if (spot.el && spot.el.isConnected) return spot.el;
-  if (!spot.line) return null;
+  return spot.line ? elementForLine(spot.line, spot.key) : null;
+}
+// The kind of line element a place was read on: a line span, or a block starting on the line.
+function lineKey(element) {
+  return element.dataset.line ? 'line' : 'lo';
+}
+// The element drawn for line: of the kind it was read on (key), else the first that carries the line (lineLeaves), else
+// - no text on screen is that line: a code block's fence, or a line that is gone - the nearest one that starts before it
+// (nearestLineElement).
+function elementForLine(line, key) {
   const column = $('#md'),
-    attribute = spot.key === 'lo' ? 'data-lo' : 'data-line',
-    element = column ? findMaybe(column, '[' + attribute + '="' + spot.line + '"]', HTMLElement) : null;
-  return element || lineLeaves(spot.line, spot.line)[0] || nearestLineElement(spot.line);
+    attribute = key === 'lo' ? 'data-lo' : 'data-line',
+    element = column ? findMaybe(column, '[' + attribute + '="' + line + '"]', HTMLElement) : null;
+  return element || lineLeaves(line, line)[0] || nearestLineElement(line);
 }
 // The last line element that starts at or before line (lineElements are in document order, their first lines never
 // going back), or null when none does.
@@ -52945,7 +52956,7 @@ function swapSpots(sideHere, mainHere) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off });
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')

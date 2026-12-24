@@ -319,7 +319,7 @@ function swapSpots(sideHere: SideSpot | null, mainHere: SideSpot | null) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off });
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')
