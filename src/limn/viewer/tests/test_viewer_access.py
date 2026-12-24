@@ -18,7 +18,7 @@ from limn.security.access_store import write_access
 
 from helpers import DEFAULT_ACCESS, ps, set_config
 from helpers_access import ALICE, BOB, CAROL
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 
 OWNER = {"login": "alice@example.com", "name": "Alice Kim", "role": "owner"}
 EDITOR = {"login": "bob@example.com", "name": "Bob Park", "role": "editor"}
@@ -636,6 +636,31 @@ class AccessRefusals(AccessScreenBase):
         page.wait_for_selector('input[data-acc-check="%s"]' % LATE_EDITOR["login"])
         self.assertFalse(page.is_checked('input[data-acc-check="%s"]' % NEW_EDITOR["login"]))
         self.assertTrue(page.is_checked('input[data-acc-check="%s"]' % LATE_EDITOR["login"]))
+
+    def test_a_read_from_before_a_change_does_not_undo_it_on_screen(self):
+        """Opening the dialog reads the store, and a member can be removed while that answer is still on its way."""
+        page = self.open_screen()
+        held = []
+
+        def late(route):
+            if held:
+                route.fallback()
+            else:
+                held.append((route, self.answer(route.request)))
+
+        page.route("**/api/access", late)
+        page.click('#access [data-act="access-close"]')
+        page.click("#btn-settings")
+        page.click("#m-access")
+        until(page, lambda: page.evaluate("1") and held)
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        gone = "s => !document.querySelector(s)"
+        page.wait_for_function(gone, arg=self.row(EDITOR["login"]))
+        route, answer = held[0]
+        route.fulfill(**answer)
+        settle(page)
+        self.assertTrue(page.evaluate(gone, self.row(EDITOR["login"])))
+        self.assertEqual(page.text_content("#m-access-n"), "2")
 
     def test_a_write_whose_read_back_fails_does_not_draw_the_old_lists(self):
         """The remove went through and the read after it fails: the old rows (and the removed member among them) are not

@@ -65,17 +65,25 @@ function failed(what: string, error: unknown) {
   setNote(what + ' — ' + why);
   redraw();
 }
+// The reads of GET /api/access as they were sent, and the last sent one the screen was drawn from.
+let readsSent = 0,
+  readDrawn = 0;
 /** Reads GET /api/access and draws the screen; the entry stays away until it answers, and for anyone but an owner
  * nothing is read. While the dialog is open a failed read is told inside it (and the screen is marked stale); before
- * that it is the status line's. Answers whether the read went through. */
+ * that it is the status line's. A read that comes back after a later one was drawn is dropped: it may be from before a
+ * change the screen shows. Answers whether the screen shows this read or a later one. */
 async function loadAccess() {
   if (!isOwner()) return false;
   const dialogOpen = $('#access').open;
-  const what = translate('접근 정보 읽기');
+  const what = translate('접근 정보 읽기'),
+    read = ++readsSent;
   try {
     const answer = await api('GET /api/access', { what, where: NOTICE_HOST.LINE, silent: dialogOpen });
+    if (read < readDrawn) return true;
+    readDrawn = read;
     setAccess(answer.data);
   } catch (error) {
+    if (read < readDrawn) return true;
     if (dialogOpen) {
       setStale(true);
       failed(what, error);
