@@ -19193,6 +19193,14 @@ function dropRevisionPage(item) {
   delete item.el.dataset.state;
 }
 
+/** Let go of a page out of reach: its canvas, and what PDF.js keeps of it. A zoom drops the canvas alone and draws again
+ * from what is kept. */
+function releaseRevisionPage(item) {
+  dropRevisionPage(item);
+  if (item.read) releasePageData(item.page);
+  item.read = false;
+}
+
 /** Invalidate asynchronous work and retained gesture anchors for a document visit. */
 function disposeRevisionZoom() {
   ++REVISION_ZOOM.gen;
@@ -19319,7 +19327,7 @@ async function mountRevisionPdf(pdf, seq, docKey, id) {
     pageElement.className = 'revision-page';
     pageElement.dataset.page = String(pageNumber);
     pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
-    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null });
+    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
   }
   const group = document.createElement('div');
   group.className = 'revision-pages';
@@ -19336,7 +19344,7 @@ async function mountRevisionPdf(pdf, seq, docKey, id) {
   scheduleRevisionPaint();
 }
 
-/** Coalesce scroll/layout updates and release canvases outside a viewport margin. */
+/** Coalesce scroll/layout updates and release the pages outside a viewport margin. */
 function scheduleRevisionPaint() {
   if (REVISION_ZOOM.frame || !revisionPdfActive()) return;
   REVISION_ZOOM.frame = requestAnimationFrame(() => {
@@ -19362,7 +19370,7 @@ async function paintRevisionPdf() {
     const near = REVISION_ZOOM.pages.filter((item) => {
       const pageRect = item.el.getBoundingClientRect();
       const keep = pageRect.bottom >= boxRect.top - margin && pageRect.top <= boxRect.bottom + margin;
-      if (!keep) dropRevisionPage(item);
+      if (!keep) releaseRevisionPage(item);
       return keep;
     });
     near.sort(
@@ -19388,6 +19396,7 @@ async function paintRevisionPdf() {
       const canvasContext = canvas.getContext('2d');
       // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way.
       if (!canvasContext) throw new Error('the comparison canvas has no 2D context');
+      item.read = true;
       const task = item.page.render({
         canvasContext,
         viewport,
