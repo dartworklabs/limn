@@ -783,10 +783,11 @@ cp "$T/user-units/limn@.service.foreign" "$R"
 chk "a unit file limn did not write is not overwritten" "! '$PV' start unit-t --no-serve >/dev/null 2>&1 && [[ \$(cat '$R') == x ]]"
 rm -f "$R" "$T/user-units/limn@.service.foreign"
 # A disk that is full, here a file size limit, must not leave an emptied unit: it has no marker, so every later command would
-# take it for a file limn did not write.
+# take it for a file limn did not write. The limit of 1 KiB is less than the unit and more than any <<< of the command, which
+# bash before 5.1 hands over in a temporary file.
 "$PV" start unit-t --no-serve > /dev/null 2>&1
 cp "$R" "$T/unit.before"
-out=$(trap '' XFSZ; ulimit -f 0; LIMN_UNIT_PATH="/opt/other/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve 2>&1)
+out=$(trap '' XFSZ; ulimit -f 1; LIMN_UNIT_PATH="/opt/other/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve 2>&1)
 rc=$?
 chk "a unit that cannot be written ends the command and keeps the old one" \
     "[[ $rc -eq 1 ]] && grep -qF 'could not write the unit: $R' <<< \"\$out\" && cmp -s '$R' '$T/unit.before'"
