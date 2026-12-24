@@ -388,8 +388,7 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
     for actor in actors:
         add(actor)
     for person in out.values():
-        if isinstance(person["name"], str):
-            person["name"] = unicodedata.normalize("NFC", person["name"])
+        person["name"] = unicodedata.normalize("NFC", f"{person['name']}")
     return out
 
 

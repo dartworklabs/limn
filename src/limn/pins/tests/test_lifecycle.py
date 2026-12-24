@@ -46,6 +46,7 @@ PURE_IMPORTS = {
     "limn.pins.pairing.model",  # translation pair values render.py and projection.py name; pure, and itself checked below
     "limn.pins.pairing.place_answer",  # a pair place's JSON shape projection.py gives; pure, and itself checked below
     "posixpath",  # record.py's isabs: string work only (os.path is posixpath on POSIX)
+    "bisect",  # position.py finds the ranges that start before another ends
     "unicodedata",  # mentions.py composes the letters of a text; a table in memory
     "types",  # MappingProxyType freezes a validated close command's changes without I/O.
     "limn.security.guidance",
