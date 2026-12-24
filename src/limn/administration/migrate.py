@@ -213,13 +213,14 @@ def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: P
     if not under(sp, a.old_data_root):
         print("  state dir   %s — kept as is (pins and build history continue)" % sp)
         return 0
+    target: Path
     target = a.data_root / name
     halfway = not sp.exists() and target.is_dir()
-    if not a.move_state and halfway:
-        print("  state dir   %s — already moved to %s, but the new config still names the old place" % (sp, target))
-        print("              before you start it, finish the move: limn migrate --move-state %s" % name)
-        return 1
     if not a.move_state:
+        if halfway:
+            print("  state dir   %s — already moved to %s, but the new config still names the old place" % (sp, target))
+            print("              before you start it, finish the move: limn migrate --move-state %s" % name)
+            return 1
         print("  state dir   %s — under the old data root; fine to keep using it" % sp)
         print("              to move it, stop the units, then: limn migrate --move-state %s  (-> %s)" % (name, target))
         return 0
