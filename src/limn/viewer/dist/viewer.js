@@ -44875,12 +44875,16 @@ async function offlineQueueSave(
     },
     { literal: true, undo: true, life: NOTICE_LIFE.TIMER },
   );
-  // A selection picked while cut off is kept even once the connection is back (it still has no lines). Then there is
-  // nothing to wait for: it goes out now, rather than sitting in the queue until the next reconnect or reload - or
-  // after the send that is running, which read the queue before this pin was in it.
+  // A selection picked while cut off is kept even once the connection is back (it still has no lines).
+  offlineSendAdded();
+  return true;
+}
+/** Send a record just put into the queue. While connected there is nothing to wait for: it goes out now, rather than
+ * sitting there until the next reconnect or reload - or after the send that is running, which read the queue before the
+ * record was in it. While cut off the reconnection sends it. */
+function offlineSendAdded() {
   if (OFF.flushing) OFF.late = true;
   else if (!offlineNow()) void offlineFlush();
-  return true;
 }
 
 // ---------------- Sending the queue
@@ -45467,7 +45471,7 @@ function offUiUndoEnd(id) {
 }
 // [되돌리기]: the record goes back into the queue as it was. A take-back's note leaves the composer with it - unless it
 // is no longer the same note there (written on, or already saved with a drag): then the record would make a second pin,
-// so it is not put back and the line says why.
+// so it is not put back and the line says why. While connected the record is then sent, as one just kept is.
 async function offUiUndo(id) {
   const undo = OFFUI.undos.get(id);
   if (!undo || undo.busy) return;
@@ -45516,6 +45520,7 @@ async function offUiUndo(id) {
     );
     if (button) button.focus({ preventScroll: true });
   }
+  offlineSendAdded();
 }
 // Puts the focus on a record's undo row's [되돌리기].
 function offUiFocusUndo(id) {

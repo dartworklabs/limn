@@ -6,7 +6,7 @@ import { switchDoc } from '../documents/flow-switch.ts';
 import { setSide } from '../layout/flow.ts';
 import { setKind } from '../composer/flow-selection.ts';
 import { saveDraftSoon } from '../composer/flow-draft.ts';
-import { OFF, offDel, offPut, offlineSync, type QueuedPin } from './flow.ts';
+import { OFF, offDel, offPut, offlineSendAdded, offlineSync, type QueuedPin } from './flow.ts';
 import { marksShow } from '../pins/input-hide-marks.ts';
 import { setAssignNewValue, setAssignNewTouched } from '../composer/state-assignee.ts';
 import { renderAssignNew } from '../composer/input-mentions.ts';
@@ -156,7 +156,7 @@ function offUiUndoEnd(id: number) {
 }
 // [되돌리기]: the record goes back into the queue as it was. A take-back's note leaves the composer with it - unless it
 // is no longer the same note there (written on, or already saved with a drag): then the record would make a second pin,
-// so it is not put back and the line says why.
+// so it is not put back and the line says why. While connected the record is then sent, as one just kept is.
 async function offUiUndo(id: number) {
   const undo = OFFUI.undos.get(id);
   if (!undo || undo.busy) return;
@@ -205,6 +205,7 @@ async function offUiUndo(id: number) {
     );
     if (button) button.focus({ preventScroll: true });
   }
+  offlineSendAdded();
 }
 // Puts the focus on a record's undo row's [되돌리기].
 function offUiFocusUndo(id: number) {

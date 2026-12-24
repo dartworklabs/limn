@@ -243,8 +243,11 @@ class QueuedPinsScreen(BrowserBase):
 
     def test_drop_leaves_its_undo_in_place_and_undo_puts_it_back(self):
         """[버리기] takes the record out of the queue and its mark off the page; an undo row stands in its place, its
-        [되돌리기] puts the same record back (same id, same note) where it was. Its window ends by itself."""
+        [되돌리기] puts the same record back (same id, same note) where it was. Its window ends by itself. Cut off all
+        along: a record put back while connected is sent."""
         page = self.view(self.three())
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()")
         page.click("#queue-rows>.qrow:nth-child(2) [data-q=drop]")
         page.wait_for_function("OFF.n===2")
         settle(page)
@@ -504,6 +507,24 @@ class QueuedPinsScreen(BrowserBase):
         self.assertIn("이미 보낸 핀이라 되돌리지 못했습니다", page.evaluate("LINE.map(n=>n.title).join('|')"))
         self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["이미 보낸 핀"])
 
+    def test_a_record_put_back_after_the_connection_returned_is_sent(self):
+        """A kept pin is discarded while cut off, and its row's [되돌리기] is pressed once the connection is back. The
+        send that the reconnection started found an empty queue, so the undo itself sends the pin."""
+        page = self.view()
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()")
+        self.assertTrue(self.keep(page, "되살린 핀"))
+        page.click("#queue-rows [data-q=drop]")
+        page.wait_for_function("OFF.n===0")
+        page.context.set_offline(False)
+        page.wait_for_function("!offlineNow()&&!OFF.flushing")
+        settle(page)
+        page.click("#queue-rows [data-q=undo]")
+        page.wait_for_function("!document.querySelector('#queue-rows>[data-undo]')&&!OFF.flushing")
+        settle(page)
+        self.assertEqual(page.evaluate(QUEUE), [])
+        self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["되살린 핀"])
+
     def test_a_pin_kept_while_the_queue_is_being_sent_goes_out_too(self):
         """A second pin is kept while the first is on its way. Both are written now; the second does not wait for the
         next time the connection is lost and found."""
@@ -533,7 +554,10 @@ class QueuedPinsScreen(BrowserBase):
         self.assertEqual(page.evaluate(QUEUE), ["새 핀"])
 
     def test_redo_undo_takes_the_note_back_out(self):
+        """Cut off, [다시 찍기] and then its row's [되돌리기]: the composer is empty again and the record is in the queue."""
         page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "되돌릴 메모"}])
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()")
         page.click("#queue-rows [data-q=redo]")
         page.wait_for_function("OFF.n===0")
         settle(page)

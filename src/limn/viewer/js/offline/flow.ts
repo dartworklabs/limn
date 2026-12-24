@@ -1620,12 +1620,16 @@ async function offlineQueueSave(
     },
     { literal: true, undo: true, life: NOTICE_LIFE.TIMER },
   );
-  // A selection picked while cut off is kept even once the connection is back (it still has no lines). Then there is
-  // nothing to wait for: it goes out now, rather than sitting in the queue until the next reconnect or reload - or
-  // after the send that is running, which read the queue before this pin was in it.
+  // A selection picked while cut off is kept even once the connection is back (it still has no lines).
+  offlineSendAdded();
+  return true;
+}
+/** Send a record just put into the queue. While connected there is nothing to wait for: it goes out now, rather than
+ * sitting there until the next reconnect or reload - or after the send that is running, which read the queue before the
+ * record was in it. While cut off the reconnection sends it. */
+function offlineSendAdded() {
   if (OFF.flushing) OFF.late = true;
   else if (!offlineNow()) void offlineFlush();
-  return true;
 }
 
 // ---------------- Sending the queue
@@ -2112,5 +2116,6 @@ export {
   offlinePick,
   offlinePrepare,
   offlineQueueSave,
+  offlineSendAdded,
   offlineSync,
 };
