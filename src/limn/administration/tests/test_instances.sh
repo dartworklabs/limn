@@ -354,6 +354,16 @@ argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-b 2> /dev/null)
 chk "GIT_PULL=0 means no --git-pull" "! grep -qx -- '--git-pull' <<< \"\$argv\""
 sed -i.bak '/^PORT=/d' "$T/src/paper-b.env" && rm -f "$T/src/paper-b.env.bak"
 chk "run fails without PORT (never auto-pick)" "! LIMN_PRINT_ARGV=1 '$PV' run paper-b >/dev/null 2>&1"
+# A port an older limn took: the server reads it as a decimal number, and so does every command.
+cp "$T/src/paper-b.env" "$T/paper-b.env"
+sed -e 's/^TS_PORT=.*/TS_PORT=021900/' "$T/paper-b.env" > "$T/src/paper-b.env"
+printf 'PORT=022000\n' >> "$T/src/paper-b.env"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-b 2> "$T/run.err")
+rc=$?
+chk "run takes a port written with a leading zero as the server reads it" "[[ $rc -eq 0 ]] && grep -A1 -x -- --port <<< \"\$argv\" | has -x 22000"
+chk "...and so do the tailnet address and the port reservation" \
+    "'$PV' url paper-b | has -F ':21900/' && ! '$PV' add paper-z --manuscript '$ms' --port 22000 --no-start >/dev/null 2>&1"
+cp "$T/paper-b.env" "$T/src/paper-b.env"
 printf 'PORT=18109\n' >> "$T/src/paper-b.env"
 
 echo "── 4. list·url ──"

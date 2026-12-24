@@ -259,6 +259,12 @@ env_get() { # env_get <file> <KEY>
         END { if (found) print val }' "$1"
 }
 
+# plain_port <PORT value> — without the leading zeros an older limn took: the server reads the value as a decimal number, bash
+# as an octal one. Printed; anything else as it is, for valid_port to refuse.
+plain_port() {
+    if [[ "$1" =~ ^0+([1-9][0-9]*)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '%s' "$1"; fi
+}
+
 # Reads an instance's config into C_* globals.
 load() { # load <name>
     local f
@@ -271,8 +277,8 @@ load() { # load <name>
     C_UI_LANG=$(env_get "$f" UI_LANG)
     C_MANUSCRIPT=$(env_get "$f" MANUSCRIPT)
     C_MAIN=$(env_get "$f" MAIN)
-    C_PORT=$(env_get "$f" PORT)
-    C_TS_PORT=$(env_get "$f" TS_PORT)
+    C_PORT=$(plain_port "$(env_get "$f" PORT)")
+    C_TS_PORT=$(plain_port "$(env_get "$f" TS_PORT)")
     C_STATE_DIR=$(env_get "$f" STATE_DIR)
     [[ -n "$C_STATE_DIR" ]] || C_STATE_DIR="$DATA_ROOT/$1"
     C_GIT_PULL=$(env_get "$f" GIT_PULL)
