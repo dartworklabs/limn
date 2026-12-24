@@ -122,8 +122,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> remove what fetches given up long ago had received
     (drop_given_up_packs) -> fetch (error:fetch_failed|fetch_timeout) -> check the upstream (skipped:no_upstream) ->
-    with main_only, check that main is checked out and tracks a remote's main (skipped:not_main) -> check for a dirty
-    tree (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
+    with main_only, check that main is checked out and tracks a remote's main (skipped:not_main) -> check that the
+    remote still has the upstream (skipped:no_upstream; fetched_no_upstream) -> check for a dirty tree
+    (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
     ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
@@ -147,6 +148,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
         if not tracks_main(rc, tracking):
             return PullSkipped("not_main", head)
+    if fetched_no_upstream(git, root):
+        return PullSkipped("no_upstream", head)
     status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]
     rc, porcelain, _ = git(["-C", root, *status], root)
     if rc != 0:
@@ -159,6 +162,20 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         return refused_merge(git, root, rc, head)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
+
+
+def fetched_no_upstream(git: Git, root: str) -> bool:
+    """Whether the remote no longer has the branch the checked out one follows, by what the fetch just made recorded:
+    FETCH_HEAD has a line `<commit>\\t<mark>\\t<where from>` for each branch it saw, whose mark is empty for the one to
+    merge and not-for-merge for any other. git keeps the tracking ref of a branch that was deleted or renamed there, so
+    `@{u}` goes on naming its last commit; pruning it is left to the person whose checkout it is. False when the record
+    cannot be read."""
+    _, out, _ = git(["-C", root, "rev-parse", "--git-path", "FETCH_HEAD"], root)
+    try:
+        record = (Path(root) / out.removesuffix("\n")).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return not any(line.split("\t")[1:2] == [""] for line in record.split("\n"))
 
 
 def drop_given_up_packs(git: Git, root: str) -> None:

@@ -308,6 +308,49 @@ class RealRepository(unittest.TestCase):
         self._run(["git", "checkout", "--quiet", "-b", "untracked"], d)
         self.assertEqual(pull(d, False, gitrun.git), PullSkipped("no_upstream", self._head(d)))
 
+    def test_a_branch_the_remote_no_longer_has_is_no_upstream(self):
+        """The remote renamed main to trunk: the tracking ref in the clone stays, and with it an upstream that never
+        gets a new commit. The watch and a build both say no_upstream, from a linked worktree too; the person's ref is
+        not pruned, and the pull goes on once the branch is back."""
+        d, old = self._clone("c18"), self._head(self.root / "_seed")
+        linked = self.root / "linked"
+        self._run(["git", "worktree", "add", "--quiet", "-b", "linked", str(linked), "origin/main"], d)
+        self._run(["git", "branch", "-m", "main", "trunk"], self.bare)
+        for checkout, main_only in ((d, True), (d, False), (linked, False)):
+            with self.subTest(checkout=checkout.name, main_only=main_only):
+                self.assertEqual(pull(checkout, main_only, gitrun.git), PullSkipped("no_upstream", old))
+        self.assertEqual(self._run(["git", "rev-parse", "origin/main"], d).strip(), old)
+        self._run(["git", "branch", "-m", "trunk", "main"], self.bare)
+        self.assertEqual(pull(d, True, gitrun.git), UpToDate(old))
+        new = self._push_change("c19")
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(old, new))
+
+    def test_a_remote_left_with_no_branch_is_no_upstream(self):
+        """A remote that was made anew and is still empty has no main either."""
+        d = self._clone("c20")
+        shutil.rmtree(self.bare)
+        self._run(["git", "init", "--quiet", "--bare", str(self.bare)], self.root)
+        self.assertEqual(pull(d, True, gitrun.git), PullSkipped("no_upstream", self._head(d)))
+
+    def test_a_merged_topic_branch_deleted_on_the_remote_is_still_not_main_to_the_watch(self):
+        """The checkout is on another branch, whatever became of that branch: that is what a person has to change. A
+        build, which pulls any branch, says that there is nothing to pull it from."""
+        d = self._clone("c21")
+        self._run(["git", "checkout", "--quiet", "-b", "topic"], d)
+        self._run(["git", "push", "--quiet", "-u", "origin", "topic"], d)
+        self._run(["git", "branch", "-D", "topic"], self.bare)
+        self.assertEqual(pull(d, True, gitrun.git), PullSkipped("not_main", self._head(d)))
+        self.assertEqual(pull(d, False, gitrun.git), PullSkipped("no_upstream", self._head(d)))
+
+    def test_an_upstream_pushed_back_to_an_older_commit_brings_nothing_new(self):
+        """The branch is there, and all it holds is in the checkout: up to date, and HEAD stays where it is."""
+        self._push_change("c22")
+        d = self._clone("c23")
+        seed = self.root / "_seed"
+        self._run(["git", "push", "--quiet", "--force", "origin", "main"], seed)
+        self.assertNotEqual(self._head(d), self._head(seed))
+        self.assertEqual(pull(d, True, gitrun.git), UpToDate(self._head(d)))
+
     def test_repo_root_found_from_a_subfolder(self):
         """--manuscript may be a folder inside the repository."""
         d = self._clone("c8")
@@ -507,6 +550,7 @@ SCRIPT = {
     "rev-parse --git-path objects/pack": (0, ".git/objects/pack\n", ""),
     "fetch --quiet --no-recurse-submodules": (0, "", ""),
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
+    "rev-parse --git-path FETCH_HEAD": (0, ".git/FETCH_HEAD\n", ""),
     "status --porcelain --untracked-files=no --ignore-submodules=all": (0, "", ""),
     "merge --ff-only --no-overwrite-ignore @{u}": (0, "", ""),
 }
