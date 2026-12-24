@@ -7,7 +7,8 @@ of the same identity (a name that is a symlink pointed elsewhere does not) and n
 stat per file, never a read. A pair keeps one result: a new one replaces the old.
 Asks of the same pair at once wait for one computation (a lock per pair, the memory looked at again inside it).
 A document that cannot be aligned (too large, unreadable) is remembered too, by its two main files, for at most
-FAILED_FOR seconds, so a run of asks reads it once and a file that comes back is noticed. Nothing is written.
+FAILED_FOR seconds, so a run of asks reads it once; a main file that was gone and is back is noticed at once. Nothing
+is written.
 
 Each linked pair's lag list (spec §6) is kept too, computed only by the maintenance run (refresh), before it takes the
 pin lock: never by a GET, never under the lock. It is kept with the alignment entry it was computed on, the HEAD
@@ -845,7 +846,8 @@ class PairService:
         return kept
 
     def _compute(self, pair: PairDocs) -> _Kept:
-        """Read both documents and align them; a document too large or unreadable is the pair's result."""
+        """Read both documents and align them; a document too large or unreadable is the pair's result, about the two
+        main files: those that are there by their identities, the others as names that were no file."""
         root, state, floats = self._root(), self._state(), self._floats()
         read: list[ReadDoc] = []
         for doc in (pair.source, pair.translation):
@@ -854,7 +856,9 @@ class PairService:
                     read.append(got)
                 case TooLarge() | Unreadable() as failed:
                     reached = self._mains(pair)
-                    return _Kept(failed, tuple(way.identity for way in reached), reached, (), self._clock())
+                    there = {way.name for way in reached}
+                    gone = tuple(m for m in (pair.source.main, pair.translation.main) if m not in there)
+                    return _Kept(failed, tuple(way.identity for way in reached), reached, gone, self._clock())
         source, translation = read
         alignment = align(source.blocks, translation.blocks, source.partial or translation.partial)
         return _Kept(

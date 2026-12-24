@@ -12,7 +12,7 @@ from pathlib import Path
 
 from limn.pins.application import latex_parser
 from limn.pins.pairing.block_rules import FLOAT_ENVS
-from limn.pins.pairing.reading_service import LatexParser
+from limn.pins.pairing.reading_service import LatexParser, Unreadable
 from limn.pins.pairing.service import Aligned, PairDocs, PairService
 from limn.runtime.documents import Doc, PairDecl, RunPaths
 
@@ -329,3 +329,20 @@ def test_a_name_read_many_times_is_remembered_once(tmp_path):
     assert isinstance(service.aligned(pair), Aligned)
     reached = service._memory[pair.decl.key].reached
     assert len(reached) == len(set(reached)) == 4
+
+
+def test_a_main_file_that_was_gone_is_aligned_as_soon_as_it_is_back(tmp_path):
+    """An editor or a checkout that deletes a main file and writes it again: the failure an ask in between was answered
+    is not kept once the file is there, whichever side it was."""
+    tree = Tree(tmp_path)
+    service = tree.service()
+    pair = tree.pairs[0]
+    for main in (tree.kr, tree.en):
+        text = main.read_text(encoding="utf-8")
+        main.unlink()
+        assert service.aligned(pair) == Unreadable()
+        reads = len(tree.reads)
+        assert service.aligned(pair) == Unreadable()
+        assert len(tree.reads) == reads  # while it is gone the failure is answered from memory
+        write(main, text)
+        assert isinstance(service.aligned(pair), Aligned)
