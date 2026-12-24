@@ -903,6 +903,19 @@ if command -v flock > /dev/null 2>&1; then
     PATH="$T/slowdate:$PATH" "$PV" doc add whole-t --doc 'n2=둘:readme.txt' > "$T/whole.2" 2>&1 &
     wait
     chk "two doc adds at once keep both documents" "grep -q ';n1=' '$env_whole' && grep -q ';n2=' '$env_whole'"
+    # A doc add that has read the config and writes it only once remove has deleted it - or, when remove waits for it, after 5 s.
+    "$PV" add gone-t --manuscript "$ms" --main main.tex --port 19171 --ts-port 19071 --no-start > /dev/null 2>&1
+    mkdir -p "$T/heldate"
+    printf '#!/bin/sh\n: > "%s"\nfor i in 1 2 3 4 5; do [ -e "%s" ] && sleep 1; done\nexec /bin/date "$@"\n' \
+        "$T/writing" "$T/src/gone-t.env" > "$T/heldate/date"
+    chmod +x "$T/heldate/date"
+    PATH="$T/heldate:$PATH" "$PV" doc add gone-t --doc 'n1=하나:readme.md' > "$T/gone.1" 2>&1 &
+    for _ in {1..200}; do [[ -e "$T/writing" ]] && break; sleep 0.1; done
+    "$PV" remove gone-t > "$T/gone.2" 2>&1
+    rc=$?
+    wait
+    chk "remove waits for a doc add that is writing the config, so that it does not come back" \
+        "[[ -e '$T/writing' && $rc -eq 0 && -z \$(ls '$T/src' '$T/config' | grep gone-t) ]]"
 else
     "$PV" doc add whole-t --doc 'n1=하나:readme.md' > /dev/null 2>&1
     printf '  · no flock here — two commands at once not tested\n'

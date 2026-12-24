@@ -378,6 +378,8 @@ cmd_remove() {
         *) warn "$STOP_WHY" ;;
     esac
     [[ -n "$ts" && -n "$port" ]] && serve_off "$ts" "$port"
+    # A command that is rewriting the config ends first, or it would bring the config back; one that waits finds none.
+    with_lock
     # config = port reservation. Both the home link and its target (the file the link points to —
     # possibly a different checkout) must be deleted together for it to drop out of the ledger.
     local f targets=()
@@ -398,6 +400,7 @@ cmd_remove() {
         esac
     done
     ledger_refresh
+    unlock
     say "freed the port reservation: $port/$ts (config deleted)"
     sysu reset-failed "$(unit_of "$n")" > /dev/null 2>&1 || true
     say "state dir was not deleted: $state"
