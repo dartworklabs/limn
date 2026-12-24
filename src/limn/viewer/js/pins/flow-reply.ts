@@ -45,6 +45,7 @@ import { offlineNow } from '../documents/flow-connection.ts';
 import { autoGrow } from '../composer/view-text.ts';
 import { markMine } from './state.ts';
 import {
+  WAITING_REPLIES,
   forgetReply,
   holdReply,
   keepReply,
@@ -57,10 +58,13 @@ import {
   strandedOn,
   unsentReplies,
   type UnsentReply,
+  type WaitingReply,
 } from './state-unsent.ts';
-// The answer to a reply (POST /api/pins/{id}/reply): whether the pin was found, whether the reply reopened it, and its state.
+// The answer to a reply (POST /api/pins/{id}/reply): whether the pin was found, the pin with the reply, whether the reply
+// reopened it, and its state.
 interface ReplyAnswer {
   ok?: boolean;
+  pin?: Pin | null;
   reopened?: boolean;
   state?: string | null;
 }
@@ -277,7 +281,18 @@ function sendReply() {
       : pinState(pin) === PIN_STATE.DONE
         ? 'done'
         : 'open';
-  const post = async () => {
+  // What this person does next to the pin waits for the reply (sendWaitingReplies): until its answer, or its end.
+  let answered: (revision: number | null) => void = () => undefined;
+  const waitingReply: WaitingReply = {
+    id,
+    send: () => pendingSend.run(),
+    sent: new Promise((resolve) => (answered = resolve)),
+  };
+  const ended = () => {
+    answered(null);
+    WAITING_REPLIES.delete(waitingReply);
+  };
+  const deliver = async () => {
     markMine(id);
     let answer: ReplyAnswer | null = null;
     try {
@@ -307,11 +322,13 @@ function sendReply() {
     }
     if (answer.ok) forgetReply(kept);
     else releaseReply(kept);
+    answered(answer.pin?.rev ?? null);
     const note = replyServerNote(id, reopens, answer);
     if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
     await loadPins();
     if (!answer.ok) offerReply(kept); // the pin is gone: its reply is not
   };
+  const post = () => deliver().finally(ended);
   const pendingSend = deferred(
     (leaving) => {
       if (!again || leaving) return void post();
@@ -329,13 +346,18 @@ function sendReply() {
       void loadServerPins().then((listed) => {
         if (sent) return; // the post answers for the reply
         waiting.cancel();
-        if (settleArrived(kept)) return;
-        if (listed) void post();
-        else back(translate(NOT_SENT));
+        const arrived = settleArrived(kept);
+        if (!arrived && listed) return void post();
+        ended();
+        if (!arrived) back(translate(NOT_SENT));
       });
     },
-    () => back(null),
+    () => {
+      ended();
+      back(null);
+    },
   );
+  WAITING_REPLIES.add(waitingReply);
   const cutOff = API_OUT || offlineNow();
   const note = deferredNote(
     pendingSend,

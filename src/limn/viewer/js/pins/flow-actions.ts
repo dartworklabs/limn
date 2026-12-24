@@ -43,6 +43,7 @@ import { PIN_STATE } from '../app/rules-tables.ts';
 import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { pdoc } from '../documents/state.ts';
 import { CONFIRMING, CONFIRMING_PIN, PURGING, markMine } from './state.ts';
+import { sendWaitingReplies } from './state-unsent.ts';
 /** The card revision and actor of the first press, shared by all its retries. */
 interface CloseAttempt {
   readonly baseRev: number;
@@ -59,7 +60,11 @@ async function closeConflict() {
   if (await loadPinsNow())
     bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
 }
-/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+/**
+ * Close a pin on the revision its card showed. A reply this person wrote to it just before goes first: after the close
+ * it would open the pin again. A retry keeps the original card revision even if a reload already shows a reopened or
+ * newly claimed pin.
+ */
 async function closePin(id: number, original?: CloseAttempt) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
@@ -67,7 +72,8 @@ async function closePin(id: number, original?: CloseAttempt) {
     await loadPins();
     return;
   }
-  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
+  const first = original || { baseRev: record?.rev ?? 0, login: META?.me?.login },
+    attempt = { ...first, baseRev: await sendWaitingReplies(id, first.baseRev) };
   try {
     const { status, data } = await api('POST /api/pins/{id}/close', {
       id,

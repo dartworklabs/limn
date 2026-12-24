@@ -34556,6 +34556,23 @@ const SENDING = new Set();
 // reply is recognised whatever became of its stored copy: another tab sent or dropped it, or the browser refuses storage.
 const KNOWN = new Map();
 
+/** A reply to pin `id` between [보내기] and the end of its sending. `send` ends its undo and sends it at once. `sent`
+ * gives the pin's revision after the reply, or null where the server did not say that it took it. */
+// In the order in which they were written.
+const WAITING_REPLIES = new Set();
+/**
+ * Send the replies to pin `id` that wait behind their undo, and wait for each one that is on its way: what this person
+ * does to the pin next comes after what they wrote. Answers the revision that `seen` has become by these replies. A
+ * change by someone else is not counted, so that a write based on the answer is still refused for it.
+ */
+async function sendWaitingReplies(id, seen) {
+  let revision = seen;
+  for (const reply of Array.from(WAITING_REPLIES).filter((waiting) => waiting.id === id)) {
+    reply.send();
+    if ((await reply.sent) === revision + 1) revision++;
+  }
+  return revision;
+}
 /** The stored value as an unsent reply, or null for anything else. */
 function unsentReply(stored) {
   if (!isRecord(stored)) return null;
@@ -37342,7 +37359,11 @@ async function closeConflict() {
   if (await loadPinsNow())
     bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
 }
-/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+/**
+ * Close a pin on the revision its card showed. A reply this person wrote to it just before goes first: after the close
+ * it would open the pin again. A retry keeps the original card revision even if a reload already shows a reopened or
+ * newly claimed pin.
+ */
 async function closePin(id, original) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
@@ -37350,7 +37371,8 @@ async function closePin(id, original) {
     await loadPins();
     return;
   }
-  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
+  const first = original || { baseRev: record?.rev ?? 0, login: META?.me?.login },
+    attempt = { ...first, baseRev: await sendWaitingReplies(id, first.baseRev) };
   try {
     const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
@@ -50369,7 +50391,8 @@ document.addEventListener('change', tickChangedBox);
 // Sending is deferred behind an undo in the card, where the box was (deferredNote). From [보내기] until the server has
 // answered, this browser keeps the reply (state-unsent.ts): a page closed meanwhile loses nothing, and the next one
 // says what was not sent (flow-unsent.ts).
-// The answer to a reply (POST /api/pins/{id}/reply): whether the pin was found, whether the reply reopened it, and its state.
+// The answer to a reply (POST /api/pins/{id}/reply): whether the pin was found, the pin with the reply, whether the reply
+// reopened it, and its state.
 // After the deferred send: a note only when the server's decision differs from the preview (the pin changed state while
 // the undo was up, e.g. someone else's reply reopened it first). Worded from the response, not from the guess.
 function replyServerNote(id, predicted, data) {
@@ -50583,7 +50606,18 @@ function sendReply() {
       : pinState(pin) === PIN_STATE.DONE
         ? 'done'
         : 'open';
-  const post = async () => {
+  // What this person does next to the pin waits for the reply (sendWaitingReplies): until its answer, or its end.
+  let answered = () => undefined;
+  const waitingReply = {
+    id,
+    send: () => pendingSend.run(),
+    sent: new Promise((resolve) => (answered = resolve)),
+  };
+  const ended = () => {
+    answered(null);
+    WAITING_REPLIES.delete(waitingReply);
+  };
+  const deliver = async () => {
     markMine(id);
     let answer = null;
     try {
@@ -50613,11 +50647,13 @@ function sendReply() {
     }
     if (answer.ok) forgetReply(kept);
     else releaseReply(kept);
+    answered(answer.pin?.rev ?? null);
     const note = replyServerNote(id, reopens, answer);
     if (note) bannerNote(NOTICE_HOST.LIST, note, NOTICE_KIND.WARN);
     await loadPins();
     if (!answer.ok) offerReply(kept); // the pin is gone: its reply is not
   };
+  const post = () => deliver().finally(ended);
   const pendingSend = deferred(
     (leaving) => {
       if (!again || leaving) return void post();
@@ -50635,13 +50671,18 @@ function sendReply() {
       void loadServerPins().then((listed) => {
         if (sent) return; // the post answers for the reply
         waiting.cancel();
-        if (settleArrived(kept)) return;
-        if (listed) void post();
-        else back(translate(NOT_SENT));
+        const arrived = settleArrived(kept);
+        if (!arrived && listed) return void post();
+        ended();
+        if (!arrived) back(translate(NOT_SENT));
       });
     },
-    () => back(null),
+    () => {
+      ended();
+      back(null);
+    },
   );
+  WAITING_REPLIES.add(waitingReply);
   const cutOff = API_OUT || offlineNow();
   const note = deferredNote(
     pendingSend,
