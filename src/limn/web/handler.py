@@ -47,6 +47,9 @@ READ_SLOTS = threading.BoundedSemaphore(4)
 # to one origin, and a send on a healthy connection lasts milliseconds), and it caps the bodies held at 32 however
 # many readers stall. A GET that finds all 32 taken waits for one - it is never refused.
 ANSWER_SLOTS = threading.BoundedSemaphore(32)
+# The bytes of an answer handed to the socket at a time. The socket's time limit covers one hand-over, so a client keeps
+# its answer as long as it takes this much within Handler.timeout, however long the whole body lasts.
+SEND_BYTES = 1 << 16
 MAX_BODY = 1 << 20
 _READINESS_HEADER = "X-Limn-Readiness"
 INTERNAL_ERROR = "서버 내부 오류"  # the 500 sentence; the contract of its two forms is internal_error_body's
@@ -107,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
     """One connection's requests. Unbound: a subclass sets `app` (server.Handler) before it serves anything."""
 
     protocol_version = "HTTP/1.1"
-    # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time.
+    # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time, and so is one whose client stops taking its answer (SEND_BYTES).
     timeout = 30
 
     connection: socket.socket
@@ -169,7 +172,8 @@ class Handler(BaseHTTPRequestHandler):
         WWW-Authenticate on 401, Connection: close on every error, and the anti-framing pair end_headers adds - with
         csp, an HTML page's own policy (limn.web.csp.page_policy), as its Content-Security-Policy. A 200
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
-        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304."""
+        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. The body goes
+        out SEND_BYTES at a time: a client slow to take it gets all of it, one that stops taking it is cut off."""
         self._page_policy = csp
         if etag is not None and code == 200 and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
@@ -198,7 +202,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
+        rest = memoryview(body)
+        while rest:
+            self.wfile.write(rest[:SEND_BYTES])
+            rest = rest[SEND_BYTES:]
 
     def end_headers(self) -> None:
         """Close the header block of every response - _send's and the base class's own error pages (a malformed

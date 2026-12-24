@@ -576,6 +576,47 @@ def test_an_answer_being_sent_holds_no_computation_slot(http_app, monkeypatch, h
     assert not run.errors
 
 
+@pytest.mark.parametrize("stalls", [False, True], ids=["keeps reading", "stops reading"])
+def test_the_send_time_limit_bounds_a_stall_not_the_whole_answer(http_app, monkeypatch, stalls):
+    """A reader that keeps taking bytes gets the whole answer however long that lasts - a long PDF over a slow link
+    takes minutes - while one that takes none for the socket's time limit is cut off and its answer slot comes back."""
+
+    class ShortPatience(composition.Handler):
+        """The server's transport with a one-second limit and a small send buffer, so the client paces the send."""
+
+        timeout = 1
+
+        def setup(self):
+            """Shrink the kernel's part before the first answer."""
+            super().setup()
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 16)
+
+    monkeypatch.setattr(composition, "Handler", ShortPatience)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    assert at_rest() == (4, ANSWERS)
+    with running_listener(listener) as run, socket.socket() as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
+        client.settimeout(CLIENT_SECONDS)
+        client.connect(listener.server_address[:2])
+        client.sendall(req("GET", "/viewer.js", headers={**ALICE, "Connection": "close"}))
+        with http.client.HTTPResponse(client) as result:
+            result.begin()
+            size = int(result.getheader("Content-Length"))
+            if stalls:
+                assert at_rest() == (4, ANSWERS)
+                with pytest.raises((http.client.IncompleteRead, ConnectionResetError)):
+                    result.read()
+            else:
+                started, got = time.monotonic(), 0
+                while part := result.read(size // 20):
+                    got += len(part)
+                    time.sleep(0.1)
+                assert time.monotonic() - started > ShortPatience.timeout
+                assert got == size
+    assert not run.errors
+
+
 def test_the_answers_held_at_once_are_bounded(http_app, monkeypatch):
     """However many readers stall, the process holds at most ANSWERS answers: with that many being sent no answer
     slot is left, the computation slots are all free, and a further read is answered once one of them has gone."""
