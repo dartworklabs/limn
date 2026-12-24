@@ -1570,6 +1570,8 @@ class MergeCommitPins(AccessBase):
             self.assertIsNone(cache.rows(folder, ["a.tex"]))
             subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
             self.assertEqual(cache.rows(folder, ["a.tex"]), [])
+            for ref in ("PR #12", "a" * 40):  # a pin closed there names no commit, which is no failure of git
+                self.assertEqual(revisions.referenced_commit(folder, ["a.tex"], [], ref, cache), "")
 
     def test_a_pin_alone_needs_a_reference_and_a_document(self):
         """No reference is 404 commit_not_recent, an unknown pin 404 pin_not_in_doc, neither pin nor commit 400 - nor an

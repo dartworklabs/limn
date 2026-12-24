@@ -374,8 +374,8 @@ class WindowCache:
 
     def rows(self, repo: Path, paths: Sequence[str], images: ImageReads | None = None) -> list[Json] | None:
         """The window of paths in repo (_log_rows of REVISION_HISTORY_MAX commits) at the current HEAD: read again only
-        when HEAD moved or the window is not held. No rows in a repository without a commit; None when git cannot tell
-        HEAD or list the history (not stored)."""
+        when HEAD moved or the window is not held. No rows when HEAD names no commit, as before the first one; None when
+        git does not answer that or cannot list the history (not stored)."""
         rc, out, _ = git(["rev-parse", "--verify", "-q", "HEAD"], repo)
         head = out.strip()
         if rc == 1:
@@ -1796,7 +1796,9 @@ def read_referenced_commit(
     (merged_source). Then each pull request number, in the form its own merge has before any other (_pull_forms): among
     the first REVISION_RECENT rows, else the newest such merge that brought one of those rows. git runs only for a hash
     or a form of the number the rows do not answer, and asks about REVISION_MERGES_TRIED merges at most for the numbers
-    of text: a merge past them is not found."""
+    of text: a merge past them is not found. A window without rows, as before the first commit, names none."""
+    if not rows:
+        return ""
     repo = line.repo
     tokens = [match[0] for match in _REF_SHA_RE.finditer(text)]
     if tokens:
