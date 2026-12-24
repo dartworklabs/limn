@@ -89,13 +89,18 @@ QUIET = """() => {
   const idle = window.__limnIdle;
   if (!idle) throw new Error('settle(): this page has no idle watch - add it to the context with watch_idle()');
   const drawn = t => !t || !t.checkVisibility || t.checkVisibility({contentVisibilityAuto: true});
-  const moving = document.getAnimations().some(a => a.playState === 'running' && a.effect
+  const moving = document.getAnimations().filter(a => a.playState === 'running' && a.effect
     && a.effect.getComputedTiming().iterations !== Infinity && drawn(a.effect.target));
   const fonts = document.fonts.status === 'loaded', vec = window.__pinVec;
   const booting = !!vec && typeof META !== 'undefined' && !!META && vec.lib === null && vec.failed === null;
-  idle.quiet = idle.timers.size === 0 && idle.fetches === 0 && fonts && !moving && !booting ? idle.quiet + 1 : 0;
+  idle.frames++;
+  idle.left = {timers: idle.timers.size, fetches: idle.fetches, fonts: !fonts, pdfjs: booting,
+    moving: moving.map(a => a.animationName || a.transitionProperty || 'animation')};
+  idle.quiet = idle.timers.size === 0 && idle.fetches === 0 && fonts && !moving.length && !booting ? idle.quiet + 1 : 0;
   return idle.quiet >= 2;
 }"""
+# What QUIET saw on its last frame, and how many frames it saw, as settle()'s timeout says them.
+QUIET_LEFT = "() => JSON.stringify({frames: window.__limnIdle.frames, left: window.__limnIdle.left})"
 
 
 # ---------------------------------------------------------------- layout probes shared by the browser test files
@@ -229,9 +234,19 @@ def settle(page, timeout=15000):
     animation or transition running, on two animation frames in a row. After it, whatever the last action set in
     motion - a debounced save, a slide, a server round trip and its redraw, a font slice for new text and the swap, the
     boot's import of PDF.js - has finished, so the next step reads the state it produced, and a check that something did not
-    happen reads the page after everything that could have made it happen."""
-    page.evaluate("window.__limnIdle && (window.__limnIdle.quiet = 0)")
-    page.wait_for_function(QUIET, timeout=timeout, polling="raf")
+    happen reads the page after everything that could have made it happen. A page that does not settle fails with what was
+    left on the last frame checked and the number of frames there were: work that never ends, or a page that hardly drew."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout  # the module loads without Playwright
+
+    page.evaluate("window.__limnIdle && Object.assign(window.__limnIdle, {quiet: 0, frames: 0, left: null})")
+    try:
+        page.wait_for_function(QUIET, timeout=timeout, polling="raf")
+    except PlaywrightTimeout as exc:
+        try:  # bounded, as a page that answers nothing is one of the reasons to be here
+            left = page.wait_for_function(QUIET_LEFT, timeout=2000, polling=100).json_value()
+        except PlaywrightTimeout:
+            left = "the page answers nothing"
+        raise AssertionError("not settled after %d ms: %s" % (timeout, left)) from exc
 
 
 def open_details(page):

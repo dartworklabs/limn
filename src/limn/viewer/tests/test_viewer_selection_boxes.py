@@ -22,7 +22,7 @@ import unittest
 from urllib.parse import parse_qs, urlparse
 
 from helpers import extract_js_fn, run_node
-from helpers_browser import BrowserBase, open_details, settle
+from helpers_browser import BrowserBase, open_details, settle, until
 
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 # First-visit hints off: their line would stand over the pages the boxes are read from.
@@ -746,6 +746,40 @@ class SelectionBoxesOnScreen(BrowserBase):
         drawn = self.boxes(page)
         self.assertEqual([piece["page"] for piece in drawn], ["p1"])
         self.assertAlmostEqual(drawn[0]["frac"][3], 0.125, places=3)
+
+    def test_a_redraw_before_the_answer_comes_does_not_ask_again(self):
+        """The panel is drawn again while the range's question is out, as it is when the excerpt's lines arrive late: the
+        range is not asked a second time, and the answer still moves the box."""
+        page = self.view()
+        self.drag(page)
+        paragraph = self.height(page)
+        self.details(page)
+        held = []
+        # the answers about marks are kept back
+        page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route))
+        page.click('#c-levels [data-act=level][data-level="env"]')
+        until(page, lambda: held)
+        page.evaluate("renderComposer()")
+        until(page, "__limnIdle.timers.size===0")  # a question this redraw had put off has gone out by now
+        for route in held:
+            self.route(route)
+        settle(page)
+        self.assertEqual(self.asked_boxes, [(3, 9)])
+        self.assertGreater(self.height(page), paragraph)
+
+    def test_a_range_whose_question_failed_is_asked_again(self):
+        """A question that got no answer is not taken as one that is still out: the next redraw asks again."""
+        page = self.view()
+        self.drag(page)
+        paragraph = self.height(page)
+        self.details(page)
+        page.route("**/api/snippet?*boxes=1*", lambda route: route.abort(), times=1)
+        self.rung(page, "env")
+        self.assertEqual(self.asked_boxes, [])
+        page.evaluate("renderComposer()")
+        settle(page)
+        self.assertEqual(self.asked_boxes, [(3, 9)])
+        self.assertGreater(self.height(page), paragraph)
 
     def test_moving_up_the_ladder_and_back_leaves_no_box_behind(self):
         """Back down to the paragraph: its one piece is drawn and the environment's second piece is gone, so no box

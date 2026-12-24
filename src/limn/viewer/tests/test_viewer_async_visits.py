@@ -574,9 +574,10 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("shownBuild"),
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
+                extract_js_fn("rangeKey"),
                 extract_js_fn("refetchSnip"),
                 """
-                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map();
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
                 let DOC='a',SWITCHSEQ=1; const COMPOSE={current:{doc:'a',file:'a.tex',lo:1,hi:1,snippet:'old'}}; const EDITOR={current:null,saving:false};
                 let fire,finish,renders=0;
                 function clearTimeout(){}function setTimeout(fn){fire=fn;return 1;}
@@ -592,6 +593,46 @@ class VisitLocalContinuations(unittest.TestCase):
         )
         self.assertEqual(json.loads(run_node(js)), {"old": "old", "current": "new", "renders": 0})
 
+    def test_a_question_is_out_only_for_the_visit_that_will_take_its_answer(self):
+        """While a range's question is out its redraws leave the range alone (isAnswerDue). After leaving the document and
+        coming back the answer will be dropped, so the range counts as not asked; and that dropped answer does not take
+        the mark off the question the new visit has sent since."""
+        js = "\n".join(
+            [
+                extract_js_fn("captureVisit"),
+                extract_js_fn("currentVisit"),
+                extract_js_fn("shownBuild"),
+                extract_js_fn("rangeRole"),
+                extract_js_fn("stillOwns"),
+                extract_js_fn("sameVersion"),
+                extract_js_fn("rangeKey"),
+                extract_js_fn("isAnswerDue"),
+                extract_js_fn("refetchSnip"),
+                """
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
+                let DOC='a',SWITCHSEQ=1; const EDITOR={current:null,saving:false};
+                const COMPOSE={current:{doc:'a',file:'a.tex',lo:1,hi:1,snippet:'old'}};
+                const answers=[]; let fire;
+                function clearTimeout(){}function setTimeout(fn){fire=fn;return 1;}function takeRangeBoxes(){}
+                function withDocQuery(path){return path;}function api(){return new Promise(resolve=>{answers.push(resolve);});}
+                (async()=>{
+                  const pick=COMPOSE.current, due=()=>isAnswerDue(pick,'b1'), answer={data:{lo:1,hi:1,snippet:'new'}};
+                  const seen={before:due()};
+                  refetchSnip(pick,()=>{});const first=fire();seen.out=due();
+                  SWITCHSEQ+=2;seen.back=due();
+                  refetchSnip(pick,()=>{});const second=fire();seen.again=due();
+                  answers[0](answer);await first;seen.dropped=due();
+                  answers[1](answer);await second;seen.answered=due();
+                  console.log(JSON.stringify(seen));
+                })();
+                """,
+            ]
+        )
+        self.assertEqual(
+            json.loads(run_node(js)),
+            {"before": False, "out": True, "back": False, "again": True, "dropped": True, "answered": False},
+        )
+
     def test_nudged_snippet_updates_a_surviving_editor_after_document_switch(self):
         """A dirty edit card keeps its range snippet when the user switches documents during the read."""
         js = "\n".join(
@@ -602,9 +643,10 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
                 extract_js_fn("sameVersion"),
+                extract_js_fn("rangeKey"),
                 extract_js_fn("refetchSnip"),
                 """
-                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map();
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
                 let DOC='a',SWITCHSEQ=1;
                 const COMPOSE={current:null};
                 const card={doc:'a',file:'a.tex',lo:2,hi:3,snippet:'old'};
