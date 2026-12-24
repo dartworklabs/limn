@@ -105,6 +105,7 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 // the commits [변경 보기] picks a pin's commit among - the server resolves a close_ref among the same
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
+let HISTORY_READ = 0; // the last read of the commit list: an earlier one's answer is dropped
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
@@ -208,6 +209,8 @@ function drawRevisionFormat() {
   if (REVISION_VIEW.overlay)
     $('#revision-status').textContent =
       REVISION_VIEW.format === DIFF_FORMAT.OVERLAY ? overlayStatus(REVISION_VIEW.overlay) : '';
+  if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
+    $('#revision-status').textContent = REVISION_VIEW.rangeLine;
 }
 // Switches the format shown, keeping the comparison's scale for the selected commit.
 function setRevisionFormat(format: string | undefined) {
@@ -229,8 +232,6 @@ function setRevisionFormat(format: string | undefined) {
     REVISION_VIEW.sourceCommit !== revisionKey()
   )
     loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
-  if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
-    $('#revision-status').textContent = REVISION_VIEW.rangeLine;
   // The comparison PDF is built only when that format is viewed - [변경 보기] and a range go straight to the source
   // diff, so neither spends a latexdiff build.
   if (REVISION_VIEW.format === DIFF_FORMAT.PDF && REVISION_VIEW.commit && REVISION_VIEW.pdfCommit !== revisionKey()) {
@@ -288,14 +289,27 @@ function revisionQuery(query: string, doc: string | null) {
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
 // answer carries its two builds (overlay): its [겹쳐 보기] takes the place of [변경 PDF] and opens first, with or
 // without history; its [소스 diff] shows only with history.
+//
+// Read again while it is open (a new build), the view keeps what is on screen until the answer comes, and after it when
+// that is still the comparison to show: its place, zoom and folds stay, and only the list is drawn anew. The commit or
+// range chosen meanwhile is the one kept, and a failure is said on the status line. A pin or an update message that
+// asks for its own commit, and another document, start the view afresh.
 async function loadRevisions() {
-  const seq = advanceRevisionVisit(),
-    docKey = DOC,
+  const docKey = DOC,
     list = $('#revision-list'),
     out = $('#revision-diff'),
     target = REVISION_VIEW.target,
-    again = !target && REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0;
-  clearRevisionPdf();
+    again = REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0 && (!target || !!target.commit),
+    stay = again && !REVISION_VIEW.want,
+    seq = stay ? REVISION_VIEW.seq : advanceRevisionVisit(),
+    read = ++HISTORY_READ;
+  const startAfresh = () => {
+    clearRevisionPdf();
+    list.hidden = false;
+    list.textContent = '최근 변경사항을 읽는 중입니다.';
+    out.textContent = '';
+  };
+  if (!stay) startAfresh();
   if (!again) {
     // A slow or failed history read must not leave the previous document's actions on screen.
     delete $('#revision-view').dataset.format;
@@ -308,38 +322,48 @@ async function loadRevisions() {
     $('#revision-file-row').hidden = true;
     drawRevisionOther(null);
   }
-  list.hidden = false;
-  list.textContent = '최근 변경사항을 읽는 중입니다.';
-  out.textContent = '';
-  $('#revision-pin').hidden = !target;
-  if (target) drawPinGuide('변경사항을 읽는 중입니다.');
-  else drawPinGuideActions();
+  if (!stay) {
+    $('#revision-pin').hidden = !target;
+    if (target) drawPinGuide('변경사항을 읽는 중입니다.');
+    else drawPinGuideActions();
+  }
   let data;
   try {
     data = (
       await api('GET /api/revisions', {
         query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
-        silent: true,
+        where: NOTICE_HOST.LINE,
+        retry: () => {
+          if (document.body.classList.contains('revision-open')) void loadRevisions();
+        },
+        silent: !stay,
       })
     ).data;
   } catch (error) {
-    if (seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
+    if (!stay && seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
     return;
   }
-  if (seq !== REVISION_VIEW.seq || docKey !== DOC) return;
+  if (read !== HISTORY_READ || docKey !== DOC) return;
+  if (stay ? REVISION_VIEW.rowsDoc !== docKey : seq !== REVISION_VIEW.seq) return;
   const rows: RevisionRow[] = data.available ? data.revisions : [],
     kept = REVISION_VIEW.range;
+  if (stay && !rows.length) {
+    advanceRevisionVisit();
+    startAfresh();
+  }
   setRevisionRows(rows, docKey, !!data.more, again, !!data.images_limited);
   if (!again || !REVISION_VIEW.seen || REVISION_VIEW.seenState !== SEEN_STATE.OK)
     openSeen(seenRecordOf(docKey || ''), rows);
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
   setRevisionOverlay(data.overlay || null);
   const isFigure = !!REVISION_VIEW.overlay;
-  chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, isMarkdownDoc(), isDrawnFromMarkdown()));
-  // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text one its
-  // source diff
-  drawRevisionFormat();
+  if (!stay || isFigure) {
+    // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text one its
+    // source diff
+    chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, isMarkdownDoc(), isDrawnFromMarkdown()));
+    drawRevisionFormat();
+  }
   $('#revision-controls').hidden = !REVISION_VIEW.history && !isFigure;
   $('#revision-note').hidden = !REVISION_VIEW.history;
   $('#revision-pdf-tab').hidden = isFigure || isMarkdownDoc();
@@ -375,7 +399,7 @@ async function loadRevisions() {
   list.textContent = '';
   // A pin's commit is picked by the server's rule over the same window (api.md §두 커밋 사이): a hash anywhere in it, a
   // PR number or the lines in its first rows.
-  if (target) {
+  if (target && !stay) {
     if (REVISION_VIEW.seenState === SEEN_STATE.PENDING) resolveSeen(docKey || '', rows[0].id);
     const pick = await pickRevisionFor(target, seq, docKey);
     if (seq !== REVISION_VIEW.seq || docKey !== DOC || REVISION_VIEW.target !== target) return;
@@ -418,15 +442,20 @@ async function loadRevisions() {
   // unless its end was chosen (endSet: pressed, or named by an update message); a range comes back in its source diff,
   // so a new build never starts its comparison PDF (only [변경 PDF] does). A message's range is its base and end,
   // whatever page of rows is read: thirty newer commits push its start off the first page, and the server still
-  // compares them while they are in its history window (else its refusal shows).
-  const held = !!kept && kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet;
+  // compares them while they are in its history window (else its refusal shows). A pin's commit may be a merge the list
+  // leaves out.
+  const held =
+    (kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet) ||
+    (kept.mode === RANGE_MODE.ONE && !!target && kept.start === target.commit);
   if (again && (held || rows.some((row) => row.id === kept.start))) {
-    if (REVISION_VIEW.seenState === SEEN_STATE.OK && kept.mode !== RANGE_MODE.LAST)
+    if (
+      (REVISION_VIEW.seenState === SEEN_STATE.OK || REVISION_VIEW.seenState === SEEN_STATE.PENDING) &&
+      kept.mode !== RANGE_MODE.LAST
+    )
       resolveSeen(docKey || '', rows[0].id);
-    showRange(
-      kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id },
-      REVISION_VIEW.format,
-    );
+    const range = kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id };
+    if (stay && isShown(range)) drawRange();
+    else showRange(range, REVISION_VIEW.format);
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
@@ -475,6 +504,14 @@ function sideRows(rows: { id: string; parents: string[] }[]): Set<string> {
     for (let k = index + 1; k < parentAt; k++) out.add(rows[k].id);
   });
   return out;
+}
+// Whether a range is what the pane on screen shows already, or its comparison PDF is on its way. A range's comparison
+// PDF never counts: read again, a range comes back in its source diff.
+function isShown(range: RevRange) {
+  const request = rangeRequest(range, REVISION_VIEW.seen);
+  if (request.commit !== REVISION_VIEW.commit || request.base !== REVISION_VIEW.base) return false;
+  if (REVISION_VIEW.format === DIFF_FORMAT.PDF) return !request.base && REVISION_VIEW.pdfCommit === revisionKey();
+  return REVISION_VIEW.format !== DIFF_FORMAT.SOURCE || REVISION_VIEW.sourceCommit === revisionKey();
 }
 // Shows a range: opens what it asks, then draws the picker - a range always in its source diff (its comparison PDF is
 // built only when [변경 PDF] is pressed, whatever format was shown), one commit as a list choice always opened (format
@@ -775,6 +812,7 @@ async function showRevision(id: string, format?: string, base?: string) {
   setRevisionPinScope(null);
   COMPARISON_SCOPE.whole = COMPARISON_SCOPE.partial = COMPARISON_SCOPE.fallback = false;
   drawRevisionOther(null);
+  $('#revision-list').hidden = true; // a row pressed while the list was read, or after that failed
   $('#revision-diff').textContent = '';
   $('#revision-file-row').hidden = true;
   $('#revision-warning').hidden = true;
