@@ -916,6 +916,15 @@ if command -v flock > /dev/null 2>&1; then
     wait
     chk "remove waits for a doc add that is writing the config, so that it does not come back" \
         "[[ -e '$T/writing' && $rc -eq 0 && -z \$(ls '$T/src' '$T/config' | grep gone-t) ]]"
+    # The readiness check of --restart can last minutes. This one adds another document while it waits.
+    mkdir -p "$T/addcurl"
+    printf '#!/bin/sh\n[ -e "%s" ] || { : > "%s"; "%s" doc add whole-t --doc n4=D:readme.md > "%s" 2>&1; }\nprintf 200\n' \
+        "$T/added" "$T/added" "$PV" "$T/whole.4" > "$T/addcurl/curl"
+    chmod +x "$T/addcurl/curl"
+    out=$(PATH="$T/addcurl:$PATH" ends_in 25 "$PV" doc add whole-t --doc 'n3=셋:readme.md' --restart 2>&1)
+    rc=$?
+    chk "another command can change the config while --restart waits for the server" \
+        "[[ $rc -eq 0 && -e '$T/added' ]] && grep -q ';n3=.*;n4=' '$env_whole'"
 else
     "$PV" doc add whole-t --doc 'n1=하나:readme.md' > /dev/null 2>&1
     printf '  · no flock here — two commands at once not tested\n'
