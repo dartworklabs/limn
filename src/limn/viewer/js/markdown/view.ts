@@ -7,7 +7,7 @@ import { prepareDiagrams } from './view-diagrams.ts';
 import { listenToMarkdownNavigation } from './input-navigation.ts';
 import { listenToMarkdownSelection } from './input-selection.ts';
 import { imeHeldIn, IME_ON_FREE, DOC } from '../app/state.ts';
-import { $ } from '../platform/dom.ts';
+import { $, badgeFocus, badgeRefocus, findMaybe } from '../platform/dom.ts';
 import {
   beginMarkdownDraw,
   setShownDocument,
@@ -26,7 +26,7 @@ import { translate, translateTemplate } from '../platform/i18n.ts';
 import { api, isRefusal } from '../platform/api.ts';
 import { noticeFocus, noticeRefocus } from '../platform/notices.ts';
 import { MARKDOWN_LIMIT } from '../app/rules-tables.ts';
-import { textSurface, lineMarks } from './state-seams.ts';
+import { textSurface, lineMarks, linePick } from './state-seams.ts';
 import { compareRedrawnSource, tintChangedLines } from '../documents/flow-updates.ts';
 import { parseMarkdown } from './flow-parse.ts';
 import type { MarkdownParse } from './flow-parse.ts';
@@ -193,7 +193,8 @@ function showDocumentNode(node: HTMLElement) {
   const shown = isColumnShown(),
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
-  const focused = noticeFocus(); // on a save's undo: it goes with the column, and comes back to the new badge
+  const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
+    focusedBadge = badgeFocus();
   $('#doc').replaceChildren(node);
   recordDrawnSource();
   preparePictures(node);
@@ -205,8 +206,10 @@ function showDocumentNode(node: HTMLElement) {
   drawOutline();
   lineMarks().draw();
   noticeRefocus(focused);
+  badgeRefocus(focusedBadge);
   relevelForLineView();
   markChosenLines(shownChoice());
+  linePick().movePopover(findMaybe(document, '#md .md-sel', HTMLElement));
   updateMarkdownStrip();
   readSpot(true);
   tintChangedLines();

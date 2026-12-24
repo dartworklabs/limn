@@ -512,13 +512,14 @@ class FrameSeams(unittest.TestCase):
         got = self.run_frame(
             [],
             "const h=frameHost(); h.placeStatus(); h.updateReviewCount(); h.syncBuildErrorChip(); h.stickSoon();"
-            "h.drawZoom(); h.fitBarWords(); h.setHash('b'); SEARCH.open=true; LOG.push(['searchOpen', h.searchOpen()]);",
+            "h.drawZoom(); h.fitBarWords(); h.setHash('b'); SEARCH.open=true; LOG.push(['searchOpen', h.searchOpen()]);"
+            "globalThis.hashPin=()=>7; LOG.push(['namesPin', h.addressNamesPin()]);",
         )
         self.assertEqual(
             got,
             [
                 ["placeStatus"], ["updateReviewCount"], ["syncBuildErrChip"], ["stickSoon"], ["drawZoom"],
-                ["fitBarWords"], ["setHash", "b"], ["searchOpen", True],
+                ["fitBarWords"], ["setHash", "b"], ["searchOpen", True], ["namesPin", True],
             ],
         )  # fmt: skip
 

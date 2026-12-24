@@ -106,6 +106,8 @@ interface FrameHost {
   searchOpen(): boolean;
   /** Puts #doc=<doc> in the address. */
   setHash(doc: string): void;
+  /** Whether the address is a link to a pin that has not been read yet. */
+  addressNamesPin(): boolean;
 }
 let FRAME_HOST: FrameHost | null = null;
 // Registers the frame's host; js/main.ts calls it once.
