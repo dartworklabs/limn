@@ -119,7 +119,7 @@ limn add paper2 --manuscript ~/papers/paper2 --git-pull --label Paper2
 | `--stage auto\|initial\|revision` | 기본 문서 탭 자동 탐지에만 쓴다. `--doc`·`--main`과 함께 주면 거부한다 |
 | `--port N` / `--ts-port N` | 로컬 포트와 테일넷 포트를 직접 준다. 하나만 주면 나머지는 짝 간격(`LIMN_LOCAL_OFFSET`, 기본 `100`)으로 계산한다 |
 | `--git-pull` | 설정에 `GIT_PULL=1`을 쓴다 |
-| `--label <이름표>` | 40자 이하. 생략하면 저장소 이름, 그것도 없으면 인스턴스 이름 |
+| `--label <이름표>` | 40자 이하. 생략하면 저장소 이름(40자를 넘으면 자른다), 그것도 없으면 인스턴스 이름 |
 | `--accent <#rrggbb>` | 강조색 |
 | `--ui-lang ko\|en` | 설정에 `UI_LANG`을 쓴다. 생략하면 브라우저 언어를 따른다 |
 | `--state-dir <dir>` | 상태 폴더. 절대경로여야 한다 |

@@ -1135,6 +1135,19 @@ open_pins() { # <state dir> → open pin count (pins.md header line. Doesn't hit
     printf '%s' "${n:-?}"
 }
 
+# cut_label <label> — a label nobody typed, cut to LABEL_MAX characters with "…" as the last, as the server cuts the default one
+# (limn.runtime.startup.run_label): a long repository name does not stop limn add. Printed.
+LABEL_MAX=40
+cut_label() {
+    local label=$1
+    if (($(char_count "$label") > LABEL_MAX)); then
+        # One byte at a time where the locale is not UTF-8, so a character goes whole: the count falls with its first byte.
+        while (($(char_count "$label") >= LABEL_MAX)); do label=${label%?}; done
+        label="$label…"
+    fi
+    printf '%s' "$label"
+}
+
 default_label() { # manuscript git repo name — the tail of the origin URL, or the repo dir name if none
     local m=$1 u top
     u=$(git -C "$m" remote get-url origin 2> /dev/null || true)

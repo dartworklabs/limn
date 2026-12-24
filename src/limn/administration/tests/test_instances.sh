@@ -293,6 +293,18 @@ for pair in \
 done
 chk "the snippet tells agents to compare origins without their user info" "grep -qF 'user@\` or \`user:password@' <<< \"\$out\""
 git -C "$ms" remote remove origin
+# The label the server would show for the same repository: its name, cut to 40 characters (limn.runtime.startup.run_label).
+for name in proceedings-of-the-example-society-2025-paper "논문 가나다라마바사아자차카타파하 가나다라마바사아자차카타파하 가나다라마바사아"; do
+    git -C "$ms" remote add origin "https://example.com/lab/$name.git"
+    want=$("$PY" -c 'import sys; print(sys.argv[1][:39] + "…")' "$name")
+    for loc in C en_US.UTF-8; do
+        LC_ALL=$loc "$PV" add long-l --manuscript "$ms" --no-start > "$T/long.out" 2>&1
+        chk "a repository name over 40 characters makes a cut label ($loc): $name" \
+            "[[ \$(sed -nE 's/^LABEL=\"?([^\"]*)\"?$/\1/p' '$T/src/long-l.env') == '$want' ]]"
+        "$PV" remove long-l > /dev/null 2>&1
+    done
+    git -C "$ms" remote remove origin
+done
 rm -rf "${ms:?}/.git"
 
 out=$("$PV" add paper-b --manuscript "$ms" --no-start 2>&1)

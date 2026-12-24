@@ -209,9 +209,9 @@ cmd_add() {
     fi
     [[ -z "$accent" || "$accent" =~ ^#[0-9a-fA-F]{6}$ ]] || die "--accent must be in #rrggbb format: $accent"
     valid_ui_lang "$ui_lang" || die "--ui-lang must be ko or en: $ui_lang"
-    [[ -n "$label" ]] || label=$(default_label "$manuscript")
-    [[ -n "$label" ]] || label=$n
-    (($(char_count "$label") <= 40)) || die "--label must be 40 characters or fewer: $label"
+    [[ -n "$label" ]] || label=$(cut_label "$(default_label "$manuscript")")
+    [[ -n "$label" ]] || label=$(cut_label "$n")
+    (($(char_count "$label") <= LABEL_MAX)) || die "--label must be $LABEL_MAX characters or fewer: $label"
     [[ -n "$state" ]] || state="$DATA_ROOT/$n"
     if [[ "$ignore" == 1 ]] && ! ignores_claims "$extra_args"; then
         extra_args="${extra_args:+$extra_args }--ignore-claims"
