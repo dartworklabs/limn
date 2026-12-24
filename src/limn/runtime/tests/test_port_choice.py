@@ -1,7 +1,7 @@
 """The port of a run without --port when another server opens it first: chosen before the first build, bound after it.
 
-Each test starts the real composition (server.start) with the search for a free port moved to a range the kernel had
-free, so it neither meets nor disturbs a Limn server of this machine.
+Each test starts the real composition (server.start) with the search for a free port moved to where the kernel gives
+ports out, so it neither meets nor disturbs a Limn server of this machine.
 
 Run: uv run pytest -q src/limn/runtime/tests/test_port_choice.py
 """
@@ -17,48 +17,37 @@ from limn import server as composition
 from limn.runtime.startup import StartupRefused
 
 
-def listening(port: int = 0) -> socket.socket:
-    """Another server's socket: it answers on a loopback port, by default one the kernel picks."""
-    other = socket.socket()
-    other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    other.bind(("127.0.0.1", port))
-    other.listen()
-    return other
+@pytest.fixture
+def lost_port():
+    """The port this run chooses: free when it looked, and another server's, which answers on it, ever since."""
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        yield other.getsockname()[1]
 
 
 @pytest.fixture
-def first_port() -> int:
-    """A port nobody listens on, where the search for a free one starts."""
-    with listening() as probe:
-        return probe.getsockname()[1]
-
-
-@pytest.fixture
-def start(tmp_path, monkeypatch, first_port):
-    """A start of a one-document run that searches `ports` ports from first_port on, while another server opens
-    first_port after this run chose it; its result. What it opened is closed at the end."""
+def start(tmp_path, monkeypatch, lost_port):
+    """A start of a one-document run that was told lost_port is free, and that searches the `ports` ports from it on
+    when it looks again; its result. What it opened is closed at the end."""
     (tmp_path / "paper").mkdir()
     (tmp_path / "paper" / "a.md").write_text("A line\n", encoding="utf-8")
     state = tmp_path / "state"
     state.mkdir()
     record = {"id": 1, "file": str(tmp_path / "paper" / "a.md"), "lo": 1, "hi": 1, "note": "a note", "doc": "body"}
     (state / "pins.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
-    search, prepare = composition.startup.free_port, composition.prepare
+    search = composition.startup.free_port
     with ExitStack() as opened:
 
         def run(ports: int, *options: str) -> composition.StartedServer | StartupRefused:
-            """Start with the other server's port taken once the documents are prepared."""
+            """Start with every look at lost_port before the build answering what it did then: free."""
 
-            def prepare_beside_another_server(*args):
-                """The real preparation, at whose end another server has opened the chosen port."""
-                refused = prepare(*args)
-                opened.enter_context(listening(first_port))
-                return refused
+            def look(start: int | None = None) -> int | StartupRefused:
+                """The first look finds lost_port; a later one is the real search."""
+                return lost_port if start is None else search(start, lost_port + ports)
 
-            monkeypatch.setattr(composition, "prepare", prepare_beside_another_server)
-            monkeypatch.setattr(
-                composition.startup, "free_port", lambda start=first_port: search(start, first_port + ports)
-            )
+            monkeypatch.setattr(composition.startup, "free_port", look)
+            monkeypatch.setattr(composition.startup, "probe_port", lambda *_: None)
             argv = ["--manuscript", str(tmp_path / "paper"), "--doc", "body=Body:a.md", "--state-dir", str(state)]
             result = composition.start(composition.build_arg_parser().parse_args([*argv, *options]))
             if isinstance(result, composition.StartedServer):
@@ -73,30 +62,30 @@ Start = Callable[..., composition.StartedServer | StartupRefused]
 
 
 def test_a_port_lost_during_the_first_build_is_replaced_by_the_next_free_one(
-    start: Start, first_port: int, tmp_path, capsys
+    start: Start, lost_port: int, tmp_path, capsys
 ):
     """The run goes on, and everything that names its port names the one it listens on: the summary a person reads
     and pins.md, where the lost port would send an agent to the other server's pins."""
     result = start(50)
     assert isinstance(result, composition.StartedServer), result
     port = result.server.server_port
-    assert first_port < port < first_port + 50
+    assert lost_port < port < lost_port + 50
     printed = capsys.readouterr().out
     assert "http://127.0.0.1:%d/" % port in printed
     markdown = (tmp_path / "state" / "pins.md").read_text(encoding="utf-8")
     assert "http://127.0.0.1:%d/" % port in markdown
-    assert ":%d" % first_port not in printed + markdown
+    assert ":%d" % lost_port not in printed + markdown
 
 
-def test_no_other_free_port_refuses_the_start(start: Start, first_port: int):
+def test_no_other_free_port_refuses_the_start(start: Start, lost_port: int):
     """With no port left in the range the start ends with the line that names the lost port and --port."""
     result = start(1)
     assert isinstance(result, StartupRefused)
-    assert "port %d on 127.0.0.1 is already in use" % first_port in result.message
+    assert "port %d on 127.0.0.1 is already in use" % lost_port in result.message
 
 
-def test_a_port_the_person_chose_is_never_replaced(start: Start, first_port: int):
+def test_a_port_the_person_chose_is_never_replaced(start: Start, lost_port: int):
     """With --port the start is refused: the address was the person's choice."""
-    result = start(50, "--port", str(first_port))
+    result = start(50, "--port", str(lost_port))
     assert isinstance(result, StartupRefused)
-    assert "port %d on 127.0.0.1 is already in use" % first_port in result.message
+    assert "port %d on 127.0.0.1 is already in use" % lost_port in result.message
