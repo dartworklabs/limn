@@ -33,7 +33,7 @@ BUILT = {
     "dot-": ("platform/notices.ts (the red dot on the control a message leads to)", {"rv", "side"}),
     "nk-": ("platform/notices.ts, documents/view-status.ts (a message's kind)", {"err", "info", "ok", "warn"}),
     "ev-": ("pins/view-card-parts.ts (a thread's state record)", {"assign", "close", "confirm", "reopen"}),
-    "rd-": ("revisions/flow.ts, composer/flow-suggest.ts (a diff line's kind)", {"file", "meta"}),
+    "rd-": ("revisions/flow.ts, composer/flow-suggest.ts (a diff line's kind)", {"meta"}),
     "md-al-": ("markdown/view-blocks.ts (a Markdown table cell's alignment)", {"center", "left", "right"}),
     "mdc-chip-": ("revisions/view-rendered-compare.ts (a change chip's kind)", {"pin"}),
     "mdc-": ("revisions/view-rendered-compare.ts (a compared block's change)", {"del", "ins", "mod", "move"}),
