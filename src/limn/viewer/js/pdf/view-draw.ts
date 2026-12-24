@@ -267,6 +267,7 @@ async function runDrawJob(job: { n: number; kind: string }) {
   if (gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement)) return;
   const target = pageBackingTarget(pageElement);
   if (!target) return;
+  pageDrawState(pageNumber).page = page;
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
@@ -284,7 +285,6 @@ async function runDrawJob(job: { n: number; kind: string }) {
     const visible = visiblePagePortion(pageElement, VECTOR_DETAIL_MARGIN);
     if (!visible) return;
     let pixelRatio = target.k;
-  pageDrawState(pageNumber).page = page;
     if (visible.w * visible.h * pixelRatio * pixelRatio > VECTOR_PIXEL_CAP)
       pixelRatio = Math.sqrt(VECTOR_PIXEL_CAP / (visible.w * visible.h));
     scale = (target.cw * pixelRatio) / unitViewport.width;
