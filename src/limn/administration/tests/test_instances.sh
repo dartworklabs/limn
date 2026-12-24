@@ -1129,17 +1129,38 @@ echo "── 9b. a config is rewritten whole, by one command at a time ──"
 "$PV" add whole-t --manuscript "$ms" --label "Whole T" --main main.tex --port 19170 --ts-port 19070 --no-start > /dev/null 2>&1
 env_whole="$T/src/whole-t.env"
 cp "$env_whole" "$T/whole.before"
-# The header's date is asked for in the middle of the writing: this one kills the shell that asks, as a power cut would.
+# The header's date is asked for in the middle of the writing. This one kills the shell that writes the text, the child of the
+# command among its ancestors: its parent alone can be a shell in between, which bash 3.2 starts for the $(date). With
+# STUB_KILLS=all it kills the whole command at once, as a power cut would.
 mkdir -p "$T/killdate" "$T/slowdate"
-# shellcheck disable=SC2016 # the stubs' own variables
-printf '#!/bin/sh\nkill -9 "$PPID"\n' > "$T/killdate/date"
+cat > "$T/killdate/date" << 'STUB'
+#!/bin/sh
+[ "$STUB_KILLS" != all ] || kill -9 0
+command=$(ps -o pgid= -p $$ | tr -d ' ')
+writer=$$
+while up=$(ps -o ppid= -p "$writer" | tr -d ' ') && [ -n "$up" ] && [ "$up" != "$command" ]; do writer=$up; done
+kill -9 "$writer"
+STUB
+# killed_by_date <writer|all> <limn arguments> — runs limn with that date, as the first process of its own group, by which the
+# stub knows it. 1 when limn failed or was killed, 0 when it did not.
+killed_by_date() {
+    STUB_KILLS=$1 PATH="$T/killdate:$PATH" "$PY" -c 'import subprocess, sys
+sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode != 0)' "$PV" "${@:2}"
+}
+# shellcheck disable=SC2016 # the stub's own variables
 printf '#!/bin/sh\nsleep 2\nexec /bin/date "$@"\n' > "$T/slowdate/date"
 chmod +x "$T/killdate/date" "$T/slowdate/date"
-PATH="$T/killdate:$PATH" "$PV" doc add whole-t --doc 'nt=노트:readme.md' > "$T/whole.out" 2>&1
-rc=$?
-chk "a doc add killed while it writes fails and leaves the config as it was" "[[ $rc -ne 0 ]] && cmp -s '$env_whole' '$T/whole.before'"
-chk "...and an add killed there leaves no half config" \
-    "! PATH='$T/killdate:$PATH' '$PV' add whole-u --manuscript '$ms' --main main.tex --no-start >/dev/null 2>&1 && [[ ! -e '$T/src/whole-u.env' ]]"
+for kills in writer all; do
+    killed_by_date "$kills" doc add whole-t --doc 'nt=노트:readme.md' > "$T/whole.out" 2>&1
+    rc=$?
+    chk "a doc add killed while it writes fails and leaves the config as it was ($kills)" \
+        "[[ $rc -ne 0 ]] && cmp -s '$env_whole' '$T/whole.before'"
+    chk "...and an add killed there leaves no half config ($kills)" \
+        "! killed_by_date $kills add whole-u --manuscript '$ms' --main main.tex --no-start >/dev/null 2>&1 && [[ ! -e '$T/src/whole-u.env' ]]"
+    # What a failed check leaves does not fail later ones: whole-u would hold a pair of the few ports there are.
+    cp "$T/whole.before" "$env_whole"
+    rm -f "$T/src/whole-u.env" "$T/config/whole-u.env"
+done
 chmod 640 "$env_whole"
 if command -v flock > /dev/null 2>&1; then
     # Both read the config long before either writes it, unless the second waits for the first.
