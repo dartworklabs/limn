@@ -136,6 +136,8 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     between builds - would keep the old text), otherwise rebuilds dest as a fresh tree copy around the kept files. Raises ManuscriptCopyError when the copy cannot be trusted: rsync exits non-zero
     (a partial transfer exits 23 and skips --delete, leaving removed files behind), times out, or the copy hits
     an OS error. The caller must not compile dest after that.
+    A link inside src stays a link to the copied file; one that leaves src leads to the file it names from there
+    (_lead_links_out; the tree copy without rsync holds the file itself).
     """
     rs = shutil.which("rsync")
     held = build.state_in_source(src, state)
@@ -161,12 +163,28 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
             if r.returncode != 0:
                 last = (r.stderr.strip().splitlines() or ["(no message)"])[-1]
                 raise ManuscriptCopyError("rsync exit %d: %s" % (r.returncode, last))
+            _lead_links_out(src, dest)
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))
             shutil.copytree(src, dest, ignore=_copy_ignore(src, held, frozenset(keep)), dirs_exist_ok=True)
     except (subprocess.TimeoutExpired, OSError) as e:
         raise ManuscriptCopyError(str(e)) from e
+
+
+def _lead_links_out(src: Path, dest: Path) -> None:
+    """Point the relative links of dest, rsync's copy of src, that lead out of it (figs -> ../results/figs) at the file
+    they name from src: dest lies in another folder, where the copied text of the link names nothing. The next copy
+    puts that text back, so this runs after each. Raises OSError."""
+    home, copy = os.path.realpath(src), os.path.realpath(dest)
+    for folder, folders, files in os.walk(copy):  # does not enter a linked folder
+        for link in (os.path.join(folder, name) for name in folders + files):
+            if not os.path.islink(link) or os.path.isabs(os.readlink(link)):
+                continue
+            if not Path(os.path.realpath(link)).is_relative_to(copy):
+                there = os.path.realpath(os.path.join(home, os.path.relpath(link, copy)))
+                os.unlink(link)
+                os.symlink(there, link)
 
 
 def _clear_except(folder: Path, rel: tuple[str, ...], keep: frozenset[str]) -> None:

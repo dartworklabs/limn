@@ -148,6 +148,55 @@ class StateFolderCopy(unittest.TestCase):
             self.assertEqual(files, {"main.tex", "limn-state/a.tex", "sub/limn-state/keep.tex"}, how)
 
 
+class LinkedSourceCopy(unittest.TestCase):
+    """A manuscript may read shared files through symlinks (figs -> ../results/figs). The build folder lies elsewhere, so
+    a relative link copied as it stands would lead nowhere there."""
+
+    def setUp(self):
+        """paper/ with a file, a folder and a chain linked relatively out of it, and a link that stays inside."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.src = self.top / "repo" / "paper"
+        shared = self.top / "repo" / "results" / "figs"
+        shared.mkdir(parents=True)
+        (self.src / "sec").mkdir(parents=True)
+        (self.src / "main.tex").write_text("x\n", encoding="utf-8")
+        (self.top / "repo" / "refs.bib").write_text("shared bib\n", encoding="utf-8")
+        (shared / "a.txt").write_text("figure\n", encoding="utf-8")
+        (self.src / "sec" / "refs.bib").symlink_to("../../refs.bib")
+        (self.src / "figs").symlink_to("../results/figs", target_is_directory=True)
+        (self.src / "bib").symlink_to("sec/refs.bib")
+        (self.src / "main-link.tex").symlink_to("main.tex")
+        self.dest = self.top / "state" / "deeper" / "build"
+        self.dest.mkdir(parents=True)
+
+    def copy(self) -> None:
+        """Run the build's copy."""
+        build_engine.copy_manuscript(self.src, self.dest, self.top / "state")
+
+    def test_a_relative_link_out_of_the_manuscript_leads_to_its_file_in_the_copy(self):
+        """Every file the author's own latexmk reads through a link can be read in the copy too, at each copy."""
+        for how, rsync in (("rsync", shutil.which("rsync")), ("copytree", None)):
+            if how == "rsync" and rsync is None:
+                continue
+            with self.subTest(how=how), mock.patch.object(build.shutil, "which", return_value=rsync):
+                for _ in range(2):
+                    self.copy()
+                    self.assertEqual((self.dest / "sec" / "refs.bib").read_text(encoding="utf-8"), "shared bib\n")
+                    self.assertEqual((self.dest / "bib").read_text(encoding="utf-8"), "shared bib\n")
+                    self.assertEqual((self.dest / "figs" / "a.txt").read_text(encoding="utf-8"), "figure\n")
+
+    @unittest.skipUnless(shutil.which("rsync"), "only rsync keeps links")
+    def test_a_link_inside_the_manuscript_leads_to_the_copied_file(self):
+        """The build compiles its copy: a link between two manuscript files must not read the original behind it. A
+        link to a file that is not there stays broken and does not stop the build."""
+        (self.src / "gone.tex").symlink_to("../missing/gone.tex")
+        self.copy()
+        self.assertEqual((self.dest / "main-link.tex").resolve(), self.dest / "main.tex")
+        self.assertFalse((self.dest / "gone.tex").exists())
+
+
 class StateFolderBuild(Base):
     """compile_tex hands the run's state folder to the copy: a build of an instance whose --state-dir lies inside the
     manuscript never copies it."""
