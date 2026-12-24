@@ -2145,7 +2145,7 @@ function quietNote(message) {
 // by its action), alert (a warning read out as an alert: a banner whose place was not on screen), source (an error's:
 // one entry per source - sourceEntry), undo (it offers an undo: lineCap never evicts it). An error is always an alert:
 // read out assertively (#sr-alert) and first on the line (statusList). An error from a source that already has one
-// replaces it - and when its words are the same it is that one, kept and not said again. Past LINE_MAX the oldest
+// replaces it - and when its words are the same it is that one, kept and not said again (saidAgain). Past LINE_MAX the oldest
 // information leaves, then the oldest error, never an undo (lineCap). Any other message is read out by the line when it
 // shows it, else - another one holds the line - politely (#sr-news).
 function lineNote(message, kind, act, options) {
@@ -2158,7 +2158,7 @@ function lineNote(message, kind, act, options) {
   if (options.source) {
     const old = sourceEntry(options.source);
     if (old) {
-      if (old.place === NOTICE_PLACE.LINE && sameWords(old, text, kind)) return old;
+      if (old.place === NOTICE_PLACE.LINE && saidAgain(old, text, kind, act)) return old;
       endNotice(old, true);
     }
   }
@@ -2210,6 +2210,13 @@ function isUndo(notice) {
 function sameWords(notice, text, kind) {
   const [title, description] = splitMessage(text);
   return notice.kind === kind && notice.title === title && notice.desc === description;
+}
+// Whether a source's message says what `notice`, its last one, still says, with the same button. That one then stands for
+// it and its button does what the new one would: [다시 시도] sends what was last tried, not what failed the first time.
+function saidAgain(notice, text, kind, act) {
+  if (!sameWords(notice, text, kind) || notice.act?.label !== act?.label) return false;
+  notice.act = act || null;
+  return true;
 }
 // The message an error source has standing (one at most - a repeat replaces it), or null. A source is a request (its
 // method and URL, which names its pin and document, with what it asks of that URL - api()'s intent) or a named one.
@@ -2264,7 +2271,8 @@ function bannerNote(
   if (options.source) {
     const same = sourceEntry(options.source);
     if (same) {
-      if (same.place === NOTICE_PLACE.BANNER && same.host === shownHost && sameWords(same, text, kind)) return same;
+      if (same.place === NOTICE_PLACE.BANNER && same.host === shownHost && saidAgain(same, text, kind, act))
+        return same;
       endNotice(same, true);
     }
   }
