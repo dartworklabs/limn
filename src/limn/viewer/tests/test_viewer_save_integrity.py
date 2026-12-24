@@ -543,7 +543,8 @@ class SaveIntegrity(BrowserBase):
         self.assertEqual(page.locator(".e-note").input_value(), "My note")
 
     def test_the_note_of_a_closed_pin_saves_without_the_suggestion_it_refused(self):
-        """A pin closed while a suggested edit was written refuses the suggestion once; the note alone is saved next."""
+        """A pin closed while a suggested edit was written refuses the suggestion once; the note alone is saved next, and
+        the line says that the suggestion was not."""
         page = self.open_edit()
         page.locator('.edit [data-act="sg-toggle"]').click()
         page.wait_for_function("EDITOR.current.sg.base!==null", timeout=8000)
@@ -556,6 +557,11 @@ class SaveIntegrity(BrowserBase):
         pin = find_record(ps.APP.snapshot_pins(), self.pid)
         self.assertEqual((pin["note"], pin["done"], "suggest" in pin), ("My note", True, False))
         self.assertIsNone(page.evaluate("EDITOR.current"))
+        # The card closed as a saved one does: the line says which half of it was not saved.
+        self.assertIn(
+            "핀 #%d 은 이미 닫혀 제안 수정을 저장하지 않았습니다" % self.pid,
+            page.evaluate("LINE.map(n=>n.title).join('|')"),
+        )
 
     def test_a_suggestion_alone_on_a_closed_pin_is_not_dropped_without_a_word(self):
         """Only the suggested edit was changed and the pin was closed meanwhile: the first save is refused, and the next

@@ -50871,8 +50871,8 @@ function cancelEdit() {
 }
 // Saves the open edit card (POST /api/pins/<id>/edit with `base_rev`): only what changed is sent - the note and its
 // hints, the kind, the assignee, the suggested edit (suggestForEdit: set, replaced, or null to remove it) and, when the
-// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card; when all that
-// changed is a suggested edit the closed pin does not take, the status line says it was not saved. On 409
+// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card. When the
+// card closes with a suggested edit the closed pin does not take, the status line says it was not saved. On 409
 // suggest_base_changed nothing was saved: the card keeps its draft, shows the lines' current text against it and the
 // banner offers [지금 원문으로 맞추기]. On 409 for a closed pin (error===done), the card retains its note against the
 // latest stored range and a warning banner says only the note can still be changed; on any other 409 (a rival edit) the
@@ -50916,15 +50916,10 @@ async function saveEdit() {
     }
   }
   const suggestion = suggestForEdit(card.sg, suggestOff(card, editDocKind(card)));
-  if (suggestion !== undefined && !card.noteOnly) body.suggest = suggestion;
+  const unsent = suggestion !== undefined && card.noteOnly;
+  if (suggestion !== undefined && !unsent) body.suggest = suggestion;
   if (Object.keys(body).length === 1) {
-    if (suggestion !== undefined)
-      lineNote(
-        translateTemplate('핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다', { id: card.id }),
-        NOTICE_KIND.WARN,
-        null,
-        { literal: true, life: NOTICE_LIFE.CLICK },
-      );
+    if (unsent) suggestUnsavedNote(card.id);
     cancelEdit();
     return;
   }
@@ -50977,8 +50972,10 @@ async function saveEdit() {
     if (editorOwns(card)) {
       card.theirs = null;
       card.overwrite = false;
-      if (editFields(card) === fields) setEditorCurrent(null);
-      else {
+      if (editFields(card) === fields) {
+        setEditorCurrent(null);
+        if (unsent) suggestUnsavedNote(card.id);
+      } else {
         const pin = data.pin;
         card.base_rev = pin.rev;
         card.pinEl = pin.el || null;
@@ -50993,6 +50990,14 @@ async function saveEdit() {
     setEditorSaving(false);
     syncEditSaveButton();
   }
+}
+/** Say on the status line that the edit card of pin `id` closes without its suggested edit: the pin was closed
+ * meanwhile, and a closed pin takes a note but no suggestion. */
+function suggestUnsavedNote(id) {
+  lineNote(translateTemplate('핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다', { id }), NOTICE_KIND.WARN, null, {
+    literal: true,
+    life: NOTICE_LIFE.CLICK,
+  });
 }
 // A rival edit wrote another note while the card was open (card.theirs): the banner shows that note whole and offers
 // [내 메모로 덮어쓰기]; the card keeps the person's text, and [저장] alone does not write over theirs.
