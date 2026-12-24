@@ -78,6 +78,11 @@ function standSidePages(meta: Meta, spot: { page: number; frac: number } | null)
   placePageSpot(spot);
   drawSidePage();
 }
+/** Ask again for the page pictures that did not come. The browser never does, and the pane draws the same build once. */
+function retrySidePictures() {
+  for (const img of findAll($('#split-body'), '.sp-pg img', HTMLImageElement))
+    if (img.complete && !img.naturalWidth) img.setAttribute('src', img.src);
+}
 // Gives every page box its width at the pane's scale.
 function sizeSidePages() {
   for (const box of findAll($('#split-body'), '.sp-pg', HTMLElement))
@@ -126,4 +131,4 @@ function drawSidePage() {
   $('#split-page').textContent = meta && meta.pages.length ? readPageSpot().page + ' / ' + meta.pages.length : '';
 }
 
-export { drawSidePages, drawSidePage, readPageSpot, placePageSpot, refitSidePages, zoomSidePages };
+export { drawSidePages, drawSidePage, readPageSpot, placePageSpot, refitSidePages, retrySidePictures, zoomSidePages };

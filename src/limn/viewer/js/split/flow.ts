@@ -50,6 +50,7 @@ import {
   placePageSpot,
   readPageSpot,
   refitSidePages,
+  retrySidePictures,
   zoomSidePages,
 } from './view-pages.ts';
 import { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse } from './view-source.ts';
@@ -335,14 +336,16 @@ function followMainPane() {
 }
 // The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
 // the side document is read again (drawSideDoc) once its build or source is not the one the pane shows (a read that
-// failed shows none), unless it is being read already.
+// failed shows none), unless it is being read already. For the one it shows, only the page pictures that did not come
+// are asked for again.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
   followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
-  if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
-  void drawSideDoc(doc, nextSplitVisit());
+  if (stamp === null || stamp === SIDE_READING) return;
+  if (stamp === SIDE_DRAWN) retrySidePictures();
+  else void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.

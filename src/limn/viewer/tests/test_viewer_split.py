@@ -1088,6 +1088,26 @@ class Redraw(SplitBase):
         self.wait_drawn(page)
         self.assertEqual(page.evaluate("readLineSpot().line"), line)
 
+    def test_a_page_picture_that_did_not_come_is_asked_again(self):
+        """The connection was gone while the pane showed its pages: the next light poll that answers asks again for the
+        pictures that never came, though the build is the one shown."""
+        page = self.view()
+        lost = {"on": True}
+
+        def pictures(route):
+            if lost["on"]:
+                route.abort()
+            else:
+                self.route(route)
+
+        page.route(lambda url: "/pages/" in url and "doc=rv" in url, pictures)
+        self.open_split(page, "rv")
+        drawn = "[...document.querySelectorAll('#split-body .sp-pg img')].every(i => i.complete && i.naturalWidth > 0)"
+        self.assertFalse(page.evaluate(drawn))
+        lost["on"] = False
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(drawn, timeout=5000)
+
     def test_a_rebuild_under_the_side_search_keeps_the_focus_in_the_pane(self):
         """A new build ends the side search. The focus that was in its field stays in the pane, whose keys scroll it."""
         page = self.view()

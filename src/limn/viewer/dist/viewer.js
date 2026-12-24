@@ -52061,6 +52061,11 @@ function standSidePages(meta, spot) {
   placePageSpot(spot);
   drawSidePage();
 }
+/** Ask again for the page pictures that did not come. The browser never does, and the pane draws the same build once. */
+function retrySidePictures() {
+  for (const img of findAll($('#split-body'), '.sp-pg img', HTMLImageElement))
+    if (img.complete && !img.naturalWidth) img.setAttribute('src', img.src);
+}
 // Gives every page box its width at the pane's scale.
 function sizeSidePages() {
   for (const box of findAll($('#split-body'), '.sp-pg', HTMLElement))
@@ -52844,14 +52849,16 @@ function followMainPane() {
 }
 // The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
 // the side document is read again (drawSideDoc) once its build or source is not the one the pane shows (a read that
-// failed shows none), unless it is being read already.
+// failed shows none), unless it is being read already. For the one it shows, only the page pictures that did not come
+// are asked for again.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
   followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
-  if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
-  void drawSideDoc(doc, nextSplitVisit());
+  if (stamp === null || stamp === SIDE_READING) return;
+  if (stamp === SIDE_DRAWN) retrySidePictures();
+  else void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.
