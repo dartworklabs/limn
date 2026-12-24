@@ -1,6 +1,6 @@
 """Gestures on the PDF pages that never end as they began (docs/handbook/viewer.md §조작 한눈에).
 
-A press on a page is held between two events, and either can go missing. The release of a mouse button never comes when a
+A press on a page, or on a handle that moves an edge, is held between two events, and either can go missing. The release of a mouse button never comes when a
 menu or a dialog of the system takes it (a Ctrl+click on macOS), another pointer can come down while a button is held,
 and a build with another page count takes the pages from under the hand. What the gesture left - its box, its pick, its
 place - must end with it: no box stands on a page that no selection owns, and nothing is picked where nobody drew.
@@ -13,6 +13,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_lost_gestures.py
 from limn.viewer.tests.test_viewer_search import (
     DESKTOP,
     PHONES,
+    FiveDocsBase,
     SearchBase,
     long_pages,
     put_build,
@@ -189,3 +190,59 @@ class PagesReplaced(LostGesture):
         settle(page)
         self.assertEqual(page.evaluate(BOXES), [0, 0])
         self.assertEqual(self.picks, [])
+
+
+# The document in front of what a handle resizes, its handle, and the length the handle sets.
+HANDLES = (
+    (DESKTOP, "#grip", "$('#right').getBoundingClientRect().width", (-60, 0)),
+    (DESKTOP, "#outline-grip", "$('#outline').getBoundingClientRect().width", (60, 0)),
+    (DESKTOP, "#split-grip", "$('#split').getBoundingClientRect().width", (-60, 0)),
+    ({"viewport": {"width": 600, "height": 800}}, "#sheet-grip", "$('#right').getBoundingClientRect().height", (0, -60)),
+)
+
+
+class LostHandle(LostGesture, FiveDocsBase):
+    """A handle whose release never came: the panel's, the outline's, the one between the panes and the sheet's."""
+
+    def test_a_handle_lets_go_of_a_mouse_with_its_button_up(self):
+        """The release went to a menu of the system: the edge stops following at the next move, and the press after it
+        goes to what is under the mouse, not to the handle."""
+        for device, handle, length, (by_x, by_y) in HANDLES:
+            with self.subTest(handle=handle):
+                page = self.open_viewer(device)
+                if handle == "#split-grip":
+                    page.click("#split-open")
+                if handle == "#sheet-grip":
+                    page.evaluate("setSide(true)")
+                settle(page)
+                cdp = page.context.new_cdp_session(page)
+                box = page.locator(handle).bounding_box()
+                at_x, at_y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+                def mouse(kind, steps, buttons):
+                    """One mouse event `steps` moves of the handle's away from it, with `buttons` held."""
+                    where = {"x": at_x + by_x * steps, "y": at_y + by_y * steps}
+                    # Chromium gives a move to the handle that captured the mouse only when it names the button.
+                    button = "left" if buttons or kind != "mouseMoved" else "none"
+                    clicks = {} if kind == "mouseMoved" else {"clickCount": 1}
+                    cdp.send(
+                        "Input.dispatchMouseEvent",
+                        {"type": kind, "button": button, "buttons": buttons} | where | clicks,
+                    )
+
+                began = page.evaluate(length)
+                mouse("mousePressed", 0, 1)
+                mouse("mouseMoved", 1, 1)
+                self.assertAlmostEqual(page.evaluate(length), began + 60, delta=2)
+                mouse("mouseMoved", 1.5, 0)
+                left = page.evaluate(length)
+                self.assertFalse(page.evaluate("document.body.classList.contains('resizing')"))
+                mouse("mouseMoved", 2, 0)
+                self.assertEqual(page.evaluate(length), left)
+                page.evaluate("""() => window.addEventListener('pointerdown', event => {
+                  window.__hit = event.target === document.elementFromPoint(event.clientX, event.clientY);
+                  event.stopPropagation();}, {capture: true, once: true})""")
+                mouse("mousePressed", 2, 1)
+                mouse("mouseReleased", 2, 0)
+                self.assertTrue(page.evaluate("window.__hit"))
+                page.context.close()

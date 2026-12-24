@@ -807,6 +807,17 @@ const esc = (text) =>
 function eventElement(event) {
   return event.target instanceof Element ? event.target : null;
 }
+// Whether the press a drag began with is a mouse's that named the button it held. Kept with the drag for releaseLost: a
+// pen, or a mouse whose press named none, cannot tell a lost release.
+function namesButtons(press) {
+  return press.pointerType === 'mouse' && press.buttons > 0;
+}
+// Whether a move of a drag's pointer says that its release never came, as when a menu or a dialog of the system took it:
+// the mouse moves with every button up. A button that went down during the drag and outlasts the left one still holds
+// the drag, whose pointerup comes with the last button. named: namesButtons of the drag's press.
+function releaseLost(named, move) {
+  return named && !move.buttons;
+}
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
 // The first element under scope that matches selector, which the code needs there and of that class: none, or one of
@@ -17374,6 +17385,13 @@ function cycleSheet() {
 // opens the panel at the minimum and then follows; one click or tap opens it at the saved width. A tap
 // or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 const LONGPRESS_MS = 450;
+// A handle's drag ends here without a release when a move says that one was lost (releaseLost): the handle lets the mouse
+// go, or the next press would come to it wherever it is made, and the drag ends as the browser's own cancel ends it. That
+// move is heard on the window: Chromium has taken the capture from the handle by then, and gives it no move to end on.
+function letHandleGo(handle, event, cancel) {
+  if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+  cancel(event, true);
+}
 
 (function () {
   const grip = $('#grip');
@@ -17408,6 +17426,7 @@ const LONGPRESS_MS = 450;
       rail: !SIDE_OPEN,
       moved: false,
       mouse: event.pointerType === 'mouse',
+      buttons: namesButtons(event),
       zone: null,
     };
     try {
@@ -17416,8 +17435,12 @@ const LONGPRESS_MS = 450;
     grip.classList.add('on');
     document.body.classList.add('resizing');
   });
-  grip.addEventListener('pointermove', (event) => {
+  window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(grip, event, end);
+      return;
+    }
     const deltaX = drag.x - event.clientX;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
@@ -17431,7 +17454,7 @@ const LONGPRESS_MS = 450;
   // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
   // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
   // in the min and blocked zones).
-  const end = (event) => {
+  const end = (event, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
@@ -17439,7 +17462,7 @@ const LONGPRESS_MS = 450;
     document.body.classList.remove('resizing');
     cue(null);
     // A cancel goes back to exactly how it was before the drag.
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applySide();
       applySideWidth();
       relayout();
@@ -17507,39 +17530,45 @@ const LONGPRESS_MS = 450;
       x: event.clientX,
       w: Math.round($('#outline').getBoundingClientRect().width),
       moved: false,
+      buttons: namesButtons(event),
+      handle: event.currentTarget === close ? close : grip,
     };
     try {
-      (event.currentTarget === close ? close : grip).setPointerCapture(event.pointerId);
+      drag.handle.setPointerCapture(event.pointerId);
     } catch (_) {}
     grip.classList.add('on');
     document.body.classList.add('resizing');
   };
   const move = (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(drag.handle, event, end);
+      return;
+    }
     const deltaX = event.clientX - drag.x;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
     showOutlineWidth(drag.w + deltaX);
   };
-  const end = (event) => {
+  const end = (event, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applyOutlineState();
       relayout();
     } else if (released.moved) {
       // Both the rail and its chevron resize. Only a plain press on the button should also click it.
-      if (event.currentTarget === close) setSwallowClick(Date.now() + 400);
+      if (released.handle === close) setSwallowClick(Date.now() + 400);
       setOutlineWidth($('#outline').getBoundingClientRect().width);
     }
   };
+  window.addEventListener('pointermove', move);
   const handles = [grip, close];
   for (const handle of handles) {
     handle.addEventListener('pointerdown', start);
-    handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
   }
@@ -17645,6 +17674,7 @@ function dragSheetTo(height) {
       h: $('#right').getBoundingClientRect().height,
       moved: false,
       lazy,
+      buttons: namesButtons(event),
       el: lazy ? bar : grip,
       pts: [],
     };
@@ -17657,6 +17687,10 @@ function dragSheetTo(height) {
   bar.addEventListener('pointerdown', (event) => down(event, true));
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(drag.el, event, end);
+      return;
+    }
     const deltaY = drag.y - event.clientY;
     if (!drag.moved) {
       if (Math.abs(deltaY) < (drag.lazy ? 8 : 6)) return;
@@ -17675,13 +17709,13 @@ function dragSheetTo(height) {
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
-  const end = (event) => {
+  const end = (event, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       if (released.moved) applySheet();
       return;
     }
@@ -18115,7 +18149,7 @@ function markHitSides() {
 // The pin a badge drag is placing again: its number, the box it stands on (a region pin's, which moves whole; empty
 // for a line pin, whose drag sends a probe instead - docs/adr/0051-pin-badge-drag-reposition.md D3, D7), and which of
 // the two it is. On the drag itself, `began` marks a re-place the drag turned on, so cancelling it turns that off
-// again. `buttons` says that the pointer is a mouse that told which button it held as it was pressed (dragLost).
+// again. `buttons`: namesButtons of its press.
 let DRAG = null,
   LONG_PRESS = null;
 const clampUnit = (value) => Math.min(1, Math.max(0, value));
@@ -18240,13 +18274,11 @@ function cancelDrag() {
   setMovingPin(null);
   DRAG = null;
 }
-// Whether the drag under way can no longer end in a selection: its release never came (a menu or a dialog of the system
-// took it: a mouse that moves with every button up), or its page left the screen (a build with another page count,
-// another document), where no point of the page can be measured. The caller cancels it. A button that went down during
-// the drag and outlasts the left one still holds it: its pointerup comes with the last button. A pen, or a mouse whose
-// press named no button, says nothing by a move without one.
+// Whether the drag under way can no longer end in a selection: its release never came (releaseLost), or its page left the
+// screen (a build with another page count, another document), where no point of the page can be measured. The caller
+// cancels it.
 function dragLost(drag, event) {
-  return !drag.pg.isConnected || (drag.buttons && event.type === 'pointermove' && !event.buttons);
+  return !drag.pg.isConnected || (event.type === 'pointermove' && releaseLost(drag.buttons, event));
 }
 function cancelLongPress() {
   if (LONG_PRESS) {
@@ -18413,7 +18445,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
       sy: startY,
       id: event.pointerId,
       mouse,
-      buttons: mouse && event.buttons > 0,
+      buttons: namesButtons(event),
       cx: event.clientX,
       cy: event.clientY,
       box: mouse && !badge ? newBox(pageElement) : null,
@@ -52455,6 +52487,7 @@ function startGripDrag(event, pending) {
     share = SPLIT.share;
   return {
     pointer: event.pointerId,
+    buttons: namesButtons(event),
     pending,
     crossedThreshold: (move) => Math.abs(move[axis] - start) >= 8,
     shareAt: (move) => share - (move[axis] - start) / distance,
@@ -52473,6 +52506,14 @@ function listenToSplitGrip() {
   };
   const move = (event) => {
     if (dragging?.pointer !== event.pointerId) return;
+    // Its release never came: the share stays where the hand left it, and the next press goes to what is under it. Such a
+    // move comes to the window alone (letHandleGo in layout/input.ts).
+    if (releaseLost(dragging.buttons, event)) {
+      for (const control of controls)
+        if (control.hasPointerCapture(event.pointerId)) control.releasePointerCapture(event.pointerId);
+      end(event);
+      return;
+    }
     if (dragging.pending) {
       if (!dragging.crossedThreshold(event)) return;
       dragging.pending = false;
@@ -52505,10 +52546,10 @@ function listenToSplitGrip() {
         control.setPointerCapture(event.pointerId);
       } catch (_) {}
     });
-    control.addEventListener('pointermove', move);
     control.addEventListener('pointerup', end);
     control.addEventListener('pointercancel', end);
   }
+  window.addEventListener('pointermove', move);
   // Capture can deliver a click to the button after a drag. Keyboard clicks have no pointer sequence.
   swap.addEventListener('click', (event) => {
     if (suppressSwap && event.detail) event.stopPropagation();

@@ -40,10 +40,17 @@ import {
   frameHost,
   closeTopLayer,
 } from './flow.ts';
-import { $, eventElement, findElement } from '../platform/dom.ts';
+import { $, eventElement, findElement, namesButtons, releaseLost } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { watchBackLayer } from './flow-back.ts';
 const LONGPRESS_MS = 450;
+// A handle's drag ends here without a release when a move says that one was lost (releaseLost): the handle lets the mouse
+// go, or the next press would come to it wherever it is made, and the drag ends as the browser's own cancel ends it. That
+// move is heard on the window: Chromium has taken the capture from the handle by then, and gives it no move to end on.
+function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: PointerEvent, cancelled: true) => void) {
+  if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+  cancel(event, true);
+}
 
 (function () {
   const grip = $('#grip');
@@ -54,6 +61,7 @@ const LONGPRESS_MS = 450;
     rail: boolean;
     moved: boolean;
     mouse: boolean;
+    buttons: boolean;
     zone: string | null;
   } | null = null;
   // The drag's cues: the handle turns primary once it stops at the minimum; the collapse preview fades the panel's
@@ -86,6 +94,7 @@ const LONGPRESS_MS = 450;
       rail: !SIDE_OPEN,
       moved: false,
       mouse: event.pointerType === 'mouse',
+      buttons: namesButtons(event),
       zone: null,
     };
     try {
@@ -94,8 +103,12 @@ const LONGPRESS_MS = 450;
     grip.classList.add('on');
     document.body.classList.add('resizing');
   });
-  grip.addEventListener('pointermove', (event: PointerEvent) => {
+  window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(grip, event, end);
+      return;
+    }
     const deltaX = drag.x - event.clientX;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
@@ -109,7 +122,7 @@ const LONGPRESS_MS = 450;
   // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
   // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
   // in the min and blocked zones).
-  const end = (event: PointerEvent) => {
+  const end = (event: PointerEvent, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
@@ -117,7 +130,7 @@ const LONGPRESS_MS = 450;
     document.body.classList.remove('resizing');
     cue(null);
     // A cancel goes back to exactly how it was before the drag.
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applySide();
       applySideWidth();
       relayout();
@@ -170,7 +183,7 @@ const LONGPRESS_MS = 450;
 (function () {
   const grip = $('#outline-grip'),
     close = findElement(document, '.outline-close', HTMLButtonElement);
-  let drag: { id: number; x: number; w: number; moved: boolean } | null = null;
+  let drag: { id: number; x: number; w: number; moved: boolean; buttons: boolean; handle: HTMLElement } | null = null;
   const start = (event: PointerEvent) => {
     if (
       LAYOUT !== LAYOUT_MODE.WIDE ||
@@ -185,39 +198,45 @@ const LONGPRESS_MS = 450;
       x: event.clientX,
       w: Math.round($('#outline').getBoundingClientRect().width),
       moved: false,
+      buttons: namesButtons(event),
+      handle: event.currentTarget === close ? close : grip,
     };
     try {
-      (event.currentTarget === close ? close : grip).setPointerCapture(event.pointerId);
+      drag.handle.setPointerCapture(event.pointerId);
     } catch (_) {}
     grip.classList.add('on');
     document.body.classList.add('resizing');
   };
   const move = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(drag.handle, event, end);
+      return;
+    }
     const deltaX = event.clientX - drag.x;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
     showOutlineWidth(drag.w + deltaX);
   };
-  const end = (event: PointerEvent) => {
+  const end = (event: PointerEvent, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applyOutlineState();
       relayout();
     } else if (released.moved) {
       // Both the rail and its chevron resize. Only a plain press on the button should also click it.
-      if (event.currentTarget === close) setSwallowClick(Date.now() + 400);
+      if (released.handle === close) setSwallowClick(Date.now() + 400);
       setOutlineWidth($('#outline').getBoundingClientRect().width);
     }
   };
+  window.addEventListener('pointermove', move);
   const handles: HTMLElement[] = [grip, close];
   for (const handle of handles) {
     handle.addEventListener('pointerdown', start);
-    handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
   }
@@ -309,6 +328,7 @@ function dragSheetTo(height: number) {
     h: number;
     moved: boolean;
     lazy: boolean;
+    buttons: boolean;
     el: HTMLElement;
     pts: DragSample[];
   } | null = null;
@@ -334,6 +354,7 @@ function dragSheetTo(height: number) {
       h: $('#right').getBoundingClientRect().height,
       moved: false,
       lazy,
+      buttons: namesButtons(event),
       el: lazy ? bar : grip,
       pts: [],
     };
@@ -346,6 +367,10 @@ function dragSheetTo(height: number) {
   bar.addEventListener('pointerdown', (event: PointerEvent) => down(event, true));
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(drag.el, event, end);
+      return;
+    }
     const deltaY = drag.y - event.clientY;
     if (!drag.moved) {
       if (Math.abs(deltaY) < (drag.lazy ? 8 : 6)) return;
@@ -364,13 +389,13 @@ function dragSheetTo(height: number) {
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
-  const end = (event: PointerEvent) => {
+  const end = (event: PointerEvent, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       if (released.moved) applySheet();
       return;
     }

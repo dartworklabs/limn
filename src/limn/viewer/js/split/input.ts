@@ -3,7 +3,7 @@
 // ←/→ (↑/↓ when the panes stand one under the other) by a step, Home/End to the bounds, and back to half on a double
 // press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
 // nothing on it picks or pins.
-import { $ } from '../platform/dom.ts';
+import { $, namesButtons, releaseLost } from '../platform/dom.ts';
 import { endPress, hideTip } from '../platform/tooltip.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT } from './state.ts';
@@ -23,6 +23,7 @@ function startGripDrag(event: PointerEvent, pending: boolean) {
     share = SPLIT.share;
   return {
     pointer: event.pointerId,
+    buttons: namesButtons(event),
     pending,
     crossedThreshold: (move: PointerEvent) => Math.abs(move[axis] - start) >= 8,
     shareAt: (move: PointerEvent) => share - (move[axis] - start) / distance,
@@ -41,6 +42,14 @@ function listenToSplitGrip() {
   };
   const move = (event: PointerEvent) => {
     if (dragging?.pointer !== event.pointerId) return;
+    // Its release never came: the share stays where the hand left it, and the next press goes to what is under it. Such a
+    // move comes to the window alone (letHandleGo in layout/input.ts).
+    if (releaseLost(dragging.buttons, event)) {
+      for (const control of controls)
+        if (control.hasPointerCapture(event.pointerId)) control.releasePointerCapture(event.pointerId);
+      end(event);
+      return;
+    }
     if (dragging.pending) {
       if (!dragging.crossedThreshold(event)) return;
       dragging.pending = false;
@@ -73,10 +82,10 @@ function listenToSplitGrip() {
         control.setPointerCapture(event.pointerId);
       } catch (_) {}
     });
-    control.addEventListener('pointermove', move);
     control.addEventListener('pointerup', end);
     control.addEventListener('pointercancel', end);
   }
+  window.addEventListener('pointermove', move);
   // Capture can deliver a click to the button after a drag. Keyboard clicks have no pointer sequence.
   swap.addEventListener('click', (event) => {
     if (suppressSwap && event.detail) event.stopPropagation();
