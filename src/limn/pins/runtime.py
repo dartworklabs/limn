@@ -668,7 +668,6 @@ class PinCommands:
             stamp=lambda r: self.stamp_location(r, self.C.src, self.C.state),
             thread_max=THREAD_MAX,
             trash_days=TRASH_DAYS,
-            trash_checked=self.RT.trash_checked,
             builds=self.build_view,
             watches_files=self.watches_files,
             refresh_files=self.refresh_files,

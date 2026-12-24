@@ -1,12 +1,13 @@
 """Request-independent pin upkeep at startup, on source changes and every sixty seconds."""
 
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from limn.pins.store import PinStore
+from limn.pins.store import PinStore, TrashPruned
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import require_writer
 
@@ -73,15 +74,28 @@ class PinMaintenance:
             store = self.store()
             with store.lock:
                 observed = {path: self._baseline(path, early, late) for path in self.sources()}
-                store.maintain(self.days, time.time())
+                pruned = store.maintain(self.days, time.time())
                 observed[store.files.pins_jsonl] = signature(store.files.pins_jsonl)
                 self._observed = observed
                 self._completed = time.monotonic()
+            self._report(pruned)
         except Exception as error:  # noqa: BLE001 — upkeep must retry without stopping the listener
             message = "warning: pin maintenance failed: %s" % error
             diagnostics.emit("pin maintenance:" + type(error).__name__, lambda: message)
         finally:
             self._running.release()
+
+    def _report(self, pruned: TrashPruned) -> None:
+        """One stderr line for the Trash entries a pass deleted for their age - nothing else records that they are gone
+        for good - and one for the stale copies of live pins; none when there were none."""
+        if pruned.expired:
+            print(
+                "trash: purged %d pin(s) deleted more than %d days ago" % (pruned.expired, self.days),
+                file=sys.stderr,
+                flush=True,
+            )
+        if pruned.shadows:
+            print("trash: reconciled %d live shadow(s)" % pruned.shadows, file=sys.stderr, flush=True)
 
     @staticmethod
     def _baseline(

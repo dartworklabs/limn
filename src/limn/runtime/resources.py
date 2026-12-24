@@ -63,7 +63,6 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     people_seen: people.SeenMemo = field(default_factory=dict)
     people_warning: people.UnreadableWarning = field(default_factory=people.UnreadableWarning)
     events_cache: dict[Any, Any] = field(default_factory=dict)
-    trash_checked: list[float] = field(default_factory=lambda: [0.0])
     tokens_cache: access.FileCache[list[dict[str, Any]]] = field(default_factory=access.FileCache)
     roles_cache: access.FileCache[access.PeopleRoles] = field(default_factory=access.FileCache)
     access_cache: access.FileCache[AccessFile] = field(default_factory=access.FileCache)

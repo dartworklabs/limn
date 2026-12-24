@@ -356,6 +356,23 @@ class MaintainTest(StoreBase):
         self.assertEqual(self.read()[0], [{"id": 1, "synced": True}])
         self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), "")
 
+    def test_the_trash_gives_up_expired_entries_and_copies_of_live_pins_and_the_pass_counts_them_apart(self):
+        """An entry past its days goes for good and a copy of a live pin goes as a shadow, whatever its age; a young
+        entry and one whose age cannot be read stay. A second pass finds nothing to take out."""
+        self.put('{"id": 1}\n')
+        now = 1790000000.0
+
+        def entry(pid, days_ago):
+            """A Trash line of pin pid dropped days_ago, or without a readable time."""
+            at = "?" if days_ago is None else time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - days_ago * 86400))
+            return {"id": pid, "dropped_at": at, "dropped_by": {"login": "local", "name": "Agent"}}
+
+        rows = [entry(1, 31), entry(2, 31), entry(3, 1), entry(4, None)]
+        self.store.files.dropped.write_text(dump_jsonl(rows), encoding="utf-8")
+        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=1, shadows=1))
+        self.assertEqual(records(self.store.read_dropped()[0]), rows[2:])
+        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=0, shadows=0))
+
     def test_a_crash_between_two_replacements_never_loses_the_bytes_of_a_damaged_line(self):
         """The pass may be cut off after any one of its file replacements, with no rollback. At each of them the
         original bytes of a damaged pins.jsonl and of a damaged Trash are still there, under their own name or as a

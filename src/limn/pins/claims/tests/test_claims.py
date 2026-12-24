@@ -66,7 +66,6 @@ def make_test_context(store: PinStore, now_epoch: float = 1790000000.0) -> PinCo
         stamp=lambda r: None,
         thread_max=100,
         trash_days=30,
-        trash_checked=[0.0],
         builds=pin_build_queries(),
     )
 

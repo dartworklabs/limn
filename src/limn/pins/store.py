@@ -90,6 +90,15 @@ def dump_jsonl(rows: Iterable[Row]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
 
 
+@dataclass(frozen=True)
+class TrashPruned:
+    """How many entries one upkeep pass (PinStore.maintain) took out of the Trash file: expired ones, deleted for good
+    because of their age, and shadows, stale copies of pins that are live and lose nothing."""
+
+    expired: int
+    shadows: int
+
+
 def line_text(line: bytes) -> tuple[str, bool]:
     """(the text of one stored line, whether its bytes are UTF-8). Each stretch of bytes that is not reads as U+FFFD."""
     try:
@@ -496,8 +505,9 @@ class PinStore(PinReader):
         atomic_write(self.files.seq, str(nid))
         return nid
 
-    def maintain(self, days: int, now: float) -> None:
+    def maintain(self, days: int, now: float) -> TrashPruned:
         """Prepare current pins, Markdown and retained Trash before any replacement; leave unchanged bytes alone.
+        Returns what the pass took out of the Trash file.
 
         Original damaged bytes are included as backups in the same prepared replacement set, committed first; then
         pins.jsonl, pins.md and the Trash, so a crash between two replacements leaves nothing lost.
@@ -508,7 +518,8 @@ class PinStore(PinReader):
             pins, bad = self.read_pins()
             synced = self.sync(pins)
             entries, trash_bad = self.read_dropped()
-            keep = unexpired(without_live_shadows(entries, pins), days, now)
+            visible = without_live_shadows(entries, pins)
+            keep = unexpired(visible, days, now)
             md = self.render(pins)
             if self.files.pins_md.exists():
                 old = self.files.pins_md.read_text(encoding="utf-8", errors="replace")
@@ -534,3 +545,4 @@ class PinStore(PinReader):
                 if not path.exists() or path.read_bytes() != (text.encode("utf-8") if isinstance(text, str) else text)
             }
             replace_files(replacements)
+            return TrashPruned(len(visible) - len(keep), len(entries) - len(visible))

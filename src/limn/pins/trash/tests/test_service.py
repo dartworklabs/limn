@@ -2,7 +2,6 @@
 
 from limn.pins import retention as trash_rules
 from limn.pins.model import OpenPin, TrashedPin
-from limn.pins.trash import service as trash
 from limn.pins.trash.rules import AlreadyLive, NotInTrash
 from limn.pins.trash.service import PinTrash
 
@@ -77,19 +76,6 @@ class Trash(ServiceBase):
         )
         self.assertEqual(self.pins_bytes(), pins)
         self.assertEqual(self.store.read_dropped()[0], [])
-
-    def test_purge_trash_drops_expired_entries_and_restarts_the_hourly_clock(self):
-        """purge_trash rewrites the Trash without expired entries and returns how many went; maybe_purge_trash waits
-        TRASH_CHECK_EVERY_S after any check."""
-        self.store.write_dropped(
-            [TrashedPin.from_record(self.old_entry(1, 31)), TrashedPin.from_record(self.old_entry(2, 1))]
-        )
-        self.assertEqual(PinTrash(lambda: self.ctx).purge_trash(), 1)
-        self.assertEqual([e.pin.core.id for e in self.store.read_dropped()[0]], [2])
-        self.assertEqual(self.checked, [T])
-        self.assertEqual(PinTrash(lambda: self.ctx).maybe_purge_trash(), 0)
-        later = self.context(epoch=lambda: T + trash.TRASH_CHECK_EVERY_S + 2 * 86400 * 30)
-        self.assertEqual(PinTrash(lambda: later).maybe_purge_trash(), 1)
 
     def test_purge_pin_is_audited_outside_the_pin_lock(self):
         """A permanent delete removes the entry, emits `purged` and appends the audit line after releasing the lock;
