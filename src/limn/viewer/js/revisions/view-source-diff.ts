@@ -9,6 +9,8 @@ import { commonSubsequence } from './view-rendered-compare.ts';
 
 /** A stretch of a line's text, [from, to). */
 type Stretch = [number, number];
+/** A word (or a space, or a sign) of a passage: the patch line it stands in and where in that line's text. */
+type DiffWord = { word: string; line: number; at: number };
 const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
 
 /** The file a `diff --git` line names (git quotes a name that is not plain ASCII), or null when it names none. */
@@ -31,15 +33,87 @@ function revisionFiles(patch: string) {
     text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
   }));
 }
+/** The words each side has exactly once, as pairs of their places: the most of them that stand in the same order on
+ * both sides. Pure. */
+function wordsSharedOnce(before: DiffWord[], after: DiffWord[]): [number, number][] {
+  type Pair = { a: number; b: number; previous: Pair | null };
+  const placesOnce = (words: DiffWord[]) => {
+    const places = new Map<string, number>();
+    words.forEach(({ word }, index) => places.set(word, places.has(word) ? -1 : index));
+    return places;
+  };
+  const beforeOnce = placesOnce(before),
+    afterOnce = placesOnce(after),
+    chains: Pair[] = []; // chains[n]: of the chains of n + 1 pairs, the end of the one that ends first in after
+  for (const [word, a] of beforeOnce) {
+    const b = afterOnce.get(word) ?? -1;
+    if (a < 0 || b < 0) continue;
+    let low = 0,
+      high = chains.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (chains[middle].b < b) low = middle + 1;
+      else high = middle;
+    }
+    chains[low] = { a, b, previous: low ? chains[low - 1] : null };
+  }
+  const pairs: [number, number][] = [];
+  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.a, pair.b]);
+  return pairs.reverse();
+}
+/** The words of a rewritten passage that the other side does not have, in the order of their side; none when the sides
+ * share no word. Sides too long for what the budget has left are compared stretch by stretch, between the words both
+ * have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
+function wordsAlone(before: DiffWord[], after: DiffWord[], budget: { left: number }): DiffWord[] {
+  const alone: DiffWord[] = [],
+    same = (one: DiffWord, other: DiffWord) => one.word === other.word;
+  let shared = false;
+  const compare = (left: DiffWord[], right: DiffWord[]) => {
+    let start = 0,
+      leftEnd = left.length,
+      rightEnd = right.length;
+    while (start < leftEnd && start < rightEnd && same(left[start], right[start])) start++;
+    while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
+      leftEnd--;
+      rightEnd--;
+    }
+    // what commonSubsequence spends: a walk along both sides and a cell for each pair of words between their common ends
+    if ((leftEnd - start) * (rightEnd - start) + left.length + right.length <= budget.left) {
+      for (const step of commonSubsequence(left, right, same, budget)) {
+        if (step.a < 0) alone.push(right[step.b]);
+        else if (step.b < 0) alone.push(left[step.a]);
+        else if (left[step.a].word.trim()) shared = true;
+      }
+      return;
+    }
+    shared ||= left.some(({ word }, index) => (index < start || index >= leftEnd) && !!word.trim());
+    const leftRest = left.slice(start, leftEnd),
+      rightRest = right.slice(start, rightEnd),
+      pairs = wordsSharedOnce(leftRest, rightRest);
+    if (!pairs.length) {
+      for (const entry of [...leftRest, ...rightRest]) alone.push(entry);
+      return;
+    }
+    shared = true;
+    let a = 0,
+      b = 0;
+    for (const [nextA, nextB] of [...pairs, [leftRest.length, rightRest.length]]) {
+      compare(leftRest.slice(a, nextA), rightRest.slice(b, nextB));
+      a = nextA + 1;
+      b = nextB + 1;
+    }
+  };
+  compare(before, after);
+  return shared ? alone : [];
+}
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
  * have. A run with no counterpart, or with no word in common, has none: all of it is the change. Pure. */
 function changedWords(lines: string[]): Map<number, Stretch[]> {
-  type Word = { word: string; line: number; at: number };
   const marks = new Map<number, Stretch[]>(),
     budget = { left: DIFF_WORD_STEPS };
   const words = (from: number, to: number) => {
-    const out: Word[] = [];
+    const out: DiffWord[] = [];
     for (let index = from; index < to; index++) {
       const text = lines[index].slice(1).replace(/\r$/, '');
       for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu))
@@ -48,7 +122,7 @@ function changedWords(lines: string[]): Map<number, Stretch[]> {
     }
     return out;
   };
-  const mark = (entry: Word) => {
+  const mark = (entry: DiffWord) => {
     const runs = marks.get(entry.line) || [],
       last = runs[runs.length - 1],
       end = entry.at + entry.word.length;
@@ -72,14 +146,7 @@ function changedWords(lines: string[]): Map<number, Stretch[]> {
     const from = lines[gone]?.startsWith('\\') ? gone + 1 : gone;
     let added = from;
     while (added < lines.length && lines[added].startsWith('+')) added++;
-    const before = words(start, gone),
-      after = words(from, added),
-      steps = added > from ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
-    if (steps.some((step) => step.a >= 0 && step.b >= 0 && before[step.a].word.trim()))
-      for (const step of steps) {
-        if (step.a < 0) mark(after[step.b]);
-        if (step.b < 0) mark(before[step.a]);
-      }
+    if (added > from) wordsAlone(words(start, gone), words(from, added), budget).forEach(mark);
     start = added;
   }
   return marks;

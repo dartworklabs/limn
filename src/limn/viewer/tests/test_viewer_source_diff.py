@@ -63,6 +63,18 @@ class ChangedWords(unittest.TestCase):
         self.assertEqual(self.marked("-one two", no_end, "+one six"), ["two", "", "six"])
         self.assertEqual(self.marked("-one two", "+one six", no_end), ["two", "six", ""])
 
+    def test_a_long_paragraph_marks_only_its_changed_words(self):
+        """A paragraph is one line in many manuscripts: however long, two words changed far apart are two marks a side."""
+        words = " ".join("the rate of the w%d is a w%d," % (i, i % 40) for i in range(300)).split(" ")
+        edited = [*words]
+        edited[1], edited[-3] = "load", "was"
+        self.assertEqual(self.marked("-" + " ".join(words), "+" + " ".join(edited)), ["rate|is", "load|was"])
+
+    def test_a_passage_too_long_to_compare_is_not_marked_and_leaves_the_next_one_its_marks(self):
+        """Nothing in it says which of its words are the same; the passage after it is compared as ever."""
+        rows = ["-" + "a b c " * 700, "+" + "c a d " * 700, " kept", "-The rate is 10 a day.", "+One rate is 12 a day."]
+        self.assertEqual(self.marked(*rows), ["", "", "", "The|10", "One|12"])
+
     def test_a_long_rewrite_is_drawn_without_marks_rather_than_compared_for_seconds(self):
         rows = [sign + " ".join("w%d" % (i * step % 2999) for i in range(3000)) for sign, step in (("-", 7), ("+", 11))]
         started = time.monotonic()
