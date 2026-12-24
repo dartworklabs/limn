@@ -44,6 +44,7 @@ function revealPageRow(list){LOG.push(['revealPageRow',list.id]);}
 function tipCutTitles(list){LOG.push(['tipCutTitles',list.id]);}
 const MARKDOWN_VIEW={doc:'a',shown:'a',mtime:5,asked:null,at:12,lines:['x','y','z'],want:null};
 function buildMarkdownDoc(){LOG.push(['markdownBuild',MARKDOWN_VIEW.asked]);}
+function retryMarkdownParser(){return Promise.resolve();} // nothing to do: the document here was drawn
 function checkTreeImages(){LOG.push(['checkTreeImages']); return Promise.resolve(0);}
 function readingAnchor(){LOG.push(['readingAnchor']); return {line:3,off:4,top:5};}
 function markdownPositionLabel(...a){LOG.push(['positionLabel',...a]); return {name:'N',pages:'12/3',label:'L'};}

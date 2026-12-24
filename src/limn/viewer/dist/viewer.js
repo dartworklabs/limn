@@ -27526,8 +27526,10 @@ async function pollLightOnce(editing = false) {
   ) {
     markdownSurface().reading().asked = meta.src_mtime;
     markdownSurface().build();
-    // a tree image rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
-  } else if (isMarkdownDoc()) void markdownSurface().checkTreeImages();
+  } else if (isMarkdownDoc()) {
+    void markdownSurface().retryParser();
+    void markdownSurface().checkTreeImages(); // one rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
+  }
   if (applied) {
     LAST_PINS_REVISION = meta.pins_rev;
     LAST_SRC_MTIME = sig;
@@ -42709,6 +42711,15 @@ async function buildMarkdownDoc() {
   showDocumentNode(root);
   compareRedrawnSource(docKey || '', before, MARKDOWN_VIEW.lines);
 }
+// The document stands as its lines because the parser's code did not come: asks for it again, with nothing to parse, and
+// draws the document once it is there. The lines stay as they are until then, and a parse in flight goes first. Each
+// light poll calls it (documents/flow-polling.ts).
+async function retryMarkdownParser() {
+  const isWaiting = () => MARKDOWN_VIEW.limit === MARKDOWN_LIMIT.LOAD && MARKDOWN_VIEW.shown === DOC && isMarkdownDoc();
+  if (MARKDOWN_JOB || !isWaiting()) return;
+  const answer = await parseMarkdown('');
+  if (answer?.ok && isWaiting()) void buildMarkdownDoc();
+}
 // Puts node in #doc, keeping the reading spot (the source line at the pane's top, and how far down it), then the marks,
 // the outline, the strip and the chosen lines. While the column is hidden (under the changes view) nothing can be
 // measured: the spot read before it was hidden (MARKDOWN_VIEW.spot, or the view a return asks for) is kept as its line
@@ -53767,6 +53778,7 @@ setPageNavigation({
 setMarkdownSurface({
   reading: () => MARKDOWN_VIEW,
   build: buildMarkdownDoc,
+  retryParser: retryMarkdownParser,
   checkTreeImages,
   readingAnchor,
   positionLabel: markdownPositionLabel,

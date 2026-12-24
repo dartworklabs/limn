@@ -28,7 +28,7 @@ import { noticeFocus, noticeRefocus } from '../platform/notices.ts';
 import { MARKDOWN_LIMIT } from '../app/rules-tables.ts';
 import { textSurface, lineMarks, linePick } from './state-seams.ts';
 import { compareRedrawnSource, tintChangedLines } from '../documents/flow-updates.ts';
-import { parseMarkdown } from './flow-parse.ts';
+import { MARKDOWN_JOB, parseMarkdown } from './flow-parse.ts';
 import type { MarkdownParse } from './flow-parse.ts';
 import { hasMath, loadTexRenderer, fitWideFormulas } from './view-math.ts';
 import { renderDocument } from './view-blocks.ts';
@@ -192,6 +192,15 @@ async function buildMarkdownDoc() {
   showDocumentNode(root);
   compareRedrawnSource(docKey || '', before, MARKDOWN_VIEW.lines);
 }
+// The document stands as its lines because the parser's code did not come: asks for it again, with nothing to parse, and
+// draws the document once it is there. The lines stay as they are until then, and a parse in flight goes first. Each
+// light poll calls it (documents/flow-polling.ts).
+async function retryMarkdownParser() {
+  const isWaiting = () => MARKDOWN_VIEW.limit === MARKDOWN_LIMIT.LOAD && MARKDOWN_VIEW.shown === DOC && isMarkdownDoc();
+  if (MARKDOWN_JOB || !isWaiting()) return;
+  const answer = await parseMarkdown('');
+  if (answer?.ok && isWaiting()) void buildMarkdownDoc();
+}
 // Puts node in #doc, keeping the reading spot (the source line at the pane's top, and how far down it), then the marks,
 // the outline, the strip and the chosen lines. While the column is hidden (under the changes view) nothing can be
 // measured: the spot read before it was hidden (MARKDOWN_VIEW.spot, or the view a return asks for) is kept as its line
@@ -249,4 +258,4 @@ const COLUMN_OBSERVER = window.ResizeObserver
 listenToMarkdownNavigation();
 listenToMarkdownSelection();
 
-export { buildMarkdownDoc };
+export { buildMarkdownDoc, retryMarkdownParser };

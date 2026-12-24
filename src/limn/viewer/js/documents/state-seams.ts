@@ -98,6 +98,8 @@ interface MarkdownSurface {
   reading(): MarkdownReading;
   /** Reads the source and draws the document again. */
   build(): void;
+  /** Draws a document shown as its lines for want of the parser's code, once that code can be had. */
+  retryParser(): Promise<void>;
   /** Shows a tree image rewritten on disk. */
   checkTreeImages(): Promise<number>;
   /** The line at the reading area's top and how far it stands below it, or null. */

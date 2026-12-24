@@ -174,5 +174,5 @@ function advanceMarkdownSequence() {
   return ++MARKDOWN_SEQUENCE;
 }
 
-export { parseMarkdown, jobAnswer, parseTimer, noteWorkerReady, advanceMarkdownSequence };
+export { MARKDOWN_JOB, parseMarkdown, jobAnswer, parseTimer, noteWorkerReady, advanceMarkdownSequence };
 export type { MarkdownParseJob, MarkdownToken, MarkdownParse, MarkdownParseQuestion };

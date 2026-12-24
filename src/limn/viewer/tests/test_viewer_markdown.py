@@ -1761,6 +1761,26 @@ class Limits(MarkdownBase):
         page.wait_for_function("MARKDOWN_VIEW.limit==='load'&&" + DRAWN, timeout=15000)
         self.assertIn("파서를 불러오지 못해", page.evaluate("document.querySelector('#md .md-limit').textContent"))
 
+    def test_a_document_shown_as_lines_is_drawn_once_the_parser_loads(self):
+        """The parser's module failed to load and the document stands as its lines. While it still fails, a light poll leaves
+        those lines as they are; once it loads, the next one draws the document, its source unchanged."""
+        page = self.open(0)
+        page.route("**/vendor/markdown-it/**", lambda route: route.fulfill(status=404, body=b"no"))
+        page.evaluate(
+            "stopMarkdownParse(null); MARKDOWN_WORKER&&MARKDOWN_WORKER.terminate(); MARKDOWN_WORKER=null; buildMarkdownDoc()"
+        )
+        page.wait_for_function("MARKDOWN_VIEW.limit==='load'&&" + DRAWN, timeout=15000)
+        page.evaluate("window.__lines=document.querySelector('#md')")
+        with page.expect_request("**/vendor/markdown-it/**", timeout=15000):
+            page.evaluate("pollLightOnce()")
+        page.wait_for_function("!MARKDOWN_JOB", timeout=15000)
+        settle(page)
+        self.assertTrue(page.evaluate("document.querySelector('#md')===window.__lines"))
+        page.unroute("**/vendor/markdown-it/**")
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("MARKDOWN_VIEW.limit===null&&" + DRAWN, timeout=15000)
+        self.assertEqual(page.evaluate("document.querySelector('#md h1').textContent"), "처음")
+
     def test_the_byte_limit_is_a_notice_with_the_size(self):
         """A source of 1 MiB is drawn (or shown as lines); 1 MiB + 1 byte is the server's 413, said in the document's place
         with its size and the limit; the pins list stays."""
