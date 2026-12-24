@@ -19,6 +19,7 @@ import threading
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
+from email.errors import MissingHeaderBodySeparatorDefect
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseServer, TCPServer
 from typing import Any, ClassVar
@@ -110,6 +111,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
     connection: socket.socket
+    request_version: str
     app: ClassVar[WebApplication]
     principal: Principal
     _admitted: Principal | None  # this request's principal once _guard admits it; None before (reset per request)
@@ -123,13 +125,18 @@ class Handler(BaseHTTPRequestHandler):
     def parse_request(self) -> bool:
         """Read the request line and headers; False once a request that cannot be read has its 400 page.
 
-        http.server's own parse, plus one refusal: an HTTP/0.9 request (a request line without a version). It has no
-        headers, so none of the checks here could apply, and its answer would be a bare body without a status."""
+        http.server's own parse, plus two refusals. An HTTP/0.9 request (a request line without a version) has no
+        headers, so none of the checks here could apply, and its answer would be a bare body without a status. At a line
+        that is no header (a space before the colon, no colon) the header parser stops and drops every header after it,
+        so the body's length would go unread and a request a proxy forwarded would look local."""
         if not super().parse_request():
             return False
         if self.request_version == "HTTP/0.9":
             self.request_version = ""  # as http.server does for its own refusals: answer with a status and headers
             self.send_error(400, "Bad request syntax (no HTTP version)")
+            return False
+        if MissingHeaderBodySeparatorDefect in map(type, self.headers.defects):
+            self.send_error(400, "Bad header line")
             return False
         return True
 

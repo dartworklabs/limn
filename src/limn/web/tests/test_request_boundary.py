@@ -43,6 +43,15 @@ class RequestBoundary(Base):
         self.assert_malformed(b"GET /api/version\r\n\r\n")
         self.assert_malformed(b"GET /api/version\r\nHost: evil.example\r\n\r\n")
 
+    def test_a_line_that_is_no_header_refuses_the_request(self):
+        """A header line the parser cannot read ends the headers it returns, so the rest - the body's length, the
+        forwarding header that tells a proxied request from a local one - would be missed: 400 instead."""
+        for line in ("Content-Length : 5", "X Account: a", "no colon", "X-N\xe9: a"):
+            for route in ("GET /api/pins", "POST /api/clear"):
+                with self.subTest(line=line, route=route):
+                    head = "%s HTTP/1.1\r\nHost: localhost\r\n%s\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n"
+                    self.assert_malformed((head % (route, line)).encode("latin-1"))
+
     def test_json_ambiguity_never_records_a_person(self):
         """Duplicate nested/escaped keys and nonstandard constants do not update people."""
         for body in (
