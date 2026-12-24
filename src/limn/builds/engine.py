@@ -43,7 +43,7 @@ from limn.builds.artifacts import (
     PagesNotRendered,
 )
 from limn.platform import synctex
-from limn.platform.files import atomic_write, in_folder
+from limn.platform.files import atomic_write, in_folder, state_in_source
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
 from limn.platform.process import end_group
@@ -138,7 +138,7 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     an OS error. The caller must not compile dest after that.
     """
     rs = shutil.which("rsync")
-    held = build.state_in_source(src, state)
+    held = state_in_source(src, state)
     try:
         if rs:
             excl = []

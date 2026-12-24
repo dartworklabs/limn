@@ -53,9 +53,9 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write, dot_named, state_in_tree
+from limn.platform.files import PATH_MAX_CHARS, atomic_write, dot_named, in_state_folder, state_in_source
 from limn.platform.values import is_finite_num, is_int, is_num
-from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
+from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock, RunPaths
 
 PAGES_DIR_RE = re.compile(r"pages(-\d{14}(-\d+)?)?")
 # Directories excluded from the build copy (rsync). The manuscript fingerprint and src_mtime use the same
@@ -102,6 +102,11 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def main(self) -> Path:
         """The main .tex for LaTeX, or the PDF file for view-only."""
+
+    @property
+    def paths(self) -> RunPaths:
+        """The instance's run paths, its state folder among them."""
+        ...
 
     @property
     def dir(self) -> Path:
@@ -397,12 +402,15 @@ def figure_pdf(doc: BuildDoc, figure_map: FigureMap) -> Path | None:
 
 def figure_pdf_named(doc: BuildDoc, name: str) -> Path | None:
     """The PDF a map names by name (FigureMap.pdf), resolved from the folder holding doc's map (doc.main) and kept only
-    when it lies inside doc.src (_inside_folder), or None. The file need not exist."""
+    when it lies inside doc.src (_inside_folder) and not in the instance's state folder, as every file of the manuscript
+    tree (limn.platform.files.in_state_folder), or None. The file need not exist."""
     try:
         base = doc.src.resolve()
+        in_state = in_state_folder(base, doc.paths.state.resolve())
     except (OSError, RuntimeError):
         return None
-    return _inside_folder(base, doc.main.parent, name)
+    placed = _inside_folder(base, doc.main.parent, name)
+    return None if placed is None or in_state(placed) else placed
 
 
 def load_build_map(doc: BuildDoc, build: str) -> FigureMap | MapRejected | None:
@@ -832,23 +840,6 @@ def last_build_failed(D: BuildStateHolder) -> bool:
 
 
 # ---------------------------------------------------------------- Source and build history
-
-
-def state_in_source(src: Path, state: Path) -> tuple[str, ...] | None:
-    """The parts of the state folder below the folder src, both with symlinks resolved, when --state-dir puts it
-    strictly inside src, named as src's folders list them - the names a walk or a copy of src meets, however the
-    option spelled them; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk). When
-    the system does not say what stands there, the spelling decides."""
-    try:
-        base, held = src.resolve(), state.resolve()
-    except (OSError, RuntimeError):
-        return None
-    try:
-        inside = state_in_tree(base, held)
-        parts = () if inside is None else inside.listed_parts()
-    except OSError:
-        parts = held.relative_to(base).parts if held.is_relative_to(base) else ()
-    return parts or None
 
 
 def _empty_builds() -> dict[str, Any]:

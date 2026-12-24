@@ -81,7 +81,10 @@ What the server does defend against:
 - The state folder is never manuscript. Keep `--state-dir` outside `--manuscript` (the default and `limn add` do). If
   it points inside, under any name, the routes above refuse every file in it the same way — `people.json`,
   `access.json`, `tokens.json` (hashes), `audit.jsonl`, `events.jsonl` and the pin files — also through a link and under
-  every name the disk opens the folder by, the build copy leaves it out, and the server prints one warning at startup; keep such a folder out of git and file sync. A state folder
+  every name the disk opens the folder by, a second place Linux mounts it at included. The build copy leaves it out, and
+  so do the change list, the source diff and both sides of a comparison PDF when its files were committed; a figure
+  map may not name a PDF in it. The server prints one warning at startup; keep such a folder out of git and file sync.
+  Only the folder itself is told: do not mount a single folder or file of it into the manuscript. A state folder
   that would hold a served document's main file (the manuscript folder itself, say) refuses to start.
 - Roles, identity providers and how a principal was identified are closed types in the code, so a mistyped comparison
   fails the type check; a `people.json` role Limn does not know is a `viewer`.

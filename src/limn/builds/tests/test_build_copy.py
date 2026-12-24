@@ -209,8 +209,8 @@ class StateFolderCopy(unittest.TestCase):
         the copy that follows links stops instead of guessing."""
         state = self.state_at("limn-state")
         with mock.patch.object(files_module, "_standing_at", side_effect=PermissionError(13, "denied")):
-            self.assertEqual(build.state_in_source(self.src, state), ("limn-state",))
-            self.assertIsNone(build.state_in_source(self.src, self.src.with_name("state")))
+            self.assertEqual(files_module.state_in_source(self.src, state), ("limn-state",))
+            self.assertIsNone(files_module.state_in_source(self.src, self.src.with_name("state")))
             with (
                 mock.patch.object(build.shutil, "which", return_value=None),
                 self.assertRaises(build_engine.ManuscriptCopyError),
