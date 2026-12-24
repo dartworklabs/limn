@@ -1810,19 +1810,21 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
     """Expands the selected lines to the enclosing environment named in envs (--float-envs) or paragraph boundary. Used to determine the default level.
 
     An environment must be closed by a \\end of the same name - without matching the name, the selection
-    leaks into an adjacent float (observed: selecting one table pulled in 109 lines)."""
+    leaks into an adjacent float (observed: selecting one table pulled in 109 lines). A \\begin or \\end in a comment
+    opens and closes nothing."""
     n = len(lines)
     if not n:
         return lo, hi, "none"
+    code = [strip_comment(line) for line in lines]
     lo, hi = max(1, min(lo, n)), max(lo, min(hi, n))
     alt = "|".join(re.escape(e) for e in envs)
     b_re = re.compile(r"\\begin\{(" + alt + r")(\*?)\}")
     e_re = re.compile(r"\\end\{(" + alt + r")(\*?)\}")
 
     for i in range(lo - 1, -1, -1):
-        if e_re.search(lines[i]) and i < lo - 1:
+        if e_re.search(code[i]) and i < lo - 1:
             break
-        m = b_re.search(lines[i])
+        m = b_re.search(code[i])
         if not m:
             continue
         env = m.group(1) + m.group(2)
@@ -1830,9 +1832,9 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
         opens = re.compile(r"\\begin\{" + re.escape(env) + r"\}")
         depth = 0
         for j in range(i + 1, n):
-            if opens.search(lines[j]):
+            if opens.search(code[j]):
                 depth += 1
-            if close.search(lines[j]):
+            if close.search(code[j]):
                 if depth:
                     depth -= 1
                     continue
