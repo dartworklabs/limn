@@ -9,6 +9,7 @@ import {
   VECTOR_KEEP_MARGIN,
   VECTOR_PIXEL_CAP,
   forgetVectorDocument,
+  releasePageData,
   setVectorFailed,
   advanceVectorGeneration,
   setVectorDocument,
@@ -57,7 +58,7 @@ function failVector(message: string, cause?: unknown) {
 function pageDrawState(pageNumber: number) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -69,6 +70,7 @@ function dropCanvas(canvas: HTMLCanvasElement | null) {
   canvas.height = 0;
   canvas.remove();
 }
+// Takes a page's canvases down, with what PDF.js keeps of the page (releasePageData): the PNG under them shows again.
 function releasePageCanvases(pageNumber: number) {
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.n === pageNumber) cancelVectorDraw();
   const pageState = VECTOR_PDF.st.get(pageNumber);
@@ -76,6 +78,7 @@ function releasePageCanvases(pageNumber: number) {
   dropCanvas(pageState.base);
   dropCanvas(pageState.dt);
   VECTOR_PDF.st.delete(pageNumber);
+  if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
   if (pageElement) pageElement.classList.remove('drawn');
@@ -281,6 +284,7 @@ async function runDrawJob(job: { n: number; kind: string }) {
     const visible = visiblePagePortion(pageElement, VECTOR_DETAIL_MARGIN);
     if (!visible) return;
     let pixelRatio = target.k;
+  pageDrawState(pageNumber).page = page;
     if (visible.w * visible.h * pixelRatio * pixelRatio > VECTOR_PIXEL_CAP)
       pixelRatio = Math.sqrt(VECTOR_PIXEL_CAP / (visible.w * visible.h));
     scale = (target.cw * pixelRatio) / unitViewport.width;

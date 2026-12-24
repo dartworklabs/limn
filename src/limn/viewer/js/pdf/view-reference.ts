@@ -5,7 +5,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { $, eventElement, findMaybe } from '../platform/dom.ts';
 import { readTextPage } from './flow.ts';
 import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
-import { VECTOR_PDF } from './state-vector.ts';
+import { VECTOR_PDF, releasePageData } from './state-vector.ts';
 import { bindReferenceFrame, cardRoom, positionCard, positionReference } from './view-reference-frame.ts';
 
 type Reference = { source: HTMLButtonElement; doc: PdfDocument; destination: string | PdfDestination };
@@ -256,7 +256,11 @@ async function drawReference(current: Preview) {
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
-  await current.task.promise;
+  try {
+    await current.task.promise;
+  } finally {
+    releasePageData(page); // drawn once: the preview zooms its canvas
+  }
   current.task = undefined;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
   const name = typeof destination === 'string' ? destination : undefined;

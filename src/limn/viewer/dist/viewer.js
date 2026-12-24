@@ -11748,9 +11748,9 @@ function viaDoc(id, then) {
 const VECTOR_PIXEL_CAP = 16777216,
   VECTOR_KEEP_MARGIN = '150% 0px',
   VECTOR_DETAIL_MARGIN = 0.25;
-// What is drawn for one page (view-draw.ts pageDrawState): its page canvas and the size it was drawn at, its detail canvas
-// with the region of the page (fractions) it covers and the size and pixel ratio it was drawn at, and whether the page
-// must be drawn again.
+// What is drawn for one page (view-draw.ts pageDrawState): the PDF.js page its canvases are drawn from, its page canvas
+// and the size it was drawn at, its detail canvas with the region of the page (fractions) it covers and the size and
+// pixel ratio it was drawn at, and whether the page must be drawn again.
 // The vector view's state (VECTOR_PDF): the PDF.js library once imported, the document on screen and its build, the
 // generation each open and each failure bumps (a draw of an older one is dropped), why vector drawing gave up, the observer of the pages near the view and those pages,
 // what is drawn for each page, the render running now, whether the draw queue is being worked, its timer, the draws'
@@ -11826,6 +11826,13 @@ function forgetVectorDocument(doc) {
   VECTOR_PDF.cache.forEach((cachedDoc, cachedKey) => {
     if (cachedDoc === doc) VECTOR_PDF.cache.delete(cachedKey);
   });
+}
+/** Frees what PDF.js keeps of a page it has drawn or read - its operators and decoded images, several MB for a page with
+ * a picture - unless the page's canvases are up: a zoom draws those again from it. PDF.js never lets go by itself, so
+ * whoever has read a page away from the canvases calls this when done. */
+function releasePageData(page) {
+  for (const pageState of VECTOR_PDF.st.values()) if (pageState.page === page) return;
+  page.cleanup();
 }
 // For measurement (Playwright): canvas count, render time.
 window.__pinVec = VECTOR_PDF;
@@ -13624,7 +13631,8 @@ function glyphUnit(page, font) {
 }
 
 /** `text`, page `number` of `doc`, with its character edges measured, keeping `text` itself as its estimated page. Null
- * when no line could be measured. Rejects as PDF.js does when the page cannot be read. */
+ * when no line could be measured. Rejects as PDF.js does when the page cannot be read. Many of the pages read are never
+ * drawn - a lost quotation is looked for in the whole document - so what PDF.js kept for the read goes with it. */
 async function readGlyphPage(
   library,
   doc,
@@ -13632,9 +13640,13 @@ async function readGlyphPage(
   text,
 ) {
   const page = await doc.getPage(number);
-  const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
-  const edges = textEdges(text.items, glyphs);
-  return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+  try {
+    const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
+    const edges = textEdges(text.items, glyphs);
+    return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+  } finally {
+    releasePageData(page);
+  }
 }
 
 // Selection and search share the PDF text runs, character measurements and column boundaries.
@@ -14842,7 +14854,11 @@ async function drawReference(current) {
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
-  await current.task.promise;
+  try {
+    await current.task.promise;
+  } finally {
+    releasePageData(page); // drawn once: the preview zooms its canvas
+  }
   current.task = undefined;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
   const name = typeof destination === 'string' ? destination : undefined;
@@ -15019,7 +15035,7 @@ function failVector(message, cause) {
 function pageDrawState(pageNumber) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -15031,6 +15047,7 @@ function dropCanvas(canvas) {
   canvas.height = 0;
   canvas.remove();
 }
+// Takes a page's canvases down, with what PDF.js keeps of the page (releasePageData): the PNG under them shows again.
 function releasePageCanvases(pageNumber) {
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.n === pageNumber) cancelVectorDraw();
   const pageState = VECTOR_PDF.st.get(pageNumber);
@@ -15038,6 +15055,7 @@ function releasePageCanvases(pageNumber) {
   dropCanvas(pageState.base);
   dropCanvas(pageState.dt);
   VECTOR_PDF.st.delete(pageNumber);
+  if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
   if (pageElement) pageElement.classList.remove('drawn');
@@ -15226,6 +15244,7 @@ async function runDrawJob(job) {
   if (gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement)) return;
   const target = pageBackingTarget(pageElement);
   if (!target) return;
+  pageDrawState(pageNumber).page = page;
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
