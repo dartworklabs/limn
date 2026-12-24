@@ -9630,6 +9630,26 @@ class ReviewRound(VerdictBase):
         settle(page)
         self.assertEqual(self.pins()[pid]["note"], "밥의 새 메모")
 
+    def test_the_focus_goes_to_the_draft_not_to_the_saved_reason_beside_it(self):
+        """채택 with a saved reason, 보류 over it, and its reason half typed. [접기] folds it, or 보류 is taken back elsewhere
+        and the text waits on the page: the line shows 채택's saved reason and '초안 있음', and the focus is on '초안 있음',
+        which the message names - it went to the saved reason, the first on the line."""
+        page = self.on("fig")
+        self.saved(page, "저장한 이유")
+        two = self.press_page(page, 1, "보류")
+        open_reason(page, 1)
+        page.keyboard.type("쓰던 이유")
+        self.call("POST", "/api/pins/%d/drop" % two, {})
+        self.reload(page)
+        self.assertEqual(page.locator('#doc .pv[data-page="1"] button.pv-note').count(), 1)
+        self.assertEqual(page.evaluate("document.activeElement.textContent.trim()"), "초안 있음")
+        page.keyboard.press("Enter")
+        until(page, "REASON_SESSION!==null")
+        self.assertEqual(page.evaluate(POP, 1)["value"], "쓰던 이유")
+        page.locator('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]').click()
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.textContent.trim()"), "초안 있음")
+
     def test_a_failed_clear_keeps_the_popover_and_its_draft(self):
         """The saved reason opened and edited, then [지우기] lost on the network: the note is unchanged, the popover is
         still open with the edited text and the draft is kept; the status line says the clear failed with [다시 시도],

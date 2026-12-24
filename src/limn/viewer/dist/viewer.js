@@ -41285,9 +41285,8 @@ function restoreReasonFocus(held) {
   if (held.sel && isReasonField(control)) control.setSelectionRange(held.sel[0], held.sel[1], held.sel[2]);
 }
 
-// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음') - before the saved reason,
-// which comes first on the line and opens the popover too - else its reason control (focusLine). A phone's line comes
-// whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
+// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음'), else on what focusLine takes
+// without one. A phone's line comes whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
 // (sinkLaterRows), so it is settled in that place first.
 function showDraftLine(page) {
   if (IS_BESIDE_PAGES) {
@@ -41307,15 +41306,13 @@ function showDraftLine(page) {
   }
   requestAnimationFrame(() => {
     if (isReasonField(document.activeElement)) return; // the mark was already pressed: its field keeps the focus
-    const mark = findMaybe(document, '#doc .pv[data-page="' + page + '"] .pv-draft', HTMLElement);
-    if (mark) mark.focus({ preventScroll: true });
-    else if (!focusLine(page)) searchToPage();
+    if (!focusLine(page)) searchToPage();
   });
 }
 
 // Closes the popover. Closed on purpose (back: Esc, Enter after its save, [닫기], [지우기], [접기]) the focus stays on
-// its own page: on the line's reason control ([이유 추가], the saved reason, '초안 있음' - whichever the line shows
-// now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
+// its own page: on the line's reason control ('초안 있음', the saved reason, [이유 추가] - the first of them the line
+// shows now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
 // control back (focusLine). Closed by moving on with the focus inside, the focus goes to the PDF area.
 function closeReasonPopover(back) {
   const session = REASON_SESSION,
@@ -41330,7 +41327,13 @@ function closeReasonPopover(back) {
   if (!session || !focusLine(session.page)) searchToPage();
 }
 
-// Puts the focus on page `page`'s line: its reason control, else its pressed word, else its first word. Returns whether
+// The control of a line that opens its reason: its draft's mark ('초안 있음') where it has one, before the saved reason,
+// which comes first on the line and opens the popover too; else that reason or [이유 추가]. Null when it has none.
+function reasonControl(line) {
+  return findMaybe(line, '.pv-draft', HTMLElement) || findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement);
+}
+
+// Puts the focus on page `page`'s line: its reason control (reasonControl), else its pressed word, else its first word. Returns whether
 // it did: a floating line may hold the reason control back (sinkLaterRows), and then nothing of the line takes the focus.
 // The caller's searchToPage is the place for it: Enter opens the reading page's reason from the PDF area too, and on the
 // pressed word it would take the verdict back.
@@ -41338,7 +41341,7 @@ function focusLine(page) {
   const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
   if (!line) return false;
   const control =
-    findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement) ||
+    reasonControl(line) ||
     findMaybe(line, '.vd-b[aria-pressed="true"]', HTMLElement) ||
     findMaybe(line, '.vd-b', HTMLElement);
   if (!control) return false;
@@ -42170,7 +42173,7 @@ function keepLostReason(session) {
     leaveDraftOnPage(session.doc, session.page, session.id, { text: session.text, from: session.via });
   if (had) {
     setKeyGuard(true);
-    PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
+    PENDING_REFOCUS = session.page;
   }
 }
 
@@ -42219,15 +42222,16 @@ function keepLostDrafts() {
   }
 }
 
-// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to its line's control
-// (PENDING_REFOCUS).
-let PENDING_REFOCUS = null;
+// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to the reason control of the line of
+// page PENDING_REFOCUS (0: none owed) - never to one of its words, which the Enter of a person still typing would press.
+let PENDING_REFOCUS = 0;
 
 function refocusAfterLines() {
-  const owed = PENDING_REFOCUS;
-  if (!owed) return;
-  PENDING_REFOCUS = null;
-  const control = findMaybe(document, '#doc .pv[data-page="' + owed.page + '"] ' + owed.sel, HTMLElement);
+  const page = PENDING_REFOCUS;
+  if (!page) return;
+  PENDING_REFOCUS = 0;
+  const line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement),
+    control = line && reasonControl(line);
   if (control) control.focus({ preventScroll: true });
 }
 
