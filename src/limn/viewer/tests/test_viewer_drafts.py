@@ -16,6 +16,7 @@ DESK = {"viewport": {"width": 1440, "height": 900}}
 NO_SELECTION = "COMPOSE.current===null&&!COMPOSE.picking&&document.querySelector('#composer').hidden"
 # The note, whether the composer is open, and the titles of the messages standing.
 SCREEN = "() => [$('#note').value, !$('#composer').hidden, LINE.map(n => n.title)]"
+RESTORED = "작성 중이던 메모를 되살렸습니다"
 
 
 class TwoDocuments(BrowserBase):
@@ -53,7 +54,7 @@ class TwoDocuments(BrowserBase):
 
 
 class DraftsOfTwoDocuments(TwoDocuments):
-    """What a person wrote in one document is there when they come back to it."""
+    """What a person wrote in one document is there when they come back to it, and is said on that document alone."""
 
     def test_a_note_comes_back_in_a_browser_whose_storage_refuses_it(self):
         """With the tab's storage full or blocked the note is kept while the page is open: another document and back, and
@@ -92,3 +93,28 @@ class DraftsOfTwoDocuments(TwoDocuments):
         self.go(page, "rr")
         self.go(page, "ms")
         self.assertEqual(page.evaluate(SCREEN)[:2], ["처음부터 끝까지", True])
+
+    def test_the_message_about_a_restored_note_stays_with_its_document(self):
+        """'작성 중이던 메모를 되살렸습니다 [버리기]' is about the note on screen: it is gone on the next document, where
+        its button would discard nothing, and is said once when the first one is open again."""
+        page = self.open(0, **DESK)
+        self.write(page, "본문 메모")
+        self.go(page, "rr")
+        self.go(page, "ms")
+        self.assertEqual(page.evaluate(SCREEN), ["본문 메모", True, [RESTORED]])
+        self.go(page, "rr")
+        self.assertEqual(page.evaluate(SCREEN), ["", False, []])
+        self.go(page, "ms")
+        self.assertEqual(page.evaluate(SCREEN), ["본문 메모", True, [RESTORED]])
+
+    def test_the_message_about_a_restored_note_goes_with_the_note(self):
+        """Saved with the keyboard, the restored note is a pin: nothing is left for [버리기] to discard."""
+        page = self.open(0, **DESK)
+        self.write(page, "저장할 메모")
+        self.go(page, "rr")
+        self.go(page, "ms")
+        page.focus("#note")
+        page.keyboard.press("Control+Enter")
+        page.wait_for_function("!COMPOSE.saving&&" + NO_SELECTION, timeout=8000)
+        settle(page)
+        self.assertNotIn(RESTORED, page.evaluate(SCREEN)[2])

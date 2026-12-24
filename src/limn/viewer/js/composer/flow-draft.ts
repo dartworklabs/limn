@@ -7,7 +7,8 @@
 // discard's undo holds its own document's key. A draft the storage refuses (it is full, or the browser blocks it) is
 // kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does.
 import { DOC, KIND_NEW, META, COMPOSE } from '../app/state.ts';
-import { NOTICES } from '../platform/notices.ts';
+import { NOTICES, endTopic } from '../platform/notices.ts';
+import { NOTICE_TOPIC } from '../platform/tables.ts';
 import { ASSIGN_NEW } from './state-assignee.ts';
 import { $ } from '../platform/dom.ts';
 import { SUGGEST_DRAFT, suggestCopy } from './state-suggest.ts';
@@ -120,6 +121,7 @@ function syncDraft() {
     DRAFT.key = key;
     return;
   }
+  endTopic(NOTICE_TOPIC.DRAFT); // saved, discarded or emptied: its [버리기] has nothing left to discard
   const held = DRAFT.holds.get(DRAFT.key);
   if (held && NOTICES.has(held.note.n)) return;
   if (DRAFT.key) removeDraft(DRAFT.key);
@@ -176,6 +178,7 @@ function rememberRestoredDraft(key: string | null, value: string | null, current
 // document.
 function parkDraft() {
   syncDraft();
+  endTopic(NOTICE_TOPIC.DRAFT); // about the document left; said again when it is back
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
   DRAFT.ready = false;

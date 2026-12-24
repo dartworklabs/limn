@@ -775,8 +775,9 @@ const NOTICE_HOST = Object.freeze({
 const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
 // the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
 const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
-// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
-const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
+// what a message is about, so that it goes with it (endTopic): what a first-visit hint asks for - a selection, the panel
+// opened, a pin kept while cut off - and the restored draft on screen
+const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline', DRAFT: 'draft' });
 // the pin list's order (orderPins); index.html data-order
 const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
 // The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
@@ -2661,7 +2662,8 @@ function noticeClose(number) {
   endNotice(notice, false, true);
   back();
 }
-// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened).
+// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened),
+// the word of a restored draft with that draft (DRAFT).
 function endTopic(topic) {
   NOTICES.forEach((notice) => {
     if (notice.topic === topic) endNotice(notice, false, true);
@@ -29130,6 +29132,7 @@ function syncDraft() {
     DRAFT.key = key;
     return;
   }
+  endTopic(NOTICE_TOPIC.DRAFT); // saved, discarded or emptied: its [버리기] has nothing left to discard
   const held = DRAFT.holds.get(DRAFT.key);
   if (held && NOTICES.has(held.note.n)) return;
   if (DRAFT.key) removeDraft(DRAFT.key);
@@ -29186,6 +29189,7 @@ function rememberRestoredDraft(key, value, current) {
 // document.
 function parkDraft() {
   syncDraft();
+  endTopic(NOTICE_TOPIC.DRAFT); // about the document left; said again when it is back
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
   DRAFT.ready = false;
@@ -44523,9 +44527,9 @@ function openDraftDoc() {
   restoreDraft();
 }
 // Boot: brings back this tab's draft for the document on screen and says so on the status line with [버리기], until the
-// next press elsewhere. A full restore redraws the box and opens a collapsed panel or sheet (not remembered); a
-// note-only one leaves the note in the note field for the next pick. [버리기] is the usual discard (a full draft gets
-// its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
+// next press elsewhere or the draft's own end (NOTICE_TOPIC.DRAFT). A full restore redraws the box and opens a
+// collapsed panel or sheet (not remembered); a note-only one leaves the note in the note field for the next pick.
+// [버리기] is the usual discard (a full draft gets its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
 // reading the pins (a Markdown document is drawn before they come) is newer than the kept one and stays: only the kept
 // note comes into it, when its field is still empty, and the kept selection and suggested edit are dropped.
 function restoreDraft() {
@@ -44592,7 +44596,7 @@ function restoreDraft() {
         }
       },
     },
-    { life: NOTICE_LIFE.CLICK },
+    { life: NOTICE_LIFE.CLICK, topic: NOTICE_TOPIC.DRAFT },
   );
 }
 
