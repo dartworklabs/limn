@@ -68,6 +68,7 @@ BUILDS_KEEP = 200  # number of successful builds kept in builds.json (roughly 20
 SRC_TEX_EXTS = (".tex", ".bib", ".sty", ".cls", ".bst")
 SRC_FIG_EXTS = (".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg")
 TYPST_EXTS = (".typ", ".bib", ".json", ".xml", ".yaml", ".yml", ".toml", ".csv", ".txt", ".webp", ".gif") + SRC_FIG_EXTS
+TYPST_EXTS += (".csl", ".cbor", ".wasm", ".tmtheme", ".sublime-syntax")  # what cite, cbor, plugin and raw load
 SRC_MTIME_EXTS = SRC_TEX_EXTS + SRC_FIG_EXTS
 # Build artifact directories (in case the state directory is placed inside the manuscript) + directories the build rsync excludes.
 BUILD_OUTDIRS = ("build", "out") + BUILD_EXCLUDE_DIRS

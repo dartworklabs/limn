@@ -170,6 +170,15 @@ class Typst(Base):
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
+    def test_snapshot_holds_every_kind_of_file_a_typst_function_loads(self):
+        """A journal's citation style, the plugin of a package kept in the manuscript folder, binary data, a raw block's
+        theme and its syntax are files a source names; left out, the document that names one does not build."""
+        kinds = {"journal.csl", "plugin.wasm", "data.cbor", "raw.tmTheme", "raw.sublime-syntax"}
+        for name in kinds:
+            (self.src / name).write_text("x")
+        scan = engine._typst_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"} | kinds)
+
     def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
         """A figure unpacked from an archive with EUC-KR names is one no Typst source can name. The helper stops on such a
         name, so it is left out and the document still builds."""
