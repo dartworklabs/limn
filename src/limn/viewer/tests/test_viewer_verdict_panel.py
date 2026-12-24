@@ -3042,6 +3042,9 @@ class TallPanel(PanelBase):
         """The wheel over the panel scrolls it to its end before the pages move, and back up; the scroll keys on a control in
         it do the same (↓ inside, PageDown at its end moves the pages). The reading page and the popover stay."""
         page = self.writing()
+        # The save's undo chip leaves by itself after six seconds and shortens the panel: it goes before anything is measured.
+        page.evaluate("()=>NOTICES.forEach(n=>{if(n.place==='chip')endNotice(n,false);})")
+        page.wait_for_function("()=>!document.querySelector('#pv-panel .nt-chip')")
         page.evaluate("()=>{document.getElementById('pv-panel').scrollTop=0;}")
         start = self.still(page)
         box = page.evaluate(
