@@ -256,7 +256,7 @@ class LostHandle(LostGesture, FiveDocsBase):
                 page.context.close()
 
 
-# The panel: open or not, its width, and the edge the page keeps for it.
+# The panel: open or not, and its width.
 PANEL = "() => ({open: SIDE_OPEN, wide: Math.round($('#right').getBoundingClientRect().width)})"
 # The sheet: open or not, and where its top stands.
 SHEET = "() => ({open: SIDE_OPEN, top: Math.round($('#right').getBoundingClientRect().top)})"
@@ -301,3 +301,45 @@ class HandleByTouch(LostGesture):
         now = page.evaluate(PANEL)
         self.assertTrue(now["open"])
         self.assertAlmostEqual(now["wide"], began + 60, delta=1)
+
+    def test_a_cancelled_drag_folds_again_the_sheet_it_unfolded(self):
+        """The system takes the finger after it has pulled the folded sheet up: the sheet is folded, as it was."""
+        page = self.open_viewer(PHONE)
+        began = page.evaluate(SHEET)
+        self.assertFalse(began["open"])
+        touch = self.fingers(page)
+        x, y = self.middle(page, "#sheet-grip")
+        touch("touchStart", (x, y))
+        touch("touchMove", (x, y - 80))
+        touch("touchMove", (x, y - 240))
+        self.assertTrue(page.evaluate(SHEET)["open"])
+        touch("touchCancel")
+        settle(page)
+        self.assertEqual(page.evaluate(SHEET), began)
+
+    def test_a_cancelled_drag_gives_the_composer_its_height_back(self):
+        """A note is being written and the sheet stands high for it: a drag of its handle, or a pull of what it holds,
+        that the system takes leaves it that high."""
+        for held in ("#sheet-grip", "#c-loc"):
+            with self.subTest(held=held):
+                page = self.open_viewer(PHONE)
+                page.evaluate("setSelectMode(true)")
+                start = self.spot(page, 0.1, 0.05)
+                touch = self.fingers(page)
+                touch("touchStart", start)
+                touch("touchMove", self.spot(page, 0.5, 0.15))
+                touch("touchMove", self.spot(page, 0.8, 0.2))
+                touch("touchEnd")
+                page.wait_for_function("!!COMPOSE.current")
+                page.evaluate("setSide(true)")
+                settle(page)
+                began = page.evaluate(SHEET)
+                self.assertTrue(page.evaluate("document.body.classList.contains('sheet-up')"))
+                x, y = self.middle(page, held)
+                touch("touchStart", (x, y))
+                for step in range(1, 6):
+                    touch("touchMove", (x, y + 24 * step))
+                self.assertGreater(page.evaluate(SHEET)["top"], began["top"] + 60)
+                touch("touchCancel")
+                settle(page)
+                self.assertEqual(page.evaluate(SHEET), began)

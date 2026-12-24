@@ -17,7 +17,9 @@ import {
   applySideWidth,
   currentSideWidth,
   gripKey,
+  SHEET_KEPT,
   keepSheet,
+  setSheetKept,
   outlineBounds,
   sheetFraction,
   showOutlineWidth,
@@ -295,6 +297,24 @@ function settleSheet(shown: ReturnType<typeof shownSheetFraction>, deltaY: numbe
     setSide(false, true);
   } else setSheetFraction(outcome.f);
 }
+// How the sheet stands when a drag takes it: open or folded, whether a height set while composing keeps it from the
+// composing lift, and whether it is low for a pin's place (pin-room) - all of which the drag changes as it goes.
+interface SheetStand {
+  open: boolean;
+  kept: boolean;
+  room: boolean;
+}
+function sheetStand(): SheetStand {
+  return { open: SIDE_OPEN, kept: SHEET_KEPT, room: document.body.classList.contains('pin-room') };
+}
+// A cancelled drag puts the sheet back to how it stood.
+function putSheetBack(stood: SheetStand) {
+  setSheetKept(stood.kept);
+  if (SIDE_OPEN === stood.open) applySide();
+  else setSide(stood.open);
+  document.body.classList.toggle('pin-room', stood.room);
+  applySheet();
+}
 // The height a dragged sheet shows: never below 12% - or 30% while a draft is open, where it will stop anyway. A drag
 // ends the composing lift (keepSheet): from here the finger sets the height.
 function dragSheetTo(height: number) {
@@ -321,6 +341,7 @@ function dragSheetTo(height: number) {
     lazy: boolean;
     buttons: boolean;
     el: HTMLElement;
+    stood: SheetStand;
     pts: DragSample[];
   } | null = null;
   // grab = the drag owns the pointer (capture, cues); down = the handle grabs at once, the tool bar only once the move
@@ -347,6 +368,7 @@ function dragSheetTo(height: number) {
       lazy,
       buttons: namesButtons(event),
       el: lazy ? bar : grip,
+      stood: sheetStand(),
       pts: [[event.timeStamp, event.clientY]],
     };
     if (!lazy) {
@@ -387,7 +409,7 @@ function dragSheetTo(height: number) {
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
     if (cancelled) {
-      if (released.moved) applySheet();
+      if (released.moved) putSheetBack(released.stood);
       return;
     }
     if (!released.moved) {
@@ -494,7 +516,8 @@ function pullDown(
 // The phone sheet: pulling its content down at the top lowers the sheet (nested scroll hand-off); the release is
 // sheetRelease().
 (function () {
-  let startHeight = 0;
+  let startHeight = 0,
+    stood = sheetStand();
   pullDown(
     $('#right'),
     (event) => {
@@ -503,6 +526,7 @@ function pullDown(
     },
     () => {
       startHeight = $('#right').getBoundingClientRect().height;
+      stood = sheetStand();
       document.body.classList.add('resizing');
       hideTip();
       endPress();
@@ -511,7 +535,7 @@ function pullDown(
     (deltaY, speed) => {
       document.body.classList.remove('resizing');
       if (deltaY === null) {
-        applySheet();
+        putSheetBack(stood);
         return;
       }
       setSwallowClick(Date.now() + 400);
