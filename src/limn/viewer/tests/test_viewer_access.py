@@ -882,6 +882,28 @@ class AccessDialog(AccessScreenBase):
                     self.assertEqual([c for c in page.inner_text("#access") if "가" <= c <= "힣"], [])
 
 
+class AccessRoleKeys(AccessScreenBase):
+    """The role controls follow the keys of every radio group of the viewer (docs/handbook/viewer.md §컴포넌트)."""
+
+    MANAGED = True
+
+    def test_each_role_control_is_one_tab_stop(self):
+        """Tab reaches the chosen role alone, at the first draw and after an arrow key has chosen another."""
+        page = self.open_screen()
+        stops = """() => [...document.querySelectorAll('#access-body [role=radiogroup]')].map(group =>
+            [...group.querySelectorAll('[role=radio]')].filter(word => word.tabIndex === 0)
+            .map(word => word.getAttribute('aria-checked')).join())"""
+        self.assertEqual(set(page.evaluate(stops)), {"true"})
+        control = self.row("erin@example.com") + ' [data-act="access-pick"]'
+        page.focus(control + '[data-role="viewer"]')
+        page.keyboard.press("ArrowRight")
+        page.wait_for_selector(control + '[data-role="editor"][aria-checked="true"]')
+        self.assertEqual(set(page.evaluate(stops)), {"true"})
+        self.assertTrue(
+            page.evaluate("s => document.activeElement === document.querySelector(s)", control + '[data-role="editor"]')
+        )
+
+
 class AccessLayout(AccessScreenBase):
     """The screen at the device classes: nothing overflows or is clipped, and a row is as tall as the pointer needs."""
 

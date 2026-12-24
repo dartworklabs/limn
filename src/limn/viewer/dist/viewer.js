@@ -6105,13 +6105,15 @@ function drawShell(view) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
-/** Draws the screen from the last answer; nothing to draw before the first read. */
+/** Draws the screen from the last answer, each role control as one Tab stop; nothing to draw before the first read. */
 function drawAccess() {
   const view = ACCESS;
   if (!view) return;
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
-  if (body) setHtml(body, screenBody(view));
+  if (!body) return;
+  setHtml(body, screenBody(view));
+  findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 
 // ------------------------------------------------ Access management: keeping Tab inside the open dialog
