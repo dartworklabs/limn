@@ -378,7 +378,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     numbered = tex_lines(found) if built is None else built
     ranged = dict(enumerate(numbered[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
     if sy and len(ranged) > 1 and leaves_paragraph(ranged.values()):
-        held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
+        held = _held(ctx, pdf, page, request, turned)
         named = source.named_lines(pdf, page, answers, sy[0], dict(enumerate(numbered, 1)), held, (sy[1], sy[2]))
         sy = (sy[0], *reaching(sy[1], sy[2], named))
     lines, mtime = found.snapshot()
@@ -430,6 +430,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         placed = _placed_elsewhere(D, placed, found.path, rtext, request, publication, ctx, answers, turned) or placed
     if placed is None:
         return NoSourceHere()
+    if sy is not None and command is None and placed.file.path == found.path:
+        # In the lines of the file as it is now, as the answer is.
+        apart = source.lines_apart(
+            pdf, page, answers, sy[0], (sy[1], sy[2]), partial(_held, ctx, pdf, page, request, turned)
+        )
+        if built is not None:
+            carried_apart = (carry_range(built, lines, number, number) for number in apart)
+            apart = [place.lo for place in carried_apart if place is not None]
+        placed = _beside_far(placed, apart)
     ctx.counted.put(str(placed.file), placed.mtime, placed.lines)
     traced = placed.traced
     return Picked(
@@ -482,6 +491,24 @@ class _Placed:
         ]
         covered = sum(1 for px, py in points if any(x <= px <= x + w and y <= py <= y + h for x, y, w, h in here))
         return covered / len(points)
+
+
+def _held(
+    ctx: PickContext, pdf: Path, page: int, request: Selection, turned: TurnedPage | None
+) -> Sequence[source.PageWord]:
+    """The words request's box holds on the page (source.held_words)."""
+    return source.held_words(ctx.words.read(pdf, page), *request.box, turned)
+
+
+def _beside_far(here: _Placed, apart: Sequence[int]) -> _Placed:
+    """here, the answer in SyncTeX's file, with the first of the far lines the box prints too (apart, of the file as it is
+    now) that the answer does not hold as its split: a box over both columns of a page is on two places, and the answer
+    is one of them. An answer that carries a warning already keeps it."""
+    traced = here.traced
+    other = next((line for line in apart if not traced.lo <= line <= traced.hi), None)
+    if other is None or traced.weak or traced.split is not None:
+        return here
+    return replace(here, traced=replace(traced, split=(traced.raw_lo, other)))
 
 
 def _placed(

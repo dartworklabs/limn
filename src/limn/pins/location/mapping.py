@@ -2237,7 +2237,8 @@ class Traced:
     names the winner's and the loser's first lines when both paths scored within SPLIT_MARGIN and the loser's line lies
     outside the chosen range - the two paths point at different places. When the text path won and no such loser is
     named, split names the text answer's first line and another place outside the chosen range that holds the drag's
-    words about as well (text_rival): the words point at two places. by_macro says that part of score is the text of
+    words about as well (text_rival): the words point at two places. The caller, which knows the page, names
+    a far place the box prints as well (resolve._beside_far). by_macro says that part of score is the text of
     macros the range calls (MacroCalls), which prints alike wherever they are called (stands_beside)."""
 
     via: Via

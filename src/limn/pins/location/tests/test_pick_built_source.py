@@ -70,6 +70,21 @@ SHORT_THEN_LONG = "\n".join(
         "",
     )
 )
+# A page of two columns whose paragraphs stand far apart in the source.
+APART = "\n".join(
+    (
+        "\\documentclass[twocolumn]{article}",
+        "\\begin{document}",
+        "Leftmost words open the first column of this page.",
+        "",
+        "The heated floor of the north wing is old, and nobody walks on it before noon.",
+        *["% a note to the authors"] * 40,
+        "\\newpage",
+        "Rightmost words open the second column of this page.",
+        "\\end{document}",
+        "",
+    )
+)
 # Environments whose last paragraph or item ends in a printed line of one word, after others that the word is not in.
 ONE_WORD_BEFORE_END = r"""\documentclass{article}
 \newtheorem{lemma}{Lemma}
@@ -485,6 +500,30 @@ class RealBuild(Base):
                     answer = pick({"page": 1, **box, "pdf_build": build.name})
                     self.assertNotIn("error", answer)
                     self.assertEqual((answer["lo"] - added, answer["hi"] - added), lines)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_box_over_both_columns_names_the_one_left_out(self):
+        """The first lines of the two columns of APART stand far apart in the source, and an answer is one range: a box
+        over both warns with the first line of the column left out beside the answer's, also when the file was edited
+        since the build. A box on one column warns of nothing."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(APART, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        first, last = (next(w for w in printed if w.text == text) for text in ("Leftmost", "Rightmost"))
+        lines = APART.splitlines()
+        left, right = (next(k for k, line in enumerate(lines, 1) if line.startswith(w.text)) for w in (first, last))
+        split = location_http.PICK_WARNINGS["split"]
+        for added in (0, 1):
+            self.main.write_text("% added\n" * added + APART, encoding="utf-8")
+            here, there = left + added, right + added
+            for word, warnings in ((first, {split % (here, there), split % (there, here)}), (last, {""})):
+                with self.subTest(word=word.text, added=added):
+                    box = {"x0": word.left - 1, "y0": word.top - 1, "x1": last.right + 1, "y1": word.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertIn(answer["warn"], warnings, (answer["lo"], answer["hi"]))
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_the_one_word_before_an_end_line_is_answered_with_its_paragraph(self):

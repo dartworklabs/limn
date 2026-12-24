@@ -18,6 +18,7 @@ from limn.pins.location.mapping import (
     ENV_BOX_LIMIT,
     ENV_TOK_RE,
     FORWARD_LINES_MAX,
+    LINE_GAP,
     TOKEN_RE,
     Box,
     BuiltRange,
@@ -777,6 +778,27 @@ def named_lines(
     near = lines if ranged is None else {n: lines[n] for n in range(ranged[0], ranged[1] + 1) if n in lines}
     into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(near), edges)
     return {line for file, line in told.values() if file == name} | into
+
+
+def lines_apart(
+    pdf: Path,
+    page: int,
+    answers: PointAnswers,
+    name: str,
+    ranged: tuple[int, int],
+    held: Callable[[], Sequence[PageWord]],
+) -> list[int]:
+    """The lines of the input file name, in order, that a box's points name in its print far from ranged, the first and
+    last line of its range: farther than LINE_GAP, the other column of the page or a float's text. A point in white
+    space tells nothing, and neither does the line of the page's blank places (named_lines). held reads the words the box
+    holds; it is asked, and SyncTeX for the blank places, only when a point is so far off."""
+    first, last = ranged[0] - LINE_GAP, ranged[1] + LINE_GAP
+    far = {at: hit for at, hit in answers.items() if hit and hit[0] == name and not first <= hit[1] <= last}
+    if not far:
+        return []
+    words = held()
+    told = {hit for at, hit in far.items() if _in_print(*at, words)}
+    return sorted(line for _, line in told - {synctex_edit(pdf, page, 0.0, 0.0)}) if told else []
 
 
 def _level(words: Sequence[PageWord], beside: PageWord) -> list[PageWord]:
