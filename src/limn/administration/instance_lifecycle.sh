@@ -228,10 +228,11 @@ cmd_add() {
     snapshot_ports
     [[ -e "$(conf_of "$n")" || -e "$(src_of "$n")" ]] \
         && die "'$n' config already exists — to turn it back on use limn start $n, to recreate it, remove first"
-    local o
+    local o state_c
+    state_c=$(awaiting_path "$state") || die "could not enter the state dir: $state"
     for o in $(instances); do
         load "$o" || continue
-        [[ "$C_STATE_DIR" != "$state" ]] || die "state dir collides with '$o': $state"
+        [[ "$(awaiting_path "$C_STATE_DIR")" != "$state_c" ]] || die "state dir collides with '$o': $state"
         [[ "$C_MANUSCRIPT" != "$manuscript" ]] || warn "'$o' also points at the same manuscript dir — builds happen in separate state dirs, but --git-pull may collide"
     done
 

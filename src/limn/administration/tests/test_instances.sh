@@ -304,6 +304,17 @@ chk "another instance's port is rejected even if given explicitly" "! '$PV' add 
 chk "a port already used by serve is rejected even if given explicitly" "! '$PV' add paper-c --manuscript '$ms' --port 18110 --ts-port 18006 --no-start >/dev/null 2>&1"
 chk "rejects when the state dir collides" "! '$PV' add paper-c --manuscript '$ms' --state-dir '$T/data/paper-a' --no-start >/dev/null 2>&1"
 
+mkdir -p "$T/st/deep"
+ln -s "$T/st" "$T/st-link"
+"$PV" add st-t --manuscript "$ms" --state-dir "$T/st" --port 19150 --ts-port 19050 --no-start > /dev/null 2>&1
+for dir in "$T/st" "$T/st/" "$T/st/deep/.." "$T/st-link"; do
+    out=$("$PV" add st-u --manuscript "$ms" --state-dir "$dir" --port 19151 --ts-port 19051 --no-start 2>&1)
+    rc=$?
+    chk "another instance's state dir is refused, written as ${dir#"$T/"}" "[[ $rc -eq 1 ]] && grep -q \"state dir collides with 'st-t'\" <<< \"\$out\""
+    "$PV" remove st-u > /dev/null 2>&1
+done
+"$PV" remove st-t > /dev/null 2>&1
+
 echo "── 3. run: arguments from the config ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-a 2> "$T/run.err")
 chk "run execs the packaged server with the interpreter that runs limn" "[[ \$(sed -n 1p <<< \"\$argv\") == '$PY' && \$(sed -n 2p <<< \"\$argv\") == '$ROOT/src/limn/server.py' ]]"
