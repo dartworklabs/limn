@@ -834,11 +834,12 @@ entry()
                 self.assertEqual(read.stdout, "limn_abc\n", shown)
 
     def test_start_stops_waiting_at_a_401(self):
-        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at once instead of waiting out LIMN_WAIT."""
+        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at the 401 instead of waiting out LIMN_WAIT, which asks the
+        server once for each of its seconds. The questions are counted: how long the command takes is the machine's load."""
         self.serve(loopback_agent=False)
-        t0 = time.monotonic()
         r = self.limn("start", "paper", "--no-serve")
-        self.assertLess(time.monotonic() - t0, 15)
+        asked = self.curl_log.read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(asked), int(self.box.env["LIMN_WAIT"]), asked)
         self.assertIn("answers 401", r.stderr)
         self.assertIn("limn token create paper --save", r.stderr)
         self.assertEqual(self.limn("token", "create", "paper", "--save").returncode, 0)

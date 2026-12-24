@@ -683,12 +683,14 @@ class ManuscriptRevisions(Base):
             revision_execution.revision_sandbox(self.repo, Path("."), "sh", [])
 
     def test_revision_exec_bounds_output_and_time(self):
+        """A command that never stops writing ends at the output limit, one that never writes at the time limit. Neither can
+        end any other way: the time limit of the first stands far off, so how long its program takes to start says nothing."""
         self.assertEqual(
-            revisions.revision_exec(["python3", "-c", "print('x' * 10000)"], self.repo, 2, 100),
+            revisions.revision_exec(["sh", "-c", "while :; do echo xxxxxxxxxx; done"], self.repo, 600, 100),
             revisions.StepFailed("size"),
         )
         self.assertEqual(
-            revisions.revision_exec(["python3", "-c", "import time; time.sleep(20)"], self.repo, 0.1),
+            revisions.revision_exec(["sh", "-c", "while :; do sleep 20; done"], self.repo, 0.1),
             revisions.StepFailed("timeout"),
         )
 
