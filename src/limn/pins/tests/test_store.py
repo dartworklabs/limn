@@ -301,6 +301,26 @@ class CorruptLineTest(StoreBase):
         )
         self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), '{"id": 1}\n')
 
+    def test_a_line_with_bytes_that_are_not_utf8_keeps_its_pin_and_its_original_bytes(self):
+        """A file saved once in another encoding (CP949, Latin-1) still lists its pins, with U+FFFD for the bytes no
+        text can be read from; those lines are numbered as damaged, so the first write backs up the original bytes
+        of the live file and of the Trash instead of replacing them for good."""
+        good, other = '{"id": 1, "note": "메모"}\n'.encode(), '{"id": 2, "note": "메모"}\n'.encode("cp949")
+        self.store.files.pins_jsonl.write_bytes(good + other)
+        self.store.files.dropped.write_bytes(other + good)
+        rows, bad = self.read()
+        self.assertEqual(([r["id"] for r in rows], bad), ([1, 2], [2]))
+        self.assertEqual(rows[0]["note"], "메모")
+        self.assertIn("\ufffd", rows[1]["note"])
+        dropped, trash_bad = self.store.read_dropped()
+        self.assertEqual((len(dropped), trash_bad), (2, [1]))
+        with mock.patch("time.strftime", return_value="20260926-100000"):
+            self.store.transact(self.add(4))
+            self.store.write_dropped(dropped, trash_bad)
+        self.assertEqual((self.state / "pins.jsonl.corrupt-20260926-100000.bak").read_bytes(), good + other)
+        self.assertEqual((self.state / "pins.dropped.jsonl.corrupt-20260926-100000.bak").read_bytes(), other + good)
+        self.assertEqual(self.read()[1], [])
+
     def test_missing_file_reads_empty(self):
         """No pins.jsonl yet is an empty store, not an error."""
         self.assertEqual(self.read(), ([], []))

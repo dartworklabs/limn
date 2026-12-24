@@ -90,6 +90,14 @@ def dump_jsonl(rows: Iterable[Row]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
 
 
+def line_text(line: bytes) -> tuple[str, bool]:
+    """(the text of one stored line, whether its bytes are UTF-8). Each stretch of bytes that is not reads as U+FFFD."""
+    try:
+        return line.decode("utf-8"), True
+    except UnicodeDecodeError:
+        return line.decode("utf-8", errors="replace"), False
+
+
 def line_value(text: str, parse: Callable[[object], Parsed | Broken]) -> tuple[Parsed | Broken, bool]:
     """(what one non-blank line of a pin file parses to, whether that is a function of the line's text alone).
 
@@ -221,12 +229,14 @@ class PinReader:
         parse: Callable[[object], Parsed | Broken],
         kept: KeptLines[Parsed | Broken] | None = None,
     ) -> tuple[list[Parsed], list[int]]:
-        """(what each readable line of a JSONL file parses to, broken line numbers); a missing file is ([], []). Takes
+        """(what each readable line of a JSONL file parses to, damaged line numbers); a missing file is ([], []). Takes
         no lock.
 
         Lines end at LF only, as dump_jsonl writes them. A line that is not JSON, or that parse calls Broken, is
         skipped with a warning on stderr and its number returned - one bad record must not turn every request into a
-        500. Blank lines are ignored.
+        500. A line holding bytes that are not UTF-8 is read with U+FFFD in their place, so its pin stays, but it is
+        numbered too: a rewrite would lose those bytes, and a caller that rewrites keeps the original file when lines
+        are numbered. Blank lines are ignored.
 
         With kept, a line whose text was in the last read through it is answered with the value kept for it instead
         of being parsed (KeptLines.values), and what is kept becomes this read's lines - none for a missing file.
@@ -238,21 +248,21 @@ class PinReader:
             return line_value(line, parse)
 
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            stored = path.read_bytes().split(b"\n")
         except FileNotFoundError:
             if kept is not None:
                 kept.values((), fresh)
             return [], []
-        numbered = [(i, t) for i, t in enumerate(text.split("\n"), 1) if t.strip()]
-        texts = [t for _, t in numbered]
+        numbered = [(i, *line_text(line)) for i, line in enumerate(stored, 1) if line.strip()]
+        texts = [text for _, text, _ in numbered]
         values = [fresh(t)[0] for t in texts] if kept is None else kept.values(texts, fresh)
         out: list[Parsed] = []
         bad = []
-        for (i, _), parsed in zip(numbered, values, strict=True):
-            if isinstance(parsed, Broken):
+        for (i, _, intact), parsed in zip(numbered, values, strict=True):
+            if isinstance(parsed, Broken) or not intact:
                 bad.append(i)
-                continue
-            out.append(parsed)
+            if not isinstance(parsed, Broken):
+                out.append(parsed)
         if bad:
             diagnostics.emit(
                 "damaged pin file:" + str(path),
