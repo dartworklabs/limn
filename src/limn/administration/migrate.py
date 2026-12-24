@@ -152,7 +152,23 @@ def without_state(vals: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in vals.items() if k != "STATE_DIR"}
 
 
-def _args(argv: Sequence[str] | None) -> argparse.Namespace:
+class MigrateOptions(argparse.Namespace):
+    """The options of `limn migrate` as argparse fills them in."""
+
+    def __init__(self) -> None:
+        """What holds without an argument: every instance, and the folders this environment names."""
+        super().__init__()
+        cfg, data = xdg("XDG_CONFIG_HOME", ".config"), xdg("XDG_DATA_HOME", ".local/share")
+        self.names: list[str] = []
+        self.dry_run: bool = False
+        self.move_state: bool = False
+        self.old_config_dir: Path = cfg / OLD
+        self.config_dir: Path = Path(os.environ.get("LIMN_CONFIG_DIR") or cfg / NEW)
+        self.old_data_root: Path = data / OLD
+        self.data_root: Path = Path(os.environ.get("LIMN_DATA_ROOT") or data / NEW)
+
+
+def _args(argv: Sequence[str] | None) -> MigrateOptions:
     """Parse the migration's names, roots, and dry-run or state-move options."""
     ap = argparse.ArgumentParser(
         prog="limn migrate",
@@ -166,12 +182,11 @@ def _args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="move state dirs under the old data root to the new one (units must be stopped)",
     )
-    cfg, data = xdg("XDG_CONFIG_HOME", ".config"), xdg("XDG_DATA_HOME", ".local/share")
-    ap.add_argument("--old-config-dir", type=Path, default=cfg / OLD)
-    ap.add_argument("--config-dir", type=Path, default=Path(os.environ.get("LIMN_CONFIG_DIR") or cfg / NEW))
-    ap.add_argument("--old-data-root", type=Path, default=data / OLD)
-    ap.add_argument("--data-root", type=Path, default=Path(os.environ.get("LIMN_DATA_ROOT") or data / NEW))
-    return ap.parse_args(argv)
+    ap.add_argument("--old-config-dir", type=Path)
+    ap.add_argument("--config-dir", type=Path)
+    ap.add_argument("--old-data-root", type=Path)
+    ap.add_argument("--data-root", type=Path)
+    return ap.parse_args(argv, MigrateOptions())
 
 
 def _write_config(dst: Path, text: str) -> None:
@@ -250,7 +265,7 @@ def _move_state(source: Path, target: Path, dst: Path) -> int:
     return 0
 
 
-def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: Path, state: str) -> int:
+def _migrate_state(a: MigrateOptions, name: str, old: dict[str, str], dst: Path, state: str) -> int:
     """Report or move one state directory; return one problem when a requested move is blocked, when an earlier one was
     stopped between the folder and the config that names it - a requested move then finishes it - or when there is a folder
     in both places."""
@@ -258,7 +273,6 @@ def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: P
     if not under(sp, a.old_data_root):
         print("  state dir   %s — kept as is (pins and build history continue)" % sp)
         return 0
-    target: Path
     target = a.data_root / name
     halfway = not sp.exists() and target.is_dir()
     if sp.exists() and target.exists() and not sp.samefile(target):
@@ -300,9 +314,8 @@ def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: P
     return 0
 
 
-def _migrate_one(a: argparse.Namespace, name: str, claimed: set[Path]) -> tuple[int, bool]:
+def _migrate_one(a: MigrateOptions, name: str, claimed: set[Path]) -> tuple[int, bool]:
     """Report and migrate one instance; return its problem count and whether to show its switch commands."""
-    src: Path
     src = a.old_config_dir / ("%s.env" % name)
     dst = a.config_dir / ("%s.env" % name)
     text = config_text(src)
