@@ -450,7 +450,15 @@ class SearchLogic(unittest.TestCase):
         """What a page of these PDF.js items gives: the text of each piece it holds to be a line's number in the margin,
         and for each query its hits, each as the text of the pieces it lies on, in the order the search steps through."""
         js = (
-            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER", "SLANT_MAX")
+            consts(
+                "SEARCH_BREAK",
+                "SEARCH_CJK",
+                "SEARCH_EDGE_POINTS",
+                "SEARCH_GUTTER",
+                "SEARCH_NUMBER",
+                "SEARCH_PITCH",
+                "SLANT_MAX",
+            )
             + "\n"
             + fns(
                 "searchFold",
@@ -460,6 +468,7 @@ class SearchLogic(unittest.TestCase):
                 "searchBlocks",
                 "searchGutter",
                 "searchEdges",
+                "searchWide",
                 "searchJoin",
                 "searchFlow",
                 "searchPattern",
@@ -576,13 +585,14 @@ class SearchLogic(unittest.TestCase):
             )
             segs.append({"text": text, "plain": plain, "box": {"x0": x0, "x1": x1, "y": y, "size": size, "ang": 0}})
         js = (
-            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_PITCH")
             + "\n"
             + fns(
                 "searchFold",
                 "searchBlocks",
                 "searchGutter",
                 "searchEdges",
+                "searchWide",
                 "searchJoin",
                 "searchFlow",
                 "searchPattern",
@@ -601,8 +611,9 @@ class SearchLogic(unittest.TestCase):
         return dict(zip(queries, [len(h) for h in self.found(lines, queries)], strict=True))
 
     def test_pdf_rounding_at_indent_limits(self):
-        """The PDF can round an em down or a list indent up. A genuinely different indent still breaks the match."""
-        for indent, expected in [(9.94, 0), (9.96, 1), (24.91, 1), (24.93, 0)]:
+        """The PDF can round an indent at either limit, 0.9 and 2.5 font sizes. A genuinely different indent still breaks
+        the match."""
+        for indent, expected in [(8.94, 0), (8.96, 1), (24.91, 1), (24.93, 0)]:
             with self.subTest(indent=indent):
                 lines = [
                     ("first", 306.604 + indent, 557.659, 714.642, 9.9626),
@@ -694,6 +705,93 @@ class SearchLogic(unittest.TestCase):
         for name, (lines, want) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.counts(lines, ["one beta"])["one beta"], want)
+
+    def test_a_bullet_items_first_line_runs_on_into_its_second(self):
+        """An itemize list stands in a block of its own, whose left edge is its bullets: an item's wrapped lines start a
+        bullet and a \\labelsep further in, which is 1 font size at 10pt, 0.999 at 11pt and 0.975 at 12pt - as measured in
+        what pdfLaTeX sets. A phrase runs from an item's first line into its second at every size, and still not from a
+        full last line into a line that starts half a font size in."""
+        for size, hang in ((9.963, 9.963), (10.909, 10.9), (11.955, 11.66)):
+            pitch = 1.2 * size
+            lines = [
+                ("- the gauge is", 72, 500, 700, size),
+                ("read twice a", 72 + hang, 500, 700 - pitch, size),
+                ("day", 72 + hang, 120, 700 - 2 * pitch, size),
+            ]
+            with self.subTest(size=size):
+                self.assertEqual(self.counts(lines, ["is read", "a day"]), {"is read": 1, "a day": 1})
+        off = [("alpha one", 72, 500, 700), ("beta", 78, 300, 686)]
+        self.assertEqual(self.counts(off, ["one beta"]), {"one beta": 0})
+
+    def test_a_paragraph_set_wide_is_read_on_over_its_line_ends(self):
+        """A review copy at double spacing, or a Hangul report at 160%, sets every line of a paragraph as far apart as
+        other pages set a heading from its text. Two pairs of full lines at one pitch show that the column is set so, and
+        then a phrase runs over each line's end: from an indented first line, into a short last one, and in a list item
+        whose first line stands out to the left, further in on the page than the pairs that show the pitch."""
+        for pitch in (18.6, 24, 34):
+            lines = [
+                ("first line runs", 87, 500, 700),
+                ("on to the second", 72, 500, 700 - pitch),
+                ("and the third one", 72, 500, 700 - 2 * pitch),
+                ("where the fourth", 72, 500, 700 - 3 * pitch),
+                ("ends", 72, 100, 700 - 4 * pitch),
+                ("- an item whose", 100, 500, 400),
+                ("text hangs", 112, 200, 400 - pitch),
+            ]
+            queries = ["runs on", "second and", "one where", "fourth ends", "whose text"]
+            with self.subTest(pitch=pitch):
+                self.assertEqual(self.counts(lines, queries), dict.fromkeys(queries, 1))
+
+    def test_lines_far_apart_are_not_joined_unless_the_page_shows_their_pitch(self):
+        """Each pair below stands 2 font sizes apart, on a page whose paragraph is set at that pitch, and is not joined
+        for one thing: the first line ends short of the paragraph's right edge, as a heading and a list's items do, though
+        it is the longest of its list; the next one starts further in than a list's margin, or runs on past the edge into
+        the next column; or it stands at a pitch of its own. Nor does a page join them that shows the pitch only once, only
+        in labels a few letters long, only between lines that do not start and end together or are not of one size, or at
+        more than three font sizes."""
+        shown = [("full line %d" % n, 72, 500, 700 - 24 * n) for n in range(3)]
+        cases = {
+            "control": (shown, ("alpha one", 72, 500, 400), ("beta", 72, 300, 376), 1),
+            "a heading": (shown, ("alpha one", 72, 300, 400), ("beta", 72, 500, 376), 0),
+            "the longest item of a list": (shown, ("alpha one", 72, 200, 400), ("beta", 72, 180, 376), 0),
+            "a centred line": (shown, ("alpha one", 72, 500, 400), ("beta", 200, 370, 376), 0),
+            "a line across the columns": (shown, ("alpha one", 72, 500, 400), ("beta", 72, 560, 376), 0),
+            "a pitch of its own": (shown, ("alpha one", 72, 500, 400), ("beta", 72, 300, 375.5), 0),
+            "shown once": (shown[1:], ("alpha one", 72, 500, 400), ("beta", 72, 300, 376), 0),
+            "shown by labels": (
+                [("label", 440, 500, 700 - 24 * n) for n in range(3)],
+                ("alpha one", 72, 500, 400),
+                ("beta", 72, 300, 376),
+                0,
+            ),
+            "shown by lines that end apart": (
+                [("a line", 72, 500 - 20 * (n % 2), 700 - 24 * n) for n in range(5)],
+                ("alpha one", 72, 500, 400),
+                ("beta", 72, 300, 376),
+                0,
+            ),
+            "shown by lines that start apart": (
+                [("a line", 72 + 20 * (n % 2), 500, 700 - 24 * n) for n in range(4)],
+                ("alpha one", 72, 500, 400),
+                ("beta", 72, 300, 376),
+                0,
+            ),
+            "shown by lines of two sizes": (
+                [("a line", 72, 500, 700 - 24 * n, 12 - 3 * (n % 2)) for n in range(4)],
+                ("alpha one", 72, 500, 400),
+                ("beta", 72, 300, 376),
+                0,
+            ),
+            "too far apart": (
+                [("full line", 72, 500, 700 - 37 * n) for n in range(3)],
+                ("alpha one", 72, 500, 400),
+                ("beta", 72, 300, 363),
+                0,
+            ),
+        }
+        for name, (page, first, second, want) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.counts([*page, first, second], ["one beta"]), {"one beta": want})
 
     def test_a_line_reaching_into_a_column_leaves_that_columns_joins_alone(self):
         """A two-column page - the left column x 72-290, the right x 322-540, every line full and 15pt apart - with
@@ -827,9 +925,9 @@ class SearchLogic(unittest.TestCase):
         """The search reads every page, two scatter plots side by side too, one of 130000 labels and one of 65000, no two
         of them at the same place across the page: every label comes into the page's text."""
         js = (
-            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_PITCH")
             + "\n"
-            + fns("searchBlocks", "searchGutter", "searchEdges", "searchJoin", "searchFlow")
+            + fns("searchBlocks", "searchGutter", "searchEdges", "searchWide", "searchJoin", "searchFlow")
             + """
         const label = i => {
           const x0 = (i % 3 === 2 ? 230 : 0) + (i % 199) + i * 1e-6;
@@ -1064,7 +1162,13 @@ def corpus_answers(test, case):
             "worker": json.dumps(str(vendor / "pdf.worker.min.mjs")),
             "pdf": json.dumps(str(pdf)),
             "fns": consts(
-                "SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER", "SLANT_MAX"
+                "SEARCH_BREAK",
+                "SEARCH_CJK",
+                "SEARCH_EDGE_POINTS",
+                "SEARCH_GUTTER",
+                "SEARCH_NUMBER",
+                "SEARCH_PITCH",
+                "SLANT_MAX",
             )
             + "\n"
             + fns(
@@ -1075,6 +1179,7 @@ def corpus_answers(test, case):
                 "searchBlocks",
                 "searchGutter",
                 "searchEdges",
+                "searchWide",
                 "searchJoin",
                 "searchFlow",
                 "searchPattern",

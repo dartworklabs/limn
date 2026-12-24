@@ -83,6 +83,7 @@ def glyphs():
                 "SEARCH_EDGE_POINTS",
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
+                "SEARCH_PITCH",
                 "SLANT_MAX",
             ),
         ),
