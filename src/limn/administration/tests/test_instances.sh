@@ -480,6 +480,9 @@ mkdir -p "$T/notailscaled"
 printf '#!/bin/sh\necho "failed to connect to local tailscaled" >&2\nexit 1\n' > "$T/notailscaled/tailscale"
 chmod +x "$T/notailscaled/tailscale"
 "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+chk "status says that no tailnet entry leads to the instance" "'$PV' status off-t | has -F '(serve: none)'"
+chk "...but not when tailscale does not answer, or not in time" \
+    "PATH='$T/notailscaled:$PATH' '$PV' status off-t 2>/dev/null | has -F '(serve: unknown, tailscale does not answer)' && STUB_TS_HANG=1 ends_in 25 '$PV' status off-t 2>/dev/null | has -F '(serve: unknown'"
 out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
 rc=$?
 chk "remove warns that the tailnet entry may still be there when tailscale does not answer" \

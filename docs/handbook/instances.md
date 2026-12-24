@@ -38,7 +38,7 @@
 | `limn update [--ref <tag\|branch>] [--from <설치 원본>] [--dry-run] [--force] [--no-restart]` | `limn`을 다시 설치하고 켜져 있던 인스턴스를 재시작한다. 재시작이나 준비 확인이 실패한 인스턴스가 있으면 3으로 끝난다. 아래 '업데이트와 되돌리기' 절, `limn update --help` |
 | `limn auto-update enable` · `disable` · `check` · `status` | 현재 계정의 자동 업데이트를 켜고 끈다. 설치 없이 후보를 확인하거나 예약과 최근 결과를 본다. |
 | `limn list` (`ls`) | 인스턴스 표. 이름, 이름표, 로컬 포트, 테일넷 포트, 상태, 열린 핀 수, 문서 수, 원고 폴더를 보여 준다 |
-| `limn status [<이름>]` | 상세 상태. 유닛 상태·enable 여부·PID, 로컬 주소 응답 코드, 테일넷 주소와 serve 항목, 문서 목록, 상태 폴더와 열린 핀 수, 문서마다 어느 인스턴스가 맡는지(`claims`), 설정 파일, 로그 위치를 보여 준다 |
+| `limn status [<이름>]` | 상세 상태. 유닛 상태·enable 여부·PID, 로컬 주소 응답 코드, 테일넷 주소와 serve 항목(tailscale이 답하지 않으면 `unknown`), 문서 목록, 상태 폴더와 열린 핀 수, 문서마다 어느 인스턴스가 맡는지(`claims`), 설정 파일, 로그 위치를 보여 준다 |
 | `limn url [<이름>]` | 테일넷 주소 |
 | `limn snippet <이름>` | 그 논문 저장소의 AGENTS.md에 붙일 조각과, 저장소의 `.limn/claims.json`에 커밋할 이 인스턴스의 담당 항목을 출력한다(출력만) |
 | `limn tailnet-setup` | 관리자가 `limn-tailnet`을 설치할 명령을 출력한다(출력만). 설치하면 허용한 그룹의 계정이 자기 서버를 테일넷에 연다. 아래 '운영자가 아닌 계정의 테일넷 공개' 절 |

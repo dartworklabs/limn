@@ -477,7 +477,7 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
 
 # ts_map [<seconds>] — tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1> <uid or ->". The
 # uid is the account limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py). With <seconds>, no lines
-# when tailscale takes longer to answer.
+# when tailscale takes longer to answer. Fails when it does not answer.
 ts_map() {
     command -v tailscale > /dev/null 2>&1 || return 0
     ${1:+with_timeout "$1"} tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
@@ -504,6 +504,16 @@ for port in (d.get("TCP") or {}):
 '
 }
 ts_proxy_of() { ts_map "${2:-}" | awk -v p="$1" '$1 == p { print $2; exit }'; } # ts_proxy_of <tailnet port> [<seconds>]
+# serve_state <tailnet port> — where the port leads: its target, none, or that tailscale does not say, for people. Printed.
+serve_state() {
+    local map to
+    if map=$(ts_map "$TS_QUERY_S"); then
+        to=$(awk -v p="$1" '$1 == p { print $2; exit }' <<< "$map")
+        printf '%s' "${to:-none}"
+    else
+        printf 'unknown, tailscale does not answer'
+    fi
+}
 # ts_other_account_to <local port> [<seconds>] — the uid of another account for which an entry leads to that local port, or
 # nothing, also when tailscale takes longer than <seconds> to answer.
 ts_other_account_to() {

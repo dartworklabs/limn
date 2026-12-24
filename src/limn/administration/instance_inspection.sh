@@ -51,7 +51,7 @@ cmd_status() {
             unusable) say "  token file   $f (not usable, see the warning)" ;;
             *) say "  token file   none — agents here use a token file once the owner runs: limn token create $n --save" ;;
         esac
-        say "  tailnet      $(url_of "$C_TS_PORT")  (serve: $(ts_proxy_of "$C_TS_PORT" | grep . || echo none))"
+        say "  tailnet      $(url_of "$C_TS_PORT")  (serve: $(serve_state "$C_TS_PORT"))"
         if [[ -n "$C_DOCS" ]]; then
             say "  manuscript   $C_MANUSCRIPT"
             say "  docs         $(doc_count "$C_DOCS"): $(doc_keys "$C_DOCS")"
