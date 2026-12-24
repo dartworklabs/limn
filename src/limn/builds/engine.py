@@ -47,7 +47,7 @@ from limn.builds.artifacts import (
 from limn.platform import synctex
 from limn.platform.files import atomic_write, in_folder, state_in_source
 from limn.platform.git import run_git
-from limn.platform.pdf import page_report, special_pages
+from limn.platform.pdf import Box, page_report, special_pages
 from limn.platform.process import end_group
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
@@ -868,11 +868,74 @@ def restate_publication(doc: Manuscript, shown: StartupPages) -> None:
         if doc.view_only or doc.uses_typst:
             build.restate_fingerprint(doc, pages.name, digest)
             return
-        stored = _stored_recipe(pages)
-        if source_parse.is_object(stored):
-            atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, "cold": digest}, ensure_ascii=False))
+        _restate_recipe(pages, "cold", digest)
     except (OSError, ValueError) as e:  # ValueError: a name or a damaged field that UTF-8 cannot hold
         print("warning: failed to restate the build on screen: %s" % e, file=sys.stderr)
+
+
+def _restate_recipe(pages: Path, field: str, value: str | None) -> None:
+    """Write value in one field of the recipe page folder pages holds; without a recipe there is nothing to write."""
+    stored = _stored_recipe(pages)
+    if source_parse.is_object(stored):
+        atomic_write(pages / warm.RECIPE_NAME, json.dumps({**stored, field: value}, ensure_ascii=False))
+
+
+_PAGE_IMAGE = re.compile(r"page-([0-9]+)\.png")
+
+
+def shows_whole_papers(D: BuildDoc, cfg: BuildConfig) -> bool:
+    """Whether a page image on screen shows the whole paper of a page of which a viewer shows a part (its CropBox), as
+    Limn drew every page up to 0.5.2. Coordinates are measured on that part, so drags and marks miss on such an image.
+
+    The image's own size tells, beside the boxes pdfinfo reads in the PDF published with it: nothing recorded says by
+    which rule it was drawn. Asked once, at startup - only another run can have drawn it - and the report is handed on
+    (cfg.remember_geometry), so the first drag on these pages need not ask for it. False when it cannot be told: no
+    such PDF, no pdfinfo, images of another resolution."""
+    pages = build.cur_pages(D)
+    pdf = pages / D.pdf_name
+    if not pdf.is_file():
+        return False
+    try:
+        done = page_report(pdf, 10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if done.returncode != 0:
+        return False
+    if cfg.remember_geometry is not None:
+        cfg.remember_geometry(pdf, done.stdout)
+    cropped = {page: boxes for page, boxes in special_pages(done.stdout).items() if boxes.cropped}
+    if not cropped:
+        return False
+    for name, width, height in build.read_folder_pages(pages).sized:
+        image = _PAGE_IMAGE.fullmatch(name)
+        boxes = cropped.get(int(image[1])) if image else None
+        if boxes is not None:
+            sides = (height, width) if boxes.turn in (90, 270) else (width, height)
+            if _drawn_at(boxes.paper, sides, cfg.dpi) and not _drawn_at(boxes.shown, sides, cfg.dpi):
+                return True
+    return False
+
+
+def _drawn_at(box: Box, sides: tuple[int, int], dpi: int) -> bool:
+    """Whether an image of this many pixels a side shows box at dpi. pdftoppm rounds a side up to whole pixels, and
+    pdfinfo prints the box to a hundredth of a point."""
+    left, bottom, right, top = box
+    points = (right - left, top - bottom)
+    return all(abs(side - length * dpi / 72) < 1.5 for side, length in zip(sides, points, strict=True))
+
+
+def forget_drawing(D: BuildDoc) -> None:
+    """Make the next build of D, a LaTeX document or a view-only PDF, draw its pages although D did not change: the
+    recipe of the pages on screen no longer names a resolution (warm.recipe_matches), so the PDF latexmk finds up to
+    date is drawn again, and no PDF counts as drawn (pdf_changed). Typst draws at every build. An older Limn reads
+    either as pages to make again. A failed write only warns: the old pages stay."""
+    try:
+        if D.watches_files:
+            (D.dir / "pdf_sig.txt").unlink(missing_ok=True)
+        else:
+            _restate_recipe(build.cur_pages(D), "dpi", None)
+    except (OSError, ValueError) as e:
+        print("warning: the pages on screen are not drawn again: %s" % e, file=sys.stderr)
 
 
 def check_startup_publication(

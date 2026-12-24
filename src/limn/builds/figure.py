@@ -360,6 +360,15 @@ def settle(D: BuildDoc, signature: str, rejected: bool = False) -> None:
         atomic_write(D.dir / SIG_FILE, "%s\n%s" % (signature, REJECTED_MARK) if rejected else signature)
 
 
+def forget_import(D: BuildDoc) -> None:
+    """Make D's files, with D's build lock held, count as never looked at: the next look imports the pair and draws it
+    although no file changed (import_due), and so does a build command that leaves the same pair (_import_built). A
+    rejection is kept: what a failed run left is not to be imported."""
+    if not settled_rejected(D):
+        with contextlib.suppress(OSError):
+            (D.dir / SIG_FILE).unlink(missing_ok=True)
+
+
 def reject_pair_on_disk(D: BuildDoc, looks: MapLooks) -> None:
     """Settle the signature of the files of figure document D as they are now (watch_signature) as a rejection, after
     its build command ran and failed or ran out of time, was cut short by the server stopping, or was overtaken by a
@@ -719,12 +728,14 @@ def _import_built(
     D: BuildDoc, cfg: BuildConfig, ready: FigureImport, tail: str, t0: float, force: bool, head: str
 ) -> BuildOk | BuildUnchanged | BuildFailed:
     """The import after a build command that succeeded, published as the commit head the run started from: when the
-    pair it left is the one on screen (_kept_build) and the rebuild is not forced, an unchanged rebuild - the signature
+    pair it left is the one on screen (_kept_build), the rebuild is not forced and the pages are not to be drawn again
+    (forget_import: nothing is settled), an unchanged rebuild - the signature
     is settled and head.txt names head, nothing is rendered and nothing counted; otherwise the import of the pair
     (render_figure_doc), whose log becomes the command's tail and whose time the command's and the import's together.
     command_build has checked that the checkout is still head, and render_figure_doc checks again once it has read the
     scripts' lines: a run a LaTeX rebuild's pull overtook is never published (superseded_run)."""
-    kept = None if force else _kept_build(D, cfg.dpi, figure_src_hash(ready.pdf_raw, ready.map_raw))
+    redraw = force or settled_record(D) is None
+    kept = None if redraw else _kept_build(D, cfg.dpi, figure_src_hash(ready.pdf_raw, ready.map_raw))
     if kept is not None:
         settle(D, ready.signature)
         name, pages, src_hash = kept
