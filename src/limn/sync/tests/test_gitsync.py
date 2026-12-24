@@ -387,9 +387,9 @@ class FakeClock:
         return self.now
 
 
-def repo_pull(share, several, run, clock):
+def repo_pull(share, several, run):
     """A build's pull record through held_checkout, leaving the held stretch at once."""
-    with held_checkout(share, several, run, clock) as record:
+    with held_checkout(share, several, run) as record:
         return record
 
 
@@ -400,20 +400,21 @@ class SharedPull(unittest.TestCase):
         """Unshared: each call runs the pull; the share is untouched."""
         share, runs = PullShare(), []
         run = lambda: runs.append(1) or UpToDate(A)  # noqa: E731
-        self.assertEqual(repo_pull(share, False, run, FakeClock()), repo_pull(share, False, run, FakeClock()))
+        self.assertEqual(repo_pull(share, False, run), repo_pull(share, False, run))
         self.assertEqual(len(runs), 2)
         self.assertIsNone(share.last)
 
     def test_several_documents_reuse_a_recent_pull(self):
         """Within the window the last outcome is reused with shared=True; after it, a new pull runs."""
-        share, runs, clock = PullShare(), [], FakeClock()
+        clock = FakeClock()
+        share, runs = PullShare(clock), []
         run = lambda: runs.append(1) or Pulled(A, B)  # noqa: E731
-        first = repo_pull(share, True, run, clock)
+        first = repo_pull(share, True, run)
         self.assertEqual(first, {"state": "ok", "reason": None, "head_before": A, "head_after": B})
         clock.now += gitsync.PULL_SHARE_S - 1
-        self.assertEqual(repo_pull(share, True, run, clock), dict(first, shared=True))
+        self.assertEqual(repo_pull(share, True, run), dict(first, shared=True))
         clock.now += 1
-        self.assertNotIn("shared", repo_pull(share, True, run, clock))
+        self.assertNotIn("shared", repo_pull(share, True, run))
         self.assertEqual(len(runs), 2)
 
 
@@ -453,7 +454,7 @@ class Watch(unittest.TestCase):
         self.tmp.cleanup()
 
     def once(self, watch, outcome, share=None, enabled=True):
-        """One round with a pull that returns `outcome`, a fixed stamp and clock; builds are recorded, not run."""
+        """One round with a pull that returns `outcome`, a fixed stamp; builds are recorded, not run."""
         return watch.once(
             self.docs,
             enabled,
@@ -462,7 +463,6 @@ class Watch(unittest.TestCase):
             self.started.append,
             lambda: "T",
             self.built_head,
-            ticks=FakeClock(5.0),
         )
 
     def test_disabled_without_git_pull(self):
@@ -479,7 +479,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(
             out, {"state": "updating", "reason": None, "head_before": B, "head_after": B, "checked_at": "T"}
         )
-        self.assertEqual((share.last, share.at), (UpToDate(B), 5.0))
+        self.assertEqual(share.fresh(), UpToDate(B))
         self.assertEqual(
             watch.status(self.docs, True, self.last_failed, self.built_head)["state"], "updating"
         )  # ms is still behind
@@ -500,7 +500,6 @@ class Watch(unittest.TestCase):
             self.started.append,
             lambda: "T",
             self.built_head,
-            ticks=FakeClock(5.0),
         )
         self.assertEqual(self.started, [self.ms, self.hl])
         self.assertEqual(out["state"], "updating")
@@ -609,7 +608,6 @@ class WatchFigureCommand(unittest.TestCase):
             self.started.append,
             lambda: "T",
             self.built_head,
-            ticks=FakeClock(5.0),
             command_due=lambda doc: doc in self.due,
             last_failed=self.last_failed,
         )
@@ -1011,17 +1009,29 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         with ps.APP.sync_service.checkout() as record:
             return record
 
-    def test_a_system_clock_set_back_does_not_keep_an_old_pull_shared(self):
-        """The clock is set back an hour after a rebuild's pull. Once the shared window has passed, another document's
-        rebuild pulls the commits pushed since instead of reusing that pull until the clock has caught up."""
+    def _rebuild_after_the_clock_moved(self, seconds):
+        """A document's rebuild pulls; the system's clock then moves by seconds, while the process hardly runs, and a
+        commit is pushed. Returns that commit and the `pull` record of another document's rebuild."""
         self._two_documents()
-        now = time.time()
-        with mock.patch("time.time", return_value=now), ps.APP.sync_service.checkout() as record:
+        clock = ps.APP.RT.pull_share.clock = FakeClock()
+        with ps.APP.sync_service.checkout() as record:
             self.assertEqual(record["state"], "up_to_date")
         head = self._advance_upstream()
-        self._pass_the_shared_window()
-        with mock.patch("time.time", return_value=now - 3600), ps.APP.sync_service.checkout() as record:
-            self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
+        clock.now += seconds
+        with ps.APP.sync_service.checkout() as record:
+            return head, record
+
+    def test_a_pull_made_before_the_computer_slept_is_not_shared_after_it_wakes(self):
+        """The computer sleeps for an hour right after a rebuild's pull. The next rebuild pulls the commits pushed
+        meanwhile instead of building the checkout from before the sleep."""
+        head, record = self._rebuild_after_the_clock_moved(3600)
+        self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
+
+    def test_a_system_clock_set_back_does_not_keep_an_old_pull_shared(self):
+        """The clock is set back an hour after a rebuild's pull: the next rebuild pulls the commits pushed since
+        instead of reusing that pull until the clock has caught up."""
+        head, record = self._rebuild_after_the_clock_moved(-3600)
+        self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
 
     def test_the_watch_not_pulling_a_branch_does_not_keep_a_rebuild_from_pulling_it(self):
         """The watch leaves a checkout that is not on main alone; a rebuild pulls whatever branch is checked out. A

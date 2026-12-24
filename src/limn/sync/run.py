@@ -187,44 +187,49 @@ def within(git: Git, deadline: float, ticks: Clock) -> Git:
 
 
 class PullShare:
-    """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull with when it ran
-    (a ticks() reading: time.monotonic, so that setting the system's clock neither ages the pull nor keeps it young).
-    Owned by the composition root; held_checkout and SyncWatch.once share it."""
+    """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull while it is fresh
+    enough to stand for a new one. Its age is measured on the system's clock, which goes on while the computer sleeps;
+    time.monotonic stands still then, and a pull from before the sleep would pass for a new one. Owned by the
+    composition root; held_checkout and SyncWatch.once share it."""
 
-    def __init__(self) -> None:
-        """No pull yet: the next shared pull runs."""
+    def __init__(self, clock: Clock = time.time, window: float = PULL_SHARE_S) -> None:
+        """No pull yet: the next shared pull runs. A pull stays fresh for window seconds of clock."""
         self.lock = threading.Lock()
+        self.clock, self.window = clock, window
         self.at = 0.0
         self.last: PullOutcome | None = None
 
-    def remember(self, outcome: PullOutcome, at: float) -> None:
+    def remember(self, outcome: PullOutcome) -> None:
         """Record a pull that just ran; the caller holds the lock."""
-        self.at, self.last = at, outcome
+        self.at, self.last = self.clock(), outcome
+
+    def fresh(self) -> PullOutcome | None:
+        """The last pull when it is less than window seconds old, else None. A pull that seems to come from the future
+        (the clock was set back) has no known age and is not fresh. The caller holds the lock."""
+        return self.last if 0 <= self.clock() - self.at < self.window else None
 
 
 @contextlib.contextmanager
-def held_checkout(
-    share: PullShare, several: bool, run: Callable[[], PullOutcome], ticks: Clock, window: float = PULL_SHARE_S
-) -> Generator[Json]:
+def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome]) -> Generator[Json]:
     """A build's pull, as its `pull` record, and the stretch in which the build reads HEAD and copies the checkout.
 
     One document (several False) pulls on every build, unshared, and holds nothing: its pulls only ever run under its own
-    build lock (its builds, the watch's rounds). With several documents the pull runs under the share's lock, and a pull
-    another document's build made within `window` seconds is reused with shared=True instead of pulling again - so two
-    documents rebuilding at once never collide on git fetch/merge (.git/index.lock). The lock stays held until the
-    caller leaves the block: no other document's pull moves the checkout while this build reads its HEAD and copies it
+    build lock (its builds, the watch's rounds). With several documents the pull runs under the share's lock, and one
+    that is still fresh (PullShare.fresh) is reused with shared=True instead of pulling again - so two documents
+    rebuilding at once never collide on git fetch/merge (.git/index.lock). The lock stays held until the caller leaves
+    the block: no other document's pull moves the checkout while this build reads its HEAD and copies it
     (docs/handbook/build-sync.md §여러 문서에서의 pull). Callers take it after their own build lock; nothing that holds
     the share's lock waits for a build lock."""
     if not several:
         yield pull_record(run())
         return
     with share.lock:
-        last = share.last
-        if last is not None and ticks() - share.at < window:
+        last = share.fresh()
+        if last is not None:
             yield dict(pull_record(last), shared=True)
             return
         outcome = run()
-        share.remember(outcome, ticks())
+        share.remember(outcome)
         yield pull_record(outcome)
 
 
@@ -377,7 +382,7 @@ class SyncWatch:
         try:
             outcome = run()
             if concerns_builds(outcome):
-                share.remember(outcome, ticks())
+                share.remember(outcome)
         finally:
             for lock in reversed(held):
                 lock.release()
