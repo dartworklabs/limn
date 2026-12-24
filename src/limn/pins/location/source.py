@@ -6,12 +6,13 @@ import re
 import subprocess
 import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import pairwise
 from math import isfinite
 from pathlib import Path
-from typing import TypeAlias
+from typing import TypeAlias, TypeVar
 
 from limn.pins.location.mapping import (
     ENV_BOX_LIMIT,
@@ -40,6 +41,8 @@ from limn.platform.pdf import page_report
 from limn.platform.tool_route import run_text_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
+# SyncTeX runs at one time for one answer: as many as a TeX container keeps sessions open for (builds.tex_sessions_service).
+SYNCTEX_WORKERS = 4
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # A word token printed wholly in capitals: a class or font may print so a word the manuscript writes otherwise (acmart's
 # author names and section headings, amsart's title, a running head).
@@ -48,7 +51,21 @@ CAPITALS_RE = re.compile(r"[A-Z]{4,}")
 WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
 
 
+Asked = TypeVar("Asked")
+Told = TypeVar("Told")
+
+
 # ---------------------------------------------------------------- Reverse mapping 1: SyncTeX
+
+
+def each(ask: Callable[[Asked], Told], items: Sequence[Asked]) -> list[Told]:
+    """What ask answers for each of items, in their order, SYNCTEX_WORKERS of them asked at one time. Every start of
+    SyncTeX reads the record of the whole build, so the starts for one answer do not wait for each other. ask must be
+    safe to call from several threads; the first of items it raises for raises here, once those running are done."""
+    if len(items) < 2:
+        return [ask(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(SYNCTEX_WORKERS, len(items))) as pool:
+        return list(pool.map(ask, items))
 
 
 def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | None:
@@ -287,16 +304,10 @@ def by_synctex(
     nx = max(2, min(5, int(w / 40) + 2))
     ny = max(2, min(6, int(h / 14) + 2))
     answers = {} if answers is None else answers
-    hits = []
-    for i in range(nx):
-        for j in range(ny):
-            at = (x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny)
-            if at not in answers:
-                answers[at] = synctex_edit(pdf, page, *at)
-            r = answers[at]
-            if r:
-                hits.append(r)
-    return synctex_range(hits)
+    samples = [(x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny) for i in range(nx) for j in range(ny)]
+    places = [at for at in dict.fromkeys(samples) if at not in answers]
+    answers.update(zip(places, each(lambda at: synctex_edit(pdf, page, *at), places), strict=True))
+    return synctex_range([hit for at in samples if (hit := answers[at])])
 
 
 def middle_lines(answers: PointAnswers, name: str) -> list[int]:
@@ -576,8 +587,8 @@ def boxes_for_range(
             distinct.update(dict.fromkeys(read(pdf, alias, line)))
         return list(distinct)
 
-    first = occurrences(asked[0])
-    rest = [row for line in asked[1:] for row in occurrences(line)]
+    first, *later = each(occurrences, asked)
+    rest = [row for rows in later for row in rows]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
     turned = {p: rendered_turn(geometry, p, size) for p, size in sizes.items()} if geometry is not None else {}

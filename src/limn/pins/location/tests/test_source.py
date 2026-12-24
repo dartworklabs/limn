@@ -4,6 +4,7 @@ opens and closes one environment is answered without asking its own \\begin and 
 
 import os
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -212,7 +213,8 @@ def frac(x, y, w, h, page=A4[0]):
 
 
 def viewing(monkeypatch, rows):
-    """Stub the forward pass with `rows` (line -> boxes) and answer the list the lines are recorded in."""
+    """Stub the forward pass with `rows` (line -> boxes) and answer the list the lines are recorded in, in the
+    order SyncTeX was started for them, which is not fixed."""
     calls = []
 
     def view(pdf, tex, line):
@@ -235,7 +237,7 @@ def test_an_environment_range_does_not_ask_its_own_begin_and_end_lines(monkeypat
     \\begin stood in the source stream. Only the lines between them are asked."""
     calls = viewing(monkeypatch, FLOAT_ROWS)
     for_range(FLOAT, 1, 5)
-    assert calls == [2, 3, 4]
+    assert sorted(calls) == [2, 3, 4]
 
 
 def test_an_environment_range_answers_no_piece_outside_the_environment(monkeypatch):
@@ -251,7 +253,7 @@ def test_a_range_inside_an_environment_asks_its_own_first_and_last_lines(monkeyp
     its first and last line are rows, which are asked like any other, and it draws the float's own mark."""
     calls = viewing(monkeypatch, FLOAT_ROWS)
     pieces = for_range(FLOAT, 2, 4)
-    assert calls == [2, 3, 4]
+    assert sorted(calls) == [2, 3, 4]
     assert pieces == ((2, pytest.approx(frac(*THE_FLOAT))),)
 
 
@@ -267,7 +269,7 @@ def test_a_range_that_does_not_close_what_it_opens_asks_every_line(monkeypatch):
     ):
         calls = viewing(monkeypatch, BODY_ROWS)
         pieces = for_range(lines, 1, 3)
-        assert calls == [1, 2, 3]
+        assert sorted(calls) == [1, 2, 3]
         assert pieces == ((1, pytest.approx(frac(*THE_FLOAT))),)
 
 
@@ -323,7 +325,7 @@ def test_a_delimiter_line_that_also_carries_ink_is_still_asked(monkeypatch):
     for lines, asked in cases:
         calls = viewing(monkeypatch, rows)
         for_range(lines, 1, 3)
-        assert calls == asked, lines
+        assert sorted(calls) == asked, lines
 
 
 # ---------------------------------------------------------------- A range that starts with a list item
@@ -516,7 +518,7 @@ def test_a_box_of_no_width_starts_synctex_once_per_row(monkeypatch):
     rows' lines (one per row, the line number being the row's height) as it does when every sample is asked."""
     started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(y)))
     assert source.by_synctex(Path("x.pdf"), 1, 50.0, 10.0, 50.0, 30.0) == ("main.tex", 13, 26)
-    assert started == [(1, 50.0, 13.33), (1, 50.0, 20.0), (1, 50.0, 26.67)]
+    assert sorted(started) == [(1, 50.0, 13.33), (1, 50.0, 20.0), (1, 50.0, 26.67)]
 
 
 def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
@@ -524,6 +526,40 @@ def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
     started = synctex_edit_tool(monkeypatch, lambda x, y: 3)
     assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0) == ("main.tex", 3, 3)
     assert sorted(started) == [(1, 2.5, 2.5), (1, 2.5, 7.5), (1, 7.5, 2.5), (1, 7.5, 7.5)]
+
+
+def meet(tool):
+    """tool as one that answers only once a second call of it runs at the same time; a call left alone for five seconds
+    raises threading.BrokenBarrierError."""
+    both = threading.Barrier(2, timeout=5)
+
+    def met(*args):
+        """Wait for the second call, then answer as tool does."""
+        both.wait()
+        return tool(*args)
+
+    return met
+
+
+def test_the_places_of_a_box_are_asked_at_the_same_time(monkeypatch):
+    """SyncTeX reads the whole build's record at every start, a fifth of a second for a book, so a box's places do not
+    wait for each other; the answers keep the order of the places."""
+    monkeypatch.setattr(source, "synctex_edit", meet(lambda pdf, page, x, y: ("main.tex", int(x * 2 + y))))
+    answers = {}
+    assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0, answers=answers) == ("main.tex", 7, 22)
+    assert list(answers) == [(2.5, 2.5), (2.5, 7.5), (7.5, 2.5), (7.5, 7.5)]
+    assert [line for _file, line in answers.values()] == [7, 12, 17, 22]
+
+
+def test_the_lines_of_a_range_are_asked_at_the_same_time(monkeypatch):
+    """The lines of a mark do not wait for each other either, and their boxes are the ones read one after another."""
+    rows = {line: [(1, 56.69, 100.0 + 16.0 * line, 481.89, 11.5)] for line in range(1, 5)}
+    lines = ["Line %d." % line for line in rows]
+    monkeypatch.setattr(source, "synctex_view", lambda pdf, tex, line: rows[line])
+    alone = for_range(lines, 1, 4)
+    monkeypatch.setattr(source, "synctex_view", meet(source.synctex_view))
+    assert len(alone) == 1
+    assert for_range(lines, 1, 4) == alone
 
 
 def test_a_caller_is_given_what_synctex_answered_at_each_place(monkeypatch):
