@@ -4,7 +4,7 @@ import { setReadingSpot, MARKDOWN_VIEW } from './state.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
 import type { ReadingPlace } from '../documents/state-seams.ts';
 import { DOC, scrollMotion } from '../app/state.ts';
-import { followedLine } from './rules-location.ts';
+import { lineOfPlace } from './rules-location.ts';
 import { chosenPassage } from './view-passages.ts';
 import { revealBox, selectionRoom } from '../pdf/input-selection.ts';
 import { setOutlineSelected, markOutline } from '../pdf/view-outline.ts';
@@ -53,13 +53,9 @@ function readingAnchor(): ReadingPlace | null {
     lines: MARKDOWN_VIEW.drawnLines,
   };
 }
-// The line of the source on screen where a place read in lines stands: the one it was read on, followed through what was
-// added, removed or moved since (followedLine), as its number then names other text. A place that names no source keeps
-// its number.
+// The line of the drawing on screen where a reading place stands (lineOfPlace).
 function lineNow(place: { line: number; lines?: readonly string[] }) {
-  const { line, lines } = place,
-    drawn = MARKDOWN_VIEW.drawnLines;
-  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+  return lineOfPlace(place, MARKDOWN_VIEW.drawnLines);
 }
 // Scrolls the pane so that the place's line (lineNow) stands at its top again, as far above it as it was
 // (elementForLine). A line no element carries is at the top of the nearest one before it, and a place before every line

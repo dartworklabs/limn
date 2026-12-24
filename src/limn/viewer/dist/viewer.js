@@ -21122,6 +21122,14 @@ function followedLine(before, after, line) {
   return Math.max(1, start + Math.min(line - above, Math.max(0, end - start - 1)));
 }
 
+/** The line of the source on screen (drawn) where a reading place stands: the one it was read on, followed from the source
+ * it is counted in (lines) through what was added, removed or moved since, as its number then names other text. A place
+ * that names no source keeps its number, and line 0 is the top of any source. */
+function lineOfPlace(place, drawn) {
+  const { line, lines } = place;
+  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+}
+
 /** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
  * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
  * where the same text stands more than once. Between the changes only text that stands once in both versions is known
@@ -21302,13 +21310,9 @@ function readingAnchor() {
     lines: MARKDOWN_VIEW.drawnLines,
   };
 }
-// The line of the source on screen where a place read in lines stands: the one it was read on, followed through what was
-// added, removed or moved since (followedLine), as its number then names other text. A place that names no source keeps
-// its number.
+// The line of the drawing on screen where a reading place stands (lineOfPlace).
 function lineNow(place) {
-  const { line, lines } = place,
-    drawn = MARKDOWN_VIEW.drawnLines;
-  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+  return lineOfPlace(place, MARKDOWN_VIEW.drawnLines);
 }
 // Scrolls the pane so that the place's line (lineNow) stands at its top again, as far above it as it was
 // (elementForLine). A line no element carries is at the top of the nearest one before it, and a place before every line
@@ -52007,11 +52011,12 @@ function splitShare(value) {
 
 // The way the two panes stand: SPLIT_ORIENT.ROW side by side, SPLIT_ORIENT.STACK one under the other.
 // A reading spot in a side document: a PDF's page and how far into it (0 to 1) the pane's top is, or a source
-// document's line at the top and the px of it above the top.
+// document's line at the top and the px of it above the top, with the source the line is counted in (lines) while this
+// page holds the spot: the text is found again by it in a newer source (lineOfPlace).
 // SPLIT: whether the pane is open and how it stands (orient), the document it shows, its visit (each document opened
 // or drawn again is a new one: an answer of an older visit is dropped), its turn (each document chosen, each opening
 // and closing is a new one: a swap still waiting on the main pane's switch gives way to it), the meta of a PDF
-// document (null for a document drawn from its source), the pages' scale (CSS px per point) and whether it is the
+// document (null for a document drawn from its source), the source lines of the drawing in the pane (lines), the pages' scale (CSS px per point) and whether it is the
 // fitted one (fit: it follows the pane's width), and the pane's share of the document area.
 const SPLIT = {
   open: false,
@@ -52020,6 +52025,7 @@ const SPLIT = {
   visit: 0,
   turn: 0,
   meta: null,
+  lines: [],
   scale: 0,
   fit: true,
   share: SPLIT_SHARE.start,
@@ -52045,6 +52051,9 @@ function nextSplitVisit() {
 function setSplitMeta(meta) {
   SPLIT.meta = meta;
 }
+function setSplitLines(lines) {
+  SPLIT.lines = lines;
+}
 function setSplitScale(scale, fit) {
   SPLIT.scale = scale;
   SPLIT.fit = fit;
@@ -52053,7 +52062,7 @@ function setSplitShare(share) {
   SPLIT.share = share;
 }
 // The reading spot the side pane last had in each document this tab showed there, kept in sessionStorage
-// (splitDocView) so a reload opens it there again. The main pane's own spots (VIEW_BY) are apart.
+// (splitDocView) so a reload opens it there again, a source document by its line's number alone. The main pane's own spots (VIEW_BY) are apart.
 const SIDE_SPOTS = new Map();
 function sideSpot(doc) {
   return SIDE_SPOTS.get(doc) || null;
@@ -52061,7 +52070,8 @@ function sideSpot(doc) {
 function keepSideSpot(doc, spot) {
   SIDE_SPOTS.set(doc, spot);
   try {
-    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries())));
+    const numbersAlone = (field, value) => (field === 'lines' ? undefined : value);
+    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries()), numbersAlone));
   } catch (error) {}
 }
 // Reads the spots kept by an earlier load of this tab: a spot of another shape is left out.
@@ -52712,7 +52722,8 @@ function sideNotice(text) {
 function sideLineElements() {
   return findAll($('#split-body'), '[data-line],[data-lo]', HTMLElement);
 }
-// The source line at the pane's top and the px of its element above the top; line 0 before any line.
+// The source line at the pane's top, the px of its element above the top and the source it is counted in; line 0 before
+// any line.
 function readLineSpot() {
   const body = $('#split-body'),
     top = body.getBoundingClientRect().top,
@@ -52729,22 +52740,28 @@ function readLineSpot() {
   }
   if (at < 0 || body.scrollTop <= 0) return { line: 0, off: 0 };
   const element = elements[at];
-  return { line: +(element.dataset.line || element.dataset.lo || 0), off: top - element.getBoundingClientRect().top };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    lines: SPLIT.lines,
+  };
 }
-// Scrolls the pane so that spot's line is at its top, as far into it as it was; the top of the document for line 0.
-// A line no element starts on goes to the last element that starts before it.
+// Scrolls the pane so that spot's line - the same text in the source drawn now (lineOfPlace) - is at its top, as far
+// into it as it was; the top of the document for line 0. A line no element starts on goes to the last element that
+// starts before it.
 function placeLineSpot(spot) {
   const body = $('#split-body');
   if (!spot || !spot.line) {
     body.scrollTop = 0;
     return;
   }
+  const line = lineOfPlace(spot, SPLIT.lines);
   let element =
-    findMaybe(body, '[data-line="' + spot.line + '"]', HTMLElement) ||
-    findMaybe(body, '[data-lo="' + spot.line + '"]', HTMLElement);
+    findMaybe(body, '[data-line="' + line + '"]', HTMLElement) ||
+    findMaybe(body, '[data-lo="' + line + '"]', HTMLElement);
   if (!element)
     for (const candidate of sideLineElements()) {
-      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > spot.line) break;
+      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > line) break;
       element = candidate;
     }
   if (!element) return;
@@ -52939,10 +52956,12 @@ async function drawSideDoc(doc, visit) {
         return;
       }
       const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
-        root = await buildSideSource(doc, answer.lines.map(String), text, live);
+        lines = answer.lines.map(String),
+        root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
       body.replaceChildren(root);
+      setSplitLines(lines);
       preparePictures(root);
       prepareDiagrams(root);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
@@ -53061,7 +53080,7 @@ function chooseSideDoc(doc) {
 function asKeptView(spot) {
   return typeof spot.page === 'number'
     ? { page: spot.page, frac: spot.frac, lay: null }
-    : { line: spot.line, off: spot.off, lay: LAYOUT };
+    : { line: spot.line, off: spot.off, lines: spot.lines, lay: LAYOUT };
 }
 // The main pane's reading spot now, as a side spot. While the pane shows: its top page and how far into it, or the
 // line at its top (line 0 at a Markdown or text document's very top). While the changes view hides it: the spot it
@@ -53071,7 +53090,7 @@ function mainSpotNow() {
   const shown = $('#left').getClientRects().length > 0;
   if (isMarkdownDoc()) {
     const anchor = MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null;
-    return anchor && { line: anchor.line, off: anchor.off };
+    return anchor && { line: anchor.line, off: anchor.off, lines: anchor.lines };
   }
   const anchor = shown ? topAnchor() : keptSpot();
   return anchor ? { page: anchor.page, frac: anchor.frac } : null;
@@ -53134,7 +53153,7 @@ function swapSpots(sideHere, mainHere) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off });
+        restoreReadingAnchor(sideHere);
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')

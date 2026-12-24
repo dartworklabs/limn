@@ -189,6 +189,14 @@ function followedLine(before: readonly string[], after: readonly string[], line:
   return Math.max(1, start + Math.min(line - above, Math.max(0, end - start - 1)));
 }
 
+/** The line of the source on screen (drawn) where a reading place stands: the one it was read on, followed from the source
+ * it is counted in (lines) through what was added, removed or moved since, as its number then names other text. A place
+ * that names no source keeps its number, and line 0 is the top of any source. */
+function lineOfPlace(place: { line: number; lines?: readonly string[] }, drawn: readonly string[]) {
+  const { line, lines } = place;
+  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+}
+
 /** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
  * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
  * where the same text stands more than once. Between the changes only text that stands once in both versions is known
@@ -211,5 +219,5 @@ function carriedLines(before: string[], after: string[], first: number, last: nu
   return { lo: place, hi: place + last - first };
 }
 
-export { locateSourceLines, sourceIndex, linesWhere, snippetLines, carriedLines, followedLine };
+export { locateSourceLines, sourceIndex, linesWhere, snippetLines, carriedLines, followedLine, lineOfPlace };
 export type { ReadingLines };

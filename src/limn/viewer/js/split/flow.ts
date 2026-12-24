@@ -28,6 +28,7 @@ import {
   loadSideSpots,
   nextSplitVisit,
   setSplitDoc,
+  setSplitLines,
   setSplitMeta,
   setSplitOpen,
   setSplitShare,
@@ -119,10 +120,12 @@ async function drawSideDoc(doc: string, visit: number) {
         return;
       }
       const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
-        root = await buildSideSource(doc, answer.lines.map(String), text, live);
+        lines = answer.lines.map(String),
+        root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
       body.replaceChildren(root);
+      setSplitLines(lines);
       preparePictures(root);
       prepareDiagrams(root);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
@@ -241,7 +244,7 @@ function chooseSideDoc(doc: string) {
 function asKeptView(spot: SideSpot): KeptView {
   return typeof spot.page === 'number'
     ? { page: spot.page, frac: spot.frac, lay: null }
-    : { line: spot.line, off: spot.off, lay: LAYOUT };
+    : { line: spot.line, off: spot.off, lines: spot.lines, lay: LAYOUT };
 }
 // The main pane's reading spot now, as a side spot. While the pane shows: its top page and how far into it, or the
 // line at its top (line 0 at a Markdown or text document's very top). While the changes view hides it: the spot it
@@ -251,7 +254,7 @@ function mainSpotNow(): SideSpot | null {
   const shown = $('#left').getClientRects().length > 0;
   if (isMarkdownDoc()) {
     const anchor = MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null;
-    return anchor && { line: anchor.line, off: anchor.off };
+    return anchor && { line: anchor.line, off: anchor.off, lines: anchor.lines };
   }
   const anchor = shown ? topAnchor() : keptSpot();
   return anchor ? { page: anchor.page, frac: anchor.frac } : null;
@@ -314,7 +317,7 @@ function swapSpots(sideHere: SideSpot | null, mainHere: SideSpot | null) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off });
+        restoreReadingAnchor(sideHere);
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')
