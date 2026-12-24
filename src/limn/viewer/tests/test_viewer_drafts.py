@@ -207,3 +207,30 @@ class WritingWhileADocumentOpens(TwoDocuments):
         self.arrive(page, held)
         self.go(page, "ms")
         self.assertEqual(page.evaluate(SCREEN)[:2], ["먼저 쓴 메모", True])
+
+
+class SourceReadsOfASelection(TwoDocuments):
+    """What the composer says about a failed read of the lines it shows is true as long as it is said."""
+
+    FAILED = "() => [...NOTICES.values()].filter(n => n.title.startsWith('원문 읽기 실패')).length"
+
+    def widen(self, page, times=1):
+        """Press the dimmed line under the range, one after another, and wait for the reads that follow."""
+        for _ in range(times):
+            page.evaluate("[...document.querySelectorAll('#c-xp [data-act=xp-to]')].pop().click()")
+        page.wait_for_timeout(600)  # refetchSnip waits 250ms for the range to rest
+        settle(page)
+
+    def test_a_failed_read_is_over_once_the_lines_are_read(self):
+        """One read of the lines fails and is said once; the next range is read and shown, and the message goes."""
+        for name, device in (("desktop", DESK), ("phone", PHONE)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                self.write(page, "범위를 고치는 메모")
+                page.route("**/api/snippet?*", lambda route: route.fulfill(status=500, json={"error": "잠깐 못 읽음"}))
+                self.widen(page)
+                self.assertEqual(page.evaluate(self.FAILED), 1)
+                page.unroute("**/api/snippet?*")
+                self.widen(page)
+                self.assertEqual(page.evaluate(self.FAILED), 0)
+                page.context.close()

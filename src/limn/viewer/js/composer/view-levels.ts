@@ -45,6 +45,12 @@ function sameVersion(owner: RangeOwner, answer: SnippetAnswer): boolean {
   const counted = 'src_mtime' in owner ? owner.src_mtime : undefined;
   return counted === undefined || counted === answer.src_mtime;
 }
+// What a failed read of the owner's source lines is said under: one name for the file, whichever lines were asked for.
+// The range moves on between reads, so a name with its lines would leave the message standing after the lines on screen
+// have been read.
+function sourceReads(owner: LineOwner) {
+  return 'source lines ' + (owner.doc || '') + ' ' + owner.file;
+}
 // A Markdown document's rungs (markdown/view-levels.ts markdownLevels, ADR-0025 D3): a block is md:<its kind> (the rung's
 // env), a section md:section, and several blocks whole (level blocks) are lines - a pin's scope is one of the server's
 // (wireScope), and blocks is none of them.
@@ -479,6 +485,7 @@ function refetchSnip(owner: LineOwner, after: () => void) {
           owner.doc,
         ),
         what: '원문 읽기',
+        source: sourceReads(owner),
       });
       ended(); // before the redraw below, which may ask about the lines this answer left out
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
@@ -576,6 +583,7 @@ export {
   scopeLabel,
   revealSegment,
   sameVersion,
+  sourceReads,
   setCap,
   snipText,
   viaTag,
