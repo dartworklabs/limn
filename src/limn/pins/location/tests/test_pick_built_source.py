@@ -50,6 +50,32 @@ a = b
 \end{equation}
 \end{document}
 """
+# Environments whose last paragraph or item ends in a printed line of one word, after others that the word is not in.
+ONE_WORD_BEFORE_END = r"""\documentclass{article}
+\newtheorem{lemma}{Lemma}
+\begin{document}
+\begin{lemma}
+Warm air rises over the floor.
+
+The second pump stays\\
+evening.
+\end{lemma}
+Some text between.
+
+\begin{enumerate}
+\item The third pump rests.
+\item The fourth pump runs until the\\
+weekend.
+\end{enumerate}
+Some text between.
+
+\begin{verbatim}
+first = moment
+
+second = moment
+\end{verbatim}
+\end{document}
+"""
 
 
 class PickAfterAnEdit(Base):
@@ -418,6 +444,25 @@ class RealBuild(Base):
                     answer = pick({"page": 1, **box, "pdf_build": build.name})
                     self.assertNotIn("error", answer)
                     self.assertEqual((self.raw_lines(answer), answer["warn"]), ([word], ""))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_the_one_word_before_an_end_line_is_answered_with_its_paragraph(self):
+        """A word alone on the last printed line of a lemma or a list is named by SyncTeX for the \\end line below it:
+        the answer is the paragraph or the item the word ends, not the whole environment. A verbatim block, which TeX
+        reads whole, is answered whole: its \\end line stands for each of its lines, and the word may be on another
+        one than the last."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(ONE_WORD_BEFORE_END, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        for word, lines in (("evening.", (7, 8)), ("weekend.", (14, 15)), ("moment", (19, 23))):
+            for at in [w for w in printed if w.text == word]:
+                with self.subTest(word=word, top=at.top):
+                    box = {"x0": at.left - 1, "y0": at.top - 1, "x1": at.right + 1, "y1": at.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertEqual(((answer["lo"], answer["hi"]), answer["warn"]), (lines, ""))
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_pick_in_an_input_file_that_is_not_tex_follows_its_text_after_an_edit(self):

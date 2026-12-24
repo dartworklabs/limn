@@ -983,6 +983,9 @@ MATH_ENV_RE = re.compile(r"\\(begin|end)\s*\{\s*" + MATH_ENVS + r"\*?\s*\}")
 TABLE_ENVS = r"(?:(?:x|xl|super|long)?tabular[xy]?|longtable|(?:long)?tabu|(?:long|tall)?tblr|NiceTabularX?|array)"
 BODY_ENV_RE = re.compile(r"(?:" + DISPLAY_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
 BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]*")
+# The \end line of an environment TeX reads whole and sets there, so that SyncTeX names it for each word of the
+# environment (last_words_above): a beamer frame, a verbatim block, a display or a table.
+WHOLE_END_RE = re.compile(r"\s*\\end\{\s*(?:frame|verbatim\*?|" + BODY_ENV_RE.pattern + r")\s*\}\s*")
 # A space of a given height or width, whose length is no text: \vspace{-1mm}.
 SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
@@ -1467,10 +1470,11 @@ def last_words_above(lines: Sequence[str], number: int, text: str) -> int | None
     with other words, or the drag printed none.
 
     TeX sets a paragraph's last printed line when it reads what ends the paragraph - a blank line, the next \\item, a
-    formula's \\begin - and one word alone on that line has nothing beside it that SyncTeX could name instead. An
-    environment's \\end line is left as it is, as it stands for all the environment prints (rung_ladder)."""
+    formula's \\begin, an environment's \\end - and one word alone on that line has nothing beside it that SyncTeX could
+    name instead. The \\end line of an environment TeX reads whole is left as it is (WHOLE_END_RE), as it stands for all
+    the environment prints (rung_ladder)."""
     said = _printed(text)
-    if not said or not 1 <= number <= len(lines) or _END_ALONE_RE.fullmatch(strip_comment(lines[number - 1])):
+    if not said or not 1 <= number <= len(lines) or WHOLE_END_RE.fullmatch(strip_comment(lines[number - 1])):
         return None
     if set(said) <= set(_printed(printable(lines[number - 1]))):
         return None

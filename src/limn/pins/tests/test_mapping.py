@@ -479,7 +479,8 @@ class TraceRange(unittest.TestCase):
         """Line 4 of each file is the only one SyncTeX named. The answer is the line above it, comments left out, when that
         line ends with what the drag printed, however common the word. It is none when line 4 holds the word itself,
         when the paragraph ends with other words - the drag is a table's cell, named by the line the page was put out
-        at - or when line 4 is an \\end, which stands for its environment."""
+        at - or when line 4 ends an environment TeX reads whole, which it stands for. Any other \\end line only ended the
+        paragraph above it."""
         for three, four, text, answer in (
             ("The pump stays in.", "", "in.\n", 3),
             ("The pump \\textbf{stays in}.\\label{a}", "\\item Next", "Stays in.", 3),
@@ -487,7 +488,12 @@ class TraceRange(unittest.TestCase):
             ("The pump stays in.", "\\item It is in use", "in.", None),
             ("The pump stays in.", "", "stays", None),
             ("The pump stays in.", "", "", None),
+            ("The pump stays in.", "\\end{quote}", "in.", 3),
+            ("\\item The pump stays in.", "\\end{itemize} % pumps", "in.", 3),
             ("The pump stays in.", "\\end{frame}", "in.", None),
+            ("pump & in", "\\end{tabularx}", "in", None),
+            ("x \\text{in}", "\\end{align*}", "in", None),
+            ("put in", "\\end{verbatim}", "in", None),
             ("", "", "warm", None),
         ):
             with self.subTest(three=three, four=four, text=text):
