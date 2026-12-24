@@ -18,9 +18,10 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
-from limn.pins.pairing.block_rules import INPUT_COMMAND_RE, blocks_of
+from limn.pins.pairing.block_rules import INPUT_COMMAND_RE, BlockLines, blocks_of
 from limn.pins.pairing.model import (
     Block,
     BodyRange,
@@ -88,6 +89,11 @@ class ReadDoc:
     absent: tuple[Path, ...] = ()
     reached: tuple[Reached, ...] = ()
     git_lines: Mapping[FileRel, tuple[LineNo, ...]] = field(default_factory=dict[FileRel, tuple[LineNo, ...]])
+
+    @cached_property
+    def by_line(self) -> BlockLines:
+        """The blocks by the lines they stand on, indexed once for a document: a listing asks for every pin."""
+        return BlockLines(self.blocks)
 
 
 @dataclass(frozen=True)

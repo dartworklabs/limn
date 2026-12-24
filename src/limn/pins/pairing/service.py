@@ -770,7 +770,7 @@ class PairService:
         lines = read.lines.get(rel) if rel is not None else None
         if rel is None or lines is None or not stands(pin, lines):
             return None
-        blocks = overlapping(read.blocks, Span(rel, LineNo(span.lo), LineNo(span.hi)))
+        blocks = overlapping(read.by_line, Span(rel, LineNo(span.lo), LineNo(span.hi)))
         place = place_of(now.alignment, side, blocks)
         return None if place is None else PinPlace(DocKey(other), place)
 
@@ -917,7 +917,7 @@ def _line_blocks(read: ReadDoc, request: LineRequest) -> tuple[BlockIndex, ...] 
     no_text_here."""
     if request.file not in read.lines:
         return "pair_too_large" if read.partial else FileNotInDoc(request.file)
-    blocks = overlapping(read.blocks, Span(request.file, request.lo, request.hi))
+    blocks = overlapping(read.by_line, Span(request.file, request.lo, request.hi))
     return blocks if blocks else "no_text_here"
 
 
@@ -949,7 +949,7 @@ def _point_blocks(
                     if read.partial:
                         met.add("pair_too_large")
                     continue
-                blocks = overlapping(read.blocks, Span(file, lo, hi))
+                blocks = overlapping(read.by_line, Span(file, lo, hi))
                 if blocks:
                     return blocks
             case NoTextHere():
