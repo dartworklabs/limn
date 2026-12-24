@@ -59,6 +59,10 @@ const NEXT_PRESS = new Map<string, PagePress>();
 // takes back one).
 const TAKEN_BACK_HOLD: Map<string, { key: string; until: number }> = new Map();
 
+// A line whose word was just saved (pageLineSlot): a press on that word waits until then too. The save ends a moment
+// after the first press of a double press, and its second, landing after that, would take the fresh verdict back.
+const JUST_SAVED: Map<string, { key: string; until: number }> = new Map();
+
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
 // line, until the next press on that line or another document or build. The document and build it was for come with it.
 const LINE_SAVE_ERROR: Map<number, { text: string; doc: string | null; build: string }> = new Map();
@@ -73,10 +77,13 @@ const CANCEL_HOLD: Map<string, number> = new Map(); // line (pageLineSlot) -> un
 const CANCEL_OUT: Map<string, number> = new Map();
 
 // The take-backs whose [되돌리기] the line offers too, by line (pageLineSlot): the pin and its status-line message -
-// the offer lasts as long as that message (its window, or its action).
-const LINE_UNDO_OFFERS: Map<string, { id: number; n: number }> = new Map();
+// the offer lasts as long as that message (its window, or its action) - and until when a press on it waits: it comes
+// where [판정 취소] was pressed, or takes the pressing key's focus, and the second tap of a double press would bring back
+// what the first took. 0 after a digit key's take-back: its second press is the word's (TAKEN_BACK_HOLD).
+const LINE_UNDO_OFFERS: Map<string, { id: number; n: number; until: number }> = new Map();
 
 export {
+  JUST_SAVED,
   type PagePress,
   type PageSaveKey,
   CANCEL_HOLD,

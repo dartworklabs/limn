@@ -31,7 +31,7 @@ function markBadgeSides(){LOG.push(['placeBadges']);}
 const HELD={sid:1};
 function holdReasonFocus(){LOG.push(['holdReasonFocus']); return HELD;}
 function restoreReasonFocus(held){LOG.push(['restoreReasonFocus',held===HELD]);}
-function sizePageLines(){LOG.push(['sizeLines']);}
+function sizeLinesAtScale(){LOG.push(['sizeLines']);}
 function pageVerdictPins(){LOG.push(['pagePins']); return new Map([[2,[{id:7,verdict:'ok'}]]]);}
 function pick(region){LOG.push(['pick',region.page,region.doc]); return Promise.resolve();}
 function discardSelection(){LOG.push(['discard']);}
@@ -103,21 +103,26 @@ class DrawingThePages(unittest.TestCase):
         self.assertEqual(got, [[["markdownBuild"]], None, 3])
 
     def test_a_scale_places_the_badges_then_sizes_the_verdict_lines(self):
-        """Between sizing the pages and placing the chips; a fit that keeps the scale only places the badges."""
+        """Between sizing the pages and placing the chips, and the section strip is asked for last; a fit that keeps the scale
+        only places the badges."""
         got = run(
             r"""
-            let PAGE_SCALE=1,SCALE_UNBOUNDED=true,LAYOUT='mid',ZOOMED=true; var LAYOUT_MODE={WIDE:'wide'}; const POINT_PX=1;
+            let PAGE_SCALE=1,SCALE_UNBOUNDED=true,LAYOUT='mid',ZOOMED=true,META={}; var LAYOUT_MODE={WIDE:'wide'}; const POINT_PX=1;
             function widestPagePoints(){return 600;} function widthBounds(){return [0,1e9];} function fitWidth(){return 0;}
             function setPageScale(v){PAGE_SCALE=v;} function sizePages(){LOG.push(['sizePages']);}
             function placeChips(){LOG.push(['placeChips']);} function saveScale(){} function invalidateVectorDraws(){}
             function drawZoom(){} function savedScale(){return null;} function defaultScale(){return 1;}
+            function updateSectionStripSoon(){LOG.push(['strip']);}
             const LEFT={getClientRects:()=>[1]}; function $(){return LEFT;}
             """,
             extract_js_fn("setScale"),
             extract_js_fn("autoFitWidth"),
             "setScale(1.5); LOG.push(['--']); autoFitWidth(); console.log(JSON.stringify(LOG));",
         )
-        self.assertEqual(got, [["sizePages"], ["placeBadges"], ["sizeLines"], ["placeChips"], ["--"], ["placeBadges"]])
+        self.assertEqual(
+            got,
+            [["sizePages"], ["placeBadges"], ["sizeLines"], ["placeChips"], ["strip"], ["--"], ["placeBadges"]],
+        )
 
 
 class GoingToAPlace(unittest.TestCase):

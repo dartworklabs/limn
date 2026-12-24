@@ -21,10 +21,28 @@ import { syncTypingFold } from './input-typing-fold.ts';
 import { READING_LINE_PAGE, setReadingLinePages, KEYED_PAGE, PAGE_SAVE_KEYS } from './state-lines.ts';
 import { forgetRestoredPins, isReasonOpenOn, REASON_SESSION, setReasonSeen, setKeyGuard } from './state-reason.ts';
 import { FAR_OBSERVER, FAR_HEIGHT, watchFarLines } from './view-far-lines.ts';
-import { isHeldLow, reachesNextPage, leanFloatingLine, placePopover, placePopoverRoom } from './view-floating-line.ts';
+import {
+  isHeldLow,
+  reachesNextPage,
+  leanFloatingLine,
+  letRoomsGo,
+  liftCards,
+  placePopover,
+  placePopoverRoom,
+  placeSaveError,
+  settleSaveError,
+  sinkLaterRows,
+} from './view-floating-line.ts';
 import { pageLineHtml, morphChildren } from './view-line-content.ts';
-import { sizePageLines, measureInsetRight, INSET_RIGHT, fitPageLines } from './view-line-fit.ts';
-import { LINE_TEXT } from './view-line.ts';
+import {
+  sizePageLines,
+  measureInsetRight,
+  INSET_RIGHT,
+  fitPageLines,
+  keepChipInSight,
+  placeLineChips,
+} from './view-line-fit.ts';
+import { keepFocusOnLine, LINE_TEXT, markLooseDots } from './view-line.ts';
 import {
   removePanel,
   IS_BESIDE_PAGES,
@@ -71,7 +89,14 @@ function fillPageLine(line: HTMLElement, page: number, list: Pin[] | undefined, 
   // a save's undo chip (drawChips) stays on its line; drawChips moves it if it is another pin's
   const chip = line.querySelector(':scope>.nt-chip');
   // While its save chip stands or its reason popover is open the line draws no descriptions: no box over either.
-  const markup = pageLineHtml(page, list, verdicts, !!chip || isReasonOpenOn(page), line.id === 'pv-panel');
+  const markup = pageLineHtml(
+    page,
+    list,
+    verdicts,
+    !!chip || isReasonOpenOn(page),
+    line.id === 'pv-panel',
+    line.classList.contains('pv-stack'),
+  );
   if (LINE_TEXT.get(line) === markup.text) return;
   LINE_TEXT.set(line, markup.text);
   // The focused reason field keeps the focus and the caret when the line around it changes shape (its verdict's save
@@ -85,7 +110,13 @@ function fillPageLine(line: HTMLElement, page: number, list: Pin[] | undefined, 
   setHtml(next, markup);
   morphChildren(line, next);
   if (chip) line.appendChild(chip);
+  settleSaveError(line);
   line.classList.toggle('pv-pop-open', !!line.querySelector(':scope>.pv-pop'));
+  // Where among the words the pressed one stands, 0 the first and 1 the last: a stacked line's words run across the whole
+  // line, and what is said of the pressed one stands over it (.pv-onhint, verdict-reason.css).
+  const words = [...line.querySelectorAll(':scope>.vd-btns>.vd-b')],
+    pressed = words.findIndex((word) => word.getAttribute('aria-pressed') === 'true');
+  line.style.setProperty('--pv-on-at', String(pressed < 0 || words.length < 2 ? 1 : pressed / (words.length - 1)));
   fillReasonField(line);
   if (field && caret && !field.isConnected) {
     const redrawn = findMaybe(line, '.pv-pop .pv-reason[data-id="' + field.dataset.id + '"]', HTMLTextAreaElement);
@@ -156,6 +187,7 @@ function drawPageVerdicts() {
     if (REASON_SESSION) leaveReason();
     $$('#doc .pv,#doc .pv-sum').forEach((element) => element.remove());
     removePanel();
+    liftCards([]);
     if (IS_BESIDE_PAGES) applyBeside(false);
     syncTypingFold();
     return;
@@ -286,11 +318,13 @@ if (window.ResizeObserver && window.IntersectionObserver)
 function stickReadingLine() {
   // the room crossed its bar: drawn again beside or under the pages (verdict/view-panel.ts), which ran this
   if (pageVerdictsOn() && redrawOnBesideChange()) return;
-  const lines = findAll(document, '#doc .pv', HTMLElement);
-  if (!lines.length) return;
-  const area = $('#left'),
+  const lines = findAll(document, '#doc .pv', HTMLElement),
+    area = $('#left'),
     areaRect = area.getBoundingClientRect();
-  if (!areaRect.height) return;
+  if (!lines.length || !areaRect.height) {
+    liftCards([]);
+    return;
+  }
   const pad = getComputedStyle(area).paddingBottom;
   // the end padding a sticky line keeps clear of (components.css)
   if (area.style.getPropertyValue('--pv-pad-b') !== pad) area.style.setProperty('--pv-pad-b', pad);
@@ -349,10 +383,13 @@ function stickReadingLine() {
   }
   placePanel();
   markReadingSummary();
+  sinkLaterRows(lines); // before the floating line's place is read
+  letRoomsGo(area, areaRect); // and before what holds one lower than its page
   lines.forEach((line) => {
     if (line.id === 'pv-panel') return; // the panel stands sticky beside the pages: it never floats at their foot
     const pageElement = line.previousElementSibling;
     if (!(pageElement instanceof HTMLElement)) return;
+    placeSaveError(line, pageElement, area, areaRect); // before the line's place is read
     const rect = line.getBoundingClientRect(),
       pageBottom = pageElement.getBoundingClientRect().bottom;
     // In its own place it stands 8px under the page; held lower by a reason's room (placePopoverRoom) it floats over
@@ -367,11 +404,19 @@ function stickReadingLine() {
         low;
     line.classList.toggle('stuck', stuck);
     line.classList.toggle('pv-over', low && reachesNextPage(line, rect));
-    leanFloatingLine(line, pageElement, rect, stuck, area, areaRect);
+    if (leanFloatingLine(line, pageElement, rect, area, areaRect)) {
+      // its state's first row has other parts now
+      markLooseDots([line]);
+      sinkLaterRows([line]);
+      placeLineChips([line]);
+    }
+    if (stuck) keepFocusOnLine([line]); // floating, a line hides its state's later rows (a phone's, [판정 취소] too)
   });
+  keepChipInSight();
   placePopover();
-  if (placePopoverRoom(area, areaRect)) placePopover();
-} // a held line its floating place lifted: the popover's side again
+  if (placePopoverRoom(area, areaRect)) placePopover(); // a held line its floating place lifted: the popover's side again
+  liftCards(lines);
+}
 
 // The page the keys 1-5 act on: the reading page while this screen may make a verdict, no selection is being written
 // and no text field has the focus (its digits are text).
