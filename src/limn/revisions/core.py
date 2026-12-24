@@ -883,10 +883,13 @@ def revision_window(
 
 def in_history(
     repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
-) -> bool:
+) -> bool | None:
     """Whether a request may read commit alone (a full SHA-1): a commit of the window rows, or a merge the list leaves
-    out that brought the document a change (merged_source)."""
-    return any(row["id"] == commit for row in rows) or bool(merged_source(repo, paths, rows, commit, windows))
+    out that brought the document a change (merged_source). None when git cannot tell."""
+    if any(row["id"] == commit for row in rows):
+        return True
+    brought = merged_source(repo, paths, rows, commit, windows)
+    return None if brought is None else bool(brought)
 
 
 @final
@@ -1362,9 +1365,10 @@ def revision_diff(
     comparison PDF; a root commit against nothing) (commit is a full SHA-1, checked by the request parser). With pin
     (v0.3), an additive `scope` says which of its hunks belong to that pin (scope_payload); the whole-commit `diff` is
     returned unchanged either way. With base (issue #188, never together with pin - the request parser refuses that),
-    the range's answer instead (range_diff). Only a commit of the document's history (in_history) is read. files are a
-    figure or Markdown document's history files, which scope both the list and the diff (revision_scope); None for a
-    LaTeX document, whose list and diff leave out apart (revision_scope)."""
+    the range's answer instead (range_diff). Only a commit of the document's history (in_history) is read; DiffFailed
+    also says that git could not tell whether commit is one. files are a figure or Markdown document's history files,
+    which scope both the list and the diff (revision_scope); None for a LaTeX document, whose list and diff leave out
+    apart (revision_scope)."""
     if base is not None:
         return range_diff(D, commit, base, files, image_window or ctx.windows, apart)
     window = revision_window(D, files, image_window or ctx.windows, apart)
@@ -1372,7 +1376,10 @@ def revision_diff(
         return window
     repo, paths, rows = window
     # Only read commits of the current document's history. Never exposes arbitrary Git objects or another document's history.
-    if not in_history(repo, paths, rows, commit, image_window or ctx.windows):
+    readable = in_history(repo, paths, rows, commit, image_window or ctx.windows)
+    if readable is None:
+        return DiffFailed()
+    if not readable:
         return CommitNotRecent()
     cmd = [
         "-C",
@@ -1622,7 +1629,10 @@ def _source_pair(
         if isinstance(window, NoHistory):
             return window
         repo, paths, rows = window
-        if not in_history(repo, paths, rows, commit, windows):
+        readable = in_history(repo, paths, rows, commit, windows)
+        if readable is None:
+            return DiffFailed()
+        if not readable:
             return CommitNotRecent()
         old, tail = revision_first_parent(repo, commit), {}
     # Both sides are read at the very path the history window lists the commits of: the document's file as it was
@@ -2012,10 +2022,10 @@ def revision_spec(
     repo, paths, rows = window[0], tuple(window[1]), window[2]
     listed = any(row["id"] == commit for row in rows)
     if not listed:
-        brought = "" if base is not None else merged_source(repo, paths, rows, commit, ctx.windows)
-        if brought is None:
+        readable = False if base is not None else in_history(repo, paths, rows, commit, ctx.windows)
+        if readable is None:
             return DiffFailed()
-        if not brought:
+        if not readable:
             return CommitNotRecent()
     try:
         source = D.registered_src.relative_to(repo).as_posix()

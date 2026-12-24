@@ -1348,10 +1348,10 @@ class MergeCommitPins(AccessBase):
         self.assertEqual(code, 200, d)
         return d
 
-    def refused(self, query):
-        """Assert that GET /api/revision-diff with query answers 404 commit_not_recent."""
+    def refused(self, query, reason="commit_not_recent"):
+        """Assert that GET /api/revision-diff with query answers 404 with reason."""
         code, d = self.call("GET", "/api/revision-diff?" + query)
-        self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+        self.assertEqual((code, d.get("reason")), (404, reason), d)
 
     def two_pins_merged(self):
         """PR #42 changes Alpha and Beta and is merged; main then edits a line beside Alpha. Returns the merge."""
@@ -1523,7 +1523,8 @@ class MergeCommitPins(AccessBase):
         self.assertEqual(self.shown("pin=%d" % lost)["id"], self.git("rev-parse", "HEAD"))
 
     def test_an_answer_git_could_not_give_is_asked_again(self):
-        """A read that timed out refuses the merge once; it is not remembered as no merge."""
+        """A read that timed out refuses the merge once, as unreadable and not as a commit of no history; it is not
+        remembered as no merge."""
         merge = self.two_pins_merged()
         real = revisions.git
 
@@ -1532,7 +1533,7 @@ class MergeCommitPins(AccessBase):
             return (None, "", "") if args[0] == "diff" else real(args, *rest)
 
         with mock.patch.object(revisions, "git", slow):
-            self.refused("commit=" + merge)
+            self.refused("commit=" + merge, "diff_unreadable")
         self.shown("commit=" + merge)
 
     def test_a_pin_alone_needs_a_reference_and_a_document(self):
