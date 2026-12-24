@@ -31,6 +31,7 @@ PURE_IMPORTS = {
     "difflib",  # compares two line lists in memory (carry_range); it opens nothing
     "limn.platform.values",
     "limn.platform.text",
+    "limn.platform.paragraph_parts",  # names the files read by paragraph; test_lifecycle holds it to the same rule
 }
 
 # A table set inside running text (no blank lines around it), so the paragraph and the table differ.

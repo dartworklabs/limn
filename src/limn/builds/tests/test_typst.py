@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn.builds import artifacts, engine, source_parse, typst_parse
-from limn.builds.queries import TypstGeometry
+from limn.builds.queries import LineMapGeometry
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
@@ -153,7 +153,7 @@ class Typst(Base):
             ["section.typ", 3, 1, 0.1, 0.5, 0.4, 0.1],
         ]
         (out / "typst.json").write_text(json.dumps(dict(version=1, pages=1, marks=marks)))
-        geometry = TypstGeometry(self.src, out)
+        geometry = LineMapGeometry(self.src, out)
         self.assertIsNone(geometry.hit(1, (0.1, 0.1, 0.4, 0.5)))
         self.assertEqual(geometry.hit(1, (0.25, 0.35, 0, 0)), (self.section, 1, 1))
         self.assertEqual(geometry.hit(1, (0.1, 0.3, 0.4, 0.3)), (self.section, 1, 3))
@@ -165,7 +165,7 @@ class Typst(Base):
         (self.src / "other").mkdir()
         (self.src / "other" / "data.json").write_text("{}")
         dest = self.src.parent / "copy"
-        scan = engine._typst_snapshot(self.doc, self.src / "other", dest)
+        scan = engine._mapped_snapshot(self.doc, self.src / "other", dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, runtime_checkable
 
 from limn.pins.element import ElementFrac
 from limn.runtime.documents import Doc
@@ -59,12 +59,17 @@ class BuildOnScreen(Protocol):
         ...
 
     @property
-    def typst_hit(self) -> Callable[[PageNumber, ElementFrac], tuple[Path, SourceLine, SourceLine] | None] | None:
+    def line_hit(self) -> Callable[[PageNumber, ElementFrac], tuple[Path, SourceLine, SourceLine] | None] | None:
         """Project a drag onto one source file of this build."""
         ...
 
     @property
-    def typst_boxes(
+    def line_via(self) -> Literal["typst", "hwp", "word"]:
+        """Which compiler wrote the line map line_hit reads."""
+        ...
+
+    @property
+    def line_boxes(
         self,
     ) -> Callable[[Path, SourceLine, SourceLine], tuple[tuple[PageNumber, ElementFrac], ...]] | None:
         """Project a built line range back to this publication."""

@@ -237,8 +237,9 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 | `--doc` 형식 | `<키>=<표시 이름>:<경로>`. 첫 `=` 앞이 키, 다음 `:`까지가 이름, 나머지가 경로 |
 | 키 | `[a-z0-9-]{1,24}`, 중복 금지. 핀에 남으므로 한 번 정하면 바꾸지 않는다 |
 | 이름 | 비어 있으면 안 되고 40자 이하 |
-| 경로 | `--manuscript` 기준 상대(권장) 또는 절대. 반드시 `--manuscript` 안. `.tex`(LaTeX), `.typ`(Typst), `.pdf`(보기 전용), `.limnmap.json`(그림 문서), `.md`(Markdown 문서), 텍스트 확장자(텍스트 문서, 아래)만 받는다. 심볼릭 링크를 푼 경로(`::` 의 빌드 루트도)가 `--manuscript` 아래에서 점으로 시작하는 이름 아래이면 거부한다. 서버가 기동할 때 거부하는 것과 같은 규칙이다([operations.md](operations.md) §여러 문서 (`--doc`)) |
+| 경로 | `--manuscript` 기준 상대(권장) 또는 절대. 반드시 `--manuscript` 안. `.tex`(LaTeX), `.typ`(Typst), `.hwp`·`.hwpx`·`.docx`(HWP·Word), `.pdf`(보기 전용), `.limnmap.json`(그림 문서), `.md`(Markdown 문서), 텍스트 확장자(텍스트 문서, 아래)만 받는다. 심볼릭 링크를 푼 경로(`::` 의 빌드 루트도)가 `--manuscript` 아래에서 점으로 시작하는 이름 아래이면 거부한다. 서버가 기동할 때 거부하는 것과 같은 규칙이다([operations.md](operations.md) §여러 문서 (`--doc`)) |
 | `x/main.typ` 또는 `root::sub/main.typ` | Typst 원고. 빌드 루트는 각각 `x/`와 `root/`다. [전용 도구 설치](build-sync.md#typst-빌드)가 필요하다 |
+| `x/report.hwp`, `x/paper.docx` | HWP·Word 문서. 핀은 문단 번호로 찍힌다. 그리는 도구가 없으면 `limn para setup`을 한 번 실행한다. 인스턴스는 이미지를 스스로 만들지 않는다([build-sync.md](build-sync.md) §HWP·Word 문서) |
 | `x/main.tex` | LaTeX, 빌드 루트 `x/` |
 | `root::sub/main.tex` | LaTeX, 빌드 루트 `root/`(복사 범위를 넓힌다), 메인 `root/sub/main.tex` |
 | `x/file.pdf` | 보기 전용(재빌드 없음, 쪽·영역 핀) |

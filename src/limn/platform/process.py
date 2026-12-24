@@ -13,11 +13,15 @@ nobody would be left to end it when its time is up. What runs under ends_with_li
 import atexit
 import contextlib
 import os
+import select
 import signal
 import subprocess
 import threading
-from collections.abc import Callable, Generator
+import time
+from collections.abc import Callable, Generator, Mapping
+from pathlib import Path
 from types import FrameType
+from typing import final
 
 DRAIN_S = 5.0  # seconds a killed group's output is still read before the pipes are closed unread
 
@@ -95,3 +99,100 @@ def end_running() -> None:
         if process.poll() is None:
             with contextlib.suppress(OSError):
                 os.killpg(process.pid, signal.SIGKILL)
+
+
+OUTPUT_END = 4 * 1024 * 1024  # bytes kept of each end of a build's output; an ordinary one is shorter
+
+
+@final
+class _Output:
+    """What a command prints, as it arrives. A manuscript stuck in a printing loop writes many MB a second until the
+    time limit, so only the first and the last OUTPUT_END bytes are kept."""
+
+    def __init__(self) -> None:
+        """Nothing printed yet."""
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._size = 0
+
+    def add(self, data: bytes) -> None:
+        """Take what was printed next."""
+        self._size += len(data)
+        room = OUTPUT_END - len(self._head)
+        self._head += data[:room]
+        self._tail += data[room:]
+        if len(self._tail) > 2 * OUTPUT_END:
+            del self._tail[:-OUTPUT_END]
+
+    def read(self, process: subprocess.Popen[str], timeout: float) -> bool:
+        """Take all that process prints on its piped stdout until the pipe closes and process ends. Whether both came
+        within timeout seconds."""
+        assert process.stdout is not None, "stdout is piped"
+        deadline = time.monotonic() + timeout
+        source = process.stdout.fileno()
+        ready = select.poll()  # select() fails on a descriptor past 1023, which a long-lived server may hold
+        ready.register(source, select.POLLIN)
+        while (left := deadline - time.monotonic()) > 0:
+            if ready.poll(left * 1000):
+                data = os.read(source, 1 << 16)
+                if not data:
+                    break
+                self.add(data)
+        try:
+            process.wait(max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return False
+        return left > 0
+
+    def text(self) -> str:
+        """What is kept of it, a line telling of the bytes dropped between the two ends when there are any. Bytes that are
+        not UTF-8 are replaced, and every line end reads as a line feed."""
+        tail = self._tail[-OUTPUT_END:]
+        dropped = self._size - len(self._head) - len(tail)
+        gap = ("\n[… %d바이트를 줄였습니다 …]\n" % dropped).encode() if dropped else b""
+        text = (self._head + gap + tail).decode("utf-8", "replace")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def run_logged(
+    cmd: list[str],
+    cwd: Path,
+    timeout: int,
+    *,
+    env: Mapping[str, str] | None = None,
+    stdin: int | None = None,
+) -> tuple[int | None, str, bool]:
+    """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk); the
+    output left after the kill is read for a bounded time only (end_group), so a process that
+    left the group cannot hold the build open. The group ends with the server too (ends_with_limn).
+
+    env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
+    inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
+    None, combined output, timed out); of a long output the two ends are kept (_Output). A program that is not there
+    answers None and a sentence; any other failure to start it (no permission, not an executable format) raises
+    OSError."""
+    output = _Output()
+    try:
+        with ends_with_limn(
+            lambda: subprocess.Popen(
+                cmd,
+                cwd=str(cwd),
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+                env=env,
+            )
+        ) as p:
+            ended = output.read(p, timeout)
+    except FileNotFoundError:
+        return None, "%s 를 찾지 못했습니다." % cmd[0], False
+    if ended:
+        if p.stdout is not None:
+            p.stdout.close()
+        return p.returncode, output.text(), False
+    rest, _ = end_group(p)
+    output.add(rest.encode("utf-8"))
+    return None, output.text() + "\n[시간 초과 %d초 — 빌드를 중단했습니다]" % timeout, True

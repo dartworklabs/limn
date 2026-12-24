@@ -282,14 +282,14 @@ def test_anchor_does_not_stand_on_lines_outside_the_file():
     assert not anchor_stands(dict(ALPHA, head_off=0), 0, 4, ["Alpha head sentence starts here."] + STAND)
 
 
-def test_typst_mark_joins_wrapped_rows_and_keeps_columns_in_page_order():
+def test_line_map_mark_joins_wrapped_rows_and_keeps_columns_in_page_order():
     """A long left paragraph and the top of the right column appear as two blocks, the higher one first."""
-    from limn.pins.location.mapping import typst_mark
+    from limn.pins.location.mapping import line_map_mark
 
     rows = [(1, (0.1, 0.2 + i * 0.03, 0.3, 0.02)) for i in range(12)]
     rows.append((1, (0.6, 0.1, 0.3, 0.02)))
-    assert typst_mark(rows) == ((1, (0.6, 0.1, 0.3, 0.02)), (1, (0.1, 0.2, 0.3, 0.35)))
-    assert not typst_mark([(i + 1, rows[0][1]) for i in range(BOX_LIMIT + 1)])
+    assert line_map_mark(rows) == ((1, (0.6, 0.1, 0.3, 0.02)), (1, (0.1, 0.2, 0.3, 0.35)))
+    assert not line_map_mark([(i + 1, rows[0][1]) for i in range(BOX_LIMIT + 1)])
 
 
 def test_an_end_in_a_comment_does_not_close_the_table_around_a_drag():

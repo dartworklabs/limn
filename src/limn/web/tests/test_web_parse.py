@@ -62,7 +62,7 @@ class Facts:
         figure (DocumentFacts.has_element_map); renders_in_browser says it has no pages (DocumentFacts.renders_in_browser)."""
         self.key, self.view_only, self.root, self.state = "rev" if view_only else "main", view_only, root, NO_STATE
         self.has_element_map = has_element_map
-        self.uses_typst = False
+        self.has_line_map = False
         self.renders_in_browser = renders_in_browser
         self.pdf = root / "review.pdf"
         self._pages = pages if pages is not None else {"pages": [(600.0, 800.0), (600.0, 800.0)]}
@@ -477,10 +477,10 @@ class FigureValueLists(Tree):
             self.assertEqual((loc.via, loc.scope), ("map", scope))
 
     def test_a_via_outside_the_list_names_the_whole_list(self):
-        """A via outside synctex|text|map|typst is 400 bad_via, and the sentence lists the supported values."""
+        """A via outside synctex|text|map|typst|hwp|word is 400 bad_via, and the sentence lists the supported values."""
         self.assertEqual(
             editing_location.parse_loc({"file": "main.tex", "lo": 1, "hi": 2, "via": "svg"}, Facts(self.root)),
-            InputRejected("via 는 synctex|text|map|typst 입니다.", "bad_via"),
+            InputRejected("via 는 synctex|text|map|typst|hwp|word 입니다.", "bad_via"),
         )
 
     def test_a_scope_past_the_ladder_cap_is_refused(self):

@@ -210,6 +210,7 @@ cmd_add() {
         [[ "$stage" == auto ]] || die "--stage is only used for auto-detection without --doc/--main"
         [[ "$main" != *.[mM][dD] ]] || die "--main takes the LaTeX main (.tex) — a Markdown document is added with --doc <key>=<name>:$main"
         ! main_is_figure_map "$main" || die "--main takes the LaTeX main (.tex) — a figure document is added with --doc <key>=<name>:$main"
+        [[ ! "$(name_suffix "$main")" =~ ^\.(hwp|hwpx|docx)$ ]] || die "--main takes the LaTeX main (.tex) — a HWP or Word document is added with --doc <key>=<name>:$main"
         ! main_is_text_doc "$main" || die "--main takes the LaTeX main (.tex) — a text document is added with --doc <key>=<name>:$main"
         [[ "$main" != */* && -f "$manuscript/$main" ]] || die "main .tex is not at the top of the manuscript dir: $manuscript/$main"
         main_check_dot "$manuscript" "$manuscript/$main"

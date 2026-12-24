@@ -290,6 +290,23 @@ class LineDiff:
         pair = self.pairs[i]
         return self.once[i] and pair is not None and self.alone[pair]
 
+    @cached_property
+    def enclosed(self) -> Sequence[bool]:
+        """Whether each previous line stands between two lines the diff kept, or the file's first or last line in both
+        versions, with every line from one to the other paired with the next one of now. Nothing there changed, so
+        the line is the one it was however often its text occurs. Counted in one pass each way for all the pins."""
+        pairs, size = self.pairs, len(self.pairs)
+        before = [pair is not None and (self.kept(i) or i == pair == 0) for i, pair in enumerate(pairs)]
+        behind = [
+            pair is not None and (self.kept(i) or (i == size - 1 and pair == len(self.now) - 1))
+            for i, pair in enumerate(pairs)
+        ]
+        for i in range(1, size):
+            before[i] = before[i] or (before[i - 1] and _next_to(pairs, i - 1, i))
+        for i in range(size - 2, -1, -1):
+            behind[i] = behind[i] or (behind[i + 1] and _next_to(pairs, i, i + 1))
+        return [a and b for a, b in zip(before, behind, strict=True)]
+
 
 def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
     """The line diff a pin follows from prev to now (LineDiff)."""
@@ -347,9 +364,10 @@ def follow_by_diff(
     range's own (LineDiff.kept: a line that occurs once, paired with a line that occurs once now): (1) the pair of such
     a line, (2) a line of mostly the same words that replaced a line occurring once and is no line outside the range
     reworded, or (3) the diff's own answer, every line of the range paired and each one's run of paired neighbours,
-    reaching at most RUN_REACH lines past the range, holding such a line. A figure replaced in place pairs only its
-    structure lines, which every figure holds, and is lost, unless its whole text stands at one other place: two figures
-    that changed places (_moved). The caller can share line_diff(prev, now) and now's
+    reaching at most RUN_REACH lines past the range, holding such a line, or (4) the diff's own answer, every line of
+    the range between two such lines with nothing changed from one to the other (LineDiff.enclosed). A figure replaced
+    in place pairs only its structure lines, which every figure holds, and is lost, unless its whole text stands at one
+    other place: two figures that changed places (_moved). The caller can share line_diff(prev, now) and now's
     normalised lines across a file's pins."""
     if not 1 <= lo <= hi <= len(prev):
         return None
@@ -430,7 +448,7 @@ def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
         diff.once[i] and _replaced_alike(prev, now, pairs, i, settled, rewordings) for i in lines
     )
     if not trusted and settled == (start, end) and all(pairs[i] is not None for i in lines):
-        trusted = _runs_anchored(diff, first, last)
+        trusted = all(diff.enclosed[i] for i in lines) or _runs_anchored(diff, first, last)
     return (s + 1, e + 1) if trusted else None
 
 

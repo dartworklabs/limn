@@ -1,0 +1,123 @@
+"""One change to a document file on disk: nobody else's work is lost, and the file is whole at every moment."""
+
+import contextlib
+import errno
+import fcntl
+import hashlib
+import os
+import tempfile
+from collections.abc import Generator
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import TypeAlias
+
+from limn.paragraph_edit.document_edit_service import edited
+from limn.paragraph_edit.edit_values import (
+    CannotChange,
+    Edit,
+    NoSuchParagraph,
+    ParagraphNumber,
+    ReadsOtherwise,
+    Refusal,
+)
+
+NAME_BYTES = 150  # of the document's name in that of a copy; a file name holds 255
+KEPT = 20  # the copies kept of one document
+
+
+@dataclass(frozen=True)
+class Changed:
+    """The file is changed. number is the paragraph changed, added or taken out; copy is the file as it was."""
+
+    number: ParagraphNumber
+    copy: Path
+
+
+@dataclass(frozen=True)
+class OpenElsewhere:
+    """A word processor has the file open, as the file `mark` beside it says: saving there would undo the change."""
+
+    mark: Path
+
+
+@dataclass(frozen=True)
+class ChangedMeanwhile:
+    """Someone wrote the file while the change was made; it is left as they wrote it."""
+
+
+Outcome: TypeAlias = Changed | OpenElsewhere | ChangedMeanwhile | Refusal
+
+
+def copies_folder(document: Path) -> Path:
+    """Where the copies of one document are kept."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    name = hashlib.sha256(os.fsencode(document)).hexdigest()[:16]
+    return cache / "limn" / "para-backup" / name
+
+
+def change_file(path: Path, edit: Edit) -> Outcome:
+    """Make the change in the file at path, through a link when it is one. Raises Unreadable for a document that
+    cannot be read and OSError when a file cannot be written; the document is then as it was."""
+    document = path.resolve(strict=True)
+    # Word puts "~$" before a short name and in place of the first one or two letters of a longer one
+    for mark in (*("~$" + document.name[cut:] for cut in range(3)), ".~lock.%s#" % document.name):
+        beside = document.with_name(mark)
+        if os.path.isfile(beside):  # False for a name that is too long, where Path.is_file can raise
+            return OpenElsewhere(beside)
+    if not os.access(document, os.W_OK):
+        raise PermissionError(errno.EACCES, "the file is read-only", str(document))
+    folder = copies_folder(document)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _alone(folder):
+        raw = document.read_bytes()
+        match edited(document.name, raw, edit):
+            case (data, number):
+                pass
+            case (NoSuchParagraph() | ReadsOtherwise() | CannotChange()) as refused:
+                return refused
+        copy = _keep(folder, document.name, raw)
+        with _beside(document, data) as fresh:
+            if document.read_bytes() != raw:
+                return ChangedMeanwhile()
+            os.replace(fresh, document)
+        return Changed(number, copy)
+
+
+@contextlib.contextmanager
+def _alone(folder: Path) -> Generator[None]:
+    """Let one command at a time change the document whose copies are in folder."""
+    with (folder / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _keep(folder: Path, name: str, raw: bytes) -> Path:
+    """Keep raw as the newest copy and drop the oldest ones."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    stem, suffix = os.path.splitext(name)
+    short = os.fsencode(stem)[:NAME_BYTES].decode("utf-8", "ignore")
+    copy = folder / ("%s-%s%s" % (stamp, short, suffix))
+    with copy.open("xb") as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write(raw)
+    copies = sorted(kept for kept in folder.iterdir() if kept.name != "lock")
+    for old in copies[:-KEPT]:
+        old.unlink(missing_ok=True)
+    return copy
+
+
+@contextlib.contextmanager
+def _beside(document: Path, data: bytes) -> Generator[Path]:
+    """A file with data next to the document and with its permissions, gone afterwards unless it was moved."""
+    handle, name = tempfile.mkstemp(dir=document.parent, prefix=".limn-", suffix=document.suffix)
+    fresh = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+            os.fchmod(out.fileno(), document.stat().st_mode & 0o7777)
+            out.flush()
+            os.fsync(out.fileno())
+        yield fresh
+    finally:
+        fresh.unlink(missing_ok=True)

@@ -9,6 +9,7 @@ import {
   setDefaultDoc,
   setDocs,
   META,
+  numbersParagraphs,
 } from '../app/state.ts';
 import { type Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { LANG, translateTemplate, translate } from '../platform/i18n.ts';
@@ -107,6 +108,7 @@ function docTip(entry: DocEntry) {
     (isFigureKind(entry.kind)
       ? ' · ' + translate('그림 문서(드래그하면 요소와 그 요소를 그린 코드 줄을 찾습니다)')
       : '') +
+    (numbersParagraphs(entry.kind) ? ' · ' + translate('위치 번호는 문단 번호입니다') : '') +
     (entry.building
       ? translate(' · 빌드 중')
       : entry.stale_build

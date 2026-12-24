@@ -36,11 +36,13 @@ const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a p
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
 // how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst' });
+const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst', HWP: 'hwp', WORD: 'word' });
 // a document's `kind` in /api/docs and /api/meta (limn.runtime.documents.DocKind)
 const DOC_KIND = Object.freeze({
   TEX: 'tex',
   TYPST: 'typst',
+  HWP: 'hwp',
+  WORD: 'word',
   PDF: 'pdf',
   FIGURE: 'figure',
   MARKDOWN: 'markdown',
@@ -146,6 +148,55 @@ const MARKDOWN_LIMIT = Object.freeze({
   NUL: 'nul',
 }); // the limit a Markdown document's drawing hit (markdown/state.ts, MARKDOWN_LIMITS): #md's data-limit
 
+// ------------------------------------------------ Closed value tables platform code compares
+// The closed sets (docs/handbook/viewer.md §닫힌 값 표) that the platform modules read: a notice's kind, place, host,
+// life, dot and topic, the UI language, the list order and an event's type. The app's other tables are in
+// app/rules-tables.ts. Each is a frozen table compared by member, never by a string literal.
+const EVENT_TYPE = Object.freeze({
+  MENTION: 'mention',
+  REVIEW_REQUESTED: 'review_requested',
+  REPLIED: 'replied',
+  REOPENED: 'reopened',
+  ASSIGNED: 'assigned',
+  DROPPED: 'dropped',
+}); // an event's `type` (events.EventType)
+const UI_LANG = Object.freeze({ KO: 'ko', EN: 'en' }); // LANG
+// what a message reports (platform/notices.ts): its icon, colour and how it is read out
+const NOTICE_KIND = Object.freeze({ OK: 'ok', WARN: 'warn', ERR: 'err', INFO: 'info' });
+const NOTICE_PLACE = Object.freeze({
+  LINE: 'line',
+  BANNER: 'banner',
+  CHIP: 'chip',
+  ROW: 'row',
+  CARD: 'card',
+  TRASH: 'trash',
+}); // where a message is drawn (platform/notices.ts)
+const NOTICE_HOST = Object.freeze({
+  COMPOSER: 'composer',
+  LIST: 'list',
+  REVIEW: 'review',
+  TRASH: 'trash',
+  LINE: 'line',
+}); // a banner's panel or section; LINE puts an api() error on the status line
+// how long a message stays (armNotice)
+const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
+// the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
+const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
+// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
+const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
+// the pin list's order (orderPins); index.html data-order
+const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
+// The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
+// key the table does not name, so the caller's fallback stands for both.
+function tableEntry(table, key) {
+  return key == null ? undefined : table[key];
+}
+// Whether a value read from outside the code (parsed JSON, a stored copy, a message, an error's body) is an object
+// whose fields can be read - each field still unknown. Arrays are objects too. Pure.
+function isRecord(value) {
+  return typeof value === 'object' && value !== null;
+}
+
 ('use strict');
 const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 // Reduced motion (live, not only at load): read where it acts and never kept, so a setting changed with the page open
@@ -175,10 +226,40 @@ const BAND_MODE = Object.freeze({
 function isFigureKind(kind) {
   return kind === DOC_KIND.FIGURE;
 }
-// Whether a document of this `kind` is rebuilt from its source: a LaTeX or Typst manuscript. A view-only PDF and a figure redraw
+// Whether a document of this `kind` is rebuilt from its source: a LaTeX, Typst, HWP or Word manuscript. A view-only PDF and a figure redraw
 // when their files change, so they have no rebuild and word a finished build as a redraw.
 function buildsFromSource(kind) {
-  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST;
+  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST || numbersParagraphs(kind);
+}
+// Whether the line numbers of a document of this `kind` are paragraph numbers (the server's numbers_paragraphs,
+// limn.runtime.documents.Doc.numbers_paragraphs): a HWP and a Word one.
+function numbersParagraphs(kind) {
+  return kind === DOC_KIND.HWP || kind === DOC_KIND.WORD;
+}
+// Whether a document of this `kind` has the changes view (the server's shows_revisions): latexdiff compares LaTeX only,
+// and a figure and a browser-drawn document compare in their own ways.
+function hasChangesView(kind) {
+  return kind !== DOC_KIND.TYPST && !numbersParagraphs(kind);
+}
+// What the words about lines say in a document whose numbers are paragraph numbers.
+const PARAGRAPH_WORDS = Object.freeze({
+  '{n}줄': '{n}문단',
+  '드래그한 줄': '드래그한 문단',
+  '드래그한 줄 {range}': '드래그한 문단 {range}',
+  '저장하면 핀이 가리킬 원문 줄. 누르면 복사': '저장하면 핀이 가리킬 문단 번호. 누르면 복사',
+  '넓히기 전에 드래그 영역이 직접 가리킨 줄만 잡습니다': '넓히기 전에 드래그 영역이 직접 가리킨 문단만 잡습니다',
+  '흐린 줄을 누르면 그 줄까지 넓어집니다': '흐린 문단을 누르면 그 문단까지 넓어집니다',
+  '흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다':
+    '흐린 문단을 누르면 그 문단까지 넓어지고, −를 누르면 그 문단이 빠집니다',
+  '이 줄 빼기 (L{n})': '이 문단 빼기 (L{n})',
+  '제안 수정은 80줄까지': '제안 수정은 80문단까지',
+  '제안 수정은 80줄까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다':
+    '제안 수정은 80문단까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다',
+});
+// The UI words `text` (a key of the English table) as the document on screen says them: about paragraphs instead of
+// lines when its numbers are paragraph numbers.
+function paragraphWords(text) {
+  return (numbersParagraphs(META?.kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
 // limn.runtime.documents.Doc.renders_in_browser): a Markdown one and a text one (ADR-0029). It has no pages - #doc
@@ -739,55 +820,6 @@ function findAnyPin(id) {
     DONE_ALL.find((pin) => pin.id === id) ||
     null
   );
-}
-
-// ------------------------------------------------ Closed value tables platform code compares
-// The closed sets (docs/handbook/viewer.md §닫힌 값 표) that the platform modules read: a notice's kind, place, host,
-// life, dot and topic, the UI language, the list order and an event's type. The app's other tables are in
-// app/rules-tables.ts. Each is a frozen table compared by member, never by a string literal.
-const EVENT_TYPE = Object.freeze({
-  MENTION: 'mention',
-  REVIEW_REQUESTED: 'review_requested',
-  REPLIED: 'replied',
-  REOPENED: 'reopened',
-  ASSIGNED: 'assigned',
-  DROPPED: 'dropped',
-}); // an event's `type` (events.EventType)
-const UI_LANG = Object.freeze({ KO: 'ko', EN: 'en' }); // LANG
-// what a message reports (platform/notices.ts): its icon, colour and how it is read out
-const NOTICE_KIND = Object.freeze({ OK: 'ok', WARN: 'warn', ERR: 'err', INFO: 'info' });
-const NOTICE_PLACE = Object.freeze({
-  LINE: 'line',
-  BANNER: 'banner',
-  CHIP: 'chip',
-  ROW: 'row',
-  CARD: 'card',
-  TRASH: 'trash',
-}); // where a message is drawn (platform/notices.ts)
-const NOTICE_HOST = Object.freeze({
-  COMPOSER: 'composer',
-  LIST: 'list',
-  REVIEW: 'review',
-  TRASH: 'trash',
-  LINE: 'line',
-}); // a banner's panel or section; LINE puts an api() error on the status line
-// how long a message stays (armNotice)
-const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
-// the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
-const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
-// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
-const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
-// the pin list's order (orderPins); index.html data-order
-const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
-// The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
-// key the table does not name, so the caller's fallback stands for both.
-function tableEntry(table, key) {
-  return key == null ? undefined : table[key];
-}
-// Whether a value read from outside the code (parsed JSON, a stored copy, a message, an error's body) is an object
-// whose fields can be read - each field still unknown. Arrays are objects too. Pure.
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
 }
 
 // ------------------------------------------------ DOM lookups, escaping, icons
@@ -6451,7 +6483,7 @@ function docInfo(doc) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
 function pinHasComparison(pin) {
-  return docInfo(pdoc(pin))?.kind !== DOC_KIND.TYPST;
+  return hasChangesView(docInfo(pdoc(pin))?.kind);
 }
 function pdoc(pin) {
   return (pin && pin.doc) || DEFAULT_DOC;
@@ -7475,6 +7507,7 @@ function docTip(entry) {
     (isFigureKind(entry.kind)
       ? ' · ' + translate('그림 문서(드래그하면 요소와 그 요소를 그린 코드 줄을 찾습니다)')
       : '') +
+    (numbersParagraphs(entry.kind) ? ' · ' + translate('위치 번호는 문단 번호입니다') : '') +
     (entry.building
       ? translate(' · 빌드 중')
       : entry.stale_build
@@ -8552,9 +8585,8 @@ function drawMeta() {
   $('#update-check').hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
-  // Typst has no latexdiff comparison.
-  $('#view-revisions').hidden = meta.kind === DOC_KIND.TYPST;
-  $('#ns-view').hidden = meta.kind === DOC_KIND.TYPST;
+  $('#view-revisions').hidden = !hasChangesView(meta.kind);
+  $('#ns-view').hidden = !hasChangesView(meta.kind);
   // a figure document's marks are a frame with no tint (components.css)
   document.body.classList.toggle('fig-doc', isFigureKind(meta.kind));
   document.body.classList.toggle('md-surface', isMarkdownDoc());
@@ -9069,6 +9101,8 @@ function buildChipText(build) {
         copy: '원고 복사 중',
         latex: 'LaTeX 컴파일 중',
         typst: 'Typst 컴파일 중',
+        hwp: 'HWP 그리는 중',
+        word: 'Word 그리는 중',
         render: '쪽 그리는 중',
       },
       build.phase,
@@ -10287,6 +10321,8 @@ function statusText(item, fit) {
           copy: '원고 복사 중',
           latex: 'LaTeX 컴파일 중',
           typst: 'Typst 컴파일 중',
+          hwp: 'HWP 그리는 중',
+          word: 'Word 그리는 중',
           render: '쪽 그리는 중',
         }[item.phase] || '재빌드 중',
       ).replace(/…$/, '');
@@ -11716,7 +11752,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
@@ -27371,7 +27407,7 @@ function scopeLabel(owner) {
 }
 // Range-level labels come from the server in Korean ('드래그한 줄', '문단', '환경 table', '환경 table (바깥)').
 function levelLabel(label) {
-  label = String(label || '');
+  label = paragraphWords(String(label || ''));
   if (LANG !== UI_LANG.EN) return label;
   const match = /^환경 (.+?)( \(바깥( 2)?\))?$/.exec(label);
   return match
@@ -27419,9 +27455,9 @@ function rungButtons(owner, isEdit) {
             : // a rung may name its own description (a text document's paragraphs, textLevels)
               TIP_TEXT[('tip' in rung && typeof rung.tip === 'string' && rung.tip) || rung.level] || '';
     const label = isEdit && rung.level === 'raw' ? translate('지금 범위') : levelName(rung, rungs),
-      linesText = translateTemplate('{n}줄', { n: lineCount });
+      linesText = translateTemplate(paragraphWords('{n}줄'), { n: lineCount });
     return html`<button class="${on ? 'on' : ''}" data-act="level" data-level="${rung.level}" role="radio" aria-checked="${on}" aria-label="${label + ' ' + lineRange(rung.lo, rung.hi) + ' · ' + linesText}" \
-data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(tip) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
+data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(paragraphWords(tip)) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
   });
 }
 // A rung's line count: the server's n, else its lo-hi span (a figure rung may come without n).
@@ -27466,9 +27502,9 @@ function rangeCap(owner, isEdit) {
   const named =
     rungs.length < 2 && current && !(isEdit && current.level === 'raw') ? ' · ' + levelName(current, rungs) : '';
   const rangeHtml = isEdit
-    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate('저장하면 핀이 가리킬 원문 줄. 누르면 복사')}">${range}</span>`
+    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(paragraphWords('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
     : html`<span class="rg-v">${range}</span>`;
-  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate('{n}줄', { n: owner.hi - owner.lo + 1 })}${named}`;
+  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate(paragraphWords('{n}줄'), { n: owner.hi - owner.lo + 1 })}${named}`;
 }
 const SEGMENT_FADE = 32; // how wide a scrolling segment control's edge fade is at most (composer.css)
 // Scrolls a horizontally overflowing segment control so the selected segment is visible (vertical scroll is left
@@ -29564,7 +29600,7 @@ function suggestFold(
 function suggestDiffHtml(rows) {
   return html`<div class="sg-diff" translate="no">${rows.map((row) =>
     row.k === 'fold'
-      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate('{n}줄', { n: row.n })}</span></span>`
+      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</span></span>`
       : html`<span class="rd-line rd-${row.k === 'ctx' ? 'context' : row.k}"><span class="rd-no" aria-hidden="true">${row.n}</span><span class="rd-code">${row.k === 'add' ? '+' : row.k === 'del' ? '-' : ' '}${markHiddenHtml(row.t)}</span></span>`,
   )}</div>`;
 }
@@ -29606,7 +29642,7 @@ function suggestView(pin) {
   const foot =
     rows.length > SUGGEST_FOLD
       ? html`<div class="sg-foot"><button class="btn-sm btn-ghost" data-act="sg-fold" data-key="${key}" aria-expanded="${String(open)}">\
-${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate('{n}줄', { n: rows.length })}</button></div>`
+${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: rows.length })}</button></div>`
       : null;
   return html`<div class="sg-view">${suggestWarnLine(pin)}${suggestDiffHtml(suggestFold(rows, open))}${foot}</div>`;
 }
@@ -29829,7 +29865,7 @@ function drawSuggest(
   elements.tg.setAttribute('aria-checked', String(draft.on));
   elements.why.hidden = shown;
   if (!shown && off) {
-    const why = SUGGEST_WHY[off];
+    const why = SUGGEST_WHY[off]?.map(paragraphWords);
     elements.why.textContent = translate(why[0]);
     elements.why.dataset.tip = why[1];
   }
@@ -30154,17 +30190,17 @@ function drawExcerpt(owner, box, isEdit, redraw) {
     }; // a character that would hide or reorder the line in its box (platform/hidden-chars.ts)
   const rows = excerptRows(owner.lo, owner.hi, owner.n_lines || owner.hi, !isEdit && SNIP_OPEN).map((row) =>
     row.kind === 'fold'
-      ? html`<div class="xp-fold">… ${translateTemplate('{n}줄', { n: row.n })}</div>`
+      ? html`<div class="xp-fold">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</div>`
       : row.kind === 'ctx'
         ? html`<button class="xp-row ctx" data-act="xp-to" data-line="${row.k}" aria-label="${translateTemplate('L{n}까지 넓히기', { n: row.k })}"><span class="ln">${row.k}</span>\
 <span class="tx">${text(row.k)}</span><span class="xp-chip add" aria-hidden="true">${lucideIcon('plus')}</span></button>`
         : html`<div class="xp-row on" data-line="${row.k}"><span class="ln">${row.k}</span><span class="tx">${text(row.k)}</span>\
-${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate('이 줄 빼기 (L{n})', { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
+${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate(paragraphWords('이 줄 빼기 (L{n})'), { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
   );
   const hint =
     owner.hi > owner.lo
-      ? translate('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다')
-      : translate('흐린 줄을 누르면 그 줄까지 넓어집니다');
+      ? translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다'))
+      : translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어집니다'));
   setHtml(box, html`<div class="xp-hint">${hint}</div><div class="xp-list" translate="no">${rows}</div>`);
   if (had) {
     const target = excerptFocusTarget(
@@ -30185,7 +30221,7 @@ ${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="
     $('#c-expand').hidden = bandSize <= 5;
     $('#c-expand').textContent = SNIP_OPEN
       ? translate('원문 접기')
-      : translate('원문 펼치기') + ' · ' + translateTemplate('{n}줄', { n: bandSize });
+      : translate('원문 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: bandSize });
   }
 }
 // Sets the owner's lines by hand: first..last, the scope 'lines' and no environment; a figure pick keeps its element
@@ -31028,9 +31064,9 @@ function renderComposer() {
     pageText +
     (scope ? ' · ' + scope : '') +
     ' · ' +
-    translateTemplate('{n}줄', { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
+    translateTemplate(paragraphWords('{n}줄'), { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
     ' · ' +
-    translateTemplate('드래그한 줄 {range}', { range: lineRange(selection.raw_lo, selection.raw_hi) });
+    translateTemplate(paragraphWords('드래그한 줄 {range}'), { range: lineRange(selection.raw_lo, selection.raw_hi) });
   const locationTag = viaTag(selection),
     tagElement = $('#c-tag');
   tagElement.hidden = !locationTag;
@@ -31055,7 +31091,8 @@ function renderComposer() {
   $('#c-expand').hidden = !over;
   $('#c-expand').textContent = SNIP_OPEN
     ? translate('원문 접기')
-    : translate('원문 펼치기') + (lineCount > 1 ? ' · ' + translateTemplate('{n}줄', { n: lineCount }) : '');
+    : translate('원문 펼치기') +
+      (lineCount > 1 ? ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: lineCount }) : '');
   drawExcerpt(selection, $('#c-xp'), false, renderComposer); // the range excerpt (composer/view-excerpt.ts)
   drawComposerQuote(selection);
   renderSuggest(selection); // the [제안 수정] switch and its editor follow the range (composer/flow-suggest.ts)

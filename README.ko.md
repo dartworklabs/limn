@@ -37,8 +37,8 @@
   </picture>
 </p>
 
-LaTeX, Typst, Markdown, 텍스트, 소스 코드를 열 수 있습니다. PDF에서 고른 대목의 줄은 LaTeX라면 SyncTeX로, Typst라면
-컴파일러의 배치 정보로 찾습니다. TeX를 설치하기 전에 둘러보려면 `limn demo`로 [예제를 엽니다](docs/README.ko.md#tex-없이-시작하기).
+LaTeX, Typst, 한글(HWP), Word, Markdown, 텍스트, 소스 코드를 열 수 있습니다. PDF에서 고른 대목의 줄은 LaTeX라면
+SyncTeX로, Typst라면 컴파일러의 배치 정보로 찾습니다. 한글과 Word 문서에서는 줄 대신 문단을 가리킵니다. TeX를 설치하기 전에 둘러보려면 `limn demo`로 [예제를 엽니다](docs/README.ko.md#tex-없이-시작하기).
 
 ## 설치
 
@@ -183,6 +183,30 @@ limn serve --manuscript /path/to/paper --main main.typ
 컴파일러는 그 안의 파일만 읽습니다. 외부 패키지는 내려받지 않으므로 필요한 소스를 원고에 두고
 상대 경로로 불러오세요. 자동 생성한 내용은 정의한 줄을 가리킬 수 있습니다. LaTeX용 변경 비교 PDF는
 제공하지 않습니다. [빌드 제한과 배포 방법](docs/handbook/build-sync.md#typst-빌드)을 참고하세요.
+
+### 한글이나 Word 문서 검토하기
+
+`.hwp`, `.hwpx`, `.docx` 파일을 한글이나 Word 없이 열 수 있습니다. 화면은
+[Docker](https://docs.docker.com/get-started/get-docker/)에 넣은 무료 도구가 그립니다. 처음 한 번 이미지를 만듭니다.
+몇 분이 걸리고 디스크를 0.7 GB쯤 씁니다.
+
+```bash
+limn para setup
+limn serve --manuscript . --auth local --doc 'report=보고서:보고서.hwp'
+```
+
+문장, 표 칸, 글상자를 드래그하면 핀이 그 문단을 가리킵니다. 에이전트는 `limn para`로 원본 파일의 그 문단만
+고칩니다. 나머지는 그대로이고, 고치기 전 파일을 20개까지 남깁니다. 고치기 전에 한글이나 Word에서 파일을 닫으세요.
+머리말과 꼬리말, 따로 선 수식, 자동 번호, 그림 속 글자를 드래그하면 핀이 문단 대신 쪽의 그 영역을 가리킵니다.
+
+```bash
+limn para show 보고서.hwp 41-43
+limn para set 보고서.hwp 41 --was '지금 글' --text '새 글'
+```
+
+한컴과 Microsoft의 글꼴은 배포할 수 없어서 줄바꿈과 쪽 나눔이 다를 수 있습니다. 문서에 쓴 글꼴을 문서 옆
+`fonts` 폴더에 넣으면 그 글꼴로 그립니다. 표의 행과 열, 그림, 서식, Word의 글상자는 한글이나 Word에서 고쳐야 합니다.
+옛 `.doc` 파일은 `.docx`로 저장한 뒤 여세요. [도구와 제한](docs/handbook/build-sync.md#hwpword-문서)을 참고하세요.
 
 ## 다른 문서도 함께 열기
 

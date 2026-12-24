@@ -11,6 +11,7 @@ if TYPE_CHECKING:
         ElementSelection as ElementSelection,
         SelectionUnavailable as SelectionUnavailable,
     )
+    from .office_container_service import set_up_office as set_up_office, start_office as start_office
     from .queries import document_build_queries as document_build_queries, pin_build_queries as pin_build_queries
     from .tex_container_service import (
         TexContainers as TexContainers,
@@ -30,6 +31,8 @@ __all__ = [
     "container_tex",
     "document_build_queries",
     "pin_build_queries",
+    "set_up_office",
+    "start_office",
     "start_tex",
 ]
 
@@ -45,6 +48,8 @@ _EXPORTS = {
     "container_tex": ("tex_container_service", "container_tex"),
     "document_build_queries": ("queries", "document_build_queries"),
     "pin_build_queries": ("queries", "pin_build_queries"),
+    "set_up_office": ("office_container_service", "set_up_office"),
+    "start_office": ("office_container_service", "start_office"),
     "start_tex": ("tex_container_service", "start_tex"),
 }
 

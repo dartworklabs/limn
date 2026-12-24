@@ -16,6 +16,10 @@
 
 Typst 원고에서는 PDF 재빌드와 원문 줄 조정, 메모·질문·제안 수정을 쓴다. 변경 비교 탭은 숨긴다. 다른 파일에 걸친 선택이나 원문이 사라진 선택은 영역으로 남길 수 있다. 현재 줄을 다시 찾은 핀의 표시 위치는 새 PDF의 상자를 따른다. 매크로로 반복한 글은 같은 정의 줄을 가리킬 수 있다.
 
+## HWP·Word 검토
+
+HWP와 Word 문서의 화면은 Typst와 같고, 위치를 적는 말만 "줄" 대신 "문단"이다. 범위 요약은 "3문단 · 드래그한 문단", 원문 상자의 번호는 문단 번호다. 변경사항 탭은 숨긴다. 어떤 말을 쓸지는 문서 종류로 정한다. 빌드 표시는 "HWP 그리는 중"이나 "Word 그리는 중"이다.
+
 ## 뷰어 규칙을 바꿀 때
 
 뷰어는 페이지 한 장(`index.html`과 스타일시트)과 스크립트 한 파일이다. 스타일시트는 [`assemble.py`](../../src/limn/viewer/assemble.py)의 `STYLESHEETS`에 적힌 순서대로 서버가 이어 인라인 `<style>` 하나로 넣는다. 스크립트는 `js/`의 ES 모듈이고 TypeScript(`js/<기능>/*.ts`)로 쓴다. 빌드가 모듈마다 타입을 걷어 내고(`tools/strip_types.mjs`), 번들러(Rollup)가 `js/main.ts`부터 정적 import를 따라 지은 한 파일 `dist/viewer.js`를 저장소에 둔다([ADR-0042](../adr/0042-viewer-es-modules.md), [ADR-0043](../adr/0043-viewer-typescript.md)). 페이지는 그 파일을 같은 출처에서 고전 스크립트로 불러온다(`<script src="/viewer.js?v=<내용 키>">`). CDN과 UI 프레임워크는 쓰지 않는다. `start()`가 페이지와 지은 스크립트를 읽어 인스턴스 라벨·색·영어 메시지·아이콘 표를 채우므로 import만으로 뷰어 자원이 생기지 않는다. 서버는 누락된 스타일시트와 잘못된 조립 자리표시자를 거절한다. [`test_viewer_files.py`](../../src/limn/viewer/tests/test_viewer_files.py)가 목록과 실제 스타일시트가 일치하는지 검사한다.

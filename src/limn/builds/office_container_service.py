@@ -1,0 +1,227 @@
+"""The tools for HWP and Word documents: found on this machine, or run in a container of Limn's own image
+(docs/handbook/build-sync.md §HWP·Word 문서, docs/adr/0090-office-documents.md).
+
+Each document is drawn by one container that lives as long as the drawing and sees one folder: the build's temporary
+folder with the copy of the document. It has no network and no capability, as the TeX containers.
+"""
+
+import hashlib
+import os
+import shutil
+import subprocess
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, TypeAlias
+
+from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
+from limn.builds.tex_container_service import (
+    IMAGE_DIR as TEX_IMAGE_DIR,
+    POPPLER,
+    RUNNER,
+    SERVER,
+    Docker,
+    Mount,
+    TexContainers,
+    command_folder,
+    container_name,
+    folder_mounts,
+    time_zone,
+    write_command,
+)
+from limn.platform.process import run_logged
+from limn.runtime.documents import DocKind
+
+IMAGE_DIR = Path(__file__).with_name("office_image")
+SCRIPT = IMAGE_DIR / "make.sh"
+SETUP = "limn para setup"  # the command that makes the image
+OfficeKind: TypeAlias = Literal["hwp", "word"]
+WRITERS = ("soffice", "libreoffice")  # one of them is enough
+
+
+def image_name() -> str:
+    """The tag of the image: named after its Dockerfile, so a changed one is made anew."""
+    return "limn-office:%s" % hashlib.sha256((IMAGE_DIR / "Dockerfile").read_bytes()).hexdigest()[:12]
+
+
+def docker_here() -> Docker | None:
+    """The docker command when its daemon answers, else None."""
+    found = shutil.which("docker")
+    docker = Docker(os.path.abspath(found)) if found else None
+    if docker is None or docker.ask("version", "--format", "{{.Server.Version}}") is None:
+        return None
+    return docker
+
+
+def host_has(kind: OfficeKind) -> bool:
+    """Whether the tools for documents of this kind are all on PATH."""
+    if kind == "hwp":
+        digests = any(shutil.which(tool) for tool in ("sha256sum", "shasum"))  # macOS has the second
+        return digests and all(shutil.which(tool) for tool in ("rhwp", "pdfunite"))
+    return shutil.which("pdftohtml") is not None and any(shutil.which(tool) for tool in WRITERS)
+
+
+@dataclass(frozen=True)
+class OnHost:
+    """The tools on PATH."""
+
+    def names(self) -> str:
+        """What the drawing depends on besides the document: the tools as they are now."""
+        found = [shutil.which(tool) for tool in ("rhwp", "pdfunite")]
+        return "host %s" % [(path, os.stat(path).st_mtime_ns) for path in found if path]
+
+    def run(self, script: Path, arguments: Sequence[str], folder: Path, seconds: int) -> tuple[int | None, str, bool]:
+        """Run the shell script on folder: its status, what it printed, and whether time ran out."""
+        return run_logged(
+            ["sh", str(script), *_placed(arguments, str(folder))], folder, seconds, stdin=subprocess.DEVNULL
+        )
+
+
+@dataclass(frozen=True)
+class InContainer:
+    """The tools of the image, in a container for each run."""
+
+    docker: Docker
+    image: str
+    image_id: str
+
+    def names(self) -> str:
+        """What the drawing depends on besides the document: the image."""
+        return self.image_id
+
+    def run(self, script: Path, arguments: Sequence[str], folder: Path, seconds: int) -> tuple[int | None, str, bool]:
+        """Run the shell script on folder in a new container, which is removed however the run ends. A server that is
+        killed leaves it to the script's own time limit."""
+        name = "limn-office-%s" % hashlib.sha256(os.path.realpath(folder).encode()).hexdigest()[:16]
+        command = [self.docker.path, "run", "--rm", "--init", "--name", name, "--network", "none"]
+        command += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512"]
+        command += ["--user", self.docker.user(), "--env", "HOME=/tmp", "--env", "TZ=%s" % time_zone()]
+        command += [
+            "--mount",
+            Mount(folder, "/work", True).argument(),
+            "--mount",
+            Mount(script, "/script.sh").argument(),
+        ]
+        command += ["--entrypoint", "sh", self.image, "/script.sh", *_placed(arguments, "/work")]
+        done = run_logged(command, folder, seconds, stdin=subprocess.DEVNULL)
+        if done[0] != 0:
+            self.docker.ask("rm", "--force", name)
+        return done
+
+
+FOLDER = "{folder}"  # stands in a script's arguments for the folder as the script sees it
+
+
+def _placed(arguments: Sequence[str], folder: str) -> list[str]:
+    """The arguments with the folder in its place."""
+    return [folder if argument == FOLDER else argument for argument in arguments]
+
+
+@dataclass(frozen=True)
+class NoOfficeTools:
+    """There is nothing to run, and what to do about it, for a person."""
+
+    advice: str
+
+
+OfficeTools: TypeAlias = OnHost | InContainer | NoOfficeTools
+
+
+def find_tools(kind: OfficeKind) -> OfficeTools:
+    """The tools for one document as the machine is now. Docker is asked only when PATH lacks one of them."""
+    found = host_has(kind)
+    docker = None if found else docker_here()
+    image = image_name()
+    image_id = docker.image_id(image) if docker is not None else None
+    match choose_office_tools(OfficeMachine(found, docker is not None, image_id is not None)):
+        case UseHost():
+            return OnHost()
+        case UseContainer():
+            assert docker is not None and image_id is not None, "a container is chosen only when the image is there"
+            return InContainer(docker, image, image_id)
+        case MakeImage():
+            return NoOfficeTools(
+                "문서를 그리는 도구를 아직 준비하지 않았습니다. 터미널에서 `%s`을 한 번 실행하세요." % SETUP
+            )
+        case NeedDocker():
+            return NoOfficeTools(
+                "문서를 그리는 도구가 없습니다. Docker를 설치하고 켠 뒤 터미널에서 `%s`을 실행하세요." % SETUP
+            )
+
+
+def make_office_image(docker: Docker) -> str | None:
+    """Make the image when it is not there, with Docker's progress on the terminal: its id, or None when that failed."""
+    image = image_name()
+    if (present := docker.image_id(image)) is not None:
+        return present
+    with (IMAGE_DIR / "Dockerfile").open("rb") as recipe:
+        done = subprocess.run([docker.path, "build", "-t", image, "-"], stdin=recipe, check=False)
+    return docker.image_id(image) if done.returncode == 0 else None
+
+
+def set_up_office() -> str | None:
+    """Make the image now, for `limn para setup`: None, or why there is none, for a person."""
+    docker = docker_here()
+    if docker is None:
+        return "Docker does not answer: install it or start it, then try again"
+    print("making the image %s (takes minutes the first time)" % image_name(), flush=True)
+    if make_office_image(docker) is None:
+        return "the image %s could not be made" % image_name()
+    print("the image %s is ready" % image_name())
+    return None
+
+
+def start_office(served: Iterable[DocKind], state: Path) -> TexContainers | None:
+    """Get this run ready for its HWP and Word documents before the first build; served are the kinds of its
+    documents and state its state folder, which the caller holds.
+
+    A person at a terminal gets the image made here the first time. A server that a service manager started only says
+    which command makes it, because nobody would see why the start takes minutes. On a machine without Poppler, which
+    draws the pages and reads a drag's words, those commands lead to a container of the image. Never a refusal: the
+    other documents are served all the same."""
+    kinds: set[OfficeKind] = {kind for kind in served if kind == "hwp" or kind == "word"}
+    lacking = [kind for kind in kinds if not host_has(kind)]
+    poppler = [tool for tool in POPPLER if shutil.which(tool) is None]
+    if not kinds or not (lacking or poppler):
+        return None
+    docker = docker_here()
+    if docker is None:
+        print("warning     HWP and Word documents need Docker: start it, then run `%s`" % SETUP)
+        return None
+    image_id = docker.image_id(image_name())
+    if image_id is None:
+        if os.environ.get("NOTIFY_SOCKET"):
+            print("warning     the image for HWP and Word documents is not made yet: run `%s` once" % SETUP)
+            return None
+        print("office      making the image %s (first time only, takes minutes)" % image_name(), flush=True)
+        image_id = make_office_image(docker)
+    if image_id is None:
+        print("warning     the image %s could not be made" % image_name())
+        return None
+    print("office      Docker image %s" % image_name())
+    if not poppler:
+        return None
+    try:
+        return _start_poppler(docker, image_id, state, poppler)
+    except OSError as error:
+        print("warning     Poppler in a container is not available: %s" % error)
+        return None
+
+
+def _start_poppler(docker: Docker, image_id: str, state: Path, tools: Sequence[str]) -> TexContainers:
+    """Lead these Poppler commands to a container of the image that sees the state folder and changes nothing."""
+    containers = TexContainers(docker, command_folder(state))
+    name = container_name(state, "read")
+    mounts = [Mount(TEX_IMAGE_DIR / "run.pl", RUNNER), Mount(TEX_IMAGE_DIR / "serve.pl", SERVER)]
+    try:
+        if (
+            why := containers.start(name, image_name(), docker.user(), [*mounts, *folder_mounts(state, False)])
+        ) is not None:
+            raise OSError(why)
+        for tool in tools:
+            write_command(containers.commands, tool, docker.path, name, image_id, in_folder=False)
+        containers.lead(tools, name)
+    except BaseException:
+        containers.close()
+        raise
+    return containers

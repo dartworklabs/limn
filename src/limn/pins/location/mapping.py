@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
 
+from limn.platform.paragraph_parts import holds_paragraphs
 from limn.platform.text import flat as flat, truncate_quote as truncate_quote
 from limn.platform.values import is_int
 
@@ -55,7 +56,10 @@ def is_comment(line: str, marker: str = "%") -> bool:
 
 
 def comment_marker(path: str) -> str:
-    """The whole-line comment prefix to skip when anchoring a source range."""
+    """The whole-line comment prefix to skip when anchoring a source range. A paragraph of a HWP or Word document is
+    never a comment, so for those it is a line end, which no line begins with."""
+    if holds_paragraphs(path):
+        return "\n"
     if path.lower().endswith(".typ"):
         return "//"
     return "#" if path.lower().endswith(".py") else "%"
@@ -804,8 +808,8 @@ def merge_boxes(
     return sorted(grown, key=lambda b: (b[0], b[2], b[1]))
 
 
-def typst_mark(pieces: Sequence[MarkPiece]) -> tuple[MarkPiece, ...]:
-    """Apply the same block and scatter rules to normalized Typst fragments. Bound the pairwise join."""
+def line_map_mark(pieces: Sequence[MarkPiece]) -> tuple[MarkPiece, ...]:
+    """Apply the same block and scatter rules to the normalized fragments of a line map. Bound the pairwise join."""
     if len(pieces) > 256:
         return ()
     rows = [(page, *frac) for page, frac in pieces]
@@ -2224,7 +2228,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 
 # How a selection's range was found: SyncTeX's answer for the box, the rendered text's tokens (by_text), or - on a
 # figure document - its build's element map (limn.builds.figure_map, pins/location/figure.py).
-Via: TypeAlias = Literal["synctex", "text", "map", "typst"]
+Via: TypeAlias = Literal["synctex", "text", "map", "typst", "hwp", "word"]
 VIAS: tuple[Via, ...] = get_args(Via)
 WEAK_SCORE = 0.3  # below this a weighed selection's best range is flagged as a weak match
 SPLIT_MARGIN = 0.12  # two paths scoring closer than this that land apart are flagged as disagreeing
