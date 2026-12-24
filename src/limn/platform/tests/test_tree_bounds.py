@@ -10,6 +10,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_tree_bounds.py
 """
 
 import ast
+import contextlib
 import os
 import tempfile
 import unittest
@@ -28,7 +29,9 @@ from limn.platform.files import (
     TreeBounds,
     file_in_tree,
     file_within,
+    in_state_folder,
     part_within,
+    state_in_source,
     state_in_tree,
     tree_bounds,
     tree_part,
@@ -333,17 +336,17 @@ class OneFolderUnderTwoNames(unittest.TestCase):
 
     def test_the_parts_are_named_as_the_folders_list_them(self):
         """A copy or a walk of the tree meets listed names, so those are what it must leave out."""
-        inside = state_in_tree(self.root, self.state)
+        (inside,) = state_in_tree(self.root, self.state)
         listed = inside.listed_parts()
         there = [name for name in os.listdir(self.root) if os.path.samefile(self.root / name, self.state)]
         self.assertEqual(listed, tuple(there))
         with another_name(self.state, "LIMN-\u00c9TAT", listed=False) as other:
-            self.assertEqual(state_in_tree(self.root, other).listed_parts(), listed)
+            self.assertEqual([place.listed_parts() for place in state_in_tree(self.root, other)], [listed])
 
     def test_a_state_folder_elsewhere_takes_nothing_from_the_tree(self):
         """Beside the root or above it: no part of the tree, whatever stands on the way up."""
         for held in (self.root.with_name("state"), self.root.parent):
-            self.assertIsNone(state_in_tree(self.root, held))
+            self.assertEqual(state_in_tree(self.root, held), ())
 
     def test_a_path_the_system_does_not_answer_for_is_refused(self):
         """No permission to look at what stands on the way: the path may be in the state folder, so it is not read."""
@@ -352,6 +355,22 @@ class OneFolderUnderTwoNames(unittest.TestCase):
             self.assertIsNone(part_within(self.root / "main.tex", bounds))
             self.assertIsNone(tree_bounds(self.root, self.state))
 
+    def test_a_folder_nobody_may_look_into_is_the_manuscripts_when_the_state_folder_is_elsewhere(self):
+        """No path below such a folder opens a file, of the state folder or of another: it is a path of the tree, so a pin
+        in it keeps its place. With the state folder in the tree the path is refused."""
+        elsewhere = self.root.with_name("state")
+        elsewhere.mkdir()
+        closed = self.root / "closed"
+        closed.mkdir()
+        named = closed / "a.tex"
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o755)
+        if os.access(closed, os.X_OK):
+            self.skipTest("the account looks into every folder")
+        self.assertEqual(tree_part(named, self.root, elsewhere), Path("closed/a.tex"))
+        self.assertFalse(in_state_folder(self.root, elsewhere)(named))
+        self.assertIsNone(tree_part(named, self.root, self.state))
+
     def test_a_dot_name_behind_a_character_some_disks_leave_out_is_a_dot_name(self):
         """HFS+ opens .git for a name that starts with a zero-width character or a byte order mark, too."""
         for unseen in ("\u200c", "\u200f", "\u202a", "\u206a", "\ufeff", "\u200d\ufeff"):
@@ -359,6 +378,77 @@ class OneFolderUnderTwoNames(unittest.TestCase):
                 with self.subTest(hidden=ascii(hidden)):
                     self.assertIsNone(tree_part(self.root / hidden, self.root, self.state))
         self.assertEqual(tree_part(self.root / "a\u200c.tex", self.root, self.state), Path("a\u200c.tex"))
+
+
+class StateFolderMountedIntoTheTree(unittest.TestCase):
+    """Linux can mount the state folder a second time, inside the manuscript. The tree leaves it out there as well."""
+
+    def setUp(self):
+        """A manuscript ms, a state folder beside it, and the folder in ms it is mounted on."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.root, self.state = self.top / "ms", self.top / "state"
+        self.at = self.root / "a b" / "st"
+        for folder in (self.at, self.state):
+            folder.mkdir(parents=True)
+        (self.state / "people.json").write_text("{}\n", encoding="utf-8")
+        (self.root / "main.tex").write_text("text\n", encoding="utf-8")
+
+    @contextlib.contextmanager
+    def mounted(self, source: Path, *places: Path):
+        """What the system answers with source mounted on each of places: source's files stand there, and the table names
+        the place with a space as an octal escape. (A mount of the test's own needs rights a test run does not have.)"""
+        real, table = os.lstat, self.top / "mountinfo"
+        row = "36 22 8:1 %s %s rw,relatime - ext4 /dev/sda1 rw"
+        rows = [row % (source, str(at).replace(" ", "\\040")) for at in places]
+        table.write_text("\n".join(["22 1 8:1 / / rw - ext4 /dev/sda1 rw", *rows, ""]), encoding="utf-8")
+
+        def lstat(path, *args, **kwargs):
+            """lstat of the mounted folder for a path in it."""
+            named = Path(os.fsdecode(path))
+            at = next((at for at in places if named.is_relative_to(at)), None)
+            return real(path if at is None else source / named.relative_to(at), *args, **kwargs)
+
+        with mock.patch.object(files, "MOUNT_TABLE", table), mock.patch.object(os, "lstat", lstat):
+            yield
+
+    def test_a_file_of_the_mounted_state_folder_is_refused(self):
+        """Its path below the root is no path of the tree, and the manuscript's own file still is."""
+        with self.mounted(self.state, self.at):
+            for named in (self.at, self.at / "people.json", self.at / "gone.json"):
+                self.assertIsNone(tree_part(named, self.root, self.state), named)
+                self.assertIsInstance(file_in_tree(str(named), self.root, self.state), OutsideTree)
+                self.assertTrue(in_state_folder(self.root, self.state)(named), named)
+            self.assertEqual(tree_part(self.root / "main.tex", self.root, self.state), Path("main.tex"))
+            self.assertFalse(in_state_folder(self.root, self.state)(self.root / "main.tex"))
+
+    def test_a_copy_is_told_where_it_is_mounted(self):
+        """By name, for what leaves the folder out by name - when the folder above it is what is mounted, too."""
+        with self.mounted(self.state, self.at):
+            self.assertEqual(state_in_source(self.root, self.state), (("a b", "st"),))
+        with self.mounted(self.top, self.at):
+            self.assertEqual(state_in_source(self.root, self.state), (("a b", "st", "state"),))
+
+    def test_a_copy_is_told_every_place_the_folder_stands(self):
+        """Mounted twice, or in the manuscript already and mounted there once more: each place holds its files."""
+        second = self.root / "again"
+        second.mkdir()
+        with self.mounted(self.state, self.at, second):
+            self.assertEqual(state_in_source(self.root, self.state), (("a b", "st"), ("again",)))
+        inside = self.root / "limn-state"
+        inside.mkdir()
+        with self.mounted(inside, self.at):
+            self.assertEqual(state_in_source(self.root, inside), (("limn-state",), ("a b", "st")))
+
+    def test_another_folder_mounted_in_the_tree_takes_nothing_from_it(self):
+        """What is mounted is not the state folder, or it is mounted beside the manuscript."""
+        other = self.top / "other"
+        other.mkdir()
+        for source, at in ((other, self.at), (self.state, self.top / "ms2")):
+            with self.subTest(at=at.name), self.mounted(source, at):
+                self.assertEqual(state_in_source(self.root, self.state), ())
+                self.assertEqual(tree_part(self.at / "a.tex", self.root, self.state), Path("a b/st/a.tex"))
 
 
 class BoundsComeFromTheirFactory(unittest.TestCase):
