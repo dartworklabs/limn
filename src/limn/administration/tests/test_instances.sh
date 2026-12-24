@@ -369,6 +369,17 @@ json.dump(d,open(sys.argv[1],"w"))' "$STUB_SERVE"
 chk "takes down our own serve entry" "grep -q 'serve --https=18008 off' '$STUB_LOG' && ! grep -q '18108' '$STUB_SERVE'"
 chk "funnel was never called" "! grep -q funnel '$STUB_LOG'"
 
+# A link written by hand or by a dotfiles tool may name its source relative to the config folder, wherever limn is run.
+mkdir -p "$T/dots"
+"$PV" add rel-t --manuscript "$ms" --port 19141 --ts-port 19041 --no-start > /dev/null 2>&1
+mv "$T/src/rel-t.env" "$T/dots/rel-t.env"
+ln -sfn ../dots/rel-t.env "$T/config/rel-t.env"
+mkdir -p "$T/elsewhere/dots" "$T/elsewhere/cwd"
+echo keep > "$T/elsewhere/dots/rel-t.env"
+(cd "$T/elsewhere/cwd" && "$PV" remove rel-t > "$T/rel.out" 2>&1)
+chk "remove deletes the source a relative config link names, not a file of that name near the current folder" \
+    "[[ ! -e '$T/dots/rel-t.env' && ! -L '$T/config/rel-t.env' && \$(cat '$T/elsewhere/dots/rel-t.env') == keep ]]"
+
 echo "── 5b. stop and remove when systemd does not stop the unit ──"
 "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
 out=$("$PV" stop no-such 2>&1)

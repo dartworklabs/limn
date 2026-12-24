@@ -365,6 +365,7 @@ cmd_remove() {
     local f targets=()
     if [[ -L "$(conf_of "$n")" ]]; then
         f=$(readlink "$(conf_of "$n")")
+        [[ "$f" == /* ]] || f="$CONFIG_DIR/$f" # a relative link starts at its own folder, not at the current one
         [[ "$(basename "$f")" == "$n.env" && -f "$f" ]] && targets+=("$f")
     fi
     [[ -e "$(conf_of "$n")" || -L "$(conf_of "$n")" ]] && targets+=("$(conf_of "$n")")
