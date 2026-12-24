@@ -16,7 +16,7 @@ def passage():
     flow, selection, fold = helpers_js.module_texts(
         [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
     )
-    constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+    constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER")
     source = [helpers_js.module_declaration(flow, name) for name in constants]
     source.extend(helpers_js.module_declaration(selection, name) for name in ("PARAGRAPH_INDENT", "passagePages"))
     for module in (flow, selection, fold):
@@ -305,3 +305,18 @@ def test_the_next_column_s_numbers_do_not_cut_a_numbered_column(passage):
       return passageChoices(p, [.12, .14, .25, .12], true).text?.quote ?? null;
     })()""")
     assert result == "ABCDEFGH IJKLMN"
+
+
+def test_numbers_in_the_right_margin_stay_out_of_a_drag(passage):
+    """Some manuscripts have their numbers to the right of the text, where a wide one stands less than a font size from a
+    full line. A drag over the lines quotes the text alone, on into the next indented paragraph, and one down the numbers
+    quotes the numbers."""
+    result = passage("""(() => {
+      const number = (n, y) => ({...run(String(n), 90 - 3 * String(n).length, y), transform: [6, 0, 0, 6, 0, y].with(4, 90 - 3 * String(n).length),
+                                 width: 3 * String(n).length});
+      const p = page(run('ABCDEFGHIJK', 20, 82, false), number(118, 82), run('kl', 20, 70, false), number(119, 70),
+                     run('MNOPQRST', 35, 58, false), number(120, 58));
+      const quote = (...frac) => passageChoices(p, frac, true).text?.quote ?? null;
+      return [quote(.22, .14, .5, .24), quote(.22, .14, .05, .12), quote(.82, .16, .06, .12)];
+    })()""")
+    assert result == ["ABCDEFGHIJK kl MNOPQRST", "ABCDEFGHIJK kl", "118 119"]

@@ -153,32 +153,14 @@ function passageTextAt(page: SearchPage, x: number, y: number) {
   return !!passagePoint(page, x, y);
 }
 
-// Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
-// PDF.js puts it on a line of its own when the text ends in a superscript, and a text that starts with one stands a
-// little higher.
-function marginNumber(page: SearchPage, index: number) {
-  const text = page.lines[index - 1]?.box,
-    { box, t: digits } = page.lines[index] || {};
-  return (
-    !!text && !!box && Math.abs(box.y - text.y) < text.size * 0.5 && box.x1 < text.x0 && /^\d+$/.test(digits.trim())
-  );
-}
-
-// Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
-// need their own alignment, or a formula that PDF.js took apart.
-function wholeLine(page: SearchPage, { index }: PassageLine) {
-  const { box, plain } = page.lines[index],
-    before = page.lines[index - 1]?.box;
-  if (plain) return true;
-  return !!box && marginNumber(page, index + 1) && !(before && Math.abs(before.y - box.y) < box.size * 0.65);
-}
-
-// Whether two whole lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last
-// line and the next one's indented first line share no other edge or centre, and may not even overlap.
+// Whether two lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last line and
+// the next one's indented first line share no other edge or centre, and may not even overlap. Only a line in one piece
+// has a margin: one in more pieces is a table's row, whose cells need their own alignment, or a formula that PDF.js took
+// apart.
 function sameMargin(page: SearchPage, one: PassageLine, other: PassageLine) {
   return (
-    wholeLine(page, one) &&
-    wholeLine(page, other) &&
+    page.lines[one.index].plain &&
+    page.lines[other.index].plain &&
     (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
       Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
   );
@@ -210,13 +192,19 @@ function onePitch(previous: PassageLine, next: PassageLine) {
   );
 }
 
+// Whether one line comes right after another in the page's text, which holds no margin number (searchFlow).
+function nextInFlow({ flow }: SearchPage, previous: PassageLine, next: PassageLine) {
+  const row = flow.rows[previous.index];
+  return flow.rows[next.index].at === row.at + row.n + 1;
+}
+
 // Whether the next row continues the flow of text, or is at one pitch and shares an edge or the centre. This also
 // handles centred and right-aligned table entries.
 function alignedRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
   const [x, , span] = previous.bounds,
     [left, , width] = next.bounds;
   if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
-  if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
+  if (nextInFlow(page, previous, next) && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
   return (
     onePitch(previous, next) &&
@@ -231,9 +219,12 @@ function alignedRows(page: SearchPage, previous: PassageLine, next: PassageLine)
 // Whether the next line starts a paragraph after the last line of another. An indent says nothing across a change of
 // type size: a heading or a footnote starts there too.
 function indentedRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
-  const following =
-    previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
-  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+  return (
+    nextInFlow(page, previous, next) &&
+    onePitch(previous, next) &&
+    sameMargin(page, previous, next) &&
+    sameSize(page, previous, next)
+  );
 }
 
 function neighbouringRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
@@ -241,25 +232,29 @@ function neighbouringRows(page: SearchPage, previous: PassageLine, next: Passage
 }
 
 // Read only rows that intersect the two endpoints' common column. Reject a split or
-// ambiguous row instead of walking sideways into another cell or skipping over it.
+// ambiguous row instead of walking sideways into another cell or skipping over it. The numbers in a margin, this
+// column's or the next one's, are no rows of the text, nor is the text a row of the numbers.
 function passageRows(page: SearchPage, lines: (PassageLine | null)[], first: PassageLine, last: PassageLine) {
   if (first === last) return [first];
   if (first.centre >= last.centre) return [];
+  const { margin } = page.lines[first.index];
   const between = lines
-    .filter((line): line is PassageLine => !!line && line.centre >= first.centre && line.centre <= last.centre)
+    .filter(
+      (line): line is PassageLine =>
+        !!line &&
+        line.centre >= first.centre &&
+        line.centre <= last.centre &&
+        (page.lines[line.index].margin === margin || line === last),
+    )
     .sort((previous, next) => previous.centre - next.centre);
   const left = Math.max(first.bounds[0], last.bounds[0]),
     right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
   const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
   // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
-  // the column, and the two ends themselves may not share one. The margin numbers of this column, or of the next one,
-  // are not in the text.
+  // the column, and the two ends themselves may not share one.
   const oneMargin = sameMargin(page, first, last);
   const rows = between.filter(
-    (line) =>
-      line === first ||
-      line === last ||
-      ((shared.includes(line) || (oneMargin && sameMargin(page, line, first))) && !marginNumber(page, line.index)),
+    (line) => line === first || line === last || shared.includes(line) || (oneMargin && sameMargin(page, line, first)),
   );
   if (
     (oneMargin || right > left) &&
