@@ -245,6 +245,43 @@ class GitOutcome(unittest.TestCase):
             self.addCleanup(kill_quietly, pid)
             self.assertTrue(process_gone(pid), "a process git started outlived its timeout")
 
+    def test_a_long_git_answers_its_status_and_ends_when_told_to_or_out_of_time(self):
+        """git_until gives git's exit status. A git still at work when stop is set, or when its time is up, is killed
+        with every process it started and answers None at once, and so does one that cannot start."""
+        with tempfile.TemporaryDirectory() as tmp:
+            never = threading.Event()
+            self.assertEqual(gitrun.git_until(never, ["init", "--quiet", "."], tmp, 30), 0)
+            self.assertEqual(gitrun.git_until(never, ["rev-parse", "--verify", "--quiet", "none"], tmp, 30), 1)
+            self.assertIsNone(gitrun.git_until(never, ["version"], Path(tmp) / "gone", 30))
+            for told, limit in ((True, 60), (False, 1)):
+                with self.subTest(told=told):
+                    pid_file, stop = Path(tmp) / ("pid-%s" % told), threading.Event()
+                    if told:
+                        threading.Timer(0.5, stop.set).start()
+                    began = time.monotonic()
+                    alias = "alias.wait=!sh -c 'echo $$ > \"%s\"; exec sleep 60'" % pid_file
+                    self.assertIsNone(gitrun.git_until(stop, ["-c", alias, "wait"], tmp, limit))
+                    self.assertLess(time.monotonic() - began, 10)
+                    self.assertTrue(process_gone(int(pid_file.read_text())))
+
+    def test_a_long_git_does_not_outlive_limn(self):
+        """A Limn that exits while such a git is at work takes it along, though nobody set stop."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            alias = "alias.wait=!sh -c 'echo $$ > \"%s\"; exec sleep 60'" % pid_file
+            limn = (
+                "import sys, threading, time\n"
+                "from pathlib import Path\n"
+                "from limn.platform.git import git_until\n"
+                "work = (threading.Event(), ['-c', sys.argv[1], 'wait'], '.', 60)\n"
+                "threading.Thread(target=git_until, args=work, daemon=True).start()\n"
+                "while not (Path('pid').is_file() and Path('pid').read_text().strip()):\n"
+                "    time.sleep(0.02)\n"
+            )
+            env = dict(os.environ, PYTHONPATH=str(SRC.parent))
+            subprocess.run([sys.executable, "-c", limn, alias], cwd=tmp, env=env, timeout=30, check=True)
+            self.assertTrue(process_gone(int(pid_file.read_text())))
+
     def test_invalid_command_remains_a_programming_error(self):
         """The execution-failure outcome must not swallow command-shape defects."""
         with self.assertRaises(TypeError):
@@ -267,7 +304,8 @@ class NoOtherGitCall(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_gitrun_never_uses_a_shell(self):
-        """gitrun.py starts processes only with subprocess.Popen (run_git, open_git), and passes no shell argument."""
+        """gitrun.py starts processes only with subprocess.Popen (run_git, git_until, open_git), and passes no shell
+        argument."""
         tree = ast.parse(Path(gitrun.__file__).read_text(encoding="utf-8"))
         starts = {
             "subprocess.Popen",
@@ -277,7 +315,7 @@ class NoOtherGitCall(unittest.TestCase):
             "subprocess.check_output",
         }
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) in starts]
-        self.assertEqual(sorted(ast.unparse(c.func) for c in calls), ["subprocess.Popen", "subprocess.Popen"])
+        self.assertEqual(sorted(ast.unparse(c.func) for c in calls), ["subprocess.Popen"] * 3)
         for call in calls:
             self.assertNotIn("shell", {k.arg for k in call.keywords})
 

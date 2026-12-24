@@ -11,7 +11,7 @@ from typing import Literal
 
 from limn.runtime.documents import Doc
 from limn.sync import run
-from limn.sync.rules import Json
+from limn.sync.rules import Json, deferred
 
 # The most a close waits for its document's files before it is written (refresh_watched): the pull, a round in flight
 # and the import together. Agents close with a plain curl and no --max-time, and an agent's shell may stop a command
@@ -26,7 +26,7 @@ class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
     to date within the seconds it is given and reports the local publication for a figure. ticks is a clock that never
     goes back; with refresh_budget it bounds a close's refresh. build_timeout (--build-timeout, seconds) is added to
-    that bound for a document with a build command. command_due says whether a figure document's build command is due
+    that bound for a document with a build command. git runs the pulls, git_until the watch's long fetch. command_due says whether a figure document's build command is due
     (the builds' command_due: its last run was for another commit than the one checked out); by default none is."""
 
     manuscript: Path
@@ -39,6 +39,7 @@ class SyncContext:
     built_head: Callable[[Doc], str]
     refresh_now: Callable[[Doc, float], Literal["current", "pending", "unknown"] | None]
     git: run.Git
+    git_until: run.GitUntil
     stamp: run.Stamp = run.local_stamp
     refresh_budget: float = REFRESH_BUDGET_S
     ticks: run.Clock = time.monotonic
@@ -106,31 +107,36 @@ class SyncService:
         (docs/handbook/api.md §닫을 때 사유 남기기), all within c.refresh_budget seconds: one watch round now with the
         periodic check's rules (fast-forward only, main only, a clean tree; nothing at all without --git-pull), which
         waits for a round or a LaTeX build in flight instead of deferring at once and gives every git call only what is
-        left of the budget; then the import or redraw that document's files call for, given the rest (refresh_now). A
-        figure document with a build command gets c.build_timeout more: after a round that pulled or found nothing new,
-        the close waits until its command is neither due nor running, starting it when it is due and free (run.
-        settle_command) - a round in flight may have fast-forwarded and not yet started it, or a LaTeX rebuild's pull may
-        have moved HEAD before. A key this run does not serve is pulled for and refreshed never. Returns the round's
-        status - "deferred" when the budget ran out before it could pull. Only this call's answer includes the local
-        figure publication. A failed pull, unsettled command or timeout leaves it unknown even with old pages on screen."""
+        left of the budget (run.Within) - but a merge, once begun, is never stopped: one that outlasts the budget goes
+        on with its round, and the close goes on without it (run.answer_by); then the import or redraw that document's
+        files call for, given the rest (refresh_now). A figure document with a build command gets c.build_timeout more:
+        after a round that pulled or found nothing new, the close waits until its command is neither due nor running,
+        starting it when it is due and free (run.settle_command) - a round in flight may have fast-forwarded and not yet
+        started it, or a LaTeX rebuild's pull may have moved HEAD before. A key this run does not serve is pulled for and
+        refreshed never. Returns the round's status - "deferred" when the budget ran out before it could pull, or before
+        its merge ended. Only this call's answer includes the local figure publication. A failed pull, unsettled command
+        or timeout leaves it unknown even with old pages on screen."""
         c = self.context()
         doc = next((d for d in c.docs if d.key == key), None)
         budget = c.refresh_budget + (c.build_timeout if doc is not None and doc.runs_build_command else 0.0)
         deadline = c.ticks() + budget
-        bounded = run.within(c.git, deadline, c.ticks)
-        out = c.watch.once(
-            c.docs,
-            c.enabled,
-            lambda: run.pull(c.manuscript, main_only=True, git=bounded),
-            c.share,
-            c.start_build,
-            c.stamp,
-            c.built_head,
-            command_due=c.command_due,
-            last_failed=c.last_failed,
-            deadline=deadline,
-            ticks=c.ticks,
-        )
+        bounded = run.Within(c.git, deadline, c.ticks)
+        out = run.answer_by(
+            lambda: c.watch.once(
+                c.docs,
+                c.enabled,
+                lambda: run.pull(c.manuscript, main_only=True, git=bounded),
+                c.share,
+                c.start_build,
+                c.stamp,
+                c.built_head,
+                command_due=c.command_due,
+                last_failed=c.last_failed,
+                deadline=deadline,
+                ticks=c.ticks,
+            ),
+            bounded,
+        ) or deferred(c.stamp())
         if doc is not None:
             settled = True
             if doc.runs_build_command and run.round_pulled(out):
@@ -143,6 +149,9 @@ class SyncService:
         return out
 
     def watch(self, stop: threading.Event) -> None:
-        """Keep checking remote main until this run stops."""
+        """Keep checking remote main until this run stops, with a long fetch after a round that had no time for its own
+        (run.fetch_ahead)."""
         c = self.context()
-        c.watch.watch(stop, run.SYNC_EVERY_S, self.once, c.stamp)
+        c.watch.watch(
+            stop, run.SYNC_EVERY_S, self.once, c.stamp, lambda: run.fetch_ahead(c.manuscript, c.git_until, stop)
+        )

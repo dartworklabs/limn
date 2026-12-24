@@ -251,6 +251,25 @@ class Identify(RefusalCase):
             reason="bad_token",
         )  # revoked: its row is gone
 
+    def test_a_token_after_a_tab_is_still_a_token_and_never_falls_back_to_the_headers(self):
+        """Whatever blank follows `Bearer`, the header names a token: a wrong one is 401 beside a person's headers and
+        for a loopback request without any, and a known one is its agent."""
+        for blank in ("\t", "\t ", "\xa0"):
+            for beside in (ALICE, {}):
+                with self.subTest(blank=blank, beside=beside):
+                    self.refused(
+                        self.identify,
+                        {"Authorization": "Bearer" + blank + "limn_wrong", **beside},
+                        "127.0.0.1",
+                        Lookups([TOKEN_ROW]),
+                        code=401,
+                        reason="bad_token",
+                    )
+                    known = self.identify(
+                        {"Authorization": "Bearer" + blank + TOKEN, **beside}, lookups=Lookups([TOKEN_ROW])
+                    )
+                    self.assertEqual((known.via, known.actor["login"]), ("token", "agent:ci"))
+
     def test_an_empty_or_repeated_bearer_header_is_401_not_no_token(self):
         """`Bearer` without a value, or two Bearer headers, are malformed - never read as an anonymous request."""
         for hdrs in ({"Authorization": "Bearer "}, [("Authorization", "Bearer a"), ("Authorization", "Bearer b")]):

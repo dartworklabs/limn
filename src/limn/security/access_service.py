@@ -33,6 +33,7 @@ from limn.security.people_store import (
     PeopleUnusable as PeopleUnusable,
     Row,
     add_member,
+    deciding_rows,
     people_transaction,
     remove_member,
     row_login,
@@ -468,15 +469,16 @@ def apply_managed(
         removed: list[str] = []
         changed: list[str] = []
         changes: list[MemberChange] = []
-        for held in list(rows):
-            login = row_login(held)
-            if login not in wanted and not _is_fixed(held):
+        # A login with an owner or agent row stays as it is, whatever other row it has (_judge_against).
+        fixed = _member_logins([x for x in rows if _is_fixed(x)])
+        for login in deciding_rows(rows):
+            if login not in wanted and login not in fixed:
                 _, gone = remove_member(rows, login)
                 if gone is not None:
                     removed.append(login)
                     changes.append(gone)
         for login, role in wanted.items():
-            hit = next((x for x in rows if x["login"] == login), None)
+            hit = deciding_rows(rows).get(login)
             if hit is None:
                 _, new = add_member(rows, login, role, None)
                 added.append(login)
