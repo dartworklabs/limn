@@ -124,7 +124,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     (drop_given_up_packs) -> fetch (error:fetch_failed|fetch_timeout) -> check the upstream (skipped:no_upstream) ->
     with main_only, check that main is checked out and tracks a remote's main (skipped:not_main) -> check that the
     remote still has the upstream (skipped:no_upstream; fetched_no_upstream) -> check for a dirty tree
-    (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
+    (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
+    (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
     ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
@@ -156,6 +157,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         return PullFailed("status_failed", head)
     if is_dirty(porcelain):
         return PullSkipped("dirty", head)
+    if ref_locked(git, root):
+        return PullFailed("locked", head)
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
     rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
@@ -192,6 +195,22 @@ def drop_given_up_packs(git: Git, root: str) -> None:
         with contextlib.suppress(OSError):
             if time.time() - part.stat().st_mtime > PACK_GIVEN_UP_S:
                 part.unlink()
+
+
+def ref_locked(git: Git, root: str) -> bool:
+    """Whether a lock on HEAD or on the branch's ref would stop a fast-forward of the repository at root half way. git
+    takes these two only once it has written the checkout, unlike index.lock, which stops it before (refused_merge);
+    one left by a git that was killed would leave the new files under the old commit. False when no fast-forward is
+    due (nothing new, or the histories parted): the merge then writes nothing and says so itself. A lock counts when git
+    cannot say which it is."""
+    _, branch, _ = git(["-C", root, "rev-parse", "--symbolic-full-name", "HEAD"], root)
+    locks = ["--git-path", "HEAD.lock", "--git-path", branch.strip() + ".lock"]
+    rc, out, _ = git(["-C", root, "rev-parse", *locks], root)
+    if rc != 0 or not any((Path(root) / lock).exists() for lock in out.splitlines()):
+        return False
+    rc, out, _ = git(["-C", root, "rev-list", "--left-right", "--count", "HEAD...@{u}"], root)
+    ours, _, theirs = out.strip().partition("\t")
+    return rc != 0 or (ours == "0" and theirs != "0")
 
 
 def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:

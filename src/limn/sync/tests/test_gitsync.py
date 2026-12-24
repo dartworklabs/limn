@@ -221,6 +221,40 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, False, gitrun.git), PullFailed("locked", before))
         self.assertEqual(self._head(d), before)
 
+    def test_a_lock_left_on_head_or_the_branch_stops_the_pull_before_it_writes_a_file(self):
+        """git takes these locks only after it has written the checkout: the pull looks for them first, so that no new
+        file is left under the old commit. Gone, the pull goes through. A linked worktree has a HEAD of its own."""
+        d = self._clone("c24")
+        linked = self.root / "linked"
+        self._run(["git", "worktree", "add", "--quiet", "-b", "linked", str(linked), "origin/main"], d)
+        git_dir = d / ".git"
+        cases = (
+            (d, git_dir / "HEAD.lock"),
+            (d, git_dir / "refs" / "heads" / "main.lock"),
+            (linked, git_dir / "worktrees" / "linked" / "HEAD.lock"),
+            (linked, git_dir / "refs" / "heads" / "linked.lock"),
+        )
+        for n, (checkout, lock) in enumerate(cases):
+            with self.subTest(checkout=checkout.name, lock=lock.name):
+                old, new = self._head(checkout), self._push_change("lock%d" % n)
+                lock.touch()
+                self.assertEqual(pull(checkout, False, gitrun.git), PullFailed("locked", old))
+                self.assertEqual((self._head(checkout), self._changes(checkout)), (old, ""))
+                lock.unlink()
+                self.assertEqual(pull(checkout, False, gitrun.git), Pulled(old, new))
+
+    def test_a_lock_on_head_hides_neither_that_nothing_is_new_nor_a_divergence(self):
+        """A pull that would move nothing is not in the lock's way: it is up to date, or diverged, as without one."""
+        d = self._clone("c25")
+        lock = d / ".git" / "HEAD.lock"
+        lock.touch()
+        self.assertEqual(pull(d, True, gitrun.git), UpToDate(self._head(d)))
+        lock.unlink()
+        self._run(["git", "commit", "--quiet", "--allow-empty", "-m", "mine"], d)
+        self._push_change("c26")
+        lock.touch()
+        self.assertEqual(pull(d, True, gitrun.git), PullSkipped("diverged", self._head(d)))
+
     def test_a_fast_forward_refused_for_another_reason_is_merge_failed(self):
         """An untracked file the upstream commit would overwrite stops the fast-forward though the history allows it:
         error:merge_failed, and the file is left alone."""
@@ -552,6 +586,12 @@ SCRIPT = {
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
     "rev-parse --git-path FETCH_HEAD": (0, ".git/FETCH_HEAD\n", ""),
     "status --porcelain --untracked-files=no --ignore-submodules=all": (0, "", ""),
+    "rev-parse --symbolic-full-name HEAD": (0, "refs/heads/main\n", ""),
+    "rev-parse --git-path HEAD.lock --git-path refs/heads/main.lock": (
+        0,
+        ".git/HEAD.lock\n.git/refs/heads/main.lock\n",
+        "",
+    ),
     "merge --ff-only --no-overwrite-ignore @{u}": (0, "", ""),
 }
 
