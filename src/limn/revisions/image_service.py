@@ -2,7 +2,7 @@
 
 import re
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence, Set
 from pathlib import Path
 from typing import NamedTuple, TypeAlias, final
 
@@ -125,8 +125,14 @@ class ImageReads:
         self.limited |= refs.limited
         return refs
 
-    def recent(self, repo: Path, head: str, log_format: str) -> list[tuple[str, bool]]:
-        """Scan one bounded raw log, reading a candidate's unchanged Markdown blob only once per content id."""
+    def recent(
+        self, repo: Path, head: str, log_format: str, pathspec: Sequence[str], listed: Set[str]
+    ) -> list[tuple[str, bool]]:
+        """Each of the RECENT newest commits of head as its log header and whether it is a picture change of the
+        document: it leaves the text of its first parent as it was, changes a picture that text refers to, and the
+        commit the text is of (_text_of) is one of listed, the ids of the text history of pathspec. Reading a picture
+        change shows its text, so one that a merge left out of the history brings none. One bounded raw log; a
+        candidate's unchanged Markdown blob is read only once per content id."""
         main = self.doc.registered_main.relative_to(repo).as_posix()
         args = [
             "log",
@@ -151,6 +157,7 @@ class ImageReads:
         # A raw first-parent diff that omits the document proves the parent has the same
         # source. Carry that fact along each branch instead of querying every image commit.
         inherited: dict[str, set[str]] = {}
+        texts: dict[str, str] = {}  # carried along in the same way: the commit the unchanged text is of
         try:
             for header, changed in _changes(raw or b"", main):
                 sha, parents, *_ = header.split("\x1f", 2)
@@ -163,11 +170,23 @@ class ImageReads:
                         included = not paths.isdisjoint(changed)
                         if parents:
                             inherited[parents.split()[0]] = paths
+                    text = texts.get(sha)
+                    if included and text is None:
+                        text = self._text_of(repo, sha, pathspec)
+                    included = included and text in listed
+                    if text is not None and parents:
+                        texts[parents.split()[0]] = text
                 rows.append((header, included))
         except ValueError:
             self.limited = True
             return []
         return rows
+
+    def _text_of(self, repo: Path, sha: str, pathspec: Sequence[str]) -> str:
+        """The commit the document's text at sha is of, as git's history of pathspec from sha has it; "" when there is
+        none or git cannot tell."""
+        found = self._git(repo, ["rev-list", "-1", sha, "--", *pathspec], 64)
+        return (found or b"").decode("ascii").strip()
 
     def _paths_at(self, repo: Path, sha: str, main: str, known: dict[str, set[str]]) -> set[str]:
         """Read and parse each distinct unchanged source at most once during candidate discovery."""

@@ -244,6 +244,41 @@ class RevisionImages(AccessBase):
         self.assertEqual([row["id"] for row in self.read("revisions")[1]["revisions"]], [self.first])
         self.assertEqual(self.image(self.first)[2], A)
 
+    def test_a_picture_change_is_listed_only_with_a_text_of_the_history(self):
+        """A picture change shows the document's text of its commit too, so it is listed, and may be named, only where
+        that text is of a commit of the text history. A change of the picture alone on a line whose text a merge left
+        out is not listed; one on the line the merge kept is, also as the merge that brought it."""
+        self.git("checkout", "-qb", "topic", self.first)
+        self.md.write_text(SOURCE + "Kept.\n", encoding="utf-8")
+        kept = self.commit("text of the topic")
+        self.git("checkout", "-q", "main")
+        self.md.write_text(SOURCE + "Left out.\n", encoding="utf-8")
+        left_out = self.commit("text left out")
+        self.pic.write_bytes(A)
+        with_it = self.commit("picture beside the text left out")
+        self.other.write_bytes(B)
+        self.commit("nothing of the document")
+        self.pic.write_bytes(B)
+        again = self.commit("picture beside it again")
+        self.git("merge", "-q", "--no-commit", "-s", "ours", "topic")
+        self.git("checkout", "topic", "--", "notes/plan.md")
+        self.commit("merge that keeps the text of the topic")
+        self.git("checkout", "-qb", "chart")
+        self.pic.write_bytes(A)
+        chart = self.commit("chart of a branch")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge the chart", "chart")
+        merged = self.git("rev-parse", "HEAD")
+        listed = [row["id"] for row in self.read("revisions")[1]["revisions"]]
+        self.assertEqual(listed, [merged, chart, kept, self.swap, self.first])
+        for commit in (left_out, with_it, again):
+            for route in ("revision-source", "revision-diff"):
+                with self.subTest(route=route, commit=commit):
+                    self.assertEqual(self.read(route, commit)[0], 404)
+                    self.assertEqual(self.read(route, kept, "&base=" + commit)[0], 404)
+            self.assertEqual(self.image(commit)[0], 404)
+        self.assertEqual(self.read("revision-source", chart)[1]["new"]["lines"][-1], "Kept.")
+
     def test_distinct_path_limit_keeps_repeated_occurrences_and_reports_truncation(self):
         """At most 64 unique paths qualify even when some are absent, and duplicates still have distinct ordinals."""
         many = "".join(f"![plot](../fig/{n}.svg)\n" for n in range(64))

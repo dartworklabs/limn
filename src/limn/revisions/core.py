@@ -380,7 +380,7 @@ class WindowCache:
         if rows is None:
             return []
         if images is not None:
-            rows = _with_pictures(rows, images.recent(repo, head, _LOG_FORMAT))
+            rows = _with_pictures(rows, images.recent(repo, head, _LOG_FORMAT, paths, {_row_id(row) for row in rows}))
             if images.limited:
                 return rows
         with self._lock:
@@ -455,7 +455,7 @@ class ImageWindow:
 
 
 def _with_pictures(source: list[Json], recent: Sequence[tuple[str, bool]]) -> list[Json]:
-    """Insert proved picture changes in Git topology order and preserve all older source history."""
+    """Insert proved picture changes (ImageReads.recent) in Git topology order and preserve all older source history."""
     remaining = {_row_id(row): row for row in source}
     rows: list[Json] = []
     for header, referenced in recent:
