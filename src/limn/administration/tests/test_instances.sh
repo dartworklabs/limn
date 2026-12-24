@@ -304,7 +304,10 @@ done < <(sed -nE 's/^([A-Z_]+)=.*/\1/p' "$env_a")
 chk "the config's first line names a document that explains every key in it" "[[ -n '$named' && -z '$missing' ]]"
 chk "the default state dir is DATA_ROOT/<name>" "grep -qx 'STATE_DIR=$T/data/paper-a' '$env_a'"
 chk "without LIMN_LEDGER_GEN the shared ledger file is left untouched" "cmp -s '$LIMN_LEDGER' '$T/ledger.orig'"
-chk "prints the AGENTS.md snippet" "grep -qF 'https://box.tail0000.ts.net:18008/pins.md' <<< \"\$out\" && grep -q 'git remote get-url origin' <<< \"\$out\" && grep -q '⏳' <<< \"\$out\""
+chk "prints the AGENTS.md snippet" "grep -qF 'https://box.tail0000.ts.net:18008/pins.md' <<< \"\$out\" && grep -q 'git remote get-url origin' <<< \"\$out\""
+# The words pins.md prints in its number column (docs/handbook/api.md): an agent that knows only the snippet looks for these.
+chk "the snippet names the marks of the pins to skip as pins.md prints them" \
+    "grep -qF '처리 중(' <<< \"\$out\" && grep -qF '→ @' <<< \"\$out\" && ! grep -q '⏳' <<< \"\$out\""
 chk "the snippet tells remote agents to send a token" "grep -qF 'Authorization: Bearer \$LIMN_TOKEN' <<< \"\$out\" && grep -q 'limn token create' <<< \"\$out\""
 chk "the snippet tells agents on this machine to send the token file (ADR-0007), never a token" \
     "grep -qF 'Authorization: Bearer \$(cat $T/config/paper-a.token)' <<< \"\$out\" && grep -qF 'limn token create paper-a --save' <<< \"\$out\" && ! grep -q 'limn_' <<< \"\$out\""
