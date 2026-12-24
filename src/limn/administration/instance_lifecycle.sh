@@ -42,7 +42,7 @@ cmd_run() {
     if [[ -n "$C_EXTRA_ARGS" ]]; then
         local extra
         read -r -a extra <<< "$C_EXTRA_ARGS"
-        args+=("${extra[@]}")
+        args+=("${extra[@]+"${extra[@]}"}")
     fi
     mkdir -p "$C_STATE_DIR" || die "could not create the state dir: $C_STATE_DIR"
     if [[ "${LIMN_PRINT_ARGV:-0}" == 1 ]]; then
@@ -78,12 +78,42 @@ cmd_run() {
     exec "$PYTHON" "$SERVER" "${args[@]}"
 }
 
+# unit_enabled <unit> — does the unit start by itself, at boot or login?
+unit_enabled() { [[ "$(sysu is-enabled "$1" 2> /dev/null)" == enabled* ]]; }
+
+# unit_is_on <unit> — is there anything to stop: does the unit run, start, stop, or come up by itself?
+unit_is_on() {
+    case "$(sysu is-active "$1" 2> /dev/null)" in
+        active | activating | deactivating | reloading) return 0 ;;
+    esac
+    unit_enabled "$1"
+}
+
+# stop_unit <name> — stops and disables the instance's unit. Fails with the reason in STOP_WHY: 1 when it goes on running, 2 when
+# systemd does not answer (no user manager), so that nothing is known, 3 when it stopped but starts again at the next boot or login.
+stop_unit() {
+    local unit state
+    unit=$(unit_of "$1")
+    sysu disable --now "$unit" > /dev/null 2>&1 && return 0
+    # It stops a unit only once it is disabled, which cannot be done without its file or in a folder that cannot be written.
+    sysu stop "$unit" > /dev/null 2>&1
+    state=$(sysu is-active "$unit" 2> /dev/null)
+    case "$state" in
+        inactive | failed | unknown) ;; # before the first instance of an account there is no unit file to disable
+        "") STOP_WHY="systemd does not say whether $unit stopped"; return 2 ;;
+        *) STOP_WHY="$unit is still $state"; return 1 ;;
+    esac
+    unit_enabled "$unit" || return 0
+    STOP_WHY="$unit is stopped, but systemd could not disable it, so it starts again at the next boot or login"
+    return 3
+}
+
 # refuse_taken_port <name> [<seconds>] — stops when another account has the instance's local port: its server listens there, or
 # its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). The unit is turned
 # off then. Left on, it would try again and again, and get the port, and with it that address, as soon as the other server
 # pauses. Neither concerns an instance that BIND puts on another address than 127.0.0.1.
 refuse_taken_port() {
-    local other why unit off="its unit is off"
+    local other why off="its unit is off"
     case "${C_BIND:-127.0.0.1}" in
         127.0.0.1 | localhost | 0.0.0.0 | ::) ;;
         *) return 0 ;;
@@ -95,10 +125,7 @@ refuse_taken_port() {
         [[ -n "$other" ]] || return 0
         why="the tailnet address of another account (uid $other) leads to local port $C_PORT and would show '$1'"
     fi
-    unit=$(unit_of "$1")
-    # Before the first instance of an account there is no unit file: disable fails, and nothing runs.
-    sysu disable --now "$unit" > /dev/null 2>&1 || [[ "$(sysu is-active "$unit" 2> /dev/null)" == inactive ]] \
-        || off="its unit could not be turned off (limn stop $1)"
+    stop_unit "$1" || off="its unit could not be turned off (limn stop $1)"
     # Two accounts can choose the same pair: each reserves it only in its own config files. The later one needs another.
     die "$why; $off — to get another port pair, limn remove $1 and limn add it again"
 }
@@ -149,20 +176,20 @@ cmd_add() {
     local docs=() stage=auto auth="" ignore=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --manuscript) manuscript=${2:-}; shift 2 ;;
+            --manuscript) need_value "$@"; manuscript=$2; shift 2 ;;
             --ignore-claims) ignore=1; shift ;;
-            --auth) auth=${2:-}; shift 2 ;;
-            --main) main=${2:-}; shift 2 ;;
-            --doc) docs+=("${2:-}"); shift 2 ;;
-            --stage) stage=${2:-}; shift 2 ;;
-            --port) port=${2:-}; shift 2 ;;
-            --ts-port) ts=${2:-}; shift 2 ;;
+            --auth) need_value "$@"; auth=$2; shift 2 ;;
+            --main) need_value "$@"; main=$2; shift 2 ;;
+            --doc) need_value "$@"; docs+=("$2"); shift 2 ;;
+            --stage) need_value "$@"; stage=$2; shift 2 ;;
+            --port) need_value "$@"; port=$2; shift 2 ;;
+            --ts-port) need_value "$@"; ts=$2; shift 2 ;;
             --git-pull) gitpull=1; shift ;;
-            --label) label=${2:-}; shift 2 ;;
-            --accent) accent=${2:-}; shift 2 ;;
-            --ui-lang) ui_lang=${2:-}; shift 2 ;;
-            --state-dir) state=${2:-}; shift 2 ;;
-            --extra) extra_args=${2:-}; shift 2 ;;
+            --label) need_value "$@"; label=$2; shift 2 ;;
+            --accent) need_value "$@"; accent=$2; shift 2 ;;
+            --ui-lang) need_value "$@"; ui_lang=$2; shift 2 ;;
+            --state-dir) need_value "$@"; state=$2; shift 2 ;;
+            --extra) need_value "$@"; extra_args=$2; shift 2 ;;
             --no-serve) serve=0; shift ;;
             --no-start) start=0; serve=0; shift ;;
             *) die "unknown argument: $1" ;;
@@ -171,6 +198,8 @@ cmd_add() {
     [[ -n "$manuscript" ]] || die "--manuscript <manuscript dir> is required"
     [[ -d "$manuscript" ]] || die "manuscript dir does not exist: $manuscript"
     manuscript=$(cd "$manuscript" && pwd -P)
+    [[ -z "$port" ]] || valid_port "$port" || die "--port must be a port number from 1024 to 65535: $port"
+    [[ -z "$ts" ]] || valid_port "$ts" || die "--ts-port must be a port number from 1024 to 65535: $ts"
     [[ -z "$auth" ]] || valid_auth "$auth" || die "--auth must be tailscale, local or trusted-proxy: $auth"
     serve_allowed_for "$auth" || [[ "$serve" == 0 ]] || die "$(serve_refusal "$auth") — add it with --no-serve"
     [[ -z "$main" || ${#docs[@]} -eq 0 ]] || die "--main and --doc cannot be used together"
@@ -196,9 +225,9 @@ cmd_add() {
     fi
     [[ -z "$accent" || "$accent" =~ ^#[0-9a-fA-F]{6}$ ]] || die "--accent must be in #rrggbb format: $accent"
     valid_ui_lang "$ui_lang" || die "--ui-lang must be ko or en: $ui_lang"
-    [[ -n "$label" ]] || label=$(default_label "$manuscript")
-    [[ -n "$label" ]] || label=$n
-    ((${#label} <= 40)) || die "--label must be 40 characters or fewer: $label"
+    [[ -n "$label" ]] || label=$(cut_label "$(default_label "$manuscript")")
+    [[ -n "$label" ]] || label=$(cut_label "$n")
+    (($(char_count "$label") <= LABEL_MAX)) || die "--label must be $LABEL_MAX characters or fewer: $label"
     [[ -n "$state" ]] || state="$DATA_ROOT/$n"
     if [[ "$ignore" == 1 ]] && ! ignores_claims "$extra_args"; then
         extra_args="${extra_args:+$extra_args }--ignore-claims"
@@ -211,14 +240,16 @@ cmd_add() {
     done
     [[ "$state" == /* ]] || die "--state-dir must be an absolute path: $state"
 
+    snapshot_serve # before the lock, which remove and the doc commands wait for
     with_lock
-    snapshot_ports
+    snapshot_ledger
     [[ -e "$(conf_of "$n")" || -e "$(src_of "$n")" ]] \
         && die "'$n' config already exists — to turn it back on use limn start $n, to recreate it, remove first"
-    local o
+    local o state_c
+    state_c=$(awaiting_path "$state") || die "could not enter the state dir: $state"
     for o in $(instances); do
         load "$o" || continue
-        [[ "$C_STATE_DIR" != "$state" ]] || die "state dir collides with '$o': $state"
+        [[ "$(awaiting_path "$C_STATE_DIR")" != "$state_c" ]] || die "state dir collides with '$o': $state"
         [[ "$C_MANUSCRIPT" != "$manuscript" ]] || warn "'$o' also points at the same manuscript dir — builds happen in separate state dirs, but --git-pull may collide"
     done
 
@@ -246,10 +277,11 @@ cmd_add() {
     claims_check "$n" "add '$n'" "$ignore" "$extra_args"
 
     mkdir -p "$SOURCE_DIR" || die "could not create the source dir: $SOURCE_DIR"
-    {
+    local text
+    text=$(
         # The backticks are literal text in the config header, not a command substitution.
         # shellcheck disable=SC2016
-        printf '# limn@%s — created by `limn add` on %s. See README for the format and keys.\n' "$n" "$(date +%F)"
+        printf '# limn@%s — created by `limn add` on %s. Format and keys: https://github.com/dartworklabs/limn/blob/main/docs/handbook/instances.md\n' "$n" "$(date +%F)"
         printf '# Not sourced by the shell — do not put shell syntax in values.\n'
         emit LABEL "$label"
         emit ACCENT "$accent"
@@ -263,7 +295,8 @@ cmd_add() {
         emit GIT_PULL "$gitpull"
         emit EXTRA_ARGS "$extra_args"
         emit AUTH "$auth"
-    } > "$(src_of "$n")" || die "could not write the config: $(src_of "$n")"
+    ) || die "could not write the config: $(src_of "$n")"
+    save_conf "$(src_of "$n")" "$text" || die "could not write the config: $(src_of "$n")"
     if [[ "$SOURCE_DIR" != "$CONFIG_DIR" ]]; then
         mkdir -p "$CONFIG_DIR" && ln -sfn "$(src_of "$n")" "$(conf_of "$n")"
     fi
@@ -271,7 +304,7 @@ cmd_add() {
     say "config  $(src_of "$n")"
     [[ "$SOURCE_DIR" == "$CONFIG_DIR" ]] || say "link  $(conf_of "$n") → source"
     say "ports  local 127.0.0.1:$port · tailnet :$ts (the config file is the reservation)"
-    exec 9>&- # release the lock — don't block other adds during the boot wait (up to a few minutes)
+    unlock # don't block other adds during the boot wait (up to a few minutes)
 
     if [[ "$start" == 1 ]]; then
         start_instance "$n" "$serve"
@@ -299,6 +332,7 @@ cmd_start() {
             *) die "unknown argument: $1" ;;
         esac
     done
+    [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
     load "$n" || die "no config found — limn add $n ..."
     if [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" != active ]] && listening "$C_PORT"; then
         refuse_taken_port "$n" "$TS_QUERY_S"
@@ -313,6 +347,7 @@ cmd_start() {
         rewrite_conf "$n" start "$C_MAIN" "$C_DOCS"
         say "EXTRA_ARGS now holds --ignore-claims — the server ignores document claims until it is removed: $C_FILE"
     fi
+    unlock
     start_instance "$n" "$serve"
     # Without serve nothing has looked at the tailnet port, and it may lead to somebody else's server.
     if [[ "$serve" == 1 || "$(ts_proxy_of "$C_TS_PORT" "$TS_QUERY_S")" == "http://127.0.0.1:$C_PORT" ]]; then
@@ -323,30 +358,47 @@ cmd_start() {
 cmd_stop() {
     local n=${1:-}
     need_name "$n"
-    sysu disable --now "$(unit_of "$n")" > /dev/null 2>&1 || warn "disable failed: $(unit_of "$n")"
+    (($# == 1)) || die "unknown argument: $2"
+    # A unit left behind when its config was deleted by hand can still be stopped.
+    load "$n" || unit_is_on "$(unit_of "$n")" || die "no config found: $n"
+    stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
     say "$(unit_of "$n") stopped and disabled (config, port reservation, and serve entry stay as-is — turn back on: limn start $n)"
 }
 
 cmd_remove() {
     local n=${1:-}
     need_name "$n"
+    (($# == 1)) || die "unknown argument: $2"
     load "$n" || die "no config found: $n"
-    local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT
-    sysu disable --now "$(unit_of "$n")" > /dev/null 2>&1 || true
-    say "$(unit_of "$n") stopped and disabled"
+    local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT rc=0
+    stop_unit "$n" || rc=$?
+    case $rc in
+        0) say "$(unit_of "$n") stopped and disabled" ;;
+        # Its ports are still in use, so the config that reserves them stays.
+        1) die "$STOP_WHY, so nothing was removed — systemctl --user status $(unit_of "$n")" ;;
+        *) warn "$STOP_WHY" ;;
+    esac
     [[ -n "$ts" && -n "$port" ]] && serve_off "$ts" "$port"
+    # A command that is rewriting the config ends first, or it would bring the config back; one that waits finds none. Where the
+    # lock file cannot be opened, no command rewrites a config.
+    ! { mkdir -p "$CONFIG_DIR" && : >> "$CONFIG_DIR/.lock"; } 2> /dev/null || with_lock
     # config = port reservation. Both the home link and its target (the file the link points to —
     # possibly a different checkout) must be deleted together for it to drop out of the ledger.
-    local f targets=()
+    local f kept=() targets=()
     if [[ -L "$(conf_of "$n")" ]]; then
         f=$(readlink "$(conf_of "$n")")
+        [[ "$f" == /* ]] || f="$CONFIG_DIR/$f" # a relative link starts at its own folder, not at the current one
         [[ "$(basename "$f")" == "$n.env" && -f "$f" ]] && targets+=("$f")
     fi
     [[ -e "$(conf_of "$n")" || -L "$(conf_of "$n")" ]] && targets+=("$(conf_of "$n")")
-    [[ -f "$(src_of "$n")" ]] && targets+=("$(src_of "$n")")
+    [[ -f "$(src_of "$n")" && "${targets[0]:-}" != "$(src_of "$n")" ]] && targets+=("$(src_of "$n")")
     for f in "${targets[@]+"${targets[@]}"}"; do
         [[ -e "$f" || -L "$f" ]] || continue
-        rm -f "$f" && say "deleted config: $f"
+        if ! rm -f "$f"; then
+            kept+=("$f")
+            continue
+        fi
+        say "deleted config: $f"
         case "$f" in
             "$SOURCE_DIR"/"$n".env)
                 [[ "$SOURCE_DIR" == "$CONFIG_DIR" ]] || say "  commit this deletion in the config source repo: $f"
@@ -354,7 +406,15 @@ cmd_remove() {
         esac
     done
     ledger_refresh
+    unlock
+    if [[ ${#kept[@]} -gt 0 ]]; then
+        [[ ! -f "$(conf_of "$n")" && ! -f "$(src_of "$n")" ]] \
+            || die "could not delete ${kept[*]}, so '$n' is still there and holds its ports — once its folder can be written: limn remove $n"
+        warn "could not delete ${kept[*]} — limn does not read it any more, so delete it by hand once its folder can be written"
+    fi
     say "freed the port reservation: $port/$ts (config deleted)"
     sysu reset-failed "$(unit_of "$n")" > /dev/null 2>&1 || true
     say "state dir was not deleted: $state"
+    f=$(token_file_of "$n")
+    [[ ! -e "$f" && ! -L "$f" ]] || say "token file was not deleted: $f (its token works again once an instance uses that state dir)"
 }
