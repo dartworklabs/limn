@@ -5468,6 +5468,20 @@ class FrontendMentions(unittest.TestCase):
         self.assertNotIn("mention", out[2])  # letters right after a name make it a different word
         self.assertIn('class="mention me"', out[3])  # case-insensitive (same as the server)
 
+    def test_a_tag_written_decomposed_is_found_and_shown_as_written(self):
+        """A name typed or pasted with its letters decomposed (NFD, as macOS gives file names) finds its person in the
+        @-list, shows as the tag it is without changing the text, and is not called unknown while it is typed."""
+        out = self.run_js(
+            extract_js_fn("mentionBadSettled")
+            + r"""
+            PEOPLE.push({login:'sj@example.com',name:'김서준'});
+            const nfd='김서준'.normalize('NFD'), typed='@'+'홍길'.normalize('NFD');
+            console.log(JSON.stringify([mentionMatches('김서'.normalize('NFD'),PEOPLE,null).map(p=>p.login),
+              String(fmtText('@'+nfd+' 확인',['sj@example.com'])).includes('>@'+nfd+'</span> 확인'),
+              mentionBadSettled(mentionScan(typed).bad,typed,{start:0,q:typed.slice(1)})]));"""
+        )
+        self.assertEqual(out, [["sj@example.com"], True, []])
+
     def test_highlight_skips_an_at_that_follows_any_letter(self):
         """fmtText() wraps only the '@name' the server resolves: an '@' right after a letter of any script ('é', '김',
         an astral '𠀀' written as two UTF-16 units) continues a word, as in resolve_mentions(). It used to check only

@@ -30,6 +30,7 @@ import errno
 import fcntl
 import os
 import re
+import shutil
 import stat
 import tempfile
 import threading
@@ -813,10 +814,12 @@ def vendor_file(base: Path, name: object, suffixes: Collection[str]) -> Path | N
 
 
 def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
-    """Stage a small file set before replacing; on failure restore the original inodes and bytes.
+    """Stage a small file set before replacing; on failure restore the originals.
 
-    Callers hold their resource lock. Hard links retain originals until the whole pass succeeds. This is
-    rollback for I/O failures, not a multi-file crash transaction; after a crash the next pass converges.
+    Callers hold their resource lock. Hard links retain originals until the whole pass succeeds, or copies with their
+    mode and times where the file system gives no hard link. This is rollback for I/O failures, not a multi-file crash
+    transaction; after a crash the next pass converges. A kill may leave the working folder (.maintenance-*) behind;
+    nothing reads one.
     """
     require_writer()
     if not replacements:
@@ -829,7 +832,10 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
         for index, (path, text) in enumerate(replacements.items()):
             backup = temporary / (str(index) + ".old")
             if path.exists():
-                os.link(path, backup)
+                try:
+                    os.link(path, backup)
+                except OSError:  # exFAT, many network and FUSE mounts, a file another account owns
+                    shutil.copy2(path, backup)
                 backups[path] = backup
             else:
                 backups[path] = None

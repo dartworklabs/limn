@@ -318,7 +318,10 @@ function mentionTokensOf(logins: readonly string[] | undefined) {
       name = String((known && known.name) || '');
     const words = name.split(/\s+/).filter(Boolean);
     [name, login, String(login).split('@')[0]].concat(words.length > 1 ? [words[0]] : []).forEach((candidate, rank) => {
-      if ([...candidate].length >= 2) out.push({ t: candidate, lg: login, k: rank });
+      if ([...candidate].length < 2) return;
+      // The text may hold the name decomposed (macOS); it is shown as written, so both spellings are looked for.
+      for (const spelling of new Set([candidate, candidate.normalize('NFD')]))
+        out.push({ t: spelling, lg: login, k: rank });
     });
   });
   return out.sort((left, right) => right.t.length - left.t.length || left.k - right.k);

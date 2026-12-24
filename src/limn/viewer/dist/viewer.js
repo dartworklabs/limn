@@ -28367,7 +28367,9 @@ function mentionQuery(field) {
   return match ? { start: pos - match[2].length - 1, q: match[2] } : null;
 }
 function mentionMatches(query, people, meLogin) {
-  query = String(query || '').toLowerCase();
+  query = String(query || '')
+    .normalize('NFC')
+    .toLowerCase();
   const rows = people
     .filter((person) => person.login !== meLogin)
     .map((person) => {
@@ -28506,7 +28508,7 @@ function mentionBadSettled(bad, text, typing) {
   if (!typing) return bad;
   const typed = typing.q,
     before = String(text || '').slice(0, typing.start);
-  return bad.filter((badWord) => badWord !== typed || before.includes('@' + typed));
+  return bad.filter((badWord) => badWord !== typed.normalize('NFC') || before.includes('@' + typed));
 }
 function mentionClose() {
   MENTION.ta = null;
@@ -28529,16 +28531,19 @@ function mentionResolve(
   people,
   byHint,
 ) {
-  text = String(text || '');
+  // Letters composed, as the server reads the text and gives the names: a tag may be pasted decomposed (macOS).
+  text = String(text || '').normalize('NFC');
   const tokens = mentionTokens(people),
     order = [...hints],
-    hinted = new Set(order);
+    hinted = new Set(order),
+    // What one tag can need: the longest candidate and the character after it.
+    reach = Math.max(0, ...tokens.map((token) => token.t.length)) + 1;
   const hit = [],
-    bad = [],
-    low = text.toLowerCase();
+    bad = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@' || mentionAfterWord(text, i)) continue;
-    const rest = low.slice(i + 1);
+    // Cut first: a letter can lower-case to two, which would shift every index after it.
+    const rest = text.slice(i + 1, i + 1 + reach).toLowerCase();
     let got = null;
     for (const token of tokens) {
       if (!rest.startsWith(token.t)) continue;
@@ -31312,7 +31317,10 @@ function mentionTokensOf(logins) {
       name = String((known && known.name) || '');
     const words = name.split(/\s+/).filter(Boolean);
     [name, login, String(login).split('@')[0]].concat(words.length > 1 ? [words[0]] : []).forEach((candidate, rank) => {
-      if ([...candidate].length >= 2) out.push({ t: candidate, lg: login, k: rank });
+      if ([...candidate].length < 2) return;
+      // The text may hold the name decomposed (macOS); it is shown as written, so both spellings are looked for.
+      for (const spelling of new Set([candidate, candidate.normalize('NFD')]))
+        out.push({ t: spelling, lg: login, k: rank });
     });
   });
   return out.sort((left, right) => right.t.length - left.t.length || left.k - right.k);

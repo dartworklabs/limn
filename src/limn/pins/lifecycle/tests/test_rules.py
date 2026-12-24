@@ -248,6 +248,30 @@ class Close(unittest.TestCase):
         self.assertIs(closed.record["review"], True)
         self.assertNotIn("close_reply", closed.record)
 
+    def test_a_close_takes_nothing_from_an_earlier_close_left_on_an_open_record(self):
+        """An open record can still carry a past close's fields - reopened by a server that did not know `review`,
+        or edited by hand. They are not the open pin's (docs/handbook/domain.md §핀의 상태와 전이), so the next close
+        is only what it says: a person's plain close is done, without the old reply, reference, changes or
+        confirmation."""
+        leftovers = {
+            "close_reply": "old reply",
+            "close_ref": "abc1234",
+            "changes": [{"file": "/ms/main.tex", "lo": 1, "hi": 1}],
+            "changes_at": "2026-01-01 00:00:00",
+            "review": True,
+            "confirmed_by": {"login": "bob@example.com", "name": "Bob"},
+            "confirmed_at": "2026-01-01 00:00:00",
+        }
+        pin = parse_pin(open_record(**leftovers))
+        self.assertIsInstance(pin, OpenPin)
+        closed = evolve_close(pin, PinClosed(ALICE_PERSON, AT, None, None, (), review=False))
+        self.assertIsInstance(closed, DonePin)
+        self.assertEqual(set(leftovers) & set(closed.record), set())
+        again = evolve_close(pin, PinClosed(AGENT, AT, "new reply", None, (), review=True))
+        self.assertIsInstance(again, ReviewPin)
+        self.assertEqual((again.record["close_reply"], again.record["review"]), ("new reply", True))
+        self.assertEqual(set(leftovers) & set(again.record), {"close_reply", "review"})
+
     def test_evolve_close_rejects_a_pin_already_closed(self):
         """Applying a close event directly to a closed state cannot overwrite its first closer or time."""
         event = PinClosed(ALICE_PERSON, AT, "again", None, (), review=False)

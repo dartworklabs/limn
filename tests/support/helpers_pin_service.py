@@ -91,7 +91,6 @@ class ServiceBase(unittest.TestCase):
         )
         self.rec = Recorder(self.lock)
         self.people = {"alice@example.com": ALICE_ACTOR, "bob@example.com": BOB_ACTOR}
-        self.checked = [0.0]
         self.ctx = self.context()
         self.doc = Doc("main", "Main", paths=RunPaths(self.ms, self.tex, self.state), legacy=True)
 
@@ -119,7 +118,6 @@ class ServiceBase(unittest.TestCase):
             stamp=lambda r: None,
             thread_max=3,
             trash_days=30,
-            trash_checked=self.checked,
             builds=pin_build_queries(),
         )
         fields.update(over)

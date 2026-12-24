@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -368,7 +369,9 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
     """@-tag candidates {login: {login,name,pic?,last_seen?}} - from people.json rows plus flat actor facts.
     The caller's owner extracts actors; this function never interprets their records. An actor is skipped when it is not a dict with a
     non-empty string login or when is_agent says it is an agent. The first entry seen for a login sets its name; a
-    later one only fills a missing pic, and a people.json last_seen is kept. Pure: the caller reads the rows."""
+    later one only fills a missing pic, and a people.json last_seen is kept. A name comes with its letters composed
+    (NFC), whatever form it is stored in, so that what is typed after an '@' matches it. Pure: the caller reads the
+    rows."""
     out: dict[str, Row] = {}
 
     def add(a: object, seen: object = None) -> None:
@@ -385,6 +388,8 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
         add(x, x.get("last_seen"))
     for actor in actors:
         add(actor)
+    for person in out.values():
+        person["name"] = unicodedata.normalize("NFC", f"{person['name']}")
     return out
 
 
