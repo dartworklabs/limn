@@ -17734,6 +17734,8 @@ function letHandleGo(handle, event, cancel) {
   grip.addEventListener('pointerdown', (event) => {
     if (LAYOUT === LAYOUT_MODE.NARROW || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
+    // The drag is the first finger's: another that touches the handle meanwhile neither takes it over nor taps it.
+    if (drag && drag.id !== event.pointerId) return;
     hideTip();
     // Pressing the departing handle settles it. Only a press on the collapsed rail should reopen it.
     const closing = document.body.classList.contains('side-closing');

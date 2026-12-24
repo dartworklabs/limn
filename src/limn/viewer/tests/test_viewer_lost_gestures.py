@@ -254,3 +254,50 @@ class LostHandle(LostGesture, FiveDocsBase):
                 mouse("mouseReleased", 2, 0)
                 self.assertTrue(page.evaluate("window.__hit"))
                 page.context.close()
+
+
+# The panel: open or not, its width, and the edge the page keeps for it.
+PANEL = "() => ({open: SIDE_OPEN, wide: Math.round($('#right').getBoundingClientRect().width)})"
+# The sheet: open or not, and where its top stands.
+SHEET = "() => ({open: SIDE_OPEN, top: Math.round($('#right').getBoundingClientRect().top)})"
+LANDSCAPE = {"viewport": {"width": 841, "height": 673}, "has_touch": True, "is_mobile": True}
+
+
+class HandleByTouch(LostGesture):
+    """A finger on the panel's handle or on the sheet's, and what comes between its press and its release."""
+
+    def fingers(self, page):
+        """touch(kind, *points): one touch event with a finger on each of points, the first finger first."""
+        cdp = page.context.new_cdp_session(page)
+
+        def touch(kind, *points):
+            """Dispatch the event through the browser's own input."""
+            at = [{"x": x, "y": y, "id": number} for number, (x, y) in enumerate(points)]
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": at})
+
+        return touch
+
+    def middle(self, page, handle):
+        """The middle of the handle, in the viewport."""
+        box = page.locator(handle).bounding_box()
+        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+    def test_a_second_finger_on_the_panels_handle_leaves_the_drag_to_the_first(self):
+        """The hand that holds a fold touches the handle too: the panel follows the first finger on, and is not closed
+        as by a tap when the two lift."""
+        page = self.open_viewer(LANDSCAPE)
+        page.evaluate("setSide(true)")
+        settle(page)
+        touch = self.fingers(page)
+        x, y = self.middle(page, "#grip")
+        began = page.evaluate(PANEL)["wide"]
+        touch("touchStart", (x, y))
+        touch("touchMove", (x - 40, y))
+        touch("touchStart", (x - 40, y), (x - 40, y + 60))
+        touch("touchMove", (x - 60, y), (x - 40, y + 60))
+        self.assertAlmostEqual(page.evaluate(PANEL)["wide"], began + 60, delta=1)
+        touch("touchEnd")
+        settle(page)
+        now = page.evaluate(PANEL)
+        self.assertTrue(now["open"])
+        self.assertAlmostEqual(now["wide"], began + 60, delta=1)
