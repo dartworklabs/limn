@@ -761,7 +761,8 @@ claims_check() {
 installed_unit_path() { # the PATH line of the unit limn generated, if there is one
     local f="$USER_UNIT_DIR/limn@.service"
     if [[ ! -f "$f" || -L "$f" ]] || ! grep -q '^# limn:generated' "$f"; then return 0; fi
-    sed -n 's/^Environment=PATH=//p' "$f" | head -n 1
+    # Back from how render_unit writes it: quoted when it has to be, with each % doubled.
+    sed -nE -e 's/^Environment="(PATH=.*)"$/Environment=\1/' -e 's/^Environment=PATH=//p' "$f" | sed 's/%%/%/g' | head -n 1
 }
 tex_on() { # tex_on <PATH> — the pdflatex a lookup along PATH would run, or nothing
     local d dirs
@@ -805,12 +806,32 @@ unit_path() {
     fi
     printf '%s' "$out"
 }
+# render_unit — the template with this machine's paths, printed. systemd reads % as the start of a specifier, so each one is
+# doubled, and splits the values of Environment= and ExecStart= at spaces, so one with a space is quoted (man systemd.syntax).
 render_unit() {
     [[ -f "$UNIT_TEMPLATE" ]] || die "unit template not found: $UNIT_TEMPLATE"
-    local bin=$LIMN_BIN cfg=$CONFIG_DIR path
+    local path
     path=$(unit_path)
-    awk -v bin="$bin" -v cfg="$cfg" -v path="$path" '
-        { gsub(/@LIMN_BIN@/, bin); gsub(/@LIMN_CONFIG_DIR@/, cfg); gsub(/@LIMN_PATH@/, path); print }' "$UNIT_TEMPLATE"
+    [[ "$LIMN_BIN$CONFIG_DIR$path" != *[[:cntrl:]\"\'\\]* ]] \
+        || die "a systemd unit cannot hold a path with a quote, a backslash or a line break: $LIMN_BIN, $CONFIG_DIR, $path"
+    _bin=$LIMN_BIN _cfg=$CONFIG_DIR _path=$path awk '
+        # text with every mark replaced by value, as it is (gsub would read & in it).
+        function fill(text, mark, value,    i, done) {
+            while ((i = index(text, mark)) > 0) {
+                done = done substr(text, 1, i - 1) value
+                text = substr(text, i + length(mark))
+            }
+            return done text
+        }
+        function paths(text) {
+            text = fill(text, "@LIMN_BIN@", fill(ENVIRON["_bin"], "%", "%%"))
+            text = fill(text, "@LIMN_CONFIG_DIR@", fill(ENVIRON["_cfg"], "%", "%%"))
+            return fill(text, "@LIMN_PATH@", fill(ENVIRON["_path"], "%", "%%"))
+        }
+        function word(text) { return text ~ /[[:space:]]/ ? "\"" text "\"" : text }
+        /^Environment=[^"]*@LIMN_/ { print "Environment=" word(paths(substr($0, 13))); next }
+        /^ExecStart=@LIMN_BIN@/ { print "ExecStart=" word(paths("@LIMN_BIN@")) substr($0, 21); next }
+        { print paths($0) }' "$UNIT_TEMPLATE"
 }
 ensure_unit() {
     local dst="$USER_UNIT_DIR/limn@.service" want

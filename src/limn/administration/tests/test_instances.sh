@@ -545,6 +545,25 @@ LIMN_UNIT_PATH="/opt/tex/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve > /dev
 chk "LIMN_UNIT_PATH still replaces a kept PATH" "grep -qx 'Environment=PATH=/opt/tex/bin:/usr/bin:/bin' '$R'"
 rm -f "$R"
 rm -rf "${T:?}/texlive" "${T:?}/distro"
+# Paths a unit file needs written in another way (man systemd.syntax): a space splits a value, and % starts a specifier. The unit
+# reads back as the paths that were given.
+odd="$T/a b&c%i"
+mkdir -p "$odd/config" "$odd/tex"
+printf '#!/bin/sh\n' > "$odd/tex/pdflatex"
+chmod +x "$odd/tex/pdflatex"
+LIMN_CONFIG_DIR="$odd/config" LIMN_SOURCE_DIR="$odd/config" LIMN_UNIT_PATH="$odd/tex:/usr/bin:/bin" LIMN_BIN="$odd/limn" LIMN_PYTHON="$PY" \
+    LIMN_WAIT=1 bash "$ROOT/src/limn/administration/instances.sh" add odd-t --manuscript "$ms" --port 19160 --ts-port 19060 \
+    --no-serve > "$T/odd.out" 2>&1
+want=$(printf '%s\n' "ConditionPathExists=$T/a b&c%%i/config/%i.env" "Environment=\"LIMN_CONFIG_DIR=$T/a b&c%%i/config\"" \
+    "Environment=\"PATH=$T/a b&c%%i/tex:/usr/bin:/bin\"" "ExecStart=\"$T/a b&c%%i/limn\" run %i")
+chk "a unit holds paths with a space, & and % so that systemd reads them back" \
+    "[[ \"\$(grep -E '^(ConditionPathExists|Environment=\"?(LIMN_CONFIG_DIR|PATH)=|ExecStart)' '$R')\" == \"\$want\" ]]"
+: > "$STUB_LOG"
+out=$(env -u LIMN_UNIT_PATH PATH="$odd/tex:$PATH" LIMN_CONFIG_DIR="$odd/config" LIMN_SOURCE_DIR="$odd/config" LIMN_BIN="$odd/limn" \
+    LIMN_PYTHON="$PY" LIMN_WAIT=1 bash "$ROOT/src/limn/administration/instances.sh" start odd-t --no-serve 2>&1)
+chk "...and limn reads the unit's PATH back: the same one is neither replaced nor warned about" \
+    "! grep -q \"unit's PATH\" <<< \"\$out\" && ! grep -q daemon-reload '$STUB_LOG'"
+rm -rf "$odd" "$R"
 
 echo "── 7b. ledger generator (optional) ──"
 cat > "$T/gen.sh" << 'GEN'
