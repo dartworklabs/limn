@@ -7,12 +7,14 @@ from pathlib import Path
 from hypothesis import given, strategies as st
 
 from limn.documents.assets import ASSET_MAX_BYTES, ASSET_POLICY
+from limn.platform.files import in_state_folder
 from limn.platform.git import run_git
 from limn.revisions.image_parse import references
 from limn.runtime.documents import Doc
 
 from helpers import ps, req, split_resp
 from helpers_access import AccessBase, talk_to, token_create, token_revoke
+from helpers_folder_names import another_name
 
 A = b'<svg xmlns="http://www.w3.org/2000/svg"><title>A</title></svg>'
 B = A.replace(b">A<", b">B<")
@@ -275,9 +277,24 @@ def test_resolved_references_always_stay_in_both_trees(parts):
     repo = tree / "sub"
     state = repo / "state"
     raw = "/".join([*parts, "plot.png"])
-    refs = references(f"![a]({raw})", repo / "notes/plan.md", tree, state, repo)
+    refs = references(f"![a]({raw})", repo / "notes/plan.md", tree, in_state_folder(tree, state), repo)
     for item in refs.items:
         assert tree / item.path == repo / item.git_path
         assert not (tree / item.path).is_relative_to(state)
         assert not any(part.startswith(".") for part in item.path.split("/"))
         assert not Path(item.path).is_absolute()
+
+
+def test_a_reference_into_the_state_folder_is_none_under_either_name(tmp_path):
+    """A picture committed from the state folder is not shown, however the reference or the run names the folder."""
+    tree = tmp_path.resolve()
+    state = tree / "limn-state"
+    state.mkdir()
+    main = tree / "plan.md"
+    with another_name(state, "Limn-State") as other:
+        for held in (state, other):
+            for name in ("limn-state", "Limn-State"):
+                refs = references(f"![a]({name}/page.png)", main, tree, in_state_folder(tree, held), tree)
+                assert refs.items == [], (held, name)
+    refs = references("![a](fig/page.png)", main, tree, in_state_folder(tree, state), tree)
+    assert [item.path for item in refs.items] == ["fig/page.png"]
