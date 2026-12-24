@@ -1230,7 +1230,8 @@ cut_label() {
     if (($(char_count "$label") > LABEL_MAX)); then
         # One byte at a time where the locale is not UTF-8, so a character goes whole: the count falls with its first byte.
         while (($(char_count "$label") >= LABEL_MAX)); do label=${label%?}; done
-        label="$label…"
+        # In a UTF-8 locale of macOS bash takes the first byte of "…" for a letter, and so for a part of a name without braces.
+        label="${label}…"
     fi
     printf '%s' "$label"
 }
