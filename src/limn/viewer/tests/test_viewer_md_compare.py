@@ -1058,6 +1058,26 @@ class BoxesSplit(OneNote):
         self.assertEqual(page.evaluate(whys), [["P", join], ["P", join], ["LI", join], ["LI", join]])
 
 
+class MovedApart(OneNote):
+    """Two sections that stand together change places; then two paragraphs that stand together go to two places."""
+
+    def texts(self):
+        swapped = "{}\n\n{}\n\n닫는 문단은 그대로 끝에 있다.\n"
+        one, two = "## 하나\n\n첫 구획의 문단이다.", "## 둘\n\n둘째 구획의 문단이다. 조금 더 길다."
+        kept = ["그대로 있는 문단 %s이다." % name for name in ("가", "나", "다")]
+        first, second = "먼저 있던 문단이다.", "다음에 있던 문단이다."
+        apart = [[first, second, *kept], [kept[0], second, kept[1], first, kept[2]]]
+        return [swapped.format(one, two), swapped.format(two, one), *("\n\n".join(x) + "\n" for x in apart)]
+
+    def test_blocks_moved_together_leave_one_line_and_blocks_moved_apart_one_each(self):
+        """What is said where a block stood is where it is now: a range only for blocks that stand together there too."""
+        page = self.open_compare()
+        said = "[...document.querySelectorAll('#revision-rendered .mdc-ghost')].map(e => e.textContent)"
+        self.assertEqual(page.evaluate(said), ["여기 있던 블록을 L7로 옮김", "여기 있던 블록을 L3로 옮김"])
+        self.show(page, self.c[1])
+        self.assertEqual(page.evaluate(said), ["여기 있던 블록 2개를 L5–L7로 옮김"])
+
+
 class BoxesSplitEnglish(BoxesSplit):
     """The join in the English viewer."""
 

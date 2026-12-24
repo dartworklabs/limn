@@ -24536,11 +24536,13 @@ function layColumn(
       previous = placeTakenOut(block, unit.el, oldRoot, previous, next(index), newRoot, boxes);
       return;
     }
-    // blocks moved together (a section) leave one line: the first one's, widened to their lines
+    // blocks moved together (a section), standing together where they are now too, leave one line: the first one's,
+    // widened to their lines
     const last = index > 0 ? ops[index - 1] : null;
     if (
       last &&
       last.t === 'from' &&
+      operation.b === last.b + 1 &&
       previous &&
       previous.classList.contains('mdc-ghost') &&
       parentBoxTag(unit.el, oldRoot) === parentBoxTag(oldUnits[last.a].el, oldRoot)
