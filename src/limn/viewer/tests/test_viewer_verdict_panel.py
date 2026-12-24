@@ -2931,6 +2931,10 @@ class TallPanel(PanelBase):
         page.locator(WORD % (2, "채택")).click()
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
+        # The save's undo chip stands in the panel and would leave after six seconds, in the middle of a test: it stays.
+        page.evaluate(
+            "()=>NOTICES.forEach(n=>{if(n.place==='chip'){clearTimeout(n.timer);n.life=NOTICE_LIFE.STICKY;}})"
+        )
         page.locator(LINE_ACT % (2, "pv-reason-open")).click()
         settle(page)
         for i in range(10):
@@ -3042,9 +3046,6 @@ class TallPanel(PanelBase):
         """The wheel over the panel scrolls it to its end before the pages move, and back up; the scroll keys on a control in
         it do the same (↓ inside, PageDown at its end moves the pages). The reading page and the popover stay."""
         page = self.writing()
-        # The save's undo chip leaves by itself after six seconds and shortens the panel: it goes before anything is measured.
-        page.evaluate("()=>NOTICES.forEach(n=>{if(n.place==='chip')endNotice(n,false);})")
-        page.wait_for_function("()=>!document.querySelector('#pv-panel .nt-chip')")
         page.evaluate("()=>{document.getElementById('pv-panel').scrollTop=0;}")
         start = self.still(page)
         box = page.evaluate(
