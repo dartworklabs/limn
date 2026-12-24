@@ -50,7 +50,7 @@ const LIST_COUNTED = new RegExp(
   'uy',
 );
 // The equation 2 + 2 is a sum.
-const SUM = /[ \n\u0002]?[+×*÷=]/uy;
+const SUM = /[ \n\u0002]?[+\u00d7*\u00f7=]/uy;
 const PARTICLE =
   '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
 // What may follow the last number of an unbracketed Korean list, so that "표 1, 3월" does not name table 3.
