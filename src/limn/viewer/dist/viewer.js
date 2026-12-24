@@ -25197,6 +25197,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     scope = pinDiff && pinDiff.data ? { ...(pinDiff.data.scope || {}), whole: String(pinDiff.data.diff || '') } : null;
   } catch (error) {
     if (live()) {
+      RENDERED_COMPARE.key = ''; // coming back to [그린 비교], or pressing it again, reads again
       const why = isApiError(error) && error.data ? errText(error.data) : '';
       pane.replaceChildren(
         compareNotice(

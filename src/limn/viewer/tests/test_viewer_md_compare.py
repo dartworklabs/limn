@@ -776,6 +776,18 @@ class TabsAndFocus(CompareBase):
         self.assertEqual(page.evaluate("document.activeElement&&document.activeElement.id"), "revision-rendered-tab")
         self.assertEqual(rendered.get_attribute("aria-pressed"), "true")
 
+    def test_coming_back_to_a_compare_that_could_not_be_read_reads_it_again(self):
+        """A read of the two versions that failed is not kept: [그린 비교] pressed after [소스 diff] draws the compare."""
+        page = self.open(0)
+        until(page, DRAWN, 20)
+        page.route("**/api/revision-source?*", lambda route: route.abort())
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, "$('#revision-rendered').textContent.includes('두 버전을 읽지 못했습니다')", 15)
+        page.unroute("**/api/revision-source?*")
+        page.click("#revision-source-tab")
+        page.click("#revision-rendered-tab")
+        until(page, COMPARED, 15)
+
 
 LONG = "# 긴 문서\n\n" + "".join("문단 %d은 짧은 문장이다.\n\n" % i for i in range(3000))
 
