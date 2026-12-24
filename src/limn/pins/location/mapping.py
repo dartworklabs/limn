@@ -533,16 +533,15 @@ def score_range(
 
 
 def one_word_will_do(tw: TokenWeights, lines: Sequence[str], near: int | None) -> bool:
-    """Whether one word may place a drag: SyncTeX named a line without text (near; a word of the title it names by
-    \\end{frontmatter}) and the word is on exactly one line of the file. A line of text is an answer to weigh, and a word found
+    """Whether one word may place a drag: SyncTeX named a line that prints no word of its own (near, prints_no_word; it
+    names a word of the title by \\maketitle or \\end{frontmatter}), and the word is on exactly one line of the file and
+    there neither in a command's name nor in a key (keyless). A line of text is an answer to weigh, and a word found
     there or not says too little to overrule it, so a drag on the wrong file keeps its warning."""
-    return (
-        len(tw) == 1
-        and near is not None
-        and 0 < near <= len(lines)
-        and WITHOUT_TEXT_RE.fullmatch(lines[near - 1]) is not None
-        and sum(1 for line in lines if tw[0][0] in line) == 1
-    )
+    if len(tw) != 1 or near is None or not 0 < near <= len(lines) or not prints_no_word(lines, near, near):
+        return False
+    word = tw[0][0]
+    holding = [line for line in lines if word in line]
+    return len(holding) == 1 and word in COMMAND_RE.sub(" ", keyless(holding[0]))
 
 
 def by_text(tw: TokenWeights, lines: Sequence[str], near: int | None = None) -> tuple[int, int, float] | None:

@@ -420,6 +420,23 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("Beyond", 0.5)], lines, (3, 3), self.envs)
         self.assertEqual((t.via, t.raw_lo, t.score), ("text", 1, 1.0))
 
+    def test_one_word_of_what_maketitle_prints_is_found_where_it_is_written(self):
+        """\\maketitle prints the title and the authors, which are written above it. One word of them that is on one line
+        of the file is enough there, as at \\end{frontmatter}; one that a sentence repeats is not, nor one that only a
+        command's name or a label spells, and a picture's line keeps its own words."""
+        head = ("\\title{Beyond the start}", "\\author{Ada Quill}", "\\begin{document}")
+        filler = ("filler",) * 40
+        t = mapping.trace_range([("Quill", 0.5)], (*head, "\\maketitle", *filler), (4, 4), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score), ("text", 2, 1.0))
+        for word, line, last in (
+            ("Quill", "\\maketitle", "Quill wrote it."),
+            ("Quill", "\\includegraphics{plot.pdf} by", "filler"),
+            ("chapter", "\\maketitle", "\\chapter*{}"),
+            ("Quartz", "\\maketitle", "filler\\label{Quartz}"),
+        ):
+            t = mapping.trace_range([(word, 0.5)], (*head, line, *filler, last), (4, 4), self.envs)
+            self.assertEqual((t.via, t.raw_lo), ("synctex", 4), (word, line, last))
+
     def test_one_word_does_not_overrule_a_line_of_text(self):
         """SyncTeX on a line of text may be on the wrong file: the word found on one line of this file proves nothing, and
         the 0% stays to say so."""
