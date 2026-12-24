@@ -54,6 +54,17 @@ def test_drag_direction_determines_reading_order_but_not_the_rectangle(passage):
     assert forward["inside"]["pieces"][1] == pytest.approx([0.2, 0.22, 0.3, 0.1])
 
 
+def test_a_font_that_gives_no_height_is_selected_like_any_other(passage):
+    """LibreOffice may write an ascent and a descent of 0 for the fonts of a Word document. Their lines are read as a font
+    without heights is, not left out as lines of no height."""
+    flat, plain = passage("""[{ascent: 0, descent: 0}, {}].map(style => {
+      const items = [run('ABCDEFGHIJ', 10, 82), run('klmnopqrst', 10, 70)].map(item => ({...item, fontName: 'f'}));
+      return passageChoices({...page(...items), styles: {f: style}}, [.22, .14, .26, .14], true);
+    })""")
+    assert flat == plain
+    assert (flat["text"]["quote"], flat["inside"]["quote"]) == ("CDEFGHIJ klmnopqr", "CDEFGH mnopqr")
+
+
 def test_fragmented_runs_keep_case_ligatures_and_explicit_spaces(passage):
     result = passage("""passageChoices(page(run('Aﬁ', 10, 82, false), run('한글  X', 20, 82)),
                                        [.16, .12, .28, .06], false)""")
