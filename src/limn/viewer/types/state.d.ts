@@ -115,6 +115,8 @@ interface Repick {
   box: HTMLElement | null;
   cand: ComposerSelection | null;
   base_rev: number;
+  /** Its new place is being saved: the answer is not here yet. */
+  saving?: boolean;
 }
 
 /** A closed nonblank reply keeps its text and the recipient logins selected for tags that remain in that text. */

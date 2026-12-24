@@ -317,6 +317,31 @@ class BadgeDragOnScreen(BrowserBase):
         )
         self.assertEqual(page.locator(".sel-part[data-owner=repick]").count(), 0)
 
+    def test_a_second_press_while_the_place_is_being_saved_sends_nothing(self):
+        """A double press on [이 위치로 바꾸기] is one save. The second would name the revision the first is changing,
+        and its refusal would tell the person that somebody else had changed the pin first. The first save's own
+        answer is held until both presses are in."""
+        page = self.view()
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        page.evaluate(
+            """()=>{const send = window.fetch.bind(window), held = new Promise(go => {window.letGo = go;});
+                 window.saves = [];
+                 window.fetch = async (url, options) => {
+                   if (!String(url).includes('/edit')) return send(url, options);
+                   window.saves.push(JSON.parse(options.body).base_rev);
+                   const answer = await send(url, options);
+                   await held;
+                   return answer;
+                 };}"""
+        )
+        page.dblclick("#banner [data-act=rp-apply]")
+        page.evaluate("()=>window.letGo()")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        self.assertNotIn("먼저 바꿨습니다", page.inner_text("body"))
+        self.assertEqual(page.evaluate("()=>window.saves"), [self.movable_rev])
+
     def test_a_second_drag_on_the_same_badge_drops_the_place_it_was_offering(self):
         """Dragging the badge again is choosing another place, so the one the banner was offering goes the moment the
         drag passes the slop: through the whole second drag there is nothing to confirm, and the banner asks for the

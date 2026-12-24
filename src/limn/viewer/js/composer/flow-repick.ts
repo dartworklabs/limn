@@ -132,10 +132,11 @@ async function startRepick() {
 // manuscript (409 source_changed) the pin stays where it was, and the re-place goes on: its banner says so and asks for
 // another place. On any other 409 a warning banner on top of the panel says why, and it keeps the editor's rev current
 // and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with the stored
-// pin. Does nothing without a candidate.
+// pin. Does nothing without a candidate, nor while this re-place is already being saved: a second press would name the
+// revision the first one is changing, and be refused as if somebody else had changed the pin.
 async function applyRepick() {
   const repick = REPICK;
-  if (!repick || !repick.cand) return;
+  if (!repick || !repick.cand || repick.saving) return;
   const candidate = repick.cand,
     rung = levelOf(candidate, candidate.default_level),
     level = rung || candidate;
@@ -172,6 +173,7 @@ async function applyRepick() {
   // The revision this save is against: an open edit card for that pin keeps the current one, and a re-place a badge
   // drag began has none, so it carries the pin's own (docs/adr/0051-pin-badge-drag-reposition.md D6).
   const base = EDITOR.current && EDITOR.current.id === repick.id ? EDITOR.current.base_rev : repick.base_rev;
+  repick.saving = true;
   try {
     const { status, data } = await api('POST /api/pins/{id}/edit', {
       id: repick.id,
@@ -228,6 +230,9 @@ async function applyRepick() {
       }),
     );
     await composerPins().load();
-  } catch (error) {}
+  } catch (error) {
+  } finally {
+    repick.saving = false;
+  }
 }
 export { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick };
