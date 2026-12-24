@@ -84,10 +84,12 @@ class Place:
 
 @dataclass(frozen=True)
 class Paragraph:
-    """One paragraph: its text on one line, and its place."""
+    """One paragraph: its text on one line, and its place. worked_out says that a field of a Word document wrote some of
+    the text, which a program that prints the document may write differently."""
 
     text: str
     place: Place
+    worked_out: bool = False
 
 
 def holds_paragraphs(name: str | PurePath) -> bool:

@@ -113,7 +113,7 @@ class _Drawing:
             pages, result = self._hwp_map(paragraphs)
             self._keep_pages()
         else:
-            pages, result = self._word_map(texts)
+            pages, result = self._word_map(paragraphs)
         if not result.fits:
             total = result.found + result.missed
             return CompilerRun(log, CompilerFailed(MISFIT % (total, result.missed)))
@@ -140,11 +140,11 @@ class _Drawing:
         trees = (self._output("tree/" + name) for name in names)
         return len(sections), map_hwp(self._name, paragraphs, sections, trees)
 
-    def _word_map(self, texts: Sequence[str]) -> tuple[int, MapResult]:
+    def _word_map(self, paragraphs: Sequence[Paragraph]) -> tuple[int, MapResult]:
         """The pages of the marked copy and the map of their text. The page count of the clean copy is checked against
         it when its pages are drawn (compile_mapped)."""
         pages, pieces = coloured_pieces(self._output("marked.xml"))
-        return pages, map_word(self._name, texts, pieces)
+        return pages, map_word(self._name, paragraphs, pieces)
 
     def _kept(self) -> Path:
         """The folder of the last build's page PDFs. It is bound to the tools and the fonts, which a page's digest

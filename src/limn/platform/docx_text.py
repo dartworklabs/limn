@@ -192,6 +192,7 @@ class _Part:
         row = self._rows[-1]
         paragraph = XmlParagraph(self._name, row, row.count, at, past(self._part, at), prefix, section=self._section)
         row.count += 1
+        paragraph.worked_out = self._fields > 0
         self._meter.add_paragraph(len(self._rows) - 1)
         self.paragraphs.append(paragraph)
         self._open.append(paragraph)
@@ -203,6 +204,7 @@ class _Part:
     def _inside(self, own: str, parent: str, prefix: str, values: Mapping[str, str], at: int) -> None:
         """Note an element inside the innermost paragraph."""
         held = self._open[-1]
+        held.worked_out |= own in ("fldChar", "fldSimple")
         if own == "r":
             held.runs.append(Run(at, past(self._part, at), prefix))
         elif own == "sectPr" and parent == "pPr":

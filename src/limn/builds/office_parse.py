@@ -3,7 +3,8 @@
 rhwp gives the layout of a HWP document: each printed line with the place of its paragraph. A Word document is printed
 twice, once with every paragraph in a colour of its own, and pdftohtml reads the colours back. Either way a line is
 kept only when its text is found in the paragraph it names, so a disagreement of two programs becomes a line without
-a paragraph and never a pin on the wrong one.
+a paragraph and never a pin on the wrong one. Only where a field wrote some of a Word paragraph's text does the colour
+decide alone: LibreOffice works a date or a page number out again.
 """
 
 import html
@@ -403,18 +404,18 @@ def _as_read(text: str) -> str:
     return text[::-1] if any(unicodedata.bidirectional(letter) in ("R", "AL") for letter in text) else text
 
 
-def map_word(name: str, texts: Sequence[str], pieces: Iterable[ColouredPiece]) -> MapResult:
+def map_word(name: str, paragraphs: Sequence[Paragraph], pieces: Iterable[ColouredPiece]) -> MapResult:
     """The line map of the Word file `name` from the pieces of its marked copy. A piece without a paragraph belongs to a
     header, a footer, a chart or a list's number and counts as nothing."""
     keys: dict[int, Key] = {}
     marks: list[Mark] = []
     found = missed = 0
     for printed, number in pieces:
-        if not 1 <= number <= len(texts):
+        if not 1 <= number <= len(paragraphs):
             continue
         if number not in keys:
-            keys[number] = key_of(texts[number - 1])
-        if not belongs(key_of(printed.text), keys[number]):
+            keys[number] = key_of(paragraphs[number - 1].text)
+        if not paragraphs[number - 1].worked_out and not belongs(key_of(printed.text), keys[number]):
             missed += 1
             continue
         found += 1

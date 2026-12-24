@@ -28,9 +28,10 @@ from limn.builds.office_parse import (
 )
 from limn.builds.typst_parse import Mark
 from limn.platform.docx_colours import colour_of
+from limn.platform.paragraph_parts import Paragraph, Place
 from limn.platform.paragraphs import read_paragraphs
 
-from helpers_office import Footnote, Para, Table, TextBox, hwp
+from helpers_office import Footnote, Para, Table, TextBox, docx, hwp
 
 WIDE, TALL = 800.0, 1000.0
 
@@ -371,9 +372,14 @@ def printed_xml(*pages, fonts=(1, 2, 3)):
 
 def word(texts, *pages, fonts=(1, 2, 3)):
     """The map of a Word document with these paragraphs, printed as these pages."""
+    return drawn_word([Paragraph(text, Place(0, n)) for n, text in enumerate(texts)], *pages, fonts=fonts)
+
+
+def drawn_word(paragraphs, *pages, fonts=(1, 2, 3)):
+    """The map of a Word document with these paragraphs as they were read, printed as these pages."""
     count, pieces = coloured_pieces(printed_xml(*pages, fonts=fonts))
     assert count == len(pages)
-    return map_word("a.docx", texts, pieces)
+    return map_word("a.docx", paragraphs, pieces)
 
 
 def test_a_colour_names_the_paragraph_on_every_page():
@@ -423,6 +429,30 @@ def test_a_colour_that_is_no_paragraph_counts_as_nothing_and_a_wrong_text_as_mis
         fonts=(1, 2, 3, "#000000", "#%06x" % (colour_of(2) ^ 1)),
     )
     assert (result.marks, result.found, result.missed) == ([], 0, 1)
+
+
+def test_a_line_with_a_field_in_its_paragraph_belongs_to_it_by_the_colour_alone():
+    """LibreOffice works a date, a page number or a reference out again, so the page and the file differ in it. One
+    field can run over several paragraphs."""
+    text, mark = "<w:r><w:t>%s</w:t></w:r>", '<w:r><w:fldChar w:fldCharType="%s"/></w:r>'
+    page_of = "<w:r><w:instrText> PAGEREF a </w:instrText></w:r>"
+    body = [
+        text % "서울, " + "<w:fldSimple w:instr=' DATE '>%s</w:fldSimple>" % (text % "2020년 5월 3일") + text % " 드림",
+        "".join((text % "표는 ", mark % "begin", page_of, mark % "separate", text % "12", mark % "end", text % "쪽")),
+        text % "목차 " + mark % "begin" + "<w:r><w:instrText> TOC </w:instrText></w:r>" + mark % "separate",
+        text % "하나 12",
+        text % "둘 34" + mark % "end",
+        text % "본문 56",
+    ]
+    main = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body>'
+    raw = docx("x", extra={"word/document.xml": main % "".join("<w:p>%s</w:p>" % p for p in body) + "</w:document>"})
+    lines = ["서울, 2026년 12월 24일 드림", "표는 9쪽", "목차", "하나 9", "둘 9", "본문 9"]
+    result = drawn_word(
+        read_paragraphs("a.docx", raw),
+        [piece(line, n, top=100 + 40 * n) for n, line in enumerate(lines)],
+        fonts=range(1, 7),
+    )
+    assert (placed(result), result.missed) == ([(1, n) for n in range(1, 6)], 1)
 
 
 def test_markup_and_entities_in_the_text_are_read():
