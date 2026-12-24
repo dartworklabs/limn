@@ -16,8 +16,10 @@ from unittest import mock
 from limn.builds import artifacts as build, engine as build_engine
 from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import CopyFailed
+from limn.platform import files as files_module
 
 from helpers import Base, ps, set_config
+from helpers_folder_names import another_name
 
 # run_logged's result if latexmk ran and produced nothing - keeps a regressed build on the assertion path.
 NO_PDF = (1, "", False)
@@ -120,6 +122,14 @@ class StateFolderCopy(unittest.TestCase):
         for how, files in self.copies(state, state / "build"):
             self.assertEqual(files, {"main.tex", "sub/limn-state/keep.tex"}, how)
 
+    def test_a_state_folder_given_under_another_name_is_not_copied(self):
+        """--state-dir spelled as the disk opens the folder but not as its parent lists it: the copy meets the listed
+        name, and leaves that folder out."""
+        state = self.state_at("limn-state")
+        with another_name(state, "Limn-State", listed=False) as other:
+            for how, files in self.copies(other, Path(self.tmp.name) / "build"):
+                self.assertEqual(files, {"main.tex", "sub/limn-state/keep.tex"}, how)
+
     def test_a_nested_state_folder_whose_name_has_pattern_characters_is_not_copied(self):
         """State at <ms>/sub/st[a]te*? - rsync must read the name literally: that folder is left out, and sub/state-x,
         which the name read as a pattern would match, is copied."""
@@ -137,6 +147,75 @@ class StateFolderCopy(unittest.TestCase):
         for how, files in self.copies(state, Path(self.tmp.name) / "build"):
             self.assertFalse({f for f in files if f.endswith((".json", ".jsonl"))}, how)
             self.assertIn("main.tex", files, how)
+
+    def test_a_link_that_spells_the_way_into_the_state_folder_otherwise_copies_none_of_it(self):
+        """A link names the folder, or a file of it, as it was typed; the disk opens the state folder all the same. The
+        fallback copies what a link leads to, so none of these may bring a file of the state folder."""
+        state = self.state_at("limn-state")
+        with another_name(state, "Limn-State", listed=False) as folder, another_name(self.src, "MS", False) as root:
+            for name, target in (
+                ("figs", folder),
+                ("far", root / "limn-state"),
+                ("one.json", folder / "people.json"),
+                ("two.json", state / "people.json"),
+            ):
+                with self.subTest(link=name):
+                    (self.src / name).symlink_to(target)
+                    with mock.patch.object(build.shutil, "which", return_value=None):
+                        dest = Path(self.tmp.name) / name
+                        build_engine.copy_manuscript(self.src, dest, state)
+                    self.assertEqual(tree(dest), {"main.tex", "sub/limn-state/keep.tex"})
+                    (self.src / name).unlink()
+
+    def test_a_link_out_of_the_document_folder_into_the_state_folder_copies_none_of_it(self):
+        """A document in a sub-folder of the manuscript, and a state folder beside it or outside the manuscript: the
+        state folder is not in the copied folder, but links of the document lead there."""
+        for state in (self.state_at("limn-state"), self.state_at("../state")):
+            with self.subTest(state=state.name):
+                paper = Path(tempfile.mkdtemp(dir=self.src))
+                (paper / "main.tex").write_text("x\n", encoding="utf-8")
+                (paper / "figs").symlink_to(state)
+                (paper / "t.json").symlink_to(state / "tokens.json")
+                dest = Path(self.tmp.name) / ("build-" + state.name)
+                with mock.patch.object(build.shutil, "which", return_value=None):
+                    build_engine.copy_manuscript(paper, dest, state)
+                self.assertEqual(tree(dest), {"main.tex"})
+
+    def test_a_state_folder_that_holds_the_manuscript_takes_nothing_from_the_copy(self):
+        """--state-dir may be a folder above the manuscript; the manuscript's files are copied all the same."""
+        for how, files in self.copies(self.src.parent, Path(self.tmp.name) / "build"):
+            self.assertEqual(files, {"main.tex", "sub/limn-state/keep.tex"}, how)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_file_the_system_does_not_answer_for_stops_the_copy(self):
+        """A manuscript folder that lists its files but does not let them be looked at: the copy fails, and never ends
+        without them, wherever the state folder stands."""
+        closed = self.src / "sub" / "limn-state"
+        states = (self.state_at("limn-state"), self.state_at("../state"))
+        closed.chmod(0o444)
+        try:
+            for state in states:
+                with (
+                    self.subTest(state=str(state.relative_to(self.src.parent))),
+                    mock.patch.object(build.shutil, "which", return_value=None),
+                    self.assertRaises(build_engine.ManuscriptCopyError),
+                ):
+                    build_engine.copy_manuscript(self.src, Path(self.tmp.name) / "build", state)
+        finally:
+            closed.chmod(0o755)
+
+    def test_a_state_folder_the_system_does_not_answer_for_is_not_copied(self):
+        """The system refuses to say which folder stands there: the copy with rsync leaves out the name the run gave, and
+        the copy that follows links stops instead of guessing."""
+        state = self.state_at("limn-state")
+        with mock.patch.object(files_module, "_standing_at", side_effect=PermissionError(13, "denied")):
+            self.assertEqual(files_module.state_in_source(self.src, state), (("limn-state",),))
+            self.assertEqual(files_module.state_in_source(self.src, self.src.with_name("state")), ())
+            with (
+                mock.patch.object(build.shutil, "which", return_value=None),
+                self.assertRaises(build_engine.ManuscriptCopyError),
+            ):
+                build_engine.copy_manuscript(self.src, Path(self.tmp.name) / "build", state)
 
     def test_a_state_folder_outside_the_manuscript_changes_nothing(self):
         """With the state folder elsewhere (the default), a folder named like it inside the manuscript is copied."""

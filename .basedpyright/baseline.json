@@ -2088,14 +2088,6 @@
                 }
             },
             {
-                "code": "reportCallInDefaultInitializer",
-                "range": {
-                    "startColumn": 68,
-                    "endColumn": 79,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportAny",
                 "range": {
                     "startColumn": 15,
@@ -9476,14 +9468,6 @@
                 "range": {
                     "startColumn": 16,
                     "endColumn": 19,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportExplicitAny",
-                "range": {
-                    "startColumn": 94,
-                    "endColumn": 97,
                     "lineCount": 1
                 }
             },
