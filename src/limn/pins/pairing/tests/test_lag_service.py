@@ -16,7 +16,7 @@ from unittest import mock
 
 from limn.pins.pairing import git_queries, lag_service, reading_service, service as service_module
 from limn.pins.pairing.block_rules import FLOAT_ENVS
-from limn.pins.pairing.service import LAG_EVERY, PairDocs, PairService
+from limn.pins.pairing.service import FAILED_FOR, LAG_EVERY, PairDocs, PairService
 from limn.pins.pairing.tests.cases import PARSER
 from limn.pins.pairing.tests.test_lag_git import Repo, en, kr, summary
 from limn.runtime.documents import Doc, PairDecl, RunPaths
@@ -206,6 +206,25 @@ class LagMemory(unittest.TestCase):
         lag = self.service.lag(self.pair)
         self.assertEqual((lag.state, lag.error, lag.rows), ("unavailable", "pair_too_large", ()))
         self.assertEqual(self.calls, [])
+
+    def test_a_pair_too_large_stays_unavailable_between_passes_and_through_asks(self):
+        """Nothing of a pair too large to align is being computed again: once FAILED_FOR is past, and after an ask that
+        tried it again, pins.md still says its list is unavailable - never that its places are pending - and pair_rev is
+        the same, so the viewer has nothing to fetch."""
+        with mock.patch.object(reading_service, "TEXT_MAX", 10):
+            self.service.refresh()
+            told = []
+            for ask in (lambda: None, lambda: self.later(FAILED_FOR + 1), lambda: self.service.pair_view("ms")):
+                ask()
+                facts = self.service.md_facts([], lambda _pin, _lines: True)
+                brief = self.service.brief("ms")
+                assert facts is not None and brief is not None
+                line = facts.lines[0]
+                told.append((line.places_pending, line.lag, brief["lag_state"], brief["pair_rev"]))
+        self.assertEqual(told[0][:3], (False, "unavailable", "unavailable"))
+        self.assertEqual(told, [told[0]] * 3)
+        lag = self.service.lag(self.pair)
+        self.assertEqual((lag.state, lag.error, lag.rows), ("unavailable", "pair_too_large", ()))
 
     def test_the_commit_order_is_read_again_only_when_head_moved(self):
         self.service.refresh()
