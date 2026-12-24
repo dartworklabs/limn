@@ -666,6 +666,37 @@ out=$(env -u LIMN_UNIT_PATH PATH="$odd/tex:$PATH" LIMN_CONFIG_DIR="$odd/config" 
 chk "...and limn reads the unit's PATH back: the same one is neither replaced nor warned about" \
     "! grep -q \"unit's PATH\" <<< \"\$out\" && ! grep -q daemon-reload '$STUB_LOG'"
 rm -rf "$odd" "$R"
+# A value of Environment= can hold quotes and backslashes too, escaped. The path of a condition is taken as it stands.
+odd="$T/a\"b'c\\d"
+mkdir -p "$odd/config" "$odd/tex"
+printf '#!/bin/sh\n' > "$odd/tex/pdflatex"
+chmod +x "$odd/tex/pdflatex"
+# odd_limn <arguments> — limn with the config folder in $odd.
+odd_limn() {
+    LIMN_CONFIG_DIR="$odd/config" LIMN_SOURCE_DIR="$odd/config" LIMN_BIN="${ODD_BIN:-$T/bin/limn}" LIMN_PYTHON="$PY" LIMN_WAIT=1 \
+        bash "$ROOT/src/limn/administration/instances.sh" "$@"
+}
+LIMN_UNIT_PATH="$odd/tex:/usr/bin:/bin" odd_limn add odd-t --manuscript "$ms" --port 19160 --ts-port 19060 --no-serve > "$T/odd.out" 2>&1
+cat > "$T/odd.want" << UNIT
+ConditionPathExists=$T/a"b'c\\d/config/%i.env
+Environment="LIMN_CONFIG_DIR=$T/a\\"b'c\\\\d/config"
+Environment="PATH=$T/a\\"b'c\\\\d/tex:/usr/bin:/bin"
+UNIT
+chk "a unit holds a config folder and a PATH with quotes and backslashes, escaped as systemd reads them" \
+    "grep -E '^(ConditionPathExists|Environment=\"?(LIMN_CONFIG_DIR|PATH)=)' '$R' | cmp -s - '$T/odd.want'"
+: > "$STUB_LOG"
+out=$(unset LIMN_UNIT_PATH; PATH="$odd/tex:$PATH" odd_limn start odd-t --no-serve 2>&1)
+chk "...and limn reads that PATH back as well" "! grep -q \"unit's PATH\" <<< \"\$out\" && ! grep -q daemon-reload '$STUB_LOG'"
+rm -f "$R"
+out=$(ODD_BIN="$odd/limn" odd_limn start odd-t --no-serve 2>&1)
+rc=$?
+chk "...but not a program there, which systemd does not start: the message names its path only" \
+    "[[ $rc -eq 1 && ! -e '$R' ]] && grep -qF \"cannot start a program\" <<< \"\$out\" && grep -qF \"\$odd/limn\" <<< \"\$out\" && ! grep -qF '/usr/bin' <<< \"\$out\""
+out=$(LIMN_UNIT_PATH=$'/opt/a\nb:/usr/bin' odd_limn start odd-t --no-serve 2>&1)
+rc=$?
+chk "a PATH with a line break is refused, and the message names the setting that changes it" \
+    "[[ $rc -eq 1 && ! -e '$R' ]] && grep -q 'LIMN_UNIT_PATH' <<< \"\$out\""
+rm -rf "$odd" "$R"
 
 echo "── 7b. ledger generator (optional) ──"
 cat > "$T/gen.sh" << 'GEN'

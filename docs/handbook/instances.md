@@ -315,6 +315,8 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 | `@LIMN_CONFIG_DIR@` | 설정 폴더 |
 | `@LIMN_PATH@` | 유닛 안의 `PATH`. 처음 쓰는 유닛은 그 셸에서 찾은 `pdflatex`의 폴더를 맨 앞에 두고 `/usr/local/bin:/usr/bin:/bin`을 붙인다. 이미 limn이 쓴 유닛이 있으면 아래 규칙으로 그 `PATH`를 지킨다. `LIMN_UNIT_PATH`로 바꾼다 |
 
+값은 systemd가 원래 경로로 읽도록 바꿔 적는다. `%`는 `%%`로 쓴다. `Environment=`에서는 공백, 따옴표, 역슬래시가 있는 값을 큰따옴표로 감싸고 그 안의 큰따옴표와 역슬래시 앞에 역슬래시를 붙인다. `ConditionPathExists=`는 따옴표를 해석하지 않으므로 그대로 쓴다. systemd는 경로에 따옴표나 역슬래시가 있는 프로그램을 띄우지 못하므로, `limn` 실행 파일의 경로가 그러면 유닛을 쓰지 않고 멈춘다. 줄바꿈 같은 제어 문자가 있는 값도 같다. `PATH`가 원인이면 `LIMN_UNIT_PATH`로 정하라고 알린다.
+
 `PATH`를 채우는 이유는 systemd 유닛이 셸 rc 파일을 읽지 않아 대화형 셸의 `PATH`를 물려받지 못하기 때문이다. 이 값이 없으면 재빌드가 배포판의 `pdflatex`를 잡아 저널 클래스(`.cls`)를 못 찾는다.
 
 있는 유닛의 `PATH`를 지키는 이유는 `limn update`·`limn start`를 도는 셸이 늘 대화형 셸은 아니기 때문이다. 비로그인 SSH 셸(`ssh host limn update`)의 `PATH`에는 TeX Live가 없어 배포판의 `pdflatex`가 잡힌다. 그 셸의 값으로 유닛을 다시 쓰면 그 기기의 모든 인스턴스가 다음 재빌드부터 저널 클래스를 못 찾는다.

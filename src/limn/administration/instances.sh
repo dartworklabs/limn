@@ -778,8 +778,9 @@ claims_check() {
 installed_unit_path() { # the PATH line of the unit limn generated, if there is one
     local f="$USER_UNIT_DIR/limn@.service"
     if [[ ! -f "$f" || -L "$f" ]] || ! grep -q '^# limn:generated' "$f"; then return 0; fi
-    # Back from how render_unit writes it: quoted when it has to be, with each % doubled.
-    sed -nE -e 's/^Environment="(PATH=.*)"$/Environment=\1/' -e 's/^Environment=PATH=//p' "$f" | sed 's/%%/%/g' | head -n 1
+    # Back from how render_unit writes it: quoted and escaped when it has to be, with each % doubled.
+    sed -nE -e '/^Environment="PATH=.*"$/{' -e 's/^Environment="PATH=(.*)"$/\1/' -e 's/\\(["\\])/\1/g' -e p -e '}' \
+        -e 's/^Environment=PATH=//p' "$f" | sed 's/%%/%/g' | head -n 1
 }
 tex_on() { # tex_on <PATH> — the pdflatex a lookup along PATH would run, or nothing
     local d dirs
@@ -824,13 +825,18 @@ unit_path() {
     printf '%s' "$out"
 }
 # render_unit — the template with this machine's paths, printed. systemd reads % as the start of a specifier, so each one is
-# doubled, and splits the values of Environment= and ExecStart= at spaces, so one with a space is quoted (man systemd.syntax).
+# doubled. It splits the values of Environment= and ExecStart= at spaces and takes quotes and backslashes in them as syntax, so a
+# value with one of those is quoted and escaped (man systemd.syntax); the path of a condition it takes as it stands. A program
+# whose path has a quote or a backslash it does not start in any notation, and a control character fits in no line.
 render_unit() {
     [[ -f "$UNIT_TEMPLATE" ]] || die "unit template not found: $UNIT_TEMPLATE"
     local path
     path=$(unit_path)
-    [[ "$LIMN_BIN$CONFIG_DIR$path" != *[[:cntrl:]\"\'\\]* ]] \
-        || die "a systemd unit cannot hold a path with a quote, a backslash or a line break: $LIMN_BIN, $CONFIG_DIR, $path"
+    [[ "$LIMN_BIN" != *[[:cntrl:]\"\'\\]* ]] \
+        || die "systemd cannot start a program whose path has a quote, a backslash or a control character: $LIMN_BIN"
+    [[ "$CONFIG_DIR" != *[[:cntrl:]]* ]] || die "a systemd unit cannot hold a config folder with a control character: $CONFIG_DIR"
+    [[ "$path" != *[[:cntrl:]]* ]] \
+        || die "a systemd unit cannot hold a PATH with a control character — set LIMN_UNIT_PATH to the PATH the unit is to have: $path"
     _bin=$LIMN_BIN _cfg=$CONFIG_DIR _path=$path awk '
         # text with every mark replaced by value, as it is (gsub would read & in it).
         function fill(text, mark, value,    i, done) {
@@ -845,7 +851,11 @@ render_unit() {
             text = fill(text, "@LIMN_CONFIG_DIR@", fill(ENVIRON["_cfg"], "%", "%%"))
             return fill(text, "@LIMN_PATH@", fill(ENVIRON["_path"], "%", "%%"))
         }
-        function word(text) { return text ~ /[[:space:]]/ ? "\"" text "\"" : text }
+        # one word of a value: \047 is the single quote.
+        function word(text) {
+            if (text !~ /[[:space:]"\047\\]/) return text
+            return "\"" fill(fill(text, "\\", "\\\\"), "\"", "\\\"") "\""
+        }
         /^Environment=[^"]*@LIMN_/ { print "Environment=" word(paths(substr($0, 13))); next }
         /^ExecStart=@LIMN_BIN@/ { print "ExecStart=" word(paths("@LIMN_BIN@")) substr($0, 21); next }
         { print paths($0) }' "$UNIT_TEMPLATE"
