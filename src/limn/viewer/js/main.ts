@@ -227,7 +227,7 @@ import { stickSoon, setVerdictLineRenderer } from './verdict/state-line-renderer
 import { watchVerdictFold } from './verdict/input-typing-fold.ts';
 import { cancelLineVerdict, undoFromLine, verdictUndo, withdrawPin } from './verdict/flow-cancel.ts';
 import { verdictPress } from './verdict/flow-save.ts';
-import { watchVerdictFonts } from './verdict/view-line-fit.ts';
+import { refitForFonts } from './verdict/view-line-fit.ts';
 import { sizeLinesAtScale } from './verdict/view-line-fit.ts';
 import { renderVerdictRow, figureVerdictBody, figureVerdictRoot, verdictDropped } from './verdict/flow-words.ts';
 import {
@@ -316,6 +316,7 @@ import { useLevel } from './documents/rules.ts';
 import { cycleDoc, pressLagRow, pressPairSwitch, showPairPlace, switchDocByTab } from './documents/flow-pair.ts';
 import { loadLag, toggleLag } from './documents/flow-pair-lag.ts';
 import { setHtml } from './platform/markup.ts';
+import { onFontsIn } from './platform/fonts.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
 import { dismissReference, watchReferences } from './pdf/view-reference.ts';
@@ -575,7 +576,7 @@ watchFrameSize();
 watchReadingScroll();
 listenToSplit();
 watchVerdictFold();
-watchVerdictFonts();
+onFontsIn(refitForFonts);
 watchVerdictLayout();
 $('#left').addEventListener('scroll', placeSelectionPopover, { passive: true });
 window.addEventListener('resize', placeSelectionPopover);

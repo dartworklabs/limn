@@ -23,7 +23,7 @@ from limn.viewer import assemble
 from helpers import HTML, Base, add_pin, ps, req, split_resp
 from helpers_access import ALICE, actor
 from helpers_authority import post_authority
-from helpers_browser import BrowserBase, booted, settle, watch_idle
+from helpers_browser import BrowserBase, booted, settle, until, watch_idle
 
 FONT_DIR = assemble.default_pretendard_dir()
 # The files of the folder that are not slices: the record of where they come from, their license, the slices' hashes and
@@ -225,6 +225,16 @@ MEASURED = """() => {const f = document.querySelector('#more-foot').style;
   return {bar: ['bar-sel-icon', 'bar-snug', 'bar-tight'].filter(c => document.querySelector('#bar1').classList.contains(c)),
     select: document.querySelector('#btn-select').style.getPropertyValue('--sel-w'),
     foot: ['--ink-word', '--ink-ver'].map(k => f.getPropertyValue(k))};}"""
+# The heights the cards the browser skips stand at (--card-h), and those they have once drawn, in whole pixels.
+KEPT_AND_REAL = """() => {const far = [...document.querySelectorAll('#list .pin.card.lazy')];
+  const kept = far.map(card => Math.round(parseFloat(card.style.getPropertyValue('--card-h'))));
+  const inner = card => {const s = getComputedStyle(card);
+    return card.getBoundingClientRect().height - ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+      .reduce((sum, side) => sum + parseFloat(s[side]), 0);};
+  far.forEach(card => card.classList.remove('lazy'));
+  const real = far.map(card => Math.round(inner(card)));
+  far.forEach(card => card.classList.add('lazy'));
+  return [kept, real];}"""
 # A line of Hangul and Latin as long as a document name, and its width in the sans stack at the interface's 12px and at a
 # hundred times that, where rounding an advance to a pixel changes the line by less than a part in a thousand.
 ADVANCE_TEXT = "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본 Response to reviewers"
@@ -242,12 +252,8 @@ PHONE = {"viewport": {"width": 384, "height": 832}, "is_mobile": True, "has_touc
 DESK = {"viewport": {"width": 1400, "height": 850}}
 
 
-class BundledFontInBrowser(BrowserBase):
-    """The real page in Chromium (docs/handbook/viewer.md §글꼴): the interface text is drawn in the bundled Pretendard
-    Variable - the platform font Chromium reports for it, not just a font that claims to be loaded - fetched only as
-    slices from the page's own /vendor/pretendard/ and from no other origin. CI's runner has no Pretendard installed, so
-    there this is the check that the font renders without one; a machine that has it cannot pass a static Pretendard off
-    as the bundled one, whose family name differs."""
+class FontPage(BrowserBase):
+    """The real page with four pins, its font slices held back when a test asks for it (held)."""
 
     held: list | None = None
 
@@ -277,9 +283,9 @@ class BundledFontInBrowser(BrowserBase):
         for route in held:
             self.forward(route)
 
-    def view(self, device, lang, wait=True, init=None):
+    def view(self, device, lang, wait=True, init=None, pins=3):
         """Open the viewer on device in lang, after the script init when given; return the page and the (url, resource
-        type) of every request it made. With wait, return once boot() has finished with the three open pins and the page
+        type) of every request it made. With wait, return once boot() has finished with that many open pins and the page
         has settled (its fonts loaded); else once boot() has finished, without waiting for the page's load event, which
         held fonts would delay."""
         context = self.browser.new_context(**device)
@@ -290,14 +296,23 @@ class BundledFontInBrowser(BrowserBase):
         page = context.new_page()
         requests, errors = [], []
         page.on("request", lambda r: requests.append((r.url, r.resource_type)))
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        # WebKit reports its notice of a resize observer that runs again in the next frame as a page error
+        page.on("pageerror", lambda e: "ResizeObserver loop" in str(e) or errors.append(str(e)))
         self.addCleanup(lambda: self.assertEqual(errors, []))
         page.route("**/*", self.route)
         page.goto("http://viewer.test/?lang=%s" % lang, wait_until="domcontentloaded")
-        page.wait_for_function(booted(3), timeout=20000)
+        page.wait_for_function(booted(pins), timeout=20000)
         if wait:
             settle(page)
         return page, requests
+
+
+class BundledFontInBrowser(FontPage):
+    """The real page in Chromium (docs/handbook/viewer.md §글꼴): the interface text is drawn in the bundled Pretendard
+    Variable - the platform font Chromium reports for it, not just a font that claims to be loaded - fetched only as
+    slices from the page's own /vendor/pretendard/ and from no other origin. CI's runner has no Pretendard installed, so
+    there this is the check that the font renders without one; a machine that has it cannot pass a static Pretendard off
+    as the bundled one, whose family name differs."""
 
     def platform_fonts(self, page):
         """{text: the fonts Chromium drew it in} for every FONT_PROBES element, from CSS.getPlatformFontsForNode: each
@@ -353,6 +368,11 @@ class BundledFontInBrowser(BrowserBase):
         got = page.evaluate(ADVANCES, ADVANCE_TEXT)
         self.assertAlmostEqual(got["small"], got["large"] / 100, delta=0.5, msg="glyph advances are rounded: %s" % got)
 
+
+class LateSlices(FontPage):
+    """What the viewer measured from text drawn in a fallback is measured again once the font's slices are in
+    (platform/fonts.ts onFontsIn)."""
+
     def test_text_measures_are_taken_again_once_the_font_arrives(self):
         """A landscape phone, where [선택] shows its label, in English and Korean with a monospace fallback
         (MONO_FALLBACK): its slices held back while the viewer boots and [더보기] opens, the bar and the foot's ink line
@@ -374,6 +394,42 @@ class BundledFontInBrowser(BrowserBase):
                 self.assertEqual(page.evaluate(FONTS_READY, "Pins")["status"], "loaded")
                 settle(page)
                 self.assertEqual(page.evaluate(MEASURED), want)
+
+    def test_the_heights_of_the_skipped_cards_are_read_again_once_the_font_arrives(self):
+        """Thirty pins whose notes take other rows in the monospace fallback, the slices held back: the cards far from
+        the view stand at heights read in the fallback. Once the slices are in, each stands at the height its content
+        has in the font, so the list does not jump under a reader who scrolls down it."""
+        note = "This section writes the same quantity in two ways; use one notation in the whole text. " * 3
+        for at in range(30):
+            place = {"file": str(self.main), "lo": 3 + at, "hi": 4 + at, "page": 1 + at % 2}
+            add_pin({**place, "note": "%s(%d)" % (note, at)}, actor(ALICE))
+        self.held = []
+        page, _ = self.view(DESK, "ko", wait=False, init=MONO_FALLBACK, pins=33)
+        page.evaluate("setSide(true)")
+        until(page, "document.querySelectorAll('#list .pin.card.lazy').length>10")
+        in_fallback, _ = self.kept_and_real(page)
+        self.release()
+        self.assertEqual(page.evaluate(FONTS_READY, "본문")["status"], "loaded")
+        settle(page)
+        kept, real = self.kept_and_real(page)
+        self.assertEqual(kept, real)
+        self.assertNotEqual(kept, in_fallback)
+
+    def kept_and_real(self, page):
+        """The heights the skipped cards stand at, and the heights they have when they are drawn."""
+        return page.evaluate(KEPT_AND_REAL)
+
+
+class LateSlicesWebKit(LateSlices):
+    """The same in Safari's engine, which has no event for a font that is in."""
+
+    BROWSER_ENGINE = "webkit"
+
+
+class LateSlicesFirefox(LateSlices):
+    """The same in Firefox."""
+
+    BROWSER_ENGINE = "firefox"
 
 
 if __name__ == "__main__":

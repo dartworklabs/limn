@@ -38,6 +38,7 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
 import { lineNote, noticeSeen } from '../platform/notices.ts';
 import { hideTip } from '../platform/tooltip.ts';
+import { onFontsIn } from '../platform/fonts.ts';
 import {
   SHEET_KEPT,
   applySheet,
@@ -1122,8 +1123,8 @@ function watchFrameSize() {
   // The interface font arrives after the first layout (docs/handbook/viewer.md §글꼴): font-display: swap draws a text in
   // a fallback until its slice of Pretendard has loaded, and a slice loads when a character of its range first shows.
   // What was measured from text in the meantime - the sheet bar's steps (fitBarWords) and an open sheet's ink line
-  // (footInk, headInk) - is measured again each time a load finishes.
-  document.fonts.addEventListener('loadingdone', () => {
+  // (footInk, headInk) - is measured again each time fonts that began to load are in.
+  onFontsIn(() => {
     frameHost().fitBarWords();
     if ($('#more').open) footInk();
     if ($('#help').open) headInk();

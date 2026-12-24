@@ -4171,6 +4171,25 @@ function readingDepth(pane) {
   return pane ? Math.min(160, pane.clientHeight / 4) : 0;
 }
 
+// ------------------------------------------------ Web fonts that come in late
+// The page's FontFaceSet and one way to hear that fonts have come in (onFontsIn), the same in every browser.
+
+/** The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds
+ * it, often while the page still starts, and the listeners on it go with it: no font that came after that was heard of. */
+const PAGE_FONTS = document.fonts;
+
+/** Call listener each time the web fonts that began to load are in: those on their way as the page starts, and later
+ * ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts begin to load and
+ * never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
+ * FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had. */
+function onFontsIn(listener) {
+  const callOnceIn = () => {
+    void PAGE_FONTS.ready.then(listener);
+  };
+  PAGE_FONTS.addEventListener('loading', callOnceIn);
+  callOnceIn();
+}
+
 // The width last shown and its bounds - the handle's ARIA value while the panel is open (gripAria).
 let SIDE_SHOWN = null;
 // Shows a panel width without saving it: #right, --side-w, and the handle's ARIA while the panel is open.
@@ -5575,8 +5594,8 @@ function watchFrameSize() {
   // The interface font arrives after the first layout (docs/handbook/viewer.md §글꼴): font-display: swap draws a text in
   // a fallback until its slice of Pretendard has loaded, and a slice loads when a character of its range first shows.
   // What was measured from text in the meantime - the sheet bar's steps (fitBarWords) and an open sheet's ink line
-  // (footInk, headInk) - is measured again each time a load finishes.
-  document.fonts.addEventListener('loadingdone', () => {
+  // (footInk, headInk) - is measured again each time fonts that began to load are in.
+  onFontsIn(() => {
     frameHost().fitBarWords();
     if ($('#more').open) footInk();
     if ($('#help').open) headInk();
@@ -8009,7 +8028,7 @@ if (window.ResizeObserver) {
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
-document.fonts.addEventListener('loadingdone', docFit);
+onFontsIn(docFit);
 // The row is a scroll box only for how it is painted (frame.css): it never scrolls. The current link's bar reaches 1px
 // under it, which a browser lets keys scroll after a press in the row (moving the links up 1px) - undone at once - and
 // for which Firefox gives the row a Tab stop of its own, a ring round all the links (index.html takes it out of the Tab
@@ -13724,7 +13743,7 @@ new MutationObserver(() => requestAnimationFrame(searchFit)).observe($('#status'
   attributes: true,
   attributeFilter: ['hidden'],
 });
-document.fonts.addEventListener('loadingdone', searchFit);
+onFontsIn(searchFit);
 /** Dismiss an empty main field on an outside press, even on pages that take no focus.
  * The press target identifies a transfer to another control before the field loses focus. */
 function watchSearchDismissal() {
@@ -35272,7 +35291,7 @@ function skipCard(card, height) {
 // Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
 // they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
 // is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
-// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
+// fallback face. The fonts PDF.js adds are not the list's.
 function lazyAgain() {
   const keep = listKeep();
   $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
@@ -38111,10 +38130,19 @@ function watchPinPlacement() {
       if (cover) coverResize.observe(cover, { box: 'border-box' });
     }
   }
-  document.fonts.addEventListener('loadingdone', (event) => {
-    if (!$$('#list .pin.card.lazy').length) return;
+  // How many of the faces the list is set in are in; the fonts PDF.js adds are not the list's.
+  const listFacesIn = () => {
     const listFonts = getComputedStyle($('#list')).fontFamily;
-    if (event.fontfaces.some((face) => listFonts.includes(face.family.replace(/^["']|["']$/g, '')))) lazyAgain();
+    return [...PAGE_FONTS].filter(
+      (face) => face.status === 'loaded' && listFonts.includes(face.family.replace(/^["']|["']$/g, '')),
+    ).length;
+  };
+  let knownFaces = listFacesIn();
+  onFontsIn(() => {
+    const facesIn = listFacesIn(),
+      cameIn = facesIn !== knownFaces;
+    knownFaces = facesIn;
+    if (cameIn && $$('#list .pin.card.lazy').length) lazyAgain();
   });
   $('#left').addEventListener(
     'scroll',
@@ -48330,11 +48358,6 @@ ${byKey ? html`<kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}` : 
   return width;
 }
 
-// The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds it,
-// often while the page still starts, and the listeners on it go with it: no font that came after that was heard of
-// (watchVerdictFonts).
-const PAGE_FONTS = document.fonts;
-
 // A web font that arrives after the lines were measured - the bundled Pretendard after the fallback face - changes
 // every width: the state's width is measured again and every line fits itself again (sizePageLines), once each font
 // load is done and when the fonts are ready after boot. Kept from the fallback face, a width near the stacking
@@ -48582,18 +48605,6 @@ function measureInsetRight() {
   const inset = Math.max(0, Math.round(edge - right));
   if (!message) CARDS_ROOM = { width: isClosed ? window.innerWidth : 0, inset };
   return inset;
-}
-
-// Fits the lines again (refitForFonts) each time the web fonts that began to load are in: those on their way as the page
-// starts, and later ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts
-// begin to load and never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
-// FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had.
-function watchVerdictFonts() {
-  const fitOnceIn = () => {
-    PAGE_FONTS.ready.then(refitForFonts);
-  };
-  PAGE_FONTS.addEventListener('loading', fitOnceIn);
-  fitOnceIn();
 }
 
 // Digits typed into a focused field are text. Update the reading line's key marks after focus moves.
@@ -55105,7 +55116,7 @@ watchFrameSize();
 watchReadingScroll();
 listenToSplit();
 watchVerdictFold();
-watchVerdictFonts();
+onFontsIn(refitForFonts);
 watchVerdictLayout();
 $('#left').addEventListener('scroll', placeSelectionPopover, { passive: true });
 window.addEventListener('resize', placeSelectionPopover);

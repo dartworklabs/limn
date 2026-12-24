@@ -16,6 +16,7 @@
 import { BAND, IS_MAC, MID_OVERLAY, SIDE_OPEN, imeKey } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { searchFold } from '../platform/text-fold.ts';
+import { onFontsIn } from '../platform/fonts.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { relayout, setSide, showComposerPanel, topAnchor } from '../layout/flow.ts';
 import { $, searchToPage, eventElement, findElement, findAll, focusedElement } from '../platform/dom.ts';
@@ -1478,7 +1479,7 @@ new MutationObserver(() => requestAnimationFrame(searchFit)).observe($('#status'
   attributes: true,
   attributeFilter: ['hidden'],
 });
-document.fonts.addEventListener('loadingdone', searchFit);
+onFontsIn(searchFit);
 /** Dismiss an empty main field on an outside press, even on pages that take no focus.
  * The press target identifies a transfer to another control before the field loses focus. */
 function watchSearchDismissal() {
