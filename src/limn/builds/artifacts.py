@@ -67,7 +67,9 @@ BUILDS_KEEP = 200  # number of successful builds kept in builds.json (roughly 20
 
 SRC_TEX_EXTS = (".tex", ".bib", ".sty", ".cls", ".bst")
 SRC_FIG_EXTS = (".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg")
-TYPST_EXTS = (".typ", ".bib", ".json", ".xml", ".yaml", ".yml", ".toml", ".csv", ".txt", ".webp", ".gif") + SRC_FIG_EXTS
+TYPST_DATA_EXTS = (".json", ".xml", ".yaml", ".yml", ".toml", ".csv", ".txt", ".cbor")
+TYPST_STYLE_EXTS = (".csl", ".wasm", ".tmtheme", ".sublime-syntax")  # what cite, plugin and raw load
+TYPST_EXTS = (".typ", ".bib", ".webp", ".gif") + SRC_FIG_EXTS + TYPST_DATA_EXTS + TYPST_STYLE_EXTS
 FONT_EXTS = (".ttf", ".otf", ".ttc")  # the fonts a HWP or Word document brings in fonts/
 SRC_MTIME_EXTS = SRC_TEX_EXTS + SRC_FIG_EXTS
 # Build artifact directories (in case the state directory is placed inside the manuscript) + directories the build rsync excludes.

@@ -540,6 +540,39 @@ class ManuscriptRevisions(Base):
         head = self.commit_files({"main.tex": tex, "fig1.pdf": b"used"})
         self.assertEqual(self.snapshot_files(head), {"fig1.pdf": 4, "main.tex": len(tex)})
 
+    def test_a_snapshot_of_many_files_starts_few_git_processes(self):
+        """A process for each file made a folder of hundreds of figures cost seconds a side, and its 60 seconds on a busy
+        machine. Files are read many at a time and each still gets its own bytes: an empty one, two alike, one without a
+        final newline, a binary one, and one past what a single read takes, whose neighbours are read apart from it."""
+        files = {"part%02d.tex" % n: b"part %d\n" % n for n in range(40)}
+        files |= {
+            "empty.tex": b"",
+            "copy.tex": files["part07.tex"],
+            "open.tex": b"no newline",
+            "a.bin": bytes(range(256)),
+        }
+        files |= {"main.tex": b"text\n", "big.dat": b"\0big" * 1024}
+        head = self.commit_files(files)
+        dest = self.repo / "snapshot"
+        with (
+            mock.patch.object(revision_execution, "SNAPSHOT_READ_MAX", 4096),
+            mock.patch.object(revisions, "git_exec", wraps=revisions.git_exec) as asked,
+        ):
+            self.assertIsNone(revision_execution.revision_snapshot(revision_spec(self.latest), head, dest))
+        self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()}, files)
+        self.assertLessEqual(asked.call_count, 5)  # the list of files, and the files in at most four reads
+
+    def test_a_snapshot_refuses_a_file_git_cannot_read_whole(self):
+        """An object whose stored file is cut short (a full disk) is a step failure, not a short or a shifted snapshot."""
+        damaged = os.urandom(8192)
+        head = self.commit_files({"main.tex": b"text\n", "damaged.png": damaged, "other.tex": b"other\n"})
+        oid = self.git("rev-parse", head + ":ms/damaged.png").strip()
+        stored = self.repo / ".git" / "objects" / oid[:2] / oid[2:]
+        kept = stored.read_bytes()[:4096]
+        stored.unlink()
+        stored.write_bytes(kept)
+        self.assertEqual(self.snapshot_files(head), revisions.StepFailed("snapshot_blob"))
+
     def test_a_build_root_stays_refused_where_the_named_files_are_past_the_limits(self):
         """What the build reads is not left out: named files over the limit refuse the snapshot, as does a source over it."""
         head = self.commit_files({"main.tex": rb"\includegraphics{big}", "big.pdf": b"x" * 4096})
@@ -999,6 +1032,226 @@ class ManuscriptRevisions(Base):
         dest = Path(tempfile.mkdtemp(prefix="job-", dir=self.repo))
         seam = {} if forced is None else {"text_commands_of": lambda source: forced}
         return revision_execution.revision_compile(revision_spec(head), dest, 60, **seam), dest
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
+        """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
+        \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its
+        comparison builds and shows the change."""
+        doc = (
+            "\\documentclass{article}\n\\input{glyphtounicode}\n\\pdfgentounicode=1\n\\begin{document}\n"
+            "\\iffalse\n\\input{gone}\n\\fi\nThe %s sentence.\n"
+            "\\begin{verbatim}\n\\input{chapters/one}\n\\end{verbatim}\n\\end{document}\n"
+        )
+        self.commit_main(doc % "oldword", "first")
+        text = self.comparison_text(self.commit_main(doc % "newword", "a word"))
+        for word in ("oldword", "newword", "chapters/one"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_a_comparison_never_builds_without_a_file_the_document_reads(self):
+        """A file the document reads and its commit does not hold ends in diff_failed, whose text names a missing file,
+        and never in a PDF that is silently short of it: an \\input, an \\include (a warning to TeX, no error), and an
+        \\input only the old side lacks, whose text would all look new."""
+        doc = "\\documentclass{article}\n\\begin{document}\n%s\n%s sentence.\n\\end{document}\n"
+        for name, read, files in (
+            ("input", "\\input{gone}", {}),
+            ("include", "\\include{gone}", {}),
+            ("input the old side lacks", "\\input{late}", {"late.tex": b"Written later.\n"}),
+        ):
+            with self.subTest(name=name):
+                self.commit_main(doc % (read, "Old"), name)
+                for late, data in files.items():  # commit_main adds it to the second commit
+                    (self.src / late).write_bytes(data)
+                head = self.commit_main(doc % (read, "New"), "reword")
+                self.assertEqual(self.build_comparison(head)[0], revisions.StepFailed("diff_failed"))
+
+    def included_change(self, include: str, name: str):
+        """Build the comparison of a commit that rewords only the file name, which main.tex reads with include. Returns
+        the outcome and the PDF's text ("" without a PDF)."""
+        doc = "\\documentclass{article}\n\\newcommand\\parts{parts}\n\\begin{document}\nIntro.\n%s\n\\end{document}\n"
+        self.commit_files({"main.tex": (doc % include).encode(), name: b"The oldword here.\n"})
+        head = self.commit_files({name: b"The newword here.\n"})
+        built, job = self.build_comparison(head)
+        pdf = job / "revision.pdf"
+        text = subprocess.check_output(["pdftotext", str(pdf), "-"], text=True) if pdf.exists() else ""
+        return built, text
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_changed_file_only_tex_finds_is_named_as_unmarked(self):
+        """latexdiff does not put these files' text into what it compares, but TeX reads them: their new text is in the
+        PDF without a mark. The warnings say so for the file by name, and no longer that nothing is there to mark."""
+        for include, name in (
+            ("\\input{\\parts/one}", "parts/one.tex"),
+            ("\\InputIfFileExists{two}{}{}", "two.tex"),
+        ):
+            with self.subTest(include=include):
+                built, text = self.included_change(include, name)
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                self.assertIn("newword", text)
+                self.assertNotIn("oldword", text)
+                self.assertEqual(built.warnings[1:], [revision_execution.UNMARKED_FILES_NOTE % name])
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_every_way_to_write_an_input_marks_the_change_in_its_file(self):
+        """An \\input without braces, with a quoted name, with a space before the brace, or before another one on its
+        line reads the file like \\input{one}: the old words stand beside the new ones and nothing is left unmarked."""
+        for number, (include, name) in enumerate(
+            (
+                ("\\input parts/bare\\par More.", "parts/bare.tex"),
+                ('\\input{"parts/quoted name"}', "parts/quoted name.tex"),
+                ('\\input "parts/quoted alone"', "parts/quoted alone.tex"),
+                ("\\input {parts/spaced}", "parts/spaced.tex"),
+                ("\\input{parts/first} \\input{parts/bare}", "parts/first.tex"),
+            )
+        ):
+            with self.subTest(include=include, number=number):
+                built, text = self.included_change(include, name)
+                self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                self.assertIn("oldword", text)
+                self.assertIn("newword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_change_in_an_imported_file_is_marked(self):
+        """The import package's commands name a folder and a file in it, from the folder of the main file. The old words
+        come from the old side's file, not from the new side's, which would show the new text as if nothing changed."""
+        self.commit_files(
+            {"parts/second.tex": b"Second.\n", "parts/outer.tex": b"Outer.\n\n\\subimport{deep/}{inner}\n"}
+        )
+        for number, (include, name) in enumerate(
+            (
+                ("\\import{parts/}{plain}", "parts/plain.tex"),
+                ("\\import{parts/deep/} {spaced}", "parts/deep/spaced.tex"),
+                ("\\inputfrom{parts/}{from}", "parts/from.tex"),
+                ("\\import{./}{here}", "here.tex"),
+                ("\\import{parts/}{plain} \\import{parts/}{second}", "parts/plain.tex"),
+                ("\\import{parts/}{outer}", "parts/deep/inner.tex"),
+                ("\\subimport{parts/}{sub}", "parts/sub.tex"),
+            )
+        ):
+            with self.subTest(include=include, number=number):
+                built, text = self.included_change(include, name)
+                self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                self.assertIn("oldword", text)
+                self.assertIn("newword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_import_that_only_tex_reads_still_finds_its_folder(self):
+        """A file latexdiff does not expand is read by TeX as it stands in the snapshot. An \\import in it names the
+        folder the author wrote, so the comparison builds and the unchanged file is no unmarked change."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{import}\n\\newcommand\\parts{parts}\n\\begin{document}\n"
+            "The %s here.\n\n\\input{\\parts/one}\n\\end{document}\n"
+        )
+        self.commit_files(
+            {
+                "main.tex": (doc % "oldword").encode(),
+                "parts/one.tex": b"\\import{deep/}{two}\n",
+                "deep/two.tex": b"Deepest.\n",
+            }
+        )
+        built, job = self.build_comparison(self.commit_files({"main.tex": (doc % "newword").encode()}))
+        self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "Deepest"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_the_warnings_name_the_changes_that_have_no_mark(self):
+        """latexdiff takes a table as one piece and does not compare the macros of the preamble: the PDF has the new cell
+        and the macro's new text, the old ones are nowhere and no mark is drawn. The warnings say so of both."""
+        doc = (
+            "\\documentclass{article}\n\\newcommand\\size{%s}\n\\begin{document}\n"
+            "\\begin{tabular}{ll}Size & %s\\\\\\end{tabular}\n\nThe %s sentence, \\size.\n\\end{document}\n"
+        )
+        self.commit_main(doc % ("oldmacro", "oldcell", "oldword"), "first")
+        built, job = self.build_comparison(self.commit_main(doc % ("newmacro", "newcell", "newword"), "reword"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        self.assertEqual([word in text for word in ("oldword", "oldmacro", "oldcell")], [True, False, False])
+        for kind in ("표", "매크로"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, built.warnings[0])
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_percent_sign_in_a_link_hides_no_change(self):
+        """TeX prints the percent sign of a link's address; latexdiff takes it for the start of a comment. The words after
+        such a link are compared, a new link builds, and every address is printed as the author wrote it, also with the
+        url package alone and in a file that only TeX reads."""
+        link = "\\url{http://a.example/a%20b}"
+        for name, package, old, new in (
+            ("words after a link", "hyperref", link + " The oldword.", link + " The newword."),
+            ("url package alone", "url", link + " The oldword.", link + " The newword."),
+            ("new url", "hyperref", "The oldword.", "The newword. See " + link + " for more."),
+            ("new href", "hyperref", link + " oldword.", link + " newword \\href{http://b.example/%7Ec}{here}."),
+            (
+                "link gone",
+                "hyperref",
+                link + " oldword \\href[page=2]{http://b.example/%7Ec}{here}.",
+                link + " newword.",
+            ),
+        ):
+            with self.subTest(name=name):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{%s}\n\\newcommand\\parts{parts}\n\\begin{document}\n"
+                    "%s\n\n\\input{\\parts/one}\n\\end{document}\n"
+                )
+                self.commit_files(
+                    {"main.tex": (doc % (package, old)).encode(), "parts/one.tex": b"\\url{http://c.example/%28d}\n"}
+                )
+                built, job = self.build_comparison(self.commit_files({"main.tex": (doc % (package, new)).encode()}))
+                self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                for word in ("oldword", "newword", "http://a.example/a%20b", "http://c.example/%28d"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_marked_change_in_a_listing_is_not_called_no_difference(self):
+        """latexdiff marks the changed lines of a verbatim or lstlisting block, the old line above the new one. When
+        nothing else changed, the warnings do not say that the comparison has no difference to show."""
+        for kind in ("verbatim", "lstlisting"):
+            with self.subTest(kind=kind):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{listings}\n\\begin{document}\nThe code:\n"
+                    "\\begin{%s}\nlimit = %%s\nkept = 1\n\\end{%s}\n\\end{document}\n"
+                ) % (kind, kind)
+                self.commit_main(doc % "oldvalue", kind)
+                built, job = self.build_comparison(self.commit_main(doc % "newvalue", "reword"))
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                letters = "".join(text.split())  # listings sets each letter in a column of its own
+                self.assertEqual([word in letters for word in ("oldvalue", "newvalue")], [True, True])
+                self.assertNotIn(revision_execution.NO_MARKS_NOTE, built.warnings)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_manuscript_in_an_eight_bit_encoding_is_compared(self):
+        """latexdiff reads UTF-8 unless told otherwise, and stops at the first accented letter of a Latin-1 file. The
+        comparison of such a manuscript, its chapter in a file of its own, builds with its accents."""
+        main = (
+            "\\documentclass{article}\n\\usepackage[latin1]{inputenc}\n\\usepackage[T1]{fontenc}\n"
+            "\\begin{document}\n\\input{one}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé oldword déjà vu.\n".encode("latin-1")})
+        text = self.comparison_text(
+            self.commit_files({"one.tex": "Le résumé newword déjà très vu.\n".encode("latin-1")})
+        )
+        for word in ("résumé", "oldword", "newword", "déjà", "très"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_file_tex_wrote_or_nobody_changed_is_no_unmarked_change(self):
+        """TeX also reads files the commit does not hold, which it wrote itself in this build, and files both sides hold
+        alike. Neither is a change of the manuscript, so the comparison has no warning but its standing note."""
+        doc = (
+            "\\documentclass{article}\n\\newwrite\\w\n\\begin{document}\n\\immediate\\openout\\w=made.tex\n"
+            "\\immediate\\write\\w{Made.}\\immediate\\closeout\\w\n\\InputIfFileExists{made}{}{}\n"
+            "\\InputIfFileExists{same}{}{}\nThe %s here.\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": (doc % "oldword").encode(), "same.tex": b"Same.\n"})
+        built, _ = self.build_comparison(self.commit_files({"main.tex": (doc % "newword").encode()}))
+        self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_text_command_that_breaks_the_build_falls_back_to_plain_latexdiff(self):
@@ -2257,6 +2510,26 @@ class ScopeReviewRegressions(AccessBase):
         revision_jobs.revision_prune(root, "f" * 64, ps.APP.RT.revision_jobs.active)
         self.assertTrue(all(d.exists() for d in whole))
         self.assertEqual(sum(d.exists() for d in scoped), revisions.REVISION_SCOPED_KEEP)
+
+    def test_a_new_pin_comparison_leaves_every_whole_commit_one(self):
+        """The six whole-commit comparisons a reader made are all still there after one of a pin's part is built, and
+        the pin's own are six with the new one."""
+        pid = self.add(lo=5, hi=5, note="A")
+        self.write(self.DOC.replace("Line 3 of", "Line THREE of").replace("Line 28 of", "Line 28x of"))
+        commit = self.commit("fix A and something else")
+        root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
+        whole = [root / ("%064x" % i) for i in range(revisions.REVISION_CACHE_KEEP)]
+        scoped = [root / ("%064x" % (100 + i)) for i in range(revisions.REVISION_SCOPED_KEEP)]
+        for d in whole + scoped:
+            d.mkdir()
+            if d in scoped:
+                (d / revisions.SCOPED_MARK).write_text("")
+        with mock.patch.object(revision_execution, "revision_compile", return_value=revisions.StepFailed("timeout")):
+            code, started = self.call("POST", "/api/revision-build", {"commit": commit, "pin": pid})
+            self.assertEqual((code, started["scope"]), (202, "pin"), started)
+            join_revision_workers(self)
+        self.assertEqual([d.exists() for d in whole], [True] * len(whole))
+        self.assertEqual(sum((d / revisions.SCOPED_MARK).exists() for d in root.iterdir()), len(scoped))
 
     def test_a_synthetic_tree_that_cannot_be_written_is_a_scope_failure(self):
         """m5: an OSError while writing the synthetic tree is the ScopeUnwritable refusal, reported as scope_failed

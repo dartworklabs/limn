@@ -10,6 +10,7 @@ import sys
 import threading
 import unittest
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 from xml.etree import ElementTree
 
@@ -182,6 +183,15 @@ class Typst(Base):
         scan = engine._mapped_snapshot(self.doc, self.src / "other", dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_snapshot_holds_every_kind_of_file_a_typst_function_loads(self):
+        """A journal's citation style, the plugin of a package kept in the manuscript folder, binary data, a raw block's
+        theme and its syntax are files a source names; left out, the document that names one does not build."""
+        kinds = {"journal.csl", "plugin.wasm", "data.cbor", "raw.tmTheme", "raw.sublime-syntax"}
+        for name in kinds:
+            (self.src / name).write_text("x")
+        scan = engine._typst_snapshot(self.doc, ps.APP.C.state, self.src.parent / "copy")
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"} | kinds)
 
     def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
         """A figure unpacked from an archive with EUC-KR names is one no Typst source can name. The helper stops on such a
@@ -419,6 +429,65 @@ class Typst(Base):
         self.assertIsInstance(replacement, BuildOk)
         self.assertNotEqual(original.src_hash, replacement.src_hash)
         self.assertIsInstance(start(second)[0], BuildSkipped)
+
+    def printed(self) -> list[str]:
+        """Build the manuscript and return the words of each page of its PDF, a page's words joined by one space."""
+        self.assertIsInstance(built := self.builds.build_all(self.doc), BuildOk, built)
+        text = subprocess.check_output(["pdftotext", artifacts.cur_pages(self.doc) / "paper.pdf", "-"], text=True)
+        return [" ".join(page.split()) for page in text.split("\f")[:-1]]
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_byte_order_mark_is_no_text_of_the_manuscript(self):
+        """Some editors begin a UTF-8 file with a byte-order mark. Typst's own compiler reads past it; read as text, it
+        turned the first heading into a plain line and gave a file that begins with a page rule an empty first page."""
+        mark = b"\xef\xbb\xbf"
+        self.section.write_bytes(mark + b"= Section\n")
+        self.doc.main.write_bytes(mark + b'#set page(width: 200pt)\n= Opening\n#include "section.typ"\n')
+        self.assertEqual(self.printed(), ["Opening Section"])
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_manuscript_that_prints_the_date_is_built(self):
+        """A title block with datetime.today() prints this machine's date, or the date at the offset it names."""
+        self.section.write_text(
+            "#datetime.today().display() #datetime.today(offset: 14).display() #datetime.today(offset: -12).display()\n"
+        )
+
+        def dates() -> str:
+            """The three dates now: local, UTC+14 and UTC-12."""
+            now = datetime.now(UTC)
+            return " ".join(
+                (now.astimezone(zone)).strftime("%Y-%m-%d")
+                for zone in (None, timezone(timedelta(hours=14)), timezone(timedelta(hours=-12)))
+            )
+
+        before = dates()
+        page = self.printed()[0]
+        self.assertTrue(before in page or dates() in page, page)
+
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_the_error_says_why_a_file_was_not_read(self):
+        """A name with a typing error is the usual reason for a build to fail. The author reads which file was looked for,
+        that a file is not UTF-8, or that packages are not downloaded - not that access was denied, as for all of them."""
+        (self.src / "legacy.typ").write_bytes(b"\xb0\xa1")
+        (self.src / "notes.txt").write_text("x")
+        for source, reason in (
+            ('#include "chapter/none.typ"', "file not found (searched at chapter/none.typ)"),
+            ('#image("gone.png")', "file not found (searched at gone.png)"),
+            ('#include "legacy.typ"', "file is not valid UTF-8"),
+            ('#include "notes.txt"', "not a Typst source file"),
+            ('#import "@preview/cetz:0.2.0"', "failed to load file (Limn downloads no packages)"),
+        ):
+            with self.subTest(source=source):
+                self.section.write_text("\n" + source + "\n")
+                failed = self.builds.build_all(self.doc)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertIn("section.typ:2: " + reason + "\n", failed.output)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),

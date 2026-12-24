@@ -52,6 +52,7 @@ PLAIN_OUTPUT = (
     "diff.submodule=short",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
+    "log.diffMerges=separate",  # what -m means: git's own default, a merge against each parent (git 2.32 and later)
     "log.follow=false",
     "log.showRoot=true",
     "log.showSignature=false",

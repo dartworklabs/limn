@@ -7,6 +7,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use typst::{
     Library, LibraryExt, World, WorldExt,
@@ -21,6 +22,8 @@ use typst_layout::PagedDocument;
 
 struct Project {
     main: FileId,
+    now: i64,
+    zone: OnceLock<i64>,
     inputs: Mutex<BTreeSet<String>>,
     library: LazyHash<Library>,
     book: LazyHash<FontBook>,
@@ -32,6 +35,33 @@ struct Project {
 /// Only project-relative names in this immutable snapshot can be resolved.
 fn file_id(name: &str) -> FileId {
     RootedPath::new(VirtualRoot::Project, VirtualPath::new(name).unwrap()).intern()
+}
+
+/// The day a number of seconds after the start of 1970 falls on.
+fn date_at(seconds: i64) -> Option<Datetime> {
+    let days = seconds.div_euclid(24 * 60 * 60);
+    Some(Datetime::from_ymd(1970, 1, 1)? + Duration::construct(0, 0, 0, days, 0))
+}
+
+/// How far a zone written as `date +%z` writes it (+0930) is ahead of UTC, in seconds.
+fn zone_seconds(text: &str) -> Option<i64> {
+    let (sign, digits) = match text.trim().split_at_checked(1)? {
+        ("+", digits) => (1, digits),
+        ("-", digits) => (-1, digits),
+        _ => return None,
+    };
+    let (hours, minutes) = digits.split_at_checked(2)?;
+    Some(sign * (hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?) * 60)
+}
+
+/// This machine's zone, or UTC when `date` does not say it: the standard library knows no time zones.
+fn local_zone() -> i64 {
+    std::process::Command::new("date")
+        .arg("+%z")
+        .output()
+        .ok()
+        .and_then(|said| zone_seconds(&String::from_utf8_lossy(&said.stdout)))
+        .unwrap_or(0)
 }
 
 impl World for Project {
@@ -47,23 +77,41 @@ impl World for Project {
     fn main(&self) -> FileId {
         self.main
     }
-    fn today(&self, _: Option<Duration>) -> Option<Datetime> {
-        None
+    fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
+        let ahead = offset.map(|o| o.seconds() as i64);
+        date_at(self.now + ahead.unwrap_or_else(|| *self.zone.get_or_init(local_zone)))
     }
     fn source(&self, id: FileId) -> FileResult<Source> {
         self.record(id);
         self.sources
             .get(&id)
             .cloned()
-            .ok_or(FileError::AccessDenied)
+            .ok_or_else(|| self.unread(id))
     }
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         self.record(id);
-        self.assets.get(&id).cloned().ok_or(FileError::AccessDenied)
+        self.assets.get(&id).cloned().ok_or_else(|| self.unread(id))
     }
 }
 
 impl Project {
+    /// Why a file the manuscript names cannot be given: the build error the author reads.
+    fn unread(&self, id: FileId) -> FileError {
+        let name = id.vpath().get_without_slash();
+        if matches!(id.root(), VirtualRoot::Package(_)) {
+            FileError::Other(Some("Limn downloads no packages".into()))
+        } else if !self.assets.contains_key(&id) {
+            FileError::NotFound(name.into())
+        } else if Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("typ"))
+        {
+            FileError::InvalidUtf8
+        } else {
+            FileError::NotSource
+        }
+    }
+
     fn record(&self, id: FileId) {
         if self.assets.contains_key(&id) {
             self.inputs
@@ -94,7 +142,9 @@ impl Project {
             let data = fs::read(&path)?;
             if ext.eq_ignore_ascii_case("typ") {
                 // An unrelated invalid draft must not prevent another document from opening.
+                // A byte-order mark is not text; it stands on the first line, so no line number moves without it.
                 if let Ok(text) = std::str::from_utf8(&data) {
+                    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
                     self.sources.insert(id, Source::new(id, text.to_owned()));
                 }
             }
@@ -316,6 +366,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (book, fonts) = fonts();
     let mut world = Project {
         main: file_id(&args[1]),
+        now: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64,
+        zone: OnceLock::new(),
         inputs: Mutex::default(),
         library: LazyHash::new(Library::default()),
         book: LazyHash::new(book),
@@ -362,6 +414,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The day changes at midnight, before 1970 too, and a zone moves it by its hours and minutes.
+    #[test]
+    fn a_date_is_the_day_of_the_zone() {
+        let day = 24 * 60 * 60;
+        assert_eq!(date_at(-1), Datetime::from_ymd(1969, 12, 31));
+        assert_eq!(date_at(0), Datetime::from_ymd(1970, 1, 1));
+        assert_eq!(date_at(59 * day - 1), Datetime::from_ymd(1970, 2, 28));
+        assert_eq!(date_at(19_782 * day), Datetime::from_ymd(2024, 2, 29));
+        assert_eq!(zone_seconds("+0900\n"), Some(9 * 60 * 60));
+        assert_eq!(zone_seconds("-0330"), Some(-(3 * 60 + 30) * 60));
+        for unknown in ["", "UTC", "+", "+9", "+%z"] {
+            assert_eq!(zone_seconds(unknown), None, "{unknown}");
+        }
+    }
+
     #[test]
     fn combine_adjacent_glyphs_but_separate_columns_and_rows() {
         let mut fragments = Vec::new();
