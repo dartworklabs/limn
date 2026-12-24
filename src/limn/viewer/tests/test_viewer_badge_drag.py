@@ -21,7 +21,7 @@ import shutil
 import unittest
 from urllib.parse import parse_qs, urlparse
 
-from helpers import add_pin, edit_pin, extract_js_fn, js_const, run_node
+from helpers import add_pin, edit_pin, extract_js_fn, find_record, js_const, ps, run_node
 from helpers_access import ALICE, actor
 from helpers_browser import BrowserBase, settle
 
@@ -364,6 +364,46 @@ class BadgeDragOnScreen(BrowserBase):
         settle(page)
         self.assertEqual(sent, [self.movable_rev, self.movable_rev])
         self.assertEqual(page.evaluate("id=>PINS.find(p=>p.id===id).rev", self.movable), self.movable_rev + 1)
+
+    def rival_note(self):
+        """Another person adds to the movable pin's note; the pin list on screen has not read it yet."""
+        edit_pin(self.movable, {"note": "남이 덧붙인 메모", "base_rev": self.movable_rev}, A)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.movable)["note"], "남이 덧붙인 메모")
+
+    def test_a_re_place_refused_for_a_rival_note_keeps_the_card_from_writing_over_it(self):
+        """The edit card holds a new note while its pin is placed again; somebody else changes the note first, so the
+        re-place is refused. [저장] then writes nothing over that note: the banner shows it and asks, as when the card's
+        own save is refused."""
+        page = self.view()
+        page.evaluate("()=>{clearInterval(LIGHT_TIMER)}")
+        page.evaluate("id=>openEdit(id)", self.movable)
+        page.fill(".pin.editing .e-note", "카드에서 고친 메모")
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        self.rival_note()
+        page.click("#banner [data-act=rp-apply]")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        page.evaluate("()=>saveEdit()")
+        settle(page)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.movable)["note"], "남이 덧붙인 메모")
+        page.locator("[data-act=notice-act]").filter(has_text="내 메모로 덮어쓰기").wait_for()
+        self.assertEqual(page.input_value(".pin.editing .e-note"), "카드에서 고친 메모")
+
+    def test_a_refused_re_place_leaves_another_pin_s_card_alone(self):
+        """The badge of one pin is dragged while the edit card of another is open: a refusal says nothing of the card's
+        pin, whose revision stays."""
+        page = self.view()
+        page.evaluate("()=>{clearInterval(LIGHT_TIMER)}")
+        page.evaluate("id=>openEdit(id)", self.boxless)
+        base = page.evaluate("()=>EDITOR.current.base_rev")
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        self.rival_note()
+        page.click("#banner [data-act=rp-apply]")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        self.assertEqual(page.evaluate("()=>[EDITOR.current.id,EDITOR.current.base_rev]"), [self.boxless, base])
 
     def test_a_second_drag_on_the_same_badge_drops_the_place_it_was_offering(self):
         """Dragging the badge again is choosing another place, so the one the banner was offering goes the moment the

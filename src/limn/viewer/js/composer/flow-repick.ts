@@ -130,10 +130,11 @@ async function startRepick() {
 // editor holds). The loc carries the candidate's range, its element and that element's box on a figure, or only the
 // region on a view-only page; one without an element drops the pin's el. When the picked text is gone from the
 // manuscript (409 source_changed) the pin stays where it was, and the re-place goes on: its banner says so and asks for
-// another place. On any other 409 a warning banner on top of the panel says why, and it keeps the editor's rev current
-// and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with the stored
-// pin. Does nothing without a candidate, nor while this re-place is already being saved: a second press would name the
-// revision the first one is changing, and be refused as if somebody else had changed the pin.
+// another place. On any other 409 a warning banner on top of the panel says why, and it keeps the rev of an editor open
+// on that pin current, with a note a rival edit changed kept beside the card's (theirs), and reloads the pins; on
+// success (silent: the mark moves; read out only) it syncs the open editor with the stored pin. Does nothing without a
+// candidate, nor while this re-place is already being saved: a second press would name the revision the first one is
+// changing, and be refused as if somebody else had changed the pin.
 async function applyRepick() {
   const repick = REPICK;
   if (!repick || !repick.cand || repick.saving) return;
@@ -197,7 +198,12 @@ async function applyRepick() {
           : '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다',
         NOTICE_KIND.WARN,
       );
-      if (EDITOR.current === editing && editing && data.pin) editing.base_rev = data.pin.rev;
+      if (EDITOR.current === editing && editing && data.pin && editing.id === data.pin.id) {
+        const theirs = String(data.pin.note || '');
+        // Their note was not seen: the card's next save must ask before it writes over it (saveEdit).
+        if (theirs !== editing.orig.note) Object.assign(editing, { theirs, overwrite: false });
+        editing.base_rev = data.pin.rev;
+      }
       if (currentVisit(visit) && REPICK === repick) cancelRepick();
       await composerPins().load();
       return;
