@@ -29,12 +29,14 @@ sys.exit(probe_main(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), version, pr
         "$_PKG_ROOT" "$1" "$2" "$C_PORT" "${@:3}"
 }
 
-latest_tag() { # the highest v* tag on the remote. Prints nothing on failure.
+# latest_tag — the highest v* tag on the remote. Prints nothing on failure. sort -V puts v1.0.0-rc1 after v1.0.0, but whatever
+# follows a ~ before it, and no tag has a ~ in its name: one marks where a pre-release's version ends while the tags are sorted.
+latest_tag() {
     local url=${REPO#git+}
     command -v git > /dev/null 2>&1 || return 0
     GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
         with_timeout 30 git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
-        | awk '{ sub("refs/tags/", "", $2); print $2 }' | sort -V | tail -1
+        | sed -E -e 's|.*refs/tags/||' -e 's/^(v[0-9.]*[0-9])(\.?[^0-9.])/\1~\2/' | sort -V | tail -1 | tr -d '~'
 }
 cmd_update() {
     local ref="" from="" force=0 restart=1 dry=0

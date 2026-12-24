@@ -372,7 +372,7 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 
 `limn update`는 다음 순서로 돈다.
 
-1. `--ref`가 없으면 원격에서 가장 높은 `v*` 태그를 읽는다.
+1. `--ref`가 없으면 원격에서 가장 높은 `v*` 태그를 읽는다. 정식 판(`v1.0.0`)은 그 판의 후보(`v1.0.0-rc1`)보다 높다.
 2. `uv tool install --force git+https://github.com/dartworklabs/limn@<ref>`를 실행한다. `LIMN_REPO`로 원본을, `LIMN_UV`로 쓸 `uv`를 바꾼다. SSH로 받으려면 `LIMN_REPO=git+ssh://git@github.com/dartworklabs/limn`을 준다.
 3. 유닛 템플릿을 다시 쓴다.
 4. 업데이트 직전에 켜져 있던(active) `limn@*` 인스턴스를 모두 재시작하고, 인스턴스마다 HTTP 200을 기다린다. 한 인스턴스가 실패해도 나머지를 끝까지 처리한 뒤 결과를 종합한다.

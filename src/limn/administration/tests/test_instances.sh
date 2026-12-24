@@ -499,6 +499,14 @@ chk "update --dry-run shows the rollback command" "grep -qE 'limn update --ref v
 out=$(env -u LIMN_REPO "$PV" update --ref v9.9.9 --dry-run 2>&1)
 chk "update defaults to the public https source" "grep -qF 'uv tool install --force git+https://github.com/dartworklabs/limn@v9.9.9' <<< \"\$out\""
 chk "update --dry-run installs nothing" "! grep -q '^uv ' '$STUB_LOG'"
+git init -q "$T/tags"
+git -C "$T/tags" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+newest() { LIMN_REPO="git+file://$T/tags" "$PV" update --dry-run 2>&1 | sed -n 's/^(dry-run) install: .*@//p'; }
+for pair in "v9.9.9 v9.9.9" "v9.10.0-rc2 v9.10.0-rc2" "v9.10.0-rc10 v9.10.0-rc10" "v9.10.0 v9.10.0" "v9.9.10 v9.10.0" \
+    "v9.11.0rc1 v9.11.0rc1" "v9.11.0 v9.11.0"; do
+    git -C "$T/tags" tag "${pair% *}"
+    chk "update takes the highest tag, a release before its candidates: ${pair#* } once ${pair% *} is there" "[[ \$(newest) == '${pair#* }' ]]"
+done
 # An install under another Python version puts the package, and with it the unit template, in another folder.
 mkdir -p "$T/oldpkg" "$T/uvmove"
 cp "$ROOT/src/limn/administration/systemd/limn@.service" "$T/oldpkg/limn@.service"
