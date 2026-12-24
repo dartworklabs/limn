@@ -302,9 +302,9 @@ TeX 패키지를 제자리에서 업데이트한 경우(같은 경로의 `.sty` 
 ### pull 단계
 
 1. `--manuscript` 가 속한 git 저장소 루트를 찾는다(`git -C <ms> rev-parse --show-toplevel`). 저장소가 아니면 `skipped:not_git`.
-2. `git fetch --quiet` 로 업스트림 원격을 받는다(timeout 30초). 실패하면 `error:fetch_failed`, 시간을 넘기면 `error:fetch_timeout`.
+2. `git fetch --quiet --no-recurse-submodules` 로 업스트림 원격을 받는다(timeout 30초). 실패하면 `error:fetch_failed`, 시간을 넘기면 `error:fetch_timeout`.
 3. 현재 브랜치에 upstream(`@{u}`)이 없으면 `skipped:no_upstream`.
-4. `git status --porcelain --untracked-files=no` 가 비어 있지 않으면 `skipped:dirty`. 이 명령 자체가 실패하면 `error:status_failed`. 자동 확인은 이 앞에서 브랜치를 본다(`skipped:not_main`, §자동 확인).
+4. `git status --porcelain --untracked-files=no --ignore-submodules=all` 가 비어 있지 않으면 `skipped:dirty`. 서브모듈은 당기지 않으므로, 당긴 커밋이 서브모듈의 자리를 옮기면 그 체크아웃은 옛 커밋에 남는다. 이것은 사람이 고친 것이 아니라서 다음 pull을 막지 않는다. 이 명령 자체가 실패하면 `error:status_failed`. 자동 확인은 이 앞에서 브랜치를 본다(`skipped:not_main`, §자동 확인).
 5. `git merge --ff-only --no-overwrite-ignore @{u}` 를 한다. 리베이스나 머지 커밋을 대신 만들지 않는다. 체크아웃에만 있는 파일은 git이 무시하는 것이라도 덮어쓰거나 지우지 않는다. 당길 커밋이 그 경로를 추적하기 시작했거나, 그 파일을 품은 폴더 자리에 파일을(또는 그 파일 자리에 폴더를) 놓으면 당기지 않는다. 내용이 같아도 그렇다. 사람이 그 파일을 옮기거나 지우면 다음 라운드가 당긴다. 실패하면 까닭을 가른다.
    - 시간을 넘겼거나 git을 띄우지 못했다: `error:merge_timeout`.
    - `git merge-base --is-ancestor HEAD @{u}` 가 1로 끝난다(HEAD가 업스트림의 조상이 아니다): `skipped:diverged`. 정말 갈라졌을 때만 이 사유다.

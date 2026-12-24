@@ -114,15 +114,16 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     upstream (skipped:no_upstream) -> with main_only, check branch main tracking */main (skipped:not_main) -> check for
     a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged,
     error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
-    track, ignored or not. A git call that times out or cannot start reads as that step failing. git runs with list
-    arguments (no shell); nothing from a request reaches them."""
+    track, ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull
+    that moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
+    failing. git runs with list arguments (no shell); nothing from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
         return PullSkipped("not_git", None)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
-    rc, _, _ = git(["-C", root, "fetch", "--quiet"], root)
+    rc, _, _ = git(["-C", root, "fetch", "--quiet", "--no-recurse-submodules"], root)
     failed = fetch_failure(rc, head)
     if failed is not None:
         return failed
@@ -133,7 +134,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         rc, branch, _ = git(["-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"], root)
         if not tracks_main(rc, branch, upstream):
             return PullSkipped("not_main", head)
-    rc, porcelain, _ = git(["-C", root, "status", "--porcelain", "--untracked-files=no"], root)
+    status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]
+    rc, porcelain, _ = git(["-C", root, *status], root)
     if rc != 0:
         return PullFailed("status_failed", head)
     if is_dirty(porcelain):

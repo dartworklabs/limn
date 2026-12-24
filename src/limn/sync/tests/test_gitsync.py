@@ -243,6 +243,32 @@ class RealRepository(unittest.TestCase):
         self.assertEqual((d / "out" / "b.txt").read_text(encoding="utf-8"), "mine\n")
         self.assertTrue((d / "out" / "a.txt").exists())
 
+    def test_a_submodule_takes_no_part_in_the_pull(self):
+        """The pull moves the manuscript's repository and leaves its submodule on the old commit. That is the pull's own
+        doing, not a local change: the next commit is pulled too, even when the submodule's remote cannot be reached."""
+        figures = self.root / "figures.git"
+        self._run(["git", "clone", "--quiet", "--bare", str(self.bare), str(figures)], self.root)
+        local = ["git", "-c", "protocol.file.allow=always"]
+        author = self._clone("author")
+        self._run([*local, "submodule", "--quiet", "add", str(figures), "figs"], author)
+        self._run(["git", "commit", "--quiet", "-am", "add the figures"], author)
+        self._run(["git", "push", "--quiet"], author)
+        d = self.root / "d"
+        self._run([*local, "clone", "--quiet", "--recurse-submodules", str(self.bare), str(d)], self.root)
+        figures.rename(self.root / "moved.git")
+        before, figures_commit = self._head(d), self._head(d / "figs")
+
+        self._configure(author / "figs")
+        self._run(["git", "commit", "--quiet", "--allow-empty", "-m", "new figure"], author / "figs")
+        self._run(["git", "commit", "--quiet", "-am", "point at the new figure"], author)
+        self._run(["git", "push", "--quiet"], author)
+        pointed = self._head(author)
+        self.assertEqual(pull(d, False, gitrun.git), Pulled(before, pointed))
+        self.assertEqual(pull(d, False, gitrun.git), UpToDate(pointed))
+        later = self._push_change("later")
+        self.assertEqual(pull(d, False, gitrun.git), Pulled(pointed, later))
+        self.assertEqual(self._head(d / "figs"), figures_commit)
+
     def test_no_upstream_is_skipped(self):
         """A branch without @{u} is skipped."""
         d = self._clone("c7")
@@ -281,9 +307,9 @@ class ScriptedGit:
 SCRIPT = {
     "rev-parse --show-toplevel": (0, "/repo\n", ""),
     "rev-parse HEAD": (0, A + "\n", ""),
-    "fetch --quiet": (0, "", ""),
+    "fetch --quiet --no-recurse-submodules": (0, "", ""),
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
-    "status --porcelain --untracked-files=no": (0, "", ""),
+    "status --porcelain --untracked-files=no --ignore-submodules=all": (0, "", ""),
     "merge --ff-only --no-overwrite-ignore @{u}": (0, "", ""),
 }
 
@@ -293,13 +319,17 @@ class ScriptedPull(unittest.TestCase):
 
     def test_fetch_timeout_stops_the_pull(self):
         """A fetch that did not finish (rc None) is error:fetch_timeout; no later step runs."""
-        git = ScriptedGit(dict(SCRIPT, **{"fetch --quiet": (None, "", "")}))
+        git = ScriptedGit(dict(SCRIPT, **{"fetch --quiet --no-recurse-submodules": (None, "", "")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("fetch_timeout", A))
-        self.assertEqual(git.calls, ["rev-parse --show-toplevel", "rev-parse HEAD", "fetch --quiet"])
+        self.assertEqual(
+            git.calls, ["rev-parse --show-toplevel", "rev-parse HEAD", "fetch --quiet --no-recurse-submodules"]
+        )
 
     def test_status_failure_is_an_error_not_a_skip(self):
         """git status failing is error:status_failed; nothing is merged."""
-        git = ScriptedGit(dict(SCRIPT, **{"status --porcelain --untracked-files=no": (128, "", "fatal")}))
+        git = ScriptedGit(
+            dict(SCRIPT, **{"status --porcelain --untracked-files=no --ignore-submodules=all": (128, "", "fatal")})
+        )
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("status_failed", A))
         self.assertNotIn("merge --ff-only --no-overwrite-ignore @{u}", git.calls)
 

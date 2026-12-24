@@ -110,7 +110,8 @@ def tracks_main(rc: int | None, branch: str, upstream: str) -> bool:
 
 
 def is_dirty(porcelain: str) -> bool:
-    """True when `git status --porcelain --untracked-files=no` lists a change to a tracked file."""
+    """True when `git status --porcelain --untracked-files=no --ignore-submodules=all` lists a change to a tracked
+    file."""
     return bool(porcelain.strip())
 
 
