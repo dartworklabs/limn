@@ -23,6 +23,7 @@ import { restoreAnchor, topAnchor } from '../layout/flow.ts';
 import { ARRIVAL, arrivalSoon, arrivalLetGo } from '../layout/flow-scroll.ts';
 import { pageChanges, pageMarkdown, pageMarks, pageVerdicts } from './state-seams.ts';
 import { clampPage, arrivePage } from './view-page-jump.ts';
+import { drawnWidths } from './rules-page-widths.ts';
 
 // The URL of a page's image in the build on screen: /pages/<META.pages_build>/<name>, which the server caches for a
 // year because a build's images never change (docs/handbook/api.md). Without a build name, /pages/<name>?v=<built_at>.
@@ -39,13 +40,17 @@ function pageSrc(page: PageImage) {
 // times one scale (PAGE_SCALE) for the document on screen (CSS px per point), so the pages keep the sizes they have on
 // paper relative to each other - a one-column figure is half as wide as a two-column one, as in print. PAGE_SCALE =
 // POINT_PX is the print size (1pt = 1/72in, the CSS inch 96px), which the zoom figure reads as 100%. Fit-width fits the
-// widest page.
+// widest page. A manuscript's page lying on its side is drawn from an upright page's width instead (drawnWidths).
 const POINT_PX = 96 / 72;
-// The widest page's width in points: fit-width fits it and the limits count it. 612 (a letter page) before there are
-// pages, only so that the arithmetic never divides by zero - nothing is drawn then.
+// The width in points each page of the document on screen is drawn from (drawnWidths), in page order; none before
+// there are pages.
+function drawnPoints() {
+  return META && META.pages ? drawnWidths(META.pages, isFigureKind(META.kind)) : [];
+}
+// The widest of them: fit-width fits it and the limits count it. 612 (a letter page) before there are pages, only so
+// that the arithmetic never divides by zero - nothing is drawn then.
 function widestPagePoints() {
-  const widest =
-    META && META.pages ? META.pages.reduce((widestSeen, page) => Math.max(widestSeen, page.pt_w || 0), 0) : 0;
+  const widest = drawnPoints().reduce((widestSeen, width) => Math.max(widestSeen, width || 0), 0);
   return widest > 0 ? widest : 612;
 }
 // The most common of the page widths (points): the mode, the wider on a tie; 0 for none. A figure document opens by it
@@ -93,13 +98,14 @@ function buildDoc() {
     focus = pageVerdicts().holdReasonFocus();
   doc.replaceChildren();
   setComposeBox(null);
+  const widths = drawnPoints();
   knownMeta().pages.forEach((page, index) => {
     const pageBox = document.createElement('div');
     pageBox.className = 'pg';
     pageBox.id = 'p' + (index + 1);
     pageBox.dataset.page = String(index + 1);
-    pageBox.dataset.ptw = String(page.pt_w);
-    pageBox.style.width = pageWidth(page.pt_w, PAGE_SCALE) + 'px';
+    pageBox.dataset.ptw = String(widths[index]);
+    pageBox.style.width = pageWidth(widths[index], PAGE_SCALE) + 'px';
     pageBox.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
     setHtml(
       pageBox,
@@ -180,10 +186,15 @@ function pageWidthVars() {
 // measures 0 wide, so bounding the scale by that width would cut an 1800px page to the least it allows (816px, the
 // print size of a letter page).
 let SCALE_UNBOUNDED = false;
-// Applies PAGE_SCALE again after the pages' paper sizes changed (a new build with the same page count). A drawn PDF
-// area bounds the scale (setScale). A hidden one has no width to bound it by: the boxes take their new widths at
-// PAGE_SCALE as it is, and the bounds follow when the area shows again (boundScale).
+// Applies PAGE_SCALE again after the pages' paper sizes changed (a new build with the same page count): every box takes
+// the width its page is drawn from now. A drawn PDF area bounds the scale (setScale). A hidden one has no width to
+// bound it by: the boxes take their new widths at PAGE_SCALE as it is, and the bounds follow when the area shows again
+// (boundScale).
 function reapplyScale() {
+  const widths = drawnPoints();
+  findAll(document, '.pg', HTMLElement).forEach((pageBox, index) => {
+    pageBox.dataset.ptw = String(widths[index]);
+  });
   if ($('#left').getClientRects().length) {
     setScale(PAGE_SCALE, false);
     return;

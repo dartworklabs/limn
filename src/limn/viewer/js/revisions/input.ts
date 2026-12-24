@@ -1,6 +1,7 @@
 import { COMPARISON_PDF } from './state-pdf.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { ZOOM_STEP } from '../pdf/view-pages.ts';
+import { drawnWidths } from '../pdf/rules-page-widths.ts';
 import { VECTOR_PIXEL_CAP } from '../pdf/state-vector.ts';
 import { canvasBackingTarget } from '../pdf/view-draw.ts';
 import { wheelFactor } from '../pdf/input-zoom.ts';
@@ -166,8 +167,9 @@ function redrawRevisionPages() {
   scheduleRevisionPaint();
 }
 
-/** Resize pages in proportion to their paper widths and restore the anchor. During a pinch the existing bitmaps
- * scale with the pages so the browser can keep delivering events to the canvases the fingers landed on. */
+/** Resize pages in proportion to the widths they are drawn from (drawnWidths: a comparison is always of a manuscript,
+ * never of a figure document) and restore the anchor. During a pinch the existing bitmaps scale with the pages so the
+ * browser can keep delivering events to the canvases the fingers landed on. */
 function layoutRevisionPdf(anchor: RevisionAnchor | null) {
   if (!revisionPdfActive()) return;
   const box = $('#revision-pdf'),
@@ -177,10 +179,14 @@ function layoutRevisionPdf(anchor: RevisionAnchor | null) {
   REVISION_ZOOM.height = box.clientHeight;
   const width = fit * REVISION_ZOOM.ratio,
     group = box.firstElementChild,
-    widest = Math.max(...REVISION_ZOOM.pages.map((item) => item.base.width));
+    widths = drawnWidths(
+      REVISION_ZOOM.pages.map((item) => ({ pt_w: item.base.width, pt_h: item.base.height })),
+      false,
+    ),
+    widest = Math.max(...widths);
   if (group instanceof HTMLElement) group.style.width = width + 'px';
-  for (const item of REVISION_ZOOM.pages) {
-    const pageWidth = (width * item.base.width) / widest;
+  for (const [index, item] of REVISION_ZOOM.pages.entries()) {
+    const pageWidth = (width * widths[index]) / widest;
     item.el.style.width = pageWidth + 'px';
     item.el.style.height = (pageWidth * item.base.height) / item.base.width + 'px';
   }
