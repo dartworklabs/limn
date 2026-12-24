@@ -128,6 +128,13 @@ class GitOutcome(unittest.TestCase):
             args = ["--no-pager", "-c", "alias.fail=!printf out; printf err >&2; exit 7", "fail"]
             self.assertEqual(gitrun.git(args, directory), (7, "out", "err"))
 
+    def test_output_that_is_not_utf8_reads_as_text_that_can_be_sent(self):
+        """Bytes of another encoding in what git prints (a commit message, a name) never raise: each is U+FFFD, so the
+        text can go into a JSON answer, and the output around them stays."""
+        with tempfile.TemporaryDirectory() as directory:
+            args = ["-c", "alias.raw=!printf 'a\\377b'; printf 'c\\377d' >&2", "raw"]
+            self.assertEqual(gitrun.git(args, directory), (0, "a\ufffdb", "c\ufffdd"))
+
     def test_start_failure_returns_empty_execution_failure(self):
         """An absent working directory produces the same empty outcome as a missing executable."""
         with tempfile.TemporaryDirectory() as directory:

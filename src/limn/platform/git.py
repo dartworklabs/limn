@@ -85,9 +85,10 @@ def run_git(
     An isolated operation can supply its own base environ instead of inheriting os.environ. Both pass through git_env
     before launch, including its read-scope restrictions.
 
-    read_only gives git the read-only environment outside a read scope too (git_env), and reads its output as UTF-8
-    whatever the locale, a byte that is not UTF-8 kept as a surrogate escape, so a file name or a line of history in
-    another encoding never raises."""
+    Both outputs are read as UTF-8 whatever the locale, and bytes that are not (a commit message an importer stored in
+    another encoding) never raise: each reads as U+FFFD, so the text can go into an answer. read_only gives git the
+    read-only environment outside a read scope too (git_env) and keeps such a byte as a surrogate escape instead: its
+    callers name files by what they read."""
     command = git_command(args)
     process = subprocess.Popen(
         command,
@@ -96,8 +97,8 @@ def run_git(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        encoding="utf-8" if read_only else None,
-        errors="surrogateescape" if read_only else None,
+        encoding="utf-8",
+        errors="surrogateescape" if read_only else "replace",
         env=git_env(environ=environ, extra=extra_env, read_only=read_only),
         start_new_session=True,
     )
@@ -115,7 +116,8 @@ def run_git(
 def git(args: Sequence[str], cwd: Path | str, timeout: float = GIT_TIMEOUT) -> tuple[int | None, str, str]:
     """Run trusted Git arguments without a shell or prompt and return (returncode, stdout, stderr).
 
-    Preserve output for any exit status; normalize timeout and startup failure to (None, "", "").
+    Preserve output for any exit status, bytes that are not UTF-8 as U+FFFD (run_git); normalize timeout and startup
+    failure to (None, "", "").
     Callers own argument construction and repository scope; invalid argument types still raise TypeError.
     """
     try:
