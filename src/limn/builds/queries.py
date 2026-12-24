@@ -225,7 +225,7 @@ class BuildQueries:
         b = artifacts.build_state(doc)
         pages = artifacts.cur_pages(doc)
         sm = artifacts.shown_src_mtime(doc, state)
-        stale = doc.builds_from_source and artifacts.shown_source_newer(doc, pages, sm) > 2
+        stale = doc.builds_from_source and artifacts.shown_source_newer(doc, pages, sm) > 0
         fields: Json = {
             "key": doc.key,
             "name": doc.name,
@@ -323,7 +323,7 @@ class BuildQueries:
             pages,
             pdf,
             region or doc.main,
-            artifacts.source_newer(doc, state, name) > 2,
+            artifacts.source_newer(doc, state, name) > 0,
             running,
             running and b["phase"] == "latex",
             sources.lines,

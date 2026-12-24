@@ -885,6 +885,8 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         scan = build.scan_sources(D, D.build, cfg.state, keep_apart=True, mtimes_from=D.src)
     except OSError:
         scan = None
+    else:
+        compiled_at = build.newest_copied(D, scan, cfg.state, compiled_at)
     main_rel = PurePosixPath(D.main_rel.as_posix())
 
     # The no-change skip: the copy, read as the build on screen read its manuscript (that build's .fls), has that build's

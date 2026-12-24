@@ -734,6 +734,16 @@ def build_ref_mtime(D: BuildDoc, name: str, shown: Path | None = None) -> float 
         return None
 
 
+MTIME_NOISE_S = 0.001  # built_src_mtime.txt keeps a baseline to the microsecond, and a float may round
+
+
+def _edited_after(mtime: float, ref: float | None) -> float:
+    """Seconds between a build's baseline ref and a manuscript mtime saved after it; 0.0 for the version the build
+    compiled (within MTIME_NOISE_S), for an older one and without a baseline. Two saves may lie a fraction of a second
+    apart, and a build that copied the first lacks the second: any later mtime is an edit."""
+    return mtime - ref if ref is not None and mtime - ref > MTIME_NOISE_S else 0.0
+
+
 def source_newer(D: BuildDoc, state_dir: Path, name: str | None = None) -> float:
     """If the manuscript is newer than that build (default: the build currently on screen), returns the difference in seconds; otherwise 0.0.
 
@@ -748,7 +758,7 @@ def source_newer(D: BuildDoc, state_dir: Path, name: str | None = None) -> float
     ref = build_ref_mtime(D, name or cur_pages(D).name)
     if ref is None:
         return 0.0
-    return max(0.0, src_mtime(D, state_dir, build=name) - ref)
+    return _edited_after(src_mtime(D, state_dir, build=name), ref)
 
 
 def shown_source_newer(D: BuildDoc, pages: Path, mtime: float) -> float:
@@ -758,10 +768,7 @@ def shown_source_newer(D: BuildDoc, pages: Path, mtime: float) -> float:
     the staleness a summary reports is judged on the very value it reports as src_mtime. Read a second time, the
     mtime could be another measurement - the manuscript watch stores one every second - and one answer would say
     "not modified since" beside a stale build, or the reverse."""
-    ref = build_ref_mtime(D, pages.name, pages)
-    if ref is None:
-        return 0.0
-    return max(0.0, mtime - ref)
+    return _edited_after(mtime, build_ref_mtime(D, pages.name, pages))
 
 
 def migrate_pages(D: BuildDoc) -> None:
@@ -1377,20 +1384,17 @@ class ScannedSource(NamedTuple):
     mtime: float
 
 
-COPY_MTIME_SLACK = 1.0  # seconds: how far a copy's mtime may be from its source's and still be the same file
-
-
 def source_mtime_of(path: Path, copied: float) -> float:
-    """The mtime of the plain file at `path` (in the source tree) when it agrees with `copied`, the mtime of its copy, to
-    within COPY_MTIME_SLACK; else `copied`. Some copy tools (the rsync of macOS) keep mtimes in whole seconds, so a copy
+    """The mtime of the plain file at `path` (in the source tree) when `copied`, the mtime of its copy, is that mtime cut
+    to a whole second; else `copied`. Some copy tools (the rsync of macOS) keep mtimes in whole seconds, so a copy
     can be up to a second older than its source, and a baseline taken from the copy would leave the source newer than the
-    build that compiled it. A file that differs by more than that has been written since the copy, a missing file or a
-    link is not the copied file: the copy's mtime, the one that belongs to the bytes hashed, stands."""
+    build that compiled it. A file with any other mtime has been written since the copy, however soon after it, and a
+    missing file or a link is not the copied file: the copy's mtime, the one that belongs to the bytes hashed, stands."""
     try:
         st = os.lstat(path)
     except OSError:
         return copied
-    if stat.S_ISREG(st.st_mode) and abs(st.st_mtime - copied) < COPY_MTIME_SLACK:
+    if stat.S_ISREG(st.st_mode) and copied == st.st_mtime // 1:
         return st.st_mtime
     return copied
 
@@ -1469,6 +1473,26 @@ def read_in_scan(scan: Mapping[str, ScannedSource], recorded: frozenset[str]) ->
     epstopdf conversion, a generated figure) was not in the manuscript the build compiled, so it is not one of the
     build's sources however the recorder file lists it."""
     return frozenset(rel for rel in recorded if rel in scan)
+
+
+def newest_copied(D: BuildDoc, scan: Mapping[str, ScannedSource], state_dir: Path, measured: float) -> float:
+    """The mtime of the manuscript a build's copy holds: `measured`, taken right before the copy, or the newest mtime in
+    `scan` (the copy's, made with keep_apart=True and mtimes_from) when a file was saved between the two. A second file
+    may have been written in that moment after its own copy, with an mtime not newer than that one; raising the
+    baseline would hide its edit, so then `measured` stands and the document reads as modified. The files another
+    document owns are left out: newest_read_apart counts those the build read."""
+    own = without_apart(D, scan, NO_INPUTS)
+    newest = max((f.mtime for f in own.values()), default=0.0)
+    if newest <= measured:
+        return measured
+    for rel, e in iter_sources(D, D.src, state_dir, NO_INPUTS):
+        try:
+            saved = e.stat().st_mtime
+        except OSError:
+            continue
+        if measured < saved <= newest and (rel not in own or own[rel].mtime != saved):
+            return measured
+    return newest
 
 
 def newest_read_apart(D: BuildDoc, scan: Mapping[str, ScannedSource], reads: frozenset[str]) -> float:
