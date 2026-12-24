@@ -1142,6 +1142,7 @@ def _restored_last(last: object, seq: int) -> Json | None:
 def seed_builds(D: BuildDoc, state_dir: Path) -> None:
     """Add the current build (made by an earlier instance) to history once if it isn't already there, and restore the last build result into D's build state.
 
+    The history keeps no page count, so the restored state counts the pages on screen; a failed build made none.
     Which manuscript that build was made from is unknown. But if the current manuscript's src_mtime is at or
     before that build's reference time (built_src_mtime.txt, or the PDF timestamp if absent), no file has
     been edited since, so the current manuscript's fingerprint is adopted as that build's fingerprint - this
@@ -1184,7 +1185,7 @@ def seed_builds(D: BuildDoc, state_dir: Path) -> None:
     kw = {"seq": h["seq"]}
     restored = _restored_last(h.get("last"), h["seq"])
     if restored is not None:
-        kw.update(restored)
+        kw.update(restored, pages=0 if restored["state"] == "fail" else count_folder_pages(cur))
     state_update(D, **kw)
 
 
