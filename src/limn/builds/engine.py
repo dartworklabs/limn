@@ -19,7 +19,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple, TypeAlias, final
+from typing import NamedTuple, TypeAlias, final
 
 from limn.builds import artifacts as build, built_source, holds, png, source_parse, typst_parse, warm
 from limn.builds.artifacts import (
@@ -38,6 +38,7 @@ from limn.builds.artifacts import (
     Doc,
     FinishedBuild,
     Json,
+    LatexError,
     ManuscriptCopyError,
     OutputFailureKind,
     PagesDrawn,
@@ -59,10 +60,10 @@ Checkout: TypeAlias = Callable[[], AbstractContextManager[Json]]
 ERROR_LINE_WITHIN = 39  # lines after an error in which TeX's "l.<n>", the source line it stopped at, is looked for
 
 
-def latex_errors(lines: Iterable[str]) -> list[dict[str, Any]]:
+def latex_errors(lines: Iterable[str]) -> list[LatexError]:
     """The first 5 '! ' lines of a TeX log's lines, each with the number of the first 'l.<n>' line that follows it before
     the next error (no file guessing). Takes no more of lines than that needs."""
-    out: list[dict[str, Any]] = []
+    out: list[LatexError] = []
     until = -1  # the last line in which the last error's number may still come
     for n, line in enumerate(lines):
         error = line.startswith("! ")

@@ -296,7 +296,7 @@ def previous_pages(D: BuildDoc) -> Path | None:
     except OSError:
         return None
     current = cur_pages(D).name
-    recorded = [b["build"] for b in load_builds(D)["builds"]]
+    recorded = source_parse.build_names(load_builds(D))
     before = recorded[: recorded.index(current)] if current in recorded else []
     name = next((n for n in reversed(before) if n in names), None) or previous_build(names, current)
     return None if name is None else D.dir / name
