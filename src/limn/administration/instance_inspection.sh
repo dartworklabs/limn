@@ -128,7 +128,8 @@ cmd_snippet() {
 - **One instance per document**: before reusing or starting a Limn instance for this repo, read \`.limn/claims.json\` at
   the repo root. Use the URL that claims the document; never start another instance for a claimed document. If that
   URL does not answer, ask the owner.
-- Division of labor: whoever was asked handles **all** open pins. Skip pins claimed (⏳) by the other side.
+- Division of labor: whoever was asked handles **all** open pins but two kinds, which the number column of pins.md marks:
+  \`처리 중(<name>, …)\` (somebody else is working on it) and \`→ @<name>\` (assigned to a person). Skip those.
 - Close pins you've handled per the instructions at the top of pins.md (reply with what you fixed, referencing the commit/PR).
 ---
 EOF

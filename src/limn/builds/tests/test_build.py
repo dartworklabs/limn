@@ -1137,6 +1137,29 @@ class HistoryRestore(unittest.TestCase):
             self.assertEqual((status["elapsed_s"], status["last_s"]), (1.25, 1.25))
             self.assertEqual(status["pull"], pull)
 
+    def test_restart_counts_the_pages_of_the_build_on_screen(self):
+        """After a restart GET /api/build says how many pages the build on screen has, as it did when that build ended;
+        a failed last build made none, whatever stands on screen."""
+        for state_name, pages in (("ok", 2), ("ok_errors", 2), ("fail", 0)):
+            with self.subTest(state=state_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                state = root / "state"
+                shown = state / "pages-20250101000000"
+                shown.mkdir(parents=True)
+                for n in (1, 2):
+                    (shown / f"page-{n}.png").write_bytes(b"image")
+                (state / "pages.cur").write_text(shown.name, encoding="utf-8")
+                main = root / "main.tex"
+                main.write_text("text", encoding="utf-8")
+                doc = PlainDoc(root, main, state)
+                history = {"seq": 3, "builds": [{"build": shown.name, "seq": 3}], "last": {"state": state_name}}
+                (state / "builds.json").write_text(json.dumps(history), encoding="utf-8")
+
+                build.seed_builds(doc, state)
+
+                status = build.state_snapshot(doc)
+                self.assertEqual((status["state"], status["seq"], status.get("pages", 0)), (state_name, 3, pages))
+
     def test_malformed_last_fields_restore_as_safe_values(self):
         """Keep a valid terminal state and sequence while discarding invalid saved display fields."""
         with tempfile.TemporaryDirectory() as tmp:
