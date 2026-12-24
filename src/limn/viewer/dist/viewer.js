@@ -52028,7 +52028,7 @@ function sideBoundedScale(meta, scale) {
     bounds = widthBounds(sideRoom(), widest * POINT_PX);
   return Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest;
 }
-// Draws meta's pages of document doc in the pane, at the fitted scale, and puts the pane's top at spot (or the top).
+// Draws meta's pages of document doc in the pane, at its scale, and puts the pane's top at spot (or the top).
 function drawSidePages(meta, doc, spot) {
   const column = document.createElement('div');
   column.className = 'sp-pages';
@@ -52048,6 +52048,13 @@ function drawSidePages(meta, doc, spot) {
     column.appendChild(box);
   });
   $('#split-body').replaceChildren(column);
+  standSidePages(meta, spot);
+}
+/** Fit the scale to the pane's width, or hold a chosen one within the new bounds, give the pages their widths and put the
+ * pane's top at spot (or the top). Behind the changes view the pane has no width to fit to: its scale and pages wait for
+ * the pane to show again (sideResized). */
+function standSidePages(meta, spot) {
+  if (!sideRoom()) return;
   if (SPLIT.fit || !SPLIT.scale) setSplitScale(sideOpenScale(meta), true);
   else setSplitScale(sideBoundedScale(meta, SPLIT.scale), false);
   sizeSidePages();
@@ -52059,17 +52066,9 @@ function sizeSidePages() {
   for (const box of findAll($('#split-body'), '.sp-pg', HTMLElement))
     box.style.width = pageWidth(Number(box.dataset.ptw) || 612, SPLIT.scale) + 'px';
 }
-// The pane's width changed: a fitted scale is fitted again, a chosen one held within the new bounds; the top stays at
-// the page and place it was at.
-function refitSidePages() {
-  const meta = SPLIT.meta;
-  if (!meta || !findMaybe($('#split-body'), '.sp-pg', HTMLElement)) return;
-  const spot = readPageSpot(),
-    scale = SPLIT.fit ? sideOpenScale(meta) : sideBoundedScale(meta, SPLIT.scale);
-  if (scale === SPLIT.scale) return;
-  setSplitScale(scale, SPLIT.fit);
-  sizeSidePages();
-  placePageSpot(spot);
+// The pane's width changed, or the pane shows again: its pages, when any are drawn, stand at spot in the new width.
+function refitSidePages(spot) {
+  if (SPLIT.meta && findMaybe($('#split-body'), '.sp-pg', HTMLElement)) standSidePages(SPLIT.meta, spot);
 }
 // Zooms the pane's pages by `steps` zoom steps (ZOOM_STEP each; negative zooms out), keeping the page and place at the
 // top; the scale is a chosen one from then on.
@@ -52573,10 +52572,12 @@ let BOOTED = false;
 let SWAPPING = false;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
 // it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
-// a redraw or a close would take that for the person's spot).
+// a redraw or a close would take that for the person's spot). Behind the changes view nothing in the pane can be
+// measured, and the spot is the one it had as it was covered.
 function currentSideSpot() {
   if (!SPLIT.doc) return null;
   const body = $('#split-body');
+  if (!body.getClientRects().length) return sideSpot(SPLIT.doc);
   if (drawnFromSource(SPLIT.doc)) return body.querySelector('.sp-md') ? readLineSpot() : null;
   return SPLIT.meta && body.querySelector('.sp-pg') ? readPageSpot() : null;
 }
@@ -52847,18 +52848,15 @@ function shownSideDoc() {
 function standSplitPanes() {
   if (multiDoc()) applyOrientation();
 }
-// The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
-// reflowed already, goes back to the line it was at.
+// The pane's width changed, or the changes view uncovered it, maybe with a drawing made meanwhile: a PDF document's pages
+// fit again; a document drawn from its source, which reflowed already, goes back to its line. Either stands at the kept
+// spot, which every scroll keeps.
 function sideResized() {
   if (!SPLIT.open || !SPLIT.doc) return;
   fitSplitHead();
-  if (!drawnFromSource(SPLIT.doc)) {
-    refitSidePages();
-    drawSidePage();
-    return;
-  }
   const spot = sideSpot(SPLIT.doc);
-  if (spot && typeof spot.line === 'number') placeLineSpot(spot);
+  if (!drawnFromSource(SPLIT.doc)) refitSidePages(spot && typeof spot.page === 'number' ? spot : null);
+  else if (spot && typeof spot.line === 'number') placeLineSpot(spot);
 }
 // The pane scrolled: its page indicator and its kept spot follow.
 function sideScrolled() {
@@ -53196,12 +53194,13 @@ function listenToSplit() {
   });
   launch.observe($('#grip'));
   launch.observe($('#pdf-center'));
+  // Closed or behind the changes view the pane has no width. Showing it again is a change even at the width it had.
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;
-    if (!now || now === width) return;
+    if (now === width) return;
     width = now;
-    sideResized();
+    if (now) sideResized();
   }).observe($('#split-body'));
 }
 

@@ -68,10 +68,12 @@ let BOOTED = false;
 let SWAPPING = false;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
 // it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
-// a redraw or a close would take that for the person's spot).
+// a redraw or a close would take that for the person's spot). Behind the changes view nothing in the pane can be
+// measured, and the spot is the one it had as it was covered.
 function currentSideSpot(): SideSpot | null {
   if (!SPLIT.doc) return null;
   const body = $('#split-body');
+  if (!body.getClientRects().length) return sideSpot(SPLIT.doc);
   if (drawnFromSource(SPLIT.doc)) return body.querySelector('.sp-md') ? readLineSpot() : null;
   return SPLIT.meta && body.querySelector('.sp-pg') ? readPageSpot() : null;
 }
@@ -342,18 +344,15 @@ function shownSideDoc() {
 function standSplitPanes() {
   if (multiDoc()) applyOrientation();
 }
-// The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
-// reflowed already, goes back to the line it was at.
+// The pane's width changed, or the changes view uncovered it, maybe with a drawing made meanwhile: a PDF document's pages
+// fit again; a document drawn from its source, which reflowed already, goes back to its line. Either stands at the kept
+// spot, which every scroll keeps.
 function sideResized() {
   if (!SPLIT.open || !SPLIT.doc) return;
   fitSplitHead();
-  if (!drawnFromSource(SPLIT.doc)) {
-    refitSidePages();
-    drawSidePage();
-    return;
-  }
   const spot = sideSpot(SPLIT.doc);
-  if (spot && typeof spot.line === 'number') placeLineSpot(spot);
+  if (!drawnFromSource(SPLIT.doc)) refitSidePages(spot && typeof spot.page === 'number' ? spot : null);
+  else if (spot && typeof spot.line === 'number') placeLineSpot(spot);
 }
 // The pane scrolled: its page indicator and its kept spot follow.
 function sideScrolled() {

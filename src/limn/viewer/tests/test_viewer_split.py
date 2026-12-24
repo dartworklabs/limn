@@ -967,6 +967,62 @@ class Redraw(SplitBase):
         settle(page)
         self.assertEqual(page.inner_text("#split-page"), "2 / 2", "the notice in between sent the pane to page 1")
 
+    def show_changes(self, page):
+        """Open the changes view over the two panes."""
+        page.click("#view-revisions")
+        page.wait_for_function("document.body.classList.contains('revision-open')")
+
+    def test_pages_redrawn_behind_the_changes_view_come_back_as_they_stood(self):
+        """The changes view covers the pane, which has no width then. A build drawn meanwhile stands at the pane's scale
+        and page once the manuscript is back."""
+        page = self.view()
+        self.open_split(page, "rv")
+        page.click("#split-zoom-in")
+        self.side_scroll(page, 100000)
+        width = box(page, "#split-body .sp-pg")["width"]
+        self.show_changes(page)
+        helpers_figure.viewer_build(self.docs["rv"], helpers_figure.BUILD2)
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(
+            "[...document.querySelectorAll('#split-body .sp-pg img')].every(i => i.src.includes(%s))"
+            % json.dumps(helpers_figure.BUILD2)
+        )
+        page.click("#view-manuscript")
+        settle(page)
+        self.assertAlmostEqual(box(page, "#split-body .sp-pg")["width"], width, delta=1)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+
+    def test_a_document_first_read_behind_the_changes_view_is_fitted_when_it_shows(self):
+        """The changes view opens while the pane still reads its first document: its pages fit the pane once they show."""
+        page = self.view()
+        self.open_split(page, "rv")
+        width = box(page, "#split-body .sp-pg")["width"]
+        self.choose(page, "nt")
+        held = self.hold(page, "/api/meta", "rv")
+        page.select_option("#split-doc", "rv")
+        self.wait_held(page, held)
+        self.show_changes(page)
+        self.release(held)
+        page.wait_for_selector("#split-body .sp-pg", state="attached")
+        page.click("#view-manuscript")
+        settle(page)
+        self.assertAlmostEqual(box(page, "#split-body .sp-pg")["width"], width, delta=1)
+
+    def test_a_source_redrawn_behind_the_changes_view_keeps_its_line(self):
+        """The line read before the changes view stays the pane's spot, for a reload from there too."""
+        page = self.view()
+        self.open_split(page, "nt")
+        self.side_scroll(page, 1200)
+        line = page.evaluate("readLineSpot().line")
+        self.assertGreater(line, 1)
+        self.show_changes(page)
+        self.touch_note("고친 서론")
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'")
+        page.reload()
+        self.wait_drawn(page)
+        self.assertEqual(page.evaluate("readLineSpot().line"), line)
+
     def test_a_failed_read_is_tried_again(self):
         page = self.view()
         held = self.hold(page, "/api/source", "nt", answer=lambda route: route.abort())

@@ -45,7 +45,7 @@ function sideBoundedScale(meta: Meta, scale: number) {
     bounds = widthBounds(sideRoom(), widest * POINT_PX);
   return Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest;
 }
-// Draws meta's pages of document doc in the pane, at the fitted scale, and puts the pane's top at spot (or the top).
+// Draws meta's pages of document doc in the pane, at its scale, and puts the pane's top at spot (or the top).
 function drawSidePages(meta: Meta, doc: string, spot: { page: number; frac: number } | null) {
   const column = document.createElement('div');
   column.className = 'sp-pages';
@@ -65,6 +65,13 @@ function drawSidePages(meta: Meta, doc: string, spot: { page: number; frac: numb
     column.appendChild(box);
   });
   $('#split-body').replaceChildren(column);
+  standSidePages(meta, spot);
+}
+/** Fit the scale to the pane's width, or hold a chosen one within the new bounds, give the pages their widths and put the
+ * pane's top at spot (or the top). Behind the changes view the pane has no width to fit to: its scale and pages wait for
+ * the pane to show again (sideResized). */
+function standSidePages(meta: Meta, spot: { page: number; frac: number } | null) {
+  if (!sideRoom()) return;
   if (SPLIT.fit || !SPLIT.scale) setSplitScale(sideOpenScale(meta), true);
   else setSplitScale(sideBoundedScale(meta, SPLIT.scale), false);
   sizeSidePages();
@@ -76,17 +83,9 @@ function sizeSidePages() {
   for (const box of findAll($('#split-body'), '.sp-pg', HTMLElement))
     box.style.width = pageWidth(Number(box.dataset.ptw) || 612, SPLIT.scale) + 'px';
 }
-// The pane's width changed: a fitted scale is fitted again, a chosen one held within the new bounds; the top stays at
-// the page and place it was at.
-function refitSidePages() {
-  const meta = SPLIT.meta;
-  if (!meta || !findMaybe($('#split-body'), '.sp-pg', HTMLElement)) return;
-  const spot = readPageSpot(),
-    scale = SPLIT.fit ? sideOpenScale(meta) : sideBoundedScale(meta, SPLIT.scale);
-  if (scale === SPLIT.scale) return;
-  setSplitScale(scale, SPLIT.fit);
-  sizeSidePages();
-  placePageSpot(spot);
+// The pane's width changed, or the pane shows again: its pages, when any are drawn, stand at spot in the new width.
+function refitSidePages(spot: { page: number; frac: number } | null) {
+  if (SPLIT.meta && findMaybe($('#split-body'), '.sp-pg', HTMLElement)) standSidePages(SPLIT.meta, spot);
 }
 // Zooms the pane's pages by `steps` zoom steps (ZOOM_STEP each; negative zooms out), keeping the page and place at the
 // top; the scale is a chosen one from then on.
