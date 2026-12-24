@@ -902,7 +902,7 @@ class FrontendMobileStructure(unittest.TestCase):
         for ev in ("pointermove", "pointerup", "pointercancel"):
             self.assertIn("window.addEventListener('%s'" % ev, HTML)
         self.assertIn(sq("if(mouse||SELMODE)"), SCRIPT_SQ)  # mouse still drags like before, regardless of mode
-        self.assertIn(sq("if(!event.isPrimary){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
+        self.assertIn(sq("if(!leads){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
         self.assertNotIn(
             sq("window.addEventListener('mouseup',event=>{if(!DRAG)"), SCRIPT_SQ
         )  # no old mouse-only path remains
@@ -1081,7 +1081,7 @@ class FrontendVectorLogic(unittest.TestCase):
                 r"""
             function $(sel){return {hidden:false};}
             function withDocQuery(u){return u;}
-            function scheduleVectorDraw(){}
+            function drawOpenedDocument(){}
             function pageMarks(){return {draw(){}};}
             const translationSources=[];
             function pageSelection(){return {syncSelectionTranslation(){
