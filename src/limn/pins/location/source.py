@@ -34,9 +34,9 @@ from limn.pins.location.mapping import (
     text_candidate_lines,
     without_text_above,
 )
-from limn.pins.location.rotation_values import Angle, PageFrame, Rect, TurnedPage
+from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
-from limn.platform.pdf import page_report
+from limn.platform.pdf import page_report, special_pages
 from limn.platform.tool_route import run_text_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
@@ -165,37 +165,18 @@ def rendered_turn(geometry: PageGeometry | None, page: int, size: tuple[float, f
     return replace(turn, paper=replace(turn.paper, width=width, height=height))
 
 
-# Page information follows arbitrary PDF metadata. Later, real page records override earlier namesakes.
-_PAGE_ROTATION = re.compile(rb"^Page +([0-9]{1,10}) rot:[ \t]+(-?\d+)[ \t]*\r?$", re.MULTILINE)
-_MEDIA_BOX = re.compile(rb"^Page +([0-9]{1,10}) MediaBox:[ \t]+([^\r\n]+)", re.MULTILINE)
-_CROP_BOX = re.compile(rb"^Page +([0-9]{1,10}) CropBox:[ \t]+([^\r\n]+)", re.MULTILINE)
-_ANGLES: Mapping[bytes | None, Angle] = {b"90": 90, b"180": 180, b"270": 270}
-
-
 def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
-    """Only turned pages, and pages whose CropBox leaves a part of the paper out, need geometry. The displayed page is
-    the CropBox. For /Rotate 90 resolve the landscape body on its first use."""
-    angles = {int(row[1]): row[2] for row in _PAGE_ROTATION.finditer(report)}
-    crops = {int(row[1]): row[2] for row in _CROP_BOX.finditer(report)}
+    """Only turned pages, and pages whose CropBox leaves a part of the paper out, need geometry (special_pages). For
+    /Rotate 90 resolve the landscape body on its first use."""
     papers: dict[int, TurnedPage] = {}
-    for row in _MEDIA_BOX.finditer(report):
-        page = int(row[1])
-        angle = _ANGLES.get(angles.get(page), 0)
-        crop = crops.get(page, row[2])
-        if angle == 0 and crop == row[2]:
-            continue
-        try:
-            x0, y0, x1, y1 = map(float, row[2].split())
-            left, bottom, right, top = map(float, crop.split())
-        except ValueError:
-            continue
-        width, height = right - left, top - bottom
-        if isfinite(width) and isfinite(height) and width > 0 and height > 0:
-            # SyncTeX measures from the paper's top left corner, on a turned page as on an upright one, and so from
-            # outside the displayed page by what is cut off there. MediaBox does not give TeX's shipout height.
-            west, north, east, south = left - x0, y1 - top, x1 - right, bottom - y0
-            cut = {0: (west, north), 90: (south, west), 180: (east, south), 270: (north, east)}[angle]
-            papers[page] = TurnedPage(PageFrame(width, height, angle, -west, -north), cut=cut)
+    for page, boxes in special_pages(report).items():
+        x0, y0, x1, y1 = boxes.paper
+        left, bottom, right, top = boxes.shown
+        # SyncTeX measures from the paper's top left corner, on a turned page as on an upright one, and so from outside
+        # the displayed page by what is cut off there. MediaBox does not give TeX's shipout height.
+        west, north, east, south = left - x0, y1 - top, x1 - right, bottom - y0
+        cut = {0: (west, north), 90: (south, west), 180: (east, south), 270: (north, east)}[boxes.turn]
+        papers[page] = TurnedPage(PageFrame(right - left, top - bottom, boxes.turn, -west, -north), cut=cut)
     if not papers:
         return None
 

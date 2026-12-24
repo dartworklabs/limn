@@ -47,7 +47,7 @@ from limn.builds.artifacts import (
 from limn.platform import synctex
 from limn.platform.files import atomic_write, in_folder, state_in_source
 from limn.platform.git import run_git
-from limn.platform.pdf import page_report
+from limn.platform.pdf import page_report, special_pages
 from limn.platform.process import end_group
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
@@ -1149,10 +1149,11 @@ def _last_line(err: bytes) -> str:
     return lines[-1].strip()[:200] if lines else ""
 
 
-def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | None = None) -> int | str:
-    """The number of pages pdfinfo reads in pdf, or why there is none (a detail for PagesNotRendered render)."""
+def count_pages(pdf: Path, timeout: float) -> tuple[int, bytes] | str:
+    """The number of pages pdfinfo reads in pdf, with its report (page_report), or why there is none (a detail for
+    PagesNotRendered render)."""
     try:
-        r = run_tool(["pdfinfo", str(pdf)], timeout) if on_report is None else page_report(pdf, timeout)
+        r = page_report(pdf, timeout)
     except FileNotFoundError:
         return "pdfinfo not found"
     except subprocess.TimeoutExpired:
@@ -1162,21 +1163,22 @@ def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | N
     m = re.search(rb"^Pages:\s+(\d+)\s*$", r.stdout, re.MULTILINE)
     if m is None:
         return "pdfinfo gave no page count"
-    if on_report is not None:
-        on_report(r.stdout)
-    return int(m.group(1)) or "the PDF has no pages"
+    n = int(m.group(1))
+    return (n, r.stdout) if n else "the PDF has no pages"
 
 
-def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float) -> str | None:
+def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float, cropped: bool = False) -> str | None:
     """Draw page `page` of pdf at dpi with its own pdftoppm (a PPM on stdout) and write it to dest as a PNG
-    (limn.builds.png). The page is its CropBox, which is what the viewer's pdf.js shows. None when the page is written;
-    otherwise why not (the page, and pdftoppm's last message)."""
+    (limn.builds.png): its whole paper, or its CropBox when it is cropped (limn.platform.pdf.PageBoxes) - what the
+    viewer's pdf.js shows. None when the page is written; otherwise why not (the page, and pdftoppm's last message)."""
     left = deadline - time.monotonic()
     if left <= 0:
         return "page %d: no time left" % page
     try:
-        only = ["-f", str(page), "-l", str(page), "-singlefile"]
-        r = run_tool(["pdftoppm", "-r", str(dpi), *only, "-cropbox", str(pdf)], left)
+        part = ["-cropbox"] if cropped else []
+        r = run_tool(
+            ["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", *part, str(pdf)], left
+        )
     except FileNotFoundError:
         return "pdftoppm not found"
     except subprocess.TimeoutExpired:
@@ -1207,11 +1209,16 @@ def draw_pages(
 
     on_drawn, when given, hears the count: PagesDrawn(0, n) once pdfinfo has counted n pages, then one more for each
     page written, in the order pages finish. The calls are serialized, so the counts it hears only grow; a PDF without
-    a page count gets none, and a failed page stops them short of n."""
+    a page count gets none, and a failed page stops them short of n. on_report, when given, gets the pdfinfo report the
+    pages were counted in (page_report)."""
     deadline = time.monotonic() + RENDER_TIMEOUT_S
-    n = page_count(pdf, max(0.001, deadline - time.monotonic()), on_report)
-    if isinstance(n, str):
-        return n
+    counted = count_pages(pdf, max(0.001, deadline - time.monotonic()))
+    if isinstance(counted, str):
+        return counted
+    n, report = counted
+    if on_report is not None:
+        on_report(report)
+    cropped = {page for page, boxes in special_pages(report).items() if boxes.cropped}
     width = len(str(n))
     stop = threading.Event()
     counting = threading.Lock()
@@ -1224,7 +1231,8 @@ def draw_pages(
         nonlocal drawn
         if stop.is_set():
             return None
-        why = draw_page(pdf, page, dpi, folder / ("page-%0*d.png" % (width, page)), deadline)
+        dest = folder / ("page-%0*d.png" % (width, page))
+        why = draw_page(pdf, page, dpi, dest, deadline, page in cropped)
         if why is not None:
             stop.set()
             return why
@@ -1428,7 +1436,7 @@ def render_pdf_doc(D: BuildDoc, cfg: BuildConfig) -> BuildOk | BuildFailed | Bui
         nonlocal snapshot
         snapshot = _PdfSnapshot(source_parse.bind_registration(build.registration(D), value.src_hash), value.signature)
 
-    newdir = render_pages(D, D.main, [], cfg.dpi, on_snapshot=captured)
+    newdir = render_pages(D, D.main, [], cfg.dpi, on_snapshot=captured, remember_geometry=cfg.remember_geometry)
     src_hash = None if snapshot is None else snapshot.src_hash
     if snapshot is not None:
         sig = snapshot.signature

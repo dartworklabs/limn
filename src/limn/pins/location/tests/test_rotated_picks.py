@@ -117,6 +117,22 @@ class CroppedViewOnlyPicks(Base):
         self.assert_quotes("Bravo", dict(page=1, x0=0, x1=30, y0=244, y1=245))
 
     @needs_tex("pdfinfo", "pdftoppm", "pdftotext")
+    def test_a_crop_with_no_area_shows_the_whole_paper(self):
+        """pdf.js shows the MediaBox when no part of the paper lies in the CropBox: beside the paper, touching its edge
+        or without a width or a height. The page keeps its own size, its turn and its text."""
+        places = {word: (x, 500 - y, x + 36) for x, y, word in WORDS}
+        for crop in ("500 600 700 900", "400 0 600 500", "100 100 100 400", "40 200 380 200"):
+            for turn, size, height in (("", (400, 500), None), (" /Rotate 90", (500, 400), 500)):
+                shown = self.draw(PAPER + f" /CropBox [{crop}]" + turn)
+                with self.subTest(crop + turn, measured="page"):
+                    self.assertAlmostEqual(shown["pt_w"], size[0], delta=0.5)
+                    self.assertAlmostEqual(shown["pt_h"], size[1], delta=0.5)
+                for word, place in places.items():
+                    for thin in (False, True):
+                        with self.subTest(crop + turn, word=word, thin=thin):
+                            self.assert_quotes(word, drag_over(*place, thin=thin, height=height))
+
+    @needs_tex("pdfinfo", "pdftoppm", "pdftotext")
     def test_a_poppler_whose_pdftotext_knows_no_crop_box_reads_the_same_words(self):
         """pdftotext takes -cropbox since Poppler 21.03. An older one prints nothing for it and exits 99, and a thin
         drag must quote its word there too, on an ordinary page and on a cropped one."""

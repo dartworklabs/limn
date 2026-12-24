@@ -663,7 +663,9 @@ def render_figure_doc(
             companions.append(stage / built_source.SOURCE_NAME)
         moved = None if head is None else superseded_run(D, head)
         if moved is None:
-            newdir = engine.render_pages(D, stage / D.pdf_name, companions, cfg.dpi)
+            newdir = engine.render_pages(
+                D, stage / D.pdf_name, companions, cfg.dpi, remember_geometry=cfg.remember_geometry
+            )
     except OSError as e:
         newdir = PagesNotRendered("pdf_copy", str(e))
     finally:
