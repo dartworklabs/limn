@@ -14,6 +14,14 @@ interface ParagraphStep {
   was: Paragraph | null;
   now: Paragraph | null;
 }
+/** Paragraphs of one side that are one paragraph of the other - one that was split, or several that were joined: the
+ * steps `from` to `to` of a place, `to` included, and each side's paragraphs among them, in order. */
+interface Regrouping {
+  from: number;
+  to: number;
+  was: Paragraph[];
+  now: Paragraph[];
+}
 /** What the patch of one document says: the places that changed, each with the unchanged paragraphs git put around it,
  * what git says of the file itself, and the sentences that came with the patch (that it was cut, that there is none). */
 interface ParagraphPatch {
@@ -99,6 +107,67 @@ function runSteps(removed: Paragraph[], added: Paragraph[]): ParagraphStep[] {
   }
   return steps;
 }
+/** How often each word and mark stands in a text. */
+function countedWords(text: string) {
+  const counts = new Map<string, number>();
+  for (const word of wordsOfText(text)) counts.set(word, (counts.get(word) || 0) + 1);
+  return counts;
+}
+/** Take from `left` the words of `text` when more than half of them are there. Whether it did. */
+function takeWords(left: Map<string, number>, text: string) {
+  const words = countedWords(text);
+  let all = 0,
+    found = 0;
+  for (const [word, count] of words) {
+    all += count;
+    found += Math.min(count, left.get(word) || 0);
+  }
+  if (found * 2 <= all) return false;
+  for (const [word, count] of words) left.set(word, Math.max(0, (left.get(word) || 0) - count));
+  return true;
+}
+/** The paragraphs of a place that were split or joined. A paragraph pairs with the one most like it (pairParagraphs), and
+ * the rest of a split one stands beside that pair as an added paragraph. It is a part when more than half of its words are
+ * ones the old text had and its rewriting has not; and the same with the sides changed for paragraphs that were joined.
+ * Empty paragraphs between the parts are among them. */
+function regroupedSteps(steps: ParagraphStep[]): Regrouping[] {
+  const out: Regrouping[] = [];
+  let floor = 0;
+  steps.forEach((step, at) => {
+    if (!step.was || !step.now || isUnchanged(step) || at < floor) return;
+    for (const [whole, part, one, other] of [
+      [step.was, step.now, 'now', 'was'],
+      [step.now, step.was, 'was', 'now'],
+    ] as const) {
+      const left = countedWords(whole.text);
+      for (const [word, count] of countedWords(part.text)) left.set(word, (left.get(word) || 0) - count);
+      const reach = (direction: 1 | -1) => {
+        let end = at;
+        for (let next = at + direction; next >= floor && next < steps.length; next += direction) {
+          const beside = steps[next][one];
+          if (!beside || steps[next][other]) break;
+          if (isEmptyParagraph(beside)) continue;
+          if (!takeWords(left, beside.text)) break;
+          end = next;
+        }
+        return end;
+      };
+      const from = reach(-1),
+        to = reach(1);
+      if (from === to) continue;
+      const among = steps.slice(from, to + 1);
+      out.push({
+        from,
+        to,
+        was: among.flatMap((each) => each.was || []),
+        now: among.flatMap((each) => each.now || []),
+      });
+      floor = to + 1;
+      return;
+    }
+  });
+  return out;
+}
 /** Read a document's patch. One the server cut ends inside a place: what is there of it is kept. A line outside the
  * places and git's own head is a sentence about the patch. */
 function readParagraphPatch(patch: string): ParagraphPatch {
@@ -151,5 +220,5 @@ function readParagraphPatch(patch: string): ParagraphPatch {
     notes,
   };
 }
-export { isEmptyParagraph, isUnchanged, pairParagraphs, readParagraphPatch };
-export type { Paragraph, ParagraphPatch, ParagraphStep };
+export { isEmptyParagraph, isUnchanged, pairParagraphs, readParagraphPatch, regroupedSteps };
+export type { Paragraph, ParagraphPatch, ParagraphStep, Regrouping };

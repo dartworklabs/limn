@@ -235,6 +235,7 @@ body.lay-narrow #revision-view[data-format=source] #revision-source{flex:none;ov
 .pd-place{display:grid;gap:var(--space-3);max-width:46rem;margin-inline:auto}
 .pd-place+.pd-place{margin-top:var(--space-5);padding-top:var(--space-5);border-top:1px solid var(--border)}
 .pd .review-change-pair{margin:0;padding:0;border:0;font-size:inherit;line-height:inherit}
+.pd-side{display:grid;gap:var(--space-2);align-content:start}
 .pd-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
 .pd-head button{margin:calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) auto}
 .pd-none,.pd-empty,.pd-same,.pd-at{color:var(--muted-foreground)}
@@ -251,5 +252,5 @@ body.lay-narrow #revision-view[data-format=source] #revision-source{flex:none;ov
 @container paragraphs (width >= 800px){
   .pd-place,.pd-note{max-width:calc(2 * 46rem)}
   .pd-place .review-change-pair{grid-template-columns:1fr 1fr}
-  .pd-place .review-change-after:first-child{grid-column:2}
+  .pd-place .review-change-pair>.review-change-after:first-child{grid-column:2}
 }

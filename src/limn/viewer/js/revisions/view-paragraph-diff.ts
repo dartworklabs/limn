@@ -6,8 +6,8 @@ import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { formatMebibytes } from '../markdown/view-source.ts';
 import { changedWords, markedDiffLine } from './view-source-diff.ts';
-import { isEmptyParagraph, isUnchanged, readParagraphPatch } from './rules-paragraph-diff.ts';
-import type { Paragraph, ParagraphPatch, ParagraphStep } from './rules-paragraph-diff.ts';
+import { isEmptyParagraph, isUnchanged, readParagraphPatch, regroupedSteps } from './rules-paragraph-diff.ts';
+import type { Paragraph, ParagraphPatch, ParagraphStep, Regrouping } from './rules-paragraph-diff.ts';
 
 /** comparison steps one patch may spend on its words: these paragraphs are long and few, unlike a source file's lines */
 const WORD_STEPS = 8e6;
@@ -54,26 +54,59 @@ function shownNeighbours(steps: ParagraphStep[], pin: ParagraphDrawing['pin']): 
   }
   return shown;
 }
+/** The label of one version's paragraph, by its number there. */
+function versionLabel(isNew: boolean, paragraph: Paragraph): string {
+  return translate(isNew ? '이후 버전' : '이전 버전') + ' · ' + translateTemplate('문단 {n}', { n: paragraph.n });
+}
+/** The way from a paragraph of the version on the pages to its place there; '' when there is none. */
+function wayToPlace(paragraph: Paragraph, drawing: ParagraphDrawing): Html | '' {
+  return drawing.reachable && !isEmptyParagraph(paragraph)
+    ? html`<button class="btn-ghost btn-sm" data-act="paragraph-place" data-n="${paragraph.n}" data-tip="${translate('지금 원고에서 이 문단이 있는 자리로 갑니다')}">${translate('원고에서 보기')}</button>`
+    : '';
+}
+/** A paragraph that was split, or paragraphs that were joined: everything it was, then everything it is now, their words
+ * compared as one text. */
+function drawRegrouping({ was, now }: Regrouping, drawing: ParagraphDrawing, budget: { left: number }): Html {
+  const marks = changedWords(
+      ['@@ ', ...was.map(({ text }) => '-' + text), ...now.map(({ text }) => '+' + text)],
+      budget,
+    ),
+    side = (isNew: boolean, paragraphs: Paragraph[], first: number) =>
+      html`<div class="pd-side">${paragraphs.map((paragraph, index) =>
+        isEmptyParagraph(paragraph)
+          ? emptyRun(isNew, [paragraph])
+          : changedSide(
+              isNew,
+              versionLabel(isNew, paragraph),
+              paragraph,
+              markedDiffLine(paragraph.text, marks.get(first + index)),
+              isNew ? wayToPlace(paragraph, drawing) : '',
+            ),
+      )}</div>`;
+  return html`<div class="review-change-pair">${side(false, was, 1)}${side(true, now, 1 + was.length)}</div>`;
+}
 /** One place that changed, in reading order. */
 function drawPlace(steps: ParagraphStep[], drawing: ParagraphDrawing, budget: { left: number }): Html {
   const parts: Html[] = [],
-    shown = drawing.neighbours ? shownNeighbours(steps, drawing.pin) : new Set<ParagraphStep>();
+    shown = drawing.neighbours ? shownNeighbours(steps, drawing.pin) : new Set<ParagraphStep>(),
+    regroupings = new Map(regroupedSteps(steps).map((regrouping) => [regrouping.from, regrouping]));
   for (let at = 0; at < steps.length; at++) {
+    const regrouping = regroupings.get(at);
+    if (regrouping) {
+      parts.push(drawRegrouping(regrouping, drawing, budget));
+      at = regrouping.to;
+      continue;
+    }
     const { was, now } = steps[at];
     if (isUnchanged(steps[at])) {
       if (now && shown.has(steps[at])) parts.push(neighbour(now));
       continue;
     }
-    const way =
-      drawing.reachable && now && !isEmptyParagraph(now)
-        ? html`<button class="btn-ghost btn-sm" data-act="paragraph-place" data-n="${now.n}" data-tip="${translate('지금 원고에서 이 문단이 있는 자리로 갑니다')}">${translate('원고에서 보기')}</button>`
-        : '';
+    const way = now ? wayToPlace(now, drawing) : '';
     if (was && now) {
-      const marks = changedWords(['@@ ', '-' + was.text, '+' + now.text], budget),
-        label = (version: string, number: number) =>
-          translate(version) + ' · ' + translateTemplate('문단 {n}', { n: number });
+      const marks = changedWords(['@@ ', '-' + was.text, '+' + now.text], budget);
       parts.push(
-        html`<div class="review-change-pair">${changedSide(false, label('이전 버전', was.n), was, markedDiffLine(was.text, marks.get(1)))}${changedSide(true, label('이후 버전', now.n), now, markedDiffLine(now.text, marks.get(2)), way)}</div>`,
+        html`<div class="review-change-pair">${changedSide(false, versionLabel(false, was), was, markedDiffLine(was.text, marks.get(1)))}${changedSide(true, versionLabel(true, now), now, markedDiffLine(now.text, marks.get(2)), way)}</div>`,
       );
       continue;
     }

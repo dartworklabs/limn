@@ -4,6 +4,7 @@ import {
   isUnchanged,
   pairParagraphs,
   readParagraphPatch,
+  regroupedSteps,
 } from '../../src/limn/viewer/js/revisions/rules-paragraph-diff.ts';
 
 /** Numbers from 0 to 1 that are the same on every run (mulberry32). */
@@ -96,6 +97,42 @@ test('a long run of changed paragraphs pairs by its order alone, not by weighing
   assert.deepEqual(rewritten(300), []); // one more was added than taken out, so the order tells no pair
   const same = (word) => numbered(Array.from({ length: 300 }, (_, index) => word + index));
   assert.equal(pairParagraphs(same('옛'), same('새')).length, 300);
+});
+
+/** The regroupings of one run of changed paragraphs in short: the first and last step and the numbers of each side. */
+const regrouped = (removed, added) => {
+  const lines = [...removed.map((text) => '-' + text), ...added.map((text) => '+' + text)],
+    [steps] = readParagraphPatch(HEAD + ['@@ -4 +4 @@', ...lines, ''].join('\n')).places;
+  return regroupedSteps(steps).map(({ from, to, was, now }) => [
+    [from, to],
+    was.map((paragraph) => paragraph.n),
+    now.map((paragraph) => paragraph.n),
+  ]);
+};
+const AIM = '이 연구의 목적은 두 가지에 초점을 맞추는 것이다.',
+  CLAIM = '그래서 가설 세 개를 세우고 기업 자료로 하나씩 검증하며 남은 한계도 함께 적는다.';
+
+test('a paragraph that was split is one change with its parts, whichever part keeps most of it', () => {
+  const aim = '이 연구의 목적은 두 가지이다.',
+    claim = '가설 세 개를 세우고 기업 자료로 하나씩 검증하며 남은 한계도 함께 적는다.';
+  assert.deepEqual(regrouped([AIM + ' ' + CLAIM], [aim, claim]), [[[0, 1], [4], [4, 5]]]);
+  assert.deepEqual(regrouped([CLAIM + ' ' + AIM], [claim, aim]), [[[0, 1], [4], [4, 5]]]);
+  // the same part put in twice: the text it was is there once
+  assert.deepEqual(regrouped([CLAIM + ' ' + AIM], [CLAIM, aim, aim]), [[[0, 1], [4], [4, 5]]]);
+  // an empty paragraph between the parts is among them, and one behind them is not
+  assert.deepEqual(regrouped([AIM + ' ' + CLAIM], [aim, '', claim, '']), [[[0, 2], [4], [4, 5, 6]]]);
+});
+
+test('paragraphs that were joined are one change with the paragraph they became', () => {
+  assert.deepEqual(regrouped([AIM, CLAIM], [AIM + ' ' + CLAIM.replace('그래서 ', '')]), [[[0, 1], [4, 5], [4]]]);
+});
+
+test('a paragraph put in beside a rewritten one is no part of it unless most of its words came from there', () => {
+  const rewritten = CLAIM.replace('하나씩 검증하며', '확인하며');
+  assert.deepEqual(regrouped([CLAIM], [rewritten, '자료를 하나씩 모은 방법은 부록에 따로 적었다.']), []);
+  // one that repeats what the rewriting still says
+  assert.deepEqual(regrouped([CLAIM], [rewritten, '가설 세 개를 세우고 기업 자료로 검증한 까닭을 적는다.']), []);
+  assert.deepEqual(regrouped([CLAIM], [rewritten]), []);
 });
 
 test('what git says of the file, and the sentences after a patch that was cut, are read apart from its paragraphs', () => {

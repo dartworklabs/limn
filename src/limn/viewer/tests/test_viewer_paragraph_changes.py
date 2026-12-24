@@ -171,6 +171,37 @@ class ParagraphChanges(BrowserBase):
                 self.comfortable(page)
                 page.context.close()
 
+    def test_a_paragraph_that_was_split_reads_as_one_change(self):
+        """A paragraph shortened to its first sentence, the rest of it in a paragraph of its own: what it was, then its two
+        parts, with only the words that went and came marked, one under the other on a phone; on a wide screen the parts
+        stand together beside what they were."""
+        aim, claims = "연구의 목적은 두 가지이다.", "가설 세 개를 세우고 기업 자료로 하나씩 검증하며 한계도 적는다."
+        self.word.write_bytes(docx(*EDITED[:-1], "연구의 목적은 두 가지이다. 그래서 " + claims))
+        self.commit("Say the aim")
+        self.word.write_bytes(docx(*EDITED[:-1], aim, claims))
+        self.c["split"] = self.commit("Split the aim")
+        for screen, wide in (("phone 390x844", False), ("desktop 1440x900", True)):
+            with self.subTest(screen=screen):
+                page = self.changes("split", screen=screen)
+                if wide:
+                    page.evaluate("setSide(false)")
+                    settle(page)
+                pair = page.locator("#revision-diff .review-change-pair")
+                self.assertEqual(pair.count(), 1)
+                heads = ["이전 버전 · 문단 9", "이후 버전 · 문단 9", "이후 버전 · 문단 10"]
+                self.assertEqual(pair.locator("strong").all_inner_texts(), heads)
+                self.assertEqual(pair.locator("mark").all_text_contents(), ["그래서 "])
+                old, *parts = (pair.locator(".pd-line").nth(at).bounding_box() for at in range(3))
+                self.assertLess(parts[0]["y"] + parts[0]["height"], parts[1]["y"] + 1)
+                self.assertEqual(parts[0]["x"], parts[1]["x"])
+                if wide:
+                    self.assertLessEqual(old["x"] + old["width"], parts[0]["x"])
+                    self.assertEqual(old["y"], parts[0]["y"])
+                else:
+                    self.assertLessEqual(old["y"] + old["height"], parts[0]["y"])
+                self.comfortable(page)
+                page.context.close()
+
     def test_unchanged_paragraphs_are_quiet_and_a_long_one_unfolds(self):
         """The paragraph before a change stands beside it in the quieter colour, its first lines only until it is pressed;
         paragraphs further away and empty ones are not there."""
