@@ -14,9 +14,9 @@ import {
 import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
-import { placeChips } from '../platform/notices.ts';
+import { noticeFocus, noticeRefocus, placeChips } from '../platform/notices.ts';
 import { invalidateVectorDraws, observeVectorPages } from './view-draw.ts';
-import { $, findAll, findMaybe } from '../platform/dom.ts';
+import { $, badgeFocus, badgeRefocus, findAll, findMaybe } from '../platform/dom.ts';
 import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, withDocQuery } from '../documents/state.ts';
 import { restoreAnchor, topAnchor } from '../layout/flow.ts';
@@ -94,9 +94,12 @@ function buildDoc() {
   pageMarkdown().drawn().shown = '';
   // A draw of the Markdown surface still on its way stops here.
   document.body.classList.remove('md-surface');
-  // A focus in the reason popover comes back with the pages (restoreReasonFocus).
+  // A focus on a page - in the reason popover, on a save's undo, on a pin's number - goes with the boxes and comes back
+  // with the new ones.
   const doc = $('#doc'),
-    focus = pageVerdicts().holdReasonFocus();
+    focus = pageVerdicts().holdReasonFocus(),
+    focusedNotice = noticeFocus(),
+    focusedBadge = badgeFocus();
   doc.replaceChildren();
   setComposeBox(null);
   const widths = drawnPoints();
@@ -120,6 +123,8 @@ function buildDoc() {
   });
   pageWidthVars();
   pageMarks().draw();
+  noticeRefocus(focusedNotice);
+  badgeRefocus(focusedBadge);
   observeVectorPages();
   drawZoom();
   pageVerdicts().restoreReasonFocus(focus);

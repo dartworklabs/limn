@@ -60,6 +60,7 @@ import {
   toggleDocMenu,
   loadDocs,
   initialDoc,
+  hashPin,
   setHash,
   drawDocTabs,
 } from './documents/view-tabs.ts';
@@ -247,6 +248,7 @@ import {
   drawSelectionPopover,
   handPopoverToComposer,
   resumePopoverNote,
+  moveSelectionPopover,
   openSelectionPopover,
   isSelectionPopoverOpen,
   SELECTION_POPOVER,
@@ -481,6 +483,7 @@ setFrameHost({
   fitBarWords,
   searchOpen: () => SEARCH.open,
   setHash,
+  addressNamesPin: () => !!hashPin(),
 });
 // The seams the page surface calls the features above it through (pdf/state-seams.ts).
 setPageMarks({ draw: marks, placeBadges: markBadgeSides });
@@ -508,7 +511,14 @@ setPageMarkdown({
 setPageChanges({ setMode: setViewMode });
 // The seams the Markdown surface calls the features above it through (markdown/state-seams.ts).
 setTextSurface({ build: buildTextView, levels: textLevels });
-setLinePick({ openPopover: openSelectionPopover, compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
+setLinePick({
+  openPopover: openSelectionPopover,
+  movePopover: moveSelectionPopover,
+  compare: bannerCompare,
+  setBusy,
+  renderComposer,
+  renderVerdictRow,
+});
 setLineMarks({ draw: marks, quoteOpen });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the

@@ -94,7 +94,17 @@ import { marksShow } from './input-hide-marks.ts';
 import { renderAssignNew } from '../composer/input-mentions.ts';
 import { parkReply, renderReplyOutcome, replyNote } from './view-reply.ts';
 import { NOTICE_DOT, NOTICE_HOST, NOTICE_KIND } from '../platform/tables.ts';
-import { $, $$, eventElement, findAll, findMaybe, focusedElement, findClosest } from '../platform/dom.ts';
+import {
+  $,
+  $$,
+  badgeFocus,
+  badgeRefocus,
+  eventElement,
+  findAll,
+  findMaybe,
+  focusedElement,
+  findClosest,
+} from '../platform/dom.ts';
 import { LAYOUT_MODE, PIN_STATE, VIEW_MODE } from '../app/rules-tables.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { isMarkdownDoc, docInfo, pdoc } from '../documents/state.ts';
@@ -679,6 +689,8 @@ function marks() {
   // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
   // pins, and would put the light out as it comes on.
   const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
+  const undo = noticeFocus(), // on a save's undo: it leaves the page with its mark, and the focus with it
+    badge = badgeFocus();
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
@@ -781,7 +793,8 @@ function marks() {
       marks();
     });
   markBadgeSides();
-  drawChips();
+  drawChips(undo);
+  badgeRefocus(badge);
   // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
   // for a pin that is gone.
   for (const { passage, page } of lit)

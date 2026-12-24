@@ -107,8 +107,10 @@ function afterLayerEntry(act: () => void) {
 function dropLeftLayer() {
   if (!BACK) popLayerEntry();
 }
-// Listen after document navigation, which reads the back entry before it is consumed.
-function watchBackLayer(closeTopLayer: () => void, setHash: (doc: string) => void) {
+// Listen after document navigation, which reads the back entry before it is consumed. A link to a pin (namesPin) followed
+// while our entry stands is no step back, though it fires popstate too: the layer stays, and the address is left for the
+// listener that reads the pin.
+function watchBackLayer(closeTopLayer: () => void, setHash: (doc: string) => void, namesPin: () => boolean) {
   for (const dialog of $$('#nav-sheet,#more,#help,#trash,#status-list,#access'))
     new MutationObserver(() => syncBackLayer(closeTopLayer)).observe(dialog, {
       attributes: true,
@@ -116,7 +118,7 @@ function watchBackLayer(closeTopLayer: () => void, setHash: (doc: string) => voi
     });
   window.addEventListener('popstate', () => {
     const ours = BACK_SKIP || (BACK && BACK.kind === 'history');
-    if (!ours) return;
+    if (!ours || (!BACK_SKIP && namesPin())) return;
     if (DOC) setHash(DOC); // the entry below may carry an older #doc= - the document on screen stays
     if (BACK_SKIP) {
       BACK_SKIP = false;

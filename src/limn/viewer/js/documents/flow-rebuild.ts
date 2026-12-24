@@ -24,7 +24,7 @@ import { drawMeta } from './view-meta.ts';
 import { pullSuffix } from './view-build-chip.ts';
 import { setBuildError, SHOWN_BUILD } from './state-build.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
-import { $, findAll, findElement } from '../platform/dom.ts';
+import { $, badgeFocus, badgeRefocus, findAll, findElement } from '../platform/dom.ts';
 import { BUILD_STATE } from '../app/rules-tables.ts';
 import { docInfo, withDocQuery } from './state.ts';
 import { drawDocTabs } from './view-tabs.ts';
@@ -109,6 +109,8 @@ async function refreshDoc(meta?: Meta) {
     listed.n_pages = snapshot.pages.length;
     drawDocTabs();
   }
+  // A pin's number that has the focus is drawn at its new place only once the pins are read again (load, below).
+  const focusedBadge = badgeFocus();
   const same = META && snapshot.pages.length === META.pages.length;
   const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
@@ -138,6 +140,7 @@ async function refreshDoc(meta?: Meta) {
   pageSurface().openVector();
   if (document.body.classList.contains('revision-open')) changesView().load();
   await documentPins().load();
+  if (visitDoc === DOC && seq === SWITCHSEQ) badgeRefocus(focusedBadge);
 }
 // On ok_errors|fail, the panel itself is opened right away: it is where a failed build is said (with the pull's line,
 // pullSuffix), and the status line's failure item (compact) and #build-err-chip (the desktop's chips, while the panel
