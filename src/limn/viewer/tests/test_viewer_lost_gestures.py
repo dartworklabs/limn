@@ -197,8 +197,30 @@ HANDLES = (
     (DESKTOP, "#grip", "$('#right').getBoundingClientRect().width", (-60, 0)),
     (DESKTOP, "#outline-grip", "$('#outline').getBoundingClientRect().width", (60, 0)),
     (DESKTOP, "#split-grip", "$('#split').getBoundingClientRect().width", (-60, 0)),
-    ({"viewport": {"width": 600, "height": 800}}, "#sheet-grip", "$('#right').getBoundingClientRect().height", (0, -60)),
+    (
+        {"viewport": {"width": 600, "height": 800}},
+        "#sheet-grip",
+        "$('#right').getBoundingClientRect().height",
+        (0, -60),
+    ),
 )
+
+
+def mouse_along(page, handle, by):
+    """What sends one mouse event: its kind, how many times `by` (px) away from the handle's middle, and the buttons held."""
+    cdp = page.context.new_cdp_session(page)
+    box = page.locator(handle).bounding_box()
+    at = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+    def mouse(kind, steps, buttons):
+        """Send the event."""
+        where = {"x": at[0] + by[0] * steps, "y": at[1] + by[1] * steps}
+        # Chromium gives a move to the handle that captured the mouse only when it names the button.
+        button = "left" if buttons or kind != "mouseMoved" else "none"
+        clicks = {} if kind == "mouseMoved" else {"clickCount": 1}
+        cdp.send("Input.dispatchMouseEvent", {"type": kind, "button": button, "buttons": buttons} | where | clicks)
+
+    return mouse
 
 
 class LostHandle(LostGesture, FiveDocsBase):
@@ -207,7 +229,7 @@ class LostHandle(LostGesture, FiveDocsBase):
     def test_a_handle_lets_go_of_a_mouse_with_its_button_up(self):
         """The release went to a menu of the system: the edge stops following at the next move, and the press after it
         goes to what is under the mouse, not to the handle."""
-        for device, handle, length, (by_x, by_y) in HANDLES:
+        for device, handle, length, by in HANDLES:
             with self.subTest(handle=handle):
                 page = self.open_viewer(device)
                 if handle == "#split-grip":
@@ -215,21 +237,7 @@ class LostHandle(LostGesture, FiveDocsBase):
                 if handle == "#sheet-grip":
                     page.evaluate("setSide(true)")
                 settle(page)
-                cdp = page.context.new_cdp_session(page)
-                box = page.locator(handle).bounding_box()
-                at_x, at_y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-
-                def mouse(kind, steps, buttons):
-                    """One mouse event `steps` moves of the handle's away from it, with `buttons` held."""
-                    where = {"x": at_x + by_x * steps, "y": at_y + by_y * steps}
-                    # Chromium gives a move to the handle that captured the mouse only when it names the button.
-                    button = "left" if buttons or kind != "mouseMoved" else "none"
-                    clicks = {} if kind == "mouseMoved" else {"clickCount": 1}
-                    cdp.send(
-                        "Input.dispatchMouseEvent",
-                        {"type": kind, "button": button, "buttons": buttons} | where | clicks,
-                    )
-
+                mouse = mouse_along(page, handle, by)
                 began = page.evaluate(length)
                 mouse("mousePressed", 0, 1)
                 mouse("mouseMoved", 1, 1)
