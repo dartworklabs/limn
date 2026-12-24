@@ -191,6 +191,7 @@ function isLinePick(value: unknown): value is LinePick {
     typeof value.n_lines === 'number' &&
     typeof value.quote === 'string' &&
     isListOf(value.overlaps, isPickOverlap) &&
+    absentOr(value.src_mtime, isNumber) &&
     hasComposerChoice(value)
   );
 }
@@ -237,6 +238,7 @@ function isPagePick(value: unknown): value is PagePick {
     absentOr(value.view_only, (only) => typeof only === 'boolean') &&
     absentOr(value.pdf, isString) &&
     absentOr(value.n_chars, isNumber) &&
+    absentOr(value.src_mtime, isNumber) &&
     absentOr(value.downhill, (downhill) => typeof downhill === 'boolean') &&
     absentOr(value.offline, (offline) => typeof offline === 'boolean') &&
     absentNullOr(value.rect, isPointBox) &&

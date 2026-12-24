@@ -572,7 +572,9 @@ class Answers(unittest.TestCase):
     def test_pick_warning_joins_its_sentences_in_order(self):
         """stale first, then weak (or else split), then building, one space apart; a region: blank, then redrawing."""
         traced = mapping.Traced("synctex", 8, 8, 0.23, 8, 9, "paragraph", [], "para", True, None)
-        picked = pick_resolve.Picked(Path("/ms/main.tex"), 1, traced, 20, "", None, "", [], "pages", True, True)
+        picked = pick_resolve.Picked(
+            Path("/ms/main.tex"), 1, traced, 20, "", None, "", [], "pages", True, True, src_mtime=1.0
+        )
         w = location_http.PICK_WARNINGS
         self.assertEqual(location_http.pick_warning(picked), " ".join([w["stale"], w["weak"] % 23.0, w["building"]]))
         split = dataclasses.replace(traced, weak=False, split=(8, 4))

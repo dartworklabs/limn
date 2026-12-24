@@ -323,6 +323,7 @@ function figureVerdictBody(selection: ComposerSelection): Record<string, unknown
         frac: selection.frac,
         quote: selection.quote,
         pdf_build: selection.pdf_build || undefined,
+        src_mtime: selection.src_mtime,
         scope: rung.level,
       },
       rung.el,

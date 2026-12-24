@@ -1220,6 +1220,54 @@ class EditingAndSuggestions(MarkdownBase):
         )
         self.assertNotIn("page", rec)
 
+    def test_the_highlight_stays_on_the_picked_text_when_the_source_changes(self):
+        """The highlight says what the note will be pinned to, and a save follows the picked text. So when lines are
+        added above, a picked block, a dragged passage and the candidate of a re-place keep their marks on their own
+        text, not on what now has their numbers; and when the picked text itself is edited no other text is marked."""
+        marked = """() => ({
+          lines: [...document.querySelectorAll('#md .md-sel')].map(e => e.textContent.trim()),
+          passage: [...(CSS.highlights.get('limn-md-choice') || [])].map(r => r.toString().replace(/\\s+/g, ' ')),
+        })"""
+        drag = """() => {
+          const first = document.querySelector('#md [data-line="3"]').firstChild;
+          const last = document.querySelector('#md [data-line="4"] strong').firstChild;
+          getSelection().setBaseAndExtent(first, 0, last, last.length);
+          first.parentElement.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+        }"""
+        pid = self.save_via_api(3, 5, scope="block", kind="md:paragraph")
+        item = fixture_line("첫째 항목")
+
+        def block(page):
+            self.pick_line(page, 4)
+
+        def passage(page):
+            page.evaluate(drag)
+            page.wait_for_function("COMPOSE.current && COMPOSE.current.scope === 'raw'")
+
+        def candidate(page):
+            page.evaluate("openEdit(%d)" % pid)
+            page.wait_for_function("EDITOR.current&&EDITOR.current.levels.length>1")
+            page.evaluate("startRepick()")
+            page.wait_for_function("!!REPICK")
+            self.line_el(page, item).click()
+            page.wait_for_function("REPICK&&REPICK.cand")
+
+        for pick in (block, passage, candidate):
+            with self.subTest(pick=pick.__name__):
+                self.write(self.MD_TEXT)
+                page = self.open_md(1)
+                page.set_default_timeout(6000)
+                pick(page)
+                before = page.evaluate(marked)
+                self.assertTrue(before["lines"])
+                self.assertEqual(bool(before["passage"]), pick is passage)
+                self.write("앞에 더한 문단.\n\n둘째로 더한 문단.\n\n" + self.MD_TEXT)
+                self.redraw(page)
+                self.assertEqual(page.evaluate(marked), before)
+                self.write(self.MD_TEXT.replace("문단 둘째 줄", "고쳐 쓴 줄").replace("첫째 항목", "고친 항목"))
+                self.redraw(page)
+                self.assertEqual(page.evaluate(marked), {"lines": [], "passage": []})
+
     def test_a_replace_candidate_is_marked_on_the_document_and_one_line_reads_as_one(self):
         """During [위치 다시 잡기] the candidate's lines are marked on the document as chosen lines (as the PDF surface draws
         its box), the banner names a one-line candidate as L9 - not L9-L9 - and Esc takes the mark away with the re-place."""
@@ -1405,6 +1453,103 @@ LIMIT_CASES = {
     "display math openers without a close": ("\\[\n" * 8_000, None),
     "display math at the TeX limit": ("$$" + "x" * 10_000 + "$$\n", "drawn"),
 }
+
+
+# Wraps the parse worker so that a test can keep a new source from being drawn while window.__hold is set.
+HOLD_PARSE = """(()=>{const post=Worker.prototype.postMessage;
+  Worker.prototype.postMessage=function(...a){if(window.__hold){window.__held=()=>post.apply(this,a);return;} post.apply(this,a);};})();"""
+
+
+class SourceChangedSincePick(MarkdownBase):
+    """The source edited around a pick: the pin goes on the text that was picked, whichever version was on screen."""
+
+    ABOVE = "새 줄 하나.\n\n"
+
+    def setUp(self):
+        """MarkdownBase's document, whose lines 3-5 are the paragraph picked here."""
+        super().setUp()
+        self.paragraph = FIXTURE.split("\n")[2:5]
+
+    def drawn_now(self, page):
+        """Poll once and wait until the source as it is on disk is on screen."""
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(
+            "document.querySelector('#md').textContent.includes('새 줄 하나.')&&" + DRAWN, timeout=8000
+        )
+        settle(page)
+
+    def saved_text(self):
+        """The one pin the server has: its first and last line, and what stands there in the file now."""
+        (rec,) = records(ps.APP.C.state)
+        return rec["lo"], rec["hi"], self.md.read_text(encoding="utf-8").split("\n")[rec["lo"] - 1 : rec["hi"]]
+
+    def test_a_pick_saved_after_the_document_was_drawn_again_is_on_the_picked_text(self):
+        """Two lines came in above and the new source was drawn while the note was typed."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        self.write(self.ABOVE + FIXTURE)
+        self.drawn_now(page)
+        self.save(page)
+        self.assertEqual(self.saved_text(), (5, 7, self.paragraph))
+
+    def test_a_pick_made_while_a_newer_source_is_being_drawn_is_of_the_text_on_screen(self):
+        """The newer source is read but not drawn yet, so the click is on the old drawing: the panel shows none of the
+        newer source's lines at the old numbers, and the pin goes on the text that was clicked."""
+        page = self.open_md(init=HOLD_PARSE)
+        self.write(self.ABOVE + FIXTURE)
+        page.evaluate("window.__hold=true; void pollLightOnce()")
+        page.wait_for_function("!!window.__held", timeout=8000)
+        got = self.pick_line(page, 4)
+        shown = page.inner_text("#c-range")
+        page.evaluate("window.__hold=false; window.__held()")
+        self.assertEqual((got["lo"], got["hi"]), (3, 5))
+        self.assertNotIn("새 줄 하나.", shown)
+        self.assertNotIn(FIXTURE.split("\n")[0], shown)
+        self.drawn_now(page)
+        self.save(page)
+        self.assertEqual(self.saved_text(), (5, 7, self.paragraph))
+
+    def test_the_message_asking_for_another_pick_goes_with_that_pick(self):
+        """The picked paragraph was taken out: nothing is saved and the panel asks to pick again. A click on another
+        paragraph is that pick: the message goes and the note stays."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        self.write(self.ABOVE + "\n".join(FIXTURE.split("\n")[5:]))
+        page.fill("#note", "다시 볼 것")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!!document.querySelector('.nt-banner')", timeout=8000)
+        self.assertIn("자리를 다시 골라 주세요", page.inner_text(".nt-banner"))
+        self.drawn_now(page)
+        self.line_el(page, 1).click()
+        page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===1", timeout=5000)
+        self.assertEqual(page.locator(".nt-banner").count(), 0)
+        self.assertEqual(page.input_value("#note"), "다시 볼 것")
+
+    def test_a_save_while_cut_off_keeps_no_lines_of_a_source_that_was_replaced(self):
+        """The record kept for later holds its lines' own text, read from the source this tab holds. That source is a newer
+        one than the pick's, so nothing is queued: the panel asks for another pick, the note stays, and the pick made on
+        the new drawing is kept."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        self.write(self.ABOVE + FIXTURE)
+        self.drawn_now(page)
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()", timeout=10000)
+        page.fill("#note", "끊긴 동안")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!!document.querySelector('.nt-banner')", timeout=12000)
+        self.assertIn("자리를 다시 골라 주세요", page.inner_text(".nt-banner"))
+        self.assertEqual(page.evaluate("OFF.n"), 0)
+        self.assertEqual(page.input_value("#note"), "끊긴 동안")
+        self.line_el(page, 6).click()
+        page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===5", timeout=5000)
+        self.assertEqual(page.locator(".nt-banner").count(), 0)  # picked again, as it asked
+        page.click("#btn-save")
+        page.wait_for_function("OFF.n===1", timeout=12000)
+        self.assertEqual(
+            page.evaluate("async()=>(await offAll()).map(r=>[r.note,r.lines.text])"),
+            [["끊긴 동안", "\n".join(self.paragraph)]],
+        )
 
 
 class Limits(MarkdownBase):

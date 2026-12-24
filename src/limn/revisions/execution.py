@@ -15,6 +15,7 @@ from limn.revisions import core
 from limn.revisions.core import (
     REVISION_FILE_MAX,
     REVISION_FILES_MAX,
+    REVISION_NAMED_FILES,
     REVISION_PDF_MAX,
     REVISION_TREE_MAX,
     BuildFailure,
@@ -26,12 +27,6 @@ from limn.revisions.macros import PREAMBLE_MAX, text_macros
 from limn.revisions.scope import ScopeRefusal, ScopeUnwritable, UnsafePath, plan_scope_writes
 
 TEXT_COMMANDS_FILE = "textcmd.txt"  # in a job's work folder, beside the old/ and new/ snapshots
-# What a TeX build reads only when something names it: finished PDFs and pictures. A build root past the limits has those no
-# other file names stand as blank files (revision_snapshot) - a manuscript folder that keeps its past comparison PDFs holds
-# 350 MB of them beside 6 MB it builds from.
-REVISION_NAMED_FILES = frozenset(
-    (".pdf", ".png", ".jpg", ".jpeg", ".eps", ".ps", ".mps", ".svg", ".gif", ".tif", ".tiff", ".webp")
-)
 # A word of a source file that can be a file's name: \includegraphics[width=2cm]{images/fig1.pdf} has images and fig1.pdf.
 NAME_EDGES = rb"\s{}\[\]()<>,;:=%\"'`|\\/"
 NAME_WORD = re.compile(rb"[^" + NAME_EDGES + rb"]+")
