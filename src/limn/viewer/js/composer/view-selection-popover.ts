@@ -13,6 +13,7 @@ import { applySide, setSide, showComposerPanel } from '../layout/flow.ts';
 import { saveDraftSoon } from './flow-draft.ts';
 import { MENTION, mentionClose, mentionEdited, mentionPlace, renderAssignNew } from './input-mentions.ts';
 import { $, findElement } from '../platform/dom.ts';
+import { NOTICES } from '../platform/notices.ts';
 import { LAYOUT_MODE, REQUEST_KIND } from '../app/rules-tables.ts';
 import { lineRange } from '../app/rules-pins.ts';
 import { isMarkdownDoc, isRegion } from '../documents/state.ts';
@@ -150,7 +151,23 @@ function drawSelectionPopover() {
   );
   SELECTION_POPOVER.hidden = false;
   holdNote(true);
+  drawSaveFailure();
   placeSelectionPopover();
+}
+/**
+ * Under the popover's note, why its save failed: what to do or what failed, then the reason. The newest failed save
+ * still said (Notice.save) is shown, and nothing when there is none. The status line says the same and reads it out,
+ * but it cuts a message to its title and is a dot alone on a phone, away from the note the person has just sent.
+ */
+function drawSaveFailure() {
+  const line = findElement(SELECTION_POPOVER, '.sp-err', HTMLElement),
+    failure = [...NOTICES.values()].filter((notice) => notice.save).pop();
+  findElement(line, 'b', HTMLElement).textContent = failure ? failure.title : '';
+  findElement(line, 'span', HTMLElement).textContent = failure ? failure.desc : '';
+  line.hidden = !failure;
+  if (!isSelectionPopoverOpen()) return;
+  placeSelectionPopover();
+  if (failure) line.scrollIntoView({ block: 'nearest' }); // a popover cut to a low screen scrolls inside itself
 }
 // Keep the mode switch at the release point across zoom, scroll and panel reflow, unless the note popover holds it.
 function placePickTools() {
@@ -313,4 +330,5 @@ export {
   popPlace,
   handPopoverToComposer,
   isSelectionPopoverOpen,
+  drawSaveFailure,
 };

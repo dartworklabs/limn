@@ -19,7 +19,7 @@ import {
   COMPOSE,
   EDITOR,
 } from '../app/state.ts';
-import { translateTemplate } from '../platform/i18n.ts';
+import { errText, translateTemplate } from '../platform/i18n.ts';
 import { api, isRefusal } from '../platform/api.ts';
 import { bannerNote, quietNote } from '../platform/notices.ts';
 import { switchDoc } from '../documents/flow-switch.ts';
@@ -128,9 +128,11 @@ async function startRepick() {
 }
 // Sends the re-place candidate as the pin's new location (POST /api/pins/<id>/edit with `loc` and the `base_rev` the
 // editor holds). The loc carries the candidate's range, its element and that element's box on a figure, or only the
-// region on a view-only page; one without an element drops the pin's el. On 409 a warning banner on top of the panel
-// says why, and it keeps the editor's rev current and reloads the pins; on success (silent: the mark moves; read out
-// only) it syncs the open editor with the stored pin. Does nothing without a candidate.
+// region on a view-only page; one without an element drops the pin's el. When the picked text is gone from the
+// manuscript (409 source_changed) the pin stays where it was, and the re-place goes on: its banner says so and asks for
+// another place. On any other 409 a warning banner on top of the panel says why, and it keeps the editor's rev current
+// and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with the stored
+// pin. Does nothing without a candidate.
 async function applyRepick() {
   const repick = REPICK;
   if (!repick || !repick.cand) return;
@@ -152,6 +154,7 @@ async function applyRepick() {
     rival: candidate.rival,
     frac: candidate.frac,
     pdf_build: candidate.pdf_build || undefined,
+    src_mtime: candidate.src_mtime, // the version these lines were shown in: the server follows their text from it
     quote: candidate.quote,
     scope: (rung && rung.level) || null,
     kind: rung && rung.level ? kindFor(rung.level, rung.env) : candidate.kind,
@@ -178,6 +181,12 @@ async function applyRepick() {
       expect: [409],
       intent: 'loc',
     });
+    if (isRefusal(data) && data.reason === 'source_changed') {
+      if (!currentVisit(visit) || REPICK !== repick) return;
+      restartRepick(repick.id);
+      bannerRepick(errText(data));
+      return;
+    }
     if (status === 409) {
       bannerNote(
         NOTICE_HOST.LIST,

@@ -44,6 +44,20 @@ def test_a_key_read_again_with_other_lines_is_given_up():
     assert copies.get("main.tex", 1.0) is None
 
 
+def test_given_up_tells_a_version_that_names_two_texts_from_one_that_is_not_kept():
+    """given_up is True only for an mtime read with two texts: a save counted in it cannot be followed, while one
+    counted in a version that is only gone, or never known, is a different case for its caller."""
+    copies = SyncedCopies(versions=1)
+    copies.put("main.tex", 1.0, ["first read"])
+    assert not copies.given_up("main.tex", 1.0)
+    copies.put("main.tex", 1.0, ["second read"])
+    assert copies.given_up("main.tex", 1.0)
+    assert not copies.given_up("main.tex", 2.0)
+    assert not copies.given_up("other.tex", 1.0)
+    copies.put("main.tex", 2.0, ["third read"])  # pushes the first version out, and its ambiguity with it
+    assert not copies.given_up("main.tex", 1.0)
+
+
 def test_a_key_read_again_too_large_to_keep_is_given_up_too():
     """The second read at the same mtime is over the cap: it is not kept, and the first is not used for it either."""
     copies = SyncedCopies(version_chars=20)

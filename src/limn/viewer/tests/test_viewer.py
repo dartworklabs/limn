@@ -202,6 +202,34 @@ class FrontendLogic(unittest.TestCase):
         )
         self.assertEqual(json.loads(run_node(js)), [[{"id": 1, "lo": 4, "hi": 9, "rel": "equal"}], [], []])
 
+    def test_a_pin_counted_in_another_version_is_not_compared(self):
+        """A selection's lines are of the version it was made in. The list may still be of the one before (pin 1) or
+        already of a later one (pin 2), whose numbers may be other text: neither pin is offered to append to, whatever was
+        announced before. A pin of the same version (3) or of none (4) is compared, and so is every pin for a selection
+        that names no version."""
+        js = "\n".join(
+            [
+                extract_js_fn("rangeRelation"),
+                extract_js_fn("pinState"),
+                extract_js_fn("overlapsFor"),
+                r"""
+            const PINS=[{id:1,file:'/a.tex',lo:4,hi:9,synced_at:8},{id:2,file:'/a.tex',lo:4,hi:9,synced_at:12},
+                        {id:3,file:'/a.tex',lo:4,hi:4,synced_at:10},{id:4,file:'/a.tex',lo:9,hi:11,synced_at:null}];
+            const said=[{id:1,lo:4,hi:9,rel:'equal'},{id:2,lo:4,hi:9,rel:'equal'}];
+            const selection=more=>({file:'/a.tex',lo:4,hi:9,overlaps:said,...more});
+            console.log(JSON.stringify([selection({src_mtime:10}),selection({})]
+              .map(s=>overlapsFor(s,PINS).map(o=>[o.id,o.rel]))));
+            """,
+            ]
+        )
+        self.assertEqual(
+            json.loads(run_node(js)),
+            [
+                [[3, "contains"], [4, "partial"]],
+                [[1, "equal"], [2, "equal"], [3, "contains"], [4, "partial"]],
+            ],
+        )
+
     def test_pick_overlap_priority_equal_inside_contains_partial(self):
         js = "\n".join(
             [
@@ -1499,9 +1527,7 @@ class FrontendPanelWidthLogic(unittest.TestCase):
 
     def test_moving_a_pin_sends_the_text_it_moved_to(self):
         """[위치 다시 잡기] carries the new drag's words, as a new pin does; without them the pin lost its quote."""
-        self.assertIn(
-            sq("pdf_build:candidate.pdf_build||undefined,quote:candidate.quote,"), sq(extract_js_fn("applyRepick"))
-        )
+        self.assertIn(sq("quote:candidate.quote,"), sq(extract_js_fn("applyRepick")))
 
     def test_choosing_a_rung_takes_its_score(self):
         """The badge speaks for the lines chosen: a table's score does not stay on its \\end line, which holds none of the

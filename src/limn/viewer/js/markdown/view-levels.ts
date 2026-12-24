@@ -74,7 +74,10 @@ const BLOCK_LABEL: Record<string, string> = {
   front: '머리 정보',
   math: '수식',
 };
+// Lines first..last as a numbered snippet, the server's way; '' while a newer source is being drawn: the numbers are of
+// the lines on screen, and the source held is already the newer one.
 function lineSnippet(first: number, last: number) {
+  if (MARKDOWN_VIEW.drawn !== MARKDOWN_VIEW.mtime) return '';
   const out: string[] = [];
   for (let line = first; line <= Math.min(last, first + 79); line++)
     out.push(String(line).padStart(5, ' ') + '  ' + (MARKDOWN_VIEW.lines[line - 1] || ''));

@@ -26,7 +26,9 @@ class LineLoc:
     """A line pin's checked location (parse_loc): the file inside the manuscript tree (absolute, resolved) and its
     name, the range 1 <= lo <= hi <= the file's line count, the page (>= 1; None on a document without pages, which
     has no frac or pdf_build either), and each optional field the request sent - None when it did not; el is the
-    figure element, kept on a figure document only."""
+    figure element, kept on a figure document only. counted_in is the src_mtime the request sent: the version of the
+    file the line numbers were counted in. When it is another version than the file's now, hi is only known to be at
+    least lo, and the save finds where those lines are (limn.pins.editing.service)."""
 
     file: str
     name: str
@@ -45,11 +47,12 @@ class LineLoc:
     quote: str | None = None
     pdf_build: str | None = None
     el: PinElement | None = None
+    counted_in: float | None = None
 
     def to_record(self) -> Record:
         """The fields as a pin record stores them: file, name, lo, hi, page (none without pages), then each optional
         field that was sent, in this order (the key order pin records have always had; frac as a JSON list), a figure
-        pin's el last."""
+        pin's el last. counted_in is no field of a record and is not among them."""
         out: dict[str, Any] = {"file": self.file, "name": self.name, "lo": self.lo, "hi": self.hi}
         if self.page is not None:
             out["page"] = self.page
@@ -182,8 +185,10 @@ def _el_impl(v: object) -> ElementImpl | None | InputRejected:
 def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> LineLoc | InputRejected:
     """A line pin's location, or the first field refused.
 
-    file must be a file inside the manuscript tree and 1 <= lo <= hi <= its line count, so this reads that file's
-    lines (facts.lines) before checking the range. page defaults to 1; raw_lo, raw_hi, kind, via (one of
+    file must be a file inside the manuscript tree and 1 <= lo <= hi <= its line count, so this reads that file
+    (facts.snapshot) before checking the range. src_mtime, when sent, is the version of the file lo and hi were counted
+    in (a pick's, a snippet's or a source's src_mtime): a finite number, checked right after them. When it is not the
+    version read here, the file's line count says nothing about them, and only 1 <= lo <= hi is asked. page defaults to 1; raw_lo, raw_hi, kind, via (one of
     mapping.VIAS), score, fill, rival (a figure map pick's, a boolean), frac, scope (one of edit.SCOPES), quote (truncated to 60 characters) and pdf_build (a page
     directory name) are checked in that order when sent (a null counts as not sent), then el on a figure document
     (parse_el; on any other document it is dropped like an unknown field). On a document the browser draws
@@ -197,14 +202,24 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
     f = source_file(d.get("file"), facts.root, facts.state)
     if isinstance(f, InputRejected):
         return f
-    n = len(facts.lines(f))
+    lines, mtime = facts.snapshot(f)
+    n = len(lines)
     lo = int_field(d.get("lo"), "lo")
     if isinstance(lo, InputRejected):
         return lo
     hi = int_field(d.get("hi"), "hi")
     if isinstance(hi, InputRejected):
         return hi
-    if not 1 <= lo <= hi <= max(n, 1):
+    counted_in: float | None = None
+    sent_mtime: object = d.get("src_mtime")
+    if sent_mtime is not None:
+        match num_field(sent_mtime, "src_mtime"):
+            case InputRejected() as refusal:
+                return refusal
+            case float() | int() as counted_in:
+                pass
+    counted_here = counted_in is None or counted_in == mtime
+    if not 1 <= lo <= hi or (counted_here and hi > max(n, 1)):
         return InputRejected("줄 범위가 파일(%d줄) 밖입니다: L%d-L%d" % (n, lo, hi), "range_outside_file")
     paged = not facts.renders_in_browser if pages is None else pages
     page: int | None = None
@@ -281,6 +296,7 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
         quote=quote,
         pdf_build=pdf_build,
         el=el,
+        counted_in=counted_in,
     )
 
 

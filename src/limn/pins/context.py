@@ -7,9 +7,10 @@ run settings and a frozen clock or a patched setting in a test reaches them.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple, Protocol, TypeAlias
 
+from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.lookup import PinLocation
 from limn.pins.mentions import NoteTags
 from limn.pins.model import Actor, Agent, EventType, Person, Pin, PinNotFound
@@ -73,6 +74,8 @@ class PinContext:
     now - called outside the lock, just before a new verdict pin's transaction, which checks the pin against them.
     has_pages answers whether a pin record's document has pages: every write of a pin passes it to
     limn.pins.pages.keep_pages, so a line pin of a document without pages loses the page fields it still carries.
+    counted holds the file versions whose line numbers this run answered: a save that names the version its lines were
+    counted in is followed from there (limn.pins.editing.service).
     """
 
     store: PinStore
@@ -107,6 +110,9 @@ class PinContext:
     # Whether the document a pin record belongs to has pages (not one the browser draws from its source, ADR-0025 D2).
     # By default every document has.
     has_pages: Callable[[Mapping[str, Any]], bool] = lambda record: True
+    # The run's copies of the versions it answered line numbers from (RuntimeResources.counted_copies). By default an
+    # empty one of this context's own: no earlier version is known.
+    counted: SyncedCopies = field(default_factory=lambda: SyncedCopies(versions=SyncedCopies.COUNTED_VERSIONS))
 
     @property
     def authority_scope(self) -> AuthorityScope:

@@ -11,6 +11,7 @@ from typing import Any, NamedTuple, Protocol, TypeAlias
 from limn.pins.editing.values import PDF_QUOTE_MAX
 from limn.pins.element import PinElement
 from limn.pins.location import figure, source
+from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import (
     BOX_LIMIT,
     NO_CALLS,
@@ -106,7 +107,8 @@ class PickContext:
     stored open pins (file, lo, hi) -> [{"id", "lo", "hi", "rel"}], and build-owned queries for the requested
     publication's assets, status and detached figure selection - the run's injected bundle, required of every caller.
     The run's caches of each PDF version's page geometry and of the words its pages print may be left to a fresh,
-    empty cache of the caller's own."""
+    empty cache of the caller's own, and so may counted, the run's copies of the file versions whose line numbers it
+    answered (RuntimeResources.counted_copies): every answer with lines puts the lines it was read from there."""
 
     root: Path
     envs: Sequence[str]
@@ -116,6 +118,7 @@ class PickContext:
     builds: BuildAnswers
     geometry: source.PageGeometryCache = field(default_factory=source.PageGeometryCache)
     words: source.PageWordsCache = field(default_factory=source.PageWordsCache)
+    counted: SyncedCopies = field(default_factory=lambda: SyncedCopies(versions=SyncedCopies.COUNTED_VERSIONS))
 
 
 @dataclass(frozen=True)
@@ -142,8 +145,9 @@ class Picked:
     range read against that build's own lines and found standing whole in the file now - the one case where a rebuild
     and a second pick would answer the same lines; building: a LaTeX build is running now. boxes: where the chosen
     range prints on that build's pages (range_boxes), empty when there is no answer - the pin's mark is then the
-    dragged rectangle, as it was before marks followed the range. The location feature's HTTP answer turns this into
-    the pick body."""
+    dragged rectangle, as it was before marks followed the range. src_mtime is the file's mtime when its lines were
+    read: the version every line number here was counted in. The location feature's HTTP answer turns this into the
+    pick body."""
 
     file: Path
     page: int
@@ -157,6 +161,7 @@ class Picked:
     stale: bool
     building: bool
     boxes: tuple[MarkPiece, ...] = ()
+    src_mtime: float = field(kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -319,6 +324,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             ctx.overlaps,
             publication.running,
             publication.built_lines,
+            ctx.counted,
         )
         if isinstance(on_map, figure.PickedElement):
             return on_map
@@ -370,7 +376,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     if sy and any(map(ends_body, ranged.values())):
         held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
         named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
-    lines = tex_lines(found)
+    lines, mtime = found.snapshot()
     if not lines:
         return SourceUnreadable(found.path)
     # SyncTeX numbers the lines that build read; everything below works on the file as it is now.
@@ -401,7 +407,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             kept = None
         synctex = kept
     near = partial(
-        _placed_near, D, found, lines, synctex, middle, stands, rtext, request, publication, ctx, named=named
+        _placed_near, D, found, lines, mtime, synctex, middle, stands, rtext, request, publication, ctx, named=named
     )
     placed = near(by_words=command is None)
     if placed is not None and placed.traced.by_macro:
@@ -414,6 +420,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         placed = _placed_elsewhere(D, placed, found.path, rtext, request, publication, ctx, answers, turned) or placed
     if placed is None:
         return NoSourceHere()
+    ctx.counted.put(str(placed.file), placed.mtime, placed.lines)
     traced = placed.traced
     return Picked(
         file=placed.file.path,
@@ -428,16 +435,19 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         stale=publication.stale and not (placed.stands and traced.via == "synctex"),
         building=publication.latex_running,
         boxes=placed.boxes,
+        src_mtime=placed.mtime,
     )
 
 
 @dataclass(frozen=True)
 class _Placed:
-    """An answer in one manuscript file: the file, its lines now, the traced range, whether the build's own lines of
-    that range stand whole in the file now, and where its default range prints on the build's pages."""
+    """An answer in one manuscript file: the file, its lines now and the mtime they were read at, the traced range,
+    whether the build's own lines of that range stand whole in the file now, and where its default range prints on the
+    build's pages."""
 
     file: ManuscriptFile
     lines: Sequence[str]
+    mtime: float
     traced: Traced
     stands: bool
     boxes: tuple[MarkPiece, ...]
@@ -468,13 +478,15 @@ def _placed(
     D: Doc,
     file: ManuscriptFile,
     lines: Sequence[str],
+    mtime: float,
     traced: Traced,
     stands: bool,
     request: Selection,
     publication: BuildOnScreen,
     ctx: PickContext,
 ) -> _Placed:
-    """traced in file, with where its default range prints on that build (range_boxes)."""
+    """traced in file, whose lines were read at mtime, with where its default range prints on that build
+    (range_boxes)."""
     marks = range_boxes(
         D,
         file.path,
@@ -485,13 +497,14 @@ def _placed(
         publication.input_names(file.path),
         geometry_cache=ctx.geometry,
     ).pieces
-    return _Placed(file, lines, traced, stands, marks(traced.lo, traced.hi))
+    return _Placed(file, lines, mtime, traced, stands, marks(traced.lo, traced.hi))
 
 
 def _placed_near(
     D: Doc,
     found: ManuscriptFile,
     lines: Sequence[str],
+    mtime: float,
     synctex: tuple[int, int] | None,
     middle: Sequence[int],
     stands: bool,
@@ -504,10 +517,10 @@ def _placed_near(
     by_words: bool = True,
     lend: bool = True,
 ) -> _Placed | None:
-    """The answer for the drag's text rtext in SyncTeX's file found, whose lines are lines now and SyncTeX's range there
-    synctex (stands: its own lines stand there whole; middle: the lines there the middle of the drag is on), or in a
-    file read where that range lies; None when neither path gives a range. named and by_words as trace_range takes them,
-    lend as macro_calls does.
+    """The answer for the drag's text rtext in SyncTeX's file found, whose lines, read at mtime, are lines now and
+    SyncTeX's range there synctex (stands: its own lines stand there whole; middle: the lines there the middle of the
+    drag is on), or in a file read where that range lies; None when neither path gives a range. named and by_words as
+    trace_range takes them, lend as macro_calls does.
 
     What SyncTeX's lines print without words of their own (\\maketitle, an externalized picture's \\end) may be written
     in a file read there; a print command's entries are no file's words (by_words=False). A macro those lines call may
@@ -526,17 +539,19 @@ def _placed_near(
                     pass
                 case list() as read:
                     if read:
-                        defined = [text for _file, text in read]
+                        defined = [text for _file, text, _mtime in read]
                         called = macro_calls(lines, ranged, defined, middle=middle, lend=lend)
                         traced = _text_traced(rtext, found, lines, ranged, ctx, called=called, named=named) or traced
-                    weighed = [_weighed(rtext, file, text, ctx) for file, text in read if wordless or called.kept]
+                    weighed = [
+                        _weighed(rtext, file, text, ctx) for file, text, _mtime in read if wordless or called.kept
+                    ]
                     match other_file(traced, lines, ranged, weighed, rtext, called.names):
                         case InOtherFile(index=index, traced=there):
-                            found, lines = read[index]
+                            found, lines, mtime = read[index]
                             traced = there
                         case Traced() as here:
                             traced = here
-    return _placed(D, found, lines, traced, stands, request, publication, ctx)
+    return _placed(D, found, lines, mtime, traced, stands, request, publication, ctx)
 
 
 def _placed_elsewhere(
@@ -610,7 +625,7 @@ def _placed_in(
     that print too scattered to have boxes stand where SyncTeX named the file for the drag's own points."""
     match file_in_tree(str(path), ctx.root, ctx.state):
         case ManuscriptFile() as file:
-            lines = tex_lines(file)
+            lines, mtime = file.snapshot()
         case BadPath() | NotAFile() | OutsideTree():
             return None
     if not lines:
@@ -627,7 +642,7 @@ def _placed_in(
     traced = _text_traced(rtext, file, lines, synctex, ctx, called=called)
     if traced is None or (held_share(rtext, lines, traced.lo, traced.hi) or 0.0) < MOST:
         return None
-    placed = _placed(D, file, lines, traced, stands, request, publication, ctx)
+    placed = _placed(D, file, lines, mtime, traced, stands, request, publication, ctx)
     return placed if placed.on(request) >= MOST or (numbers and not placed.boxes) else None
 
 
@@ -657,7 +672,7 @@ def _typst_pick(
                 return None
         case BadPath() | NotAFile() | OutsideTree():
             return None
-    lines = tex_lines(found)
+    lines, mtime = found.snapshot()
     built = publication.built_lines(found.path)
     if not built or not lines or last > len(built):
         return None
@@ -667,6 +682,7 @@ def _typst_pick(
     lo, hi = carried.lo, carried.hi
     traced = Traced("typst", lo, hi, None, lo, hi, "lines", [raw_rung(lines, lo, hi)], "raw", False, None)
     boxes = publication.typst_boxes
+    ctx.counted.put(str(found), mtime, lines)
     return Picked(
         file=found.path,
         page=request.page,
@@ -680,6 +696,7 @@ def _typst_pick(
         stale=False,
         building=publication.running,
         boxes=typst_mark(boxes(found.path, first, last)) if boxes else (),
+        src_mtime=mtime,
     )
 
 
@@ -725,18 +742,18 @@ def _weighed(rtext: str, found: ManuscriptFile, lines: Sequence[str], ctx: PickC
 
 def _inputs_read(
     D: Doc, found: ManuscriptFile, lines: Sequence[str], synctex: tuple[int, int], ctx: PickContext
-) -> list[tuple[ManuscriptFile, list[str]]] | NotAllRead:
-    """The manuscript files read where SyncTeX's range lies in found (input_names over input_spans) with their lines,
-    in source order: for each name, the first file TeX tries that is a file in the tree, relative to the main file's
-    folder, where latexmk runs. Not found itself, none twice, none without readable lines. A name that is no file in
-    the tree (glyphtounicode, which TeX finds in its own tree) reads nothing.
+) -> list[tuple[ManuscriptFile, list[str], float]] | NotAllRead:
+    """The manuscript files read where SyncTeX's range lies in found (input_names over input_spans) with their lines
+    and the mtime those were read at, in source order: for each name, the first file TeX tries that is a file in the
+    tree, relative to the main file's folder, where latexmk runs. Not found itself, none twice, none without readable
+    lines. A name that is no file in the tree (glyphtounicode, which TeX finds in its own tree) reads nothing.
 
     NotAllRead when there are more names than INPUTS_READ, so a preamble that reads many files costs no reads, a
     name lies outside the tree, which the server does not read, or a file cannot be read. Reads those files."""
     names = input_names(lines, input_spans(lines, synctex))
     if len(names) > INPUTS_READ:
         return NotAllRead()
-    read: list[tuple[ManuscriptFile, list[str]]] = []
+    read: list[tuple[ManuscriptFile, list[str], float]] = []
     seen = {found.path}
     for tried in names:
         for name in tried:
@@ -744,11 +761,11 @@ def _inputs_read(
                 case ManuscriptFile() as file if file.path not in seen:
                     seen.add(file.path)
                     try:
-                        text, _mtime = file.snapshot_checked()
+                        text, mtime = file.snapshot_checked()
                     except ManuscriptReadError:
                         return NotAllRead()
                     if text:
-                        read.append((file, text))
+                        read.append((file, text, mtime))
                     break
                 case ManuscriptFile():
                     break
