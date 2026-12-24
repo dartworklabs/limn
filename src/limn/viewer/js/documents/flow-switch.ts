@@ -527,7 +527,10 @@ async function switchDoc(
         })
       ).data;
     } catch (error) {
-      if (seq === SWITCHSEQ) documentWork().restoreDraft();
+      if (seq === SWITCHSEQ) {
+        documentWork().restoreDraft();
+        if (DOC) setHash(DOC); // a link's new entry, or the one back or forward went to, names the document that failed
+      }
       return false;
     } finally {
       if (SWITCH_TO && SWITCH_TO.seq === seq) SWITCH_TO = null;

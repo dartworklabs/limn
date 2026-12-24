@@ -1644,6 +1644,38 @@ class LinksUnderTheBackLayer(AssetsBase):
         )
 
 
+class FailedOpening(AssetsBase):
+    """A document that did not open: its meta never came, because the connection was gone."""
+
+    RETRY = "[data-act=notice-act]:has-text('다시 시도')"
+
+    def fail_opening(self, page, act: str) -> None:
+        """Do act on nt while gd's meta cannot be read, until the message with [다시 시도] stands."""
+        page.route("**/api/meta?doc=gd*", lambda route: route.abort())
+        page.evaluate("()=>{%s}" % act)
+        page.locator(self.RETRY).first.wait_for()
+        page.unroute("**/api/meta?doc=gd*")
+        settle(page)
+        self.assertEqual(page.evaluate("DOC"), "nt")
+
+    def test_the_address_goes_on_naming_the_document_on_screen(self):
+        """gd was asked for by a link, then by the browser's forward: neither opened it, so the address says nt, which a
+        reload shows again."""
+        for before, act in (
+            ("0", "document.querySelector('#md a.md-doclink').click()"),
+            (
+                "history.pushState(null,'',location.pathname+location.search+'#doc=gd');history.back()",
+                "history.forward()",
+            ),
+        ):
+            with self.subTest(act=act):
+                page = self.open_md()
+                page.evaluate("()=>{%s}" % before)
+                until(page, "location.hash==='#doc=nt'")
+                self.fail_opening(page, act)
+                self.assertEqual(page.evaluate("location.hash"), "#doc=nt")
+
+
 def listen(test, handler) -> int:
     """Serve handler on a fresh 127.0.0.1 port for test (stopped at its cleanup); the port."""
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
