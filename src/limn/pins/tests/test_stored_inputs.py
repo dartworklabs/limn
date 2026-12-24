@@ -151,6 +151,30 @@ def test_surrogate_row_is_quarantined_before_next_write(stored_server, corrupt, 
     assert request(port)[0] == 200
 
 
+@pytest.mark.parametrize("depth", [101, 985, 5000])
+@pytest.mark.parametrize("opened, closed", [("[", "]"), ('{"a": ', "}")])
+def test_a_row_nested_too_deep_to_serve_is_quarantined(stored_server, depth, opened, closed):
+    """A record with a value deeper down than an answer can carry is skipped like any damaged line - live or in the
+    Trash - instead of failing every request that lists the pins; the next write keeps the original bytes. depth is how
+    many levels below the record its deepest value lies."""
+    source, state, port = stored_server
+    good = row(source, 100, future_field=json.loads("[" * 100 + "]" * 100))  # the innermost list lies 100 levels down
+    deep = json.dumps(row(source, 101))[:-1] + ', "future_field": ' + opened * (depth - 1) + "1" + closed * (depth - 1)
+    raw = (json.dumps(good) + "\n" + deep + "}\n").encode()
+    (state / "pins.jsonl").write_bytes(raw)
+    (state / "pins.dropped.jsonl").write_bytes(deep.encode() + b"}\n")
+    code, body = request(port)
+    assert code == 200, body
+    assert [pin["id"] for pin in body] == [100]
+    assert body[0]["future_field"] == good["future_field"]
+    assert request(port, path="/api/pins/dropped") == (200, {"dropped": []})
+    new = {"file": "main.tex", "lo": 2, "hi": 2, "page": 1, "note": "Healthy append"}
+    code, body = request(port, "POST", "/api/pin", new)
+    assert code == 200, body
+    assert [backup.read_bytes() for backup in state.glob("pins.jsonl.corrupt-*.bak")] == [raw]
+    assert request(port)[0] == 200
+
+
 @seed(20261011)
 @settings(max_examples=100, deadline=None, database=None)
 @given(
