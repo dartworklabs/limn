@@ -282,9 +282,11 @@ def previous_build(names: Iterable[str], current: str) -> str | None:
 
 
 def previous_pages(D: BuildDoc) -> Path | None:
-    """The page directory of the build D showed before the one on screen (previous_build over D's folder), or None
-    when it is not kept or there was none. A slimmed held directory (is_slimmed) is never the previous build: it kept
-    only its reverse-mapping material, not its page images. Lists D.dir and checks each candidate for the marker."""
+    """The page directory of the build D showed before the one on screen, or None when it is not kept or there was none:
+    the last build the history lists before that one, and by the names (previous_build) when it lists none of those kept.
+    The names follow the local clock, which may go back between two builds. A slimmed held directory (is_slimmed) is
+    never the previous build: it kept only its reverse-mapping material, not its page images. Lists D.dir and checks
+    each candidate for the marker."""
     try:
         names = [
             entry.name
@@ -293,7 +295,10 @@ def previous_pages(D: BuildDoc) -> Path | None:
         ]
     except OSError:
         return None
-    name = previous_build(names, cur_pages(D).name)
+    current = cur_pages(D).name
+    recorded = [b["build"] for b in load_builds(D)["builds"]]
+    before = recorded[: recorded.index(current)] if current in recorded else []
+    name = next((n for n in reversed(before) if n in names), None) or previous_build(names, current)
     return None if name is None else D.dir / name
 
 
