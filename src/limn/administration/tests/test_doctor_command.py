@@ -284,18 +284,72 @@ def test_the_people_kept_with_the_pins_are_named(account):
     people = [{"login": login, "name": login, "role": "editor"} for login in ("bob@example.com", "alice")]
     (kept / "people.json").write_text(json.dumps({"version": 1, "people": people}))
     text = account.doctor().section("Next")
-    assert "People recorded with its pins can open it too: bob@example.com\n" in text
+    assert "People recorded in the folder of its pins can open it too: bob@example.com\n" in text
     assert "limn member remove my-paper <login>" in text
 
     (kept / "access.json").write_text(json.dumps({"version": 1, "managed": True}))
     text = account.doctor().section("Next")
-    assert "The member list kept with its pins decides who opens it: bob@example.com." in text
+    assert "The member list in the folder of its pins decides who opens it: bob@example.com." in text
     assert "limn member add my-paper alice@example.com --role owner" in text
     assert "The command is complete" not in text
     account.program("systemctl", "exit 1")
     text = account.doctor().section("Next")
-    assert "The member list kept with its pins decides who opens it: bob@example.com." in text
+    assert "The member list in the folder of its pins decides who opens it: bob@example.com." in text
     assert "and no other" not in text
+    (kept / "pins.jsonl").unlink()  # `limn serve` takes the folder all the same, and `limn add` a new one
+    assert "The member list in the folder of its pins decides" in account.doctor().section("Next")
+    account.program("systemctl")
+    assert "The command is complete" in account.doctor().section("Next")
+
+
+def test_an_access_file_that_cannot_be_read_lets_nobody_in(account):
+    """A server refuses everybody then, so no command for other devices would help."""
+    account.pin(account.serve(account.doctor().command("limn serve")), "notes.md")
+    account.stop()
+    [kept] = account.home.glob(".local/share/limn/serve/*")
+    (kept / "access.json").write_text("{")
+    found = account.doctor()
+    assert "%s, which says who may open it" % (kept / "access.json") in found.section("Next")
+    assert "limn add" not in found.text
+    assert found.command("limn serve")[-2:] == ["--auth", "local"]
+
+
+def test_pins_left_under_another_key_come_back_with_it(account):
+    """The document was served together with another one, under a key of its own."""
+    (account.paper / "answer.md").write_text("# Answer\n\nOne line.\n")
+    options = ["--doc", "ms=The notes:notes.md", "--doc", "answer=Answer:answer.md"]
+    first = account.serve(["limn", "serve", "--manuscript", str(account.paper), *options, "--auth", "local"])
+    account.pin(first, "notes.md", "Is this so?")
+    account.pin(first, "answer.md")
+    account.stop()
+    found = account.doctor(account.paper / "notes.md")
+    assert "Its folder keeps pins of other documents too, under `answer`." in found.section("Next")
+    with urllib.request.urlopen(account.serve(found.command("limn serve")) + "pins.md", timeout=10) as answer:
+        assert "Is this so?" in answer.read().decode()
+
+
+def test_a_translation_stays_paired_with_its_original(account):
+    """The pair is an option of the server, and `limn add` takes none for it."""
+    for name in ("en", "ko"):
+        (account.paper / (name + ".tex")).write_text("\\documentclass{article} %s" % name)
+    for name in TEX:
+        account.program(name)
+    options = ["--doc", "en=Paper:.::en.tex", "--doc", "ko=Translation:.::ko.tex"]
+    started = ["limn", "serve", "--manuscript", str(account.paper), *options, "--pair", "en=ko", "--no-build"]
+    account.serve([*started, "--auth", "local"])
+    found = account.doctor(account.paper / "ko.tex")
+    assert found.command("limn doc pair") == ["limn", "doc", "pair", "my-paper", "en", "ko", "--restart"]
+    account.program("systemctl", "exit 1")
+    [phone] = [
+        shlex.split(line) for line in account.doctor(account.paper / "ko.tex").text.splitlines() if "--allow" in line
+    ]
+    assert phone[phone.index("--pair") + 1] == "en=ko"
+    account.program("systemctl")
+    account.stop()
+    for words in (found.command("limn add") + ["--no-start"], found.command("limn doc pair")[:-1]):
+        ran = account.limn(*words[1:])
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "en=ko" in (account.home / ".config" / "limn" / "my-paper.env").read_text()
 
 
 def test_the_printed_add_command_registers_the_document_and_the_next_look_turns_it_on(account):
@@ -533,6 +587,14 @@ def test_the_claim_of_an_instance_here_does_not_send_the_person_away(account, st
     assert account.doctor().command("limn start") == ["limn", "start", "paper"]
 
 
+def test_the_claim_of_an_instance_behind_another_proxy_does_not_send_the_person_away(account):
+    """Its address is a public host of its config, which tailscale knows nothing of."""
+    claim(account, "https://b.example.org:8443/")
+    hosts = 'PUBLIC_HOSTS="paper.example.org,b.example.org:8443"'
+    account.instance("paper", 1, 'TS_PORT="18211"', 'AUTH="trusted-proxy"', hosts)
+    assert account.doctor().command("limn start") == ["limn", "start", "paper"]
+
+
 @contextmanager
 def another_server(port: int) -> Iterator[list[dict[str, str]]]:
     """A server of this account on `port` that wants a login; the headers it was sent."""
@@ -659,7 +721,7 @@ def test_a_machine_without_a_service_manager_gets_two_commands_that_belong_toget
     assert found.command("tailscale serve --bg") == published
     assert account.serve(phone) == "http://127.0.0.1:%s/" % port
 
-    web = {HOST + ":18202": {"Handlers": {"/": {"Proxy": published[-1]}}}}
+    web = {HOST + ":18202": {"Handlers": {"/": {"Proxy": published[-1].replace("127.0.0.1", "localhost")}}}}
     account.tailscale(serve=json.dumps({"Web": web}))
     again = account.doctor(account.paper / "notes.md")
     assert "  on other devices   https://%s:18202/" % HOST in again.section("Open now")
@@ -702,6 +764,10 @@ def test_a_machine_that_no_phone_reaches_says_why(account, state, words):
     assert (found.status, found.command("limn serve")[-2:]) == (0, ["--auth", "local"])
     assert words in found.section("Next")
     assert "limn add" not in found.text
+    account.serve(found.command("limn serve"))
+    again = account.doctor().section("Next")
+    assert words in again
+    assert "stop that server" not in again
 
 
 # ── what a person has to choose or do ──

@@ -1,33 +1,32 @@
-"""What `limn doctor` puts into a command for a new server beside the document: a name, and the folder that keeps the
-pins, with whom that folder lets in. It only reads."""
+"""What `limn doctor` puts into a command for a new server beside the document: a name, the folder that keeps the pins
+with the key it keeps them under, and whom that folder lets in. It only reads."""
 
 import itertools
 import os
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from limn.administration.doctor_answer_parse import pins_kept
-from limn.administration.doctor_rules import belongs
-from limn.administration.doctor_scan_service import kind_of
+from limn.administration.doctor_rules import MAIN_KEY, kept_for, pins_of, whose
+from limn.administration.doctor_scan_service import kind_of, mains_beside, sources_of
 from limn.administration.doctor_values import (
-    BrowserText,
+    AccessUnusable,
     Candidate,
-    FigureMap,
+    DocKey,
     InstanceName,
     KeptAccess,
-    Latex,
+    KeptUnderKey,
     Login,
+    PinsInDoubt,
+    PinsOfDocument,
+    PinsOfOthers,
     Reason,
     StateFolder,
-    Typst,
-    ViewOnlyPdf,
 )
 from limn.administration.document_claims_service import repository_root
 from limn.administration.instance_config_store import config_dir, xdg
-from limn.administration.main_file_service import has_document_class
-from limn.runtime.documents import LATEX_SOURCE_SUFFIXES, name_suffix
-from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE
+from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE, PinFiles
 from limn.runtime.startup import state_dir
 from limn.security.access_store import read_access
 from limn.security.people_store import PeopleUnreadable, load_people, row_login
@@ -67,60 +66,78 @@ def add_refuses(words: Sequence[str]) -> Reason | None:
 # ── the folder that keeps the pins ──
 
 
-def _a_document(file: Path, beside: Candidate) -> bool:
-    """Whether a file with a pin is a document of its own rather than a source of the manuscript or figure `beside`."""
-    match kind_of(file):
-        case Latex():
-            return has_document_class(file)
-        case ViewOnlyPdf() | FigureMap():
-            return True
-        case BrowserText():
-            return beside.kind != FigureMap() and name_suffix(file.name) not in LATEX_SOURCE_SUFFIXES
-        case Typst() | None:
-            return False
+Pins = dict[DocKey, list[Path]]  # the files with pins, by the key of the document they were left on
 
 
-def _pins_in(folder: Path, document: Candidate) -> bool | None:
-    """Whether the pins in a state folder are this document's, None when it holds none."""
+def _pins_in(folder: Path) -> Pins:
+    """The pins a state folder keeps, those under MAIN_KEY first; none for a folder that is not there."""
     try:
-        kept = pins_kept((folder / "pins.jsonl").read_text(encoding="utf-8", errors="replace"))
+        text = PinFiles(folder).pins_jsonl.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
-    return all(belongs(document, key, file, _a_document(file, document)) for key, file in kept) if kept else None
+        return {}
+    kept: Pins = {}
+    for key, file in pins_kept(text):
+        kept.setdefault(key, []).append(file)
+    return dict(sorted(kept.items(), key=lambda one: one[0] != MAIN_KEY))
 
 
-def state_for(document: Candidate, manuscript: Path, in_use: Collection[Path]) -> StateFolder:
-    """Where a new server of this document keeps its pins: the folder with the document's own pins, else the first
-    without any, in both cases one that no server or instance has (`in_use`).
+def _of_document(document: Candidate, manuscript: Path, kept: Mapping[Path, Pins]) -> list[KeptUnderKey]:
+    """The pins that are or may be the document's, in the order of the folders and their keys."""
+    reads = sources_of(document).files
+    rivals = {
+        other.file: sources_of(other).files for other in mains_beside(document, manuscript) if other.file not in reads
+    }
+    found: list[KeptUnderKey] = []
+    for folder, pins in kept.items():
+        for key, files in pins.items():
+            match pins_of(key, [whose(document, reads, rivals, file, kind_of(file)) for file in files]):
+                case (PinsOfDocument() | PinsInDoubt()) as ours:
+                    found.append(KeptUnderKey(folder, key, ours))
+                case PinsOfOthers():
+                    pass
+    return found
+
+
+def state_for(document: Candidate, manuscript: Path, in_use: Collection[Path]) -> tuple[DocKey, StateFolder]:
+    """Where a new server of this document keeps its pins, and the key it serves the document under: the folder and the
+    key with the document's own pins, else the first folder without any under MAIN_KEY, in both cases a folder that no
+    server or instance has (`in_use`).
 
     `limn serve` names the folder after the manuscript folder, so two documents of one folder, served one at a time,
-    would show each other's pins as their own."""
+    would show each other's pins as their own; and a server shows a document no pins but those under its key."""
     default = state_dir(None, manuscript, xdg("XDG_DATA_HOME", ".local/share"))
-    empty: Path | None = None
+    free: list[Path] = []
     for number in itertools.count(1):
         folder = default if number == 1 else default.with_name("%s-%d" % (default.name, number))
-        if folder.resolve() not in in_use:
-            match _pins_in(folder, document):
-                case True:
-                    return StateFolder(folder, default, holds_pins=True)
-                case None:
-                    empty = empty or folder
-                case False:
-                    pass
+        if folder.resolve() in in_use:
+            continue
+        free.append(folder)
         if number > 1 and not folder.exists():
             break
-    return StateFolder(empty or default, default, holds_pins=False)
+    kept = {folder: pins for folder in free if (pins := _pins_in(folder))}
+    empty = next(folder for folder in free if folder not in kept)
+    ours = kept_for(_of_document(document, manuscript, kept)) if kept else None
+    if ours is None:
+        return MAIN_KEY, StateFolder(empty, default, holds_pins=False)
+    match ours.pins:
+        case PinsOfDocument(others):
+            doubted = None
+        case PinsInDoubt(others):
+            doubted = empty if others else None
+    closed = tuple(key for key in kept[ours.folder] if key != ours.key)
+    return ours.key, StateFolder(ours.folder, default, holds_pins=True, others=others, empty=doubted, closed=closed)
 
 
-def access_kept(folder: Path) -> KeptAccess:
-    """Whom the people.json and access.json beside kept pins let in. A login without `@` is an account of this
-    machine, which no other device signs in with. A file that cannot be used lets nobody in from another device."""
+def access_kept(folder: Path) -> KeptAccess | AccessUnusable:
+    """Whom the people.json and access.json in a state folder let in. A login without `@` is an account of this
+    machine, which no other device signs in with. A people.json that cannot be used lets nobody in from another
+    device."""
+    access = read_access(folder / ACCESS_FILE)
+    if access.managed == "unusable":
+        return AccessUnusable(folder / ACCESS_FILE)
     match load_people(folder / PEOPLE_FILE):
         case PeopleUnreadable():
             members: list[str] = []
         case list() as rows:
             members = [row_login(row) for row in rows]
-    return KeptAccess(
-        tuple(Login(login) for login in members if "@" in login),
-        listed_only=read_access(folder / ACCESS_FILE).managed != "not-managed",
-    )
+    return KeptAccess(tuple(Login(login) for login in members if "@" in login), listed_only=access.managed == "managed")

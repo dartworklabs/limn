@@ -6,13 +6,15 @@ from pathlib import Path
 import pytest
 
 from limn.administration.doctor_rules import (
-    belongs,
     choose,
+    kept_for,
     latex_references,
     next_step,
+    pins_of,
     place,
     tools_for,
     typst_references,
+    whose,
 )
 from limn.administration.doctor_values import (
     Address,
@@ -24,8 +26,11 @@ from limn.administration.doctor_values import (
     ContainerToMake,
     DocKey,
     FigureMap,
+    ForeignPin,
     InstallFirst,
     InstanceName,
+    KeptPin,
+    KeptUnderKey,
     Kind,
     Latex,
     MainBelow,
@@ -37,6 +42,10 @@ from limn.administration.doctor_values import (
     OnlyHere,
     OpenElsewhere,
     OpenIt,
+    OwnPin,
+    PinsInDoubt,
+    PinsOfDocument,
+    PinsOfOthers,
     ReadsTooFarUp,
     Reason,
     RepairClaims,
@@ -44,6 +53,7 @@ from limn.administration.doctor_values import (
     RunningInstance,
     Serving,
     SeveralDocuments,
+    SharedPin,
     SingleDoc,
     SourceText,
     StoppedInstance,
@@ -54,6 +64,7 @@ from limn.administration.doctor_values import (
     ToolsReady,
     TurnOn,
     Typst,
+    UnclearPin,
     ViewOnlyPdf,
 )
 
@@ -194,23 +205,66 @@ def test_a_name_with_a_leading_dash_is_fine_where_nothing_is_built() -> None:
     assert place(Candidate(REPO / "-a.md", BrowserText()), (), REPO, HOME) == SingleDoc(REPO / "-a.md")
 
 
+LETTER = REPO / "letter.tex"
+MACROS = REPO / "macros.tex"
+
+
 @pytest.mark.parametrize(
-    ("document", "key", "file", "another", "expected"),
+    ("document", "file", "kind", "expected"),
     [
-        (Candidate(REPO / "a.md", BrowserText()), "main", "a.md", True, True),
-        (Candidate(REPO / "a.md", BrowserText()), "main", "b.md", True, False),
-        (Candidate(REPO / "a.md", BrowserText()), "ms", "a.md", True, False),
-        (Candidate(REPO / "a.pdf", ViewOnlyPdf()), "main", "b.txt", False, False),
-        (latex("main.tex"), "main", "main.tex", True, True),
-        (latex("main.tex"), "main", "sections/intro.tex", False, True),
-        (latex("main.tex"), "main", "letter.tex", True, False),
-        (latex("main.tex"), "ms", "main.tex", False, False),
-        (Candidate(REPO / "f.limnmap.json", FigureMap()), "main", "plot.py", False, True),
+        (Candidate(REPO / "a.md", BrowserText()), "a.md", BrowserText(), OwnPin()),
+        (Candidate(REPO / "a.md", BrowserText()), "b.md", BrowserText(), ForeignPin((REPO / "b.md",))),
+        (Candidate(REPO / "a.pdf", ViewOnlyPdf()), "gone.typ", Typst(), ForeignPin((REPO / "gone.typ",))),
+        (latex("main.tex"), "main.tex", Latex(), OwnPin()),
+        (latex("main.tex"), "macros.tex", Latex(), SharedPin((LETTER,))),
+        (latex("main.tex"), "letter.tex", Latex(), ForeignPin((LETTER,))),
+        (latex("main.tex"), "gone.tex", Latex(), UnclearPin()),
+        (latex("main.tex"), "refs.bib", BrowserText(), UnclearPin()),
+        (latex("main.tex"), "notes.md", BrowserText(), ForeignPin((REPO / "notes.md",))),
+        (latex("main.tex"), "scan.pdf", ViewOnlyPdf(), ForeignPin((REPO / "scan.pdf",))),
+        (Candidate(REPO / "f.limnmap.json", FigureMap()), "plot.py", BrowserText(), UnclearPin()),
+        (Candidate(REPO / "f.limnmap.json", FigureMap()), "letter.tex", Latex(), ForeignPin((LETTER,))),
     ],
 )
-def test_whose_a_kept_pin_is(document: Candidate, key: str, file: str, another: bool, expected: bool) -> None:
-    """Pins of another document would show up as this one's, and those under another key as a document that is gone."""
-    assert belongs(document, DocKey(key), REPO / file, another) is expected
+def test_whose_a_kept_pin_is(document: Candidate, file: str, kind: Kind, expected: KeptPin) -> None:
+    """The file with the pin decides: who reads it, and what it is itself."""
+    reads = {document.file, MACROS} if document.kind == Latex() else {document.file}
+    assert whose(document, reads, {LETTER: {LETTER, MACROS}}, REPO / file, kind) == expected
+
+
+OWN, SHARED, FOREIGN, UNCLEAR = OwnPin(), SharedPin((LETTER,)), ForeignPin((REPO / "notes.md",)), UnclearPin()
+
+
+@pytest.mark.parametrize(
+    ("key", "pins", "expected"),
+    [
+        ("main", (OWN, SHARED, UNCLEAR), PinsOfDocument(())),
+        ("main", (FOREIGN, OWN), PinsOfDocument((REPO / "notes.md",))),
+        ("ms", (OWN,), PinsOfDocument(())),
+        ("main", (SHARED,), PinsInDoubt((LETTER,))),
+        ("main", (SHARED, FOREIGN), PinsInDoubt((LETTER, REPO / "notes.md"))),
+        ("main", (UNCLEAR,), PinsInDoubt(())),
+        ("ms", (UNCLEAR,), PinsOfOthers()),
+        ("main", (UNCLEAR, FOREIGN), PinsOfOthers()),
+        ("main", (FOREIGN,), PinsOfOthers()),
+    ],
+)
+def test_no_pin_on_text_of_the_document_is_left_out(
+    key: str, pins: tuple[KeptPin, ...], expected: PinsOfDocument | PinsInDoubt | PinsOfOthers
+) -> None:
+    """A person whose pins are not shown thinks they are lost; pins of another document beside them can be named."""
+    assert pins_of(DocKey(key), pins) == expected
+
+
+def test_certain_pins_go_before_doubtful_ones() -> None:
+    """The first folder may hold pins of a document that shares a file with this one."""
+    doubtful, certain = (
+        KeptUnderKey(HOME / name, DocKey("main"), pins)
+        for name, pins in (("a", PinsInDoubt((LETTER,))), ("b", PinsOfDocument(())))
+    )
+    assert kept_for([doubtful, certain]) == certain
+    assert kept_for([doubtful]) == doubtful
+    assert kept_for([]) is None
 
 
 def _above(file: Path, read: Path) -> Path:

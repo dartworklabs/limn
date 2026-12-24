@@ -166,33 +166,109 @@ Place: TypeAlias = Openable | ToMove
 
 
 @dataclass(frozen=True)
+class OwnPin:
+    """A pin on a file that this document alone reads."""
+
+
+@dataclass(frozen=True)
+class SharedPin:
+    """A pin on a file that this document reads and `readers`, other mains, read too."""
+
+    readers: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class ForeignPin:
+    """A pin on a file this document does not read: it was left on one of `documents`."""
+
+    documents: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class UnclearPin:
+    """A pin on a file that is gone, or that no main here is seen to read."""
+
+
+KeptPin: TypeAlias = OwnPin | SharedPin | ForeignPin | UnclearPin
+
+
+@dataclass(frozen=True)
+class PinsOfDocument:
+    """Pins under one key, some of them certainly this document's. `others` are documents that left pins there too."""
+
+    others: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class PinsInDoubt:
+    """Pins under one key that all may be this document's. `others` are the documents that may have left them."""
+
+    others: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class PinsOfOthers:
+    """Pins under one key that are not this document's."""
+
+
+@dataclass(frozen=True)
+class KeptUnderKey:
+    """Pins of the document in a state folder, under one key."""
+
+    folder: Path
+    key: DocKey
+    pins: PinsOfDocument | PinsInDoubt
+
+
+@dataclass(frozen=True)
 class StateFolder:
     """Where a server of the document keeps its pins. `default` is where `limn serve` puts them without --state-dir;
     another folder is taken when that one is in use or holds the pins of another document. holds_pins: pins of this
-    document are there from an earlier run."""
+    document are there from an earlier run. `others` are the documents that left, or may have left, some of them;
+    `empty` is a folder without any, given where all of them may be another document's. `closed` are the keys of
+    documents that keep pins there and that the command does not serve."""
 
     folder: Path
     default: Path
     holds_pins: bool
+    others: tuple[Path, ...] = ()
+    empty: Path | None = None
+    closed: tuple[DocKey, ...] = ()
+
+
+@dataclass(frozen=True)
+class TranslationPair:
+    """Two documents of one server that it shows as an original and its translation."""
+
+    source: DocKey
+    translation: DocKey
 
 
 @dataclass(frozen=True)
 class CommandLine:
-    """How a command names the document: the manuscript folder, the options that name the document in it, and where its
-    pins are kept."""
+    """How a command names the document: the manuscript folder, the options that name the document in it, where its
+    pins are kept, and the translation pairs of a server with several documents."""
 
     manuscript: Path
     options: tuple[Option, ...]
     state: StateFolder
+    pairs: tuple[TranslationPair, ...] = ()
 
 
 @dataclass(frozen=True)
 class KeptAccess:
-    """Whom the files beside kept pins let in. `members` are the logins people.json lists. listed_only: the instance was
+    """Whom the files in a state folder let in. `members` are the logins people.json lists. listed_only: the instance was
     switched to its member list, which alone decides then, whatever --allow says."""
 
     members: tuple[Login, ...]
     listed_only: bool
+
+
+@dataclass(frozen=True)
+class AccessUnusable:
+    """The state folder has an access.json that cannot be used: a server there refuses everybody until it is corrected."""
+
+    file: Path
 
 
 # ── the tools ──

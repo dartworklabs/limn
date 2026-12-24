@@ -162,6 +162,25 @@ def locate(path: Path) -> Found:
     return OneDocument(Candidate(path, kind))
 
 
+def mains_beside(document: Candidate, manuscript: Path) -> list[Candidate]:
+    """The other LaTeX and Typst mains of a manuscript folder. Nothing marks a Typst file as a main, so one counts at the
+    top and beside the document, and elsewhere only when it is named main.typ."""
+    near = (manuscript, document.file.parent)
+    found: list[Candidate] = []
+    for folder in dict.fromkeys((*near, *folders_below(manuscript).folders)):
+        for file in files_named(folder, ".tex", ".typ"):
+            if file == document.file:
+                continue
+            match kind_of(file):
+                case Latex() if has_document_class(file):
+                    found.append(Candidate(file, Latex()))
+                case Typst() if folder in near or file.stem.lower() == "main":
+                    found.append(Candidate(file, Typst()))
+                case _:
+                    pass
+    return found
+
+
 def references_in(file: Path, kind: Latex | Typst) -> References:
     """The paths one source file names; none for a file that cannot be read."""
     match kind:

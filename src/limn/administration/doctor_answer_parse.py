@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TypeGuard
 
 from limn.administration.doctor_values import CannotPublish, DocKey, Host, Login, Reason
+from limn.runtime.documents import DOC_KEY_RE
 
 MANUSCRIPT_RE = re.compile(r"^원고: `(.+)`$", re.MULTILINE)
 
@@ -83,12 +84,13 @@ def manuscript_of(pins_md: str) -> Path | None:
 @dataclass(frozen=True)
 class ServedDocument:
     """One document of a running server: its key, its name, its path below the manuscript folder and its kind, as the
-    server names it."""
+    server names it, and the key of its translation when the server pairs it with one."""
 
     key: str
     name: str
     path: str
     kind: str
+    translation: str | None
 
 
 def documents_in(docs: str) -> tuple[ServedDocument, ...]:
@@ -98,7 +100,9 @@ def documents_in(docs: str) -> tuple[ServedDocument, ...]:
     for row in map(_object, listed if _is_list(listed) else []):
         key, name, path, kind = (row.get(field) for field in ("key", "name", "path", "kind"))
         if isinstance(key, str) and isinstance(name, str) and isinstance(path, str) and isinstance(kind, str):
-            found.append(ServedDocument(key, name, path, kind))
+            pair = _object(row.get("pair"))
+            other = pair.get("doc") if pair.get("role") == "source" else None
+            found.append(ServedDocument(key, name, path, kind, other if isinstance(other, str) else None))
     return tuple(found)
 
 
@@ -110,10 +114,10 @@ def state_folder(meta: str) -> Path | None:
 
 def pins_kept(pins_jsonl: str) -> tuple[tuple[DocKey, Path], ...]:
     """The document key and the file of every pin in a pins.jsonl; a damaged line is left out. A pin older than
-    documents has no key and belongs to `main`."""
+    documents has no key and is one of `main`."""
     found: list[tuple[DocKey, Path]] = []
     for row in map(_decoded, pins_jsonl.splitlines()):
         key, file = row.get("doc", "main"), row.get("file")
-        if isinstance(key, str) and isinstance(file, str):
+        if isinstance(key, str) and DOC_KEY_RE.fullmatch(key) and isinstance(file, str):
             found.append((DocKey(key), Path(file)))
     return tuple(found)

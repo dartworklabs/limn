@@ -5,7 +5,7 @@ import shlex
 from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
-from limn.administration.doctor_rules import next_step
+from limn.administration.doctor_rules import MAIN_KEY, next_step
 from limn.administration.doctor_scan_service import DEPTH, FOLDERS_MAX, locate
 from limn.administration.doctor_service import (
     OwnListener,
@@ -25,6 +25,7 @@ from limn.administration.doctor_state_service import (
     unused_name,
 )
 from limn.administration.doctor_values import (
+    AccessUnusable,
     AlreadyOpen,
     BehindProxy,
     BrowserText,
@@ -245,38 +246,59 @@ def agent_lines(servers: Sequence[Serving]) -> list[str]:
 
 
 def command_line(document: Candidate, place: Openable, in_use: Collection[Path]) -> CommandLine:
-    """How a new server is told of the document."""
+    """How a new server is told of the document, under the key its pins were left under."""
     match place:
-        case MainFile(file):
-            folder, options = file.parent, ("--main", file.name)
-        case MainBelow(root, file):
-            folder, options = root, ("--doc", "main=Manuscript:.::%s" % file.relative_to(root).as_posix())
+        case MainBelow(root):
+            folder = root
+        case MainFile(file) | SingleDoc(file):
+            folder = file.parent
+    key, state = state_for(document, folder, in_use)
+    match place:
+        case MainFile(file) if key == MAIN_KEY:
+            options = ("--main", file.name)
+        case MainFile(file) | MainBelow(_, file):
+            options = ("--doc", "%s=Manuscript:.::%s" % (key, file.relative_to(folder).as_posix()))
         case SingleDoc(file):
             title = " ".join(file.name.replace(":", " ").replace(";", " ").split())[:DOC_NAME_MAX]
-            folder, options = file.parent, ("--doc", "main=%s:%s" % (title, file.name))
-    return CommandLine(folder, tuple(Option(word) for word in options), state_for(document, folder, in_use))
+            options = ("--doc", "%s=%s:%s" % (key, title, file.name))
+    return CommandLine(folder, tuple(Option(word) for word in options), state)
 
 
 def serve_words(line: CommandLine, *more: str) -> str:
     """A `limn serve` command. It names the folder for the pins only where the server would take another."""
     state = ("--state-dir", str(line.state.folder)) if line.state.folder != line.state.default else ()
-    return shlex.join(["limn", "serve", "--manuscript", str(line.manuscript), *line.options, *state, *more])
+    pairs = [word for pair in line.pairs for word in ("--pair", "%s=%s" % (pair.source, pair.translation))]
+    return shlex.join(["limn", "serve", "--manuscript", str(line.manuscript), *line.options, *pairs, *state, *more])
 
 
-def apart_lines(state: StateFolder) -> list[str]:
-    """Why a command keeps its pins in a folder that nobody asked for."""
-    if state.folder == state.default or state.holds_pins:
-        return []
-    return ["  Its pins go to a folder of their own: the usual one, %s, belongs to another document." % state.default]
+def state_lines(state: StateFolder) -> list[str]:
+    """What about the folder with the pins a reader would not expect: that it is another than usual, or that not all
+    pins in it are this document's."""
+    if not state.holds_pins:
+        if state.folder == state.default:
+            return []
+        return [
+            "  Its pins go to a folder of their own: the usual one, %s, belongs to another document." % state.default
+        ]
+    lines: list[str] = []
+    if state.others:
+        names = ", ".join(str(file) for file in state.others[:LISTED])
+        lines.append("  The pins it brings back may include some that were left on %s." % names)
+    if state.empty is not None:
+        lines.append("  To begin without any, give it --state-dir %s." % shlex.quote(str(state.empty)))
+    if state.closed:
+        keys = ", ".join("`%s`" % key for key in state.closed)
+        lines.append("  Its folder keeps pins of other documents too, under %s. They stay there, unseen." % keys)
+    return lines
 
 
-def who_lines(line: CommandLine, login: Login | None, name: InstanceName) -> list[str]:
-    """Whom an instance made with `limn add` lets in, and how to let in others."""
-    kept = access_kept(line.state.folder) if line.state.holds_pins else KeptAccess((), listed_only=False)
+def who_lines(kept: KeptAccess, login: Login | None, name: InstanceName) -> list[str]:
+    """Whom an instance made with `limn add` lets in, and how to let in others. `kept` is what its folder says."""
     let_in = "limn member add %s" % name
     if kept.listed_only:
         lines = [
-            "  The member list kept with its pins decides who opens it: %s." % (", ".join(kept.members) or "nobody")
+            "  The member list in the folder of its pins decides who opens it: %s."
+            % (", ".join(kept.members) or "nobody")
         ]
         if login and login not in kept.members:
             lines.append("  %s is not on it. After the command: %s %s --role owner" % (login, let_in, login))
@@ -291,29 +313,46 @@ def who_lines(line: CommandLine, login: Login | None, name: InstanceName) -> lis
             "  To let another person in: %s <login>" % let_in,
         ]
     if others := [member for member in kept.members if member != login]:
-        lines.append("  People recorded with its pins can open it too: %s" % ", ".join(others))
+        lines.append("  People recorded in the folder of its pins can open it too: %s" % ", ".join(others))
         lines.append("  To keep one of them out: limn member remove %s <login>" % name)
     return lines
 
 
-def add_lines(line: CommandLine, login: Login | None, built: bool) -> list[str]:
-    """The command that keeps the document open for this person's other devices, and what it does. built: the document
-    is made into a PDF first."""
-    known = login if login and add_refuses([login]) is None else None
-    words = ["--manuscript", str(line.manuscript), *line.options]
-    if line.state.holds_pins or line.state.folder != line.state.default:
-        words += ["--state-dir", str(line.state.folder)]
-    refused = add_refuses(words)
-    if refused is not None:
-        return ["On a phone or another computer: not yet, because %s. Rename it, then ask again." % refused]
+def add_takes(state: StateFolder) -> bool:
+    """Whether `limn add` is told of the folder. Without that it makes one of its own, named after the instance."""
+    return state.holds_pins or state.folder != state.default
+
+
+def add_words(line: CommandLine) -> list[str]:
+    """The options of `limn add` that name the document and the folder with its pins."""
+    state = ["--state-dir", str(line.state.folder)] if add_takes(line.state) else []
+    return ["--manuscript", str(line.manuscript), *line.options, *state]
+
+
+def let_in_by(line: CommandLine, reach: Publishing) -> KeptAccess | AccessUnusable:
+    """Whom the folder lets in that the command for other devices uses, a new one nobody."""
+    match reach:
+        case CanPublish() if not add_takes(line.state):
+            return KeptAccess((), listed_only=False)
+        case CanPublish() | CanForward() | CannotPublish():
+            return access_kept(line.state.folder)
+
+
+def add_lines(line: CommandLine, kept: KeptAccess, login: Login | None, built: bool) -> list[str]:
+    """The command that keeps the document open for this person's other devices, and what it does. `kept` is whom the
+    folder with its pins lets in. built: the document is made into a PDF first."""
+    words, known = add_words(line), login if login and add_refuses([login]) is None else None
     name = unused_name(manuscript_name(line.manuscript))
     limits = "--no-build --members-only" + (" --allow %s" % known if known else "")
     lines = [
         "On your phone and your other computers too:",
         "  %s" % shlex.join(["limn", "add", name, *words, "--extra", limits]),
-        *who_lines(line, known, name),
+        *who_lines(kept, known, name),
         "  It prints the address, keeps running and starts again by itself. Stop it with: limn stop %s" % name,
     ]
+    if line.pairs:
+        lines.append("  After it, to pair the original with its translation again:")
+        lines += ["  limn doc pair %s %s %s --restart" % (name, pair.source, pair.translation) for pair in line.pairs]
     if built:
         lines.append(
             "  Limn makes the PDF at the first start, and the viewer's rebuild button makes a new one after an edit."
@@ -323,9 +362,9 @@ def add_lines(line: CommandLine, login: Login | None, built: bool) -> list[str]:
     return lines
 
 
-def forward_lines(line: CommandLine, reach: CanForward) -> list[str]:
-    """The two commands that show the document to this person's other devices where no service keeps a server."""
-    kept = access_kept(line.state.folder) if line.state.holds_pins else KeptAccess((), listed_only=False)
+def forward_lines(line: CommandLine, kept: KeptAccess, reach: CanForward) -> list[str]:
+    """The two commands that show the document to this person's other devices where no service keeps a server. `kept` is
+    whom the folder with its pins lets in."""
     lines = [
         "On your phone and your other computers too, for as long as both run:",
         "  %s" % serve_words(line, "--port", str(reach.local), "--allow", reach.login),
@@ -336,22 +375,39 @@ def forward_lines(line: CommandLine, reach: CanForward) -> list[str]:
     ]
     if kept.listed_only:
         lines.append(
-            "  The member list kept with its pins decides who opens it: %s." % (", ".join(kept.members) or "nobody")
+            "  The member list in the folder of its pins decides who opens it: %s."
+            % (", ".join(kept.members) or "nobody")
         )
     else:
         lines.append("  A device signed in to Tailscale as %s opens it, and no other." % reach.login)
     return lines
 
 
+def not_yet_lines(line: CommandLine, reach: Publishing) -> list[str]:
+    """Why no command can open the document on another device yet; nothing when one can."""
+    match reach, add_refuses(add_words(line)), let_in_by(line, reach):
+        case CannotPublish(why), _, _:
+            return ["On a phone or another computer: not yet, because %s." % why]
+        case CanPublish(), str(why), _:
+            return ["On a phone or another computer: not yet, because %s. Rename it, then ask again." % why]
+        case _, _, AccessUnusable(file):
+            return [
+                "On a phone or another computer: not yet. A server lets nobody in while it cannot read",
+                "%s, which says who may open it. The person who owns the pins corrects it." % file,
+            ]
+        case ((CanPublish() | CanForward()), _, KeptAccess()):
+            return []
+
+
 def elsewhere_lines(line: CommandLine, reach: Publishing, built: bool) -> list[str]:
     """How to open the document on a phone or another computer."""
-    match reach:
-        case CannotPublish(why):
-            return ["On a phone or another computer: not yet, because %s." % why]
-        case CanPublish(_, login):
-            return add_lines(line, login, built)
-        case CanForward():
-            return forward_lines(line, reach)
+    match reach, let_in_by(line, reach):
+        case CanPublish(_, login), KeptAccess() as kept if not not_yet_lines(line, reach):
+            return add_lines(line, kept, login, built)
+        case CanForward(), KeptAccess() as kept:
+            return forward_lines(line, kept, reach)
+        case _:
+            return not_yet_lines(line, reach)
 
 
 def open_lines(line: CommandLine, tools: Tools, reach: Publishing, built: bool) -> list[str]:
@@ -361,7 +417,7 @@ def open_lines(line: CommandLine, tools: Tools, reach: Publishing, built: bool) 
         "  %s" % serve_words(line, "--auth", "local"),
         "  Open the address of the line it prints as `address`. It runs until Ctrl+C or the end of its process",
         "  (`limn stop` is for instances and does not end it), and the same command brings its pins back.",
-        *apart_lines(line.state),
+        *state_lines(line.state),
     ]
     match reach, tools:
         case CanPublish(), ContainerToMake():
@@ -378,7 +434,8 @@ def running_lines(servers: Sequence[RunningInstance | RunningByHand], reach: Pub
         case RunningInstance(name, _, OffTailnet(address)):
             lines.append("To open it on other devices: `limn start %s` leads %s to it again." % (name, address))
         case RunningByHand(_, OnlyHere(), CommandLine() as again):
-            lines.append("To open it on other devices, stop that server first. Then:")
+            if not not_yet_lines(again, reach):
+                lines.append("To open it on other devices, stop that server first. Then:")
             lines.extend(elsewhere_lines(again, reach, built))
         case RunningByHand(_, OnlyHere(), None):
             lines.append("To open it on other devices, stop that server, and give the options it was started with to")

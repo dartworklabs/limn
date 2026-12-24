@@ -9,7 +9,7 @@ import os
 import shutil
 import socket
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +37,7 @@ from limn.administration.doctor_values import (
     ClaimsUnreadable,
     CommandLine,
     DockerTex,
+    DocKey,
     Host,
     InstanceName,
     Latex,
@@ -62,9 +63,10 @@ from limn.administration.doctor_values import (
     StoppedInstance,
     Tool,
     Tools,
+    TranslationPair,
 )
 from limn.administration.document_claims_parse import origin_text
-from limn.administration.document_claims_rules import DocumentPath
+from limn.administration.document_claims_rules import DocumentPath, Origin
 from limn.administration.document_claims_service import (
     ClaimsRead,
     ClaimsUnusable,
@@ -72,6 +74,7 @@ from limn.administration.document_claims_service import (
     NoClaimsFile,
     NoRepository,
     claims_file,
+    public_origins,
     read_claims,
     repository_root,
 )
@@ -79,6 +82,7 @@ from limn.administration.instance_config_store import INSTANCE_RE, config_dir, e
 from limn.administration.skill_refresh_service import AGENT_FOLDERS
 from limn.administration.skill_service import ENTRY
 from limn.runtime.startup import StartupRefused, state_dir
+from limn.security.access import parse_public_hosts
 
 ASK_S = 5.0  # seconds a program or a server on this machine may take to answer
 SERVE_PORTS = range(18300, 18400)  # where `limn serve` chooses a port (limn.runtime.startup.free_port)
@@ -158,8 +162,8 @@ def skill_folders() -> tuple[Path, ...]:
 @dataclass(frozen=True)
 class Instance:
     """One instance of this account, as its config says. `documents` are the files it serves, `state` the folder with
-    its pins, `tailnet_port` None for one that tailscale does not publish, and `proxied` is set for one behind another
-    proxy."""
+    its pins, `tailnet_port` None for one that tailscale does not publish, `proxied` is set for one behind another
+    proxy, and `public` are the addresses that PUBLIC_HOSTS gives it."""
 
     name: InstanceName
     port: int
@@ -167,6 +171,7 @@ class Instance:
     documents: frozenset[Path]
     state: Path | None
     proxied: BehindProxy | None
+    public: tuple[Origin, ...]
 
 
 def _port(text: str | None) -> int | None:
@@ -188,7 +193,10 @@ def read_instance(config: Path, documents_of: DocumentsOf) -> Instance | None:
         case list():
             documents = frozenset(file.resolve() for _, file in served)
     auth = env_get(config, "AUTH") or "tailscale"
-    public = (env_get(config, "PUBLIC_HOSTS") or "").split(",")[0]
+    try:
+        public = public_origins(parse_public_hosts([env_get(config, "PUBLIC_HOSTS") or ""]))
+    except ValueError:  # `limn start` refuses such a config
+        public = ()
     state = env_get(config, "STATE_DIR")
     return Instance(
         InstanceName(config.stem),
@@ -196,7 +204,8 @@ def read_instance(config: Path, documents_of: DocumentsOf) -> Instance | None:
         _port(env_get(config, "TS_PORT")) if auth == "tailscale" else None,
         documents,
         Path(state).resolve() if state else None,
-        BehindProxy(Address("https://%s/" % public) if public else None) if auth == "trusted-proxy" else None,
+        BehindProxy(Address(origin_text(public[0]) + "/") if public else None) if auth == "trusted-proxy" else None,
+        public,
     )
 
 
@@ -286,16 +295,24 @@ def options_of(server: Answering) -> tuple[Option, ...] | None:
     return tuple(options)
 
 
+def leads_to(target: str, port: int) -> bool:
+    """Whether a target of `tailscale serve` is this loopback port, written either way."""
+    return target.rstrip("/") in ("http://127.0.0.1:%d" % port, "http://localhost:%d" % port)
+
+
 def by_hand(server: Answering, host: Host | None, leads: Forwards | None) -> RunningByHand:
     """A server that belongs to no instance. tailscale may lead to it all the same (CanForward)."""
     local = "http://127.0.0.1:%d" % server.port
     ports = leads.leads.items() if leads is not None else ()
-    outside = next((port for port, target in ports if target.rstrip("/") == local), None)
+    outside = next((port for port, target in ports if leads_to(target, server.port)), None)
     again: CommandLine | None = None
     options = options_of(server)
     if server.state is not None and options is not None:
         default = state_dir(None, server.manuscript, xdg("XDG_DATA_HOME", ".local/share"))
-        again = CommandLine(server.manuscript, options, StateFolder(server.state, default, holds_pins=True))
+        pairs = tuple(
+            TranslationPair(DocKey(one.key), DocKey(one.translation)) for one in server.served if one.translation
+        )
+        again = CommandLine(server.manuscript, options, StateFolder(server.state, default, holds_pins=True), pairs)
     published = host is not None and outside is not None
     reach = OnTailnet(Address("https://%s:%d/" % (host, outside))) if published else OnlyHere()
     return RunningByHand(Address(local + "/"), reach, again)
@@ -308,18 +325,22 @@ def reach_of(instance: Instance, host: Host | None, leads: Forwards | None) -> R
     if host is None or instance.tailnet_port is None:
         return OnlyHere()
     address = Address("https://%s:%d/" % (host, instance.tailnet_port))
-    target = leads.leads.get(instance.tailnet_port) if leads is not None else None
-    return OnTailnet(address) if target == "http://127.0.0.1:%d" % instance.port else OffTailnet(address)
+    target = leads.leads.get(instance.tailnet_port, "") if leads is not None else ""
+    return OnTailnet(address) if leads_to(target, instance.port) else OffTailnet(address)
 
 
-def claims_on(file: Path, own_ports: frozenset[int], host: Host | None) -> ClaimedElsewhere | ClaimsUnreadable | None:
+def claims_on(file: Path, mine: Sequence[Instance], host: Host | None) -> ClaimedElsewhere | ClaimsUnreadable | None:
     """What the repository's claims file says of the document, None when it leaves it to this account: no claim, or one
-    of an instance here that serves the document (own_ports). Without tailscale the name of this machine is unknown,
-    and the port alone tells."""
+    of an instance here that serves the document (`mine`), by its tailnet port or a public host of its own. Without
+    tailscale the name of this machine is unknown, and the port alone tells."""
+    ports = {one.tailnet_port for one in mine}
+    public = {origin for one in mine for origin in one.public}
     match read_claims(file.parent):
         case ClaimsRead(root, claims):
             claim = claims.claim_of(DocumentPath(file.relative_to(root).as_posix()))
-            if claim is None or (claim.origin.port in own_ports and host in (None, claim.origin.host)):
+            if claim is None or claim.origin in public:
+                return None
+            if claim.origin.port in ports and host in (None, claim.origin.host):
                 return None
             return ClaimedElsewhere(Address(origin_text(claim.origin)))
         case ClaimsUnusable(root, reason):
@@ -418,6 +439,5 @@ def serving(document: Path, reach: Publishing, around: Surroundings) -> tuple[Se
         for port, server in sorted(around.servers.items())
         if file in server.documents and port not in of_instances
     )
-    own_ports = frozenset(one.tailnet_port for one in mine if one.tailnet_port is not None)
-    claim = claims_on(file, own_ports, host)
+    claim = claims_on(file, mine, host)
     return (*found, claim) if claim is not None else tuple(found)

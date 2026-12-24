@@ -2,7 +2,7 @@
 needs, which tools, and the one thing to do next."""
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path, PurePath
 
 from limn.administration.doctor_values import (
@@ -15,7 +15,10 @@ from limn.administration.doctor_values import (
     DockerTex,
     DocKey,
     FigureMap,
+    ForeignPin,
     InstallFirst,
+    KeptPin,
+    KeptUnderKey,
     Kind,
     Latex,
     MainBelow,
@@ -27,7 +30,11 @@ from limn.administration.doctor_values import (
     OneDocument,
     OpenElsewhere,
     OpenIt,
+    OwnPin,
     PathText,
+    PinsInDoubt,
+    PinsOfDocument,
+    PinsOfOthers,
     Place,
     ReadsTooFarUp,
     Reason,
@@ -37,6 +44,7 @@ from limn.administration.doctor_values import (
     RunningInstance,
     Serving,
     SeveralDocuments,
+    SharedPin,
     SingleDoc,
     SourceText,
     StoppedInstance,
@@ -47,14 +55,16 @@ from limn.administration.doctor_values import (
     ToolsReady,
     TurnOn,
     Typst,
+    UnclearPin,
     ViewOnlyPdf,
 )
+from limn.runtime.documents import LATEX_SOURCE_SUFFIXES, name_suffix
 
 MAIN_KEY = DocKey("main")  # the document of a run that serves one
 LATEXMK = Tool("latexmk")
 POPPLER = (Tool("pdfinfo"), Tool("pdftoppm"), Tool("pdftotext"))
 
-LATEX_INPUT_RE = re.compile(r"\\(?:input|include|subfile)\s*\{(?P<path>[^{}]+)\}")
+LATEX_INPUT_RE = re.compile(r"\\(?:input|include|subfile|includestandalone\s*(?:\[[^\]]*\])?)\s*\{(?P<path>[^{}]+)\}")
 LATEX_IMPORT_RE = re.compile(r"\\(?:sub)?import\*?\s*\{(?P<folder>[^{}]*)\}\s*\{(?P<path>[^{}]+)\}")
 # A path is an argument, or one of several between commas.
 LATEX_CLIMB_RE = re.compile(r"[{,]\s*\"?(?P<path>(?:\./)*\.\./[^{},\"]*)")
@@ -126,17 +136,62 @@ def refused_path(path: PurePath) -> Reason | None:
     return None
 
 
-def belongs(document: Candidate, key: DocKey, file: Path, another: bool) -> bool:
-    """Whether a pin on `file`, kept under the document key `key`, is one of `document` as the printed commands serve
-    it: alone, under MAIN_KEY. A pin on a manuscript may be in any of its source files, so there `another` decides:
-    `file` is a document of its own."""
-    if key != MAIN_KEY:
-        return False
-    match document.kind:
-        case ViewOnlyPdf() | BrowserText():
-            return file == document.file
-        case Latex() | Typst() | FigureMap():
-            return file == document.file or not another
+def whose(
+    document: Candidate, reads: Collection[Path], rivals: Mapping[Path, Collection[Path]], file: Path, kind: Kind | None
+) -> KeptPin:
+    """Whose a kept pin on `file` is. `reads` are the source files of `document`, `rivals` the other mains of the
+    manuscript folder with theirs, `kind` what the file's name says. The files decide, because a state folder does not
+    record which document was served."""
+    readers = tuple(main for main, files in rivals.items() if file in files)
+    if file in reads:
+        return SharedPin(readers) if readers else OwnPin()
+    if readers:
+        return ForeignPin(readers)
+    match document.kind, kind:
+        case ((ViewOnlyPdf() | BrowserText()), _):
+            return ForeignPin((file,))
+        case _, (ViewOnlyPdf() | FigureMap()):
+            return ForeignPin((file,))
+        case ((Latex() | Typst()), BrowserText()) if name_suffix(file.name) not in LATEX_SOURCE_SUFFIXES:
+            return ForeignPin((file,))
+        case ((Latex() | Typst() | FigureMap()), _):
+            return UnclearPin()
+
+
+def pins_of(key: DocKey, pins: Sequence[KeptPin]) -> PinsOfDocument | PinsInDoubt | PinsOfOthers:
+    """Whose the pins under one key are. A pin on text that this document contains is shown with it, whoever left it:
+    two versions of a paper read the same sections, and hiding their pins would look like losing them. Pins on files
+    nobody reads any more count only under the key a server gives its one document."""
+    own = unclear = False
+    sharing: dict[Path, None] = {}
+    foreign: dict[Path, None] = {}
+    for pin in pins:
+        match pin:
+            case OwnPin():
+                own = True
+            case SharedPin(readers):
+                sharing.update(dict.fromkeys(readers))
+            case ForeignPin(documents):
+                foreign.update(dict.fromkeys(documents))
+            case UnclearPin():
+                unclear = True
+    if own:
+        return PinsOfDocument(tuple(foreign))
+    if sharing or (unclear and not foreign and key == MAIN_KEY):
+        return PinsInDoubt(tuple(sharing | foreign))
+    return PinsOfOthers()
+
+
+def kept_for(found: Sequence[KeptUnderKey]) -> KeptUnderKey | None:
+    """The first pins that are certainly the document's, else the first that may be."""
+    doubtful: KeptUnderKey | None = None
+    for one in found:
+        match one.pins:
+            case PinsOfDocument():
+                return one
+            case PinsInDoubt():
+                doubtful = doubtful or one
+    return doubtful
 
 
 def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerTex) -> Tools:

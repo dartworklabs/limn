@@ -11,6 +11,7 @@ It ends with `Next`, the one thing to do. Its commands carry the right folder, m
 | It says | What to do |
 | --- | --- |
 | `Open now` … `yes` | Give the user that address. Start nothing: a second server would split the pins |
+| `may include some that were left on …` | The pins it brings back may be another document's. Name both to the user before you work on those pins |
 | `Several documents are here` | Ask the user which one they mean, by title or file name, and run the line of that one. Do not pick for them |
 | `Also there: …` | It chose the file named `main`. If the user's words fit another one better, run `limn doctor` on that file; otherwise say which one you opened |
 | `missing: …` | Tell the user what is missing and the choices it prints. Installing a TeX distribution or using `sudo` is theirs to decide and do |
@@ -41,7 +42,7 @@ log=$(mktemp); nohup limn serve … > "$log" 2>&1 &
 sleep 5; cat "$log"
 ```
 
-Take the address from the line that starts with `address`; the port is chosen at each start. The line appears once the first build has ended, which takes as long as the manuscript needs. When `doctor` says that Limn makes a TeX image first, tell the user before you start that it takes minutes and about 1.3 GB, and keep looking at the log.
+Take the address from the line that starts with `address`; the port is chosen at each start. With `--main` on a LaTeX file the line appears once the first build has ended, which takes as long as the manuscript needs; with `--doc` it appears at once and the build goes on behind it. When `doctor` says that Limn makes a TeX image first, tell the user before you start that it takes minutes and about 1.3 GB, and keep looking at the log.
 
 Where `Next` prints a `limn serve` and a `tailscale serve` for other devices, both have to stay: start the first one in the background as above, wait for its `address`, then run the second.
 
@@ -49,7 +50,7 @@ Where `Next` prints a `limn serve` and a `tailscale serve` for other devices, bo
 
 Then look before you announce it:
 
-- `curl -s <address>api/build` answers `"state": "ok"`, or `"idle"` for Markdown and text, which have no build. On `error`, tell the user what `errors` says; the viewer shows the same.
+- `curl -s <address>api/build` answers `"state": "ok"`, or `"idle"` for Markdown and text, which have no build. While it says `running`, wait and look again. On `fail`, or `ok_errors` for a PDF made in spite of errors, tell the user what `errors` says; the viewer shows the same.
 - For an address that other devices open, `tailscale serve status` says `(tailnet only)` beside it. If it says `Funnel on`, the manuscript is on the public internet: run `tailscale funnel --https=<port> off`, and tell the user.
 
 Tell the user, in their language and in a few lines:
