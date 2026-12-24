@@ -124,6 +124,7 @@ DISPLAY_SETTINGS = {
     "diff.suppressBlankEmpty": "true",
     "i18n.commitEncoding": "EUC-KR",
     "i18n.logOutputEncoding": "EUC-KR",
+    "log.diffMerges": "off",
     "log.follow": "true",
     "log.showRoot": "false",
     "log.showSignature": "true",
@@ -136,7 +137,8 @@ class PersonalDisplaySettings(unittest.TestCase):
 
     def setUp(self):
         """A repository whose commits hold a file with a Hangul name and a blank line, a Korean subject and a submodule
-        entry, the second one signed, and an empty home folder as HOME."""
+        entry, the second one signed, a merge that brings the second onto the first (self.merge, on no branch), and an
+        empty home folder as HOME."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home, self.repo = Path(tmp.name) / "home", Path(tmp.name) / "repo"
@@ -160,19 +162,24 @@ class PersonalDisplaySettings(unittest.TestCase):
         plain_git(
             self.repo, "reset", "--soft", plain_git(self.repo, "hash-object", "-t", "commit", "-w", str(signed)).strip()
         )
+        merge = ["commit-tree", "-m", "병합", "-p", "HEAD~1", "-p", "HEAD", "HEAD^{tree}"]
+        self.merge = plain_git(self.repo, *merge).strip()
 
     def printed(self) -> list[tuple[int | None, str, str]]:
-        """The history of one path, the first commit and the second, as Limn asks for them."""
+        """The history of one path, the first commit, the second and the merge, as Limn asks for them."""
         path = ["--", ":(glob)본문.tex"]
         return [
             gitrun.git(["log", "--topo-order", "--format=%H %s", *path], self.repo),
             gitrun.git(["show", "--format=", "HEAD~1"], self.repo),
             gitrun.git(["show", "--format=", "HEAD"], self.repo),
+            gitrun.git(["show", "--format=", "-m", "--first-parent", self.merge], self.repo),
         ]
 
     def test_no_personal_setting_changes_what_git_prints(self):
-        """Each of DISPLAY_SETTINGS in the global configuration leaves history and patches as they are without it."""
+        """Each of DISPLAY_SETTINGS in the global configuration leaves history and patches as they are without it. The
+        merge's patch is the one of the commit it brings in."""
         expected = self.printed()
+        self.assertEqual(expected[3], expected[2])
         for name, value in DISPLAY_SETTINGS.items():
             with self.subTest(setting=name):
                 (self.home / ".gitconfig").unlink(missing_ok=True)
