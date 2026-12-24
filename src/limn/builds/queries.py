@@ -9,7 +9,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from limn.builds import artifacts, built_source, typst_parse
+from limn.builds import artifacts, built_source, source_parse, typst_parse
 from limn.builds.contracts import (
     BuildHeading,
     DocumentBuild,
@@ -333,10 +333,12 @@ class BuildQueries:
         )
 
     def position(self, doc: Doc) -> PositionHistory:
-        """Normalize source equivalence inside builds; no history entry crosses the boundary."""
+        """Normalize source equivalence inside builds; no history entry crosses the boundary. A view-only PDF's marks
+        depend on its bytes alone, so its builds are compared without the registration bound to their src_hash."""
+        history = artifacts.load_builds(doc)
         return position_basis(
             artifacts.cur_pages(doc).name,
-            artifacts.load_builds(doc)["by"],
+            source_parse.content_entries(history) if doc.view_only else history["by"],
             artifacts.read_built_src_mtime(doc),
             _epoch(artifacts.read_built_at(doc)),
         )

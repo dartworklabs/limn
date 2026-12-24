@@ -71,6 +71,18 @@ class RevisionRequests:
             revisions.ImageWindow(context.windows, doc) if images and doc.kind == "markdown" else None,
         )
 
+    def pin_diff(self, doc: Doc, pin: int, images: bool = False) -> revisions.Json | DiffRefusal | RangeRefusal:
+        """Read the source changes of the commit the pin's close reference names, scoped like history() and to the pin."""
+        context = self.context()
+        return revisions.pin_diff(
+            doc,
+            pin,
+            context,
+            context.history_files(doc),
+            context.history_apart(doc),
+            revisions.ImageWindow(context.windows, doc) if images and doc.kind == "markdown" else None,
+        )
+
     def sources(
         self, doc: Doc, commit: str, base: str | None = None, images: bool = False
     ) -> revisions.Json | DiffRefusal | RangeRefusal:

@@ -48,7 +48,7 @@ import {
 import { renderOverlapBanner } from './view-overlap.ts';
 import { clearSavedDraft, restoredDraftOwns, saveDraftSoon, savedDraftSnapshot, syncDraft } from './flow-draft.ts';
 import { assignOutcome, composeAsk, mentionHints } from './input-mentions.ts';
-import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
+import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE, NOTICE_TOPIC } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { REQUEST_KIND, SAVE_MODE } from '../app/rules-tables.ts';
 import { lookupPinSave, savedPin } from './api-save.ts';
@@ -151,12 +151,13 @@ async function undoAppend(id: number, note: string, revision: number | undefined
 // delete went through - reopens the composer with the same selection and note. A failed undo keeps the pin and no
 // composer (a second save would duplicate it); its failure's [다시 시도] runs the whole undo again. Failed save: a
 // banner over the save row, whose button then reads [다시 저장] (api's save flag). A focus the closed composer took
-// goes to the new pin's mark once it is drawn (focusPlace). A suggested edit goes along (suggestForSave); when the
-// lines' text differs from its base (409 suggest_base_changed) nothing is saved, the draft stays, the editor shows the
-// current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict (a word of the
-// document's, the composer's verdict row - which calls it only with a found selection: its buttons are off while the
-// pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does not bring the
-// composer back (verdictUndo, D10).
+// goes to the new pin's mark once it is drawn (focusPlace). When the picked text is gone from the manuscript (409
+// source_changed) nothing is saved, and the banner asks for another pick, which the note stays for. A suggested edit
+// goes along (suggestForSave); when the lines' text differs from its base (409 suggest_base_changed) nothing is saved,
+// the draft stays, the editor shows the current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict
+// (a word of the document's, the composer's verdict row - which calls it only with a found selection: its buttons are
+// off while the pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does
+// not bring the composer back (verdictUndo, D10).
 /** Save the submitted selection once, preserving any later edits as a draft and offering undo for the created pin. */
 async function savePin(verdict?: string) {
   if (COMPOSE.saving) return;
@@ -203,6 +204,7 @@ async function savePin(verdict?: string) {
     note: note,
     quote: selection.quote,
     pdf_build: selection.pdf_build || undefined,
+    src_mtime: selection.src_mtime, // the version these lines were shown in: the server follows their text from it
   };
   if (selection.scope) {
     body.scope = wireScope(selection.scope);
@@ -347,7 +349,7 @@ async function savePin(verdict?: string) {
       where: NOTICE_HOST.COMPOSER,
       save: true,
       source: SAVE_SOURCE,
-      expect: suggestion ? ([409] as const) : [],
+      expect: [409] as const,
       wait: API_WAIT.SAVE,
       quietUnreached: true,
     };
@@ -377,9 +379,10 @@ async function savePin(verdict?: string) {
       data = got;
       sourceOk(SAVE_SOURCE);
     }
-    // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
+    // the expected 409 (the picked text is gone, a suggested edit's lines changed) is a refusal's body (isRefusal); a
+    // pin saved is not
     if (status === 409 || isRefusal(data)) {
-      suggestSaveRefused(selection, isRefusal(data) ? data : null);
+      saveRefused(selection, isRefusal(data) ? data : null, ask.what);
       return null;
     }
     if (!data.replay) return data;
@@ -478,14 +481,24 @@ async function savePin(verdict?: string) {
     syncComposeSaveButtons();
   }
 }
-// A new pin's save the server answered 409 while it carried a suggested edit: nothing was saved and the draft stays.
-// When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows the lines'
-// current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft keeps its
-// text and takes that text as its base); any other 409 is said as the failure it is. Either way the save row reads
-// [다시 저장].
-function suggestSaveRefused(selection: ComposerSelection, data: SaveConflict | null) {
+// A new pin's save the server answered 409: nothing was saved, the note and a suggested edit's draft stay, and the save
+// row reads [다시 저장]. When the picked text is gone (source_changed) the message starts with what to do, since a
+// narrow status line shows a message's title alone, and it goes with the next pick, as a hint on picking does
+// (endTopic). When the selection's lines differ from the suggestion's base (suggest_base_changed), the editor shows
+// the lines' current text against the draft and the banner over the save row offers [지금 원문으로 맞추기] (the draft
+// keeps its text and takes that text as its base). Any other 409 is said as the failure of what was saved.
+function saveRefused(selection: ComposerSelection, data: SaveConflict | null, what: string) {
   const source = SAVE_SOURCE,
-    head = translateTemplate('{what} 실패', { what: translate('핀 저장') });
+    head = translateTemplate('{what} 실패', { what: translate(what) });
+  if (data && data.reason === 'source_changed') {
+    const pickAgain = '자리를 다시 골라 주세요 — 원고가 바뀌어 고른 글을 찾지 못했습니다';
+    bannerNote(NOTICE_HOST.COMPOSER, pickAgain, NOTICE_KIND.ERR, null, {
+      save: true,
+      source,
+      topic: NOTICE_TOPIC.PICK,
+    });
+    return;
+  }
   if (!(data && data.reason === 'suggest_base_changed')) {
     bannerNote(NOTICE_HOST.COMPOSER, head + ' — ' + (errText(data) || 'HTTP 409'), NOTICE_KIND.ERR, null, {
       save: true,

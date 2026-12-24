@@ -23,6 +23,7 @@ PURE_IMPORTS = {
     "collections",
     "dataclasses",
     "datetime",
+    "functools",
     "math",
     "re",
     "typing",

@@ -274,12 +274,17 @@ def stored_styles(stored: object) -> list[str]:
     return [] if part is None else list(part[0])
 
 
+def stored_cold(stored: object) -> str | None:
+    """The cold_digest a valid recipe recorded, or None for anything that is not one."""
+    part = _cold_part(stored)
+    return None if part is None else part[1]
+
+
 def goes_cold(stored: object, cold_now: str) -> bool:
     """Must this build clear the copy's byproducts before latexmk? Yes unless the build on screen recorded a valid
     recipe - with or without a .fls - whose cold_digest equals cold_now; an unknown recipe (no recipe.json, an older
     format) goes cold too."""
-    part = _cold_part(stored)
-    return part is None or part[1] != cold_now
+    return stored_cold(stored) != cold_now
 
 
 def recipe_matches(

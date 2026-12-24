@@ -181,6 +181,7 @@ function pageVerdictBody(answer: PickAnswer, kind: string | undefined): Record<s
           frac: answer.frac,
           quote: answer.quote,
           pdf_build: answer.pdf_build || undefined,
+          src_mtime: answer.src_mtime,
           scope: rung.level,
         },
         rung.el,
