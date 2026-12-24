@@ -6583,6 +6583,11 @@ function isMarkdownDoc() {
 function isTextDoc() {
   return !!META && showsSourceLines(META.kind);
 }
+// Whether the document on screen has no PDF to show: none of its builds has succeeded yet. A Markdown or text document,
+// which never has one, is not meant.
+function noPdfYet() {
+  return !!META && !rendersInBrowser(META.kind) && !META.pages.length;
+}
 function docInfo(doc) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
@@ -9496,14 +9501,13 @@ function rebuildSources(doc) {
   );
 }
 // The title of a build's failure (fail) or its LaTeX errors (ok_errors), with the pull's line: the error panel's, and
-// what showBuildErr reads out.
+// what showBuildErr reads out. A failure says what the screen shows meanwhile: the PDF of the build before, or that
+// there is none yet (noPdfYet).
 function buildErrTitle(build) {
+  const failed = noPdfYet() ? '빌드 실패 — 아직 PDF가 없습니다' : '빌드 실패 — 화면은 이전 PDF입니다';
   return (
-    translate(
-      build.state === BUILD_STATE.FAIL
-        ? '빌드 실패 — 화면은 이전 PDF입니다'
-        : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다',
-    ) + pullSuffix(build)
+    translate(build.state === BUILD_STATE.FAIL ? failed : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다') +
+    pullSuffix(build)
   );
 }
 // Closes the build error panel; its chip stays while the error does (syncBuildErrChip).
@@ -10345,10 +10349,10 @@ function statusProgress(progress) {
     : null;
 }
 
-// The items the status line shows for an input {notices, build, buildErr, offline, sync, stale, png, canRebuild,
+// The items the status line shows for an input {notices, build, buildErr, noPdf, offline, sync, stale, png, canRebuild,
 // unchanged} (statusInput), highest priority first - errors before information (docs/handbook/viewer.md §알림 자리,
 // rule 1): the line's error messages (alert, or kind ERR), newest first (notices, platform/notices.ts LINE; act
-// 'notice'); the last build failed or had LaTeX errors; the connection is lost; the server runs another Limn than this
+// 'notice'); the last build failed (noPdf: with no earlier PDF to show) or had LaTeX errors; the connection is lost; the server runs another Limn than this
 // page (outdated: its version, [새로 고침], documents/flow-updates.ts); the line's other messages, newest first; a
 // build runs (rendering in the page render, else building); main sync is blocked; this tab's rebuild changed nothing
 // (unchanged, for STATUS_TRANSIENT_MS); the PDF is older than its source - not while a build runs, which clears it, nor
@@ -10370,7 +10374,7 @@ function statusList(input) {
     .filter(alert)
     .forEach((notice) => out.push({ kind: STATUS_KIND.NOTICE, notice: notice, act: 'notice' }));
   if (buildError && buildError.state === BUILD_STATE.FAIL)
-    out.push({ kind: STATUS_KIND.FAILED, act: 'build-err-reopen' });
+    out.push({ kind: STATUS_KIND.FAILED, noPdf: !!input.noPdf, act: 'build-err-reopen' });
   else if (buildError && buildError.state === BUILD_STATE.OK_ERRORS)
     out.push({ kind: STATUS_KIND.ERRORS, n: (buildError.errors || []).length, act: 'build-err-reopen' });
   if (input.offline) out.push({ kind: STATUS_KIND.OFFLINE, act: null });
@@ -10475,7 +10479,11 @@ function statusText(item, fit) {
       return [long && notice.desc ? notice.title + ' · ' + notice.desc : notice.title, ''];
     } // already in the UI language
     case STATUS_KIND.FAILED:
-      return [long ? translate('빌드 실패 · 이전 PDF를 보는 중') : translate('빌드 실패'), ''];
+      if (!long) return [translate('빌드 실패'), ''];
+      return [
+        item.noPdf ? translate('빌드 실패 · 아직 PDF가 없습니다') : translate('빌드 실패 · 이전 PDF를 보는 중'),
+        '',
+      ];
     case STATUS_KIND.ERRORS:
       return [
         long
@@ -10621,6 +10629,7 @@ function statusInput() {
     notices: LINE,
     build: SHOWN_BUILD.cur,
     buildErr: SHOWN_BUILD.error,
+    noPdf: noPdfYet(),
     offline: POLL_FAILS >= 2,
     queued: offlineQueue().queued(),
     held: offlineQueue().held(),

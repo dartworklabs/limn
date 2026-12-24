@@ -780,6 +780,7 @@
  "빌드 상태": "Build status",
  "빌드 실패": "Build failed",
  "빌드 실패 — 화면은 이전 PDF입니다": "Build failed — the view still shows the previous PDF",
+ "빌드 실패 — 아직 PDF가 없습니다": "Build failed — there is no PDF yet",
  "빌드 오류 · 다시 보기": "Build error · View again",
  "빌드 중": "Building",
  "빌드 중이라 결과가 흔들릴 수 있습니다.": "A build is running, so the result may shift.",
@@ -1324,6 +1325,7 @@
  "원고가 PDF보다 새롭습니다": "The manuscript is newer than the PDF",
  "재빌드": "Rebuild",
  "빌드 실패 · 이전 PDF를 보는 중": "Build failed · showing the previous PDF",
+ "빌드 실패 · 아직 PDF가 없습니다": "Build failed · no PDF yet",
  "LaTeX 오류 {n}건 · 새 PDF": {
   "one": "{n} LaTeX error · new PDF",
   "other": "{n} LaTeX errors · new PDF"
