@@ -97,6 +97,17 @@ class RevisionImages(AccessBase):
         self.assertEqual(self.image(self.unrelated)[0], 404)
         self.assertEqual(self.image(self.first, doc="ms")[0], 404)
 
+    def test_the_picture_changes_do_not_depend_on_what_the_repository_makes_git_log_print(self):
+        """A repository set to print signatures or another encoding lists the same picture changes as before."""
+        _, before = self.read("revisions")
+        self.assertIn(True, [row.get("images_only") for row in before["revisions"]])
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "i18n.logOutputEncoding", "UTF-16")
+        self.other.write_bytes(B)
+        self.commit("another document again")  # the list is read again when HEAD moves
+        _, after = self.read("revisions")
+        self.assertEqual(after["revisions"], before["revisions"])
+
     def test_historical_bytes_survive_overwrite_deletion_and_cache_revalidation(self):
         """Recompute the selected ref in Git even when today's file has changed or vanished."""
         self.pic.write_bytes(b"<svg>current</svg>")

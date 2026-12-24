@@ -728,13 +728,16 @@ class HistoryPage(NamedTuple):
     limit: int
 
 
-_LOG_FORMAT = "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%cs%x1f%s"
+# The author's name and the subject are padded with spaces to 300 and 400 columns, and a longer one is cut there by git
+# itself: no commit's message, however long, uses up what is read of all rows. A character takes two columns at most, so
+# the cut lies behind the characters a row keeps (parse_log_row).
+_LOG_FORMAT = "--format=%H%x1f%P%x1f%<(300,trunc)%an%x1f%cI%x1f%cs%x1f%<(400,trunc)%s"
 
 
 def parse_log_row(line: str) -> Json | None:
     """What `git log` prints for one commit in _LOG_FORMAT as a history row {id, date, subject, author, time, parents},
     or None when it does not parse (the id or a parent is not a full SHA-1). The subject is cut to 180 characters and
-    the author's name to 120. Pure."""
+    the author's name to 120, both without the spaces _LOG_FORMAT pads them with. Pure."""
     parts = line.split("\x1f", 5)
     if len(parts) != 6 or not REVISION_ID_RE.fullmatch(parts[0]):
         return None
@@ -744,8 +747,8 @@ def parse_log_row(line: str) -> Json | None:
     return {
         "id": parts[0],
         "date": parts[4],
-        "subject": parts[5][:180],
-        "author": parts[2][:120],
+        "subject": parts[5].rstrip(" ")[:180],
+        "author": parts[2].rstrip(" ")[:120],
         "time": parts[3],
         "parents": parents,
     }

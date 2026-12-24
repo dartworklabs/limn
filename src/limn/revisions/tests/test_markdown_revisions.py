@@ -11,8 +11,10 @@ Run: uv run pytest -q src/limn/revisions/tests/test_markdown_revisions.py
 """
 
 import shutil
+from unittest import mock
 
 from limn.platform.git import run_git
+from limn.revisions import core as revisions
 from limn.runtime.documents import Doc
 
 from helpers import ps
@@ -121,6 +123,20 @@ class MarkdownHistory(AccessBase):
         self.md.write_text("another\n", encoding="utf-8")
         self.commit("검토", ".")
         self.assertEqual(self.subjects("nt"), ["검토", *expected])
+
+    def test_a_message_past_every_bound_takes_no_row_away(self):
+        """One commit whose first paragraph is longer than all that is read of the history: it is a row like any other,
+        its subject cut to 180 characters, and the rows around it are as they were."""
+        expected = self.subjects("nt")
+        self.md.write_text("long\n", encoding="utf-8")
+        self.git("add", ".")
+        message = self.src.parent / "message"
+        message.write_text("가" * 300 + "x" * 5000 + "\n", encoding="utf-8")
+        self.git("commit", "--quiet", "-F", str(message))
+        self.md.write_text("after\n", encoding="utf-8")
+        self.commit("after", ".")
+        with mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+            self.assertEqual(self.subjects("nt"), ["after", "가" * 180, *expected])
 
     def test_the_source_diff_of_a_markdown_commit_and_no_other_documents_commit(self):
         """The Markdown commit's diff names plan.md and its new lines and nothing of main.tex; each document's commit is
