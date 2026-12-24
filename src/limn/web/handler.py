@@ -125,10 +125,11 @@ class Handler(BaseHTTPRequestHandler):
     def parse_request(self) -> bool:
         """Read the request line and headers; False once a request that cannot be read has its 400 page.
 
-        http.server's own parse, plus two refusals. An HTTP/0.9 request (a request line without a version) has no
+        http.server's own parse, plus three refusals. An HTTP/0.9 request (a request line without a version) has no
         headers, so none of the checks here could apply, and its answer would be a bare body without a status. At a line
         that is no header (a space before the colon, no colon) the header parser stops and drops every header after it,
-        so the body's length would go unread and a request a proxy forwarded would look local."""
+        so the body's length would go unread and a request a proxy forwarded would look local. A target that is no URL
+        (unpaired brackets) names no path to answer for."""
         if not super().parse_request():
             return False
         if self.request_version == "HTTP/0.9":
@@ -137,6 +138,11 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if MissingHeaderBodySeparatorDefect in map(type, self.headers.defects):
             self.send_error(400, "Bad header line")
+            return False
+        try:
+            urlparse(self.path)
+        except ValueError:
+            self.send_error(400, "Bad request target")
             return False
         return True
 
@@ -203,9 +209,13 @@ class Handler(BaseHTTPRequestHandler):
         super().end_headers()
 
     def _path_policy(self) -> PathPolicy | None:
-        """The fixed policies the request's path registered, or None (no path read yet, or none registered)."""
+        """The fixed policies the request's path registered, or None (no path read yet, a target that is no URL, or
+        none registered)."""
         raw = getattr(self, "path", None)
-        return self.app.policies.get(urlparse(raw).path) if isinstance(raw, str) else None
+        try:
+            return self.app.policies.get(urlparse(raw).path) if isinstance(raw, str) else None
+        except ValueError:
+            return None
 
     def _json(self, obj: object, code: int = 200) -> None:
         """Send obj as a UTF-8 JSON response (non-ASCII kept as is)."""

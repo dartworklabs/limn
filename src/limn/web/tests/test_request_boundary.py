@@ -52,6 +52,17 @@ class RequestBoundary(Base):
                     head = "%s HTTP/1.1\r\nHost: localhost\r\n%s\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n"
                     self.assert_malformed((head % (route, line)).encode("latin-1"))
 
+    def test_a_target_that_is_no_url_is_answered(self):
+        """A request target whose brackets do not pair gets the 400 page, or the parser's own refusal when the headers
+        are too many - never a connection closed without an answer."""
+        page = "Host: localhost\r\nAccept: text/html\r\n"
+        for line in ("GET http://[/", "GET http://[::1/api/pins", "POST http://[::1/api/clear"):
+            for headers in ("Host: localhost\r\n", page):
+                with self.subTest(line=line, headers=headers):
+                    self.assert_malformed(("%s HTTP/1.1\r\n%s\r\n" % (line, headers)).encode())
+        crowded = "GET http://[/ HTTP/1.1\r\n%s\r\n" % ("X-N: a\r\n" * 200)
+        self.assertEqual(split_resp(self.talk(crowded.encode()))[0], 431)
+
     def test_json_ambiguity_never_records_a_person(self):
         """Duplicate nested/escaped keys and nonstandard constants do not update people."""
         for body in (
