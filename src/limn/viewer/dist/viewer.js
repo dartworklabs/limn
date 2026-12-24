@@ -17422,6 +17422,33 @@ function cycleSheet() {
   setSheetFraction(SHEET_FRACTIONS[nextIndex < 0 ? 0 : nextIndex]);
 }
 
+/** How fast a dragged panel or sheet was moving when the finger let it go (docs/handbook/viewer.md §패널 폭과 시트 높이).
+ * Times are the input's own (event.timeStamp), not when the page came round to hearing of it: a busy page hears several
+ * moves at once or each one late, and judged by that a slow drag closed the panel and a flick did nothing. */
+
+/** Where a dragging finger was, along the drag, and when. */
+
+/** The stretch before a release that its speed is the mean of. */
+const RELEASE_WINDOW_MS = 100;
+
+/** Adds a sample to a drag, the press being its first, and drops those no later release can ask for: a release needs
+ * where the finger was a window earlier, which is the newest sample at least that old. */
+function dragSample(samples, time, position) {
+  samples.push([time, position]);
+  while (samples.length > 2 && time - samples[1][0] >= RELEASE_WINDOW_MS) samples.shift();
+}
+
+/** The mean speed over the window before a release at time released, in px/ms, positive toward larger positions. A finger
+ * that rests sends no moves, so it stood at each sample until the next: one that stopped a window before it lifted has
+ * no speed, however fast it came there. A drag shorter than the window is measured from its press. */
+function dragSpeed(samples, released) {
+  if (!samples.length) return 0;
+  const since = released - RELEASE_WINDOW_MS,
+    from = samples.filter(([time]) => time <= since).pop() || samples[0],
+    last = samples[samples.length - 1];
+  return (last[1] - from[1]) / Math.max(1, released - Math.max(from[0], since));
+}
+
 // Panel width handle - mouse, touch and pen all share one Pointer Events path. The handle has touch-action:none, so
 // dragging it never fights browser scrolling, and setPointerCapture keeps tracking it even outside the handle. While
 // dragging, only the width changes (the body's page width stays put); relayout runs once on release. Where the drag
@@ -17630,18 +17657,6 @@ function letHandleGo(handle, event, cancel) {
     }
   });
 })();
-// The release speed of a drag from its last 100ms of samples [[t, pos], ...], in px/ms (positive = toward larger pos).
-function dragSpeed(samples) {
-  if (samples.length < 2) return 0;
-  const first = samples[0],
-    last = samples[samples.length - 1];
-  return (last[1] - first[1]) / Math.max(1, last[0] - first[0]);
-}
-// Adds one [time, position] sample to a drag, keeping only the last 100ms (dragSpeed's window).
-function dragSample(samples, time, pos) {
-  samples.push([time, pos]);
-  while (samples.length > 2 && time - samples[0][0] > 100) samples.shift();
-}
 // Where the phone sheet settles when a drag ends (docs/handbook/viewer.md §패널 폭과 시트 높이). fraction = the sheet
 // height as a fraction of the screen, deltaY = the whole move (down positive), speed = the release speed (px/ms, down
 // positive), keep = the height to save when it stays (shownSheetFraction). Below 25% or a downward fling (more than
@@ -17723,7 +17738,7 @@ function dragSheetTo(height) {
       lazy,
       buttons: namesButtons(event),
       el: lazy ? bar : grip,
-      pts: [],
+      pts: [[event.timeStamp, event.clientY]],
     };
     if (!lazy) {
       event.preventDefault();
@@ -17752,7 +17767,7 @@ function dragSheetTo(height) {
         endPress();
       }
     }
-    dragSample(drag.pts, performance.now(), event.clientY);
+    dragSample(drag.pts, event.timeStamp, event.clientY);
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
@@ -17778,7 +17793,7 @@ function dragSheetTo(height) {
       applySheet();
       return;
     }
-    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts));
+    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts, event.timeStamp));
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
@@ -17824,7 +17839,7 @@ function pullDown(
         eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
       )
         return;
-      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [] };
+      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [[event.timeStamp, touch.clientY]] };
     },
     { passive: true },
   );
@@ -17845,7 +17860,7 @@ function pullDown(
         onStart();
       }
       event.preventDefault();
-      dragSample(pull.pts, performance.now(), touch.clientY);
+      dragSample(pull.pts, event.timeStamp, touch.clientY);
       onMove(deltaY);
     },
     { passive: false },
@@ -17855,7 +17870,10 @@ function pullDown(
     const released = pull;
     pull = null;
     if (!released.on) return;
-    onEnd(event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y, dragSpeed(released.pts));
+    onEnd(
+      event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y,
+      dragSpeed(released.pts, event.timeStamp),
+    );
   };
   box.addEventListener('touchend', end);
   box.addEventListener('touchcancel', end);
@@ -17977,17 +17995,17 @@ function dismissOutcome(distance, size, speed) {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      t: performance.now(),
+      t: event.timeStamp,
       axis: null,
       w: 0,
-      pts: [],
+      pts: [[event.timeStamp, event.clientX]],
     };
   });
   window.addEventListener('pointermove', (event) => {
     if (!swipe || event.pointerId !== swipe.id) return;
     const deltaX = event.clientX - swipe.x,
       deltaY = event.clientY - swipe.y,
-      now = performance.now();
+      now = event.timeStamp;
     if (!swipe.axis) {
       const axis = swipeAxis(deltaX, deltaY);
       if (axis === null) return;
@@ -18014,7 +18032,9 @@ function dismissOutcome(distance, size, speed) {
       settle('back');
       return;
     }
-    settle(dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts)));
+    settle(
+      dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts, event.timeStamp)),
+    );
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
