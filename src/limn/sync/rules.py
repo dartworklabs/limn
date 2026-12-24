@@ -157,14 +157,18 @@ def sync_state(outcome: PullOutcome) -> SyncState:
             return "error"
 
 
-def concerns_builds(outcome: PullOutcome) -> bool:
-    """Whether a build may take the watch's pull for its own. Not when the watch left the checkout alone for not being
-    on main: a build pulls whatever branch is checked out."""
+def concerns_builds(outcome: PullOutcome, in_budget: bool) -> bool:
+    """Whether a build may take the pull of a watch round for its own. Not when the round left the checkout alone for
+    not being on main: a build pulls whatever branch is checked out. A round run within a close's time budget
+    (in_budget) counts only when its pull went through: a git call the budget cut off reads as a refusal (not_git,
+    fetch_timeout), which says nothing about a pull that has its time."""
     match outcome:
+        case Pulled() | UpToDate():
+            return True
         case PullSkipped(reason="not_main"):
             return False
-        case Pulled() | UpToDate() | PullSkipped() | PullFailed():
-            return True
+        case PullSkipped() | PullFailed():
+            return not in_budget
 
 
 def after_pull(outcome: PullOutcome, checked_at: str) -> Json:

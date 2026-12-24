@@ -294,6 +294,32 @@ class RefreshWatched(unittest.TestCase):
         self.assertTrue(all(entry[2] <= 0.6 for entry in self.log if entry[0] == "git"))
         self.assertEqual(self.kinds()[-1], "refresh")
 
+    def test_a_rebuild_pulls_itself_after_a_close_ran_out_of_time(self):
+        """A close whose budget ends in its pull says nothing about the checkout: a LaTeX rebuild right after it pulls
+        and gets the answer of its own pull - after a fetch that was cut off, and after a pull that had no time to
+        ask git anything (which reads as not_git)."""
+
+        def cut_off_git(args, cwd, timeout=30.0):
+            """Answer as up_to_date_git does, except that the close's fetch runs out of time."""
+            answer = self.up_to_date_git(args, cwd, timeout)
+            closing = not any(entry[0] == "refresh" for entry in self.log)
+            return (None, "", "") if closing and "fetch" in args else answer
+
+        for budget, reason in ((30.0, "fetch_timeout"), (0.0, "not_git")):
+            with self.subTest(reason=reason):
+                self.log.clear()
+                service = self.service(budget=budget, git=cut_off_git)
+                self.assertEqual(service.refresh_watched("fig")["reason"], reason)
+                with service.checkout() as record:
+                    self.assertEqual((record["state"], "shared" in record), ("up_to_date", False))
+
+    def test_a_rebuild_shares_the_pull_of_a_close_that_went_through(self):
+        """A close whose pull went through in time spares a LaTeX rebuild right after it a second one."""
+        service = self.service(git=self.up_to_date_git)
+        service.refresh_watched("fig")
+        with service.checkout() as record:
+            self.assertEqual((record["state"], record.get("shared")), ("up_to_date", True))
+
 
 class FigureCloseThroughTheServer(AccessBase):
     """POST /api/pins/{id}/close through the handler, with --git-pull, on a figure set whose upstream holds a merged

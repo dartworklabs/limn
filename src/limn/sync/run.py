@@ -349,8 +349,9 @@ class SyncWatch:
 
         A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock
         of every such document is held during the pull, so a fast-forward never lands while a build is mid-copy or a
-        figure command reads the checkout. The pull is shared-recorded (PullShare) like a build's, unless a rule of the
-        watch's own refused it (rules.concerns_builds). Returns the round's status; "updating" when builds were started.
+        figure command reads the checkout. The pull is shared-recorded (PullShare) like a build's, unless its refusal
+        is the round's own - a rule of the watch, a close's budget that ran out (rules.concerns_builds). Returns the
+        round's status; "updating" when builds were started.
 
         deadline (a ticks() reading; None for the watch) makes the round wait for those build locks and for the pull
         lock until then instead of deferring at once: a close's refresh must see the pull another round is making end,
@@ -381,7 +382,7 @@ class SyncWatch:
             held.append(lock)
         try:
             outcome = run()
-            if concerns_builds(outcome):
+            if concerns_builds(outcome, in_budget=deadline is not None):
                 share.remember(outcome)
         finally:
             for lock in reversed(held):
