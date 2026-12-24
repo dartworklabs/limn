@@ -4,7 +4,7 @@ import json
 from urllib.parse import urlparse
 
 from limn.runtime.documents import Doc
-from limn.viewer.tests.test_viewer_search import PDF_READY, TEXT_GATE, build_dir, put_build, search_pdf
+from limn.viewer.tests.test_viewer_search import PDF_READY, build_dir, gate_text, put_build, search_pdf
 
 from helpers import add_pin, ps, records
 from helpers_access import actor
@@ -180,7 +180,7 @@ class SelectionTranslation(BrowserBase):
                     page, held = self.png_view()
                 else:
                     page = self.view()
-                    page.evaluate(TEXT_GATE)
+                    gate_text(page)
                 panel = self.unmapped_drag(page, wait_for_text=False)
                 translate = panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
                 expect(translate).to_be_hidden()
@@ -207,7 +207,7 @@ class SelectionTranslation(BrowserBase):
         from playwright.sync_api import expect
 
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         popover = self.drag(page, wait_for_text=False, wait_for_idle=False)
         quote = page.locator("#c-quote .q-t")
         expect(quote).to_have_text("Line 5")
@@ -246,7 +246,7 @@ class SelectionTranslation(BrowserBase):
         )
         page.set_default_timeout(4000)
         page.wait_for_function(PDF_READY)
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         select = page.locator("#btn-select")
         select.tap()
         expect(select).to_have_attribute("aria-pressed", "true")
@@ -319,7 +319,7 @@ class SelectionTranslation(BrowserBase):
         from playwright.sync_api import expect
 
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         if with_badge:
             # Badge placement can read page text as soon as the mark appears. Gate that read too.
             pin = {"file": str(self.main), "page": 1, "lo": 12, "hi": 13, "frac": [0.6, 0.3, 0.2, 0.05]}
@@ -663,7 +663,7 @@ class OfflineSelectionTranslation(LiveBase):
         tab.wait_for(PDF_READY)
         tab.cut_off()
         tab.wait_for("!navigator.onLine")
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         (left, top), (right, bottom) = PASSAGE_ENDPOINTS
         paper = page.locator("#p1").bounding_box()
         page.mouse.move(paper["x"] + paper["width"] * left / 612, paper["y"] + paper["height"] * top / 792)
