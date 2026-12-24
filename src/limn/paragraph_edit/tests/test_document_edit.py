@@ -391,7 +391,8 @@ def test_text_in_an_empty_word_paragraph_has_the_look_that_waits_for_it():
         '<w:rPrChange w:id="3"><w:rPr><w:b/></w:rPr></w:rPrChange>',
     )
     want = '<w:r><w:rPr>%s</w:rPr><w:t xml:space="preserve">글</w:t></w:r></w:p>' % look
-    for before, after in (("", ""), tracked):
+    named = ("<w:ins w:id='1' w:author='a > b'/><w:del w:id=\"2\" w:author=\"A\"></w:del>", "")
+    for before, after in (("", ""), tracked, named):
         mark = '<w:pPr><w:jc w:val="center"/><w:rPr>%s%s%s</w:rPr></w:pPr>' % (before, look, after)
         raw = word_body("<w:p>%s</w:p>" % mark)
         new, _ = changed("a.docx", raw, SetWording(1, "", "글"))

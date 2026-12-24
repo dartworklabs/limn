@@ -20,7 +20,9 @@ _TRACKED = re.compile(rb"<(?:[^\s/<>:]+:)?(?:ins|del|moveFrom|moveTo|pPrChange|s
 # In the properties of a Word paragraph, those of its mark, and what these say of tracked changes to the mark itself
 _MARK_STYLE = re.compile(rb"<((?:[^\s/<>:]+:)?rPr)(?:\s[^<>]*)?(?<!/)>.*</\1\s*>", re.DOTALL)
 _MARK_CHANGES = re.compile(
-    rb"<((?:[^\s/<>:]+:)?rPrChange)\b.*</\1\s*>|<(?:[^\s/<>:]+:)?(?:ins|del|moveFrom|moveTo)\b[^<>]*/>", re.DOTALL
+    rb"""<((?:[^\s/<>:]+:)?rPrChange)\b.*</\1\s*>"""
+    rb"""|<((?:[^\s/<>:]+:)?(?:ins|del|moveFrom|moveTo))\b(?:[^<>"']|"[^"]*"|'[^']*')*(?:/>|(?<!/)>\s*</\2\s*>)""",
+    re.DOTALL,
 )
 # A page break that is on; one that is off can hold back the break of the paragraph's style
 _PAGE_BREAK = re.compile(
