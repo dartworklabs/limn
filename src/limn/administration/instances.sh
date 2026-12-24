@@ -1113,10 +1113,11 @@ sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /de
 # limn-tailnet is there, tailscale's own refusal is left out: it advises to become the operator, which only one account can be.
 # Taking an entry down gets TS_CHANGE_S seconds; opening one gets as long as it takes, since tailscale may wait for a person.
 # An entry that is still there after tailscale ended without an error counts as a failure: tailscale asks before it takes down
-# one with more than one path, as limn-tailnet makes it, and does nothing without a yes.
+# one with more than one path, as limn-tailnet makes it, and does nothing without a yes. So does one that tailscale does not
+# say is gone. An entry that leads elsewhere by then is somebody else's, and this one is gone.
 TS_CHANGE_S=30
 change_serve() {
-    local what=$1 ts=$2 lp=$3 why also rc=0
+    local what=$1 ts=$2 lp=$3 why left also rc=0
     if [[ "$what" == on ]]; then
         # Its stdout is left out: limn reports the entry itself. But with certificates off, tailscale says there how to turn
         # them on, and then waits until somebody has, or ends as if it had published the address. The question has no time limit:
@@ -1132,9 +1133,12 @@ change_serve() {
         # Nobody sees its question, so nothing on stdin answers it: it would wait there until its time is up.
         why=$(with_timeout "$TS_CHANGE_S" tailscale serve --https="$ts" off 2>&1 > /dev/null < /dev/null) || rc=$?
         [[ $rc -eq 0 || -n "$why" ]] || why="tailscale did not take tailnet :$ts down, and gave no reason (status $rc)"
-        if [[ $rc -eq 0 && -n "$(ts_proxy_of "$ts" "$TS_QUERY_S")" ]]; then
-            rc=1
-            why="$why${why:+$'\n'}tailscale left tailnet :$ts open — to take it down: tailscale serve --yes --https=$ts off"
+        if [[ $rc -eq 0 ]]; then
+            case "$(serve_state "$ts")" in
+                "http://127.0.0.1:$lp") rc=1 left="tailscale left tailnet :$ts open" ;;
+                unknown*) rc=1 left="tailscale does not say whether tailnet :$ts is down, so it may still be open" ;;
+            esac
+            [[ $rc -eq 0 ]] || why="$why${why:+$'\n'}$left — to take it down: tailscale serve --yes --https=$ts off"
         fi
     fi
     if [[ $rc -eq 0 ]]; then
@@ -1174,11 +1178,14 @@ echo "\$rule" | sudo visudo -cf - && echo "\$rule" | sudo install -o root -g roo
 SETUP
 }
 
-# serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else.
+# serve_on <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else, or when
+# tailscale does not say whether it does.
 serve_on() {
-    local ts=$1 lp=$2 cur line note="" want="http://127.0.0.1:$2"
+    local ts=$1 lp=$2 map cur line note="" want="http://127.0.0.1:$2"
     command -v tailscale > /dev/null 2>&1 || die "tailscale is not installed — use --no-serve to run local-only"
-    cur=$(ts_proxy_of "$ts")
+    # tailscale serve replaces what the port leads to, so limn asks for one only once it knows that nothing is there.
+    map=$(ts_map) || die "tailscale does not say what it serves (tailscale serve status), so tailnet :$ts, which may be somebody else's, is left as it is — once it answers, limn start opens it"
+    cur=$(awk -v p="$ts" '$1 == p { print $2; exit }' <<< "$map")
     if [[ "$cur" == "$want" ]]; then
         note=" (already set)"
         # This is only a hint, so a tailscaled that does not answer must not hold up the start.

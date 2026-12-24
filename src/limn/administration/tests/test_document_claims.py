@@ -10,6 +10,7 @@ Run: uv run pytest -q src/limn/administration/tests/test_document_claims.py
 
 import json
 import os
+import shutil
 from argparse import Namespace
 from pathlib import Path
 
@@ -297,6 +298,16 @@ class TestReadClaims:
             assert isinstance(read_claims(root / "paper"), ClaimsRead)
         finally:
             (root / ".git").chmod(0o755)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root may read any file")
+    def test_a_git_file_this_account_may_not_read_is_a_repository(self, tmp_path):
+        """A worktree or a submodule has a .git file in the folder's place; closed to this account, it is passed over no
+        more than the folder is."""
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        shutil.rmtree(root / ".git")
+        (root / ".git").write_text("gitdir: ../elsewhere/.git/worktrees/paper\n")
+        (root / ".git").chmod(0)
+        assert isinstance(read_claims(root / "paper"), ClaimsRead)
 
     def test_no_repository_and_no_file_are_no_claims(self, tmp_path):
         bare = tmp_path.resolve() / "plain"
