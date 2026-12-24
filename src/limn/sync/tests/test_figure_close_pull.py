@@ -70,7 +70,6 @@ class RefreshWatched(unittest.TestCase):
                 built_head=lambda doc: "",
                 refresh_now=lambda doc, wait: self.log.append(("refresh", doc.key, wait)),
                 git=git or not_git,
-                clock=lambda: 0.0,
                 refresh_budget=budget,
                 build_timeout=build_timeout,
                 command_due=command_due or (lambda doc: False),

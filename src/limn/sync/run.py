@@ -187,7 +187,8 @@ def within(git: Git, deadline: float, ticks: Clock) -> Git:
 
 class PullShare:
     """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull with when it ran
-    (the clock's seconds). Owned by the composition root; held_checkout and SyncWatch.once share it."""
+    (a ticks() reading: time.monotonic, so that setting the system's clock neither ages the pull nor keeps it young).
+    Owned by the composition root; held_checkout and SyncWatch.once share it."""
 
     def __init__(self) -> None:
         """No pull yet: the next shared pull runs."""
@@ -202,7 +203,7 @@ class PullShare:
 
 @contextlib.contextmanager
 def held_checkout(
-    share: PullShare, several: bool, run: Callable[[], PullOutcome], clock: Clock, window: float = PULL_SHARE_S
+    share: PullShare, several: bool, run: Callable[[], PullOutcome], ticks: Clock, window: float = PULL_SHARE_S
 ) -> Generator[Json]:
     """A build's pull, as its `pull` record, and the stretch in which the build reads HEAD and copies the checkout.
 
@@ -218,11 +219,11 @@ def held_checkout(
         return
     with share.lock:
         last = share.last
-        if last is not None and clock() - share.at < window:
+        if last is not None and ticks() - share.at < window:
             yield dict(pull_record(last), shared=True)
             return
         outcome = run()
-        share.remember(outcome, clock())
+        share.remember(outcome, ticks())
         yield pull_record(outcome)
 
 
@@ -323,7 +324,6 @@ class SyncWatch:
         share: PullShare,
         start_build: Callable[[Doc], object],
         stamp: Stamp,
-        clock: Clock,
         built_head: Callable[[Doc], str],
         deadline: float | None = None,
         ticks: Clock = time.monotonic,
@@ -343,8 +343,7 @@ class SyncWatch:
 
         A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock
         of every such document is held during the pull, so a fast-forward never lands while a build is mid-copy or a
-        figure command reads the checkout. The pull is shared-recorded (PullShare) like a build's. Returns the round's status; "updating" when
-        builds were started.
+        figure command reads the checkout. The pull is shared-recorded (PullShare) like a build's. Returns the round's status; "updating" when builds were started.
 
         deadline (a ticks() reading; None for the watch) makes the round wait for those build locks and for the pull
         lock until then instead of deferring at once: a close's refresh must see the pull another round is making end,
@@ -375,7 +374,7 @@ class SyncWatch:
             held.append(lock)
         try:
             outcome = run()
-            share.remember(outcome, clock())
+            share.remember(outcome, ticks())
         finally:
             for lock in reversed(held):
                 lock.release()

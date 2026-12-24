@@ -461,15 +461,15 @@ class Watch(unittest.TestCase):
             share or PullShare(),
             self.started.append,
             lambda: "T",
-            FakeClock(5.0),
             self.built_head,
+            ticks=FakeClock(5.0),
         )
 
     def test_disabled_without_git_pull(self):
         """Without --git-pull the status and a round are just "disabled"; nothing is pulled."""
         watch = SyncWatch()
         self.assertEqual(watch.status(self.docs, False, self.last_failed, self.built_head), {"state": "disabled"})
-        self.assertEqual(watch.once(self.docs, False, None, PullShare(), None, None, None, None), {"state": "disabled"})
+        self.assertEqual(watch.once(self.docs, False, None, PullShare(), None, None, None), {"state": "disabled"})
 
     def test_up_to_date_rebuilds_only_the_document_behind(self):
         """Nothing new upstream: only the LaTeX document built from another commit is rebuilt; the pull is shared."""
@@ -499,8 +499,8 @@ class Watch(unittest.TestCase):
             PullShare(),
             self.started.append,
             lambda: "T",
-            FakeClock(5.0),
             self.built_head,
+            ticks=FakeClock(5.0),
         )
         self.assertEqual(self.started, [self.ms, self.hl])
         self.assertEqual(out["state"], "updating")
@@ -608,8 +608,8 @@ class WatchFigureCommand(unittest.TestCase):
             PullShare(),
             self.started.append,
             lambda: "T",
-            FakeClock(5.0),
             self.built_head,
+            ticks=FakeClock(5.0),
             command_due=lambda doc: doc in self.due,
             last_failed=self.last_failed,
         )
@@ -996,16 +996,32 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         ps.APP.set_docs(docs)
         return docs
 
+    def _pass_the_shared_window(self):
+        """Let the last pull be as old as a shared pull may get (PULL_SHARE_S), without the wait."""
+        ps.APP.RT.pull_share.at -= gitsync.PULL_SHARE_S
+
     def _other_rebuild_pulls(self, upstream_moved: bool = False, starting: threading.Event | None = None):
         """Another document's rebuild pulling past the shared window (PULL_SHARE_S): upstream moved meanwhile (moved
         here unless upstream_moved says it already was). starting is set just before the pull asks for the checkout."""
         if not upstream_moved:
             self._advance_upstream()
-        ps.APP.RT.pull_share.at = 0.0
+        self._pass_the_shared_window()
         if starting is not None:
             starting.set()
         with ps.APP.sync_service.checkout() as record:
             return record
+
+    def test_a_system_clock_set_back_does_not_keep_an_old_pull_shared(self):
+        """The clock is set back an hour after a rebuild's pull. Once the shared window has passed, another document's
+        rebuild pulls the commits pushed since instead of reusing that pull until the clock has caught up."""
+        self._two_documents()
+        now = time.time()
+        with mock.patch("time.time", return_value=now), ps.APP.sync_service.checkout() as record:
+            self.assertEqual(record["state"], "up_to_date")
+        head = self._advance_upstream()
+        self._pass_the_shared_window()
+        with mock.patch("time.time", return_value=now - 3600), ps.APP.sync_service.checkout() as record:
+            self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
 
     @needs_tex("latexmk", "pdftoppm")
     def test_a_pull_during_latexmk_leaves_the_built_commit_in_head_txt(self):

@@ -24,10 +24,11 @@ REFRESH_BUDGET_S = 30.0
 @dataclass(frozen=True)
 class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
-    to date within the seconds it is given and reports the local publication for a figure. refresh_budget and ticks bound
-    a close's refresh, and build_timeout (--build-timeout, seconds) is added to that bound for a document with a build
-    command. command_due says whether a figure document's build command is due (the builds' command_due: its last
-    run was for another commit than the one checked out); by default none is."""
+    to date within the seconds it is given and reports the local publication for a figure. ticks is a clock that never
+    goes back: it says how old the shared pull is and, with refresh_budget, bounds a close's refresh. build_timeout
+    (--build-timeout, seconds) is added to that bound for a document with a build command. command_due says whether a
+    figure document's build command is due (the builds' command_due: its last run was for another commit than the one
+    checked out); by default none is."""
 
     manuscript: Path
     enabled: bool
@@ -39,7 +40,6 @@ class SyncContext:
     built_head: Callable[[Doc], str]
     refresh_now: Callable[[Doc, float], Literal["current", "pending", "unknown"] | None]
     git: run.Git
-    clock: run.Clock
     stamp: run.Stamp = run.local_stamp
     refresh_budget: float = REFRESH_BUDGET_S
     ticks: run.Clock = time.monotonic
@@ -66,7 +66,7 @@ class SyncService:
         pulled: Json | None = None
         try:
             with run.held_checkout(
-                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git), c.clock
+                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git), c.ticks
             ) as record:
                 pulled = record
                 yield record
@@ -96,8 +96,8 @@ class SyncService:
             c.share,
             c.start_build,
             c.stamp,
-            c.clock,
             c.built_head,
+            ticks=c.ticks,
             command_due=c.command_due,
             last_failed=c.last_failed,
         )
@@ -126,7 +126,6 @@ class SyncService:
             c.share,
             c.start_build,
             c.stamp,
-            c.clock,
             c.built_head,
             command_due=c.command_due,
             last_failed=c.last_failed,
