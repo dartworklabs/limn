@@ -249,9 +249,18 @@ class DiagramPlace(MarkdownBase):
             self.assertAlmostEqual(page.evaluate(self.ABOVE), 60, delta=1)
         self.assertEqual(len(started), drawn)
 
+    def top_block(self, page):
+        """The index of the last code block whose top is at or above the document area's."""
+        return page.evaluate(
+            "[...document.querySelectorAll('#md pre')]"
+            ".filter(e=>e.getBoundingClientRect().top<=$('#left').getBoundingClientRect().top).length-1"
+        )
+
     def test_of_many_known_diagrams_only_the_nearest_are_put_back_at_once(self):
-        """A document of forty large diagrams, all drawn before, is edited while its middle is read: those around the reader
-        are there at once, and the others come when they are neared, so that no edit stops the page for all of them."""
+        """A document of forty large diagrams, all drawn before, is edited twice while its middle is read: those around the
+        reader are there at once, and the others come when they are neared, so that no edit stops the page for all of
+        them. The reader stays in the same diagram, though the programs of the others, longer than their blocks show,
+        stand as code around it."""
         flow = "```mermaid\nflowchart TD\n%s```\n\n" % "".join(
             "A%d[단계] --> A%d[단계]\n" % (n, n + 1) for n in range(60)
         )
@@ -260,8 +269,11 @@ class DiagramPlace(MarkdownBase):
         page = self.open_md()
         page.evaluate("document.querySelectorAll('#md pre')[20].scrollIntoView()")
         page.locator("#md pre").nth(20).locator(".md-diagram > svg").wait_for(timeout=15000)
+        page.evaluate("$('#left').scrollTop+=60")
         settle(page)
-        self.edit(page, text.replace("첫 문단", "고친 문단"))
+        for changed in ("고친 문단", "다시 고친 문단"):
+            self.edit(page, text.replace("첫 문단", changed))
+            self.assertEqual(self.top_block(page), 20)
         drawn = page.evaluate("[...document.querySelectorAll('#md pre')].map(e=>!!e.querySelector('.md-diagram'))")
         self.assertEqual(drawn[18:23], [True] * 5)
         self.assertLess(sum(drawn), 20)

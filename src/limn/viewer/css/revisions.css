@@ -161,6 +161,7 @@ button.rc-copy .lbl{display:none}
 .rc-seen::before{flex:0 0 16px}
 #revision-more{width:100%;justify-content:flex-start;padding-left:var(--space-3);padding-right:var(--space-3);border-radius:0;
   border-top:1px solid var(--border);color:var(--muted-foreground);font-size:var(--text-sm)}
+:is(button.rc-row,#revision-more):focus-visible{outline-offset:-2px}   /* inside the row: the list scrolls and clips what passes its sides */
 @media (hover:hover){button.rc-row:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--accent-foreground)}}
 /* A docked outline or pin panel can leave less room than the window suggests. Keep a useful comparison column
    by moving history above it when a 304px list and a 400px comparison no longer fit side by side. */

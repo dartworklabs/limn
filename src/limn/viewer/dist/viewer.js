@@ -5669,8 +5669,11 @@ function setResult(result) {
 /** Why the lists in hand are not drawn, or '' while they are: the last read failed, maybe the one after a write that went
  * through, so they may be older than the server. The screen then shows this and what the server said. */
 let STALE = '';
-function setStale(why) {
+/** Whether STALE says that a change went through: a read that fails after it does not take that off the screen. */
+let STALE_AFTER_CHANGE = false;
+function setStale(why, afterChange = false) {
   STALE = why;
+  STALE_AFTER_CHANGE = afterChange;
 }
 /** Why the last change was refused, drawn at the top of the screen; '' when the last one went through. A banner would
  * stand behind the modal dialog (and under a phone's sheet), where the owner cannot read it. */
@@ -6303,7 +6306,7 @@ async function loadAccess(keep = false) {
   } catch (error) {
     if (read < readFrom) return true;
     if (dialogOpen && !keep) {
-      if (!STALE) setStale(failure(what, error)); // a change that went through is said until the lists show it
+      if (!STALE_AFTER_CHANGE) setStale(failure(what, error)); // that a change was made is said until the lists show it
       redraw();
     }
     return false;
@@ -6359,7 +6362,7 @@ function unanswered(what, error) {
 /** A write went through and the read after it did not: the lists on show are the old ones, so they are taken off the
  * screen and the owner is told the change was made. */
 function afterWriteUnread(what) {
-  setStale(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
+  setStale(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'), true);
   redraw();
 }
 /** The last change sent about each subject - a person by login, or how the instance admits (ADMISSION) - until the lists
@@ -24076,26 +24079,34 @@ function quotedPassage(leaves, quote, pick) {
 /** Track the reading anchor through scrolling, heading jumps, redraws and reflow. */
 
 let HEADING_JUMP = null;
-// The elements that carry lines, in document order (line spans and blocks). Their tops never decrease in that order - a
-// block precedes what it holds and stands no lower - so the one at a height is found by halving (lineElementAt), never
-// by measuring them all.
+// The elements that carry lines, in document order (line spans and blocks). As they stand in the column (standing) their
+// tops never decrease in that order - a block precedes what it holds and stands no lower - so the one at a height is
+// found by halving (lineElementAt), never by measuring them all.
 function lineElements() {
   const column = $('#md');
   return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
 }
-// The last of elements whose top is at or above y (viewport px), or null before the first. O(log n) measures.
+// The element whose place in the column a line element has: for a line of a code block that scrolls inside itself that
+// block, else the element. The lines such a block does not show measure as if they ran on below it, over what follows.
+function standing(element) {
+  const pre = element.dataset.line ? findClosest(element, 'pre', HTMLElement) : null;
+  if (!pre || pre.scrollHeight <= pre.clientHeight) return element;
+  return findClosest(pre, '[data-lo]', HTMLElement) || element;
+}
+// The last of elements whose top is at or above y (viewport px), or null before the first. A line of a code block that
+// scrolls inside itself gives the block (standing). O(log n) measures.
 function lineElementAt(elements, y) {
   let low = 0,
     high = elements.length - 1,
     at = -1;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (elements[middle].getBoundingClientRect().top <= y) {
+    if (standing(elements[middle]).getBoundingClientRect().top <= y) {
       at = middle;
       low = middle + 1;
     } else high = middle - 1;
   }
-  return at < 0 ? null : elements[at];
+  return at < 0 ? null : standing(elements[at]);
 }
 // The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
 // that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,
@@ -24882,6 +24893,30 @@ function limitText(limit) {
       return translate('Markdown을 읽지 못해 원문 줄로 보입니다');
   }
 }
+/** Why a Markdown text is not drawn for limit (MARKDOWN_LIMIT), as a sentence of its own: for a view that shows no source
+ * lines in its place (the rendered compare), where limitText would say that it does. */
+function limitReason(limit) {
+  switch (limit) {
+    case MARKDOWN_LIMIT.NESTING:
+      return translateTemplate('중첩이 {max}단을 넘습니다', { max: MARKDOWN_LIMITS.nesting });
+    case MARKDOWN_LIMIT.BLOCKS:
+      return translateTemplate('블록이 너무 많습니다(한도 {max}개)', { max: formatCount(MARKDOWN_LIMITS.blocks) });
+    case MARKDOWN_LIMIT.INLINES:
+      return translateTemplate('글 조각이 너무 많습니다(한도 {max}개)', { max: formatCount(MARKDOWN_LIMITS.inlines) });
+    case MARKDOWN_LIMIT.ELEMENTS:
+      return translateTemplate('그릴 요소가 너무 많습니다(한도 {max}개)', {
+        max: formatCount(MARKDOWN_LIMITS.elements),
+      });
+    case MARKDOWN_LIMIT.TIME:
+      return translateTemplate('읽는 데 {s}초가 넘게 걸립니다', { s: MARKDOWN_LIMITS.ms / 1000 });
+    case MARKDOWN_LIMIT.LOAD:
+      return translate('Markdown 파서를 불러오지 못했습니다');
+    case MARKDOWN_LIMIT.NUL:
+      return translate('원문에 NUL 문자(U+0000)가 있습니다');
+    default:
+      return translate('Markdown을 읽지 못했습니다');
+  }
+}
 // Source lines (default: those on screen, MARKDOWN_VIEW.lines) as line spans in a new div of class className -
 // span(text, line) makes the empty span of line number line - for the text surface (buildTextView), the Markdown
 // surface's line view (lineView) and the side pane's text document (split/view-source.ts). Each marked character (platform/hidden-chars.ts) is its box (hiddenBox) while the elements drawn stay
@@ -25301,9 +25336,9 @@ function linkAction(
   return { open: null, href: plain.href, why: 'unregistered' };
 }
 // A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
-// percent codes markdown-it puts them in. Only the codes of letters and of a space are read: any other ('%23' or '%0A' in a
-// file's name, a character that hides or reorders text) stays, and an address with a scheme or a host is shown as it is
-// asked.
+// percent codes markdown-it puts them in. Only the codes of letters and of the printed characters markdown-it writes so (a
+// space, quotes, brackets, '\', '^', '|') are read: any other ('%23', '%25' or '%0A' in a file's name, a character that
+// hides or reorders text) stays, and an address with a scheme or a host is shown as it is asked.
 function shownAddress(raw) {
   if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
   return raw
@@ -25314,7 +25349,7 @@ function shownAddress(raw) {
         return codes;
       }
     })
-    .replace(/%20/g, ' ');
+    .replace(/%(?:2[02]|3[CE]|5[B-E]|60|7[B-D])/gi, decodeURIComponent);
 }
 
 /** Draw a link according to the action allowed for its destination. */
@@ -28124,19 +28159,22 @@ function compareSideDraw() {
   };
 }
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
-// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root} or {why}; {root:null,why:''} once
-// live() is false.
+// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root}, or {why} and whether it may be drawn
+// when asked for again (again: the parser did not load); {root:null,why:''} once live() is false.
 async function drawSide(
   lines,
   live,
 ) {
   if (!lines) return { root: await buildApart([], [], live, compareSideDraw()) };
-  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitText(MARKDOWN_LIMIT.NUL) };
+  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitReason(MARKDOWN_LIMIT.NUL) };
   const parsed = await parseApart(RENDERED_COMPARE.parser, lines.join('\n'));
   if (!parsed || !live()) return { root: null, why: '' };
-  if (!parsed.ok) return { root: null, why: limitText(String(parsed.limit || MARKDOWN_LIMIT.ERROR)) };
+  if (!parsed.ok) {
+    const limit = String(parsed.limit || MARKDOWN_LIMIT.ERROR);
+    return { root: null, why: limitReason(limit), again: limit === MARKDOWN_LIMIT.LOAD };
+  }
   const root = await buildApart(parsed.tokens, lines, live, compareSideDraw());
-  return root ? { root } : { root: null, why: live() ? limitText(MARKDOWN_LIMIT.ELEMENTS) : '' };
+  return root ? { root } : { root: null, why: live() ? limitReason(MARKDOWN_LIMIT.ELEMENTS) : '' };
 }
 // Shows the rendered compare of commit id (from base for a range) in #revision-rendered, for the visit seq of document
 // docKey: reads both sides, draws and compares them, lays them out in one column, rings a pin's blocks when the view
@@ -28213,6 +28251,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
   if (!live()) return;
   if (!oldSide.root || !newSide.root) {
+    if (oldSide.again || newSide.again) RENDERED_COMPARE.key = ''; // as after a failed read of the two versions
     pane.replaceChildren(
       compareNotice(
         translateTemplate('그려 비교하지 못했습니다 — {why}', {

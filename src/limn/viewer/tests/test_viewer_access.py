@@ -831,6 +831,23 @@ class AccessRefusals(AccessScreenBase):
         page.wait_for_selector("#access-body .acc-sec")
         self.assertEqual(self.count(page, again + ", #access-body .acc-err"), 0)
 
+    def test_a_reason_the_lists_could_not_be_read_gives_way_to_the_next_one(self):
+        """No answer comes to a read of the open dialog, and [다시 시도] gets one from a server that refuses: the screen
+        says what the server said, not still that it was not reached."""
+        page = self.open_screen()
+        page.route("**/api/access", lambda route: route.abort())
+        page.evaluate("void loadAccess()")
+        again = '#access-body [data-act="access-again"]'
+        page.wait_for_selector(again)
+        self.assertIn("서버에 닿지 않습니다", page.inner_text("#access-body .acc-err"))
+        page.unroute("**/api/access")
+        refusal = {"error": "소유자만 볼 수 있습니다"}
+        page.route("**/api/access", lambda route: route.fulfill(status=403, json=refusal))
+        with page.expect_response("**/api/access"):
+            page.click(again)
+        settle(page)
+        self.assertEqual(page.inner_text("#access-body .acc-err"), "접근 정보 읽기 — 소유자만 볼 수 있습니다")
+
     def test_a_reopened_dialog_says_why_there_is_no_list_until_it_is_read(self):
         """The lists are off the screen since a read failed. Opened again, the dialog keeps saying so until its own read
         answers, instead of standing empty."""

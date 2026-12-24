@@ -10,7 +10,7 @@ import { showSheet } from '../layout/flow.ts';
 import {
   ACCESS,
   CHECKED,
-  STALE,
+  STALE_AFTER_CHANGE,
   TOUCHED,
   PICKED_ROLE,
   TYPED_LOGIN,
@@ -101,7 +101,7 @@ async function loadAccess(keep = false) {
   } catch (error) {
     if (read < readFrom) return true;
     if (dialogOpen && !keep) {
-      if (!STALE) setStale(failure(what, error)); // a change that went through is said until the lists show it
+      if (!STALE_AFTER_CHANGE) setStale(failure(what, error)); // that a change was made is said until the lists show it
       redraw();
     }
     return false;
@@ -157,7 +157,7 @@ function unanswered(what: string, error: unknown) {
 /** A write went through and the read after it did not: the lists on show are the old ones, so they are taken off the
  * screen and the owner is told the change was made. */
 function afterWriteUnread(what: string) {
-  setStale(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
+  setStale(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'), true);
   redraw();
 }
 /** The last change sent about each subject - a person by login, or how the instance admits (ADMISSION) - until the lists

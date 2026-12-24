@@ -51,8 +51,11 @@ function setResult(result: { done: ManagedChanged; previewed: string[] } | null)
 /** Why the lists in hand are not drawn, or '' while they are: the last read failed, maybe the one after a write that went
  * through, so they may be older than the server. The screen then shows this and what the server said. */
 let STALE = '';
-function setStale(why: string) {
+/** Whether STALE says that a change went through: a read that fails after it does not take that off the screen. */
+let STALE_AFTER_CHANGE = false;
+function setStale(why: string, afterChange = false) {
   STALE = why;
+  STALE_AFTER_CHANGE = afterChange;
 }
 /** Why the last change was refused, drawn at the top of the screen; '' when the last one went through. A banner would
  * stand behind the modal dialog (and under a phone's sheet), where the owner cannot read it. */
@@ -68,6 +71,7 @@ export {
   PICKED_ROLE,
   RESULT,
   STALE,
+  STALE_AFTER_CHANGE,
   TOUCHED,
   TRANSITION_OPEN,
   TYPED_LOGIN,

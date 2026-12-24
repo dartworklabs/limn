@@ -766,19 +766,21 @@ class InertAddresses(MarkdownBase):
     MD_TEXT = (
         "# 노트\n\n[규정](부록/운영규정.txt) [밖](../상위/계획.md) [몫](할인%2350%25.txt)\n\n"
         "![](../상위/배치도.png) ![표](부록/표.한글)\n\n"
-        "[줄](가%0A나.txt) [뜻](a%2523.txt) [숨김](가%E2%80%AE나.txt) [빈칸](가%20나.txt)\n"
+        "[줄](가%0A나.txt) [뜻](a%2523.txt) [숨김](가%E2%80%AE나.txt) [빈칸](가%20나.txt)\n\n"
+        "[해](규정[2024]{안}^2.txt) [괄호](<가 [나].txt>)\n"
     )
 
     def test_a_tip_names_the_path_as_it_is_written(self):
-        """A path of Hangul is read in Hangul, not in the percent codes markdown-it puts it in; a '#', a '%', a
-        line break or a character that reorders text in a file's name keeps its code; an image without an alt text shows
-        the same."""
+        """A path of Hangul, or with brackets in it, is read as it is written, not in the percent codes markdown-it puts
+        it in; a '#', a '%', a line break or a character that reorders text in a file's name keeps its code; an image
+        without an alt text shows the same."""
         page = self.open_md()
         tips = page.evaluate("[...document.querySelectorAll('#md .md-rel,#md .md-img')].map(e=>e.dataset.tip)")
         self.assertEqual(
             [tip.split(" · ")[1] for tip in tips],
             ["부록/운영규정.txt", "../상위/계획.md", "할인%2350%25.txt", "../상위/배치도.png", "부록/표.한글"]
-            + ["가%0A나.txt", "a%2523.txt", "가%E2%80%AE나.txt", "가 나.txt"],
+            + ["가%0A나.txt", "a%2523.txt", "가%E2%80%AE나.txt", "가 나.txt"]
+            + ["규정[2024]{안}^2.txt", "가 [나].txt"],
         )
         self.assertEqual(page.locator("#md .md-img").first.text_content(), "그림: ../상위/배치도.png")
 

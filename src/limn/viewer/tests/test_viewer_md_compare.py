@@ -180,6 +180,22 @@ class ReadAgain(CompareBase):
         self.read_again(page)
         until(page, COMPARED, 15)
 
+    def test_a_compare_whose_parser_did_not_load_is_drawn_when_it_is_read_again(self):
+        """The two versions came and the parser that draws them did not: the view says so, not that it shows source lines,
+        and the history read again asks for the parser again."""
+        page = self.open(0)
+        until(page, DRAWN, 20)
+        page.route("**/md-parse.mjs*", lambda route: route.abort())
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, "!!document.querySelector('#revision-rendered .mdc-note')", 15)
+        self.assertIn(
+            "그려 비교하지 못했습니다 — Markdown 파서를 불러오지 못했습니다",
+            page.locator("#revision-rendered .mdc-note").text_content(),
+        )
+        page.unroute("**/md-parse.mjs*")
+        self.read_again(page)
+        until(page, COMPARED, 15)
+
     def test_a_count_since_last_seen_that_failed_is_read_again(self):
         """[마지막으로 본 뒤] in the rendered compare counts with the source diff's answer. That failed: it is asked for
         with the history, the compare stays as it is, and the button has its number, not '…' for good."""
