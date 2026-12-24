@@ -21,6 +21,9 @@ function pairDiagrams(before: HTMLElement, after: HTMLElement) {
 
 type DiagramResult = { svg: string } | { error: 'invalid' | 'limit' | 'timeout' | 'unavailable' | 'unsupported' };
 const SOURCE_BYTES = 16 * 1024;
+// A drawing may take this long once the renderer is there, and the renderer (785 KB) this long to arrive.
+const DRAW_MS = 2000,
+  LOAD_MS = 30000;
 function renderDiagram(code: string): Promise<DiagramResult> {
   if (code.length > SOURCE_BYTES || new TextEncoder().encode(code).length > SOURCE_BYTES)
     return Promise.resolve({ error: 'limit' });
@@ -37,13 +40,16 @@ function renderDiagram(code: string): Promise<DiagramResult> {
       worker.terminate();
       resolve(reply);
     };
-    const timer = setTimeout(() => done({ error: 'timeout' }), 2000);
+    let timer = setTimeout(() => done({ error: 'unavailable' }), LOAD_MS);
     worker.onerror = (event) => {
       event.preventDefault();
       done({ error: 'unavailable' });
     };
-    worker.onmessage = ({ data }: MessageEvent<{ svg?: unknown; error?: unknown }>) => {
-      if (typeof data?.svg === 'string') done({ svg: data.svg });
+    worker.onmessage = ({ data }: MessageEvent<{ ready?: unknown; svg?: unknown; error?: unknown }>) => {
+      if (data?.ready === true) {
+        clearTimeout(timer);
+        timer = setTimeout(() => done({ error: 'timeout' }), DRAW_MS);
+      } else if (typeof data?.svg === 'string') done({ svg: data.svg });
       else if (data?.error === 'limit' || data?.error === 'invalid') done({ error: data.error });
       else done({ error: 'unsupported' });
     };

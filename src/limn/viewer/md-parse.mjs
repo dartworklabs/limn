@@ -9,9 +9,13 @@
 //                          child reaches level max-1 (markdown-it drops what lies deeper without a word, so reaching it
 //                          counts as over), 'blocks' or 'inlines' when there are more tokens than max;
 //   {id, ok:false, limit:'error'}  when parsing throws.
+// Before any answer it says {ready:true}, once: its own code and the parser's have arrived. The page counts the time
+// limit of a parse from there, not the download.
 // Rules of Limn's own are added (mdParser, ADR-0032): YAML front matter (mdFrontMatter) and TeX math kept as written
 // (mdMathBlock, mdMathInline).
 import markdownit from '/vendor/markdown-it/markdown-it.esm.min.mjs?v=__MARKDOWN_IT_VERSION__';
+
+postMessage({ ready: true }); // the import above has been loaded by the time this runs
 
 // The parser as the viewer configures it: raw HTML as tokens, no linkify, no typographer, nesting cut at `nesting`, the
 // front matter rule before every other block rule (it answers on the first line only), the display math rule where a

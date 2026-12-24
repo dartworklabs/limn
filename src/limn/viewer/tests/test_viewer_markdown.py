@@ -1715,6 +1715,22 @@ class Limits(MarkdownBase):
         )
         self.hang = False
 
+    def test_a_parser_that_is_slow_to_arrive_still_draws_the_document(self):
+        """The parser's module comes later than MARKDOWN_LIMITS.ms, over a slow connection: the document waits for it and is
+        drawn. The limit is on the parse; the time its code takes to arrive says nothing about the document."""
+        page = self.open(0)
+        held = []
+        page.route("**/vendor/markdown-it/**", lambda route: held.append(route))
+        page.evaluate(
+            "stopMarkdownParse(null); MARKDOWN_WORKER&&MARKDOWN_WORKER.terminate(); MARKDOWN_WORKER=null; setShownDocument(''); buildMarkdownDoc(); 0"
+        )
+        page.wait_for_timeout(page.evaluate("MARKDOWN_LIMITS.ms") + 300)
+        self.assertEqual(len(held), 1)
+        held[0].fallback()
+        page.wait_for_function(DRAWN, timeout=15000)
+        self.assertIsNone(page.evaluate("MARKDOWN_VIEW.limit"))
+        self.assertEqual(page.evaluate("document.querySelector('#md h1').textContent"), "처음")
+
     def test_a_parser_that_does_not_load_shows_the_lines(self):
         """The module failing to load (404) leaves the line view with its own head line."""
         page = self.open(0)

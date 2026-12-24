@@ -1,6 +1,6 @@
 """Mermaid stays attached to the Markdown source in the real viewer."""
 
-from limn.viewer.tests.test_viewer_markdown import MarkdownBase
+from limn.viewer.tests.test_viewer_markdown import DRAWN, MarkdownBase
 from limn.viewer.tests.test_viewer_md_compare import OneNote
 
 FLOW = """# 배포 순서
@@ -157,6 +157,21 @@ class Diagrams(MarkdownBase):
         page.reload()
         page.locator("#md .md-diagram-error").first.wait_for(timeout=8000)
         self.assertIn("flowchart LR", page.locator("#md pre code").first.text_content())
+
+    def test_a_renderer_that_is_slow_to_arrive_still_draws(self):
+        """The renderer comes later than the two seconds a drawing may take, over a slow connection: the diagram is drawn
+        once it is there."""
+        page = self.open_md()
+        held = []
+        page.route("**/vendor/mermaid/worker.mjs", lambda route: held.append(route))
+        page.reload()
+        page.wait_for_function(DRAWN, timeout=15000)
+        page.wait_for_timeout(2300)
+        self.assertEqual(len(held), 1)
+        page.unroute("**/vendor/mermaid/worker.mjs")
+        held[0].fallback()
+        page.locator("#md .md-diagram > svg").first.wait_for(timeout=15000)
+        self.assertEqual(page.locator("#md .md-diagram-error").count(), 0)
 
     def test_large_program_keeps_the_source_without_blocking_the_next_diagram(self):
         self.write("```mermaid\nflowchart LR\nA[" + "긴" * 6000 + "]\n```\n\n" + FLOW)

@@ -21647,6 +21647,9 @@ function pairDiagrams(before, after) {
 }
 
 const SOURCE_BYTES = 16 * 1024;
+// A drawing may take this long once the renderer is there, and the renderer (785 KB) this long to arrive.
+const DRAW_MS = 2000,
+  LOAD_MS = 30000;
 function renderDiagram(code) {
   if (code.length > SOURCE_BYTES || new TextEncoder().encode(code).length > SOURCE_BYTES)
     return Promise.resolve({ error: 'limit' });
@@ -21663,13 +21666,16 @@ function renderDiagram(code) {
       worker.terminate();
       resolve(reply);
     };
-    const timer = setTimeout(() => done({ error: 'timeout' }), 2000);
+    let timer = setTimeout(() => done({ error: 'unavailable' }), LOAD_MS);
     worker.onerror = (event) => {
       event.preventDefault();
       done({ error: 'unavailable' });
     };
     worker.onmessage = ({ data }) => {
-      if (typeof data?.svg === 'string') done({ svg: data.svg });
+      if (data?.ready === true) {
+        clearTimeout(timer);
+        timer = setTimeout(() => done({ error: 'timeout' }), DRAW_MS);
+      } else if (typeof data?.svg === 'string') done({ svg: data.svg });
       else if (data?.error === 'limit' || data?.error === 'invalid') done({ error: data.error });
       else done({ error: 'unsupported' });
     };
@@ -22124,20 +22130,47 @@ function jobAnswer(job, value) {
   if (!isRecord(value) || value.id !== job.id) return null;
   return markdownParseAnswer(value) || { ok: false, limit: MARKDOWN_LIMIT.ERROR };
 }
+// The parse workers whose code has arrived (md-parse.mjs, {ready:true}).
+const READY_WORKERS = new WeakSet();
+// The timer that ends a parse on worker, through stop: MARKDOWN_LIMITS.ms once the worker can parse. One that was just
+// started fetches its code first, and until that is here the parse waits as any read of this server does
+// (API_WAIT.READ): a slow connection, or a busy machine, is no document too hard to parse.
+function parseTimer(worker, stop) {
+  return READY_WORKERS.has(worker)
+    ? setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms)
+    : setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD }), API_WAIT.READ);
+}
+// Takes the worker's word that it can parse now, and gives the job waiting on it, if any, its time from here. false for
+// any other message.
+function noteWorkerReady(
+  worker,
+  value,
+  job,
+  stop,
+) {
+  if (!isRecord(value) || value.ready !== true) return false;
+  READY_WORKERS.add(worker);
+  if (job) {
+    clearTimeout(job.t);
+    job.t = parseTimer(worker, stop);
+  }
+  return true;
+}
 // Parses text in the worker within MARKDOWN_LIMITS -> {ok:true,tokens} or {ok:false,limit} (MARKDOWN_LIMIT), or null
-// when a newer parse took the worker over. The worker is started the first time and kept; one that runs past
-// MARKDOWN_LIMITS.ms, fails to load or is taken over is stopped (terminate) and a new one starts next time.
+// when a newer parse took the worker over. The worker is started the first time and kept; one that runs out of time
+// (parseTimer), fails to load or is taken over is stopped (terminate) and a new one starts next time.
 function parseMarkdown(text) {
   stopMarkdownParse(null);
   return new Promise((resolve) => {
     let worker = MARKDOWN_WORKER;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        MARKDOWN_WORKER = worker;
+        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        worker = MARKDOWN_WORKER = started;
         worker.onmessage = (message) => {
-          const job = MARKDOWN_JOB,
-            answer = job && jobAnswer(job, message.data);
+          const job = MARKDOWN_JOB;
+          if (noteWorkerReady(started, message.data, job, stopMarkdownParse)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           MARKDOWN_JOB = null;
@@ -22156,7 +22189,7 @@ function parseMarkdown(text) {
     MARKDOWN_JOB = {
       id,
       resolve,
-      t: setTimeout(() => stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stopMarkdownParse),
     };
     const question = {
       id,
@@ -23856,15 +23889,17 @@ function newApartParser() {
 // stopApartParse ended it. A parse still waiting is ended first.
 function parseApart(parser, text) {
   stopApartParse(parser, null);
+  const stop = (answer) => stopApartParse(parser, answer);
   return new Promise((resolve) => {
     let worker = parser.worker;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        parser.worker = worker;
+        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        worker = parser.worker = started;
         worker.onmessage = (message) => {
-          const job = parser.job,
-            answer = job && jobAnswer(job, message.data);
+          const job = parser.job;
+          if (noteWorkerReady(started, message.data, job, stop)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           parser.job = null;
@@ -23872,7 +23907,7 @@ function parseApart(parser, text) {
         };
         worker.onerror = (event) => {
           event.preventDefault();
-          stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.LOAD });
+          stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
         };
       }
     } catch (error) {
@@ -23883,7 +23918,7 @@ function parseApart(parser, text) {
     parser.job = {
       id,
       resolve,
-      t: setTimeout(() => stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stop),
     };
     const question = {
       id,
