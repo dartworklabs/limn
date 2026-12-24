@@ -941,6 +941,12 @@ class HeldSaveKey(BrowserBase):
 
     WHO = ALICE
 
+    def hold_pick(self, page):
+        """Leave the next picks unanswered; returns the held requests."""
+        held = []
+        page.route("**/api/pick", lambda route: held.append(route))
+        return held
+
     def test_a_held_key_queues_one_save_while_the_place_is_being_found(self):
         """Ctrl+Enter, or Enter on [핀 저장], held right after a drag: the save waits for the place and runs. Each repeat
         took the wait back or asked for it again, so whether the pin was saved hung on their number."""
@@ -951,8 +957,7 @@ class HeldSaveKey(BrowserBase):
             for repeats in (1, 2):
                 with self.subTest(key=name, repeats=repeats):
                     page = self.open(len(ps.APP.snapshot_pins()))
-                    held = []
-                    page.route("**/api/pick", lambda route, waiting=held: waiting.append(route))
+                    held = self.hold_pick(page)
                     page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
                     page.wait_for_function("COMPOSE.picking")
                     page.fill("#sel-pop textarea", "누르고 있어도 한 번")
