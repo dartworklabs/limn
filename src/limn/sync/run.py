@@ -64,6 +64,9 @@ MERGE_LIMIT_S = 600
 # The most the watch's own fetch without the locks may take, in seconds (fetch_ahead). No longer than PACK_GIVEN_UP_S: a
 # pull meanwhile must not take the pack it is receiving for one given up.
 FETCH_AHEAD_LIMIT_S = 600
+# How long that fetch may say nothing, in seconds. git reports every second in which something arrives, so this one hangs
+# on a line that is gone - a laptop on another network - and the watch would look at nothing until its time is up.
+FETCH_SILENCE_S = 60
 # How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
 # a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
 SETTLE_STARTS = 3
@@ -84,9 +87,12 @@ class Git(Protocol):
 
 class GitUntil(Protocol):
     """The runner of a git that may take minutes (limn.platform.git.git_until): `git <args>` in cwd until it ends, `stop`
-    is set or timeout seconds have passed -> its exit status, or None when it was stopped or could not start."""
+    is set, timeout seconds have passed or it has written nothing to stderr for `silence` seconds -> its exit status, or
+    None when it was stopped or could not start."""
 
-    def __call__(self, stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float) -> int | None:
+    def __call__(
+        self, stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float, silence: float
+    ) -> int | None:
         """Run one git command."""
         ...
 
@@ -180,13 +186,15 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
 
 
 def fetch_ahead(manuscript: Path, git: GitUntil, stop: threading.Event) -> bool:
-    """Fetch what the pull's own fetch, which the build locks wait for, had no time for: with FETCH_AHEAD_LIMIT_S, and
-    under no lock. True when it got through; the next pull then finds the commits in the repository. A build's or a
+    """Fetch what the pull's own fetch, which the build locks wait for, had no time for: with FETCH_AHEAD_LIMIT_S as long
+    as something arrives (FETCH_SILENCE_S), and under no lock. git writes the commits it receives as one pack
+    (fetch.unpackLimit): of a few objects it unpacks on the way, a large figure among them, it reports only the count.
+    True when it got through; the next pull then finds the commits in the repository. A build's or a
     close's pull may run meanwhile: when both fetches bring the same commit, git lets one of them write the tracking
     ref and the other fails, and the next round is right either way. FETCH_HEAD is not written: a pull reads its own
     from it (fetched_no_upstream)."""
-    fetch = ["fetch", "--quiet", "--no-recurse-submodules", "--no-write-fetch-head"]
-    return git(stop, ["-C", str(manuscript), *fetch], manuscript, FETCH_AHEAD_LIMIT_S) == 0
+    fetch = ["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-recurse-submodules", "--no-write-fetch-head"]
+    return git(stop, ["-C", str(manuscript), *fetch], manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S) == 0
 
 
 def fetched_no_upstream(git: Git, root: str) -> bool:

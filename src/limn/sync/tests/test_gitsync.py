@@ -421,12 +421,32 @@ class RealRepository(unittest.TestCase):
         sender.chmod(0o755)
         self._run(["git", "config", "remote.origin.uploadpack", ("%s %s" % (sender, then)).strip()], d)
         self._run(["git", "config", "fetch.unpackLimit", "1"], d)
-        other = self._clone("large")
-        (other / "figure.bin").write_bytes(os.urandom(1_000_000))
+        self._push_figure(1_000_000)
+        return goes_on
+
+    def _slow_remote(self, d):
+        """Give d a remote with a new commit of one 3 MB figure, whose pack takes five seconds to arrive."""
+        sender = self.root / "slow-upload-pack"
+        sender.write_text(
+            "#!%s\n"
+            "import os, subprocess, sys, time\n"
+            "pack = subprocess.Popen(['git', 'upload-pack', sys.argv[-1]], stdout=subprocess.PIPE)\n"
+            "while data := os.read(pack.stdout.fileno(), 60_000):\n"
+            "    os.write(1, data)\n"
+            "    time.sleep(len(data) / 600_000)\n" % sys.executable,
+            encoding="utf-8",
+        )
+        sender.chmod(0o755)
+        self._run(["git", "config", "remote.origin.uploadpack", str(sender)], d)
+        self._push_figure(3_000_000)
+
+    def _push_figure(self, size):
+        """Push a commit that adds a figure of so many bytes, which do not compress."""
+        other = self._clone("large-%d" % size)
+        (other / "figure.bin").write_bytes(os.urandom(size))
         self._run(["git", "add", "-A"], other)
         self._run(["git", "commit", "--quiet", "-m", "a large figure"], other)
         self._run(["git", "push", "--quiet"], other)
-        return goes_on
 
     def test_what_an_unfinished_fetch_received_goes_ten_minutes_later(self):
         """The part of a pack a fetch had received when it ended stays while a git may still be writing it and goes
@@ -509,11 +529,11 @@ class RealRepository(unittest.TestCase):
             """The real git, with less time for a fetch."""
             return gitrun.git(args, cwd, timeout=1 if "fetch" in args else timeout)
 
-        def patient(stop, args, cwd, timeout):
+        def patient(stop, args, cwd, timeout, silence):
             """The real long git, seen from outside."""
             long_fetch.set()
             try:
-                return gitrun.git_until(stop, args, cwd, timeout)
+                return gitrun.git_until(stop, args, cwd, timeout, silence)
             finally:
                 long_fetch.clear()
 
@@ -548,7 +568,7 @@ class RealRepository(unittest.TestCase):
         d, doc = self._clone("c27"), FakeDoc(self.root)
         share, stop, long_fetch = PullShare(), threading.Event(), threading.Event()
         goes_on = self._halting_remote(d)
-        old, new = self._head(d), self._head(self.root / "large")
+        old, new = self._head(d), self._head(self.root / "large-1000000")
         service = self._watching(d, [doc, FakeDoc(self.root)], share, long_fetch)
         watching = threading.Thread(target=service.watch, args=(stop,), daemon=True)
         watching.start()
@@ -570,6 +590,19 @@ class RealRepository(unittest.TestCase):
             goes_on.touch()
             stop.set()
             watching.join(20)
+
+    def test_a_long_fetch_goes_on_while_something_arrives_and_ends_when_nothing_does(self):
+        """One large figure over a slow line takes longer than the fetch may be silent, and git reports each second of
+        it: it gets through. On a line that is gone the fetch ends after that silence, not after its ten minutes."""
+        slow, gone = self._clone("c31"), self._clone("c32")
+        self._slow_remote(slow)
+        goes_on = self._halting_remote(gone)
+        for d, delivers in ((slow, True), (gone, False)):
+            with self.subTest(delivers=delivers), mock.patch.object(gitsync, "FETCH_SILENCE_S", 3):
+                began = time.monotonic()
+                self.assertEqual(gitsync.fetch_ahead(d, gitrun.git_until, threading.Event()), delivers)
+                self.assertTrue(3 <= time.monotonic() - began < 20)
+        goes_on.touch()
 
     def test_a_server_that_stops_takes_the_long_fetch_along(self):
         """The watch's thread ends as soon as it is told to, not when the fetch it is waiting for does."""

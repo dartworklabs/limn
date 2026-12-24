@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -164,27 +165,37 @@ def read_git(args: Sequence[str], cwd: Path | str, timeout: float) -> tuple[int 
         return None, "", ""
 
 
-def git_until(stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float) -> int | None:
+def git_until(
+    stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float, silence: float
+) -> int | None:
     """Run `git <args>` in cwd, for as long as timeout seconds, for a caller that is told to stop by `stop`: its exit
-    status, or None when it ran out of time, could not start, or `stop` was set first. git is then killed with every
-    process it started, and it does not outlive Limn either (limn.platform.process.ends_with_limn). What it prints is
-    discarded."""
+    status, or None when it ran out of time, wrote nothing to stderr for `silence` seconds, could not start, or `stop`
+    was set first. git is then killed with every process it started, and it does not outlive Limn either
+    (limn.platform.process.ends_with_limn). A command is asked to say how far it is (`--progress`), or is taken for one
+    that hangs. What it prints is discarded."""
     try:
-        with ends_with_limn(
-            lambda: subprocess.Popen(
-                git_command(args),
-                cwd=str(cwd),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=git_env(),
-                start_new_session=True,
-                text=True,
-            )
-        ) as process:
-            deadline = time.monotonic() + timeout
+        with (
+            tempfile.TemporaryFile() as said,
+            ends_with_limn(
+                lambda: subprocess.Popen(
+                    git_command(args),
+                    cwd=str(cwd),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=said,
+                    env=git_env(),
+                    start_new_session=True,
+                    text=True,
+                )
+            ) as process,
+        ):
+            heard = time.monotonic()
+            deadline, length = heard + timeout, 0
             while process.poll() is None:
-                if time.monotonic() >= deadline or stop.wait(0.2):
+                now, before, length = time.monotonic(), length, os.fstat(said.fileno()).st_size
+                if length != before:
+                    heard = now
+                if now >= min(deadline, heard + silence) or stop.wait(0.2):
                     end_group(process)
                     return None
             return process.returncode

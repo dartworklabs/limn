@@ -246,21 +246,24 @@ class GitOutcome(unittest.TestCase):
             self.assertTrue(process_gone(pid), "a process git started outlived its timeout")
 
     def test_a_long_git_answers_its_status_and_ends_when_told_to_or_out_of_time(self):
-        """git_until gives git's exit status. A git still at work when stop is set, or when its time is up, is killed
-        with every process it started and answers None at once, and so does one that cannot start."""
+        """git_until gives git's exit status. A git still at work when stop is set, when its time is up, or when it has
+        said nothing for longer than it may, is killed with every process it started and answers None at once, and so
+        does one that cannot start. One that goes on saying something is waited for."""
         with tempfile.TemporaryDirectory() as tmp:
             never = threading.Event()
-            self.assertEqual(gitrun.git_until(never, ["init", "--quiet", "."], tmp, 30), 0)
-            self.assertEqual(gitrun.git_until(never, ["rev-parse", "--verify", "--quiet", "none"], tmp, 30), 1)
-            self.assertIsNone(gitrun.git_until(never, ["version"], Path(tmp) / "gone", 30))
-            for told, limit in ((True, 60), (False, 1)):
-                with self.subTest(told=told):
-                    pid_file, stop = Path(tmp) / ("pid-%s" % told), threading.Event()
+            self.assertEqual(gitrun.git_until(never, ["init", "--quiet", "."], tmp, 30, 30), 0)
+            self.assertEqual(gitrun.git_until(never, ["rev-parse", "--verify", "--quiet", "none"], tmp, 30, 30), 1)
+            self.assertIsNone(gitrun.git_until(never, ["version"], Path(tmp) / "gone", 30, 30))
+            talks = "alias.talk=!for i in 1 2 3 4 5; do echo $i >&2; sleep 0.4; done"
+            self.assertEqual(gitrun.git_until(never, ["-c", talks, "talk"], tmp, 30, 1.5), 0)
+            for told, limit, silence in ((True, 60, 60), (False, 1, 60), (False, 60, 1)):
+                with self.subTest(told=told, limit=limit):
+                    pid_file, stop = Path(tmp) / ("pid-%s-%d" % (told, limit)), threading.Event()
                     if told:
                         threading.Timer(0.5, stop.set).start()
                     began = time.monotonic()
                     alias = "alias.wait=!sh -c 'echo $$ > \"%s\"; exec sleep 60'" % pid_file
-                    self.assertIsNone(gitrun.git_until(stop, ["-c", alias, "wait"], tmp, limit))
+                    self.assertIsNone(gitrun.git_until(stop, ["-c", alias, "wait"], tmp, limit, silence))
                     self.assertLess(time.monotonic() - began, 10)
                     self.assertTrue(process_gone(int(pid_file.read_text())))
 
@@ -273,7 +276,7 @@ class GitOutcome(unittest.TestCase):
                 "import sys, threading, time\n"
                 "from pathlib import Path\n"
                 "from limn.platform.git import git_until\n"
-                "work = (threading.Event(), ['-c', sys.argv[1], 'wait'], '.', 60)\n"
+                "work = (threading.Event(), ['-c', sys.argv[1], 'wait'], '.', 60, 60)\n"
                 "threading.Thread(target=git_until, args=work, daemon=True).start()\n"
                 "while not (Path('pid').is_file() and Path('pid').read_text().strip()):\n"
                 "    time.sleep(0.02)\n"
