@@ -178,6 +178,8 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
     if (!action) return;
     event.preventDefault();
+    // Enter and Space held down are one press; the arrows go on with the key's repeats.
+    if (event.repeat && action.act !== 'width') return;
     if (action.act === 'collapse' || action.act === 'open') toggleSide();
     else if (action.act === 'cycle') cycleSideWidth();
     else {
@@ -444,7 +446,7 @@ function dragSheetTo(height: number) {
       setSheetFraction(fraction - 0.05);
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      cycleSheet();
+      if (!event.repeat) cycleSheet(); // held down it is one press
     }
   });
 })();

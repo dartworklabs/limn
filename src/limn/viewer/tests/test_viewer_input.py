@@ -832,6 +832,23 @@ class DesktopPanelCollapse(ViewerBase):
         settle(page)
         self.assertEqual(page.evaluate(fit)["page"], 700)
 
+    def test_a_held_key_turns_the_panel_once(self):
+        """Ctrl+\\ held down, or Enter on the handle, is one press: the keyboard's repeats do not open and fold the
+        panel in turn."""
+        for key, handle in (("Control+\\", None), ("Enter", "#grip")):
+            with self.subTest(key=key):
+                page = self.view(LAP)
+                self.assertTrue(page.evaluate("SIDE_OPEN"))
+                if handle:
+                    page.focus(handle)
+                held = key.split("+")
+                for part in [*held, held[-1], held[-1], held[-1]]:  # a key that is down already repeats
+                    page.keyboard.down(part)
+                for part in reversed(held):
+                    page.keyboard.up(part)
+                settle(page)
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+
     def test_drag_below_half_the_minimum_collapses_and_the_rail_reopens_to_the_saved_width(self):
         """The three zones while dragging, the collapsed wide layout, and a single click on the rail."""
         for dev in (DESK, LAP):

@@ -17897,6 +17897,8 @@ function letHandleGo(handle, event, cancel) {
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
     if (!action) return;
     event.preventDefault();
+    // Enter and Space held down are one press; the arrows go on with the key's repeats.
+    if (event.repeat && action.act !== 'width') return;
     if (action.act === 'collapse' || action.act === 'open') toggleSide();
     else if (action.act === 'cycle') cycleSideWidth();
     else {
@@ -18146,7 +18148,7 @@ function dragSheetTo(height) {
       setSheetFraction(fraction - 0.05);
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      cycleSheet();
+      if (!event.repeat) cycleSheet(); // held down it is one press
     }
   });
 })();
@@ -55723,7 +55725,7 @@ document.addEventListener('keydown', (event) => {
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    toggleSide();
+    if (!event.repeat) toggleSide(); // held down it is one press
     return;
   }
   // A save key held down is one press: while the place is still being found the next press takes the queued save back

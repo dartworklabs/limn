@@ -1409,7 +1409,7 @@ document.addEventListener('keydown', (event) => {
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    toggleSide();
+    if (!event.repeat) toggleSide(); // held down it is one press
     return;
   }
   // A save key held down is one press: while the place is still being found the next press takes the queued save back
