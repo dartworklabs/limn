@@ -352,7 +352,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
     answers: source.PointAnswers = {}
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
-
+    if sy is not None:
+        sy = source.beside_blank(pdf, page, sy, answers, partial(_held, ctx, pdf, page, request, turned))
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
         return GeneratedFile(src.suffix)
