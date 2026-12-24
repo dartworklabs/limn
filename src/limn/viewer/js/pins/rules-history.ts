@@ -1,3 +1,4 @@
+import { patchPath } from '../revisions/rules-diff.ts';
 // A commit is a starting point for reading, never a new binding for the editor.
 function historyBase(pin: Pin, rows: RevisionRow[]) {
   const changes = pin.changes?.filter(
@@ -53,13 +54,13 @@ function trackPatch(pin: Pin, diff: string): TrackedRange | null {
     return null;
   const files = diff.split(/^diff --git /m).slice(1);
   const matches = files.flatMap((file) => {
-    const from = /^--- a\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename from ([^\n]+)/m.exec(file)?.[1];
+    const from = patchPath(file, '--- ', 'a/') ?? patchPath(file, 'rename from ');
     const root = from ? manuscriptRoot(pin, from) : null;
     return root === null ? [] : [{ file, root }];
   });
   if (matches.length !== 1) return null;
   const { file, root } = matches[0];
-  const to = /^\+\+\+ b\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename to ([^\n]+)/m.exec(file)?.[1];
+  const to = patchPath(file, '+++ ', 'b/') ?? patchPath(file, 'rename to ');
   if (!to?.startsWith(root)) return null;
   const path = to.slice(root.length);
   if (!path || path.startsWith('/') || path.split('/').some((part) => !part || part.startsWith('.'))) return null;

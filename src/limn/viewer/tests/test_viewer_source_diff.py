@@ -85,7 +85,8 @@ class DrawnPatch(unittest.TestCase):
         )
         self.assertEqual(re.findall(r"<mark>(.*?)</mark>", drawn), ["old", "new"])
 
-    def test_what_only_git_says_stays_and_an_unreadable_path_gives_a_file_its_number(self):
+    def test_what_only_git_says_stays_and_a_file_without_a_name_is_given_its_number(self):
+        """The name is read from the header as git writes it: plain, or in quotes with each byte of 한 escaped."""
         patch = "\n".join(
             [
                 "diff --git a/a.tex b/b.tex",
@@ -94,16 +95,20 @@ class DrawnPatch(unittest.TestCase):
                 "rename to b.tex",
                 r'diff --git "a/\355\225\234.tex" "b/\355\225\234.tex"',
                 "new file mode 100644",
+                r'diff --git "a/\355\225\234.tex" b/c.tex',
+                r'rename from "\355\225\234.tex"',
+                "rename to c.tex",
+                "diff --git unnamed",
                 "",
             ]
         )
         drawn, names = evaluate(
             self, "[String(renderRevisionDiff(args[0])), revisionFiles(args[0]).map(f=>f.name)]", patch
         )
-        for said in ("rename from a.tex", "rename to b.tex", "new file mode 100644"):
+        for said in ("rename from a.tex", "rename to b.tex", "new file mode 100644", "rename from 한.tex"):
             self.assertIn(said, drawn)
         self.assertNotIn("similarity index", drawn)
-        self.assertEqual(names, ["b.tex", "파일 2"])
+        self.assertEqual(names, ["b.tex", "한.tex", "c.tex", "파일 4"])
 
 
 if __name__ == "__main__":

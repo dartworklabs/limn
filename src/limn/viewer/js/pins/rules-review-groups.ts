@@ -1,3 +1,4 @@
+import { patchPath } from '../revisions/rules-diff.ts';
 // A candidate names one recorded edit. Only a verified, complete replacement gets a group checkbox.
 type ReviewEdit = { before: string; after: string; separate: boolean };
 
@@ -41,7 +42,7 @@ function recordedReviewEdit(answer: RevisionDiff, commit: string, pin: Pin): Rev
   const lines = patch.diff.split('\n');
   const index = lines.findIndex((line) => line.startsWith('@@ '));
   const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(lines[index] || '');
-  const path = /^\+\+\+ b\/(.+)$/.exec(lines[index - 1] || '')?.[1];
+  const path = patchPath(lines[index - 1] || '', '+++ ', 'b/');
   if (!header || !path || !(change.file === path || change.file.endsWith('/' + path))) return null;
   let start = Number(header[1]);
   let trailing = false;

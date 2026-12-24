@@ -1571,8 +1571,9 @@ class ChangedFiles(RevisionPins):
         return self.commit("reword line %d" % line)
 
     def test_a_closed_pins_lines_are_followed_through_later_commits(self):
-        """What its number goes to: the place the lines have now. The manuscript is a folder of its repository."""
-        for name in ("plain.tex",):
+        """What its number goes to: the place the lines have now. The manuscript is a folder of its repository, and git
+        writes a name that is not plain ASCII in quotes, each byte escaped."""
+        for name in ("plain.tex", "한글 장.tex"):
             with self.subTest(name=name):
                 self.tearDown()
                 self.setUp()
@@ -1586,6 +1587,24 @@ class ChangedFiles(RevisionPins):
                 page = self._page = self.open(0, lang="ko", **DEVICES["desktop"])
                 place = page.evaluate("id=>historyLines(findAnyPin(id)).then(at=>at&&[at.lo,at.hi])", pid)
                 self.assertEqual(place, [11, 11])
+
+    def test_the_commit_that_changed_a_pins_lines_is_found_in_a_file_with_any_name(self):
+        """[View changes] of a pin closed without a commit: the change of its lines, not the newest change of another
+        file, and the file under its own name."""
+        for name in ("plain.tex", "한글 장.tex"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                path = self.part(name)
+                pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+                changed = self.reword(path, 8)
+                self.write(NEW.replace("Filler two.", "Filler two, again."))
+                self.commit("another file, later")
+                self.close(pid, "-")
+                page = self.open_change("desktop", "ko", pid)
+                self.assertEqual(page.evaluate("[REVISION_VIEW.commit,REVISION_VIEW.target.via]"), [changed, "lines"])
+                self.assertEqual(page.inner_text("#revision-diff .rd-file .rd-code"), "ms/" + name)
+                self.assertIn("reworded", page.inner_text("#revision-diff .rd-add"))
 
 
 # The two screens of the review-in-changes checks (docs/superpowers/specs/2026-10-01-viewer-bar-and-sheets-design.md §V11).

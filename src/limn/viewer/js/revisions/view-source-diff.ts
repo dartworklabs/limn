@@ -5,17 +5,20 @@ import { html, type Html } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { commonSubsequence } from './view-rendered-compare.ts';
+import { unquotedPath } from './rules-diff.ts';
 
 /** A stretch of a line's text, [from, to). */
 type Stretch = [number, number];
 const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
 
-/** The file a `diff --git` line names, or null when its path is not written plainly. */
+/** The file a `diff --git` line names (git quotes a name that is not plain ASCII), or null when it names none. */
 function patchFileName(head: string): string | null {
+  const quoted = / "b\/((?:[^"\\]|\\.)*)"$/.exec(head);
+  if (quoted) return unquotedPath(quoted[1]);
   const at = head.lastIndexOf(' b/');
   return at < 0 ? null : head.slice(at + 3);
 }
-/** Cut a patch into its files: each one's name (its number when the header does not say it plainly) and its own text. */
+/** Cut a patch into its files: each one's name (its number when the header does not say it) and its own text. */
 function revisionFiles(patch: string) {
   const starts: { at: number; head: string }[] = [];
   const fileHeader = /^diff --git .+$/gm;
@@ -133,7 +136,8 @@ function renderRevisionDiff(patch: string): Html {
       if (oldLine !== null) oldLine++;
       return diffLine('context', number, ' ', code());
     }
-    return diffLine('meta', '', '', markHiddenHtml(text));
+    const quoted = /^((?:rename|copy) (?:from|to) )"(.*)"$/.exec(text);
+    return diffLine('meta', '', '', markHiddenHtml(quoted ? quoted[1] + unquotedPath(quoted[2]) : text));
   })}`;
 }
 export { changedWords, renderRevisionDiff, revisionFiles };

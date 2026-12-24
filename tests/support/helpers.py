@@ -320,6 +320,7 @@ def js_source_diff() -> str:
             extract_js_fn(name)
             for name in (
                 "commonSubsequence",
+                "unquotedPath",
                 "patchFileName",
                 "revisionFiles",
                 "changedWords",

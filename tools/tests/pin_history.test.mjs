@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { historyBase, trackPatch, projectSelection } from '../../src/limn/viewer/js/pins/rules-history.ts';
+import { recordedReviewEdit } from '../../src/limn/viewer/js/pins/rules-review-groups.ts';
+import { patchPath } from '../../src/limn/viewer/js/revisions/rules-diff.ts';
 
 const pin = { file: '/project/paper.tex', rel_path: 'paper.tex', lo: 12, hi: 15 };
 const header = 'diff --git a/paper.tex b/paper.tex\n--- a/paper.tex\n+++ b/paper.tex\n';
@@ -51,4 +53,29 @@ test('a passage can move through a rewrite even when the net diff deletes its ol
   assert.equal(tracePassage(source, [first, second.split('@@ -80')[0]]), null);
   assert.equal(tracePassage(source, [first, second.replace('+80,1', '+80,2') + '+' + edited + '\n']), null);
   assert.equal(tracePassage(source, [first, second.replace('+80,1', '+80,4')]), null);
+});
+
+// The path lines git writes for a name: a tab follows one with a space, and one that is not plain ASCII is in quotes.
+const written = {
+  'a b.tex': 'a b.tex\t',
+  '한글 장.tex': String.raw`"\355\225\234\352\270\200 \354\236\245.tex"` + '\t',
+  'q"\\\n.tex': String.raw`"q\"\\\n.tex"`,
+};
+const headerLine = (label, side, name) =>
+  label + (written[name].startsWith('"') ? '"' + side + written[name].slice(1) : side + written[name]) + '\n';
+test('a path is read as git writes it, and a missing side names no file', () => {
+  for (const name of Object.keys(written)) {
+    assert.equal(patchPath(headerLine('--- ', 'a/', name) + '+++ /dev/null\n', '--- ', 'a/'), name);
+    assert.equal(patchPath(headerLine('--- ', 'a/', name) + '+++ /dev/null\n', '+++ ', 'b/'), null);
+    assert.equal(patchPath('similarity index 100%\n' + headerLine('rename from ', '', name), 'rename from '), name);
+  }
+});
+test('the recorded edit of a file with any name can join a grouped review', () => {
+  for (const name of ['a b.tex', '한글 장.tex']) {
+    const reviewed = { id: 7, changes: [{ file: '/project/ms/' + name, lo: 2, hi: 2 }] },
+      diff =
+        headerLine('--- ', 'a/ms/', name) + headerLine('+++ ', 'b/ms/', name) + '@@ -1,3 +1,3 @@\n a\n-old\n+new\n c\n',
+      answer = { id: 'c1', scope: { pin: 7, source: 'changes', hunks: 1, mode: 'pin', diff } };
+    assert.deepEqual(recordedReviewEdit(answer, 'c1', reviewed), { before: 'old', after: 'new', separate: false });
+  }
 });

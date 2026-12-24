@@ -23471,6 +23471,33 @@ async function buildApart(
 
 // A file's part of a source diff: its path and its patch text.
 
+/** Read a path back from the inside of the quotes git writes it in: an escaped quote, backslash or control character,
+ * and each byte of a character that is not ASCII. */
+function unquotedPath(quoted) {
+  const encoder = new TextEncoder(),
+    bytes = [];
+  for (const [part, escaped] of quoted.matchAll(/\\([0-7]{3}|.)|[^\\]+/gs)) {
+    if (escaped === undefined) bytes.push(...encoder.encode(part));
+    else if (escaped.length === 3) bytes.push(parseInt(escaped, 8));
+    else {
+      const control = 'abtnvfr'.indexOf(escaped); // codes 7 to 13, in this order
+      bytes.push(control < 0 ? escaped.charCodeAt(0) : control + 7);
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+/** The path on the first line of a patch that starts with `label` ('--- ', 'rename to '), without the `side` before it
+ * ('a/'); null without that line or that side ('/dev/null'). Git quotes a name that is not plain ASCII and puts a tab
+ * after one with a space. */
+function patchPath(patch, label, side = '') {
+  const at = ('\n' + patch).indexOf('\n' + label);
+  if (at < 0) return null;
+  const line = patch.slice(at + label.length).split('\n', 1)[0],
+    quoted = /^"(.*)"\t?$/.exec(line),
+    path = quoted ? unquotedPath(quoted[1]) : line.split('\t', 1)[0];
+  return path.startsWith(side) ? path.slice(side.length) : null;
+}
+
 /** Read the new-side line ranges of patch hunks, including the anchor of a deletion. */
 function hunkRanges(text) {
   const out = [];
@@ -25014,12 +25041,14 @@ function ringPinBlocks(
 /** A stretch of a line's text, [from, to). */
 const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
 
-/** The file a `diff --git` line names, or null when its path is not written plainly. */
+/** The file a `diff --git` line names (git quotes a name that is not plain ASCII), or null when it names none. */
 function patchFileName(head) {
+  const quoted = / "b\/((?:[^"\\]|\\.)*)"$/.exec(head);
+  if (quoted) return unquotedPath(quoted[1]);
   const at = head.lastIndexOf(' b/');
   return at < 0 ? null : head.slice(at + 3);
 }
-/** Cut a patch into its files: each one's name (its number when the header does not say it plainly) and its own text. */
+/** Cut a patch into its files: each one's name (its number when the header does not say it) and its own text. */
 function revisionFiles(patch) {
   const starts = [];
   const fileHeader = /^diff --git .+$/gm;
@@ -25136,7 +25165,8 @@ function renderRevisionDiff(patch) {
       if (oldLine !== null) oldLine++;
       return diffLine('context', number, ' ', code());
     }
-    return diffLine('meta', '', '', markHiddenHtml(text));
+    const quoted = /^((?:rename|copy) (?:from|to) )"(.*)"$/.exec(text);
+    return diffLine('meta', '', '', markHiddenHtml(quoted ? quoted[1] + unquotedPath(quoted[2]) : text));
   })}`;
 }
 
@@ -32530,13 +32560,13 @@ function trackPatch(pin, diff) {
     return null;
   const files = diff.split(/^diff --git /m).slice(1);
   const matches = files.flatMap((file) => {
-    const from = /^--- a\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename from ([^\n]+)/m.exec(file)?.[1];
+    const from = patchPath(file, '--- ', 'a/') ?? patchPath(file, 'rename from ');
     const root = from ? manuscriptRoot(pin, from) : null;
     return root === null ? [] : [{ file, root }];
   });
   if (matches.length !== 1) return null;
   const { file, root } = matches[0];
-  const to = /^\+\+\+ b\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename to ([^\n]+)/m.exec(file)?.[1];
+  const to = patchPath(file, '+++ ', 'b/') ?? patchPath(file, 'rename to ');
   if (!to?.startsWith(root)) return null;
   const path = to.slice(root.length);
   if (!path || path.startsWith('/') || path.split('/').some((part) => !part || part.startsWith('.'))) return null;
@@ -34739,7 +34769,7 @@ function recordedReviewEdit(answer, commit, pin) {
   const lines = patch.diff.split('\n');
   const index = lines.findIndex((line) => line.startsWith('@@ '));
   const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(lines[index] || '');
-  const path = /^\+\+\+ b\/(.+)$/.exec(lines[index - 1] || '')?.[1];
+  const path = patchPath(lines[index - 1] || '', '+++ ', 'b/');
   if (!header || !path || !(change.file === path || change.file.endsWith('/' + path))) return null;
   let start = Number(header[1]);
   let trailing = false;
