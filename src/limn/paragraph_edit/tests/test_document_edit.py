@@ -381,6 +381,26 @@ def test_an_empty_paragraph_can_be_given_text(suffix, raw, want):
     assert want in main
 
 
+def test_text_in_an_empty_word_paragraph_has_the_look_that_waits_for_it():
+    """An empty cell of a form keeps the font and size of its text in the mark of its paragraph. What the mark says of
+    tracked changes is about the mark alone."""
+    look = '<w:rFonts w:eastAsia="맑은 고딕"/><w:sz w:val="28"/>'
+    tracked = (
+        '<w:ins w:id="1" w:author="A"/><w:moveTo w:id="2"/>',
+        '<w:rPrChange w:id="3"><w:rPr><w:b/></w:rPr></w:rPrChange>',
+    )
+    want = '<w:r><w:rPr>%s</w:rPr><w:t xml:space="preserve">글</w:t></w:r></w:p>' % look
+    for before, after in (("", ""), tracked):
+        mark = '<w:pPr><w:jc w:val="center"/><w:rPr>%s%s%s</w:rPr></w:pPr>' % (before, look, after)
+        raw = word_body("<w:p>%s</w:p>" % mark)
+        new, _ = changed("a.docx", raw, SetWording(1, "", "글"))
+        assert "<w:p>" + mark + want in parts(new)["word/document.xml"][2].decode()
+    new, _ = changed(
+        "a.docx", word_body("<w:p><w:pPr><w:rPr>%s</w:rPr></w:pPr></w:p>" % look), InsertParagraph(1, "글")
+    )
+    assert "</w:p><w:p><w:pPr><w:rPr>%s</w:rPr></w:pPr>%s" % (look, want) in parts(new)["word/document.xml"][2].decode()
+
+
 # ---------------------------------------------------------------- refusals
 
 

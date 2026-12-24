@@ -17,6 +17,11 @@ from limn.platform.xml_paragraphs import Fixed, Written, XmlParagraph
 _NAME = re.compile(rb"<(?!/)(?:[^\s/>:]+:)?([^\s/>]+)")
 _LINES = re.compile(rb"<((?:[^\s/<>:]+:)?linesegarray)\b[^>]*>")
 _TRACKED = re.compile(rb"<(?:[^\s/>:]+:)?(?:ins|del|moveFrom|moveTo|pPrChange|sectPr)\b")
+# In the properties of a Word paragraph, those of its mark, and what these say of tracked changes to the mark itself
+_MARK_STYLE = re.compile(rb"<((?:[^\s/>:]+:)?rPr)(?:\s[^<>]*)?(?<!/)>.*</\1\s*>", re.DOTALL)
+_MARK_CHANGES = re.compile(
+    rb"<((?:[^\s/>:]+:)?rPrChange)\b.*</\1\s*>|<(?:[^\s/>:]+:)?(?:ins|del|moveFrom|moveTo)\b[^<>]*/>", re.DOTALL
+)
 # A page break that is on; one that is off can hold back the break of the paragraph's style
 _PAGE_BREAK = re.compile(
     rb"""<(?:[^\s/>:]+:)?pageBreakBefore(?:\s+[^\s=/>"']+\s*=\s*(?:"(?!0"|false"|off")[^"]*"|'(?!0'|false'|off')[^']*'))*\s*/>"""
@@ -75,9 +80,13 @@ class WordForm:
         return ('<%st xml:space="preserve">%s</%st>' % (prefix, escape(text), prefix)).encode()
 
     def run(self, part: bytes, like: XmlParagraph, text: str) -> bytes:
-        """A run that reads text and looks as the last run of `like`."""
+        """A run that reads text and looks as the last run of `like`, or as the mark of a paragraph without one."""
         name = _prefix(like.prefix)
-        style = part[slice(*like.runs[-1].style)] if like.runs and like.runs[-1].style else b""
+        if like.runs:
+            style = part[slice(*like.runs[-1].style)] if like.runs[-1].style else b""
+        else:
+            mark = _MARK_STYLE.search(part[slice(*like.properties)] if like.properties else b"")
+            style = _MARK_CHANGES.sub(b"", mark[0]) if mark else b""
         return ("<%sr>" % name).encode() + style + self.text(name, text) + ("</%sr>" % name).encode()
 
     def paragraph(self, part: bytes, like: XmlParagraph, text: str) -> bytes | CannotChange:
