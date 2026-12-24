@@ -714,6 +714,32 @@ class AccessRefusals(AccessScreenBase):
         page.wait_for_selector("#access-body .acc-sec")
         self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
 
+    def test_a_refusal_for_a_member_gone_since_reads_the_list_again(self):
+        """Another owner removed the member meanwhile. The refusal (409 not_a_member) says so, and the row it is about
+        leaves the list instead of being offered again."""
+        page = self.open_screen()
+        self.write_people([OWNER, VIEWER])
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-role"][data-role="viewer"]')
+        page.wait_for_selector(self.row(EDITOR["login"]), state="detached")
+        self.assertIn(EDITOR["login"], page.inner_text("#access-body .acc-err"))
+
+    def test_a_write_whose_answer_is_lost_shows_what_the_store_holds(self):
+        """The server removed the member and the answer never came: the screen says the press got no answer, and reads
+        the list, where the member is gone."""
+        page = self.open_screen()
+        lost = []
+
+        def cut(route):
+            self.answer(route.request)
+            lost.append(route)
+            route.abort()
+
+        page.route("**/api/members/remove", cut)
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        page.wait_for_selector(self.row(EDITOR["login"]), state="detached")
+        self.assertEqual(len(lost), 1)
+        self.assertIn("멤버 빼기", page.inner_text("#access-body .acc-err"))
+
     def test_a_double_press_admits_once(self):
         """The second press of a double click asks for what the first is asking already: it is not sent, and its refusal
         (409 already_member) is not told over the admission that went through."""

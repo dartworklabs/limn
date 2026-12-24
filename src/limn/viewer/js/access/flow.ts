@@ -78,20 +78,21 @@ function dropEarlierReads() {
  * nothing is read. While the dialog is open a failed read is told inside it (and the screen is marked stale); before
  * that it is the status line's. A read that comes back after a later one was drawn, or that was sent before a change that
  * went through, is dropped: what the screen shows or says is newer. Answers false when the screen may now be behind the
- * store: this read failed, or nobody but an owner may read it. */
-async function loadAccess() {
+ * store: this read failed, or nobody but an owner may read it. With keep, a read that fails leaves the open dialog as it
+ * stands, its message included. */
+async function loadAccess(keep = false) {
   if (!isOwner()) return false;
   const dialogOpen = $('#access').open;
   const what = translate('접근 정보 읽기'),
     read = ++readsSent;
   try {
-    const answer = await api('GET /api/access', { what, where: NOTICE_HOST.LINE, silent: dialogOpen });
+    const answer = await api('GET /api/access', { what, where: NOTICE_HOST.LINE, silent: dialogOpen || keep });
     if (read < readFrom) return true;
     readFrom = read;
     setAccess(answer.data);
   } catch (error) {
     if (read < readFrom) return true;
-    if (dialogOpen) {
+    if (dialogOpen && !keep) {
       setStale(true);
       failed(what, error);
     }
@@ -130,10 +131,18 @@ function openAccess() {
   void loadAccess();
 }
 /** Says why a write was refused, inside the screen itself: a banner over the panel would stand behind the modal dialog,
- * and under a phone's sheet, where the owner cannot read it. */
+ * and under a phone's sheet, where the owner cannot read it. The lists are read again under the message: a refusal is
+ * often about a store another owner has changed since they were read. */
 function refused(what: string, body: unknown) {
   setNote(what + ' — ' + (errText(body) || translate('바꾸지 못했습니다')));
   redraw();
+  void loadAccess(true);
+}
+/** Says that a write failed or its answer never came. The store may have changed all the same, so the lists are read
+ * again under the message. */
+function unanswered(what: string, error: unknown) {
+  failed(what, error);
+  void loadAccess(true);
 }
 /** A write went through and the read after it did not: the lists on show are the old ones, so they are taken off the
  * screen and the owner is told the change was made. */
@@ -172,7 +181,7 @@ async function changeMember(endpoint: MemberEndpoint, body: Record<string, unkno
       return;
     }
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   dropEarlierReads();
@@ -219,7 +228,7 @@ async function applyManaged() {
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed }); // what the screen says next is the server's count, not the preview's
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   setTransitionOpen(false);
@@ -252,7 +261,7 @@ async function applyOff() {
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed });
   } catch (error) {
-    failed(what, error);
+    unanswered(what, error);
     return;
   }
   setOffOpen(false);
