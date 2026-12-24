@@ -23631,8 +23631,8 @@ function makeRenderer(root, context) {
       yield* drawInline(markdownToken, top, work, context);
       const heading = context.heads[context.heads.length - 1];
       if (heading && heading.el === top) {
-        heading.title = (top.textContent || '').trim();
-        heading.slug = headingSlug(heading.title);
+        heading.title = headingText(top).trim();
+        heading.slug = headingSlug(headingText(top, '.md-html-in,.md-pic,.md-img'));
       }
       if (top.tagName === 'P' && top.querySelectorAll('.md-pic').length === 1 && !(top.textContent || '').trim())
         top.classList.add('md-fig'); // a paragraph that is one image
@@ -23746,12 +23746,22 @@ function* drawFrontMatter(
     if (isPauseDue(work)) yield;
   }
 }
-// GitHub's heading slug: lower case, punctuation dropped, spaces to '-'. Pure.
-function headingSlug(title) {
-  return String(title)
-    .trim()
+/**
+ * The text of a drawn heading (or a part of it) as its source reads: a drawn formula is its TeX, not the glyphs, MathML
+ * and annotation KaTeX draws for it. Elements that match leftOut give nothing - for the slug a raw HTML tag and an
+ * image, which GitHub reads no text from.
+ */
+function headingText(node, leftOut = '') {
+  if (node instanceof Text) return node.data;
+  if (!(node instanceof HTMLElement) || (leftOut && node.matches(leftOut))) return '';
+  return node.dataset.tex ?? Array.from(node.childNodes, (child) => headingText(child, leftOut)).join('');
+}
+// GitHub's heading slug: lower case, everything but letters, their combining marks, numbers, '_' and '-' dropped,
+// spaces to '-'. Pure.
+function headingSlug(text) {
+  return String(text)
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
     .replace(/\s/g, '-');
 }
 

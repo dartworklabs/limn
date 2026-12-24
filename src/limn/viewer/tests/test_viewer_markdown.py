@@ -700,6 +700,29 @@ class Security(MarkdownBase):
         page.wait_for_function("document.querySelector('#section-current').textContent==='코드와 인용'", timeout=5000)
 
 
+class HeadingLinks(MarkdownBase):
+    """Links inside a document, by the names GitHub gives its headings."""
+
+    HEADINGS = {
+        '<a name="install"></a>Install it': "install-it",
+        "Setup <sub>beta</sub> notes": "setup-beta-notes",
+        "हिन्दी शीर्षक": "हिन्दी-शीर्षक",
+        "Café": "café",
+        "Build ![상태](https://ci.example/badge.svg)": "build-",
+        "![로고](missing.png) Limn": "-limn",
+        "`a_b` and **c.d**": "a_b-and-cd",
+    }
+    MD_TEXT = "# 노트\n\n" + "".join("## %s\n\n본문\n\n" % h for h in HEADINGS)
+
+    def test_a_heading_is_found_by_githubs_name_for_it(self):
+        """A heading's name is its text alone, as GitHub reads it: a raw HTML tag and an image give nothing to it, and a
+        combining mark is part of its word. A link by that name goes to the heading."""
+        page = self.open_md()
+        for at, (heading, slug) in enumerate(self.HEADINGS.items(), start=1):
+            with self.subTest(heading=heading):
+                self.assertEqual(page.evaluate("id=>goToSlug(encodeURIComponent(id))", slug), at)
+
+
 class Picking(MarkdownBase):
     """Picks, the ladder and the saved pin."""
 
