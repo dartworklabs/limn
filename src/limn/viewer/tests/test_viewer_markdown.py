@@ -1586,7 +1586,12 @@ class Limits(MarkdownBase):
         return got
 
     def test_every_limit_fixture_is_drawn_or_shown_as_lines_in_time(self):
+        """The time is the viewer's own - reading, parsing, building - so the text is set in a system font: the bundled
+        one takes the square of an unbroken run's length to lay out (viewer.md §한도와 원문 줄 보기), which says nothing
+        about the limits."""
         page = self.open_md()
+        page.evaluate("document.documentElement.style.setProperty('--font-sans','sans-serif')")
+        self.assertEqual(page.evaluate("getComputedStyle(document.querySelector('#md')).fontFamily"), "sans-serif")
         for name, (text, want) in LIMIT_CASES.items():
             with self.subTest(name=name):
                 self.write(text)
