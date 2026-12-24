@@ -384,7 +384,9 @@ class PinBlocks(CompareBase):
         page = self.pin_rendered(self.pin_on(heading, heading + 1, commit))
         self.assertEqual(self.ringed_rows(page), [["del", gone.replace("**", "")]])
         until(page, "RENDERED_COMPARE.at===0", 5)
-        self.assertIn("핀 #1 자리의 바뀐 블록 1곳", page.evaluate("document.getElementById('revision-pin').textContent"))
+        self.assertIn(
+            "핀 #1 자리의 바뀐 블록 1곳", page.evaluate("document.getElementById('revision-pin').textContent")
+        )
 
 
 class Layout(CompareBase):

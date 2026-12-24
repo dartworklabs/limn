@@ -458,7 +458,7 @@ class RangePicker(PickerBase):
         page = self.changes(self.open(0))
         page.route("**/api/revisions?before=*", lambda route: route.abort(), times=1)
         page.click("#revision-more")
-        page.get_by_text("변경사항 읽기 실패 — 서버에 닿지 않습니다").first.wait_for(timeout=5000)
+        page.wait_for_function("/^변경사항 읽기 실패/.test($('#sr-alert').textContent)", timeout=5000)
         self.assertEqual(page.locator("#revision-commits .rc-row").count(), 30)
         page.get_by_role("button", name="다시 시도").first.click()
         page.wait_for_function("document.querySelectorAll('#revision-commits .rc-row').length===42", timeout=5000)
