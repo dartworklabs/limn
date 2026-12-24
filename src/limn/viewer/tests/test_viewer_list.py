@@ -9,6 +9,18 @@ from helpers import JS_OFFLINE_STUBS, JS_UPDATE_STUBS, extract_js_fn, js_esc, js
 DOCUMENT_SEAMS = "documents/state-seams.ts"
 
 
+# The start's first read of a document (js/main.ts) and what it asks of the modules it imports.
+JS_FIRST_META = "\n".join(
+    [
+        extract_js_fn("readFirstMeta"),
+        extract_js_fn("openFirstDocument"),
+        extract_js_fn("isApiError"),
+        "const FIRST_META_SOURCE='first-meta',FIRST_META_AGAIN_MS=5000;",
+        "function sourceOk(){}",
+    ]
+)
+
+
 class PinListLoading(unittest.TestCase):
     """Pin list refreshes keep document partitions and ignore superseded responses."""
 
@@ -429,7 +441,7 @@ class PinListLoading(unittest.TestCase):
                 js_markup(),
                 JS_OFFLINE_STUBS,
                 extract_js_fn("takeLanguageMenu"),
-                extract_js_fn("openFirstDocument"),
+                JS_FIRST_META,
                 extract_js_fn("boot"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),
@@ -497,7 +509,7 @@ class PinListLoading(unittest.TestCase):
                 js_markup(),
                 JS_OFFLINE_STUBS,
                 extract_js_fn("takeLanguageMenu"),
-                extract_js_fn("openFirstDocument"),
+                JS_FIRST_META,
                 extract_js_fn("boot"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),
