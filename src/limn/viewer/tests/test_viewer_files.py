@@ -262,6 +262,12 @@ class ViewerTransfer(Base):
                 self.assertEqual(head["cache-control"], self.get(path)[1]["cache-control"])
                 self.assertEqual(self.get(path, {"If-None-Match": 'W/"0000000000000000"'})[0], 200)
 
+    def test_the_page_itself_has_no_tag(self):
+        """The page is no-store, so no browser holds one to ask about, and nothing answers 304 for it."""
+        head = self.get("/")[1]
+        self.assertEqual((head.get("etag"), head["cache-control"]), (None, "no-store"))
+        self.assertEqual(self.get("/", {"If-None-Match": "*"})[0], 200)
+
     def test_two_files_never_share_a_tag(self):
         """The tag is made of the content, so another file or another edition of one is another tag."""
         tags = [self.get(path)[1].get("etag") for path in self.TEXT[1:]]

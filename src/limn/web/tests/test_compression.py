@@ -8,7 +8,11 @@ Run: uv run pytest -q src/limn/web/tests/test_compression.py
 
 import gzip
 import random
+import sys
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 from limn.web.compression import accepts_gzip, gzip_body
 
@@ -74,6 +78,42 @@ class GzipBody(unittest.TestCase):
         """A second visit must not pay for the compression again: an equal body gets the very bytes made before."""
         first = gzip_body(b"let pins = [];\n" * 4000)
         self.assertIs(gzip_body(bytes(bytearray(b"let pins = [];\n" * 4000))), first)
+
+    def test_clients_that_ask_at_once_wait_for_one_packing(self):
+        """A server that just started gets a page's files asked for by several connections together."""
+        body = b"let asked = 1;\n" * 4000
+        real = gzip.compress
+
+        def slowly(*args, **kwargs):
+            """The packing of a large file: long enough for every client to have asked."""
+            time.sleep(0.05)
+            return real(*args, **kwargs)
+
+        with (
+            mock.patch.object(gzip, "compress", side_effect=slowly) as compress,
+            ThreadPoolExecutor(8) as clients,
+        ):
+            packed = list(clients.map(gzip_body, [body] * 8, chunksize=1))
+        self.assertEqual(compress.call_count, 1)
+        self.assertEqual([gzip.decompress(p) for p in packed], [body] * 8)
+
+    def test_the_body_itself_is_not_kept(self):
+        """Every running server would hold the viewer's files once more, unpacked."""
+        body = bytes(bytearray(b"let kept = 0;\n" * 4000))
+        before = sys.getrefcount(body)
+        gzip_body(body)
+        self.assertEqual(sys.getrefcount(body), before)
+
+    def test_only_the_last_bodies_are_kept(self):
+        """A server whose files change under it (a development checkout) does not collect every edition."""
+        first = gzip_body(b"edition 0")
+        for k in range(1, 40):
+            gzip_body(b"edition %d" % k)
+        self.assertIsNot(gzip_body(b"edition 0"), first)
+
+    def test_no_time_is_written_into_the_packed_form(self):
+        """The header's time field is zero, so a restarted server packs a file to the same bytes."""
+        self.assertEqual(gzip_body(b"const b = 2;\n" * 50)[4:8], bytes(4))
 
 
 if __name__ == "__main__":
