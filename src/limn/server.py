@@ -194,7 +194,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
         return StartupRefused(claims.refusal, claims.status)
     for line in claims.notes:
         print(line)
-    state = startup.state_dir(a.state_dir, src, Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")))
+    state = startup.state_dir(a.state_dir, src, startup.data_home(os.environ))
     placed = startup.state_placement(state, src, [file for _key, file in served])
     if isinstance(placed, StartupRefused):
         return placed

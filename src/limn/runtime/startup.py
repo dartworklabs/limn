@@ -30,7 +30,7 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -286,9 +286,15 @@ def state_slug(src: Path) -> str:
     return "%s-%s" % (src.name, hashlib.sha1(str(src).encode()).hexdigest()[:8])
 
 
+def data_home(environment: Mapping[str, str]) -> Path:
+    """$XDG_DATA_HOME, or ~/.local/share when it is unset or empty, as instances.sh takes it. An empty one taken as a
+    path is the current folder, so the pins would be somewhere else at each start."""
+    return Path(environment.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+
+
 def state_dir(state_dir_arg: str | None, src: Path, data_home: Path) -> Path:
-    """The state folder: --state-dir (resolved), else <data_home>/limn/serve/<state_slug(src)>, where data_home is
-    $XDG_DATA_HOME or ~/.local/share. Only decides; the caller creates it."""
+    """The state folder: --state-dir (resolved), else <data_home>/limn/serve/<state_slug(src)>. Only decides; the
+    caller creates it."""
     return (
         Path(state_dir_arg).expanduser().resolve() if state_dir_arg else data_home / "limn" / "serve" / state_slug(src)
     )

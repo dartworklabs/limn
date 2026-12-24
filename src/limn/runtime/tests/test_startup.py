@@ -445,6 +445,12 @@ class Documents(unittest.TestCase):
             startup_documents.pick_documents(self.ms, [], "main.tex"), RunDocuments(None, self.ms / "main.tex")
         )
 
+    def test_an_empty_data_home_is_the_usual_one(self):
+        """`XDG_DATA_HOME= limn serve` kept its pins below the folder it was started in."""
+        usual = Path.home() / ".local/share"
+        self.assertEqual([startup.data_home(env) for env in ({}, {"XDG_DATA_HOME": ""})], [usual, usual])
+        self.assertEqual(startup.data_home({"XDG_DATA_HOME": "/d"}), Path("/d"))
+
     def test_state_dir(self):
         """--state-dir resolved, else the per-manuscript slug under the data home."""
         self.assertEqual(startup.state_dir(str(self.ms / "st" / ".." / "st2"), self.ms, Path("/d")), self.ms / "st2")
