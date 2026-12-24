@@ -9,6 +9,7 @@ Run: uv run pytest -q src/limn/administration/tests/test_document_claims.py
 """
 
 import json
+import os
 from argparse import Namespace
 from pathlib import Path
 
@@ -285,6 +286,17 @@ class TestReadClaims:
         (root / "paper" / ".git").rmdir()
         (root / "paper" / ".git").write_text("not a pointer\n")
         assert repository_root(root / "paper") == root
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root may enter any folder")
+    def test_a_git_folder_this_account_may_not_enter_is_a_repository(self, tmp_path):
+        """In another account's checkout whose .git is closed to this one, the claims are still found: they stand beside
+        it, and passing over the repository would let a second instance serve a claimed document."""
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        (root / ".git").chmod(0)
+        try:
+            assert isinstance(read_claims(root / "paper"), ClaimsRead)
+        finally:
+            (root / ".git").chmod(0o755)
 
     def test_no_repository_and_no_file_are_no_claims(self, tmp_path):
         bare = tmp_path.resolve() / "plain"

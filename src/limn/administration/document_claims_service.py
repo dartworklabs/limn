@@ -102,10 +102,17 @@ ClaimsReport = NoRepository | NoClaimsFile | ClaimsUnusable | ClaimsRead
 
 def _holds_repository(folder: Path) -> bool:
     """Whether `folder` holds a `.git` that looks like git's: a folder with a HEAD (a clone), or a regular file that
-    starts with `gitdir:` (a worktree or submodule). A stray empty `.git` is passed over, as git passes over it."""
+    starts with `gitdir:` (a worktree or submodule). A stray empty `.git` is passed over, as git passes over it. A `.git`
+    folder this account may not look into counts: another account closed it, and an empty one needs no closing."""
     dot_git = folder / ".git"
     if os.path.isdir(dot_git):
-        return os.path.lexists(dot_git / "HEAD")
+        try:
+            os.lstat(dot_git / "HEAD")
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
     found = read_file_bounded(dot_git, 4096)
     match found:
         case BoundedBytes():
