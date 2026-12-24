@@ -50,6 +50,8 @@ KEEPS = {
 }
 # The jump's own glide.
 GLIDES = {("layout/flow-scroll.ts", "glideInto"): 1, ("layout/flow-scroll.ts", "glideTo"): 1}
+# The person's own scroll, by a finger the browser scrolls nothing by: the touch has let the jump go before it.
+HANDS = {("pdf/input-zoom.ts", "<top>"): 2}
 # Another scroller than the PDF area: the pin panel and its cards, a sheet, a menu, a list, the changes view, a field.
 OTHERS = {
     ("pins/view-cards.ts", "openTrash"): 1,
@@ -133,8 +135,8 @@ class ScrollWrites(unittest.TestCase):
         found = collections.Counter((name, where) for name, where, _ in writes())
         self.assertEqual(
             dict(found),
-            {**SHOWS, **KEEPS, **GLIDES, **OTHERS},
-            "put the scripted scroll in SHOWS (endJumpForScroll first), KEEPS, GLIDES or OTHERS",
+            {**SHOWS, **KEEPS, **GLIDES, **HANDS, **OTHERS},
+            "put the scripted scroll in SHOWS (endJumpForScroll first), KEEPS, GLIDES, HANDS or OTHERS",
         )
 
     def test_a_write_that_shows_something_ends_the_jump_first(self):

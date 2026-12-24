@@ -807,6 +807,17 @@ const esc = (text) =>
 function eventElement(event) {
   return event.target instanceof Element ? event.target : null;
 }
+// Whether the press a drag began with is a mouse's that named the button it held. Kept with the drag for releaseLost: a
+// pen, or a mouse whose press named none, cannot tell a lost release.
+function namesButtons(press) {
+  return press.pointerType === 'mouse' && press.buttons > 0;
+}
+// Whether a move of a drag's pointer says that its release never came, as when a menu or a dialog of the system took it:
+// the mouse moves with every button up. A button that went down during the drag and outlasts the left one still holds
+// the drag, whose pointerup comes with the last button. named: namesButtons of the drag's press.
+function releaseLost(named, move) {
+  return named && !move.buttons;
+}
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
 // The first element under scope that matches selector, which the code needs there and of that class: none, or one of
@@ -4347,6 +4358,8 @@ function panelField() {
 // registered there.
 let BACK = null,
   BACK_SKIP = false;
+// What waits for the entry on its way out (afterLayerEntry).
+let AFTER_ENTRY = [];
 // Which layer covers the document for a band (overlay = MID_OVERLAY): an open bottom-sheet dialog on top (dialogOpen -
 // the caller passes it only without CloseWatcher, where a modal dialog takes the back gesture itself), then the outline
 // overlay (the mid bands and the tablet sheet), then a sheet (phone, tablet) or the overlay panel (mid-overlay, a short
@@ -4382,7 +4395,9 @@ function syncBackLayer(closeTopLayer) {
   if (want && !BACK) armBack(closeTopLayer);
   else if (!want && BACK) disarmBack();
 }
-// Stands one CloseWatcher for the open layer, or pushes one history entry (same URL) where CloseWatcher is missing.
+// Stands one CloseWatcher for the open layer, or pushes one history entry (same URL) where CloseWatcher is missing. While
+// the last layer's entry is still on its way out (BACK_SKIP: a panel that takes the outline's place) a new one would go
+// with it, and the next back would leave Limn, so it is pushed once that one has gone (watchBackLayer).
 function armBack(closeTopLayer) {
   if (window.CloseWatcher) {
     try {
@@ -4397,10 +4412,21 @@ function armBack(closeTopLayer) {
       return;
     } catch (error) {}
   }
-  window.history.pushState({ limnLayer: 1 }, '', window.location.href);
   BACK = { kind: 'history' };
+  if (!BACK_SKIP) pushLayerEntry();
 }
-// Removes the layer without closing anything: destroys the watcher, or pops our entry (that popstate is skipped).
+// Whether the history entry on screen is a layer's: the one of now, or one a reload with the layer open came back to.
+function onLayerEntry() {
+  const state = window.history.state;
+  return isRecord(state) && !!state.limnLayer;
+}
+// The history entry that stands for the open layer: the same URL, marked as ours. An entry a reload came back to is
+// that one: another on top of it would cost a press of back that does nothing.
+function pushLayerEntry() {
+  if (!onLayerEntry()) window.history.pushState({ limnLayer: 1 }, '', window.location.href);
+}
+// Removes the layer without closing anything: destroys the watcher, or pops our entry (that popstate is skipped). A
+// layer still waiting for the last one's entry to go has none of its own to pop.
 function disarmBack() {
   const layer = BACK;
   BACK = null;
@@ -4409,11 +4435,24 @@ function disarmBack() {
     if (layer.w) layer.w.destroy();
     return;
   }
-  const state = window.history.state;
-  if (isRecord(state) && state.limnLayer) {
-    BACK_SKIP = true;
-    window.history.back();
-  }
+  popLayerEntry();
+}
+// Pops the layer's entry on screen, if there is one and it is not on its way out already.
+function popLayerEntry() {
+  if (BACK_SKIP || !onLayerEntry()) return;
+  BACK_SKIP = true;
+  window.history.back();
+}
+/** Run an act that adds a history entry: now, or while a closed layer's entry is still on its way out, once that one has
+ * gone - history.back() ends later, and would take the new entry in its place. */
+function afterLayerEntry(act) {
+  if (BACK_SKIP) AFTER_ENTRY.push(act);
+  else act();
+}
+// Called once boot() has put its layers up (a kept draft opens its sheet): with none open, the entry of a layer that
+// was open when the page was reloaded goes, or the next back would do nothing.
+function dropLeftLayer() {
+  if (!BACK) popLayerEntry();
 }
 // Listen after document navigation, which reads the back entry before it is consumed.
 function watchBackLayer(closeTopLayer, setHash) {
@@ -4428,6 +4467,10 @@ function watchBackLayer(closeTopLayer, setHash) {
     if (DOC) setHash(DOC); // the entry below may carry an older #doc= - the document on screen stays
     if (BACK_SKIP) {
       BACK_SKIP = false;
+      if (BACK && BACK.kind === 'history') pushLayerEntry();
+      const waiting = AFTER_ENTRY;
+      AFTER_ENTRY = [];
+      for (const act of waiting) act();
       return;
     }
     BACK = null;
@@ -8401,10 +8444,12 @@ function setRevisionPinScope(value) {
 // ------------------------------------------------ A person's avatar
 // The avatar URLs that have failed: never requested again, so console errors do not pile up on every redraw.
 const FAILED_AVATARS = new Set();
+// A person's circle (Html): the photo, else the name's first letter - a whole code point, as half a surrogate pair draws
+// as a replacement mark. An agent has its robot, and nobody nothing.
 function avatar(person) {
   if (!person || !(person.name || person.login)) return html``;
   if (isAgent(person)) return html`<span class="av i agent" aria-hidden="true">${lucideIcon('bot')}</span>`;
-  const initial = (who(person).trim()[0] || '?').toUpperCase();
+  const initial = (Array.from(who(person).trim())[0] || '?').toUpperCase();
   return person.pic && !FAILED_AVATARS.has(person.pic)
     ? html`<img class="av" src="${person.pic}" alt="" referrerpolicy="no-referrer" data-ini="${initial}">`
     : html`<span class="av i" aria-hidden="true"><span class="av-l">${initial}</span></span>`;
@@ -11596,12 +11641,20 @@ function restoreView(view) {
 // went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
 // draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw and the
 // destination's draft, while this switch is still the newest: the place asked for (a pin's [보기], the translation
-// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box.
+// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box. retry is what [다시 시도]
+// does: the same switch with its arrival, unless the caller goes on after the switch itself - it then gives its whole
+// press, or the retry would open the document and forget what it was opened for.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc,
-  { keepMode = false, arrive } = {},
+  {
+    keepMode = false,
+    arrive,
+    retry = () => {
+      void switchDoc(doc, { keepMode, arrive });
+    },
+  } = {},
 ) {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
@@ -11630,13 +11683,14 @@ async function switchDoc(
           query: withDocQuery('', doc),
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
-          retry: () => {
-            switchDoc(doc, { keepMode });
-          },
+          retry,
         })
       ).data;
     } catch (error) {
-      if (seq === SWITCHSEQ) documentWork().restoreDraft();
+      if (seq === SWITCHSEQ) {
+        documentWork().restoreDraft();
+        if (DOC) setHash(DOC); // a link's new entry, or the one back or forward went to, names the document that failed
+      }
       return false;
     } finally {
       if (SWITCH_TO && SWITCH_TO.seq === seq) SWITCH_TO = null;
@@ -11760,7 +11814,7 @@ function viaDoc(id, then) {
   const pin = OPEN_ALL.find((x) => x.id === id);
   if (!pin || pdoc(pin) === DOC || !docInfo(pdoc(pin))) return false;
   const doc = pdoc(pin),
-    opening = switchDoc(doc),
+    opening = switchDoc(doc, { retry: () => then(id) }),
     visit = SWITCHSEQ;
   opening.then(() => {
     if (DOC === doc && visit === SWITCHSEQ) then(id);
@@ -11772,9 +11826,9 @@ function viaDoc(id, then) {
 const VECTOR_PIXEL_CAP = 16777216,
   VECTOR_KEEP_MARGIN = '150% 0px',
   VECTOR_DETAIL_MARGIN = 0.25;
-// What is drawn for one page (view-draw.ts pageDrawState): its page canvas and the size it was drawn at, its detail canvas
-// with the region of the page (fractions) it covers and the size and pixel ratio it was drawn at, and whether the page
-// must be drawn again.
+// What is drawn for one page (view-draw.ts pageDrawState): the PDF.js page its canvases are drawn from, its page canvas
+// and the size it was drawn at, its detail canvas with the region of the page (fractions) it covers and the size and
+// pixel ratio it was drawn at, and whether the page must be drawn again.
 // The vector view's state (VECTOR_PDF): the PDF.js library once imported, the document on screen and its build, the
 // generation each open and each failure bumps (a draw of an older one is dropped), why vector drawing gave up, the observer of the pages near the view and those pages,
 // what is drawn for each page, the render running now, whether the draw queue is being worked, its timer, the draws'
@@ -11850,6 +11904,13 @@ function forgetVectorDocument(doc) {
   VECTOR_PDF.cache.forEach((cachedDoc, cachedKey) => {
     if (cachedDoc === doc) VECTOR_PDF.cache.delete(cachedKey);
   });
+}
+/** Frees what PDF.js keeps of a page it has drawn or read - its operators and decoded images, several MB for a page with
+ * a picture - unless the page's canvases are up: a zoom draws those again from it. PDF.js never lets go by itself, so
+ * whoever has read a page away from the canvases calls this when done. */
+function releasePageData(page) {
+  for (const pageState of VECTOR_PDF.st.values()) if (pageState.page === page) return;
+  page.cleanup();
 }
 // For measurement (Playwright): canvas count, render time.
 window.__pinVec = VECTOR_PDF;
@@ -12630,6 +12691,18 @@ function searchBoxes(search, hit) {
   if (!page) return [];
   return (hit.boxes = hit.pieces.map((piece) => searchPieceBox(page, piece)));
 }
+/** Where page pageNumber's hits begin in hits, which stand in document order: the index of the first hit on that page or
+ * after it. A common letter has a hundred thousand hits in a long document, so they are not walked for every page. Pure. */
+function firstHitOf(hits, pageNumber) {
+  let from = 0,
+    to = hits.length;
+  while (from < to) {
+    const middle = (from + to) >> 1;
+    if (hits[middle].page < pageNumber) from = middle + 1;
+    else to = middle;
+  }
+  return from;
+}
 /** Draws a page's hit boxes (the current hit's marked, every one of them), or removes them when the page is not near the
  * view or has none. */
 function searchDrawPage(search, pageNumber) {
@@ -12637,8 +12710,8 @@ function searchDrawPage(search, pageNumber) {
   if (!pageBox) return;
   pageBox.querySelectorAll('.search-hit').forEach((element) => element.remove());
   if (!search.near.has(pageNumber)) return;
-  for (const hit of search.hits) {
-    if (hit.page !== pageNumber) continue;
+  for (let index = firstHitOf(search.hits, pageNumber); search.hits[index]?.page === pageNumber; index++) {
+    const hit = search.hits[index];
     for (const box of searchBoxes(search, hit)) {
       const hitBox = document.createElement('div');
       hitBox.className = 'search-hit' + (hit === search.cur ? ' cur' : '');
@@ -12698,10 +12771,6 @@ function searchUnread(search) {
     ? searchPages(search.doc).filter((page, index) => !page && search.failed.has(index + 1))
         .length
     : 0;
-}
-// Hits in document order.
-function searchOrder(first, second) {
-  return first.page - second.page || first.line - second.line || first.a - second.a;
 }
 /** The part of the PDF area nothing covers, above the phone's search rows while they are up. */
 function searchArea(search) {
@@ -12784,10 +12853,23 @@ function searchPick(search) {
   search.cur = candidate || search.hits[0];
   searchReveal(search, search.cur);
 }
-/** Draws the search's state: the count ('n/m'; with '…' while pages are still to be read, and with how many pages could
- * not be read once they have been tried; nothing without a query), the arrows, the hit boxes of the pages near the
- * view, and - once the count is final and no input method is composing - the announcement for a screen reader. */
+/** Draws the search's state: its count (searchCount) and the hit boxes of the pages near the view. */
 function searchPaint(search) {
+  search.near.forEach((number) => searchDrawPage(search, number));
+  searchCount(search);
+}
+/** Draws what one step of the search changed: its count, page pageNumber's boxes and, when the current hit is no longer
+ * before, the boxes of the pages it left and came to. The boxes of the other pages near the view stay. */
+function searchPaintPage(search, pageNumber, before) {
+  const changed = new Set([pageNumber]);
+  if (search.cur !== before) for (const hit of [before, search.cur]) if (hit) changed.add(hit.page);
+  changed.forEach((number) => searchDrawPage(search, number));
+  searchCount(search);
+}
+/** Writes the count ('n/m'; with '…' while pages are still to be read, and with how many pages could not be read once
+ * they have been tried; nothing without a query), the arrows and - once the count is final and no input method is
+ * composing - the announcement for a screen reader. */
+function searchCount(search) {
   const { pane } = search;
   const count = search.hits.length,
     position = search.cur ? search.hits.indexOf(search.cur) + 1 : 0,
@@ -12796,7 +12878,6 @@ function searchPaint(search) {
   const miss = lost ? ' · ' + translateTemplate('못 읽은 쪽 {n}', { n: lost }) : '';
   pane.count.textContent = search.q ? position + '/' + count + (busy ? '…' : miss) : '';
   pane.previous.disabled = pane.next.disabled = !count;
-  search.near.forEach((number) => searchDrawPage(search, number));
   if (search === SEARCH) searchCover();
   if (busy || search.composing) return;
   const status = pane.status;
@@ -12873,14 +12954,15 @@ async function searchRead(search) {
       }
       if (search.doc !== doc || !search.q) return;
       const read = pages[pageNumber - 1],
-        more = read ? searchPageHits(read, pageNumber, search.re) : [];
-      if (more.length) search.hits = search.hits.concat(more).sort(searchOrder);
+        more = read ? searchPageHits(read, pageNumber, search.re) : [],
+        before = search.cur;
+      search.hits.splice(firstHitOf(search.hits, pageNumber), 0, ...more);
       searchPick(search);
-      searchPaint(search);
+      searchPaintPage(search, pageNumber, before);
     }
   } finally {
     if (search.reading === doc) search.reading = null;
-    if (search.doc === doc) searchPaint(search);
+    if (search.doc === doc) searchCount(search);
   }
 }
 // A Hangul jamo standing alone - what an input method shows between the first key of a syllable and its vowel.
@@ -12938,9 +13020,10 @@ function runPageSearch(search, doc) {
 function searchGo(direction, search = SEARCH) {
   const count = search.hits.length;
   if (!count) return;
-  search.cur = search.hits[searchStep(search.cur ? search.hits.indexOf(search.cur) : -1, count, direction)];
+  const before = search.cur;
+  search.cur = search.hits[searchStep(before ? search.hits.indexOf(before) : -1, count, direction)];
   searchReveal(search, search.cur);
-  searchPaint(search);
+  searchPaintPage(search, search.cur.page, before);
 }
 
 // The field's place for the layout now (docs/handbook/viewer.md §본문 검색): on the phone it is the dock; elsewhere its
@@ -13648,7 +13731,8 @@ function glyphUnit(page, font) {
 }
 
 /** `text`, page `number` of `doc`, with its character edges measured, keeping `text` itself as its estimated page. Null
- * when no line could be measured. Rejects as PDF.js does when the page cannot be read. */
+ * when no line could be measured. Rejects as PDF.js does when the page cannot be read. Many of the pages read are never
+ * drawn - a lost quotation is looked for in the whole document - so what PDF.js kept for the read goes with it. */
 async function readGlyphPage(
   library,
   doc,
@@ -13656,9 +13740,13 @@ async function readGlyphPage(
   text,
 ) {
   const page = await doc.getPage(number);
-  const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
-  const edges = textEdges(text.items, glyphs);
-  return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+  try {
+    const glyphs = drawnGlyphs(await page.getOperatorList(), library.OPS, (font) => glyphUnit(page, font));
+    const edges = textEdges(text.items, glyphs);
+    return edges.some(Boolean) ? { ...text, edges, estimated: text } : null;
+  } finally {
+    releasePageData(page);
+  }
 }
 
 // Selection and search share the PDF text runs, character measurements and column boundaries.
@@ -14866,7 +14954,11 @@ async function drawReference(current) {
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
-  await current.task.promise;
+  try {
+    await current.task.promise;
+  } finally {
+    releasePageData(page); // drawn once: the preview zooms its canvas
+  }
   current.task = undefined;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
   const name = typeof destination === 'string' ? destination : undefined;
@@ -15043,7 +15135,7 @@ function failVector(message, cause) {
 function pageDrawState(pageNumber) {
   let pageState = VECTOR_PDF.st.get(pageNumber);
   if (!pageState) {
-    pageState = { base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
+    pageState = { page: null, base: null, bw: 0, bh: 0, dt: null, reg: null, dtCw: 0, dtK: 0, stale: false };
     VECTOR_PDF.st.set(pageNumber, pageState);
   }
   return pageState;
@@ -15055,6 +15147,7 @@ function dropCanvas(canvas) {
   canvas.height = 0;
   canvas.remove();
 }
+// Takes a page's canvases down, with what PDF.js keeps of the page (releasePageData): the PNG under them shows again.
 function releasePageCanvases(pageNumber) {
   if (VECTOR_PDF.cur && VECTOR_PDF.cur.n === pageNumber) cancelVectorDraw();
   const pageState = VECTOR_PDF.st.get(pageNumber);
@@ -15062,6 +15155,7 @@ function releasePageCanvases(pageNumber) {
   dropCanvas(pageState.base);
   dropCanvas(pageState.dt);
   VECTOR_PDF.st.delete(pageNumber);
+  if (pageState.page) releasePageData(pageState.page);
   const pageElement = document.getElementById('p' + pageNumber);
   if (pageElement) releaseReferences(pageElement);
   if (pageElement) pageElement.classList.remove('drawn');
@@ -15102,16 +15196,37 @@ function observeVectorPages() {
   setVectorObserver(io);
   $$('.pg').forEach((pageElement) => io.observe(pageElement));
 }
+const ZOOM_REST = 150; // ms without a change of size before the pages are drawn at the new one
+// The performance.now() before which no page is drawn (invalidateVectorDraws); 0 when nothing holds drawing back.
+let heldUntil = 0;
+// Draws what is missing after ms, or once the size has rested (ZOOM_REST) if that is later; replaces the timer set
+// before it.
 function scheduleVectorDraw(ms) {
   clearTimeout(VECTOR_PDF.timer);
-  setVectorTimer(setTimeout(pumpDrawJobs, ms || 0));
+  setVectorTimer(
+    setTimeout(
+      () => {
+        heldUntil = 0;
+        void pumpDrawJobs();
+      },
+      Math.max(ms, heldUntil - performance.now()),
+    ),
+  );
 }
-// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn shortly after.
-// Meanwhile, the old canvas is shown stretched.
+// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn once the size
+// has rested. Meanwhile, the old canvas is shown stretched. A pump at work stops too: it would start the next page at
+// a size the zoom's next step discards, once every frame of a pinch.
 function invalidateVectorDraws() {
   if (!VECTOR_PDF.doc) return;
   cancelVectorDraw();
-  scheduleVectorDraw(150);
+  heldUntil = performance.now() + ZOOM_REST;
+  scheduleVectorDraw(ZOOM_REST);
+}
+// Draws the document or the build just put up. Its pages have no canvas to show stretched, so they wait neither for the
+// width they were given with it nor for a zoom of the pages before them to rest.
+function drawOpenedDocument() {
+  heldUntil = 0;
+  scheduleVectorDraw(0);
 }
 // Backing pixels per CSS pixel: the device pixel ratio times the browser's pinch scale.
 function backingScale() {
@@ -15217,12 +15332,13 @@ function nextDrawJob() {
   }
   return null;
 }
-// Runs the draw jobs one after another until none is left; one pump at a time.
+// Runs the draw jobs one after another until none is left or a zoom holds drawing back (heldUntil: its timer starts the
+// next pump); one pump at a time.
 async function pumpDrawJobs() {
   if (VECTOR_PDF.pumping || !VECTOR_PDF.doc) return;
   setVectorPumping(true);
   try {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 400 && !heldUntil; i++) {
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);
@@ -15247,9 +15363,11 @@ async function runDrawJob(job) {
     if (gen === VECTOR_PDF.gen) failVector('쪽을 읽지 못했습니다', error);
     return;
   }
-  if (gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement)) return;
+  if (heldUntil || gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement))
+    return;
   const target = pageBackingTarget(pageElement);
   if (!target) return;
+  pageDrawState(pageNumber).page = page;
   const unitViewport = page.getViewport({ scale: 1 }),
     canvas = document.createElement('canvas');
   let scale,
@@ -17207,7 +17325,7 @@ async function openVectorDocument() {
     pageState.stale = true;
   });
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
-  scheduleVectorDraw(0);
+  drawOpenedDocument();
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
   pageSelection().syncSelectionTranslation();
 }
@@ -17304,6 +17422,13 @@ function cycleSheet() {
 // opens the panel at the minimum and then follows; one click or tap opens it at the saved width. A tap
 // or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 const LONGPRESS_MS = 450;
+// A handle's drag ends here without a release when a move says that one was lost (releaseLost): the handle lets the mouse
+// go, or the next press would come to it wherever it is made, and the drag ends as the browser's own cancel ends it. That
+// move is heard on the window: Chromium has taken the capture from the handle by then, and gives it no move to end on.
+function letHandleGo(handle, event, cancel) {
+  if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+  cancel(event, true);
+}
 
 (function () {
   const grip = $('#grip');
@@ -17338,6 +17463,7 @@ const LONGPRESS_MS = 450;
       rail: !SIDE_OPEN,
       moved: false,
       mouse: event.pointerType === 'mouse',
+      buttons: namesButtons(event),
       zone: null,
     };
     try {
@@ -17346,8 +17472,12 @@ const LONGPRESS_MS = 450;
     grip.classList.add('on');
     document.body.classList.add('resizing');
   });
-  grip.addEventListener('pointermove', (event) => {
+  window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(grip, event, end);
+      return;
+    }
     const deltaX = drag.x - event.clientX;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
@@ -17361,7 +17491,7 @@ const LONGPRESS_MS = 450;
   // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
   // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
   // in the min and blocked zones).
-  const end = (event) => {
+  const end = (event, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
@@ -17369,7 +17499,7 @@ const LONGPRESS_MS = 450;
     document.body.classList.remove('resizing');
     cue(null);
     // A cancel goes back to exactly how it was before the drag.
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applySide();
       applySideWidth();
       relayout();
@@ -17437,39 +17567,45 @@ const LONGPRESS_MS = 450;
       x: event.clientX,
       w: Math.round($('#outline').getBoundingClientRect().width),
       moved: false,
+      buttons: namesButtons(event),
+      handle: event.currentTarget === close ? close : grip,
     };
     try {
-      (event.currentTarget === close ? close : grip).setPointerCapture(event.pointerId);
+      drag.handle.setPointerCapture(event.pointerId);
     } catch (_) {}
     grip.classList.add('on');
     document.body.classList.add('resizing');
   };
   const move = (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(drag.handle, event, end);
+      return;
+    }
     const deltaX = event.clientX - drag.x;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
     showOutlineWidth(drag.w + deltaX);
   };
-  const end = (event) => {
+  const end = (event, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       applyOutlineState();
       relayout();
     } else if (released.moved) {
       // Both the rail and its chevron resize. Only a plain press on the button should also click it.
-      if (event.currentTarget === close) setSwallowClick(Date.now() + 400);
+      if (released.handle === close) setSwallowClick(Date.now() + 400);
       setOutlineWidth($('#outline').getBoundingClientRect().width);
     }
   };
+  window.addEventListener('pointermove', move);
   const handles = [grip, close];
   for (const handle of handles) {
     handle.addEventListener('pointerdown', start);
-    handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
   }
@@ -17575,6 +17711,7 @@ function dragSheetTo(height) {
       h: $('#right').getBoundingClientRect().height,
       moved: false,
       lazy,
+      buttons: namesButtons(event),
       el: lazy ? bar : grip,
       pts: [],
     };
@@ -17587,6 +17724,10 @@ function dragSheetTo(height) {
   bar.addEventListener('pointerdown', (event) => down(event, true));
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    if (releaseLost(drag.buttons, event)) {
+      letHandleGo(drag.el, event, end);
+      return;
+    }
     const deltaY = drag.y - event.clientY;
     if (!drag.moved) {
       if (Math.abs(deltaY) < (drag.lazy ? 8 : 6)) return;
@@ -17605,13 +17746,13 @@ function dragSheetTo(height) {
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
-  const end = (event) => {
+  const end = (event, cancelled = event.type === 'pointercancel') => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
-    if (event.type === 'pointercancel') {
+    if (cancelled) {
       if (released.moved) applySheet();
       return;
     }
@@ -18045,7 +18186,7 @@ function markHitSides() {
 // The pin a badge drag is placing again: its number, the box it stands on (a region pin's, which moves whole; empty
 // for a line pin, whose drag sends a probe instead - docs/adr/0051-pin-badge-drag-reposition.md D3, D7), and which of
 // the two it is. On the drag itself, `began` marks a re-place the drag turned on, so cancelling it turns that off
-// again.
+// again. `buttons`: namesButtons of its press.
 let DRAG = null,
   LONG_PRESS = null;
 const clampUnit = (value) => Math.min(1, Math.max(0, value));
@@ -18163,11 +18304,18 @@ function boxOnFrac(box, frac) {
     height: frac[3] * 100 + '%',
   });
 }
+// Ends the drag under way without a selection: its box goes, and a re-place it turned on ends.
 function cancelDrag() {
   if (DRAG && DRAG.box) DRAG.box.remove();
   if (DRAG) badgeDragUndo(DRAG);
   setMovingPin(null);
   DRAG = null;
+}
+// Whether the drag under way can no longer end in a selection: its release never came (releaseLost), or its page left the
+// screen (a build with another page count, another document), where no point of the page can be measured. The caller
+// cancels it.
+function dragLost(drag, event) {
+  return !drag.pg.isConnected || (event.type === 'pointermove' && releaseLost(drag.buttons, event));
 }
 function cancelLongPress() {
   if (LONG_PRESS) {
@@ -18301,6 +18449,35 @@ window.addEventListener(
   },
   true,
 );
+// The finger that leads on the PDF area while the first one on the screen rests elsewhere. The browser calls that first
+// finger the primary one wherever it is, so the thumb that holds a tablet, resting on the panel, would make every finger
+// on the pages a second one, which here means a pinch. The first to land on the area after it leads instead, until it
+// lifts. PRIMARY_AWAY = the primary finger landed off the area.
+let PRIMARY_AWAY = false,
+  LEAD = null;
+function leadsOnPdf(event) {
+  return event.isPrimary || event.pointerId === LEAD;
+}
+window.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.pointerType !== 'touch') return;
+    const onPdf = event.target instanceof Node && $('#left').contains(event.target);
+    if (event.isPrimary) {
+      PRIMARY_AWAY = !onPdf;
+      LEAD = null;
+    } else if (PRIMARY_AWAY && onPdf && LEAD === null) LEAD = event.pointerId;
+  },
+  true,
+);
+for (const eventType of ['pointerup', 'pointercancel'])
+  window.addEventListener(
+    eventType,
+    (event) => {
+      if (event.pointerId === LEAD) LEAD = null;
+    },
+    true,
+  );
 // A finger in [선택] mode that lands on a pin's number badge - its 44px press area reaches over the page's text - still
 // starts a box (DRAG.badge) once it moves: on a small page the badges' areas cover much of its left edge, where no drag
 // could start otherwise. A tap stays the badge's (its click), and so does a press that never passes TAP_SLOP, with the
@@ -18310,11 +18487,12 @@ $('#doc').addEventListener('pointerdown', (event) => {
   const element = eventElement(event);
   if (!element) return;
   const badge = element.closest('.mark [data-act=mark-jump]'),
-    mouse = event.pointerType === 'mouse';
-  const move = badge instanceof HTMLElement && (mouse || (SELMODE && event.isPrimary)) ? badgeMove(badge, mouse) : null;
-  if (badge && !move && (mouse || !SELMODE || !event.isPrimary)) return;
+    mouse = event.pointerType === 'mouse',
+    leads = leadsOnPdf(event);
+  const move = badge instanceof HTMLElement && (mouse || (SELMODE && leads)) ? badgeMove(badge, mouse) : null;
+  if (badge && !move && (mouse || !SELMODE || !leads)) return;
   // A second finger is a pinch: the box being drawn is discarded.
-  if (!event.isPrimary) {
+  if (!leads) {
     cancelDrag();
     cancelLongPress();
     TAP = null;
@@ -18325,6 +18503,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
   if (!(pageElement instanceof HTMLElement)) return;
   if (mouse && event.button !== 0) return;
   if (mouse || SELMODE) {
+    if (DRAG) cancelDrag(); // its release never came
     if (!REPICK && !move) dragPage(Number(pageElement.dataset.page));
     const [startX, startY] = fracAt(pageElement, event.clientX, event.clientY);
     DRAG = {
@@ -18333,6 +18512,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
       sy: startY,
       id: event.pointerId,
       mouse,
+      buttons: namesButtons(event),
       cx: event.clientX,
       cy: event.clientY,
       box: mouse && !badge ? newBox(pageElement) : null,
@@ -18357,7 +18537,8 @@ $('#doc').addEventListener('pointerdown', (event) => {
     t: setTimeout(() => {
       const longPress = LONG_PRESS;
       LONG_PRESS = null;
-      if (longPress) {
+      // A page that left the screen under the finger has no place to pick.
+      if (longPress?.pg.isConnected) {
         LONG_PRESS_PICKED = longPress.id;
         quickPick(longPress.pg, longPress.cx, longPress.cy);
       }
@@ -18402,6 +18583,7 @@ function strokeAt(drag, x, y) {
   return choice;
 }
 window.addEventListener('pointermove', (event) => {
+  if (DRAG && event.pointerId === DRAG.id && dragLost(DRAG, event)) cancelDrag();
   if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
     LONG_PRESS &&
@@ -18490,6 +18672,10 @@ window.addEventListener('pointerup', (event) => {
   )
     clickOffNow(off.box);
   if (!DRAG || event.pointerId !== DRAG.id) return;
+  if (dragLost(DRAG, event)) {
+    cancelDrag();
+    return;
+  }
   const drag = DRAG;
   DRAG = null;
   setMovingPin(null); // the hand is off the badge: the pin stands at its own strength again, moved or not
@@ -18578,7 +18764,7 @@ function pressOutsideSelection(event) {
 }
 $('#left').addEventListener('pointerdown', (event) => {
   PRESS_OFF =
-    event.isPrimary && pressOutsideSelection(event)
+    leadsOnPdf(event) && pressOutsideSelection(event)
       ? {
           id: event.pointerId,
           mouse: event.pointerType === 'mouse',
@@ -18796,7 +18982,8 @@ function selectionRoom() {
 //   see the key handler).
 // - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
 //   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
-//   A page in selection mode has touch-action:none, so it goes through the same path.
+//   A page in selection mode has touch-action:none, so it goes through the same path. Only fingers on #left count: a
+//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages, which scrolls them.
 // - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
 //   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
 //   there).
@@ -18878,8 +19065,49 @@ function wheelFactor(deltaY, mode) {
   ];
   const fingerDistance = (first, second) =>
     Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
+  // The identifiers of the fingers whose last landing was on the PDF area. It is noted as they land: the element under
+  // a resting finger may leave the page meanwhile (the marks are drawn again under one on a pin's badge), and the finger
+  // is on the PDF as before. A finger that lifted may stay in here until its identifier lands again, wherever that is.
+  const landedOnPdf = new Set();
+  window.addEventListener(
+    'touchstart',
+    (event) => {
+      for (const finger of event.changedTouches)
+        if (finger.target instanceof Node && pdfArea.contains(finger.target)) landedOnPdf.add(finger.identifier);
+        else landedOnPdf.delete(finger.identifier);
+    },
+    { capture: true, passive: true },
+  );
+  // The fingers that landed on the PDF area and are still down.
+  const pdfFingers = (event) =>
+    Array.from(event.touches).filter((finger) => landedOnPdf.has(finger.identifier));
   let pinchFrame = 0,
     last = null;
+  // The one finger on the PDF area: where it landed or was last followed to, and whether the pages follow it from here.
+  let lone = null;
+  const LONE_SLOP = 20;
+  // Scrolls the pages with the one finger on them while another rests elsewhere, as the thumb that holds a tablet rests on
+  // the panel. Chromium takes the two for one gesture of two fingers, and the touch-action here lets it scroll nothing by
+  // that. A browser that scrolls each area by its own finger (Safari) has begun before the finger has moved LONE_SLOP px,
+  // and its moves cannot be cancelled from then on: those are left to it. In [선택] mode the finger draws.
+  const followLone = (event, finger) => {
+    if (!lone || lone.id !== finger.identifier || !event.cancelable || SELMODE || isMarkdownDoc()) return;
+    const byX = finger.clientX - lone.x,
+      byY = finger.clientY - lone.y;
+    if (!lone.followed && (event.touches.length < 2 || Math.hypot(byX, byY) < LONE_SLOP)) return;
+    event.preventDefault();
+    if (lone.followed) {
+      pdfArea.scrollLeft -= byX;
+      pdfArea.scrollTop -= byY;
+    }
+    lone = { id: lone.id, x: finger.clientX, y: finger.clientY, followed: true };
+  };
+  // A pinch by these two fingers starts from the spread and the scale of now.
+  const startPinch = (first, second) => {
+    const midpoint = midpointOf(first, second);
+    pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
+    last = { d: pinchStart.d, m: midpoint };
+  };
   const apply = () => {
     pinchFrame = 0;
     if (!pinchStart || !last) return;
@@ -18894,35 +19122,39 @@ function wheelFactor(deltaY, mode) {
         pinchStart = null;
         return;
       }
-      if (event.touches.length !== 2) {
-        if (event.touches.length > 2) pinchStart = null;
+      const fingers = pdfFingers(event);
+      const [first] = fingers;
+      lone =
+        fingers.length === 1 ? { id: first.identifier, x: first.clientX, y: first.clientY, followed: false } : null;
+      if (fingers.length !== 2) {
+        if (fingers.length > 2) pinchStart = null;
         return;
       }
       if (event.cancelable) event.preventDefault();
-      const first = event.touches[0],
-        second = event.touches[1],
-        midpoint = midpointOf(first, second);
       cancelDrag();
       cancelLongPress();
-      pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
-      last = { d: pinchStart.d, m: midpoint };
+      startPinch(fingers[0], fingers[1]);
     },
     { passive: false },
   );
   pdfArea.addEventListener(
     'touchmove',
     (event) => {
-      if (!pinchStart || event.touches.length !== 2) return;
+      const fingers = pdfFingers(event);
+      if (fingers.length === 1) followLone(event, fingers[0]);
+      if (!pinchStart || fingers.length !== 2) return;
       if (event.cancelable) event.preventDefault();
-      const first = event.touches[0],
-        second = event.touches[1];
+      const [first, second] = fingers;
       last = { d: fingerDistance(first, second), m: midpointOf(first, second) };
       if (!pinchFrame) pinchFrame = requestAnimationFrame(apply);
     },
     { passive: false },
   );
+  // A finger lifts: with one left the pinch is over, and a third one's lift leaves two that zoom on.
   const end = (event) => {
-    if (pinchStart && event.touches.length < 2) {
+    const fingers = pdfFingers(event);
+    if (!pinchStart && fingers.length === 2 && !isMarkdownDoc()) startPinch(fingers[0], fingers[1]);
+    if (pinchStart && fingers.length < 2) {
       if (pinchFrame) {
         cancelAnimationFrame(pinchFrame);
         apply();
@@ -18996,6 +19228,14 @@ function dropRevisionPage(item) {
     item.canvas = null;
   }
   delete item.el.dataset.state;
+}
+
+/** Let go of a page out of reach: its canvas, and what PDF.js keeps of it. A zoom drops the canvas alone and draws again
+ * from what is kept. */
+function releaseRevisionPage(item) {
+  dropRevisionPage(item);
+  if (item.read) releasePageData(item.page);
+  item.read = false;
 }
 
 /** Invalidate asynchronous work and retained gesture anchors for a document visit. */
@@ -19124,7 +19364,7 @@ async function mountRevisionPdf(pdf, seq, docKey, id) {
     pageElement.className = 'revision-page';
     pageElement.dataset.page = String(pageNumber);
     pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
-    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null });
+    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
   }
   const group = document.createElement('div');
   group.className = 'revision-pages';
@@ -19141,7 +19381,7 @@ async function mountRevisionPdf(pdf, seq, docKey, id) {
   scheduleRevisionPaint();
 }
 
-/** Coalesce scroll/layout updates and release canvases outside a viewport margin. */
+/** Coalesce scroll/layout updates and release the pages outside a viewport margin. */
 function scheduleRevisionPaint() {
   if (REVISION_ZOOM.frame || !revisionPdfActive()) return;
   REVISION_ZOOM.frame = requestAnimationFrame(() => {
@@ -19167,7 +19407,7 @@ async function paintRevisionPdf() {
     const near = REVISION_ZOOM.pages.filter((item) => {
       const pageRect = item.el.getBoundingClientRect();
       const keep = pageRect.bottom >= boxRect.top - margin && pageRect.top <= boxRect.bottom + margin;
-      if (!keep) dropRevisionPage(item);
+      if (!keep) releaseRevisionPage(item);
       return keep;
     });
     near.sort(
@@ -19193,6 +19433,7 @@ async function paintRevisionPdf() {
       const canvasContext = canvas.getContext('2d');
       // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way.
       if (!canvasContext) throw new Error('the comparison canvas has no 2D context');
+      item.read = true;
       const task = item.page.render({
         canvasContext,
         viewport,
@@ -26294,7 +26535,7 @@ async function showChange(id) {
     back = DOC,
     fromManuscript = !document.body.classList.contains('revision-open');
   if (docKey !== DOC && docInfo(docKey)) {
-    const opening = switchDoc(docKey),
+    const opening = switchDoc(docKey, { retry: () => void showChange(id) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== docKey || visit !== SWITCHSEQ) return;
@@ -26584,6 +26825,7 @@ async function switchDocByTab(doc) {
     touches = PAIR_TOUCHES,
     switching = switchDoc(ask.arriving, {
       keepMode: true,
+      retry: () => void switchDocByTab(doc),
       arrive: () => {
         asked = { ...visitNow(), touches };
         if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
@@ -28342,7 +28584,8 @@ function composerQueue() {
 }
 
 // A pin's own fields that use the composer's text tools (pins/flow-edit.ts, pins/flow-reply.ts): the open edit card's
-// snippet after a range change and the reply box's outcome after a mention changes.
+// snippet after a range change, the card itself after a refused re-place, and the reply box's outcome after a mention
+// changes.
 let PIN_FIELDS = null;
 // Registers the edit card and the reply box; js/main.ts calls it once.
 function setPinFields(fields) {
@@ -36875,7 +37118,7 @@ function jumpPin(id) {
     }
     if (reviewed) {
       const docKey = pdoc(reviewed),
-        opening = switchDoc(docKey),
+        opening = switchDoc(docKey, { retry: () => jumpPin(id) }),
         visit = SWITCHSEQ;
       opening.then(() => {
         if (DOC === docKey && visit === SWITCHSEQ) jumpPin(id);
@@ -37841,7 +38084,7 @@ function takeLinkHash() {
 async function openPinFromLink(doc, pin, restore) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
-    const opening = switchDoc(doc),
+    const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== doc || visit !== SWITCHSEQ) return;
@@ -41300,20 +41543,32 @@ let PENDING_HEADING = null;
 // ends that switch (NAVGEN). While a back layer holds the entry on top (a sheet on a phone, layout/input.ts) no entry
 // is added, as a tab switch adds none; the layer's entry must stay the top one. Followed again while the switch it
 // started still waits for that document (a double click, switchPending), it adds no second entry and starts no second
-// switch: it only names the heading to go to.
+// switch: it only names the heading to go to. A link followed as a sheet closes waits until the sheet's entry has gone
+// (afterLayerEntry).
 function goToDocLink(link) {
   const docKey = String(link.dataset.doc || ''),
-    id = String(link.dataset.anchor || ''),
-    entry = docInfo(docKey);
+    id = String(link.dataset.anchor || '');
+  if (docKey === DOC || switchPending(docKey)) {
+    openLinked(docKey, id);
+    return;
+  }
+  if (!docInfo(docKey)) return;
+  afterLayerEntry(() => {
+    if (!BACK && docKey !== DOC && !switchPending(docKey))
+      window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
+    openLinked(docKey, id);
+  });
+}
+// Shows the linked document at its heading. [다시 시도] of an opening that failed comes back here: the link's history
+// entry is there already.
+function openLinked(docKey, id) {
+  const entry = docInfo(docKey);
   if (!entry) return;
   if (docKey === DOC) {
     if (id) goToSlug(id);
     return;
   }
-  if (!switchPending(docKey)) {
-    if (!BACK) window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
-    void switchDoc(docKey);
-  }
+  if (!switchPending(docKey)) void switchDoc(docKey, { retry: () => openLinked(docKey, id) });
   PENDING_HEADING = rendersInBrowser(entry.kind)
     ? { doc: docKey, id: showsSourceLines(entry.kind) ? '' : id, seq: SWITCHSEQ }
     : null;
@@ -45402,7 +45657,12 @@ async function offUiRedo(rec, button) {
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
     if (!docInfo(docName)) return;
-    await switchDoc(docName);
+    await switchDoc(docName, {
+      retry: () => {
+        const still = offUiRec(rec.id); // it may have been sent since
+        if (still) void offUiRedo(still, button);
+      },
+    });
     if ((DOC || DEFAULT_DOC) !== docName) return;
   }
   const note = $('#note'),
@@ -50415,7 +50675,7 @@ function noteChanged(card) {
     field.value !== card.orig.note || JSON.stringify(mentionHints(field)) !== JSON.stringify(card.orig.mentions || [])
   );
 }
-/** Take the stored pin into a card whose save it refused. The note, kind, assignee and suggestion the person changed
+/** Take the stored pin into a card whose save, or whose re-place, it refused. The note, kind, assignee and suggestion the person changed
  * stay; what they left alone, and the place, follow the pin, so that saving again writes only their own changes. A note
  * both sides changed stays too, with the stored one in `theirs` until the person chooses (editTheirs). Answers whether
  * the pin already says all that the card does: a save whose answer was lost is refused like a rival's. */
@@ -50865,7 +51125,7 @@ async function startRepick() {
   if (!EDITOR.current) return;
   if (EDITOR.current.doc && EDITOR.current.doc !== DOC) {
     const editing = EDITOR.current,
-      opening = switchDoc(editing.doc),
+      opening = switchDoc(editing.doc, { retry: () => void startRepick() }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== editing.doc || EDITOR.current !== editing || visit !== SWITCHSEQ) return;
@@ -50888,12 +51148,14 @@ async function startRepick() {
 // editor holds). The loc carries the candidate's range, its element and that element's box on a figure, or only the
 // region on a view-only page; one without an element drops the pin's el. When the picked text is gone from the
 // manuscript (409 source_changed) the pin stays where it was, and the re-place goes on: its banner says so and asks for
-// another place. On any other 409 a warning banner on top of the panel says why, and it keeps the editor's rev current
-// and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with the stored
-// pin. Does nothing without a candidate.
+// another place. On any other 409 a warning banner on top of the panel says why, and it brings an editor open on that pin
+// up to the stored pin as a refused save of its own does (takeStored: a note both sides changed is asked about before it
+// is written over), and reloads the pins; on success (silent: the mark moves; read out only) it syncs the open editor with
+// the stored pin. Does nothing without a candidate, nor while this re-place is already being saved: a second press would
+// name the revision the first one is changing, and be refused as if somebody else had changed the pin.
 async function applyRepick() {
   const repick = REPICK;
-  if (!repick || !repick.cand) return;
+  if (!repick || !repick.cand || repick.saving) return;
   const candidate = repick.cand,
     rung = levelOf(candidate, candidate.default_level),
     level = rung || candidate;
@@ -50930,6 +51192,7 @@ async function applyRepick() {
   // The revision this save is against: an open edit card for that pin keeps the current one, and a re-place a badge
   // drag began has none, so it carries the pin's own (docs/adr/0051-pin-badge-drag-reposition.md D6).
   const base = EDITOR.current && EDITOR.current.id === repick.id ? EDITOR.current.base_rev : repick.base_rev;
+  repick.saving = true;
   try {
     const { status, data } = await api('POST /api/pins/{id}/edit', {
       id: repick.id,
@@ -50953,7 +51216,10 @@ async function applyRepick() {
           : '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다',
         NOTICE_KIND.WARN,
       );
-      if (EDITOR.current === editing && editing && data.pin) editing.base_rev = data.pin.rev;
+      if (EDITOR.current === editing && editing && data.pin && editing.id === data.pin.id) {
+        pinFields().takeStored(editing, data.pin);
+        pinFields().snipEdit(true);
+      }
       if (currentVisit(visit) && REPICK === repick) cancelRepick();
       await composerPins().load();
       return;
@@ -50986,7 +51252,10 @@ async function applyRepick() {
       }),
     );
     await composerPins().load();
-  } catch (error) {}
+  } catch (error) {
+  } finally {
+    repick.saving = false;
+  }
 }
 
 // ------------------------------------------------ The column a person reads on the main pane's pages
@@ -52638,6 +52907,7 @@ function startGripDrag(event, pending) {
     share = SPLIT.share;
   return {
     pointer: event.pointerId,
+    buttons: namesButtons(event),
     pending,
     crossedThreshold: (move) => Math.abs(move[axis] - start) >= 8,
     shareAt: (move) => share - (move[axis] - start) / distance,
@@ -52656,6 +52926,14 @@ function listenToSplitGrip() {
   };
   const move = (event) => {
     if (dragging?.pointer !== event.pointerId) return;
+    // Its release never came: the share stays where the hand left it, and the next press goes to what is under it. Such a
+    // move comes to the window alone (letHandleGo in layout/input.ts).
+    if (releaseLost(dragging.buttons, event)) {
+      for (const control of controls)
+        if (control.hasPointerCapture(event.pointerId)) control.releasePointerCapture(event.pointerId);
+      end(event);
+      return;
+    }
     if (dragging.pending) {
       if (!dragging.crossedThreshold(event)) return;
       dragging.pending = false;
@@ -52688,10 +52966,10 @@ function listenToSplitGrip() {
         control.setPointerCapture(event.pointerId);
       } catch (_) {}
     });
-    control.addEventListener('pointermove', move);
     control.addEventListener('pointerup', end);
     control.addEventListener('pointercancel', end);
   }
+  window.addEventListener('pointermove', move);
   // Capture can deliver a click to the button after a drag. Keyboard clicks have no pointer sequence.
   swap.addEventListener('click', (event) => {
     if (suppressSwap && event.detail) event.stopPropagation();
@@ -53053,7 +53331,7 @@ setComposerVerdict({
 });
 setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
-setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
+setPinFields({ snipEdit: editSnip, takeStored, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
   badge: verdictBadge,
   target: verdictTarget,
@@ -54099,6 +54377,7 @@ async function boot() {
       (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
     );
   } catch (error) {
+    dropLeftLayer(); // no layer comes back on a page with no document
     return;
   }
   const first = knownMeta();
@@ -54166,6 +54445,7 @@ async function boot() {
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
   if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
 boot();

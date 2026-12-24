@@ -932,7 +932,7 @@ function jumpPin(id: number) {
     }
     if (reviewed) {
       const docKey = pdoc(reviewed),
-        opening = switchDoc(docKey),
+        opening = switchDoc(docKey, { retry: () => jumpPin(id) }),
         visit = SWITCHSEQ;
       opening.then(() => {
         if (DOC === docKey && visit === SWITCHSEQ) jumpPin(id);

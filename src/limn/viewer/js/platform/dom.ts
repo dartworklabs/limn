@@ -15,6 +15,17 @@ const esc = (text: unknown) =>
 function eventElement(event: Event) {
   return event.target instanceof Element ? event.target : null;
 }
+// Whether the press a drag began with is a mouse's that named the button it held. Kept with the drag for releaseLost: a
+// pen, or a mouse whose press named none, cannot tell a lost release.
+function namesButtons(press: PointerEvent) {
+  return press.pointerType === 'mouse' && press.buttons > 0;
+}
+// Whether a move of a drag's pointer says that its release never came, as when a menu or a dialog of the system took it:
+// the mouse moves with every button up. A button that went down during the drag and outlasts the left one still holds
+// the drag, whose pointerup comes with the last button. named: namesButtons of the drag's press.
+function releaseLost(named: boolean, move: PointerEvent) {
+  return named && !move.buttons;
+}
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
 interface ElementClass<Found extends Element> {
@@ -133,4 +144,6 @@ export {
   focusHold,
   TABBABLE,
   isTabStop,
+  namesButtons,
+  releaseLost,
 };

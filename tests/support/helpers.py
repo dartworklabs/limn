@@ -133,7 +133,7 @@ var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null;
 function digestBegin(){} function digestSoon(){} function awayTitle(){return '';} function checkVersion(){}
 function drawStatus(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
 var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){}
-function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){} function offerUnsentReplies(){} var LIST_READERS=[];
+function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){} function offerUnsentReplies(){} function dropLeftLayer(){} var LIST_READERS=[];
 function groupNote(group,data,view){const v=view(data); return lineNote(v.msg,v.kind,v.act,v.o);} function newsWithout(){return ()=>null;}
 """
 )

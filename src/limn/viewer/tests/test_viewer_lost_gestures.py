@@ -1,0 +1,256 @@
+"""Gestures on the PDF pages that never end as they began (docs/handbook/viewer.md §조작 한눈에).
+
+A press on a page, or on a handle that moves an edge, is held between two events, and either can go missing. The release of a mouse button never comes when a
+menu or a dialog of the system takes it (a Ctrl+click on macOS), another pointer can come down while a button is held,
+and a build with another page count takes the pages from under the hand. What the gesture left - its box, its pick, its
+place - must end with it: no box stands on a page that no selection owns, and nothing is picked where nobody drew.
+
+The pages are the real three-page PDF of test_viewer_search over the in-process server, in Chromium.
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_lost_gestures.py
+"""
+
+from limn.viewer.tests.test_viewer_search import (
+    DESKTOP,
+    PHONES,
+    FiveDocsBase,
+    SearchBase,
+    long_pages,
+    put_build,
+    search_pdf,
+)
+
+from helpers_browser import settle
+
+PHONE = next(iter(PHONES.values()))
+# The selection boxes on the pages: every one, and those still being drawn (a box waiting for its note is .pending).
+BOXES = """[document.querySelectorAll('.pg .sel:not(.quoted)').length,
+  document.querySelectorAll('.pg .sel:not(.pending,.quoted)').length]"""
+
+
+class LostGesture(SearchBase):
+    """The helpers that hold a gesture open and take the pages away under it."""
+
+    def setUp(self):
+        """Count the picks the viewer asks for."""
+        super().setUp()
+        self.picks = []
+
+    def open_viewer(self, device=DESKTOP):
+        """The viewer on device, with a count of its POST /api/pick requests in self.picks."""
+        page = self.view(device)
+        page.on("request", lambda request: self.picks.append(request) if "/api/pick" in request.url else None)
+        return page
+
+    def spot(self, page, x, y, number=1):
+        """The point at fractions (x, y) of page `number`, in the viewport."""
+        box = page.locator("#p%d" % number).bounding_box()
+        return box["x"] + box["width"] * x, box["y"] + box["height"] * y
+
+    def other_build(self, page, pages):
+        """Finish a build of `pages` pages on the server, and return how the page takes it: an expression that puts it on
+        screen at once, as the light poll does once the build is done."""
+        put_build(self.doc, "pages-20261001100000", search_pdf(long_pages(pages)), pages)
+        page.evaluate("async () => {window.__meta = (await (await fetch('/api/meta')).json());}")
+        self.assertEqual(page.evaluate("window.__meta.pages.length"), pages)
+        return "refreshDoc(window.__meta)"
+
+
+class LostMouse(LostGesture):
+    """A mouse button whose release never came, and those that look like it."""
+
+    def mouse(self, page):
+        """mouse(kind, x, y, buttons, button): one mouse event at fractions (x, y) of page 1 with `buttons` held after
+        it (1 left, 2 right); button names the one that goes down or up."""
+        cdp = page.context.new_cdp_session(page)
+
+        def send(kind, x, y, buttons, button="none"):
+            """Dispatch the event through the browser's own input."""
+            at_x, at_y = self.spot(page, x, y)
+            cdp.send(
+                "Input.dispatchMouseEvent",
+                {"type": kind, "x": at_x, "y": at_y, "button": button, "buttons": buttons}
+                | ({} if kind == "mouseMoved" else {"clickCount": 1}),
+            )
+
+        return send
+
+    def test_a_mouse_that_moves_with_its_button_up_draws_no_more(self):
+        """The release went to a menu of the system: the box being drawn goes at the next move, and the next drag
+        makes the one selection."""
+        page = self.open_viewer()
+        mouse = self.mouse(page)
+        mouse("mousePressed", 0.2, 0.5, 1, "left")
+        mouse("mouseMoved", 0.4, 0.55, 1)
+        self.assertEqual(page.evaluate(BOXES), [1, 1])
+        mouse("mouseMoved", 0.6, 0.6, 0)
+        self.assertEqual(page.evaluate(BOXES), [0, 0])
+        page.mouse.move(*self.spot(page, 0.1, 0.05))
+        page.mouse.down()
+        page.mouse.move(*self.spot(page, 0.8, 0.2), steps=4)
+        page.mouse.up()
+        page.wait_for_function("!!COMPOSE.box")
+        settle(page)
+        self.assertEqual(page.evaluate(BOXES)[1], 0)
+        self.assertEqual(len(self.picks), 1)
+
+    def test_a_drag_goes_on_when_another_button_outlasts_the_left_one(self):
+        """The right button goes down during a drag and the left one comes up first: the browser sends that release as
+        a move, with the right button held. The drag is still in the hand, and ends where the last button comes up."""
+        page = self.open_viewer()
+        page.evaluate("window.addEventListener('contextmenu', event => event.preventDefault())")
+        mouse = self.mouse(page)
+        mouse("mousePressed", 0.1, 0.05, 1, "left")
+        mouse("mouseMoved", 0.4, 0.1, 1)
+        mouse("mousePressed", 0.4, 0.1, 3, "right")
+        mouse("mouseReleased", 0.4, 0.1, 2, "left")
+        mouse("mouseMoved", 0.8, 0.2, 2)
+        self.assertEqual(page.evaluate(BOXES), [1, 1])
+        mouse("mouseReleased", 0.8, 0.2, 0, "right")
+        page.wait_for_function("!!COMPOSE.box")
+        settle(page)
+        self.assertEqual(page.evaluate(BOXES)[1], 0)
+        self.assertEqual(len(self.picks), 1)
+
+    def test_a_pointer_that_names_no_buttons_draws_on(self):
+        """A pen, or a mouse a browser reports without its buttons, moves with none named from its press on: that is no
+        sign of a release, and the drag makes its selection."""
+        for kind in ("mouse", "pen"):
+            with self.subTest(pointer=kind):
+                page = self.open_viewer()
+                page.evaluate("setSelectMode(true)")
+                points = [self.spot(page, *at) for at in ((0.1, 0.05), (0.4, 0.1), (0.8, 0.2))]
+                page.evaluate(
+                    """([pointerType, [from, over, to]]) => {
+                      const send = (type, [clientX, clientY]) => document.elementFromPoint(clientX, clientY).dispatchEvent(
+                        new PointerEvent(type, {pointerType, pointerId: 41, isPrimary: true, buttons: 0, button: 0,
+                          clientX, clientY, bubbles: true, cancelable: true}));
+                      send('pointerdown', from); send('pointermove', over); send('pointermove', to);
+                      window.__drawn = document.querySelectorAll('.pg .sel:not(.quoted)').length;
+                      send('pointerup', to);}""",
+                    [kind, points],
+                )
+                self.assertEqual(page.evaluate("window.__drawn"), 1)
+                self.assertTrue(page.evaluate("!!COMPOSE.box"))
+                settle(page)
+
+    def test_a_finger_down_while_the_button_is_held_leaves_no_box_behind(self):
+        """[선택] is on, the mouse is drawing and a finger draws too: the finger's selection is the one that stands."""
+        page = self.open_viewer({**DESKTOP, "has_touch": True})
+        page.evaluate("setSelectMode(true)")
+        page.mouse.move(*self.spot(page, 0.2, 0.5))
+        page.mouse.down()
+        page.mouse.move(*self.spot(page, 0.4, 0.55), steps=3)
+        self.assertEqual(page.evaluate(BOXES), [1, 1])
+        cdp = page.context.new_cdp_session(page)
+        for kind, points in (
+            ("touchStart", [(0.1, 0.05)]),
+            ("touchMove", [(0.5, 0.15)]),
+            ("touchMove", [(0.8, 0.2)]),
+            ("touchEnd", []),
+        ):
+            at = [self.spot(page, *point) for point in points]
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y} for x, y in at]})
+        page.mouse.up()
+        page.wait_for_function("!!COMPOSE.box")
+        settle(page)
+        self.assertEqual(page.evaluate(BOXES)[1], 0)
+        self.assertEqual(len(self.picks), 1)
+
+
+class PagesReplaced(LostGesture):
+    """A build with another page count that comes in the middle of a gesture."""
+
+    def test_a_drag_ends_with_the_page_it_was_drawn_on(self):
+        """The page under the hand is gone, and with it what the drag measured: the release selects nothing."""
+        page = self.open_viewer()
+        arrive = self.other_build(page, 5)
+        page.mouse.move(*self.spot(page, 0.2, 0.1))
+        page.mouse.down()
+        page.mouse.move(*self.spot(page, 0.4, 0.15), steps=3)
+        page.evaluate("async () => {await %s;}" % arrive)
+        self.assertEqual(page.evaluate("document.querySelectorAll('.pg').length"), 5)
+        page.mouse.move(*self.spot(page, 0.6, 0.2), steps=3)
+        page.mouse.up()
+        settle(page)
+        self.assertEqual(page.evaluate(BOXES), [0, 0])
+        self.assertEqual(self.picks, [])
+        self.assertTrue(page.evaluate("$('#composer').hidden"))
+
+    def test_a_long_press_picks_nothing_on_a_page_that_is_gone(self):
+        """The finger still rests when the pages change: the press picked the bottom corner of the page it began on."""
+        page = self.open_viewer(PHONE)
+        arrive = self.other_build(page, 5)
+        page.evaluate("() => {window.addEventListener('pointerdown', () => {void %s;}, {once: true});}" % arrive)
+        cdp = page.context.new_cdp_session(page)
+        x, y = self.spot(page, 0.5, 0.3)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        page.wait_for_function("document.querySelectorAll('.pg').length === 5 && LONG_PRESS === null")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        settle(page)
+        self.assertEqual(page.evaluate(BOXES), [0, 0])
+        self.assertEqual(self.picks, [])
+
+
+# The document in front of what a handle resizes, its handle, and the length the handle sets.
+HANDLES = (
+    (DESKTOP, "#grip", "$('#right').getBoundingClientRect().width", (-60, 0)),
+    (DESKTOP, "#outline-grip", "$('#outline').getBoundingClientRect().width", (60, 0)),
+    (DESKTOP, "#split-grip", "$('#split').getBoundingClientRect().width", (-60, 0)),
+    (
+        {"viewport": {"width": 600, "height": 800}},
+        "#sheet-grip",
+        "$('#right').getBoundingClientRect().height",
+        (0, -60),
+    ),
+)
+
+
+def mouse_along(page, handle, by):
+    """What sends one mouse event: its kind, how many times `by` (px) away from the handle's middle, and the buttons held."""
+    cdp = page.context.new_cdp_session(page)
+    box = page.locator(handle).bounding_box()
+    at = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+    def mouse(kind, steps, buttons):
+        """Send the event."""
+        where = {"x": at[0] + by[0] * steps, "y": at[1] + by[1] * steps}
+        # Chromium gives a move to the handle that captured the mouse only when it names the button.
+        button = "left" if buttons or kind != "mouseMoved" else "none"
+        clicks = {} if kind == "mouseMoved" else {"clickCount": 1}
+        cdp.send("Input.dispatchMouseEvent", {"type": kind, "button": button, "buttons": buttons} | where | clicks)
+
+    return mouse
+
+
+class LostHandle(LostGesture, FiveDocsBase):
+    """A handle whose release never came: the panel's, the outline's, the one between the panes and the sheet's."""
+
+    def test_a_handle_lets_go_of_a_mouse_with_its_button_up(self):
+        """The release went to a menu of the system: the edge stops following at the next move, and the press after it
+        goes to what is under the mouse, not to the handle."""
+        for device, handle, length, by in HANDLES:
+            with self.subTest(handle=handle):
+                page = self.open_viewer(device)
+                if handle == "#split-grip":
+                    page.click("#split-open")
+                if handle == "#sheet-grip":
+                    page.evaluate("setSide(true)")
+                settle(page)
+                mouse = mouse_along(page, handle, by)
+                began = page.evaluate(length)
+                mouse("mousePressed", 0, 1)
+                mouse("mouseMoved", 1, 1)
+                self.assertAlmostEqual(page.evaluate(length), began + 60, delta=2)
+                mouse("mouseMoved", 1.5, 0)
+                left = page.evaluate(length)
+                self.assertFalse(page.evaluate("document.body.classList.contains('resizing')"))
+                mouse("mouseMoved", 2, 0)
+                self.assertEqual(page.evaluate(length), left)
+                page.evaluate("""() => window.addEventListener('pointerdown', event => {
+                  window.__hit = event.target === document.elementFromPoint(event.clientX, event.clientY);
+                  event.stopPropagation();}, {capture: true, once: true})""")
+                mouse("mousePressed", 2, 1)
+                mouse("mouseReleased", 2, 0)
+                self.assertTrue(page.evaluate("window.__hit"))
+                page.context.close()

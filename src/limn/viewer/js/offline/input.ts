@@ -72,7 +72,12 @@ async function offUiRedo(rec: QueuedPin, button: HTMLElement) {
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
     if (!docInfo(docName)) return;
-    await switchDoc(docName);
+    await switchDoc(docName, {
+      retry: () => {
+        const still = offUiRec(rec.id); // it may have been sent since
+        if (still) void offUiRedo(still, button);
+      },
+    });
     if ((DOC || DEFAULT_DOC) !== docName) return;
   }
   const note = $('#note'),

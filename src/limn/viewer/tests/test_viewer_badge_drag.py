@@ -21,7 +21,7 @@ import shutil
 import unittest
 from urllib.parse import parse_qs, urlparse
 
-from helpers import add_pin, edit_pin, extract_js_fn, js_const, run_node
+from helpers import add_pin, edit_pin, extract_js_fn, find_record, js_const, ps, run_node
 from helpers_access import ALICE, actor
 from helpers_browser import BrowserBase, settle
 
@@ -316,6 +316,126 @@ class BadgeDragOnScreen(BrowserBase):
             page.evaluate("id=>{const p=PINS.find(p=>p.id===id); return [p.lo, p.hi];}", self.movable), was
         )
         self.assertEqual(page.locator(".sel-part[data-owner=repick]").count(), 0)
+
+    def test_a_second_press_while_the_place_is_being_saved_sends_nothing(self):
+        """A double press on [이 위치로 바꾸기] is one save. The second would name the revision the first is changing,
+        and its refusal would tell the person that somebody else had changed the pin first. The first save's own
+        answer is held until both presses are in."""
+        page = self.view()
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        page.evaluate(
+            """()=>{const send = window.fetch.bind(window), held = new Promise(go => {window.letGo = go;});
+                 window.saves = [];
+                 window.fetch = async (url, options) => {
+                   if (!String(url).includes('/edit')) return send(url, options);
+                   window.saves.push(JSON.parse(options.body).base_rev);
+                   const answer = await send(url, options);
+                   await held;
+                   return answer;
+                 };}"""
+        )
+        page.dblclick("#banner [data-act=rp-apply]")
+        page.evaluate("()=>window.letGo()")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        self.assertNotIn("먼저 바꿨습니다", page.inner_text("body"))
+        self.assertEqual(page.evaluate("()=>window.saves"), [self.movable_rev])
+
+    def test_a_save_that_failed_is_sent_again_by_the_next_press(self):
+        """The server cannot be reached at the first press on [이 위치로 바꾸기]: the banner keeps offering the place,
+        and the next press saves it against the same revision."""
+        page = self.view()
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        sent = []
+
+        def fail_once(route):
+            """Lose the first save on its way and let the ones after it through."""
+            sent.append(json.loads(route.request.post_data)["base_rev"])
+            return route.abort() if len(sent) == 1 else route.fallback()
+
+        page.route("**/edit*", fail_once)
+        page.click("#banner [data-act=rp-apply]")
+        settle(page)
+        self.assertEqual((len(sent), page.evaluate("REPICK && REPICK.id")), (1, self.movable))
+        page.click("#banner [data-act=rp-apply]")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        self.assertEqual(sent, [self.movable_rev, self.movable_rev])
+        self.assertEqual(page.evaluate("id=>PINS.find(p=>p.id===id).rev", self.movable), self.movable_rev + 1)
+
+    def rival_note(self):
+        """Another person adds to the movable pin's note; the pin list on screen has not read it yet."""
+        edit_pin(self.movable, {"note": "남이 덧붙인 메모", "base_rev": self.movable_rev}, A)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.movable)["note"], "남이 덧붙인 메모")
+
+    def test_a_re_place_refused_for_a_rival_note_keeps_the_card_from_writing_over_it(self):
+        """The edit card holds a new note while its pin is placed again; somebody else changes the note first, so the
+        re-place is refused. [저장] then writes nothing over that note: the banner shows it and asks, as when the card's
+        own save is refused."""
+        page = self.view()
+        page.evaluate("()=>{clearInterval(LIGHT_TIMER)}")
+        page.evaluate("id=>openEdit(id)", self.movable)
+        page.fill(".pin.editing .e-note", "카드에서 고친 메모")
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        self.rival_note()
+        page.click("#banner [data-act=rp-apply]")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        page.evaluate("()=>saveEdit()")
+        settle(page)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.movable)["note"], "남이 덧붙인 메모")
+        page.locator("[data-act=notice-act]").filter(has_text="내 메모로 덮어쓰기").wait_for()
+        self.assertEqual(page.input_value(".pin.editing .e-note"), "카드에서 고친 메모")
+
+    def test_a_refused_re_place_leaves_another_pin_s_card_alone(self):
+        """The badge of one pin is dragged while the edit card of another is open: a refusal says nothing of the card's
+        pin, whose revision stays."""
+        page = self.view()
+        page.evaluate("()=>{clearInterval(LIGHT_TIMER)}")
+        page.evaluate("id=>openEdit(id)", self.boxless)
+        base = page.evaluate("()=>EDITOR.current.base_rev")
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        self.rival_note()
+        page.click("#banner [data-act=rp-apply]")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        self.assertEqual(page.evaluate("()=>[EDITOR.current.id,EDITOR.current.base_rev]"), [self.boxless, base])
+
+    def test_a_card_save_refused_for_a_rival_note_does_not_send_the_old_note(self):
+        """Only the kind was changed in the card; the note was changed elsewhere meanwhile. The refused save and the one
+        after it leave that note as it is: the card still shows the note it was opened with, which nobody typed anew."""
+        page = self.view()
+        page.evaluate("()=>{clearInterval(LIGHT_TIMER)}")
+        page.evaluate("id=>openEdit(id)", self.movable)
+        page.click(".pin.editing .e-kind [data-kind=question]")
+        self.rival_note()
+        page.evaluate("()=>saveEdit()")
+        settle(page)
+        page.evaluate("()=>saveEdit()")
+        settle(page)
+        saved = find_record(ps.APP.snapshot_pins(), self.movable)
+        self.assertEqual((saved["note"], saved.get("kind_req")), ("남이 덧붙인 메모", "question"))
+
+    def test_a_card_save_refused_for_a_closed_pin_does_not_write_over_its_new_note(self):
+        """The note and the range were changed in the card; elsewhere the note was changed and the pin closed. The save is
+        refused for the range, and the next one, of the note alone, still asks before it writes over that note."""
+        page = self.view()
+        page.evaluate("()=>{clearInterval(LIGHT_TIMER)}")
+        page.evaluate("id=>openEdit(id)", self.movable)
+        page.fill(".pin.editing .e-note", "카드에서 고친 메모")
+        page.locator(".pin.editing .e-levels button[aria-checked=false]").first.click()
+        self.assertNotEqual(page.evaluate("()=>[EDITOR.current.lo,EDITOR.current.hi]"), [4, 5])
+        self.rival_note()
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{}})", self.movable)
+        for _ in range(2):
+            page.evaluate("()=>saveEdit()")
+            settle(page)
+            self.assertEqual(find_record(ps.APP.snapshot_pins(), self.movable)["note"], "남이 덧붙인 메모")
+        page.locator("[data-act=notice-act]").filter(has_text="내 메모로 덮어쓰기").wait_for()
 
     def test_a_second_drag_on_the_same_badge_drops_the_place_it_was_offering(self):
         """Dragging the badge again is choosing another place, so the one the banner was offering goes the moment the

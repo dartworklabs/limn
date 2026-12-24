@@ -390,7 +390,7 @@ function takeLinkHash() {
 async function openPinFromLink(doc: string | null | undefined, pin: number, restore?: boolean) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
-    const opening = switchDoc(doc),
+    const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== doc || visit !== SWITCHSEQ) return;

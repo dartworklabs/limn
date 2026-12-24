@@ -164,6 +164,10 @@ try {
 } catch (error) {
   cancelName = (error instanceof Error ? 'Error ' : '') + error.name;
 }
+// cleanup() lets go of what the finished renders kept, at once.
+if (!page._intentStates.size) throw new Error('a drawn page keeps nothing');
+if (!(await returns('PdfPage', 'cleanup', () => page.cleanup())) || page._intentStates.size)
+  throw new Error('cleanup() left what the page had drawn');
 let nullContext = null;
 try {
   page.render({ ...renderOptions, canvasContext: null });

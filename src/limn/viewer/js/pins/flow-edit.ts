@@ -52,7 +52,7 @@ function noteChanged(card: EditCard) {
     field.value !== card.orig.note || JSON.stringify(mentionHints(field)) !== JSON.stringify(card.orig.mentions || [])
   );
 }
-/** Take the stored pin into a card whose save it refused. The note, kind, assignee and suggestion the person changed
+/** Take the stored pin into a card whose save, or whose re-place, it refused. The note, kind, assignee and suggestion the person changed
  * stay; what they left alone, and the place, follow the pin, so that saving again writes only their own changes. A note
  * both sides changed stays too, with the stored one in `theirs` until the person chooses (editTheirs). Answers whether
  * the pin already says all that the card does: a save whose answer was lost is refused like a rival's. */
@@ -440,4 +440,4 @@ function editSuggestRefused(card: EditCard, data: PinConflict) {
   );
 }
 
-export { growEditedField, cancelEdit, editSnip, openEdit, saveEdit };
+export { growEditedField, cancelEdit, editSnip, openEdit, saveEdit, takeStored };

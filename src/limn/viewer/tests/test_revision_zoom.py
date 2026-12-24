@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from helpers import extract_js_fn, ps, run_node
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 
 
 def comparison_pdf():
@@ -148,6 +148,8 @@ class RevisionZoom(BrowserBase):
         """Zoom stays bounded, rerenders and leaves manuscript settings alone."""
         page = self.comparison()
         self.assertEqual(page.locator("#revision-zoom").count(), 1)
+        page.evaluate("pollLightOnce()")  # the first poll stores the notification cursor: not between the two readings
+        until(page, "localStorage.getItem('pinNotifyCursor')!==null")
         before = page.evaluate("({k:PAGE_SCALE,prefs:{...localStorage}})")
         requests = []
         page.on("request", lambda request: requests.append(request.url))
@@ -289,6 +291,24 @@ class RevisionZoom(BrowserBase):
         page.evaluate("revisionZoomTo(5);setViewMode('manuscript')")
         self.assertEqual(page.locator(".revision-page canvas").count(), 0)
         self.assertTrue(page.evaluate("COMPARISON_PDF.tasks.size===0"))
+
+    def test_a_page_out_of_reach_leaves_nothing_in_pdfjs(self):
+        """What PDF.js keeps of a drawn page (its operators and images, `_intentStates`) goes with its canvas: read to the
+        end, only the pages near the view are kept, and after a zoom that brings fewer of them near, fewer are."""
+        page = self.comparison()
+        kept = """(async () => {
+          const canvases = [...document.querySelectorAll('.revision-page:has(> canvas)')].map(e => +e.dataset.page);
+          const kept = [];
+          for (let n = 1; n <= COMPARISON_PDF.doc.numPages; n++)
+            if ((await COMPARISON_PDF.doc.getPage(n))._intentStates.size) kept.push(n);
+          return canvases.includes(20) && kept.length > 0 && kept.every(n => canvases.includes(n));
+        })()"""
+        page.evaluate("document.querySelector('#revision-pdf').scrollTop=1e9")
+        page.wait_for_selector('.revision-page[data-page="20"][data-state="ready"] canvas')
+        until(page, kept)
+        page.evaluate("revisionZoomTo(5);document.querySelector('#revision-pdf').scrollTop=1e9")
+        page.wait_for_selector('.revision-page[data-page="20"][data-state="ready"] canvas')
+        until(page, kept)
 
     def test_desktop_zoom_buttons_follow_the_row_button_standard(self):
         """With a mouse the zoom buttons are the row's standard buttons (docs/handbook/viewer.md §컴포넌트 규격): as

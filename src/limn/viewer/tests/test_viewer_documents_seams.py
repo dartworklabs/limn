@@ -560,9 +560,12 @@ class LeavingWork(unittest.TestCase):
         self.assertNotIn(["cancelEdit"], got)
 
     def test_a_failed_read_of_the_document_brings_the_draft_back(self):
-        """A document with no kept meta whose read fails: the parked draft comes back, and nothing is shown."""
+        """A document with no kept meta whose read fails: the parked draft comes back, the address names the document still
+        on screen, and nothing is shown."""
         got = self.switch("function api(){return Promise.reject(new Error('no'));}", then="await switchDoc('c')")
-        self.assertEqual(got, [["leaveSearch"], ["saveView"], ["parkDraft"], ["cancelRepick"], ["restoreDraft"]])
+        self.assertEqual(
+            got, [["leaveSearch"], ["saveView"], ["parkDraft"], ["cancelRepick"], ["restoreDraft"], ["setHash"]]
+        )
 
     def test_a_reload_asks_the_reply_box_and_the_edit_card_what_would_be_lost(self):
         """reloadForUpdate reads the open reply box's field, then asks the edit card - a reply being written stops the

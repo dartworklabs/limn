@@ -524,10 +524,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 self.assertEqual(json.loads(run_node(js)), [f"핀 #1 위치를 쪽 {expected_page} 영역 로 바꿨습니다"])
 
     def test_repick_reply_updates_the_same_editor_after_document_switch(self):
-        """A dirty editor kept across documents receives the relocation revision without reviving its banner."""
+        """A dirty editor kept across documents receives the relocation revision without reviving its banner, and after a
+        refusal the pin as it is stored (takeStored)."""
         for status, pin, expected_lo, expected_snips in (
             (200, {"id": 1, "rev": 2, "lo": 2, "hi": 3, "file": "a.tex"}, 2, 1),
-            (409, {"id": 1, "rev": 2, "lo": 4, "hi": 5, "file": "a.tex"}, 1, 0),
+            (409, {"id": 1, "rev": 2, "lo": 4, "hi": 5, "file": "a.tex"}, 4, 1),
         ):
             with self.subTest(status=status):
                 js = "\n".join(
@@ -548,6 +549,7 @@ class VisitLocalContinuations(unittest.TestCase):
                         function translateTemplate(s){return s;}function quietNote(){said++;}function bannerNote(){said++;}
                         function cancelRepick(){cancels++;REPICK=null;}
                         function editSnip(){snips++;}function loadPins(){loads++;return Promise.resolve();}
+                        function takeStored(card,pin){card.base_rev=pin.rev;card.lo=pin.lo;card.hi=pin.hi;}
                         function api(){return new Promise(resolve=>{finish=resolve;});}
                         (async()=>{
                           const pending=applyRepick();DOC='b';SWITCHSEQ++;cancelRepick();

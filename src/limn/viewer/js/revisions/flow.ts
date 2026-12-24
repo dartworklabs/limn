@@ -1181,7 +1181,7 @@ async function showChange(id: number) {
     back = DOC,
     fromManuscript = !document.body.classList.contains('revision-open');
   if (docKey !== DOC && docInfo(docKey)) {
-    const opening = switchDoc(docKey),
+    const opening = switchDoc(docKey, { retry: () => void showChange(id) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== docKey || visit !== SWITCHSEQ) return;

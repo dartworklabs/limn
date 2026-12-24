@@ -29,7 +29,7 @@ import { dragPage, initialChoice, selectMode } from './view-quote.ts';
 import type { DragChoice, Stroke } from './view-quote.ts';
 import { passageSeed, passageTextAt } from './view-passage.ts';
 import { fitScale, zoomTo } from './view-pages.ts';
-import { $, eventElement } from '../platform/dom.ts';
+import { $, eventElement, namesButtons, releaseLost } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
 import { LONGPRESS_MS } from '../layout/input.ts';
@@ -40,7 +40,7 @@ import { pageSelection } from './state-seams.ts';
 // The pin a badge drag is placing again: its number, the box it stands on (a region pin's, which moves whole; empty
 // for a line pin, whose drag sends a probe instead - docs/adr/0051-pin-badge-drag-reposition.md D3, D7), and which of
 // the two it is. On the drag itself, `began` marks a re-place the drag turned on, so cancelling it turns that off
-// again.
+// again. `buttons`: namesButtons of its press.
 type BadgeMove = { id: number; frac: number[]; region: boolean };
 let DRAG: {
     pg: HTMLElement;
@@ -48,6 +48,7 @@ let DRAG: {
     sy: number;
     id: number;
     mouse: boolean;
+    buttons: boolean;
     cx: number;
     cy: number;
     box: HTMLElement | null;
@@ -173,11 +174,18 @@ function boxOnFrac(box: HTMLElement, frac: number[]) {
     height: frac[3] * 100 + '%',
   });
 }
+// Ends the drag under way without a selection: its box goes, and a re-place it turned on ends.
 function cancelDrag() {
   if (DRAG && DRAG.box) DRAG.box.remove();
   if (DRAG) badgeDragUndo(DRAG);
   setMovingPin(null);
   DRAG = null;
+}
+// Whether the drag under way can no longer end in a selection: its release never came (releaseLost), or its page left the
+// screen (a build with another page count, another document), where no point of the page can be measured. The caller
+// cancels it.
+function dragLost(drag: NonNullable<typeof DRAG>, event: PointerEvent) {
+  return !drag.pg.isConnected || (event.type === 'pointermove' && releaseLost(drag.buttons, event));
 }
 function cancelLongPress() {
   if (LONG_PRESS) {
@@ -311,6 +319,35 @@ window.addEventListener(
   },
   true,
 );
+// The finger that leads on the PDF area while the first one on the screen rests elsewhere. The browser calls that first
+// finger the primary one wherever it is, so the thumb that holds a tablet, resting on the panel, would make every finger
+// on the pages a second one, which here means a pinch. The first to land on the area after it leads instead, until it
+// lifts. PRIMARY_AWAY = the primary finger landed off the area.
+let PRIMARY_AWAY = false,
+  LEAD: number | null = null;
+function leadsOnPdf(event: PointerEvent) {
+  return event.isPrimary || event.pointerId === LEAD;
+}
+window.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.pointerType !== 'touch') return;
+    const onPdf = event.target instanceof Node && $('#left').contains(event.target);
+    if (event.isPrimary) {
+      PRIMARY_AWAY = !onPdf;
+      LEAD = null;
+    } else if (PRIMARY_AWAY && onPdf && LEAD === null) LEAD = event.pointerId;
+  },
+  true,
+);
+for (const eventType of ['pointerup', 'pointercancel'] as const)
+  window.addEventListener(
+    eventType,
+    (event) => {
+      if (event.pointerId === LEAD) LEAD = null;
+    },
+    true,
+  );
 // A finger in [선택] mode that lands on a pin's number badge - its 44px press area reaches over the page's text - still
 // starts a box (DRAG.badge) once it moves: on a small page the badges' areas cover much of its left edge, where no drag
 // could start otherwise. A tap stays the badge's (its click), and so does a press that never passes TAP_SLOP, with the
@@ -320,11 +357,12 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
   const element = eventElement(event);
   if (!element) return;
   const badge = element.closest('.mark [data-act=mark-jump]'),
-    mouse = event.pointerType === 'mouse';
-  const move = badge instanceof HTMLElement && (mouse || (SELMODE && event.isPrimary)) ? badgeMove(badge, mouse) : null;
-  if (badge && !move && (mouse || !SELMODE || !event.isPrimary)) return;
+    mouse = event.pointerType === 'mouse',
+    leads = leadsOnPdf(event);
+  const move = badge instanceof HTMLElement && (mouse || (SELMODE && leads)) ? badgeMove(badge, mouse) : null;
+  if (badge && !move && (mouse || !SELMODE || !leads)) return;
   // A second finger is a pinch: the box being drawn is discarded.
-  if (!event.isPrimary) {
+  if (!leads) {
     cancelDrag();
     cancelLongPress();
     TAP = null;
@@ -335,6 +373,7 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
   if (!(pageElement instanceof HTMLElement)) return;
   if (mouse && event.button !== 0) return;
   if (mouse || SELMODE) {
+    if (DRAG) cancelDrag(); // its release never came
     if (!REPICK && !move) dragPage(Number(pageElement.dataset.page));
     const [startX, startY] = fracAt(pageElement, event.clientX, event.clientY);
     DRAG = {
@@ -343,6 +382,7 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
       sy: startY,
       id: event.pointerId,
       mouse,
+      buttons: namesButtons(event),
       cx: event.clientX,
       cy: event.clientY,
       box: mouse && !badge ? newBox(pageElement) : null,
@@ -367,7 +407,8 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
     t: setTimeout(() => {
       const longPress = LONG_PRESS;
       LONG_PRESS = null;
-      if (longPress) {
+      // A page that left the screen under the finger has no place to pick.
+      if (longPress?.pg.isConnected) {
         LONG_PRESS_PICKED = longPress.id;
         quickPick(longPress.pg, longPress.cx, longPress.cy);
       }
@@ -412,6 +453,7 @@ function strokeAt(drag: NonNullable<typeof DRAG>, x: number, y: number) {
   return choice;
 }
 window.addEventListener('pointermove', (event) => {
+  if (DRAG && event.pointerId === DRAG.id && dragLost(DRAG, event)) cancelDrag();
   if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
     LONG_PRESS &&
@@ -500,6 +542,10 @@ window.addEventListener('pointerup', (event) => {
   )
     clickOffNow(off.box);
   if (!DRAG || event.pointerId !== DRAG.id) return;
+  if (dragLost(DRAG, event)) {
+    cancelDrag();
+    return;
+  }
   const drag = DRAG;
   DRAG = null;
   setMovingPin(null); // the hand is off the badge: the pin stands at its own strength again, moved or not
@@ -588,7 +634,7 @@ function pressOutsideSelection(event: PointerEvent) {
 }
 $('#left').addEventListener('pointerdown', (event: PointerEvent) => {
   PRESS_OFF =
-    event.isPrimary && pressOutsideSelection(event)
+    leadsOnPdf(event) && pressOutsideSelection(event)
       ? {
           id: event.pointerId,
           mouse: event.pointerType === 'mouse',

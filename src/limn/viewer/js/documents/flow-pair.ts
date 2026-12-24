@@ -146,6 +146,7 @@ async function switchDocByTab(doc: string | undefined): Promise<void> {
     touches = PAIR_TOUCHES,
     switching = switchDoc(ask.arriving, {
       keepMode: true,
+      retry: () => void switchDocByTab(doc),
       arrive: () => {
         asked = { ...visitNow(), touches };
         if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);

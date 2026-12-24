@@ -902,7 +902,7 @@ class FrontendMobileStructure(unittest.TestCase):
         for ev in ("pointermove", "pointerup", "pointercancel"):
             self.assertIn("window.addEventListener('%s'" % ev, HTML)
         self.assertIn(sq("if(mouse||SELMODE)"), SCRIPT_SQ)  # mouse still drags like before, regardless of mode
-        self.assertIn(sq("if(!event.isPrimary){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
+        self.assertIn(sq("if(!leads){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
         self.assertNotIn(
             sq("window.addEventListener('mouseup',event=>{if(!DRAG)"), SCRIPT_SQ
         )  # no old mouse-only path remains
@@ -1081,7 +1081,7 @@ class FrontendVectorLogic(unittest.TestCase):
                 r"""
             function $(sel){return {hidden:false};}
             function withDocQuery(u){return u;}
-            function scheduleVectorDraw(){}
+            function drawOpenedDocument(){}
             function pageMarks(){return {draw(){}};}
             const translationSources=[];
             function pageSelection(){return {syncSelectionTranslation(){
@@ -1170,7 +1170,7 @@ class FrontendZoom(unittest.TestCase):
         for ev in ("gesturestart", "gesturechange", "gestureend", "touchstart", "touchmove", "touchend", "touchcancel"):
             self.assertIn(sq("pdfArea.addEventListener('%s'" % ev), SCRIPT_SQ)
         blk = sq(js_call("pdfArea.addEventListener('touchstart'"))
-        self.assertIn("event.touches.length!==2", blk)
+        self.assertIn("fingers.length!==2", blk)
         self.assertIn("cancelDrag();cancelLongPress();", blk)  # a pinch discards the in-progress selection/long-press
         self.assertIn("{passive:false}", blk)
 
@@ -2150,6 +2150,23 @@ class FrontendSemanticAudit(unittest.TestCase):
         self.assertTrue(agent.startswith('<span class="av i agent" aria-hidden="true"><svg class="ic ic-bot"'), agent)
         self.assertIn("(나)", extract_js_fn("messageHtml"))
         self.assertIn("(나)", extract_js_fn("whoWhen"))  # the first comment's and every timeline entry's head
+
+    def test_an_avatar_shows_the_whole_first_letter_of_a_name(self):
+        """An avatar without a photo shows the name's first letter (domain.md: 이름 첫 글자), whole: a letter beyond
+        U+FFFF is two UTF-16 units, and half of one draws as a replacement mark."""
+        names = ["alice", "서준", "𠮷田", "😀 Kim", " bob"]
+        js = [
+            js_esc(),
+            js_icons(),
+            "function who(a){return a.name;}",
+            extract_js_fn("isAgent"),
+            extract_js_fn("avatar"),
+        ]
+        js.append(
+            "console.log(JSON.stringify(%s.map(name=>"
+            "/av-l\">(.*?)</.exec(String(avatar({login:'alice@example.com',name})))[1])));" % json.dumps(names)
+        )
+        self.assertEqual(json.loads(run_node("\n".join(js))), ["A", "서", "𠮷", "😀", "B"])
 
     def test_touch_targets_in_archive_rows(self):
         """On touch an archive row's [원래 요청], its reply line and the reply count each answer the 44px hit (--hit)."""
