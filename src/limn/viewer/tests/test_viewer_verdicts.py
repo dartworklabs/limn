@@ -4643,7 +4643,7 @@ class ReasonRaces(VerdictBase):
                 self.held_edit = []
                 page.evaluate(SCROLL, [1, "top"])
                 until(page, "REASON_SESSION===null")
-                until(page, lambda: (page.evaluate("0"), self.held_edit)[1])
+                until(page, lambda page=page: (page.evaluate("0"), self.held_edit)[1])
                 page.evaluate(SCROLL, [2, "top"])
                 until(page, "READING_LINE_PAGE===2")
                 open_reason(page, 2)
@@ -4662,12 +4662,39 @@ class ReasonRaces(VerdictBase):
                     settle(page)
                 left_open = page.evaluate("!!REASON_SESSION")
                 page.evaluate(SCROLL, [1, "top"])
+                until(page, "REASON_SESSION===null&&!REASON_WRITES.size")  # the pin is read, then written
                 settle(page)
                 self.assertEqual(self.note(pid), "한 번만 더" if refused else "한 번만")
                 self.assertEqual(len(self.edits), 2 if refused else 1, self.edits)
                 self.assertEqual((waits, left_open), (True, refused))
                 self.call("POST", "/api/pins/%d/drop" % pid, {})
                 page.context.close()
+
+    def test_a_reason_begun_while_another_pages_save_is_out_stays_open(self):
+        """보류 pressed on page 1 and, its save still out, the reason of page 2's verdict opened and half typed. Page 1's
+        save answers: the field stays, and what is typed on is text. The popover was closed as if the person had just
+        moved on: half a sentence was saved, and the 2 typed next was a verdict key."""
+        page = self.on("fig")
+        one = self.press_page(page, 1, "채택")
+        page.evaluate(SCROLL, [2, "top"])
+        settle(page)
+        two = self.press_page(page, 2, "채택")
+        self.held = []
+        page.locator('#doc .pv[data-page="1"] button[data-key="보류"]').click()
+        held = self.take_held(page)
+        page.evaluate(SCROLL, [2, "top"])
+        until(page, "READING_LINE_PAGE===2")
+        open_reason(page, 2)
+        page.keyboard.type("값이 ")
+        for route in held:
+            self.forward(route)
+        until(page, "OPEN_ALL.length===3")
+        settle(page)
+        page.keyboard.type("2배")
+        settle(page)
+        self.assertEqual(sorted(self.pins()), [one, two, two + 1])
+        self.assertEqual(self.note(two), "")
+        self.assertEqual(page.locator("#doc .pv-reason").input_value(), "값이 2배")
 
     def test_a_failed_save_on_moving_on_keeps_the_text_for_a_retry(self):
         """The edit lost on the network as the person moves on (another document): the note stays empty, and the status
@@ -6767,7 +6794,7 @@ class ReasonDrafts(VerdictBase):
         self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % two: "먼저 쓴 이유 더"})
         self.assertEqual(field.input_value(), "먼저 쓴 이유 더")
         page.keyboard.press("Enter")
-        settle(page)
+        until(page, "REASON_SESSION===null&&!REASON_WRITES.size")
         self.assertEqual(self.pins()[two]["note"], "먼저 쓴 이유 더")
 
     def test_a_verdict_restored_from_the_trash_is_no_longer_one_taken_back(self):

@@ -354,7 +354,8 @@ async function savePageVerdict(
   };
   document.addEventListener('focusin', moved);
   const before = currentVerdictOn(context.doc, page),
-    previousId = before ? before.id : 0; // the verdict a save replaces: a draft kept for it moves on
+    previousId = before ? before.id : 0, // the verdict a save replaces: a draft kept for it moves on
+    openBefore = REASON_SESSION; // the reason popover this press moves on from, when it is another page's
   // A new verdict on the line ends the line's offer of a take-back's [되돌리기] (the status line keeps its own): the
   // line is about the new verdict, and while the offer lasts its [이유 추가] steps out (components.css), so the focus a
   // key save hands it would go nowhere.
@@ -494,7 +495,7 @@ async function savePageVerdict(
       },
     );
     // the reason popover: a draft on this line moves to the new verdict
-    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
+    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId, openBefore);
     hasServerList = !!result.replay || (await loadServerPins());
     settleChip(chip);
     if (here()) showPressedHint(page);
@@ -515,7 +516,7 @@ async function savePageVerdict(
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId);
+    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId, openBefore);
     else if (!saved && here()) keepUnboundReason(page);
     // one moved away from meanwhile: written on this verdict wherever the person is now
     settleDetachedReason(slot, saved ? got : 0, key);

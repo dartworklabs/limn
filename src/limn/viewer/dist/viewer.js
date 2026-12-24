@@ -47514,7 +47514,8 @@ function moveFocusOffPage(readingPage, was) {
 // never written on the one it replaced - and says where it goes now, keeping its field, focus and composition; an empty
 // one stays open for the new verdict. A draft kept for the previous verdict without a popover (a failed write, a folded
 // one) or for the page (a verdict taken back elsewhere) moves too, and the line marks it on the new verdict. A popover
-// elsewhere, or one whose write is out, moves on. No save opens one: after a click the line offers [이유 추가]; after a
+// elsewhere that was open when the word was pressed (`open`), or one whose write is out, moves on; one opened on another
+// page since the press is being typed in and stays. No save opens one: after a click the line offers [이유 추가]; after a
 // key, 'Enter 이유 쓰기'. A change of a saved reason moves only the person's own text: the lines others added under it
 // ('(추가 HH:MM) …', as the note held them) stay on the verdict they were written on and are not copied as the person's
 // reason (ownReasonText); a change that leaves nothing of the person's own is no draft, and an unchanged one moves
@@ -47522,7 +47523,14 @@ function moveFocusOffPage(readingPage, was) {
 // does not move - that write settles first (settleWriteOnto: written, or found landed, it stays the previous verdict's
 // and the status line says so; not landed, the draft moves to the new verdict and its [다시 시도] goes). Moved at once,
 // a write that lands or a [다시 시도] afterwards would put the reason on both verdicts.
-function followSaveWithReason(page, id, key, byKey, previousId) {
+function followSaveWithReason(
+  page,
+  id,
+  key,
+  byKey,
+  previousId,
+  open,
+) {
   const session = REASON_SESSION;
   rememberReasonSave(id, byKey);
   if (session && isReasonOpenOn(page) && !session.writing) {
@@ -47576,7 +47584,7 @@ function followSaveWithReason(page, id, key, byKey, previousId) {
     outWrite.w.then((ok) => settleWriteOnto(writer, ok, page));
   } // its write settles first
   else if (!(previousId && moveDraft(DOC, previousId, id))) moveDraft(DOC, 'p' + page, id);
-  leaveReason();
+  if (REASON_SESSION === open || isReasonOpenOn(page)) leaveReason();
 }
 
 // The text of a reason session that is the person's own: the field's text, less - when it changes a saved reason - the
@@ -48361,7 +48369,8 @@ async function savePageVerdict(
   };
   document.addEventListener('focusin', moved);
   const before = currentVerdictOn(context.doc, page),
-    previousId = before ? before.id : 0; // the verdict a save replaces: a draft kept for it moves on
+    previousId = before ? before.id : 0, // the verdict a save replaces: a draft kept for it moves on
+    openBefore = REASON_SESSION; // the reason popover this press moves on from, when it is another page's
   // A new verdict on the line ends the line's offer of a take-back's [되돌리기] (the status line keeps its own): the
   // line is about the new verdict, and while the offer lasts its [이유 추가] steps out (components.css), so the focus a
   // key save hands it would go nowhere.
@@ -48501,7 +48510,7 @@ async function savePageVerdict(
       },
     );
     // the reason popover: a draft on this line moves to the new verdict
-    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
+    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId, openBefore);
     hasServerList = !!result.replay || (await loadServerPins());
     settleChip(chip);
     if (here()) showPressedHint(page);
@@ -48522,7 +48531,7 @@ async function savePageVerdict(
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId);
+    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId, openBefore);
     else if (!saved && here()) keepUnboundReason(page);
     // one moved away from meanwhile: written on this verdict wherever the person is now
     settleDetachedReason(slot, saved ? got : 0, key);
