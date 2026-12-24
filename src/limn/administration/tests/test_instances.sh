@@ -482,6 +482,30 @@ chk "remove fails and names the config that it cannot delete, instead of saying 
 chk "...and finishes when it is run again after that" \
     "'$PV' remove off-t > /dev/null 2>&1 && [[ ! -e '$T/src/off-t.env' && ! -L '$T/config/off-t.env' ]]"
 "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+# The instance is gone once limn reads no config of it, also when a file of it is left behind.
+"$PV" remove off-t > /dev/null 2>&1
+mkdir -p "$T/repo"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+mv "$T/src/off-t.env" "$T/repo/off-t.env"
+ln -sfn "$T/repo/off-t.env" "$T/config/off-t.env"
+chmod u-w "$T/repo"
+out=$("$PV" remove off-t 2>&1)
+rc=$?
+chmod u+w "$T/repo"
+chk "remove succeeds when only the file that the config was a link to stays, and names it" \
+    "[[ $rc -eq 0 && ! -L '$T/config/off-t.env' && -f '$T/repo/off-t.env' ]] && grep -qF 'warning: could not delete $T/repo/off-t.env' <<< \"\$out\" && grep -q 'freed the port' <<< \"\$out\" && ! grep -q 'still there' <<< \"\$out\""
+for lock in kept missing; do
+    "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+    [[ $lock == kept ]] || rm -f "$T/config/.lock"
+    chmod u-w "$T/config"
+    out=$("$PV" remove off-t 2>&1)
+    rc=$?
+    chmod u+w "$T/config"
+    chk "...and when only its link stays, in a config folder that cannot be written (lock file $lock)" \
+        "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' && -L '$T/config/off-t.env' ]] && grep -qF 'warning: could not delete $T/config/off-t.env' <<< \"\$out\" && grep -q 'freed the port' <<< \"\$out\""
+    rm -f "$T/config/off-t.env"
+done
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
 # systemctl without an answer, as over an SSH login that has no user manager.
 mkdir -p "$T/nobus"
 printf '#!/bin/sh\necho "Failed to connect to bus" >&2\nexit 1\n' > "$T/nobus/systemctl"

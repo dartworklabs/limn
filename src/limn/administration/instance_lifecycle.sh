@@ -378,22 +378,23 @@ cmd_remove() {
         *) warn "$STOP_WHY" ;;
     esac
     [[ -n "$ts" && -n "$port" ]] && serve_off "$ts" "$port"
-    # A command that is rewriting the config ends first, or it would bring the config back; one that waits finds none.
-    with_lock
+    # A command that is rewriting the config ends first, or it would bring the config back; one that waits finds none. Where the
+    # lock file cannot be opened, no command rewrites a config.
+    ! { mkdir -p "$CONFIG_DIR" && : >> "$CONFIG_DIR/.lock"; } 2> /dev/null || with_lock
     # config = port reservation. Both the home link and its target (the file the link points to —
     # possibly a different checkout) must be deleted together for it to drop out of the ledger.
-    local f kept="" targets=()
+    local f kept=() targets=()
     if [[ -L "$(conf_of "$n")" ]]; then
         f=$(readlink "$(conf_of "$n")")
         [[ "$f" == /* ]] || f="$CONFIG_DIR/$f" # a relative link starts at its own folder, not at the current one
         [[ "$(basename "$f")" == "$n.env" && -f "$f" ]] && targets+=("$f")
     fi
     [[ -e "$(conf_of "$n")" || -L "$(conf_of "$n")" ]] && targets+=("$(conf_of "$n")")
-    [[ -f "$(src_of "$n")" ]] && targets+=("$(src_of "$n")")
+    [[ -f "$(src_of "$n")" && "${targets[0]:-}" != "$(src_of "$n")" ]] && targets+=("$(src_of "$n")")
     for f in "${targets[@]+"${targets[@]}"}"; do
         [[ -e "$f" || -L "$f" ]] || continue
         if ! rm -f "$f"; then
-            kept="$kept $f"
+            kept+=("$f")
             continue
         fi
         say "deleted config: $f"
@@ -405,7 +406,11 @@ cmd_remove() {
     done
     ledger_refresh
     unlock
-    [[ -z "$kept" ]] || die "could not delete$kept, so '$n' is still there and holds its ports — once its folder can be written: limn remove $n"
+    if [[ ${#kept[@]} -gt 0 ]]; then
+        [[ ! -f "$(conf_of "$n")" && ! -f "$(src_of "$n")" ]] \
+            || die "could not delete ${kept[*]}, so '$n' is still there and holds its ports — once its folder can be written: limn remove $n"
+        warn "could not delete ${kept[*]} — limn does not read it any more, so delete it by hand once its folder can be written"
+    fi
     say "freed the port reservation: $port/$ts (config deleted)"
     sysu reset-failed "$(unit_of "$n")" > /dev/null 2>&1 || true
     say "state dir was not deleted: $state"
