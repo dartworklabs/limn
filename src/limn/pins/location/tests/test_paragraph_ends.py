@@ -416,6 +416,38 @@ def test_a_box_around_the_text_beside_a_display_stays_on_the_text():
         assert t.lo <= 1 <= t.hi, printed
 
 
+def test_a_line_named_only_for_white_space_is_not_the_drags():
+    """SyncTeX names the gap between two printed lines, or the end of a short one, by something else that TeX set near it:
+    the picture of a figure at the top of the column, a caption, a paragraph further off. When it names none of what the
+    box prints for such a line at the end of its range (named), the answer leaves that line out, and the default is the
+    dragged paragraph and not the figure. Without the drag's own lines (named empty) the range stays as it came."""
+    lines = (
+        "\\begin{figure}[t]",
+        "\\includegraphics[width=\\linewidth]{zones}",
+        "\\caption{Zones of the test building.}",
+        "\\end{figure}",
+        "",
+        "Valve positions follow the supply temperature of the loop.",
+        "",
+        "The loop is drained in the spring, and valve seats of the test building are ground.",
+        "",
+    )
+    printed = "Valve positions follow the"
+    for synctex, named in (((2, 6), (6,)), ((6, 8), (6,)), ((2, 8), (6,)), ((3, 6), (6,))):
+        t = boxed(lines, synctex, named, printed, tw=weights("Valve", "positions"))
+        assert (t.via, t.raw_lo, t.raw_hi, t.lo, t.hi) == ("synctex", 6, 6, 6, 6), (synctex, named)
+    t = boxed(lines, (2, 6), (), printed, tw=weights("Valve", "positions"))
+    assert (t.raw_lo, t.raw_hi) == (2, 6)
+
+
+def test_a_line_named_for_white_space_stays_when_it_holds_a_dragged_word_no_other_line_does():
+    """The points of a box may miss a line it does hold. A word the drag printed that is on that line alone keeps it."""
+    lines = ("Pumps start at dawn.", "", "Valves close at noon.")
+    for named in ((1,), (3,)):
+        t = boxed(lines, (1, 3), named, "Pumps start at dawn. Valves close at noon.", tw=weights("Pumps", "Valves"))
+        assert (t.raw_lo, t.raw_hi) == (1, 3), named
+
+
 def test_a_box_around_a_picture_of_symbols_stays_on_it():
     """A box around a picture or an algorithm that prints only symbols, reaching the table or the equation under it, comes
     back with the lines of both. The \\end line below does not take the box, whatever package draws the picture."""
@@ -2813,6 +2845,33 @@ class RealDisplays(unittest.TestCase):
                     self.assertTrue(t.lo <= line <= t.hi, (t.lo, t.hi, t.raw_lo, t.raw_hi))
 
     @needs_tex("pdflatex", "synctex", "pdftotext")
+    def test_a_box_around_a_line_of_text_is_not_on_the_figure_of_the_column_beside_it(self):
+        """The boxes of check_columns on a pdfLaTeX build, whose SyncTeX names the gaps between the lines of the right
+        column by the picture in the left one."""
+        self.build(COLUMNS_DOC)
+        self.check_columns()
+
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_a_box_around_a_line_of_text_is_not_on_the_figure_of_the_column_beside_it_in_lualatex(self):
+        """The boxes of check_columns on a LuaLaTeX build."""
+        self.build(COLUMNS_DOC, "lualatex")
+        self.check_columns()
+
+    def check_columns(self) -> None:
+        """A box around each printed line of the right column of COLUMNS_DOC's first page, drawn four points larger than
+        the line as a hand draws it: the answer is the line's paragraph and none of the figure."""
+        rows: dict[int, list[source.PageWord]] = {}
+        for word in self.page_words.read(self.pdf, 1):
+            if word.left > 306 and word.text.rstrip(".").lower() in COLUMN_WORDS:
+                rows.setdefault(round(word.bottom), []).append(word)
+        self.assertGreater(len(rows), 20)
+        for foot, row in sorted(rows.items()):
+            with self.subTest(foot=foot, text=row[0].text):
+                left, right = min(w.left for w in row) - 4, max(w.right for w in row) + 4
+                t = self.answer(1, (left, min(w.top for w in row) - 4, right, max(w.bottom for w in row) + 4))
+                self.assertGreaterEqual(t.lo, 12, (t.raw_lo, t.raw_hi))
+
+    @needs_tex("pdflatex", "synctex", "pdftotext")
     def test_a_box_stays_on_its_display_when_an_equation_of_the_next_page_put_the_page_out(self):
         """SyncTeX names the blank places of BREAK_DOC's first page, among them the space around the symbols of its
         display, by the \\end line of the equation that no longer fitted on it: the box around the display is answered
@@ -3049,6 +3108,30 @@ BelowSeven and what follows explain how the methods differ in practice.
 \end{thebibliography}
 \end{document}
 """
+
+# A figure in the left column of a page (lines 6-10) and two paragraphs of one long line each, under it and in the right
+# column beside it (lines 12 and 14).
+COLUMN_WORDS = ("amber", "basalt", "cedar", "delta", "ember", "fjord", "garnet", "harbor", "indigo", "juniper", "kelp")
+COLUMN_TEXTS = [
+    " ".join(" ".join(COLUMN_WORDS[(k * 7 + i * 4) % 11] for i in range(14)).capitalize() + "." for k in part)
+    for part in (range(30), range(40, 70))
+]
+COLUMNS_DOC = r"""\documentclass[10pt,twocolumn]{article}
+\usepackage{graphicx}
+\begin{document}
+\section{Zones}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.7\linewidth,height=42mm]{example-image-a}
+  \caption{Outline of the test building.}
+\end{figure}
+
+%s
+
+%s
+\end{document}
+""" % tuple(COLUMN_TEXTS)
 
 # The picture FIGURE_DOC draws: a diagram whose words recur in the document's paragraphs.
 PICTURE_DOC = r"""\documentclass{article}

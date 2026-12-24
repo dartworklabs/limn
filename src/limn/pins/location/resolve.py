@@ -27,10 +27,10 @@ from limn.pins.location.mapping import (
     built_ranges,
     calling_lines,
     carry_range,
-    ends_body,
     held_share,
     input_names,
     input_spans,
+    leaves_paragraph,
     macro_calls,
     norm,
     other_file,
@@ -369,11 +369,12 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
-    # Whether the box is on a display or a table that ends in SyncTeX's range is told by the lines of what it prints.
-    # Asking for them starts tools too, so it is done here, by the lines SyncTeX numbers.
+    # Which lines of a range that leaves one paragraph the box is on, a display or a table that ends there or a text
+    # beside what SyncTeX names its white space for, is told by the lines of what it prints. Asking for them starts tools
+    # too, so it is done here, by the lines SyncTeX numbers, and not for a range within a paragraph.
     named: set[int] = set()
     ranged = dict(enumerate((tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
-    if sy and any(map(ends_body, ranged.values())):
+    if sy and len(ranged) > 1 and leaves_paragraph(ranged.values()):
         held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
         named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
     lines, mtime = found.snapshot()

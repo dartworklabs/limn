@@ -10,7 +10,7 @@ themselves are described in docs/handbook/domain.md.
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
@@ -1457,6 +1457,18 @@ def ends_body(line: str) -> bool:
     return end is not None and BARE_RE.fullmatch(printable(SPACE_RE.sub(" ", code[end.end() :]))) is not None
 
 
+def leaves_paragraph(lines: Iterable[str]) -> bool:
+    """Whether source lines that follow each other may hold more than the text of one paragraph: an \\item, a heading,
+    either end of an environment, or a line that prints no text of its own (BARE_RE: a blank one, a picture)."""
+    return any(
+        ITEM_RE.match(line)
+        or SECTION_RE.match(line)
+        or ENV_TOK_RE.search(line)
+        or BARE_RE.fullmatch(printable(strip_options(line)))
+        for line in lines
+    )
+
+
 def dragged_body(
     printed: Mapping[str, int],
     lines: Sequence[str],
@@ -1511,6 +1523,7 @@ def drop_closing_lines(
     lines: Sequence[str],
     lo: int,
     hi: int,
+    named: Collection[int] = (),
 ) -> tuple[int, int]:
     """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
 
@@ -1521,6 +1534,12 @@ def drop_closing_lines(
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
 
     The lines beside a display or a table that the drag is on go before this is asked (dragged_body).
+
+    named is the lines SyncTeX names for what the box prints (limn.pins.location.source.named_lines), empty when that
+    is not known. An end line that is not one of them, while the rest of the range holds one, was named for white space:
+    the gap between two printed lines or the end of a short one, which SyncTeX names by whatever TeX set near it, a
+    picture at the top of the column among them. It goes, unless it holds a word the drag printed that no line of the
+    rest prints for sure - the points of a box may miss a line it holds. What follows judges the other lines.
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
@@ -1679,10 +1698,21 @@ def drop_closing_lines(
         rest_words = held(rest)
         return any(w in printed and rest_words.get(w, 0) < printed[w] for w in above)
 
+    def beside(i: int, rest: range) -> bool:
+        """Whether SyncTeX names a line of rest and not line i for what the box prints, and the lines of rest print
+        every word of line i that the drag printed."""
+        if i in named or not any(j in named for j in rest):
+            return False
+        return all(any(w in sure[j - lo] for j in rest) for w in loose[i - lo] if w in printed)
+
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
         k = i - lo
-        if stays(i) or ends_above(i, rest):
+        if ends_above(i, rest):
+            return False
+        if beside(i, rest):
+            return True
+        if stays(i):
             return False
         # A last line in math is where the drag went on; a first line may be where SyncTeX names a drag below it for.
         if bare(i) and not (i >= rest.stop and in_math(i)):
@@ -2621,7 +2651,8 @@ def trace_range(
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
     named, for that, is the lines SyncTeX names for what the drag prints (named_lines); without it a box around a
-    display of symbols may be answered with the text beside it.
+    display of symbols may be answered with the text beside it, and one around a line of text with the figure in the
+    column beside it.
 
     A line of SyncTeX's range that calls a macro is weighed with the text called gives it as well as its own
     (macro_calls). drop_closing_lines judges a line of running text with it too, and one of a display or a table that the
@@ -2645,7 +2676,9 @@ def trace_range(
         printing = [*called.prose.values(), *called.alone.values(), *set(body.values())]
         telling = [(t, w) for t, w in tw if sum(t in text for text in printing) <= 1]
         whole = _with_words(lines, prints) if prints else lines
-        trimmed = drop_closing_lines(telling, words, whole, first, last)
+        # SyncTeX names the text beside a display or a table by its \end line too: there named tells of the body alone.
+        by_body = any(BODY_END_RE.match(strip_comment(line)) for line in lines[max(0, synctex[0] - 1) : synctex[1]])
+        trimmed = drop_closing_lines(telling, words, whole, first, last, () if by_body else named)
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
     codes: list[str] = []

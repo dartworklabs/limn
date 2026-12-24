@@ -215,9 +215,9 @@ class PickAfterAnEdit(Base):
         got = self.pick(15, 17, named=[("main.tex", 15)], blank=15)
         self.assertEqual(self.lines_of(got), ["After table epsilonunique."])
 
-    def test_a_range_that_ends_no_display_or_table_starts_no_tool_more(self):
-        """The page's words are read, and SyncTeX asked again, only for a box whose range in the build holds the \\end line
-        of a display or a table."""
+    def test_a_range_within_a_paragraph_starts_no_tool_more(self):
+        """The page's words are read, and SyncTeX asked again, only for a box whose range in the build leaves the text of
+        one paragraph: over a blank line, or a display or a table."""
         self.keep_built_source()
         asked: list[object] = []
 
@@ -226,10 +226,18 @@ class PickAfterAnEdit(Base):
             asked.append(args)
             return []
 
-        self.pick(8, 14, named=[("main.tex", 9)], words=words)
+        self.pick(8, 9, named=[("main.tex", 9)], words=words)
         self.assertEqual(asked, [])
-        self.pick(9, 15, named=[("main.tex", 9)], words=words)
+        self.pick(5, 9, named=[("main.tex", 9)], words=words)
         self.assertEqual(len(asked), 1)
+        self.pick(9, 15, named=[("main.tex", 9)], words=words)
+        self.assertEqual(len(asked), 2)
+
+    def test_a_range_over_two_paragraphs_is_answered_by_the_one_the_box_prints(self):
+        """SyncTeX named the box's white space by the paragraph above, and the word it prints by its own: the pick asks
+        for the lines of what the box prints, and the answer leaves out the paragraph above."""
+        self.keep_built_source()
+        self.assertEqual(self.lines_of(self.pick(5, 8, named=[("main.tex", 8)])), BODY[:1])
 
     def test_a_file_saved_while_the_points_are_asked_is_weighed_as_saved(self):
         """What the box's points are on is asked before the file's lines are read, as its text is: a manuscript saved
