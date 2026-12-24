@@ -14,10 +14,13 @@ import { translateTemplate } from '../platform/i18n.ts';
 import { drawExcerpt } from '../composer/view-excerpt.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { syncQuestionHint } from '../composer/view-note-hints.ts';
-/** Reflect the editor's shared request lifetime on whichever card is currently visible. */
+/** Reflect the editor's shared request lifetime on whichever card is currently visible. The button is held, not disabled
+ * (components.css): disabled, it would drop the focus of the key that pressed it. */
 function syncEditSaveButton() {
-  const button = EDITOR.current && EDITOR.current.el.querySelector('.b-esave');
-  if (button instanceof HTMLButtonElement) button.disabled = EDITOR.saving;
+  const button = EDITOR.current && findMaybe(EDITOR.current.el, '.b-esave', HTMLElement);
+  if (!button) return;
+  if (EDITOR.saving) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
 }
 // Does the edit field have unsaved changes (whether it's safe to close the edit when switching documents)?
 /**

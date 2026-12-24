@@ -268,7 +268,6 @@ import { FIND } from './pins/state-find.ts';
 import { confirmTicked, setReviewPicking, goToReviewCard } from './pins/flow-review-pick.ts';
 import {
   watchPinPlacement,
-  cardNeighbour,
   drawPins,
   currentSection,
   focusCard,
@@ -1125,13 +1124,9 @@ document.addEventListener('click', (event) => {
     case 'close':
       if (id !== null) closePin(id);
       break;
-    case 'drop': {
-      if (id === null) break;
-      const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      withdrawPin(id, false);
-      if (neighbour !== null) focusCard(neighbour);
+    case 'drop':
+      if (id !== null) withdrawPin(id, false);
       break;
-    } // by keyboard the focus goes to the card beside
     case 'restore':
       trashRestore(id);
       break;

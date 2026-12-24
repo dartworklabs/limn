@@ -36763,10 +36763,13 @@ function noteReviewChanges(previous, listed) {
 // ------------------------------------------------ The edit card, drawn
 // The open edit card (EDITOR.current) drawn from what it holds now - its kind, its range, its suggestion, its save
 // button - and whether it holds changes not saved yet. pins/flow-edit.ts opens, saves and closes it.
-/** Reflect the editor's shared request lifetime on whichever card is currently visible. */
+/** Reflect the editor's shared request lifetime on whichever card is currently visible. The button is held, not disabled
+ * (components.css): disabled, it would drop the focus of the key that pressed it. */
 function syncEditSaveButton() {
-  const button = EDITOR.current && EDITOR.current.el.querySelector('.b-esave');
-  if (button instanceof HTMLButtonElement) button.disabled = EDITOR.saving;
+  const button = EDITOR.current && findMaybe(EDITOR.current.el, '.b-esave', HTMLElement);
+  if (!button) return;
+  if (EDITOR.saving) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
 }
 // Does the edit field have unsaved changes (whether it's safe to close the edit when switching documents)?
 /**
@@ -37471,34 +37474,50 @@ function setListOrder(order) {
   drawPins();
   listScroller().scrollTop += control.getBoundingClientRect().top - y;
 }
-// A focus on a card's control (its number, a button) goes back to the same control of the same card once the lists are
-// drawn again (a poll, someone's change, the list read after a [지우기] whose focus went to the card beside): drawn
-// anew, it would fall to the page and the next Tab start over. Text fields keep theirs above; a card gone leaves the
-// focus where it fell, and a focus that is somewhere again (a notice's, drawOffers) stays there.
+/** Where the focus was in the pin lists before a redraw, and what finds a place for it in the new drawing. */
+/** The focus in the lists before they are drawn again - a poll, someone's change, a card's own action - or null when it
+ * is elsewhere. The result rows keep theirs themselves (findRowFocus). */
 function cardFocusKeep() {
   const focused = focusedElement(),
-    cardElement = focused ? findClosest(focused, '#list .pin[data-id]', HTMLElement) : null;
-  const act = focused && focused.dataset ? focused.dataset.act || '' : '';
-  if (!focused || !cardElement || !act || focused.matches('textarea,input')) return null;
+    box = focused ? findClosest(focused, '#pins,#review-pins,#done-list', HTMLElement) : null;
+  if (!focused || !box) return null;
+  const row = findClosest(focused, '.pin.card,.arc-row', HTMLElement),
+    form = focused.closest('.edit,.reply-box'),
+    act = form ? (form.matches('.edit') ? 'edit' : 'reply-open') : focused.dataset.act;
+  if (!row && !form) return null;
+  const controls = act ? (form ? 'button' : '') + '[data-act="' + CSS.escape(act) + '"]' : '';
   return {
     el: focused,
-    id: cardElement.dataset.id || '',
-    act,
-    i: [...cardElement.querySelectorAll('[data-act="' + CSS.escape(act) + '"]')].indexOf(focused),
+    box,
+    id: row?.dataset.id || '',
+    inForm: !!form,
+    controls,
+    i: form || !row || !controls ? 0 : findAll(row, controls, HTMLElement).indexOf(focused),
+    beside: cardNeighbour(focused),
   };
 }
+/**
+ * Give a focus that fell with the old drawing (cardFocusKeep) its place in the new one: the same control of the same
+ * card. By keyboard also where that control is gone: a closed edit card's or reply box's is the button that opens it, a
+ * button that went with its press leaves the card's number, a card that left the section the number of the card beside,
+ * and with none left the tab of the list. After a click the focus stays where it fell, as the next key is as likely
+ * meant for the pages. A focus that is somewhere again (a field's above, a notice's) stays there.
+ */
 function cardFocusBack(kept) {
-  const focused = document.activeElement;
-  if (!kept || (focused && focused !== document.body)) return;
-  if (document.contains(kept.el)) {
-    kept.el.focus({ preventScroll: true });
-    return;
-  } // the edit card or the reply, put back in its slot
-  const cardElement = document.querySelector('#list .pin[data-id="' + CSS.escape(kept.id) + '"]'),
-    same = cardElement ? cardElement.querySelectorAll('[data-act="' + CSS.escape(kept.act) + '"]') : null;
-  const found = same && (same[Math.max(0, kept.i)] || same[0]),
-    target = found instanceof HTMLElement ? found : null;
-  if (target) target.focus({ preventScroll: true });
+  const fell = () => !document.activeElement || document.activeElement === document.body,
+    byPointer = document.documentElement.dataset.input === 'pointer';
+  if (!kept || !fell()) return;
+  if (document.contains(kept.el)) kept.el.focus({ preventScroll: true });
+  if (!fell() || (kept.inForm && byPointer)) return;
+  const row = kept.id
+      ? findMaybe(kept.box, ':is(.pin.card,.arc-row)[data-id="' + CSS.escape(kept.id) + '"]', HTMLElement)
+      : null,
+    same = row && kept.controls ? findAll(row, kept.controls, HTMLElement) : [];
+  (same[kept.i] || same[0])?.focus({ preventScroll: true });
+  if (!fell() || byPointer) return;
+  if (row) focusCard(Number(kept.id));
+  else if (kept.beside !== null) focusCard(kept.beside);
+  if (fell()) findMaybe($('#sheet-tabs'), '[aria-checked=true]', HTMLElement)?.focus({ preventScroll: true });
 }
 // Location estimation (.est, dashed) is judged by the server and carried as est in /api/pins (pin_est - comparing the
 // manuscript fingerprint of the build the pin was placed on with the current build). The viewer does not judge it by
@@ -37774,15 +37793,16 @@ function gotoPinRef(id, focus) {
     if (focus) focusCard(id);
   });
 }
-// The pin id beside the card that holds the control - the next card in its section, else the one before - or null:
-// where the focus goes when that card leaves by a keyboard press ([삭제], [지우기]).
+// The pin id beside the card or done row that holds the control - the next one in its section, else the one before - or
+// null: where the focus goes when that card leaves (cardFocusBack).
 function cardNeighbour(control) {
-  const cardElement = control.closest('.pin.card');
+  const cards = '.pin.card,.arc-row',
+    cardElement = control.closest(cards);
   if (!cardElement) return null;
   let next = cardElement.nextElementSibling;
-  while (next && !next.matches('.pin.card')) next = next.nextElementSibling;
+  while (next && !next.matches(cards)) next = next.nextElementSibling;
   let previous = cardElement.previousElementSibling;
-  while (previous && !previous.matches('.pin.card')) previous = previous.previousElementSibling;
+  while (previous && !previous.matches(cards)) previous = previous.previousElementSibling;
   const neighbour = next || previous;
   return neighbour instanceof HTMLElement ? Number(neighbour.dataset.id) : null;
 }
@@ -55228,13 +55248,9 @@ document.addEventListener('click', (event) => {
     case 'close':
       if (id !== null) closePin(id);
       break;
-    case 'drop': {
-      if (id === null) break;
-      const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      withdrawPin(id, false);
-      if (neighbour !== null) focusCard(neighbour);
+    case 'drop':
+      if (id !== null) withdrawPin(id, false);
       break;
-    } // by keyboard the focus goes to the card beside
     case 'restore':
       trashRestore(id);
       break;
