@@ -4,13 +4,13 @@ import { DOC, captureVisit, currentVisit, META } from '../app/state.ts';
 import { viewerBlocked, verdictLabel } from '../documents/state.ts';
 import { PINS_APPLIED_SEQ, loadPins } from '../pins/flow-list.ts';
 import { CONFIRMING } from '../pins/state.ts';
-import { api, isApiError } from '../platform/api.ts';
+import { api, API_WAIT, isApiError } from '../platform/api.ts';
 import { findMaybe, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, josa, translate, errText, TIP_TEXT } from '../platform/i18n.ts';
 import { lineNote, announce, sourceOk } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE, NOTICE_HOST } from '../platform/tables.ts';
 import { hideTip } from '../platform/tooltip.ts';
-import { commitReason, keepConflict, REASON_WRITES } from './flow-reason-write.ts';
+import { commitReason, keepConflict, noteReasonFailure, REASON_WRITES } from './flow-reason-write.ts';
 import {
   dropDraft,
   putDraft,
@@ -50,6 +50,7 @@ import {
   closeReasonPopover,
   focusReasonField,
   focusLine,
+  reasonControl,
   refillLine,
   targetNameOn,
 } from './view-reason.ts';
@@ -85,6 +86,7 @@ function createReasonSession(
     saved: null,
     tried: [],
     clearTried: false,
+    failed: '',
     escArm: '',
   };
 }
@@ -131,7 +133,7 @@ function keepLostReason(session: ReasonSession) {
     leaveDraftOnPage(session.doc, session.page, session.id, { text: session.text, from: session.via });
   if (had) {
     setKeyGuard(true);
-    PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
+    PENDING_REFOCUS = session.page;
   }
 }
 
@@ -180,15 +182,16 @@ function keepLostDrafts() {
   }
 }
 
-// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to its line's control
-// (PENDING_REFOCUS).
-let PENDING_REFOCUS: { page: number; sel: string } | null = null;
+// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to the reason control of the line of
+// page PENDING_REFOCUS (0: none owed) - never to one of its words, which the Enter of a person still typing would press.
+let PENDING_REFOCUS = 0;
 
 function refocusAfterLines() {
-  const owed = PENDING_REFOCUS;
-  if (!owed) return;
-  PENDING_REFOCUS = null;
-  const control = findMaybe(document, '#doc .pv[data-page="' + owed.page + '"] ' + owed.sel, HTMLElement);
+  const page = PENDING_REFOCUS;
+  if (!page) return;
+  PENDING_REFOCUS = 0;
+  const line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement),
+    control = line && reasonControl(line);
   if (control) control.focus({ preventScroll: true });
 }
 
@@ -299,15 +302,15 @@ function leaveReason() {
 
 // The save on line `slot` answered - verdict pin id, or 0 when it failed: a popover moved away from while it was out is
 // bound to that verdict and its text written there, on the document it was typed on, as moving on writes (said in one
-// line); a failed save leaves the text as the page's draft ('초안 있음'), said. (Its text written meanwhile on a
-// verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
-function settleDetachedReason(slot: string, id: number, key: string) {
+// line); a failed save leaves the text as the page's draft ('초안 있음'), said, and that message is returned. (Its text
+// written meanwhile on a verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
+function settleDetachedReason(slot: string, id: number, key: string): Notice | null {
   const session = DETACHED_SESSIONS.get(slot);
-  if (!session) return;
+  if (!session) return null;
   DETACHED_SESSIONS.delete(slot);
-  if (!session.text.trim()) return;
-  if (!id) {
-    lineNote(
+  if (!session.text.trim()) return null;
+  if (!id)
+    return lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: reasonTargetName(session),
       }),
@@ -315,11 +318,10 @@ function settleDetachedReason(slot: string, id: number, key: string) {
       null,
       { literal: true },
     );
-    return;
-  }
   moveDraft(session.doc, 'p' + session.page, id);
   Object.assign(session, { id, key, base: '', mode: 'add', rev: -1, saveWhenBound: false, listed: false });
   commitReason(session, session.text.trim(), true);
+  return null;
 }
 
 // Verdict pin id's reason is being written by a popover the person moved on from, and is asked for again on page
@@ -439,16 +441,17 @@ function openPendingReason(page: number) {
 // 있음'), said in one line, and the popover closes. As when a verdict is taken back while its reason is typed
 // (keepLostReason): when the field had the focus its line's draft mark takes it and the keys pressed next are not
 // verdict keys (KEY_GUARD) - a digit typed on would save a verdict; a focus elsewhere (the search, the composer) stays
-// where it is.
-function keepUnboundReason(page: number) {
+// where it is. The message is returned, null when none was needed.
+function keepUnboundReason(page: number): Notice | null {
   const session = REASON_SESSION;
-  if (!session || session.id || session.page !== page || session.doc !== DOC) return;
+  if (!session || session.id || session.page !== page || session.doc !== DOC) return null;
   const pop = document.querySelector('#doc .pv-pop'),
     had = !!pop && pop.contains(document.activeElement);
   setReasonSession(null);
+  let notice: Notice | null = null;
   if (session.text.trim()) {
     putDraft(session.doc, 'p' + page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
+    notice = lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: pageTargetShort(page),
       }),
@@ -458,9 +461,10 @@ function keepUnboundReason(page: number) {
     );
   }
   verdictLineRenderer().drawPageVerdicts();
-  if (!had) return;
+  if (!had) return notice;
   setKeyGuard(true);
   if (!focusLine(page)) searchToPage();
+  return notice;
 }
 
 // [그 위에 쓰기] in a popover that shows a newer note: the person has read it and puts their text over it - a replace,
@@ -566,8 +570,9 @@ function foldReason() {
 // [지우기]: the saved reason goes - the note emptied against the rev the popover read it at - and the status line
 // offers [되돌리기], which writes it back. The popover and its draft stay until the server says it is done. A [지우기]
 // whose answer was lost may have landed: the next one reads the note first, and an empty note is the clear done. A
-// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx), and a
-// note changed elsewhere meanwhile is not cleared (keepConflict).
+// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx -, and the
+// popover in its state), and a note changed elsewhere meanwhile is not cleared (keepConflict). A request is given up
+// after a save's wait (API_WAIT.SAVE).
 async function clearReason() {
   const session = REASON_SESSION;
   if (!session || session.writing || viewerBlocked() || !replacesWholeNote(session)) return;
@@ -579,7 +584,7 @@ async function clearReason() {
     target = reasonTargetName(session),
     word = verdictLabel(session.key),
     url = '/api/pins/' + session.id + '/edit',
-    options = { id: session.id, intent: 'reason', silent: true, expect: [409] as const };
+    options = { id: session.id, intent: 'reason', silent: true, expect: [409] as const, wait: API_WAIT.SAVE };
   const go = async () => {
     try {
       if (session.clearTried) {
@@ -604,12 +609,11 @@ async function clearReason() {
       const x = isApiError(error) ? error : null,
         statusCode = x ? x.status : 0;
       if (!statusCode) session.clearTried = true;
-      lineNote(
-        translateTemplate('이유 지우기 실패 · {why} — {target}', {
-          why: x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다'),
-          target,
-        }),
-        NOTICE_KIND.ERR,
+      const why = x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다');
+      noteReasonFailure(
+        session,
+        translateTemplate('지우기 실패 · {why}', { why }),
+        translateTemplate('이유 지우기 실패 · {why} — {target}', { why, target }),
         !statusCode || statusCode >= 500
           ? {
               label: '다시 시도',
@@ -618,11 +622,11 @@ async function clearReason() {
               },
             }
           : null,
-        { source: 'POST ' + url + ' reason', literal: true },
       );
       return 'fail';
     }
   };
+  session.failed = '';
   const clearing = go();
   session.writing = clearing.then((x) => x === 'ok');
   keepDraft(session);
@@ -658,6 +662,7 @@ async function undoClearReason(id: number, old: string): Promise<boolean> {
         intent: 'reason',
         what: '이유 되돌리기',
         where: NOTICE_HOST.LINE,
+        wait: API_WAIT.SAVE,
       });
       ok = true;
     }

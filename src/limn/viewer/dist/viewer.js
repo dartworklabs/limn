@@ -2544,7 +2544,8 @@ function dotHeld(dot) {
 
 // Read before a message goes. A button of it with the focus goes with it, and what is returned, called once it has
 // gone, finds the focus a place: on a document with page lines the line of the page the button was on (a chip's) or the
-// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. Called
+// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. A row in a
+// card's place gives it to that card, which its [되돌리기] brought back, when it was pressed by keyboard. Called
 // where nothing took the focus meanwhile; a press with a reason being typed leaves it in its field (noticeAct). With a
 // card's editor or reply open it is left out of the pages: there a digit is the pages' verdict key (verdictKey shuts
 // them for a focus outside the pages), and a person in the middle of a reply did not ask for that. anyDoc: on a
@@ -2554,10 +2555,12 @@ function noticeFocusBack(notice, anyDoc) {
   const focused = focusedElement();
   const own = !!focused && !!focused.closest('[data-act^="notice-"][data-n="' + notice.n + '"]');
   const line = own && focused ? findClosest(focused, '#doc .pv', HTMLElement) : null,
-    page = line ? Number(line.dataset.page) || 0 : 0;
+    page = line ? Number(line.dataset.page) || 0 : 0,
+    pin = notice.place === NOTICE_PLACE.ROW && document.documentElement.dataset.input !== 'pointer' ? notice.pin : null;
   return () => {
     const nowFocused = document.activeElement;
     if (!own || (nowFocused && nowFocused !== document.body) || focusAfterNotice().fieldOpen()) return;
+    if (pin != null && focusAfterNotice().focusCard(pin)) return;
     const lines = focusAfterNotice().pageLinesOn();
     if (lines ? !focusAfterNotice().focusLine(page || focusAfterNotice().readingLinePage()) : anyDoc) searchToPage();
   };
@@ -26563,7 +26566,7 @@ function htmlPlaceholder(token, context) {
         .find((line) => line.trim()) || '';
   const label = countedElement('span', context);
   label.className = 'md-html-l';
-  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count });
+  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count, n: count });
   let head = '';
   let taken = 0;
   for (const character of first.trim()) {
@@ -31286,7 +31289,7 @@ function rangeCap(owner, isEdit) {
   const named =
     rungs.length < 2 && current && !(isEdit && current.level === 'raw') ? ' · ' + levelName(current, rungs) : '';
   const rangeHtml = isEdit
-    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(paragraphWords('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
+    ? html`<span class="e-range loc" role="button" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(paragraphWords('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
     : html`<span class="rg-v">${range}</span>`;
   return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate(paragraphWords('{n}줄'), { n: owner.hi - owner.lo + 1 })}${named}`;
 }
@@ -32364,9 +32367,10 @@ function restoredDraftOwns(snapshot) {
   const record = draftRecord();
   return !!record && JSON.stringify(record) === snapshot.value && readDraft(snapshot.key) === snapshot.value;
 }
-// A successful save may discard its parked draft only while that record is unchanged and its document is away.
+// A successful save discards its stored draft, only while that record is unchanged. One that is the composer's own again
+// (DRAFT.key) is left to it; one put away belongs to nobody, also while its document waits for the next one to open.
 function clearSavedDraft(snapshot) {
-  if (!snapshot || !snapshot.value || DOC === snapshot.doc) return;
+  if (!snapshot || !snapshot.value || DRAFT.key === snapshot.key) return;
   if (readDraft(snapshot.key) === snapshot.value) removeDraft(snapshot.key);
 }
 // Open the current document's stored record and track subsequent edits under its key.
@@ -32405,11 +32409,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) syncDraft();
 });
 // Leaving the page (a reload, another language, closing the tab) with a draft only this page has asks first, in the
-// browser's own words, as a judgment's reason does (verdict/input-reason.ts). A discarded one, waiting for its undo to
-// end, is not asked about.
+// browser's own words, as a judgment's reason does (verdict/input-reason.ts). The storage is tried once more before:
+// it may have room by now. A discarded draft, waiting for its undo to end, is not asked about.
 window.addEventListener('beforeunload', (event) => {
   syncDraft();
-  if (![...UNSTORED$1.keys()].some((key) => !DRAFT.holds.has(key))) return;
+  const kept = [...UNSTORED$1].filter(([key]) => !DRAFT.holds.has(key));
+  for (const [key, value] of kept) writeDraft(key, value);
+  if (!kept.some(([key]) => UNSTORED$1.has(key))) return;
   event.preventDefault();
   event.returnValue = '';
 });
@@ -36206,7 +36212,7 @@ function card(pin) {
         html`<span class="badge" data-tip="${translateTemplate(
           '원고가 고쳐져 {n}줄 밀렸고, 핀을 찍을 때 떠 둔 첫·끝 문장으로 새 위치를 다시 찾았습니다',
           { n: moved[1].replace('+', '') },
-        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
+        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1], n: Math.abs(+moved[1]) })}</span>`,
       );
   }
   if (reading && estimatedSentence(pin))
@@ -36376,7 +36382,7 @@ function card(pin) {
   );
   const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
-<span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
+<span class="loc" role="button" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="${translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
@@ -36485,7 +36491,7 @@ function arcLoc(pin) {
     String(pin.file || pin.pdf || '')
       .split('/')
       .pop();
-  return html`<span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' L' + pin.lo + '-L' + pin.hi}" data-tip="${TIP_TEXT.loc}">${isRegion(pin) ? translateTemplate('{page}쪽 영역', { page: pinPlace(pin).page }) : lineRange(pin.lo, pin.hi)}</span>`;
+  return html`<span class="loc" role="button" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' L' + pin.lo + '-L' + pin.hi}" data-tip="${TIP_TEXT.loc}">${isRegion(pin) ? translateTemplate('{page}쪽 영역', { page: pinPlace(pin).page }) : lineRange(pin.lo, pin.hi)}</span>`;
 }
 // One expandable line of an archive row: text (a close reply or a deleted pin's note) is user text (translate="no"), so
 // its Korean description tip is translated here.
@@ -39944,7 +39950,11 @@ function notePinChanges(
         return {
           msg:
             ms.length === 1
-              ? translateTemplate('#{id} 줄 {delta} 이동', { id: ms[0].id, delta: ms[0].delta })
+              ? translateTemplate('#{id} 줄 {delta} 이동', {
+                  id: ms[0].id,
+                  delta: ms[0].delta,
+                  n: Math.abs(+ms[0].delta),
+                })
               : translateTemplate('핀 {n}개 줄 이동', { n: group.moves.length }) +
                 ' — ' +
                 ms.map((x) => '#' + x.id + ' ' + x.delta).join(', '),
@@ -40031,10 +40041,13 @@ function noteReviewChanges(previous, listed) {
 // ------------------------------------------------ The edit card, drawn
 // The open edit card (EDITOR.current) drawn from what it holds now - its kind, its range, its suggestion, its save
 // button - and whether it holds changes not saved yet. pins/flow-edit.ts opens, saves and closes it.
-/** Reflect the editor's shared request lifetime on whichever card is currently visible. */
+/** Reflect the editor's shared request lifetime on whichever card is currently visible. The button is held, not disabled
+ * (components.css): disabled, it would drop the focus of the key that pressed it. */
 function syncEditSaveButton() {
-  const button = EDITOR.current && EDITOR.current.el.querySelector('.b-esave');
-  if (button instanceof HTMLButtonElement) button.disabled = EDITOR.saving;
+  const button = EDITOR.current && findMaybe(EDITOR.current.el, '.b-esave', HTMLElement);
+  if (!button) return;
+  if (EDITOR.saving) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
 }
 // Does the edit field have unsaved changes (whether it's safe to close the edit when switching documents)?
 /**
@@ -40082,7 +40095,7 @@ function renderEdit() {
     setCap(
       caption,
       card.region
-        ? html`<span class="e-range loc" tabindex="0" data-copy="${card.name + ' 쪽 ' + card.page}">${translateTemplate('쪽 {page} · 영역', { page: card.page })}</span>`
+        ? html`<span class="e-range loc" role="button" tabindex="0" data-copy="${card.name + ' 쪽 ' + card.page}">${translateTemplate('쪽 {page} · 영역', { page: card.page })}</span>`
         : rangeCap(card, true),
     );
   if (ladder instanceof HTMLElement) drawLadder(ladder, card, true);
@@ -40739,34 +40752,50 @@ function setListOrder(order) {
   drawPins();
   listScroller().scrollTop += control.getBoundingClientRect().top - y;
 }
-// A focus on a card's control (its number, a button) goes back to the same control of the same card once the lists are
-// drawn again (a poll, someone's change, the list read after a [지우기] whose focus went to the card beside): drawn
-// anew, it would fall to the page and the next Tab start over. Text fields keep theirs above; a card gone leaves the
-// focus where it fell, and a focus that is somewhere again (a notice's, drawOffers) stays there.
+/** Where the focus was in the pin lists before a redraw, and what finds a place for it in the new drawing. */
+/** The focus in the lists before they are drawn again - a poll, someone's change, a card's own action - or null when it
+ * is elsewhere. The result rows keep theirs themselves (findRowFocus). */
 function cardFocusKeep() {
   const focused = focusedElement(),
-    cardElement = focused ? findClosest(focused, '#list .pin[data-id]', HTMLElement) : null;
-  const act = focused && focused.dataset ? focused.dataset.act || '' : '';
-  if (!focused || !cardElement || !act || focused.matches('textarea,input')) return null;
+    box = focused ? findClosest(focused, '#pins,#review-pins,#done-list', HTMLElement) : null;
+  if (!focused || !box) return null;
+  const row = findClosest(focused, '.pin.card,.arc-row', HTMLElement),
+    form = focused.closest('.edit,.reply-box'),
+    act = form ? (form.matches('.edit') ? 'edit' : 'reply-open') : focused.dataset.act;
+  if (!row && !form) return null;
+  const controls = act ? (form ? 'button' : '') + '[data-act="' + CSS.escape(act) + '"]' : '';
   return {
     el: focused,
-    id: cardElement.dataset.id || '',
-    act,
-    i: [...cardElement.querySelectorAll('[data-act="' + CSS.escape(act) + '"]')].indexOf(focused),
+    box,
+    id: row?.dataset.id || '',
+    inForm: !!form,
+    controls,
+    i: form || !row || !controls ? 0 : findAll(row, controls, HTMLElement).indexOf(focused),
+    beside: cardNeighbour(focused),
   };
 }
+/**
+ * Give a focus that fell with the old drawing (cardFocusKeep) its place in the new one: the same control of the same
+ * card. By keyboard also where that control is gone: a closed edit card's or reply box's is the button that opens it, a
+ * button that went with its press leaves the card's number, a card that left the section the number of the card beside,
+ * and with none left the tab of the list. After a click the focus stays where it fell, as the next key is as likely
+ * meant for the pages. A focus that is somewhere again (a field's above, a notice's) stays there.
+ */
 function cardFocusBack(kept) {
-  const focused = document.activeElement;
-  if (!kept || (focused && focused !== document.body)) return;
-  if (document.contains(kept.el)) {
-    kept.el.focus({ preventScroll: true });
-    return;
-  } // the edit card or the reply, put back in its slot
-  const cardElement = document.querySelector('#list .pin[data-id="' + CSS.escape(kept.id) + '"]'),
-    same = cardElement ? cardElement.querySelectorAll('[data-act="' + CSS.escape(kept.act) + '"]') : null;
-  const found = same && (same[Math.max(0, kept.i)] || same[0]),
-    target = found instanceof HTMLElement ? found : null;
-  if (target) target.focus({ preventScroll: true });
+  const fell = () => !document.activeElement || document.activeElement === document.body,
+    byPointer = document.documentElement.dataset.input === 'pointer';
+  if (!kept || !fell()) return;
+  if (document.contains(kept.el)) kept.el.focus({ preventScroll: true });
+  if (!fell() || (kept.inForm && byPointer)) return;
+  const row = kept.id
+      ? findMaybe(kept.box, ':is(.pin.card,.arc-row)[data-id="' + CSS.escape(kept.id) + '"]', HTMLElement)
+      : null,
+    same = row && kept.controls ? findAll(row, kept.controls, HTMLElement) : [];
+  (same[kept.i] || same[0])?.focus({ preventScroll: true });
+  if (!fell() || byPointer) return;
+  if (row) focusCard(Number(kept.id));
+  else if (kept.beside !== null) focusCard(kept.beside);
+  if (fell()) findMaybe($('#sheet-tabs'), '[aria-checked=true]', HTMLElement)?.focus({ preventScroll: true });
 }
 // Location estimation (.est, dashed) is judged by the server and carried as est in /api/pins (pin_est - comparing the
 // manuscript fingerprint of the build the pin was placed on with the current build). The viewer does not judge it by
@@ -41042,15 +41071,16 @@ function gotoPinRef(id, focus) {
     if (focus) focusCard(id);
   });
 }
-// The pin id beside the card that holds the control - the next card in its section, else the one before - or null:
-// where the focus goes when that card leaves by a keyboard press ([삭제], [지우기]).
+// The pin id beside the card or done row that holds the control - the next one in its section, else the one before - or
+// null: where the focus goes when that card leaves (cardFocusBack).
 function cardNeighbour(control) {
-  const cardElement = control.closest('.pin.card');
+  const cards = '.pin.card,.arc-row',
+    cardElement = control.closest(cards);
   if (!cardElement) return null;
   let next = cardElement.nextElementSibling;
-  while (next && !next.matches('.pin.card')) next = next.nextElementSibling;
+  while (next && !next.matches(cards)) next = next.nextElementSibling;
   let previous = cardElement.previousElementSibling;
-  while (previous && !previous.matches('.pin.card')) previous = previous.previousElementSibling;
+  while (previous && !previous.matches(cards)) previous = previous.previousElementSibling;
   const neighbour = next || previous;
   return neighbour instanceof HTMLElement ? Number(neighbour.dataset.id) : null;
 }
@@ -42206,7 +42236,7 @@ function showOffer() {
   } else if (offer.status === 'current') {
     displayUpdate(
       translateTemplate('최신 버전입니다. {time} 확인', {
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
       }),
     );
   } else if (offer.status === 'unavailable') {
@@ -42780,7 +42810,8 @@ function rebaseOnLanded(session, pin) {
 // did not), said in the popover. escArm: the first Esc (or [닫기]) with text was pressed - 'key' or 'btn' - and the
 // next one drops the draft. saved: the text the session has written; tried: its writes that failed without an answer
 // that says they did not land (they may have), each with the rev it was sent against and what it made of the note
-// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). id 0: the
+// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). failed: why the
+// last write or [지우기] failed, as the popover says it (popoverState), '' from the next one's start. id 0: the
 // popover was opened by Enter while its verdict's save was still out (openPendingReason) - the text waits for the
 // verdict's number (followSaveWithReason binds it), and an Enter in it meanwhile saves once it has one (saveWhenBound).
 // onto: the verdict its line changed to while its write was out - that write's outcome is said and settled by
@@ -43239,7 +43270,8 @@ const TAKEN_BACK_HOLD = new Map();
 const JUST_SAVED = new Map();
 
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
-// line, until the next press on that line or another document or build. The document and build it was for come with it.
+// line, until the next press on that line, another document or build, or a list that shows the verdict it was for
+// (endSaveError). The document and build it was for come with it, and the status line's messages about it.
 const LINE_SAVE_ERROR = new Map();
 
 const CANCEL_HOLD = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
@@ -44525,9 +44557,8 @@ function restoreReasonFocus(held) {
   if (held.sel && isReasonField(control)) control.setSelectionRange(held.sel[0], held.sel[1], held.sel[2]);
 }
 
-// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음') - before the saved reason,
-// which comes first on the line and opens the popover too - else its reason control (focusLine). A phone's line comes
-// whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
+// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음'), else on what focusLine takes
+// without one. A phone's line comes whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
 // (sinkLaterRows), so it is settled in that place first.
 function showDraftLine(page) {
   if (IS_BESIDE_PAGES) {
@@ -44547,15 +44578,13 @@ function showDraftLine(page) {
   }
   requestAnimationFrame(() => {
     if (isReasonField(document.activeElement)) return; // the mark was already pressed: its field keeps the focus
-    const mark = findMaybe(document, '#doc .pv[data-page="' + page + '"] .pv-draft', HTMLElement);
-    if (mark) mark.focus({ preventScroll: true });
-    else if (!focusLine(page)) searchToPage();
+    if (!focusLine(page)) searchToPage();
   });
 }
 
 // Closes the popover. Closed on purpose (back: Esc, Enter after its save, [닫기], [지우기], [접기]) the focus stays on
-// its own page: on the line's reason control ([이유 추가], the saved reason, '초안 있음' - whichever the line shows
-// now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
+// its own page: on the line's reason control ('초안 있음', the saved reason, [이유 추가] - the first of them the line
+// shows now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
 // control back (focusLine). Closed by moving on with the focus inside, the focus goes to the PDF area.
 function closeReasonPopover(back) {
   const session = REASON_SESSION,
@@ -44570,7 +44599,13 @@ function closeReasonPopover(back) {
   if (!session || !focusLine(session.page)) searchToPage();
 }
 
-// Puts the focus on page `page`'s line: its reason control, else its pressed word, else its first word. Returns whether
+// The control of a line that opens its reason: its draft's mark ('초안 있음') where it has one, before the saved reason,
+// which comes first on the line and opens the popover too; else that reason or [이유 추가]. Null when it has none.
+function reasonControl(line) {
+  return findMaybe(line, '.pv-draft', HTMLElement) || findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement);
+}
+
+// Puts the focus on page `page`'s line: its reason control (reasonControl), else its pressed word, else its first word. Returns whether
 // it did: a floating line may hold the reason control back (sinkLaterRows), and then nothing of the line takes the focus.
 // The caller's searchToPage is the place for it: Enter opens the reading page's reason from the PDF area too, and on the
 // pressed word it would take the verdict back.
@@ -44578,7 +44613,7 @@ function focusLine(page) {
   const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
   if (!line) return false;
   const control =
-    findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement) ||
+    reasonControl(line) ||
     findMaybe(line, '.vd-b[aria-pressed="true"]', HTMLElement) ||
     findMaybe(line, '.vd-b', HTMLElement);
   if (!control) return false;
@@ -44609,12 +44644,14 @@ function targetNameOn(doc, page, id) {
 }
 
 // ---------------- The popover and the line's reason
-// What the popover says of its draft: '저장 중…' while it writes, '저장됨' with a check when its text is the saved
-// reason, '저장 안 됨' when it is not written yet, nothing when empty.
+// What the popover says of its draft: '저장 중…' while it writes, nothing when empty, why its last write or [지우기]
+// failed ('저장 실패 · 서버에 닿지 않습니다') until the next one, '저장됨' with a check when its text is the saved reason,
+// '저장 안 됨' when it is not written yet.
 function popoverState(session) {
   if (session.writing || session.saveWhenBound) return { text: translate('저장 중…'), cls: 'busy' };
   const text = session.text.trim();
   if (!text) return { text: '', cls: '' };
+  if (session.failed) return { text: session.failed, cls: 'err' };
   return text === session.saved || text === session.base.trim()
     ? { text: translate('저장됨'), cls: 'ok' }
     : { text: translate('저장 안 됨'), cls: 'warn' };
@@ -44638,7 +44675,8 @@ function popoverHint(session, focused) {
 // saved reason), [접기] (a draft, not while it is being written: the popover folds to the line's '초안 있음'), [닫기],
 // [저장]. When a write found the note changed elsewhere, a row above the field shows that note whole (scrolling when
 // long) with [메모 보기] and [그 위에 쓰기]. The keys' line is always there (aria-describedby never points at nothing),
-// empty when there is nothing to say. The field is drawn empty; its text is put in after drawing (fillReasonField),
+// empty when there is nothing to say. The state is read out as it changes, but not a failure: the status line's alert has
+// just read that one (lineNote). The field is drawn empty; its text is put in after drawing (fillReasonField),
 // never as markup a redraw could put back under the caret or an input method.
 function reasonPopoverHtml(page) {
   const session = isReasonOpenOn(page) && canVerdict() ? REASON_SESSION : null;
@@ -44672,7 +44710,7 @@ function reasonPopoverHtml(page) {
 <textarea class="pv-reason" rows="1" maxlength="4000" autocomplete="off" enterkeyhint="done" data-id="s${session.sid}" data-pin="${session.id}"${session.writing ? html` readonly aria-busy="true"` : ''} \
 placeholder="${translate('이유 (선택)')}" aria-label="${translateTemplate('{who} (선택)', { who })}"${describedBy}></textarea>\
 <div class="pv-pop-f"><span class="pv-pop-to" id="pv-pop-to-${session.sid}" translate="no">${who}${moved ? html`<span class="pv-pop-from"> · ${moved}</span>` : ''}</span>\
-<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}" aria-live="polite">${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
+<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}"${state.cls === 'err' ? '' : html` aria-live="polite"`}>${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
 <span class="pv-pop-acts">${
     replacesWholeNote(session) && session.base.trim()
       ? html`<button type="button" class="btn-ghost btn-sm pv-pop-clear hit" data-act="pv-reason-clear" \
@@ -44811,6 +44849,7 @@ function commitReason(session, text, said) {
     const key = reasonDraftKey(session.doc, session.id),
       kin = waitForKinWrites(session);
     let sent = text;
+    session.failed = '';
     const go =
       kin || session.via.some((part) => part.tried.length)
         ? (kin || Promise.resolve())
@@ -44946,6 +44985,7 @@ async function fenceLostWrites(
       intent: 'reason-fence',
       silent: true,
       expect: [409],
+      wait: API_WAIT.SAVE,
       body: { note: String(pin.note || ''), base_rev: typeof pin.rev === 'number' ? pin.rev : 0 },
     });
     if (status !== 409) return { fenced: true };
@@ -45123,8 +45163,8 @@ function retryReason(session) {
 // changed since it was read is not written over theirs (keepConflict). A pin that is gone takes nothing. said: the
 // status line says it was saved (moving on, a draft that moved to a new verdict), with the verdict it went to. Each 409
 // - the pin changed since it was read - brings the pin as it is, and the edit is made again from it, up to
-// CONFLICT_RETRIES times. A write whose answer is lost (or a 5xx) is kept with what it made of the note (the session's
-// tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
+// CONFLICT_RETRIES times. A write whose answer is lost - also one given up after a save's wait (API_WAIT.SAVE) - or a 5xx
+// is kept with what it made of the note (the session's tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
 // was written.
 const CONFLICT_RETRIES = 3;
 
@@ -45158,7 +45198,7 @@ async function writeReason(session, text, said) {
     return false;
   } // changed since it was read: never sent
   // silent: sayReasonFailed says a failure, with its target
-  const options = { id: session.id, intent: 'reason', silent: true };
+  const options = { id: session.id, intent: 'reason', silent: true, wait: API_WAIT.SAVE };
   let sent = null; // the write out now, while its answer is awaited
   try {
     for (let round = 1; ; round++) {
@@ -45229,8 +45269,8 @@ async function writeReason(session, text, said) {
 // meanwhile is (draftsMovedOff); unless the server refused it (a 4xx would refuse again) or it is too long (why: said
 // before sending) the message offers [다시 시도], which writes the session's draft (retryReason). Stays until [x] or
 // its action (STICKY), or until a write elsewhere puts its text on another verdict (RETRY_NOTICES, takeWrittenText). (A
-// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The reason for a
-// pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
+// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The popover says it
+// too (noteReasonFailure). The reason for a pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
 function sayReasonFailed(session, text, error, why0) {
   const statusCode = error && typeof error.status === 'number' ? error.status : 0,
     again = !why0 && (!statusCode || statusCode >= 500);
@@ -45247,16 +45287,30 @@ function sayReasonFailed(session, text, error, why0) {
     (statusCode
       ? (error && error.data && errText(error.data)) || 'HTTP ' + statusCode
       : translate('서버에 닿지 않습니다'));
-  const notice = lineNote(
+  const notice = noteReasonFailure(
+    session,
+    translateTemplate('저장 실패 · {why}', { why }),
     translateTemplate('이유 저장 실패 · {why} — {target}', { why, target: reasonTargetName(session) }),
-    NOTICE_KIND.ERR,
     again ? { label: '다시 시도', fn: () => retryReason(session) } : null,
-    { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
   );
   if (again && notice) RETRY_NOTICES.set(session, notice);
   else RETRY_NOTICES.delete(session);
   if (REASON_SESSION !== session && session.doc === DOC) verdictLineRenderer().drawPageVerdicts();
 } // the line marks the draft it keeps
+
+// Says a failed write or [지우기] of a session's reason: `state` in its popover, until its next one (the session's failed,
+// popoverState) - a phone hides the status line while the field has the focus -, and `line` on the status line with
+// `act`, in place of the last failure of that pin's reason. Read out once, by the line's alert - also when the same
+// words stand there already, which lineNote keeps without a word: the person pressed again and waits to hear of it.
+// Returns the line's message.
+function noteReasonFailure(session, state, line, act) {
+  session.failed = state;
+  const source = 'POST /api/pins/' + session.id + '/edit reason',
+    standing = sourceEntry(source),
+    notice = lineNote(line, NOTICE_KIND.ERR, act, { source, literal: true });
+  if (notice && notice === standing) announce(noticeText(notice), true);
+  return notice;
+}
 
 // A replace found the note changed elsewhere since it was read (the newer pin): nothing is written over it. The draft
 // is kept, the popover - when open - shows the newer note whole and offers [그 위에 쓰기] (writeOverNewer); every
@@ -45344,6 +45398,7 @@ function createReasonSession(
     saved: null,
     tried: [],
     clearTried: false,
+    failed: '',
     escArm: '',
   };
 }
@@ -45390,7 +45445,7 @@ function keepLostReason(session) {
     leaveDraftOnPage(session.doc, session.page, session.id, { text: session.text, from: session.via });
   if (had) {
     setKeyGuard(true);
-    PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
+    PENDING_REFOCUS = session.page;
   }
 }
 
@@ -45439,15 +45494,16 @@ function keepLostDrafts() {
   }
 }
 
-// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to its line's control
-// (PENDING_REFOCUS).
-let PENDING_REFOCUS = null;
+// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to the reason control of the line of
+// page PENDING_REFOCUS (0: none owed) - never to one of its words, which the Enter of a person still typing would press.
+let PENDING_REFOCUS = 0;
 
 function refocusAfterLines() {
-  const owed = PENDING_REFOCUS;
-  if (!owed) return;
-  PENDING_REFOCUS = null;
-  const control = findMaybe(document, '#doc .pv[data-page="' + owed.page + '"] ' + owed.sel, HTMLElement);
+  const page = PENDING_REFOCUS;
+  if (!page) return;
+  PENDING_REFOCUS = 0;
+  const line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement),
+    control = line && reasonControl(line);
   if (control) control.focus({ preventScroll: true });
 }
 
@@ -45558,15 +45614,15 @@ function leaveReason() {
 
 // The save on line `slot` answered - verdict pin id, or 0 when it failed: a popover moved away from while it was out is
 // bound to that verdict and its text written there, on the document it was typed on, as moving on writes (said in one
-// line); a failed save leaves the text as the page's draft ('초안 있음'), said. (Its text written meanwhile on a
-// verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
+// line); a failed save leaves the text as the page's draft ('초안 있음'), said, and that message is returned. (Its text
+// written meanwhile on a verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
 function settleDetachedReason(slot, id, key) {
   const session = DETACHED_SESSIONS.get(slot);
-  if (!session) return;
+  if (!session) return null;
   DETACHED_SESSIONS.delete(slot);
-  if (!session.text.trim()) return;
-  if (!id) {
-    lineNote(
+  if (!session.text.trim()) return null;
+  if (!id)
+    return lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: reasonTargetName(session),
       }),
@@ -45574,11 +45630,10 @@ function settleDetachedReason(slot, id, key) {
       null,
       { literal: true },
     );
-    return;
-  }
   moveDraft(session.doc, 'p' + session.page, id);
   Object.assign(session, { id, key, base: '', mode: 'add', rev: -1, saveWhenBound: false, listed: false });
   commitReason(session, session.text.trim(), true);
+  return null;
 }
 
 // Verdict pin id's reason is being written by a popover the person moved on from, and is asked for again on page
@@ -45698,16 +45753,17 @@ function openPendingReason(page) {
 // 있음'), said in one line, and the popover closes. As when a verdict is taken back while its reason is typed
 // (keepLostReason): when the field had the focus its line's draft mark takes it and the keys pressed next are not
 // verdict keys (KEY_GUARD) - a digit typed on would save a verdict; a focus elsewhere (the search, the composer) stays
-// where it is.
+// where it is. The message is returned, null when none was needed.
 function keepUnboundReason(page) {
   const session = REASON_SESSION;
-  if (!session || session.id || session.page !== page || session.doc !== DOC) return;
+  if (!session || session.id || session.page !== page || session.doc !== DOC) return null;
   const pop = document.querySelector('#doc .pv-pop'),
     had = !!pop && pop.contains(document.activeElement);
   setReasonSession(null);
+  let notice = null;
   if (session.text.trim()) {
     putDraft(session.doc, 'p' + page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
+    notice = lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: pageTargetShort(page),
       }),
@@ -45717,9 +45773,10 @@ function keepUnboundReason(page) {
     );
   }
   verdictLineRenderer().drawPageVerdicts();
-  if (!had) return;
+  if (!had) return notice;
   setKeyGuard(true);
   if (!focusLine(page)) searchToPage();
+  return notice;
 }
 
 // [그 위에 쓰기] in a popover that shows a newer note: the person has read it and puts their text over it - a replace,
@@ -45825,8 +45882,9 @@ function foldReason() {
 // [지우기]: the saved reason goes - the note emptied against the rev the popover read it at - and the status line
 // offers [되돌리기], which writes it back. The popover and its draft stay until the server says it is done. A [지우기]
 // whose answer was lost may have landed: the next one reads the note first, and an empty note is the clear done. A
-// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx), and a
-// note changed elsewhere meanwhile is not cleared (keepConflict).
+// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx -, and the
+// popover in its state), and a note changed elsewhere meanwhile is not cleared (keepConflict). A request is given up
+// after a save's wait (API_WAIT.SAVE).
 async function clearReason() {
   const session = REASON_SESSION;
   if (!session || session.writing || viewerBlocked() || !replacesWholeNote(session)) return;
@@ -45838,7 +45896,7 @@ async function clearReason() {
     target = reasonTargetName(session),
     word = verdictLabel(session.key),
     url = '/api/pins/' + session.id + '/edit',
-    options = { id: session.id, intent: 'reason', silent: true, expect: [409] };
+    options = { id: session.id, intent: 'reason', silent: true, expect: [409], wait: API_WAIT.SAVE };
   const go = async () => {
     try {
       if (session.clearTried) {
@@ -45863,12 +45921,11 @@ async function clearReason() {
       const x = isApiError(error) ? error : null,
         statusCode = x ? x.status : 0;
       if (!statusCode) session.clearTried = true;
-      lineNote(
-        translateTemplate('이유 지우기 실패 · {why} — {target}', {
-          why: x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다'),
-          target,
-        }),
-        NOTICE_KIND.ERR,
+      const why = x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다');
+      noteReasonFailure(
+        session,
+        translateTemplate('지우기 실패 · {why}', { why }),
+        translateTemplate('이유 지우기 실패 · {why} — {target}', { why, target }),
         !statusCode || statusCode >= 500
           ? {
               label: '다시 시도',
@@ -45877,11 +45934,11 @@ async function clearReason() {
               },
             }
           : null,
-        { source: 'POST ' + url + ' reason', literal: true },
       );
       return 'fail';
     }
   };
+  session.failed = '';
   const clearing = go();
   session.writing = clearing.then((x) => x === 'ok');
   keepDraft(session);
@@ -45917,6 +45974,7 @@ async function undoClearReason(id, old) {
         intent: 'reason',
         what: '이유 되돌리기',
         where: NOTICE_HOST.LINE,
+        wait: API_WAIT.SAVE,
       });
       ok = true;
     }
@@ -49065,12 +49123,14 @@ async function offlinePrepare() {
             n: all.length + lost,
             m: bad,
           })
-        : held
-          ? translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개 · PDF의 자리를 7일간 지킵니다', {
-              d: docs,
-              n: kept,
-            })
-          : translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개', { d: docs, n: kept }),
+        : [
+            translate('오프라인 준비됨'),
+            translateTemplate('문서 {n}개', { n: docs }),
+            translateTemplate('파일 {n}개', { n: kept }),
+            held ? translate('PDF의 자리를 7일간 지킵니다') : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
       bad ? NOTICE_KIND.WARN : NOTICE_KIND.OK,
       null,
       { life: bad ? NOTICE_LIFE.CLICK : NOTICE_LIFE.TIMER },
@@ -52123,6 +52183,31 @@ function watchLineChips(line) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
+/**
+ * Whether the server's list shows what a save without an answer was for: `current`, its line's verdict now, is this
+ * person's, of that word, and newer than what the line had when it was sent. It is not offered for an undo as that
+ * save's own - another window's press looks the same -, but the page has the verdict that was pressed.
+ */
+function showsSavedVerdict(press, current) {
+  return (
+    serverPinsCurrent() &&
+    !!current &&
+    current.id > press.previousId &&
+    verdictOf(current) === press.key &&
+    isMe(current.author)
+  );
+}
+
+/**
+ * Page `page`'s failed save is on its line after all (showsSavedVerdict): the failure goes, from the line and from the
+ * status line. Beside the saved verdict it asked for another press, and that press takes the verdict back.
+ */
+function endSaveError(page) {
+  const failure = LINE_SAVE_ERROR.get(page);
+  LINE_SAVE_ERROR.delete(page);
+  failure?.notices.forEach((notice) => endNotice(notice, true));
+}
+
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
@@ -52153,6 +52238,7 @@ function drawPageVerdicts() {
     keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
+      if (showsSavedVerdict(press, map.get(page)?.[0])) endSaveError(page);
       if (
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
@@ -52459,6 +52545,7 @@ function followSaveWithReason(
       saved: null,
       tried: [],
       clearTried: false,
+      failed: '',
       listed: false,
       escArm: '',
     });
@@ -53191,7 +53278,8 @@ function pageSaveContext(page) {
 // newest, D4 and D5); pressing the current word takes it back instead (pressPageVerdict). It runs on its press's
 // context (pageSaveContext): leaving the document while it runs does not drop it - it completes, and its undo is
 // offered on the status line. Saved: '#42 저장됨 [되돌리기]' on the line for NOTICE_MS. An answer lost on the network -
-// or a 5xx, which a server may send after writing - is checked by its key before anything is said. A refusal or a
+// or a 5xx, which a server may send after writing - is checked by its key before anything is said; an answer that does
+// not come within the wait of the composer's same request (API_WAIT.PICK, API_WAIT.SAVE) is lost. A refusal or a
 // failure is said on the status line, result first ('판정 저장 실패 · <까닭> — <대상>'), and under the pressed line.
 // While it is out the line says what it saves ('보류 저장 중…') and presses wait in NEXT_PRESS; the last of them is
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
@@ -53215,12 +53303,13 @@ async function savePageVerdict(
     sameLogin = () => META?.me.login === context.login,
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
-  const fail = (text) => {
-    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
+  const fail = (text, notice) => {
+    if (here())
+      LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notices: notice ? [notice] : [] });
   };
   // Said on the status line with what it was for, result first, and under the pressed line.
   const failed = (why) => {
-    lineNote(
+    const notice = lineNote(
       translateTemplate('판정 저장 실패 · {why} — {target}', { why, target: context.target }),
       NOTICE_KIND.ERR,
       null,
@@ -53229,7 +53318,7 @@ async function savePageVerdict(
         literal: true,
       },
     );
-    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
+    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why, notice);
   };
   const samePress = (next) =>
     next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
@@ -53275,7 +53364,8 @@ async function savePageVerdict(
   };
   let saved = false,
     hasServerList = false,
-    got = 0;
+    got = 0,
+    listed = 0; // the verdict the list shows for a save whose answer was lost (showsSavedVerdict)
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
   // so Enter there opens it - on the pressed word Enter would take the verdict back - unless the person put the focus
@@ -53335,6 +53425,7 @@ async function savePageVerdict(
         },
         what: '판정 저장',
         silent: true,
+        wait: API_WAIT.PICK,
       })
     ).data;
     if (!sameLogin()) return;
@@ -53345,10 +53436,13 @@ async function savePageVerdict(
     }
     const body = pageVerdictBody(answer, context.kind);
     if (!body) {
-      lineNote('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다', NOTICE_KIND.WARN, null, {
-        source: 'page-verdict',
-      });
-      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'));
+      const notice = lineNote(
+        '이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다',
+        NOTICE_KIND.WARN,
+        null,
+        { source: 'page-verdict' },
+      );
+      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'), notice);
       return;
     }
     Object.assign(body, {
@@ -53376,7 +53470,12 @@ async function savePageVerdict(
       }
       let data;
       try {
-        const sent = await api('POST /api/pin', { body: { ...body, idem }, what: '판정 저장', silent: true });
+        const sent = await api('POST /api/pin', {
+          body: { ...body, idem },
+          what: '판정 저장',
+          silent: true,
+          wait: API_WAIT.SAVE,
+        });
         if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
         data = sent.data;
       } catch (error) {
@@ -53443,8 +53542,12 @@ async function savePageVerdict(
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!saved && sameLogin())
+    const x = isApiError(error) ? error : null,
+      unanswered = !x || !x.status || x.status >= 500;
+    // The list may have shown the verdict while the answer was still waited for: nothing failed.
+    const current = currentVerdictOn(context.doc, page);
+    if (!saved && unanswered && attempt && current && showsSavedVerdict(attempt, current)) listed = current.id;
+    if (!saved && !listed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);
@@ -53453,17 +53556,21 @@ async function savePageVerdict(
     KEY_SAVE_OUT.delete(slot);
     if (saved) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
-    // (the list still being read), else, the save failed, its text kept as the page's draft.
+    // (the list still being read) or the list shows the verdict, else, the save failed, its text kept as the page's
+    // draft.
+    const verdictId = saved ? got : listed;
     const waitingPopover =
       here() &&
       REASON_SESSION &&
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId, openBefore);
-    else if (!saved && here()) keepUnboundReason(page);
+    if (waitingPopover && verdictId) followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
+    const kept = !verdictId && here() ? keepUnboundReason(page) : null;
     // one moved away from meanwhile: written on this verdict wherever the person is now
-    settleDetachedReason(slot, saved ? got : 0, key);
+    const left = settleDetachedReason(slot, verdictId, key);
+    // What they said of the failure goes with it (endSaveError).
+    if (here()) for (const notice of [kept, left]) if (notice) LINE_SAVE_ERROR.get(page)?.notices.push(notice);
     drawPageVerdicts();
     if (sameLogin() && currentVisit(visit) && byKeyboard && !away) {
       const reasonOpen = findMaybe(
@@ -57760,6 +57867,10 @@ setNoticeFocus({
   pageLinesOn: () => !!pageVerdictsOn(),
   readingLinePage: () => READING_LINE_PAGE,
   focusLine,
+  focusCard(id) {
+    focusCard(id);
+    return !!document.activeElement?.closest('#list .pin.card[data-id="' + id + '"]');
+  },
   isReasonField,
 });
 setNoticeComposer({ saveButtonLabel, drawSaveFailure });
@@ -58510,13 +58621,9 @@ document.addEventListener('click', (event) => {
     case 'close':
       if (id !== null) closePin(id);
       break;
-    case 'drop': {
-      if (id === null) break;
-      const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      withdrawPin(id, false);
-      if (neighbour !== null) focusCard(neighbour);
+    case 'drop':
+      if (id !== null) withdrawPin(id, false);
       break;
-    } // by keyboard the focus goes to the card beside
     case 'restore':
       trashRestore(id);
       break;
@@ -58817,13 +58924,14 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (
-    event.key === 'Enter' &&
+    (event.key === 'Enter' || event.key === ' ') &&
     target &&
     target.dataset &&
     target.dataset.copy !== undefined &&
     !inField &&
     !(target instanceof HTMLButtonElement)
   ) {
+    event.preventDefault();
     copyText(target.dataset.copy, target);
     return;
   }

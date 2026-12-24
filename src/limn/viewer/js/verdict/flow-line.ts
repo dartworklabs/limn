@@ -1,5 +1,7 @@
 // Draw page verdict lines and track the line that follows the reading page.
+import { verdictOf } from '../app/rules-pins.ts';
 import { VERDICT_PLACE } from '../app/rules-tables.ts';
+import { isMe } from '../app/state-people.ts';
 import { META, PINS, REVIEW_ALL, DONE, COARSE_POINTER_QUERY, currentVisit } from '../app/state.ts';
 import { pageVerdictsOn } from '../documents/state.ts';
 import { glideInto, arrivalWatch, scrollTopFor } from '../layout/flow-scroll.ts';
@@ -8,6 +10,7 @@ import { PINS_APPLIED_SEQ, serverPinsCurrent } from '../pins/flow-list.ts';
 import { findMaybe, focusedElement, findClosest, $$, findAll, searchToPage, $, typingNow } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { setHtml } from '../platform/markup.ts';
+import { endNotice } from '../platform/notices.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import {
   keepLostDrafts,
@@ -18,7 +21,8 @@ import {
 } from './flow-reason.ts';
 import { ARMED_VERDICT, armStillHolds, disarmVerdict, refocusVerdictButton } from './flow-words.ts';
 import { syncTypingFold } from './input-typing-fold.ts';
-import { READING_LINE_PAGE, setReadingLinePages, KEYED_PAGE, PAGE_SAVE_KEYS } from './state-lines.ts';
+import type { PageSaveKey } from './state-lines.ts';
+import { KEYED_PAGE, LINE_SAVE_ERROR, PAGE_SAVE_KEYS, READING_LINE_PAGE, setReadingLinePages } from './state-lines.ts';
 import { forgetRestoredPins, isReasonOpenOn, REASON_SESSION, setReasonSeen, setKeyGuard } from './state-reason.ts';
 import { FAR_OBSERVER, FAR_HEIGHT, watchFarLines } from './view-far-lines.ts';
 import {
@@ -170,6 +174,31 @@ function watchLineChips(line: HTMLElement) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
+/**
+ * Whether the server's list shows what a save without an answer was for: `current`, its line's verdict now, is this
+ * person's, of that word, and newer than what the line had when it was sent. It is not offered for an undo as that
+ * save's own - another window's press looks the same -, but the page has the verdict that was pressed.
+ */
+function showsSavedVerdict(press: PageSaveKey, current: Pin | null | undefined): boolean {
+  return (
+    serverPinsCurrent() &&
+    !!current &&
+    current.id > press.previousId &&
+    verdictOf(current) === press.key &&
+    isMe(current.author)
+  );
+}
+
+/**
+ * Page `page`'s failed save is on its line after all (showsSavedVerdict): the failure goes, from the line and from the
+ * status line. Beside the saved verdict it asked for another press, and that press takes the verdict back.
+ */
+function endSaveError(page: number) {
+  const failure = LINE_SAVE_ERROR.get(page);
+  LINE_SAVE_ERROR.delete(page);
+  failure?.notices.forEach((notice) => endNotice(notice, true));
+}
+
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
@@ -200,6 +229,7 @@ function drawPageVerdicts() {
     keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
+      if (showsSavedVerdict(press, map.get(page)?.[0])) endSaveError(page);
       if (
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
@@ -456,6 +486,7 @@ export {
   isInAreaView,
   isShownOnLine,
   jumpToPageLine,
+  showsSavedVerdict,
   stickReadingLine,
   watchLineChips,
 };

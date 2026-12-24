@@ -8012,6 +8012,8 @@ DRAFTS = """()=>{const o={}; for(let i=0;i<sessionStorage.length;i++){const k=se
 # said that a verdict was taken back elsewhere.
 REASON_OPEN = '#doc .pv[data-page="%d"] [data-act="pv-reason-open"]'
 TAKEN_BACK = "()=>LINE.some(n=>n.title.includes('다른 곳에서 거둬졌습니다'))"
+# The messages on the status line, shown or behind another, that say a verdict's save failed.
+FAILED_SAVES = "()=>LINE.map(n=>n.title).filter(t=>t.startsWith('판정 저장 실패'))"
 KEY_MARKS = "n=>document.querySelectorAll('#doc .pv[data-page=\"'+n+'\"] button[data-kn]').length"
 
 
@@ -9202,6 +9204,41 @@ class RapidPresses(VerdictBase):
         settle(page)
         self.assertEqual([p["verdict"] for p in self.pins().values()], ["채택"])
 
+    def test_a_save_whose_answer_never_comes_is_given_up_and_pressed_again_saves_once(self):
+        """채택, and the server never answers - the question where the page is, or the save itself. After the wait of the
+        composer's same requests the line stops saying '채택 저장 중…', says '판정 저장 실패 — 서버에 닿지 않습니다' and takes
+        the next press; it held every press for as long as the browser kept the connection. 채택 pressed again is saved,
+        as one pin."""
+        for asked in ("held_pick", "held"):
+            with self.subTest(unanswered=asked):
+                page = self.on("fig", clock=clock_now())
+                setattr(self, asked, [])
+                page.locator(WORD % (1, "채택")).click()
+                until(page, "SAVING_LINES.size===1")
+                for _ in range(200):
+                    if getattr(self, asked):
+                        break
+                    page.wait_for_timeout(20)
+                self.assertEqual(len(getattr(self, asked)), 1)
+                # the save, then the question whether it landed (lookupPinSave), are each given up
+                page.clock.run_for(page.evaluate("API_WAIT.SAVE") + 100)
+                page.wait_for_timeout(200)
+                page.clock.run_for(page.evaluate("API_WAIT.READ") + 100)
+                until(page, "SAVING_LINES.size===0")
+                self.assertEqual(
+                    page.locator('#doc .pv[data-page="1"] .pv-err').inner_text(),
+                    "판정 저장 실패 — 서버에 닿지 않습니다",
+                )
+                setattr(self, asked, None)
+                page.locator(WORD % (1, "채택")).click()
+                until(page, "SAVING_LINES.size===0&&OPEN_ALL.length===1")
+                self.assertEqual(page.evaluate(PRESSED, 1), ["true", "false", "false"])
+                ((pid, pin),) = self.pins().items()
+                self.assertEqual(pin["verdict"], "채택")
+                page.context.close()
+                self.call("POST", "/api/pins/%d/drop" % pid, {})
+                self.call("POST", "/api/pins/%d/purge" % pid, {})
+
     def test_another_last_press_is_saved_after_the_save(self):
         """채택, then 보류 while it is held: the line shows 보류 pressed (the next intent); released, 보류 is saved after
         채택 and is the current verdict."""
@@ -9312,6 +9349,152 @@ class ReasonEdit(VerdictBase):
         settle(page)
         self.assertIsNone(page.evaluate(POP, 1))
         self.assertEqual(self.pins()[pid]["note"], "남길 이유")
+
+
+# Collects in window.__said, from now on, what each live region says that contains the text w, by the region's id or first
+# class: once per text a region holds, however often it is drawn with it.
+SAID_WITH = """w=>{const said=window.__said=[], had=new Map();
+  const look=()=>document.querySelectorAll('[aria-live]:not([aria-live=off]),[role=status],[role=alert]').forEach(r=>{
+    const who=r.id||r.classList[0], text=r.textContent.replace(/\\s+/g,' ').trim(), was=had.get(who);
+    if(!text.includes(w)) {had.delete(who); return;}
+    if(was!==text) {had.set(who,text); said.push(who);}});
+  new MutationObserver(look).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});}"""
+# What page n's popover says of its text, and whether a person sees it: the element at the middle of its first letters.
+STATE_SEEN = """n=>{const e=document.querySelector('#doc .pv[data-page="'+n+'"] .pv-pop-st'); if(!e) return null;
+  const r=document.createRange(); r.selectNodeContents(e); const b=r.getClientRects()[0]; if(!b) return {text:e.textContent, seen:false};
+  const at=document.elementFromPoint(b.left+Math.min(6,b.width/2),b.top+b.height/2);
+  return {text:e.textContent, seen:!!at&&e.contains(at), inside:e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().right<=innerWidth};}"""
+
+
+class ReasonNotSaved(VerdictBase):
+    """A reason that could not be saved says so where it was written. While the field has the focus a phone hides the status
+    line, and the popover read '저장 안 됨' as it had before the press: the press seemed to have done nothing, or to have
+    saved."""
+
+    SCREENS = {"desktop": {}, "phone": LineBelongsToItsPage.SCREENS["phone"]}
+
+    def setUp(self):
+        super().setUp()
+        self.refuse_edit = 0  # how many POST /api/pins/N/edit to answer 400
+        self.hold_edits = False  # whether those are left unanswered (held_edits)
+        self.held_edits: list = []
+
+    def route(self, route):
+        """An edit of a pin may be refused (refuse_edit) or never answered (hold_edits)."""
+        request = route.request
+        if request.method == "POST" and urlparse(request.url).path.endswith("/edit"):
+            if self.refuse_edit:
+                self.refuse_edit -= 1
+                return route.fulfill(
+                    status=400, headers={"content-type": "application/json"}, body='{"error": "안 됩니다"}'
+                )
+            if self.hold_edits:
+                self.held_edits.append(route)
+                return None
+        return super().route(route)
+
+    def save(self, page, name):
+        """Press the popover's [저장] on screen `name`."""
+        button = page.locator('#doc .pv[data-page="1"] [data-act="pv-reason-save"]')
+        button.tap() if name == "phone" else button.click()
+
+    def typed_on(self, name, text, **device):
+        """The figure on screen `name`, 채택 saved on page 1 and text typed as its reason; the page and the pin's id."""
+        page = self.on("fig", **self.SCREENS[name], **device)
+        pid = self.press_page(page, 1, "채택")
+        open_reason(page, 1, tap=name == "phone")
+        page.keyboard.type(text)
+        return page, pid
+
+    def test_a_refused_reason_says_why_in_the_popover_until_it_is_saved(self):
+        """[저장] refused twice: each time the popover shows '저장 실패 · 안 됩니다' (in English 'Not saved · …') in place of
+        '저장 안 됨', whole and on top, still there while the text is corrected, and one live region reads the refusal out.
+        The next [저장] goes through: the popover closes with the reason saved, and opened again it says '저장됨'."""
+        for name in self.SCREENS:
+            for lang, failed, saved in (("ko", "저장 실패 · ", "저장됨"), ("en", "Not saved · ", "Saved")):
+                with self.subTest(screen=name, lang=lang):
+                    page, pid = self.typed_on(name, "거절될 이유", lang=lang)
+                    page.evaluate(SAID_WITH, "안 됩니다")
+                    self.refuse_edit = 2
+                    for more in (" 하나", " 둘"):
+                        self.save(page, name)
+                        page.wait_for_function("REASON_SESSION&&!REASON_SESSION.writing&&!REASON_WRITES.size")
+                        settle(page)
+                        want = {"text": failed + "안 됩니다", "seen": True, "inside": True}
+                        self.assertEqual(page.evaluate(STATE_SEEN, 1), want)
+                        self.assertEqual(page.evaluate("__said"), ["sr-alert"])
+                        page.keyboard.type(more)
+                        self.assertEqual(page.evaluate(STATE_SEEN, 1), want)
+                        page.evaluate("()=>{__said.length=0}")
+                    self.save(page, name)
+                    page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id&&p.note)", arg=pid)
+                    settle(page)
+                    self.assertEqual(self.pins()[pid]["note"], "거절될 이유 하나 둘")
+                    self.assertIsNone(page.evaluate(STATE_SEEN, 1))
+                    open_reason(page, 1, tap=name == "phone")
+                    self.assertEqual(page.evaluate(POP, 1)["state"], saved)
+                    self.call("POST", "/api/pins/%d/drop" % pid, {})
+                    page.context.close()
+
+    def test_a_refused_clear_says_why_in_the_popover(self):
+        """[지우기] of a saved reason refused: the popover, which said '저장됨' again, shows '지우기 실패 · 안 됩니다'; pressed
+        again it clears the note and closes."""
+        for name in self.SCREENS:
+            with self.subTest(screen=name):
+                page, pid = self.typed_on(name, "지울 이유")
+                self.save(page, name)
+                page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id&&p.note)", arg=pid)
+                settle(page)
+                open_reason(page, 1, tap=name == "phone")
+                page.evaluate(SAID_WITH, "안 됩니다")
+                self.refuse_edit = 1
+                clear = page.locator('#doc .pv[data-page="1"] [data-act="pv-reason-clear"]')
+                clear.click()
+                page.wait_for_function("REASON_SESSION&&!REASON_SESSION.writing")
+                settle(page)
+                want = {"text": "지우기 실패 · 안 됩니다", "seen": True, "inside": True}
+                self.assertEqual(page.evaluate(STATE_SEEN, 1), want)
+                self.assertEqual(page.evaluate("__said"), ["sr-alert"])
+                clear.click()
+                page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id&&!p.note)", arg=pid)
+                settle(page)
+                self.assertIsNone(page.evaluate(STATE_SEEN, 1))
+                self.call("POST", "/api/pins/%d/drop" % pid, {})
+                page.context.close()
+
+    def test_a_reason_whose_answer_never_comes_is_given_up_and_saved_again_once(self):
+        """[저장], and the server takes the edit and never answers. After the wait of any other save (API_WAIT.SAVE) the
+        popover stops saying '저장 중…' and says '저장 실패 · 서버에 닿지 않습니다', the field open again with the text and
+        the focus; it said '저장 중…' for as long as the browser kept the connection. Pressed again it is saved, once -
+        also when the first edit has landed after all."""
+        for landed in (False, True):
+            with self.subTest(landed=landed):
+                self.hold_edits, self.held_edits = True, []
+                page, pid = self.typed_on("desktop", "답 없는 이유", clock=clock_now())
+                self.save(page, "desktop")
+                until(page, "REASON_SESSION&&!!REASON_SESSION.writing")
+                waited = 0
+                while not self.held_edits and waited < 200:
+                    page.wait_for_timeout(20)
+                    waited += 1
+                self.assertEqual(page.evaluate(STATE_SEEN, 1)["text"], "저장 중…")
+                page.clock.run_for(page.evaluate("API_WAIT.SAVE") + 100)
+                until(page, "REASON_SESSION&&!REASON_SESSION.writing")
+                self.assertEqual(
+                    page.evaluate(STATE_SEEN, 1),
+                    {"text": "저장 실패 · 서버에 닿지 않습니다", "seen": True, "inside": True},
+                )
+                got = page.evaluate(POP, 1)
+                self.assertEqual((got["value"], got["focused"]), ("답 없는 이유", True))
+                self.hold_edits = False
+                if landed:
+                    (held,) = self.held_edits
+                    self.forward(_Swallowed(held))
+                self.save(page, "desktop")
+                until(page, "REASON_SESSION===null")
+                self.assertEqual(self.pins()[pid]["note"], "답 없는 이유")
+                self.call("POST", "/api/pins/%d/drop" % pid, {})
+                page.context.close()
 
 
 class ReasonPopover(VerdictBase):
@@ -9448,6 +9631,26 @@ class ReviewRound(VerdictBase):
         page.wait_for_selector('#doc .pv[data-page="1"] .pv-pop-cf')
         settle(page)
         self.assertEqual(self.pins()[pid]["note"], "밥의 새 메모")
+
+    def test_the_focus_goes_to_the_draft_not_to_the_saved_reason_beside_it(self):
+        """채택 with a saved reason, 보류 over it, and its reason half typed. [접기] folds it, or 보류 is taken back elsewhere
+        and the text waits on the page: the line shows 채택's saved reason and '초안 있음', and the focus is on '초안 있음',
+        which the message names - it went to the saved reason, the first on the line."""
+        page = self.on("fig")
+        self.saved(page, "저장한 이유")
+        two = self.press_page(page, 1, "보류")
+        open_reason(page, 1)
+        page.keyboard.type("쓰던 이유")
+        self.call("POST", "/api/pins/%d/drop" % two, {})
+        self.reload(page)
+        self.assertEqual(page.locator('#doc .pv[data-page="1"] button.pv-note').count(), 1)
+        self.assertEqual(page.evaluate("document.activeElement.textContent.trim()"), "초안 있음")
+        page.keyboard.press("Enter")
+        until(page, "REASON_SESSION!==null")
+        self.assertEqual(page.evaluate(POP, 1)["value"], "쓰던 이유")
+        page.locator('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]').click()
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.textContent.trim()"), "초안 있음")
 
     def test_a_failed_clear_keeps_the_popover_and_its_draft(self):
         """The saved reason opened and edited, then [지우기] lost on the network: the note is unchanged, the popover is
@@ -9607,6 +9810,125 @@ class PageVerdictRetry(VerdictBase):
         (saved,) = pins.keys() - before
         self.assertEqual(pins[saved]["verdict"], "채택")
         return saved
+
+    def test_a_save_that_landed_is_no_failure_once_the_list_shows_it(self):
+        """채택 is saved, but its answer and the lookup's are lost, and the pin list shows it - read after the failure was
+        said, or while the save was still waited for. The line reads '판정 #1 채택' with no '판정 저장 실패' beside it, nor on
+        the status line: believed, it had the word pressed once more, which took the saved verdict back."""
+        for listed in ("after", "before"):
+            with self.subTest(list=listed):
+                page = self.on("fig")
+                if listed == "after":
+                    saved = self.lose_answers(page)
+                else:
+                    page.evaluate(NO_POLL)
+                    self.held = []
+                    page.locator(WORD % (1, "채택")).click()
+                    (save,) = self.take_held(page)
+                    self.forward(_Swallowed(save))
+                    (saved,) = self.pins()
+                self.assertTrue(page.evaluate("loadPins()"))
+                if listed == "before":
+                    self.held = []
+                    save.abort()
+                    (lookup,) = self.take_held(page)
+                    lookup.abort()
+                    until(page, "SAVING_LINES.size===0")
+                settle(page)
+                line = page.inner_text('#doc .pv[data-page="1"]')
+                self.assertIn("판정 #%d 채택" % saved, line)
+                self.assertNotIn("저장 실패", line)
+                self.assertNotIn("저장 실패", page.inner_text("#status"))
+                self.assertEqual(page.evaluate(PRESSED, 1), ["true", "false", "false"])
+                page.context.close()
+                self.call("POST", "/api/pins/%d/drop" % saved, {})
+                self.call("POST", "/api/pins/%d/purge" % saved, {})
+
+    def type_for_a_save(self, page):
+        """1 on page 1 with its save held, Enter, '이유' typed; the server saves the pin and its answer is still out.
+        The held request and the saved pin's number."""
+        page.evaluate(NO_POLL)
+        self.held = []
+        page.keyboard.press("1")
+        page.wait_for_function("SAVING_LINES.size===1")
+        page.keyboard.press("Enter")
+        page.keyboard.type("이유")
+        (save,) = self.take_held(page)
+        self.forward(_Swallowed(save))
+        (saved,) = self.pins()
+        return save, saved
+
+    def lose_save(self, page, save):
+        """The held save's answer, and the lookup's by its key, are lost on the network."""
+        self.held = []
+        save.abort()
+        (lookup,) = self.take_held(page)
+        lookup.abort()
+        until(page, "SAVING_LINES.size===0")
+        settle(page)
+
+    def assert_reason_saved(self, page, saved):
+        """No failed save is said, on the status line or page 1's, and pin `saved` is the one verdict, with '이유'."""
+        page.wait_for_function("OPEN_ALL.some(p=>p.note==='이유')", timeout=10000)
+        self.assertEqual({pid: (p["verdict"], p["note"]) for pid, p in self.pins().items()}, {saved: ("채택", "이유")})
+        self.assertEqual(page.evaluate(FAILED_SAVES), [])
+        self.assertNotIn("저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+
+    def test_a_popover_waiting_for_a_save_that_landed_is_that_verdicts(self):
+        """The list shows 채택 while its reason is typed and its save waited for; then the answer and the lookup's are lost.
+        Nothing failed: the popover stays with its text and the focus, for that verdict, and Enter writes the reason."""
+        page = self.on("fig")
+        save, saved = self.type_for_a_save(page)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.lose_save(page, save)
+        self.assertEqual(page.evaluate(FAILED_SAVES), [])
+        pop = page.evaluate(POP, 1)
+        self.assertEqual((pop["value"], pop["focused"]), ("이유", True))
+        self.assertIn("#%d" % saved, pop["to"])
+        page.keyboard.press("Enter")
+        self.assert_reason_saved(page, saved)
+
+    def test_a_reason_moved_on_from_is_written_on_the_verdict_that_landed(self):
+        """As above, but the person has gone on to page 2 before the answers are lost: '이유' is written on the verdict the
+        list shows, as it is when the save answers."""
+        page = self.on("fig")
+        save, saved = self.type_for_a_save(page)
+        page.evaluate(SCROLL, [2, "top"])
+        page.wait_for_function("()=>!REASON_SESSION&&!document.querySelector('#doc .pv-pop')")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.lose_save(page, save)
+        self.assert_reason_saved(page, saved)
+
+    def test_a_failure_said_with_its_reason_goes_once_the_list_shows_the_verdict(self):
+        """The answers are lost before the list is read: the save is said to have failed and '이유' is the page's draft.
+        The list then shows 채택: neither message stays, and the draft opens on that verdict."""
+        page = self.on("fig")
+        save, saved = self.type_for_a_save(page)
+        self.lose_save(page, save)
+        self.assertEqual(len(page.evaluate(FAILED_SAVES)), 2)
+        self.assertTrue(page.evaluate("loadPins()"))
+        settle(page)
+        self.assertEqual(page.evaluate(FAILED_SAVES), [])
+        page.locator(REASON_OPEN % 1).click()
+        self.assertEqual(page.evaluate(POP, 1)["value"], "이유")
+        page.keyboard.press("Enter")
+        self.assert_reason_saved(page, saved)
+
+    def test_another_persons_verdict_does_not_end_a_failure(self):
+        """채택 is lost before the server sees it, and Bob's 채택 on the page comes with the list: the person's own was not
+        saved, and the line and the status line still say so."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        page.route("**/api/pin", lambda route: route.abort(), times=2)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        other = verdict_as(self, BOB, 1, "채택")
+        self.assertTrue(page.evaluate("loadPins()"))
+        settle(page)
+        line = page.inner_text('#doc .pv[data-page="1"]')
+        self.assertIn("판정 #%d 채택" % other, line)
+        self.assertIn("판정 저장 실패", line)
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
 
     def unanswered_change(self):
         """The page still shows the older hold after an accept reaches the server but neither answer arrives."""
@@ -11427,6 +11749,7 @@ class RcRound4(VerdictBase):
         page.keyboard.press("1")
         until(page, "OPEN_ALL.length===1")
         settle(page)
+        wait_out_double_press(page)
         page.keyboard.press("1")
         until(page, "OPEN_ALL.length===0")
         settle(page)

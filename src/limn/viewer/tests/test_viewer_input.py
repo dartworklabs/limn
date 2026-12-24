@@ -8522,6 +8522,24 @@ class UpdateSettings(ViewerBase):
         self.assertIn("save", page.inner_text("#update-message").lower())
         page.evaluate("setComposeSaving(false)")
 
+    def test_the_time_of_a_check_is_written_the_same_way_in_every_browser_language(self):
+        """An up-to-date answer names the time as `HH:MM` in the screen's language, not in the browser's: a Korean
+        browser put "오후" into the English screen and an English one "PM" into the Korean screen."""
+        for lang, locale, words in (
+            ("en", "ko-KR", r"^Up to date\. Checked at \d\d:\d\d\.$"),
+            ("ko", "en-US", r"^최신 버전입니다\. \d\d:\d\d 확인$"),
+        ):
+            with self.subTest(lang=lang, locale=locale):
+                page = self.view({**DESK, "locale": locale}, lang=lang)
+                page.route(
+                    "**/api/update/check",
+                    lambda r: r.fulfill(json=dict(status="current", current="1.0.0", latest="1.0.0")),
+                )
+                page.click("#btn-settings")
+                page.click("#update-check")
+                page.wait_for_function("/\\d:\\d\\d/.test(document.querySelector('#update-message').textContent)")
+                self.assertRegex(page.inner_text("#update-message"), words)
+
     def test_keyboard_and_mismatched_running_version_never_claim_success(self):
         page = self.view(DESK)
         ticket = "f" * 32

@@ -22,7 +22,7 @@ function htmlPlaceholder(token: MarkdownToken, context: RenderContext): HTMLElem
         .find((line) => line.trim()) || '';
   const label = countedElement('span', context);
   label.className = 'md-html-l';
-  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count });
+  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count, n: count });
   let head = '';
   let taken = 0;
   for (const character of first.trim()) {

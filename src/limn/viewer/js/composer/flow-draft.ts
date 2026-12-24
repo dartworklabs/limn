@@ -164,9 +164,10 @@ function restoredDraftOwns(snapshot: ReturnType<typeof savedDraftSnapshot>) {
   const record = draftRecord();
   return !!record && JSON.stringify(record) === snapshot.value && readDraft(snapshot.key) === snapshot.value;
 }
-// A successful save may discard its parked draft only while that record is unchanged and its document is away.
+// A successful save discards its stored draft, only while that record is unchanged. One that is the composer's own again
+// (DRAFT.key) is left to it; one put away belongs to nobody, also while its document waits for the next one to open.
 function clearSavedDraft(snapshot: ReturnType<typeof savedDraftSnapshot>) {
-  if (!snapshot || !snapshot.value || DOC === snapshot.doc) return;
+  if (!snapshot || !snapshot.value || DRAFT.key === snapshot.key) return;
   if (readDraft(snapshot.key) === snapshot.value) removeDraft(snapshot.key);
 }
 // Open the current document's stored record and track subsequent edits under its key.
@@ -205,11 +206,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) syncDraft();
 });
 // Leaving the page (a reload, another language, closing the tab) with a draft only this page has asks first, in the
-// browser's own words, as a judgment's reason does (verdict/input-reason.ts). A discarded one, waiting for its undo to
-// end, is not asked about.
+// browser's own words, as a judgment's reason does (verdict/input-reason.ts). The storage is tried once more before:
+// it may have room by now. A discarded draft, waiting for its undo to end, is not asked about.
 window.addEventListener('beforeunload', (event) => {
   syncDraft();
-  if (![...UNSTORED.keys()].some((key) => !DRAFT.holds.has(key))) return;
+  const kept = [...UNSTORED].filter(([key]) => !DRAFT.holds.has(key));
+  for (const [key, value] of kept) writeDraft(key, value);
+  if (!kept.some(([key]) => UNSTORED.has(key))) return;
   event.preventDefault();
   event.returnValue = '';
 });
