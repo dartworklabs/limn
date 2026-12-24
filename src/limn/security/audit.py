@@ -79,17 +79,21 @@ def audit_entry(
 def append_audit(state: Path, entry: Mapping[str, Any]) -> bool:
     """Appends entry as one line to <state>/audit.jsonl under the cross-process lock (.audit.lock), then fsyncs.
 
-    The file is opened O_APPEND, so earlier bytes are never rewritten - not even a line that does not parse - and it
-    is created, or narrowed if it already exists, with mode 0600. It is never opened through a symlink. The action it
-    records has already happened when this runs, so a failure only warns on stderr and returns False; callers do not
-    undo or fail the action. Returns True once the line is on disk."""
+    The file is opened O_APPEND, so earlier bytes are never rewritten - not even a line that does not parse. After a
+    line left without its end (a full disk, a power cut) the entry starts on a line of its own. The file is created, or
+    narrowed if it already exists, with mode 0600. It is never opened through a symlink. The action it records has
+    already happened when this runs, so a failure only warns on stderr and returns False; callers do not undo or fail
+    the action. Returns True once the line is on disk."""
     line = memoryview((json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8"))
     path = Path(state) / AUDIT_FILE
     try:
         with store_lock(state, "audit"):
-            fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            fd = os.open(str(path), os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             try:
                 os.fchmod(fd, 0o600)
+                size = os.fstat(fd).st_size
+                if size and os.pread(fd, 1, size - 1) != b"\n":
+                    line = memoryview(b"\n" + line)
                 while line:
                     line = line[os.write(fd, line) :]
                 os.fsync(fd)

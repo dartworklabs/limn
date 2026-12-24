@@ -50,8 +50,47 @@ class ModuleBoundary(unittest.TestCase):
         self.assertFalse(names & {"C", "now_str", "who", "LOCAL_ACTOR", "PIN_LOCK"})
 
 
+# A process whose files may not grow past argv[2] bytes (what a full disk looks like: a short write, then an error)
+# appends one entry with details {"n": 2} to the state folder argv[1].
+FULL_DISK_APPEND = """
+import resource, sys
+from pathlib import Path
+from limn.security import audit
+resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[2]), resource.RLIM_INFINITY))
+entry = audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 2}, 2.0)
+sys.exit(0 if audit.append_audit(Path(sys.argv[1]), entry) else 3)
+"""
+
+
 class Append(unittest.TestCase):
     """append_audit(state, entry) with no server loaded."""
+
+    def test_an_entry_cut_short_does_not_take_the_next_one_with_it(self):
+        """A disk that fills in the middle of an entry leaves part of a line. That part stays - earlier bytes are never
+        rewritten - and the next entry starts on a line of its own, so it can be read."""
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            log = state / audit.AUDIT_FILE
+            first = audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 1}, 1.0)
+            last = audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 3}, 3.0)
+            self.assertTrue(audit.append_audit(state, first))
+            whole = log.stat().st_size
+            r = subprocess.run(
+                [sys.executable, "-c", FULL_DISK_APPEND, tmp, str(whole + 20)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=dict(os.environ, PYTHONPATH=str(SRC)),
+                check=False,
+            )
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("failed to write", r.stderr)
+            torn = log.read_bytes()
+            self.assertEqual(len(torn), whole + 20)
+            self.assertTrue(audit.append_audit(state, last))
+            self.assertTrue(log.read_bytes().startswith(torn))
+            lines = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual((json.loads(lines[0]), json.loads(lines[-1])), (first, last))
 
     def test_appends_one_line_per_entry_in_order(self):
         """Two entries are two lines, in the order written, each the entry's JSON."""
