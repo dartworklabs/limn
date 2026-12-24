@@ -1,7 +1,8 @@
-"""A copy of a Word document in which the text of every paragraph has a colour of its own, made from its number.
+"""The two copies of a Word document that LibreOffice prints: the one people see and the marked one.
 
-A colour changes neither a line nor a page, so the copy prints as the document does, and the colour of each printed
-piece says which paragraph it came from (limn.builds.office_parse.coloured_pieces). Nobody sees the copy.
+In the marked copy the text of every paragraph has a colour of its own, made from its number. A colour changes neither a
+line nor a page, so it prints as the other copy does, and the colour of each printed piece says which paragraph it came
+from (limn.builds.office_parse.coloured_pieces). Nobody sees the marked copy.
 """
 
 import re
@@ -10,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import TypeAlias
 
 from limn.platform.docx_colours import NO_PARAGRAPH, colour_of
-from limn.platform.docx_text import WORD, margin_parts, read_margin, read_parts
+from limn.platform.docx_text import WORD, body_parts, margin_parts, read_margin, read_parts
 from limn.platform.paragraph_parts import Meter
 from limn.platform.xml_paragraphs import Run, XmlParagraph
 from limn.platform.zip_parts import Package, past, walk
@@ -23,7 +24,6 @@ Change: TypeAlias = tuple[int, int, bytes]  # the bytes from start to end of the
 _WRAPPERS = ("ins", "moveTo", "hyperlink")
 _CONTROL = ("sdt", "sdtContent")
 _SETTINGS = ("sdtPr", "sdtEndPr")  # what a content control says of itself, which has no meaning outside of one
-_GOING = (*_WRAPPERS, *_CONTROL, *_SETTINGS)
 # The name of the field that makes a link, where a field's instruction starts. Under a name LibreOffice does not know,
 # the field prints the text Word left in it. A prefix holds no `<`: one that could take it would read a row of them, which
 # a comment may hold, to its end from every one.
@@ -31,6 +31,19 @@ _LINK_FIELD = re.compile(
     rb"""(?:<(?:[^\s/<>:]+:)?instrText(?:\s[^<>]*)?>|<(?:[^\s/<>:]+:)?fldSimple\s(?:[^<>]*\s)?(?:[^\s=<>:]+:)?instr\s*=\s*["'])"""
     rb"""\s*(?P<name>(?i:HYPERLINK))\b"""
 )
+
+
+def shown_copy(raw: bytes) -> bytes:
+    """The copy people see: a .docx file's bytes with its content controls as ordinary text. LibreOffice 7.3 prints the
+    instruction of a field in a control before the field's text, `PAGE \\* MERGEFORMAT30` for the page number of a
+    footer. Raises Unreadable for a file whose parts cannot be read."""
+    package = Package(raw, Meter())
+    changed: dict[str, bytes] = {}
+    for name in (*body_parts(package), *margin_parts(package)):
+        part = package.read(name)
+        if b"sdt" in part and (changes := _unwrapped(part, ())):
+            changed[name] = _rewritten(part, changes)
+    return package.rewritten(changed) if changed else raw
 
 
 def marked_copy(raw: bytes) -> bytes:
@@ -61,16 +74,18 @@ class _Control:
 
 
 class _Wrappers:
-    """Collects from a walk the changes that make tracked insertions, links and content controls ordinary text.
+    """Collects from a walk the changes that make content controls, and the wrappers it is given, ordinary text.
 
     A control bound to a value the file keeps elsewhere (`dataBinding`), such as the document's title, stays a control:
     LibreOffice prints that value in it, which can take more or fewer lines than the text that stands there, and would
     put every line behind it at another place than on the page people see."""
 
-    def __init__(self, part: bytes) -> None:
-        """Begin the walk of part."""
+    def __init__(self, part: bytes, wrappers: tuple[str, ...]) -> None:
+        """Begin the walk of part. wrappers are the names of the other elements whose tags go."""
         self.changes: list[Change] = []
         self._part: bytes = part
+        self._wrappers: tuple[str, ...] = wrappers
+        self._going: tuple[str, ...] = (*wrappers, *_CONTROL, *_SETTINGS)
         self._starts: list[int] = []  # of the open elements that may go
         self._controls: list[_Control] = []
 
@@ -78,7 +93,7 @@ class _Wrappers:
         """Note the start of an element that may go."""
         if name == "dataBinding" and self._controls:
             self._controls[-1].bound = True
-        if space not in WORD or name not in _GOING:
+        if space not in WORD or name not in self._going:
             return
         self._starts.append(at)
         if name == "sdt":
@@ -86,7 +101,7 @@ class _Wrappers:
 
     def closed(self, space: str, name: str, at: int) -> None:
         """Note what goes with an element that ends."""
-        if space not in WORD or name not in _GOING:
+        if space not in WORD or name not in self._going:
             return
         start = self._starts.pop()
         if name in _SETTINGS:
@@ -95,7 +110,7 @@ class _Wrappers:
             gone = []
         else:
             gone = [(start, past(self._part, start), b""), (at, past(self._part, at), b"")]
-        if name in _WRAPPERS or not self._controls:
+        if name in self._wrappers or not self._controls:
             self.changes += gone
             return
         self._controls[-1].changes += gone
@@ -106,15 +121,25 @@ class _Wrappers:
         """Text stays."""
 
 
+def _unwrapped(part: bytes, wrappers: tuple[str, ...]) -> list[Change]:
+    """The changes that make the part's content controls and these wrappers ordinary text."""
+    found = _Wrappers(part, wrappers)
+    walk(part, found)
+    return found.changes
+
+
 def _coloured(part: bytes, coloured: Iterable[tuple[XmlParagraph, int]]) -> bytes:
     """The part with the runs of each paragraph in its colour, and tracked insertions, links and content controls as
     ordinary text."""
-    wrappers = _Wrappers(part)
-    walk(part, wrappers)
-    changes = wrappers.changes
+    changes = _unwrapped(part, _WRAPPERS)
     changes += [(*found.span("name"), b"LIMNPLAIN") for found in _LINK_FIELD.finditer(part)]
     for paragraph, colour in coloured:
         changes += [_colour(run, colour) for run in paragraph.runs]
+    return _rewritten(part, changes)
+
+
+def _rewritten(part: bytes, changes: Iterable[Change]) -> bytes:
+    """The part with the changes made, but those inside of what another one took out."""
     out: list[bytes] = []
     at = 0
     for start, end, text in sorted(changes):
