@@ -520,6 +520,18 @@ class QueuedPinsScreen(BrowserBase):
             page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note).sort()}"), ["둘째", "첫째"]
         )
 
+    def test_the_queue_works_again_after_the_browser_closed_its_store(self):
+        """The browser may close the store under an open tab (its data cleared, its storage process gone). The next pin
+        made while cut off is kept in a store opened again, not refused until the page is reloaded."""
+        page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "지워진 핀"}])
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()")
+        page.context.new_cdp_session(page).send(
+            "Storage.clearDataForOrigin", {"origin": page.evaluate("location.origin"), "storageTypes": "indexeddb"}
+        )
+        self.assertTrue(self.keep(page, "새 핀"))
+        self.assertEqual(page.evaluate(QUEUE), ["새 핀"])
+
     def test_redo_undo_takes_the_note_back_out(self):
         page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "되돌릴 메모"}])
         page.click("#queue-rows [data-q=redo]")

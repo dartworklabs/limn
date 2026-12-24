@@ -124,8 +124,8 @@ const OFF: OfflineState = {
   holder: false,
   me: '',
 };
-// This browser's queue, opened once per page. A browser that refuses IndexedDB (a private window) answers null, and
-// every caller below falls back to saying the pin could not be kept rather than losing it quietly.
+// This browser's queue, opened once and again after it was closed. A browser that refuses IndexedDB (a private window)
+// answers null, and every caller below falls back to saying the pin could not be kept rather than losing it quietly.
 function offDb(): Promise<IDBDatabase | null> {
   if (OFF.db) return Promise.resolve(OFF.db);
   return new Promise((resolve) => {
@@ -150,6 +150,10 @@ function offDb(): Promise<IDBDatabase | null> {
         try {
           db.close();
         } catch (error) {}
+        if (OFF.db === db) OFF.db = null;
+      };
+      // The browser closed it itself (the site's data cleared, its storage process gone): the next call opens it again.
+      db.onclose = () => {
         if (OFF.db === db) OFF.db = null;
       };
       OFF.db = db;
