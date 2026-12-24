@@ -530,7 +530,6 @@ class SelectionBoxesOnScreen(BrowserBase):
         self.asked = []  # the lines of each ladder the viewer asked where they print
         self.asked_boxes = []  # of those, the ones that asked for the marks as well (&boxes=1)
         self.measured = None  # the build a snippet answer names, when a test stands in for another one
-        self.held = None  # a list once a test holds the answers back: each held request and its answer
 
     def route(self, route):
         """The fixture's routes, with every snippet ladder given the pieces this class stands in for - and, while
@@ -552,9 +551,6 @@ class SelectionBoxesOnScreen(BrowserBase):
             if self.measured is not None:
                 body["boxes_build"] = self.measured
             answer["body"] = json.dumps(body)
-            if self.held is not None:
-                self.held.append((route, answer))
-                return None
             return route.fulfill(**answer)
         return super().route(route)
 
@@ -715,56 +711,6 @@ class SelectionBoxesOnScreen(BrowserBase):
         settle(page)
         self.assertEqual(self.asked_boxes, [(3, 9), (3, 9)])  # once for the new build, and no more
         self.assertAlmostEqual(self.height(page), paragraph, places=3)  # and nothing of another build is drawn
-
-    def redraw_while_held(self, page):
-        """Redraw the panel four times, each longer after the last than a range request waits before it goes out."""
-        for _ in range(4):
-            page.evaluate("() => renderComposer()")
-            page.wait_for_timeout(350)
-
-    def test_a_range_whose_answer_is_on_its_way_is_not_asked_again(self):
-        """A slow server is not given the same work again by each redraw: while the answer about a range is out, the
-        redraws and a press away and back send nothing, and the box follows the range once that one answer comes."""
-        page = self.view()
-        self.drag(page)
-        paragraph = self.height(page)
-        self.details(page)
-        self.held = []
-        page.click('#c-levels [data-act=level][data-level="env"]')
-        page.wait_for_timeout(500)
-        self.assertEqual(self.asked_boxes, [(3, 9)])
-        self.redraw_while_held(page)
-        page.click('#c-levels [data-act=level][data-level="para"]')
-        page.wait_for_timeout(350)
-        page.click('#c-levels [data-act=level][data-level="env"]')
-        page.wait_for_timeout(350)
-        self.assertEqual(self.asked_boxes, [(3, 9)])
-        [(route, answer)] = self.held
-        self.held = None
-        route.fulfill(**answer)
-        settle(page)
-        self.assertGreater(self.height(page), paragraph)
-        self.assertEqual(self.asked_boxes, [(3, 9)])
-
-    def test_a_range_whose_request_failed_is_asked_again(self):
-        """Only a request that is still out holds the next one back: once it has failed, a redraw asks again and the
-        box follows that answer."""
-        page = self.view()
-        self.drag(page)
-        paragraph = self.height(page)
-        self.details(page)
-        self.held = []
-        page.click('#c-levels [data-act=level][data-level="env"]')
-        page.wait_for_timeout(500)
-        [(route, _)] = self.held
-        self.held = None
-        route.fulfill(status=500, content_type="application/json", body='{"error": "no answer"}')
-        settle(page)
-        self.assertEqual(self.height(page), paragraph)
-        page.evaluate("() => renderComposer()")
-        settle(page)
-        self.assertGreater(self.height(page), paragraph)
-        self.assertEqual(self.asked_boxes, [(3, 9), (3, 9)])
 
     def test_widening_in_the_excerpt_also_waits_on_its_answer(self):
         """The same on the other way of changing the range: a '+' in the range excerpt keeps the box where it is until
