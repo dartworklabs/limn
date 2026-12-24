@@ -23974,8 +23974,8 @@ function isDrawnFromMarkdown() {
 // and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
 // The lines of its side's source a drawn block came from; 0 when the block does not say.
 function sourceLines(block) {
-  const lo = +(block.dataset.lo || block.dataset.rLo || 0);
-  return { lo, hi: +(block.dataset.hi || block.dataset.rHi || lo) };
+  const first = +(block.dataset.lo || block.dataset.rLo || 0);
+  return { lo: first, hi: +(block.dataset.hi || block.dataset.rHi || first) };
 }
 // Whether element is a block another unit stands for: a list, a nested paragraph or code, a quote, a table - a tight
 // list item's own text leaves these out.
@@ -25505,20 +25505,20 @@ function wordsSharedOnce(before, after) {
   const beforeOnce = placesOnce(before),
     afterOnce = placesOnce(after),
     chains = []; // chains[n]: of the chains of n + 1 pairs, the end of the one that ends first in after
-  for (const [word, a] of beforeOnce) {
-    const b = afterOnce.get(word) ?? -1;
-    if (a < 0 || b < 0) continue;
+  for (const [word, beforeAt] of beforeOnce) {
+    const afterAt = afterOnce.get(word) ?? -1;
+    if (beforeAt < 0 || afterAt < 0) continue;
     let low = 0,
       high = chains.length;
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (chains[middle].b < b) low = middle + 1;
+      if (chains[middle].afterAt < afterAt) low = middle + 1;
       else high = middle;
     }
-    chains[low] = { a, b, previous: low ? chains[low - 1] : null };
+    chains[low] = { beforeAt, afterAt, previous: low ? chains[low - 1] : null };
   }
   const pairs = [];
-  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.a, pair.b]);
+  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.beforeAt, pair.afterAt]);
   return pairs.reverse();
 }
 /** The words of a rewritten passage that the other side does not have (alone, each side's in its order), and whether the
@@ -25559,12 +25559,12 @@ function wordsAlone(
       return;
     }
     shared = true;
-    let a = 0,
-      b = 0;
-    for (const [nextA, nextB] of [...pairs, [leftRest.length, rightRest.length]]) {
-      compare(leftRest.slice(a, nextA), rightRest.slice(b, nextB));
-      a = nextA + 1;
-      b = nextB + 1;
+    let leftAt = 0,
+      rightAt = 0;
+    for (const [nextLeft, nextRight] of [...pairs, [leftRest.length, rightRest.length]]) {
+      compare(leftRest.slice(leftAt, nextLeft), rightRest.slice(rightAt, nextRight));
+      leftAt = nextLeft + 1;
+      rightAt = nextRight + 1;
     }
   };
   compare(before, after);

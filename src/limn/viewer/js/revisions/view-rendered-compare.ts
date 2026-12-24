@@ -99,8 +99,8 @@ type CompareUnit = {
 };
 // The lines of its side's source a drawn block came from; 0 when the block does not say.
 function sourceLines(block: HTMLElement) {
-  const lo = +(block.dataset.lo || block.dataset.rLo || 0);
-  return { lo, hi: +(block.dataset.hi || block.dataset.rHi || lo) };
+  const first = +(block.dataset.lo || block.dataset.rLo || 0);
+  return { lo: first, hi: +(block.dataset.hi || block.dataset.rHi || first) };
 }
 // Whether element is a block another unit stands for: a list, a nested paragraph or code, a quote, a table - a tight
 // list item's own text leaves these out.

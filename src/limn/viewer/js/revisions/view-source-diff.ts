@@ -36,7 +36,7 @@ function revisionFiles(patch: string) {
 /** The words each side has exactly once, as pairs of their places: the most of them that stand in the same order on
  * both sides. Pure. */
 function wordsSharedOnce(before: { word: string }[], after: { word: string }[]): [number, number][] {
-  type Pair = { a: number; b: number; previous: Pair | null };
+  type Pair = { beforeAt: number; afterAt: number; previous: Pair | null };
   const placesOnce = (words: { word: string }[]) => {
     const places = new Map<string, number>();
     words.forEach(({ word }, index) => places.set(word, places.has(word) ? -1 : index));
@@ -45,20 +45,20 @@ function wordsSharedOnce(before: { word: string }[], after: { word: string }[]):
   const beforeOnce = placesOnce(before),
     afterOnce = placesOnce(after),
     chains: Pair[] = []; // chains[n]: of the chains of n + 1 pairs, the end of the one that ends first in after
-  for (const [word, a] of beforeOnce) {
-    const b = afterOnce.get(word) ?? -1;
-    if (a < 0 || b < 0) continue;
+  for (const [word, beforeAt] of beforeOnce) {
+    const afterAt = afterOnce.get(word) ?? -1;
+    if (beforeAt < 0 || afterAt < 0) continue;
     let low = 0,
       high = chains.length;
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (chains[middle].b < b) low = middle + 1;
+      if (chains[middle].afterAt < afterAt) low = middle + 1;
       else high = middle;
     }
-    chains[low] = { a, b, previous: low ? chains[low - 1] : null };
+    chains[low] = { beforeAt, afterAt, previous: low ? chains[low - 1] : null };
   }
   const pairs: [number, number][] = [];
-  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.a, pair.b]);
+  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.beforeAt, pair.afterAt]);
   return pairs.reverse();
 }
 /** The words of a rewritten passage that the other side does not have (alone, each side's in its order), and whether the
@@ -99,12 +99,12 @@ function wordsAlone<Entry extends { word: string }>(
       return;
     }
     shared = true;
-    let a = 0,
-      b = 0;
-    for (const [nextA, nextB] of [...pairs, [leftRest.length, rightRest.length]]) {
-      compare(leftRest.slice(a, nextA), rightRest.slice(b, nextB));
-      a = nextA + 1;
-      b = nextB + 1;
+    let leftAt = 0,
+      rightAt = 0;
+    for (const [nextLeft, nextRight] of [...pairs, [leftRest.length, rightRest.length]]) {
+      compare(leftRest.slice(leftAt, nextLeft), rightRest.slice(rightAt, nextRight));
+      leftAt = nextLeft + 1;
+      rightAt = nextRight + 1;
     }
   };
   compare(before, after);
