@@ -1671,14 +1671,19 @@ class ListReadLate(AssetsBase):
     """The page's first read of the document list fails and the document's own does not."""
 
     def setUp(self):
-        """How many of the next list reads go unanswered."""
+        """How many of the next list reads go unanswered, and the document whose first read does."""
         self.lost_lists = 0
+        self.lost_meta: str | None = None
         super().setUp()
 
     def route(self, route):
-        """Drop a read of the document list while self.lost_lists says so."""
-        if self.lost_lists and urlparse(route.request.url).path == "/api/docs":
+        """Drop a read of the document list while self.lost_lists says so, and one read of self.lost_meta's meta."""
+        asked = urlparse(route.request.url)
+        if self.lost_lists and asked.path == "/api/docs":
             self.lost_lists -= 1
+            return route.abort()
+        if asked.path == "/api/meta" and parse_qs(asked.query).get("doc", [""]) == [self.lost_meta]:
+            self.lost_meta = None
             return route.abort()
         return super().route(route)
 
@@ -1705,6 +1710,13 @@ class ListReadLate(AssetsBase):
         self.assertEqual(
             page.evaluate("[DOC,META.doc,MARKDOWN_VIEW.shown,location.hash]"), ["gd", "gd", "gd", "#doc=gd"]
         )
+
+    def test_when_the_named_document_cannot_be_read_then_the_first_one_stays(self):
+        """The list comes at the second try and the named document's own read then fails: the page keeps the document it
+        had, with its tabs, instead of stopping with nothing on it."""
+        self.lost_lists, self.lost_meta = 1, "gd"
+        page = self.open_md(init="history.replaceState(null,'','#doc=gd')")
+        self.assertEqual(page.evaluate("[DOC,META.doc,MARKDOWN_VIEW.shown,DOCS.length]"), ["nt", "nt", "nt", 3])
 
     def test_a_list_that_cannot_be_read_leaves_the_document_readable(self):
         """Neither read answers: the document still opens, alone."""

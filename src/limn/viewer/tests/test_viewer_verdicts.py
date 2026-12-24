@@ -4169,6 +4169,43 @@ class Cancel(VerdictBase):
         self.assertEqual(page.evaluate(LINE, 1)["pin"], str(b))
         self.assertEqual(sorted(page.evaluate("()=>OPEN_ALL.map(p=>p.id)")), [a, b, other])
 
+    def test_a_verdict_somebody_restores_while_its_cancel_is_out_comes_back(self):
+        """The cancel reached the server and its answer is slow; Bob takes the 채택 out of the Trash, and the light poll
+        reads a list that has it. Once the answer comes the line and the list have it too, and nothing says it is deleted. Mutation: no
+        second read of the list -> it stays away until something else changes, fails."""
+        page = self.on("fig")
+        a = self.press_page(page, 1, "보류")
+        b = self.press_page(page, 1, "채택")
+        self.held_drop = []
+        page.locator(CANCEL % 1).click()
+        page.wait_for_function("()=>OPEN_ALL.length===1")
+        until(page, lambda: self.held_drop)
+        held, self.held_drop = self.held_drop, None
+        answers = [(route, self.answer(route.request)) for route in held]  # deleted, and not yet told
+        self.assertEqual(self.call("POST", "/api/pins/%d/restore" % b, {}, BOB)[0], 200)
+        page.evaluate("()=>pollLight()")
+        self.assertEqual(page.evaluate("()=>OPEN_ALL.map(p=>p.id)"), [a])
+        for route, answer in answers:
+            route.fulfill(**answer)
+        page.wait_for_function("()=>OPEN_ALL.length===2")
+        settle(page)
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(b))
+        self.assertFalse([note for note in page.evaluate(STATUS) if "채택 취소" in note["title"]])
+
+    def test_a_cancel_whose_answer_never_comes_is_given_up_and_the_list_says_what_stands(self):
+        """The request gets as long as any other save (API_WAIT.SAVE, here 300 ms) and then counts as lost: the 채택,
+        which the server still has, is back. Mutation: no wait -> it stays off the list for as long as the network holds
+        the request, fails."""
+        page = self.on("fig")
+        self.press_page(page, 1, "보류")
+        b = self.press_page(page, 1, "채택")
+        page.evaluate("()=>{API_WAIT.SAVE=300;}")
+        self.held_drop = []
+        page.locator(CANCEL % 1).click()
+        page.wait_for_function("()=>OPEN_ALL.length===1")
+        page.wait_for_function("()=>OPEN_ALL.length===2")
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(b))
+
     def test_cancel_brings_the_earlier_verdict_back_at_once_and_the_undo_restores_it(self):
         """보류 then 채택 on page 1: the line offers [판정 취소] on #채택. Pressed, the line reads the 보류 as current before the
         server answers, with its own [판정 취소]; the pin is in the Trash; the status line says, result first, '판정 #b 채택

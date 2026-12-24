@@ -1557,7 +1557,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 /** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; answers whether the meta
- * was read. A page with no document takes no back layer. */
+ * was read. Unread, META is as it was. */
 async function openFirstDocument(): Promise<boolean> {
   setDoc(initialDoc());
   try {
@@ -1566,7 +1566,6 @@ async function openFirstDocument(): Promise<boolean> {
     );
     return true;
   } catch (error) {
-    dropLeftLayer(); // no layer comes back on a page with no document
     return false;
   }
 }
@@ -1584,11 +1583,14 @@ async function boot() {
   setHtml($('#btn-save'), saveButtonLabel());
   await offlineAskDown(); // a page the worker answered from its copy starts from the stored reads (offline/flow.ts)
   const listed = await loadDocs();
-  if (!(await openFirstDocument())) return;
+  if (!(await openFirstDocument())) {
+    dropLeftLayer(); // no layer comes back on a page with no document
+    return;
+  }
   // The document answered and the list did not: the list is asked once more. Without it the page is one of a single
   // document until it is reloaded - no tabs, no link to another document, and the first document for an address that
-  // names another.
-  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc && !(await openFirstDocument())) return;
+  // names another. Where that one cannot be read, the document already here stays.
+  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc) await openFirstDocument();
   const first = knownMeta();
   if (first.doc) setDoc(first.doc);
   META_BY.set(DOC, first);
