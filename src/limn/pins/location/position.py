@@ -356,9 +356,9 @@ def follow_by_diff(
     a line, (2) a line of mostly the same words that replaced a line occurring once and is no line outside the range
     reworded, or (3) the diff's own answer, every line of the range paired and each one's run of paired neighbours,
     reaching at most RUN_REACH lines past the range, holding such a line, or (4) the diff's own answer, every line of
-    the range between two such lines with nothing changed from one to the other (LineDiff.enclosed). A figure replaced in place pairs only its
-    structure lines, which every figure holds, and is lost. The caller can share line_diff(prev, now) and now's
-    normalised lines across a file's pins."""
+    the range between two such lines with nothing changed from one to the other (LineDiff.enclosed). A figure replaced
+    in place pairs only its structure lines, which every figure holds, and is lost. The caller can share
+    line_diff(prev, now) and now's normalised lines across a file's pins."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff

@@ -360,6 +360,13 @@ class DiffFollow(unittest.TestCase):
         now = ["New first line.", *prev[1:]]
         self.assertEqual(position.follow_by_diff(prev, now, 5, 7), (5, 7))
 
+    def test_a_cell_at_the_edge_of_the_document_follows_when_that_edge_stays(self):
+        """No line before the first cell, or behind the last one, is there to tell it by: the document's own edge is."""
+        prev = [*["0"] * 6, "A line", "0", "B line"]
+        self.assertEqual(position.follow_by_diff(prev, [*prev, "New."], 1, 1), (1, 1))
+        prev.reverse()
+        self.assertEqual(position.follow_by_diff(prev, ["New.", *prev], 9, 9), (10, 10))
+
     def test_a_cell_that_reads_as_its_neighbours_is_lost_when_their_number_changes(self):
         """One 0 of the row is gone, or one more is there, and nothing says which: a cell in the middle is lost."""
         prev = ["Before the table.", "Heating", *["0"] * 7, "Cooling", "After."]
