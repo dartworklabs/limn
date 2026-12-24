@@ -2,7 +2,7 @@
 
 from helpers import add_pin, find_record, ps, trash_records
 from helpers_access import ALICE, BOB, CAROL, actor
-from helpers_browser import BrowserBase, clock_now, clock_still, settle, until
+from helpers_browser import BrowserBase, clock_now, clock_still, ime_commit, ime_compose, settle, until
 
 
 class ComposerRetry(BrowserBase):
@@ -835,3 +835,33 @@ class ManuscriptChangedSincePick(BrowserBase):
         settle(page)
         self.assertEqual(find_record(ps.APP.snapshot_pins(), pin)["lo"], 9)
         self.assertIn(GONE[1] + " — " + GONE[0], page.inner_text("#banner"))
+
+
+class ComposedSyllable(BrowserBase):
+    """A field in a pin card keeps the syllable an input method is composing in it when the list changes."""
+
+    def test_a_syllable_being_composed_is_not_cut_by_someone_elses_change(self):
+        """Another person's pin arrives between two keys of a syllable, in a reply and in an edit card. The syllable ends
+        whole, the field keeps its focus, and the list shows the new pin once the typing rests."""
+        for card in ("reply", "edit"):
+            with self.subTest(card):
+                pid = add_pin(
+                    {"file": str(self.main), "lo": 9, "hi": 9, "page": 1, "note": "본문"}, actor(ALICE)
+                ).core.id
+                page = self.open(1)
+                page.evaluate("clearInterval(LIGHT_TIMER)")
+                page.evaluate("id=>openReply(id)" if card == "reply" else "id=>openEdit(id)", pid)
+                field = page.locator("#list .reply-box textarea" if card == "reply" else "#list .e-note")
+                field.fill("")
+                cdp = page.context.new_cdp_session(page)
+                ime_compose(cdp, "ㅎ", "하")
+                arrived = add_pin(
+                    {"file": str(self.main), "lo": 12, "hi": 12, "page": 1, "note": "새 핀"}, actor(BOB)
+                ).core.id
+                page.evaluate("loadPins()")
+                ime_compose(cdp, "한")
+                ime_commit(cdp, "한")
+                self.assertEqual(field.input_value(), "한")
+                page.wait_for_selector('#list .pin.card[data-id="%d"]' % arrived)
+                self.assertEqual(field.input_value(), "한")
+                self.assertTrue(field.evaluate("field=>field===document.activeElement"))

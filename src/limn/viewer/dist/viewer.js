@@ -36211,8 +36211,34 @@ function findPins() {
     ),
   );
 }
-/** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. */
+// A redraw waiting for a syllable to end (composingInCard), and how long typing must rest before it runs: the next
+// syllable starts in the same key press or the one after, and a redraw there would cut that one.
+let DRAW_WAITS = false;
+const DRAW_REST_MS = 500;
+/** Whether an input method is composing in the list's reply or edit card, or the key that ended its composition still
+ * holds the field (imeHeldIn). A redraw takes the card off the page and puts it back, which ends the composition: the
+ * syllable stays cut and its next letter starts another. */
+function composingInCard() {
+  const field = imeOpen() ? document.activeElement : imeHeldIn();
+  return (
+    field instanceof Element &&
+    !!field.closest('#list') &&
+    (!!REPLY?.el.contains(field) || !!EDITOR.current?.el.contains(field))
+  );
+}
+/** Run the redraw that waited, unless a syllable is being composed again. */
+function drawWaited() {
+  if (DRAW_WAITS && !composingInCard()) drawPins();
+}
+IME_ON_FREE.push(() => setTimeout(drawWaited, DRAW_REST_MS));
+document.addEventListener('compositionend', () => {
+  if (DRAW_WAITS) setTimeout(drawWaited, DRAW_REST_MS);
+});
+/** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. Waits
+ * while a syllable is being composed in that editor. */
 function drawPins() {
+  DRAW_WAITS = composingInCard();
+  if (DRAW_WAITS) return;
   dropStaleReview();
   findPins();
   // the rows in the list's view: one of them is put back where it stood once the cards are drawn (lazyCards)
