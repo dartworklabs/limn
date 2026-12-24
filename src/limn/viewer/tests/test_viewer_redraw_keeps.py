@@ -172,6 +172,22 @@ class FocusStaysOnThePdfMark(BrowserBase):
         page.keyboard.press("Enter")
         self.assertEqual(page.evaluate("window.__undone"), 1)
 
+    def test_the_focus_goes_along_when_the_pin_moves_to_another_page(self):
+        """The new build has one page fewer and the pin's text is on the page before: the pages are laid out before the
+        pins' new places are read, and the focus is on the pin's number once they are."""
+        pid = self.pin(1)
+        page = self.open(1, **DESKTOP)
+        page.evaluate(
+            """id=>{setMeta({...META, pages: [META.pages[0], META.pages[0]]});
+              PINS.find(p => p.id === id).page = 2; buildDoc();}""",
+            pid,
+        )
+        self.assertEqual(page.locator("#p2 .mark").count(), 1)
+        page.focus("#p2 .mark [data-act=mark-jump]")
+        page.evaluate("async()=>{await refreshDoc({...META, pages: [META.pages[0]]});}")
+        self.assertEqual(page.locator("#p1 .mark").count(), 1)
+        self.assertEqual(page.evaluate(FOCUS), ["mark-jump", str(pid)])
+
 
 class LinkInAnOpenTab(MarkdownBase):
     """A link to a pin (#doc=<key>&pin=<n>) followed in a tab that is already open: the address changes and nothing is
@@ -217,6 +233,37 @@ class LinkInAnOpenTab(MarkdownBase):
         page.wait_for_function("p=>OPEN_CARDS.has(p)", arg=pid, timeout=8000)
         settle(page)
         self.assertEqual(page.evaluate("[SPLIT.open, SPLIT.doc, location.hash]"), [True, "ms", "#doc=nt&side=ms"])
+
+    def test_a_link_reaches_its_pin_while_a_phone_sheet_is_open(self):
+        """Without CloseWatcher the open sheet is a history entry, and a link's new entry is no step back: the pin's card
+        opens, and the back gesture then closes the sheet and stays on the document."""
+        pid = self.save_via_api(fixture_line("첫째 항목"), fixture_line("첫째 항목"))
+        page = self.open_md(1, init="delete window.CloseWatcher;", **PHONE)
+        page.evaluate("setSide(true)")
+        settle(page)
+        self.assertEqual(page.evaluate("history.state && history.state.limnLayer"), 1)
+        self.follow(page, pid)
+        self.assertEqual(page.evaluate("[location.hash, SIDE_OPEN]"), ["#doc=nt", True])
+        page.evaluate("history.back()")
+        page.wait_for_function("!SIDE_OPEN", timeout=5000)
+        settle(page)
+        self.assertEqual(page.evaluate("[location.hash, DOC]"), ["#doc=nt", "nt"])
+
+    def test_the_address_names_what_is_on_screen_after_a_link(self):
+        """A link that names no document, an unknown one or an unknown side document: the address is put right."""
+        pid = self.save_via_api(fixture_line("첫째 항목"), fixture_line("첫째 항목"))
+        page = self.open_md(1, **DESKTOP)
+        for link, want in (
+            ("#doc=nt&side=zz", "#doc=nt"),
+            ("#doc=zz", "#doc=nt"),
+            ("#side=ms", "#doc=nt&side=ms"),
+        ):
+            with self.subTest(link=link):
+                page.evaluate("()=>OPEN_CARDS.clear()")
+                page.evaluate("a=>{location.hash=a}", "%s&pin=%d" % (link, pid))
+                page.wait_for_function("p=>OPEN_CARDS.has(p)", arg=pid, timeout=8000)
+                settle(page)
+                self.assertEqual(page.evaluate("location.hash"), want)
 
     def test_a_link_to_a_document_alone_still_opens_it(self):
         """An address with no pin, and one whose pin is 0, open the document as before."""

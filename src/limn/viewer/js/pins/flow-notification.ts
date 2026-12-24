@@ -14,7 +14,7 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs, selectSection } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { announce, groupNote, quietNote } from '../platform/notices.ts';
-import { docHash, hashDoc, hashPin, hashSide } from '../documents/view-tabs.ts';
+import { docHash, hashDoc, hashPin, hashSide, setHash } from '../documents/view-tabs.ts';
 import { switchDoc } from '../documents/flow-switch.ts';
 import { syncHiddenNotifyTimer } from '../documents/flow-polling.ts';
 import { setSide } from '../layout/flow.ts';
@@ -430,7 +430,10 @@ if ('serviceWorker' in navigator)
   });
 window.addEventListener('hashchange', () => {
   const link = takeLinkHash();
-  if (link.pin) openPinFromLink(link.doc, link.pin, link.restore);
+  if (!link.pin) return;
+  // A switch writes the address of its document; without one it names what is on screen, whatever keys the link had.
+  if (!link.doc || link.doc === DOC || !docInfo(link.doc)) setHash(DOC);
+  openPinFromLink(link.doc, link.pin, link.restore);
 });
 // Sets WORKER_REGISTRATION, which this module declares, for another module that changes it (ADR-0042 D1); answers the
 // value.

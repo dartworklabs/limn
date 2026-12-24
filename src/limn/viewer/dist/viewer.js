@@ -4427,8 +4427,10 @@ function disarmBack() {
     window.history.back();
   }
 }
-// Listen after document navigation, which reads the back entry before it is consumed.
-function watchBackLayer(closeTopLayer, setHash) {
+// Listen after document navigation, which reads the back entry before it is consumed. A link to a pin (namesPin) followed
+// while our entry stands is no step back, though it fires popstate too: the layer stays, and the address is left for the
+// listener that reads the pin.
+function watchBackLayer(closeTopLayer, setHash, namesPin) {
   for (const dialog of $$('#nav-sheet,#more,#help,#trash,#status-list,#access'))
     new MutationObserver(() => syncBackLayer(closeTopLayer)).observe(dialog, {
       attributes: true,
@@ -4436,7 +4438,7 @@ function watchBackLayer(closeTopLayer, setHash) {
     });
   window.addEventListener('popstate', () => {
     const ours = BACK_SKIP || (BACK && BACK.kind === 'history');
-    if (!ours) return;
+    if (!ours || (!BACK_SKIP && namesPin())) return;
     if (DOC) setHash(DOC); // the entry below may carry an older #doc= - the document on screen stays
     if (BACK_SKIP) {
       BACK_SKIP = false;
@@ -9158,6 +9160,8 @@ async function refreshDoc(meta) {
     listed.n_pages = snapshot.pages.length;
     drawDocTabs();
   }
+  // A pin's number that has the focus is drawn at its new place only once the pins are read again (load, below).
+  const focusedBadge = badgeFocus();
   const same = META && snapshot.pages.length === META.pages.length;
   const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
@@ -9188,6 +9192,7 @@ async function refreshDoc(meta) {
   pageSurface().openVector();
   if (document.body.classList.contains('revision-open')) changesView().load();
   await documentPins().load();
+  if (visitDoc === DOC && seq === SWITCHSEQ) badgeRefocus(focusedBadge);
 }
 // On ok_errors|fail, the panel itself is opened right away: it is where a failed build is said (with the pull's line,
 // pullSuffix), and the status line's failure item (compact) and #build-err-chip (the desktop's chips, while the panel
@@ -17881,7 +17886,11 @@ function dismissOutcome(distance, size, speed) {
 })();
 
 // ------------------------------------------------ The back gesture closes the top layer (touch)
-watchBackLayer(closeTopLayer, (doc) => frameHost().setHash(doc));
+watchBackLayer(
+  closeTopLayer,
+  (doc) => frameHost().setHash(doc),
+  () => frameHost().addressNamesPin(),
+);
 
 // ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
 // Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
@@ -37818,7 +37827,10 @@ if ('serviceWorker' in navigator)
   });
 window.addEventListener('hashchange', () => {
   const link = takeLinkHash();
-  if (link.pin) openPinFromLink(link.doc, link.pin, link.restore);
+  if (!link.pin) return;
+  // A switch writes the address of its document; without one it names what is on screen, whatever keys the link had.
+  if (!link.doc || link.doc === DOC || !docInfo(link.doc)) setHash(DOC);
+  openPinFromLink(link.doc, link.pin, link.restore);
 });
 // Sets WORKER_REGISTRATION, which this module declares, for another module that changes it (ADR-0042 D1); answers the
 // value.
@@ -52777,6 +52789,7 @@ setFrameHost({
   fitBarWords,
   searchOpen: () => SEARCH.open,
   setHash,
+  addressNamesPin: () => !!hashPin(),
 });
 // The seams the page surface calls the features above it through (pdf/state-seams.ts).
 setPageMarks({ draw: marks, placeBadges: markBadgeSides });

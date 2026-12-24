@@ -60,6 +60,7 @@ import {
   toggleDocMenu,
   loadDocs,
   initialDoc,
+  hashPin,
   setHash,
   drawDocTabs,
 } from './documents/view-tabs.ts';
@@ -479,6 +480,7 @@ setFrameHost({
   fitBarWords,
   searchOpen: () => SEARCH.open,
   setHash,
+  addressNamesPin: () => !!hashPin(),
 });
 // The seams the page surface calls the features above it through (pdf/state-seams.ts).
 setPageMarks({ draw: marks, placeBadges: markBadgeSides });
