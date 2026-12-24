@@ -4358,6 +4358,8 @@ function panelField() {
 // registered there.
 let BACK = null,
   BACK_SKIP = false;
+// What waits for the entry on its way out (afterLayerEntry).
+let AFTER_ENTRY = [];
 // Which layer covers the document for a band (overlay = MID_OVERLAY): an open bottom-sheet dialog on top (dialogOpen -
 // the caller passes it only without CloseWatcher, where a modal dialog takes the back gesture itself), then the outline
 // overlay (the mid bands and the tablet sheet), then a sheet (phone, tablet) or the overlay panel (mid-overlay, a short
@@ -4441,6 +4443,12 @@ function popLayerEntry() {
   BACK_SKIP = true;
   window.history.back();
 }
+/** Run an act that adds a history entry: now, or while a closed layer's entry is still on its way out, once that one has
+ * gone - history.back() ends later, and would take the new entry in its place. */
+function afterLayerEntry(act) {
+  if (BACK_SKIP) AFTER_ENTRY.push(act);
+  else act();
+}
 // Called once boot() has put its layers up (a kept draft opens its sheet): with none open, the entry of a layer that
 // was open when the page was reloaded goes, or the next back would do nothing.
 function dropLeftLayer() {
@@ -4460,6 +4468,9 @@ function watchBackLayer(closeTopLayer, setHash) {
     if (BACK_SKIP) {
       BACK_SKIP = false;
       if (BACK && BACK.kind === 'history') pushLayerEntry();
+      const waiting = AFTER_ENTRY;
+      AFTER_ENTRY = [];
+      for (const act of waiting) act();
       return;
     }
     BACK = null;
@@ -41303,12 +41314,21 @@ let PENDING_HEADING = null;
 // ends that switch (NAVGEN). While a back layer holds the entry on top (a sheet on a phone, layout/input.ts) no entry
 // is added, as a tab switch adds none; the layer's entry must stay the top one. Followed again while the switch it
 // started still waits for that document (a double click, switchPending), it adds no second entry and starts no second
-// switch: it only names the heading to go to.
+// switch: it only names the heading to go to. A link followed as a sheet closes waits until the sheet's entry has gone
+// (afterLayerEntry).
 function goToDocLink(link) {
-  const docKey = String(link.dataset.doc || '');
-  if (docInfo(docKey) && !BACK && docKey !== DOC && !switchPending(docKey))
-    window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
-  openLinked(docKey, String(link.dataset.anchor || ''));
+  const docKey = String(link.dataset.doc || ''),
+    id = String(link.dataset.anchor || '');
+  if (docKey === DOC || switchPending(docKey)) {
+    openLinked(docKey, id);
+    return;
+  }
+  if (!docInfo(docKey)) return;
+  afterLayerEntry(() => {
+    if (!BACK && docKey !== DOC && !switchPending(docKey))
+      window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
+    openLinked(docKey, id);
+  });
 }
 // Shows the linked document at its heading. [다시 시도] of an opening that failed comes back here: the link's history
 // entry is there already.

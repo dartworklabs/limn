@@ -1644,6 +1644,28 @@ class LinksUnderTheBackLayer(AssetsBase):
             page.evaluate("[DOC,MARKDOWN_VIEW.shown,location.hash.replace(/^.*doc=/,'')]"), ["gd", "gd", "gd"]
         )
 
+    def test_a_link_followed_as_the_sheet_closes_keeps_the_way_back(self):
+        """The sheet's own entry leaves the history a moment after the sheet has closed (history.back() ends later). A
+        link followed in that moment still has an entry above nt's: back returns to nt, whatever opened and closed
+        since."""
+        page = self.open(0, init=NO_CLOSE_WATCHER, **PHONE)
+        until(page, DRAWN, 20)
+        page.locator("#btn-side").tap()
+        until(page, "SIDE_OPEN&&!!(history.state&&history.state.limnLayer)")
+        settle(page)
+        page.evaluate("()=>{setSide(false);document.querySelector('#md a.md-doclink').click()}")
+        until(page, "DOC==='gd'&&!BACK_SKIP&&" + DRAWN, 10)
+        settle(page)
+        self.assertEqual(page.evaluate("[location.hash.replace(/^.*doc=/,''),!!history.state]"), ["gd", False])
+        page.locator("#btn-side").tap()
+        until(page, "SIDE_OPEN&&!!(history.state&&history.state.limnLayer)")
+        page.go_back()
+        until(page, "!SIDE_OPEN&&!BACK")
+        settle(page)
+        self.assertEqual(page.evaluate("DOC"), "gd")
+        page.go_back()
+        until(page, "DOC==='nt'&&" + DRAWN, 10)
+
 
 class FailedOpening(AssetsBase):
     """A document that did not open: its meta never came, because the connection was gone."""
