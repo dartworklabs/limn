@@ -718,6 +718,29 @@ class PinFiles(LongManuscript):
             menu.select_option(label=choice)
             self.assertEqual((marked.all_inner_texts(), guide.inner_text()), (lines, says), choice)
 
+    def test_a_commit_without_the_pins_file_is_not_said_to_show_a_near_line(self):
+        """The pin was closed on a commit that changed another file alone: no line is marked or gone to, and the guide
+        says that the diff does not have the pin's file."""
+        (self.main.parent / "intro.tex").write_text("".join("Intro %d.\n" % n for n in range(60)), encoding="utf-8")
+        self.main.write_text(
+            self.main.read_text(encoding="utf-8").replace("\\end{document}", "\\input{intro}\n\\end{document}"),
+            encoding="utf-8",
+        )
+        self.git("add", "intro.tex")
+        self.commit("The file")
+        (self.main.parent / "intro.tex").write_text("".join("Intro no. %d.\n" % n for n in range(60)), encoding="utf-8")
+        self.git("add", "intro.tex")
+        commit = self.commit("Another file")
+        self.assertEqual(self.talk(jreq("POST", "/api/pins/%d/reopen" % self.pin, {}))[0], 200)
+        self.assertEqual(self.talk(jreq("POST", "/api/pins/%d/close" % self.pin, {"ref": commit[:8]}))[0], 200)
+        page = self.open(0, **DESKTOP)
+        page.wait_for_function("id => REVIEW_ALL.some((pin) => pin.id === id)", arg=self.pin)
+        page.evaluate("id => { showChange(id); }", self.pin)
+        page.wait_for_selector("#revision-diff .rd-add")
+        settle(page)
+        self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+        self.assertEqual(page.locator("#revision-pin .rp-msg").inner_text(), "이 커밋의 diff에 핀의 파일이 없습니다")
+
     def test_a_file_chosen_stays_when_the_diffs_tab_was_pressed_twice_while_it_was_read(self):
         """[소스 diff], away and back over a slow connection asks for the diff once: no later answer undoes the choice."""
         (self.main.parent / "intro.tex").write_text("".join("Intro %d.\n" % n for n in range(60)), encoding="utf-8")

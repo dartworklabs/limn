@@ -68,11 +68,13 @@ function drawPinGuide(message?: string) {
             : isPinFileUnshown(target)
               ? ''
               : translate(
-                  target.hit === false
-                    ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                    : target.near
-                      ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                      : '강조한 줄이 핀 범위입니다',
+                  pinFileIndex(REVISION_VIEW.files, target.file) < 0
+                    ? '이 커밋의 diff에 핀의 파일이 없습니다'
+                    : target.hit === false
+                      ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                      : target.near
+                        ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                        : '강조한 줄이 핀 범위입니다',
                 ));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';

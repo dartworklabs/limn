@@ -398,7 +398,7 @@ async function loadRevisions() {
     list.textContent = '이 문서의 최근 변경사항이 없습니다.';
     drawRange();
     if (isFigure) setRevisionFormat(DIFF_FORMAT.OVERLAY);
-    else if (target) drawPinGuide('이 문서의 최근 12개 커밋에 변경이 없습니다.');
+    else if (target) drawPinGuide('이 문서의 최근 변경사항이 없습니다.');
     return;
   }
   list.hidden = true;

@@ -999,7 +999,6 @@
  "이 문서에는 없습니다 · 다른 문서에 {n}건": "None in this document · {n} in other documents",
  "이 문서의 Git 변경사항을 볼 수 없습니다.": "Can't view this document's Git changes.",
  "이 문서는 이력 파일이 {n}개를 넘어 Git 변경사항을 볼 수 없습니다.": "This document has more than {n} history files, so its Git changes can't be shown.",
- "이 문서의 최근 12개 커밋에 변경이 없습니다.": "There are no changes in this document's last 12 commits.",
  "이 문서의 최근 변경사항이 없습니다.": "There are no recent changes for this document.",
  "핀이나 답글을 남긴 적 있는 사람과 멤버로 등록된 사람만 부를 수 있습니다": "Only people who have left a pin or a reply, or are registered as members, can be mentioned",
  "이 뷰어를 열 수 없습니다 ({code})": "This viewer cannot be opened ({code})",
@@ -1023,6 +1022,7 @@
  "이 줄을 바꾼 가장 최근 커밋": "The most recent commit that changed this line",
  "이 창이 다루는 논문. 여러 뷰어를 동시에 열었을 때 구분용": "the paper this window shows — tells windows apart when several instances are open",
  "이 커밋에서 표시할 원고 텍스트 변경이 없습니다.": "There are no manuscript text changes to show in this commit.",
+ "이 커밋의 diff에 핀의 파일이 없습니다": "This commit's diff doesn't have the pin's file",
  "이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다": "The pin's range wasn't found in this commit's diff — showing the nearest line",
  "이 커밋의 다른 변경 {n}곳": {
   "one": "{n} other change in this commit",
