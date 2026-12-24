@@ -401,11 +401,14 @@ def revision_compile(
             built = _diff_and_build(spec, work, jobdir, timeout, [], TEXT_COMMANDS_FALLBACK_LOG)
             if not isinstance(built, StepFailed):
                 built.insert(0, TEXT_COMMANDS_FALLBACK_NOTE)
-        if not isinstance(built, StepFailed) and (unmarked := unmarked_changes(work, spec.main.parent, written)):
-            more = ", …" if len(unmarked) > UNMARKED_FILES_SHOWN else ""
-            shown = ", ".join(unmarked[:UNMARKED_FILES_SHOWN]).encode("utf-8", "replace").decode("utf-8") + more
-            built = [UNMARKED_FILES_NOTE % shown, *(note for note in built if note != NO_MARKS_NOTE)]
-    return built if isinstance(built, StepFailed) else ComparisonBuilt([COMPARISON_NOTE] + built)
+        if isinstance(built, StepFailed):
+            return built
+        unmarked = unmarked_changes(work, spec.main.parent, written)
+    if unmarked:
+        more = ", …" if len(unmarked) > UNMARKED_FILES_SHOWN else ""
+        shown = ", ".join(unmarked[:UNMARKED_FILES_SHOWN]).encode("utf-8", "replace").decode("utf-8") + more
+        built = [UNMARKED_FILES_NOTE % shown, *(note for note in built if note != NO_MARKS_NOTE)]
+    return ComparisonBuilt([COMPARISON_NOTE, *built])
 
 
 def snapshot_names(side: Path) -> set[str]:
