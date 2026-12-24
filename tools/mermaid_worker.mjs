@@ -6,6 +6,8 @@ import { sequence } from '@mermaid-js/diagram-sequence';
 import mermaid from '@mermaid-js/mermaid-base';
 
 const MAX_BYTES = 16 * 1024;
+// The one tag a label may hold. Mermaid ends the line there and draws no HTML for it.
+const LINE_BREAK = /<br\s*\/?>/gi;
 const statements = new Set([
   'Document',
   'Header',
@@ -46,8 +48,8 @@ async function draw(data) {
   const pre = preprocess(code);
   if (pre.frontMatter || pre.directives.length || pre.diagnostics.length || code.includes('%%{'))
     return { error: 'unsupported' };
-  // Exclude HTML and Markdown links/images even when the renderer would display them as plain text.
-  if (/<[!?/]?[a-z][^<>]*>|\]\s*\(|\b(?:https?:\/\/|mailto:|javascript:|data:)/i.test(code))
+  // Exclude other HTML and Markdown links/images even when the renderer would display them as plain text.
+  if (/<[!?/]?[a-z][^<>]*>|\]\s*\(|\b(?:https?:\/\/|mailto:|javascript:|data:)/i.test(code.replace(LINE_BREAK, ' ')))
     return { error: 'unsupported' };
   await mermaid.registerPlugins([flowchart, sequence]);
   mermaid.initialize({

@@ -125,6 +125,15 @@ class Diagrams(MarkdownBase):
         self.assertEqual(page.locator("#md .md-diagram-error").count(), 2)
         self.assertTrue(page.locator("#md pre").first.locator("code").is_visible())
 
+    def test_a_label_of_two_lines_is_drawn_and_named_as_two_words(self):
+        """A `<br/>` in a label breaks its line in the drawing, and the drawing's name keeps the two lines apart."""
+        self.write('```mermaid\nflowchart LR\nA["초안<br/>검토"] --> B[배포]\n```\n')
+        page = self.open_md()
+        chart = page.locator("#md .md-diagram > svg")
+        chart.wait_for(timeout=12000)
+        self.assertEqual(chart.locator("text").first.locator("tspan").all_text_contents(), ["초안", "검토"])
+        self.assertEqual(chart.get_attribute("aria-label"), "초안 검토 · 배포")
+
     def test_split_draws_its_own_copy_and_enlarging_does_not_create_a_pin(self):
         page = self.open_md()
         page.set_default_timeout(8000)

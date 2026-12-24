@@ -23691,6 +23691,11 @@ function appendLabel(parent, text) {
   return true;
 }
 
+/** The words of one label. The drawing keeps each of its lines in an element of its own. */
+function labelWords(label) {
+  return Array.from(label.childNodes, (line) => line.textContent).join(' ');
+}
+
 /** Read only the worker's tags and double-quoted attributes. Even a detached XML parser in
  * WebKit can trigger page policy reports for inline styles and its own malformed-input error page. */
 function diagramSvg(raw) {
@@ -23734,8 +23739,7 @@ function diagramSvg(raw) {
   }
   if (stack.length || !drawing?.querySelector('rect,line,circle,ellipse,polygon,polyline,path,text')) return null;
   const description =
-    drawing.querySelector('title')?.textContent ||
-    Array.from(drawing.querySelectorAll('text'), (element) => element.textContent).join(' · ');
+    drawing.querySelector('title')?.textContent || Array.from(drawing.querySelectorAll('text'), labelWords).join(' · ');
   drawing.setAttribute('aria-label', description || 'Mermaid');
   return drawing;
 }
