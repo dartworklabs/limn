@@ -32,6 +32,7 @@ import tempfile
 import unicodedata
 import unittest
 from pathlib import Path
+from random import Random
 from urllib.parse import parse_qs, urlsplit
 
 from hypothesis import given, settings, strategies as st
@@ -276,6 +277,35 @@ def consts(*names):
     return "\n".join(dict.fromkeys(helpers_js.module_declaration(src, n) for n in names))
 
 
+def line_item(text, x0, x1, y, size=11, eol=True, turned=False):
+    """A PDF.js text item: text from x0 to x1 on the baseline y - with turned, on a page set sideways."""
+    matrix = [0, size, -size, 0, -y, x0] if turned else [size, 0, 0, size, x0, y]
+    return {"str": text, "dir": "ltr", "transform": matrix, "width": x1 - x0, "hasEOL": eol}
+
+
+def margin_numbered(text, x0, x1, y, number, right_end, turned=False):
+    """A line of text and its number, as the lineno package writes them: the number after the text, on its baseline, in a
+    6pt face, its right end at right_end."""
+    digits = str(number)
+    return [
+        line_item(text, x0, x1, y, eol=False, turned=turned),
+        line_item(digits, right_end - 3.2 * len(digits), right_end, y, 6, turned=turned),
+    ]
+
+
+def numbered(words, x0, x1, right_end, first=1, every=1, turned=False):
+    """A paragraph's lines from x0 to x1, 13.6pt apart, numbered from first in the margin - only every so many of them, as
+    \\modulolinenumbers does."""
+    out = []
+    for k, text in enumerate(words):
+        y, number = 700 - 13.6 * k, first + k
+        if number % every:
+            out.append(line_item(text, x0, x1, y, turned=turned))
+        else:
+            out += margin_numbered(text, x0, x1, y, number, right_end, turned)
+    return out
+
+
 class SearchLogic(unittest.TestCase):
     """The search's pure functions on the served source: what counts as the same text, what a line is, what a query
     finds across line breaks, how the hits wrap, how wide the field is, which key is the shortcut and where a hit's box
@@ -333,8 +363,9 @@ class SearchLogic(unittest.TestCase):
             {"str": "reading", "hasEOL": False},
         ]
         js = (
-            consts("SLANT_MAX")
-            + fns("searchFold", "searchHeight", "searchLines")
+            consts("SEARCH_NUMBER", "SLANT_MAX")
+            + "\n"
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + ("\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.parts])));" % json.dumps(items))
         )
         self.assertEqual(
@@ -360,8 +391,9 @@ class SearchLogic(unittest.TestCase):
         items += [item("of ", 260, 10), item("^", 270.3, 4.98), item("A", 267.7, 7.47, True)]
         items += [item("`", 134.7, 4.98), item("Ecole", 133.8, 30, True)]
         js = (
-            consts("SLANT_MAX")
-            + fns("searchFold", "searchHeight", "searchLines")
+            consts("SEARCH_NUMBER", "SLANT_MAX")
+            + "\n"
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + (
                 "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
                 % json.dumps(items)
@@ -395,8 +427,9 @@ class SearchLogic(unittest.TestCase):
         items += [item("the word ", 72, 40), item(reads[:2], 125, 10, "rtl"), item(reads[2:], 115, 9, "rtl")]
         items += [item(" stands", 135, 30), item("7", 57, 5, eol=True)]
         js = (
-            consts("SLANT_MAX")
-            + fns("searchFold", "searchHeight", "searchLines")
+            consts("SEARCH_NUMBER", "SLANT_MAX")
+            + "\n"
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
             + (
                 "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
                 % json.dumps(items)
@@ -412,6 +445,125 @@ class SearchLogic(unittest.TestCase):
                 ["7", False, 57],
             ],
         )
+
+    def read(self, items, queries):
+        """What a page of these PDF.js items gives: the text of each piece it holds to be a line's number in the margin,
+        and for each query its hits, each as the text of the pieces it lies on, in the order the search steps through."""
+        js = (
+            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER", "SLANT_MAX")
+            + "\n"
+            + fns(
+                "searchFold",
+                "searchHeight",
+                "searchNumbers",
+                "searchLines",
+                "searchBlocks",
+                "searchGutter",
+                "searchEdges",
+                "searchJoin",
+                "searchFlow",
+                "searchPattern",
+                "searchFind",
+            )
+            + "\nconst L=searchLines(%s),F=searchFlow(L);" % json.dumps(items)
+            + "const hits=q=>searchFind(F,searchPattern(searchFold(q).t.trim())).map(h=>h.map(([i,a,b])=>L[i].t.slice(a,b)));"
+            + "console.log(JSON.stringify([L.filter(l=>l.margin).map(l=>l.t.trim()),%s.map(hits)]));"
+            % json.dumps(queries)
+        )
+        return node_json(self, js)
+
+    def test_a_phrase_runs_over_a_line_end_past_the_numbers_in_the_margin(self):
+        """The lineno package writes each line's number after the line's text, in the margin to its left or right, set
+        smaller. The number is no part of the text: a phrase is found over the end of a numbered line without it, whether
+        every line has one or every fifth, a Hangul line too, and in two columns whose gutter is no wider than LaTeX's
+        default, where the right column's numbers stand over the ends of the left one's lines. A wide number a font size
+        from the text, which no gap cuts off, is none either."""
+        words = [
+            "the keeper reads the gauge",
+            "twice a day and sends word",
+            "by the evening post so that",
+            "all is logged",
+        ]
+        cases = {
+            "left": numbered(words, 126, 484, right_end=116),
+            "right": numbered(words, 126, 484, right_end=504),
+            "right, four digits": numbered(words, 126, 484, right_end=504, first=1200),
+            "every fifth": numbered(words * 3, 126, 484, right_end=116, every=5),
+            "two columns": numbered(words * 3, 72, 300, right_end=62)
+            + numbered(words * 3, 310, 540, right_end=300, first=13),
+            "sideways": numbered(words, 126, 484, right_end=116, turned=True),
+        }
+        for name, items in cases.items():
+            with self.subTest(name):
+                marked, (over, glued) = self.read(items, ["the gauge twice a day", "gauge 1 twice"])
+                copies = sum(item["str"] == words[0] for item in items)
+                self.assertEqual(over, [["the gauge", "twice a day"]] * copies)
+                self.assertEqual(glued, [])
+                self.assertEqual(marked, [item["str"] for item in items if item["str"].isdigit()])
+        hangul = numbered(["관측소의 조류 기록은 바뀌", "고 수위가 달라진다 그리고", "끝난다"], 126, 484, right_end=116)
+        self.assertEqual(self.read(hangul, ["바뀌고"])[1], [[["바뀌", "고"]]])
+
+    def test_a_number_in_the_margin_is_still_found_at_its_line(self):
+        """Someone who looks for a line's number finds it, and the hits step down the page: the number stands between the
+        words of the lines around it."""
+        items = numbered(
+            ["pier 3 is closed until noon", "and the boats wait outside", "of pier 3 for the tide"],
+            126,
+            484,
+            right_end=116,
+        )
+        self.assertEqual(self.read(items, ["3", "2"])[1], [[["3"], ["3"], ["3"]], [["2"]]])
+        order = self.read(numbered(["one", "two", "3 three"], 126, 484, right_end=116, first=3), ["3"])[1][0]
+        self.assertEqual(order, [["3"], ["3"]])
+
+    def test_digits_that_belong_to_the_text_stay_in_it(self):
+        """Digits that stand under each other and count up are text wherever they are a part of it: a table's first and
+        last column, the page numbers of a contents page, a numbered equation, the labels of a list, of a bibliography and
+        of its entries set without brackets, an axis, a page number, footnote marks at the ends of lines, and the years
+        that end right-to-left lines."""
+
+        def row(y, *cells):
+            """One line of a page: each cell is (text, x, width[, size, up, direction])."""
+            whole = [(*cell, *(10, 0, "ltr")[len(cell) - 3 :]) for cell in cells]
+            return [
+                {"str": text, "dir": direction, "transform": [size, 0, 0, size, x, y + up], "width": width, "hasEOL": k == len(whole) - 1}
+                for k, (text, x, width, size, up, direction) in enumerate(whole)
+            ]  # fmt: skip
+
+        def rows(build):
+            """Six lines, a pitch apart, from build(n) for n from 1."""
+            return [item for n in range(1, 7) for item in row(700 - 12 * n, *build(n))]
+
+        names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+        cases = {
+            "a table's first and last column": rows(lambda n: [(str(n), 72, 5), (names[n - 1], 90, 30), (str(n), 200, 5)]),
+            "a full-width table with a small last column": rows(lambda n: [(names[n - 1], 72, 30), (str(n), 480, 4, 7)]),
+            "a contents page": rows(lambda n: [("%d Part . . . . . . . ." % n, 72, 390), (str(n), 479, 5)]),
+            "equations": rows(lambda n: [("a = b", 250, 30), ("(%d)" % n, 470, 14)]),
+            "a list": rows(lambda n: [("%d." % n, 80, 8), ("entry of the list", 95, 90)]),
+            "a bibliography": rows(lambda n: [("[%d]" % n, 72, 12), ("A. Author, a title", 90, 90)]),
+            "a bibliography without brackets": rows(lambda n: [(str(n), 72, 5), ("A. Author, a title", 90, 90)]),
+            "an axis": rows(lambda n: [(str(n), 100, 5)]),
+            "a page number": row(700, ("the last line of the page", 72, 400)) + row(40, ("7", 300, 5)),
+            "footnote marks": rows(lambda n: [("a line of text that ends in a note", 72, 400), (str(n), 472.5, 4, 7, 3.6)]),
+            "years in Hebrew": rows(lambda n: [("\u05d1\u05e9\u05e0\u05ea", 100, 380, 10, 0, "rtl"), (str(2000 + n), 72, 20)]),
+        }  # fmt: skip
+        for name, items in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.read(items, [])[0], [])
+
+    def test_numbers_inside_a_column_are_not_in_its_margin(self):
+        """Small numbers beside short lines count up like a margin's, but the paragraphs above and below run over the
+        strip they stand in: they are a figure's or a list's, inside the column. A title over both columns runs over the
+        numbers in the gutter too, and is one line against a column of them."""
+        prose = [line_item("a full line of the paragraph", 72, 500, 700 - 12 * n) for n in range(4)]
+        inside = [item for n in range(3) for item in margin_numbered("a label", 90, 130, 640 - 12 * n, n + 1, 136)]
+        self.assertEqual(self.read(prose + inside, [])[0], [])
+        title = [line_item("a title over both columns", 100, 510, 760)]
+        columns = numbered(["words of the column"] * 6, 72, 290, right_end=62) + numbered(
+            ["words of the column"] * 6, 322, 540, right_end=312, first=7
+        )
+        self.assertEqual(self.read(title + columns, [])[0], [str(n) for n in range(1, 13)])
 
     def found(self, lines, queries):
         """What each query finds in a page of these lines: each line is its text - a full line of a 12pt paragraph at
@@ -602,6 +754,90 @@ class SearchLogic(unittest.TestCase):
         ]
         js = consts("SEARCH_GUTTER") + "\n" + fns("searchGutter") + "\nconsole.log(JSON.stringify(searchGutter(%s)));"
         return node_json(self, js % json.dumps(lines))
+
+    def test_a_block_is_every_line_reached_from_neighbour_to_neighbour(self):
+        """A page's blocks are what its definition says: two lines that run the same way, overlap sideways and stand
+        within one and a half sizes of the larger are neighbours, and a block is all that neighbours reach, numbered in the
+        order the lines come. Held against that definition, followed here line by line, on random crowded pages of mixed
+        sizes, with lines set sideways and lines without geometry among them."""
+        random = Random(664)
+
+        def line():
+            """A random line's box, or None for one without geometry."""
+            x0 = random.randrange(60)
+            sizes = {
+                "y": random.randrange(60),
+                "size": random.choice([4, 10, 24]),
+                "ang": random.choice([0] * 9 + [90]),
+            }
+            return None if random.random() < 0.05 else {"x0": x0, "x1": x0 + random.randrange(1, 25), **sizes}
+
+        def neighbours(one, other):
+            """The definition of two neighbouring lines."""
+            return (
+                one["ang"] == other["ang"]
+                and one["x0"] < other["x1"]
+                and other["x0"] < one["x1"]
+                and abs(one["y"] - other["y"]) <= 1.5 * max(one["size"], other["size"]) + 0.01
+            )
+
+        def blocks(boxes):
+            """Each line's block, by walking from neighbour to neighbour."""
+            block, count = [-1] * len(boxes), 0
+            for first, box in enumerate(boxes):
+                if box is None or block[first] >= 0:
+                    continue
+                block[first], waiting = count, [first]
+                while waiting:
+                    here = boxes[waiting.pop()]
+                    for index, other in enumerate(boxes):
+                        if other and block[index] < 0 and neighbours(here, other):
+                            block[index] = count
+                            waiting.append(index)
+                count += 1
+            return block
+
+        pages = [[line() for _ in range(random.randrange(1, 40))] for _ in range(300)]
+        js = fns("searchBlocks") + (
+            "\nconsole.log(JSON.stringify(%s.map(p=>searchBlocks(p.map(box=>({box}))))));" % json.dumps(pages)
+        )
+        self.assertEqual(node_json(self, js), [blocks(page) for page in pages])
+
+    def test_the_work_for_a_page_grows_with_its_letters_not_with_their_square(self):
+        """A plot can put twenty thousand labels on a page. Four times the labels, as densely set, take about four times
+        the work to put in blocks - counted in how often a label's height on the page is read, which no clock disturbs."""
+        js = (
+            fns("searchBlocks")
+            + """
+        const reads = count => {
+          let read = 0;
+          const label = i => {
+            const height = Math.floor(i / 50) * 3;
+            return {box: {x0: (i % 50) * 9, x1: (i % 50) * 9 + 4, size: 4, ang: 0, get y() { read++; return height; }}};
+          };
+          searchBlocks(Array.from({length: count}, (_, i) => label(i)));
+          return read;
+        };
+        console.log(JSON.stringify([reads(1000), reads(4000)]));"""
+        )
+        small, large = node_json(self, js)
+        self.assertLess(large, 6 * small)
+
+    def test_a_page_of_two_hundred_thousand_labels_is_laid_out(self):
+        """The search reads every page, two scatter plots side by side too, one of 130000 labels and one of 65000, no two
+        of them at the same place across the page: every label comes into the page's text."""
+        js = (
+            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+            + "\n"
+            + fns("searchBlocks", "searchGutter", "searchEdges", "searchJoin", "searchFlow")
+            + """
+        const label = i => {
+          const x0 = (i % 3 === 2 ? 230 : 0) + (i % 199) + i * 1e-6;
+          return {t: '7', end: '7', plain: true, margin: false, box: {x0, x1: x0 + 3, y: i / 10, size: 1, ang: 0}};
+        };
+        console.log(searchFlow(Array.from({length: 195000}, (_, i) => label(i))).order.length);"""
+        )
+        self.assertEqual(node_json(self, js), 195000)
 
     def test_the_gutter_is_the_white_band_between_two_columns_of_one_page(self):
         """Full lines in two columns, the left x 72-290 and the right x 322-540: the gutter is the band between them,
@@ -827,11 +1063,14 @@ def corpus_answers(test, case):
             "main": json.dumps(str(vendor / "pdf.min.mjs")),
             "worker": json.dumps(str(vendor / "pdf.worker.min.mjs")),
             "pdf": json.dumps(str(pdf)),
-            "fns": consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SLANT_MAX")
+            "fns": consts(
+                "SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER", "SLANT_MAX"
+            )
             + "\n"
             + fns(
                 "searchFold",
                 "searchHeight",
+                "searchNumbers",
                 "searchLines",
                 "searchBlocks",
                 "searchGutter",
@@ -1804,7 +2043,7 @@ class PinReading(SearchBase):
             const boxes=[{page:1,frac:[0,0,1,1]}];
             const probe=(before,after)=>{
                 const row=sheet.flow.rows[0];
-                const fake={...sheet,flow:{t:after,rows:[{...row,at:0,cut:0,n:after.length}]}};
+                const fake={...sheet,flow:{t:after,rows:[{...row,at:0,cut:0,n:after.length}],order:[0]}};
                 return !!localQuote(fake,before,boxes,true);
             };
             return [probe('이후 22개월','22개월 연속 운영'),probe('전이 유지와 부정 전이','사전학습 유지와 부정 전이'),
@@ -2996,9 +3235,9 @@ class DraggedLetters(SearchBase):
             self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
         return super().route(route)
 
-    def paper(self):
-        """The viewer with PARAGRAPH_LINES as its first page."""
-        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([list(PARAGRAPH_LINES), *PAGES[1:]]))
+    def paper(self, lines=PARAGRAPH_LINES):
+        """The viewer with these lines as its first page."""
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([list(lines), *PAGES[1:]]))
         page = self.view()
         page.set_default_timeout(5000)
         return page
@@ -3035,6 +3274,15 @@ class DraggedLetters(SearchBase):
             "It is so. It is. So it is. We will fill it. Moss grows on the north wall and stays. "
             "Then the wind turns and the tide falls.",
         )
+
+    def test_the_text_beside_a_figure_of_hundreds_of_labels_is_quoted(self):
+        """The page holds a plot of 600 labels under its paragraphs. A drag over the text above follows it as on any other
+        page."""
+        labels = [(72 + 22 * (k % 20), 510 - 15 * (k // 20), [("F1", str(k % 10))]) for k in range(600)]
+        page = self.paper([*PARAGRAPH_LINES, *labels])
+        self.drag(page, (201, 136), (255, 136.2))
+        self.assertGreater(page.evaluate("dragPage(1).page.lines.length"), 600)
+        self.assertEqual(page.evaluate("COMPOSE.current.quote"), "We will fill it.")
 
     def test_late_glyphs_replace_the_estimate_and_keep_older_quotes(self):
         """A page whose drawing is slow to read answers with estimated letters, then with the drawn ones. A pin saved

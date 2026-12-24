@@ -12138,17 +12138,17 @@ function popoverFreeArea() {
 // query may span them. A line that jumps across a gap wider than its font's size - a table's cells, a centred row, an
 // \hfill, a line TeX had to stretch - is cut there into pieces that are never joined to each other or to the lines
 // around them (searchJoin: only a line in one piece is plain). So is a line that jumps back to an item ending before
-// its piece began: the lineno package writes a line's number after the line's text, in the margin to its left, and
-// without the cut the piece would hold text that does not run left to right (passageLines). In a line that holds an item
-// PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as a jump ahead is:
-// LuaLaTeX writes such text from right to left, and a word may be several items.
-// Each piece is {t, at, parts, end, plain, box}: its text folded (searchFold: at maps into the piece's unfolded text),
-// per item with text the item's index i and where its text starts in the unfolded piece (from), the last character of
-// its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece, and where it
-// stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up being +, size: font
-// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one and an italic made by
-// slanting an upright font as its upright line (SLANT_MAX) - or null for text that is skewed further, mirrored or of
-// mixed directions. Blank pieces are left out. Pure.
+// its piece began, for without the cut the piece would hold text that does not run left to right (passageLines). In a
+// line that holds an item PDF.js calls right to left, a jump back is a cut only when it is wider than the font's size, as
+// a jump ahead is: LuaLaTeX writes such text from right to left, and a word may be several items. A line's number in the
+// margin (searchNumbers) is always a piece of its own, marked margin, and does not count as a piece of its line.
+// Each piece is {t, at, parts, end, plain, margin, box}: its text folded (searchFold: at maps into the piece's unfolded
+// text), per item with text the item's index i and where its text starts in the unfolded piece (from), the last
+// character of its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece,
+// whether it is the line's number, and where it stands in PDF units measured in its own direction - {x0, x1 along the
+// line, y: across it, up being +, size: font size, ang: the line's angle in whole degrees}, so a page set sideways reads
+// as an upright one and an italic made by slanting an upright font as its upright line (SLANT_MAX) - or null for text
+// that is skewed further, mirrored or of mixed directions. Blank pieces are left out. Pure.
 function searchLines(items) {
   const rows = [];
   let row = [];
@@ -12177,14 +12177,15 @@ function searchLines(items) {
     }
   });
   if (row.length) rows.push(row);
-  const lines = [];
+  const numbers = searchNumbers(rows),
+    lines = [];
   rows.forEach((rowItems) => {
     const mine = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
     let raw = '',
       parts = [],
       pieceBox = null;
-    const end = () => {
+    const end = (margin = false) => {
       if (raw.trim()) {
         const folded = searchFold(raw);
         mine.push({
@@ -12192,7 +12193,8 @@ function searchLines(items) {
           at: folded.at,
           parts,
           end: raw.trimEnd().slice(-1),
-          plain: true,
+          plain: !margin,
+          margin,
           box:
             pieceBox && pieceBox.ok
               ? { x0: pieceBox.x0, x1: pieceBox.x1, y: pieceBox.y, size: pieceBox.size, ang: pieceBox.ang }
@@ -12205,15 +12207,16 @@ function searchLines(items) {
     };
     rowItems.forEach((rowItem) => {
       if (rowItem.it.str.trim()) {
-        // A gap wider than the font, or a jump back to before the piece - in a line that holds a right-to-left item, one
-        // wider than the font: another piece.
+        // The line's number, a gap wider than the font, or a jump back to before the piece - in a line that holds a
+        // right-to-left item, one wider than the font: another piece.
         if (
-          pieceBox &&
-          pieceBox.ok &&
-          rowItem.ok &&
-          rowItem.ang === pieceBox.ang &&
-          (rowItem.x - pieceBox.x1 > pieceBox.size ||
-            pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0))
+          numbers.has(rowItem) ||
+          (pieceBox &&
+            pieceBox.ok &&
+            rowItem.ok &&
+            rowItem.ang === pieceBox.ang &&
+            (rowItem.x - pieceBox.x1 > pieceBox.size ||
+              pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0)))
         )
           end();
         if (!pieceBox)
@@ -12239,8 +12242,9 @@ function searchLines(items) {
         raw += rowItem.it.str;
       }
     });
-    end();
-    if (mine.length > 1)
+    // A number is the last text of its row.
+    end(rowItems.some((rowItem) => numbers.has(rowItem)));
+    if (mine.filter((linePiece) => !linePiece.margin).length > 1)
       mine.forEach((linePiece) => {
         linePiece.plain = false;
       });
@@ -12257,6 +12261,94 @@ const SLANT_MAX = 0.5;
 function searchHeight(matrix) {
   const runScale = Math.hypot(matrix[0], matrix[1]);
   return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
+}
+// What tells a line's number in the margin (searchNumbers), in PDF points: how far the right ends of one vertical row of
+// numbers may differ and text may reach past them; and in the text's font sizes: how far a number stands clear of text it
+// could be a part of, and how near the numbers stand to the longest of their lines.
+const SEARCH_NUMBER = Object.freeze({ EDGE: 1, CLEAR: 0.5, NEAR: 4 });
+// The items of a page's rows that are line numbers in its margin, as the lineno package prints them: the number of a line
+// is written after the line's text, on its baseline, in the margin to its left or right, and the numbers of a column
+// stand under each other. Digits alone say little - a table's column, a contents page's numbers, an axis - so a number
+// has to look like one by all of these:
+// - It is all digits and the last text of its row, wholly to the left or the right of the row's other text. PDF.js ends a
+//   row at a raised last letter: a number alone in its row is held against the row before, on the same baseline.
+// - Left-to-right text is never followed by text on its left. Anywhere else more is asked, for a table's last column, a
+//   page number after its entry and the last word of a right-to-left line follow their text too: the number is set
+//   smaller than the text and stands clear of it, which a footnote's mark does not.
+// - The numbers whose right ends agree count up the page's lines: more than half of the steps from one to the next are
+//   the same, and up (the lines of a page may be numbered one by one or, say, by fives). Three show that. Fewer are
+//   believed only behind their text, and one alone only if it is set smaller than the text.
+// - They stand in the margin of their text, beside its longest line, and outside its column: the rows of the page that
+//   run over the strip they stand in and on into that column are fewer than the lines they count. A page-wide title or
+//   figure over a two-column page's gutter is such a row; a column's own lines are too many. The other column's lines may
+//   end in the strip, for LaTeX's default gutter is no wider than the numbers' distance from their text.
+// A number this misses only stays in the flow, between two lines that then do not join. Pure.
+function searchNumbers(rows) {
+  const numbers = new Set(),
+    candidates =
+      [],
+    spans = [];
+  let above = [];
+  for (const row of rows) {
+    const inked = row.filter((rowItem) => rowItem.it.str.trim());
+    if (!inked.length) continue;
+    const item = inked[inked.length - 1],
+      digits = /^\s*\d+\s*$/.test(item.it.str),
+      alone = digits && inked.length === 1,
+      text = alone ? above : digits ? inked.slice(0, -1) : inked;
+    above = inked;
+    if (!text.length || !item.ok || text.some((other) => !other.ok || other.ang !== item.ang)) continue;
+    let x0 = Infinity,
+      x1 = -Infinity,
+      size = 0;
+    for (const other of text) {
+      x0 = Math.min(x0, other.x);
+      x1 = Math.max(x1, other.x + other.w);
+      size = Math.max(size, other.size);
+    }
+    if (!alone) spans.push({ x0, x1, ang: item.ang });
+    const end = item.x + item.w,
+      left = end < x0,
+      small = item.size < size - 0.1;
+    if (!digits || (!left && item.x <= x1) || Math.abs(text[0].y - item.y) >= size * 0.5) continue;
+    const behind = left && !text.some((other) => 'dir' in other.it && other.it.dir === 'rtl'),
+      gap = (left ? x0 - end : item.x - x1) / size;
+    if (behind || (small && gap > SEARCH_NUMBER.CLEAR)) candidates.push({ item, end, left, behind, small, gap });
+  }
+  candidates.sort(
+    (one, other) => one.item.ang - other.item.ang || Number(one.left) - Number(other.left) || one.end - other.end,
+  );
+  for (let first = 0, next = 1; first < candidates.length; first = next++) {
+    const { left, item } = candidates[first];
+    while (
+      next < candidates.length &&
+      candidates[next].left === left &&
+      candidates[next].item.ang === item.ang &&
+      candidates[next].end - candidates[next - 1].end <= SEARCH_NUMBER.EDGE
+    )
+      next++;
+    const column = candidates.slice(first, next).sort((one, other) => other.item.y - one.item.y),
+      steps = new Map();
+    for (let k = 1; k < column.length; k++) {
+      const step = Number(column[k].item.it.str) - Number(column[k - 1].item.it.str);
+      steps.set(step, (steps.get(step) ?? 0) + 1);
+    }
+    const [step, times] = [...steps].reduce((most, other) => (other[1] > most[1] ? other : most), [1, 0]);
+    if (step <= 0 || (column.length > 1 && times * 2 < column.length)) continue;
+    if (column.length < 3 && !column.every(({ behind, small }) => behind && (small || column.length > 1))) continue;
+    if (!column.some(({ gap }) => gap <= SEARCH_NUMBER.NEAR)) continue;
+    // The strip they stand in, and the rows that run over it.
+    const x0 = column.reduce((least, number) => Math.min(least, number.item.x), Infinity),
+      x1 = candidates[next - 1].end,
+      edge = SEARCH_NUMBER.EDGE,
+      over = spans.filter(
+        (span) =>
+          span.ang === item.ang &&
+          (left ? span.x0 <= x0 + edge && span.x1 > x1 + edge : span.x0 < x0 - edge && span.x1 >= x1 - edge),
+      );
+    if (over.length < column.length * step) column.forEach((number) => numbers.add(number.item));
+  }
+  return numbers;
 }
 // How a line meets the next one in a page's flow (searchFlow), as the mark put between them. A query crosses a line's
 // end only between two consecutive lines of one wrapped paragraph, as TeX breaks a paragraph into lines; a false hit -
@@ -12287,32 +12379,36 @@ const SEARCH_EDGE_POINTS = 3;
 // the body. Returns each line's block, numbered from 0 in the order the lines come, and -1 for a line without geometry.
 // Pure.
 function searchBlocks(lines) {
-  // -2: in no block yet.
-  const blockOf = lines.map((line) => (line.box ? -2 : -1));
-  let blockCount = 0;
-  lines.forEach((line, index) => {
-    if (blockOf[index] !== -2) return;
-    const block = blockCount++,
-      queue = [index];
-    blockOf[index] = block;
-    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-      const currentBox = lines[next].box;
-      if (!currentBox) continue; // only a line with a box is ever in no block yet (-2), so queued
-      lines.forEach((otherLine, otherIndex) => {
-        const otherBox = otherLine.box;
-        if (blockOf[otherIndex] !== -2 || !otherBox || otherBox.ang !== currentBox.ang) return;
-        if (
-          otherBox.x0 < currentBox.x1 &&
-          otherBox.x1 > currentBox.x0 &&
-          Math.abs(otherBox.y - currentBox.y) <= 1.5 * Math.max(currentBox.size, otherBox.size) + 0.01
-        ) {
-          blockOf[otherIndex] = block;
-          queue.push(otherIndex);
-        }
-      });
-    }
+  // Each line's way to the line that stands for its block, the block's line of the least number.
+  const leader = lines.map((_, index) => index),
+    leaderOf = (index) => {
+      while (leader[index] !== index) index = leader[index] = leader[leader[index]];
+      return index;
+    },
+    // A line has only to look as far up and down as its own size reaches: a larger neighbour finds it from there. So a
+    // figure of thousands of letters costs the few beside each, not all of them for every one.
+    placed = lines.flatMap(({ box }, index) => (box ? [{ box, index }] : []));
+  placed.sort((one, other) => one.box.ang - other.box.ang || one.box.y - other.box.y);
+  placed.forEach(({ box, index }, place) => {
+    const reach = 1.5 * box.size + 0.01;
+    for (const direction of [-1, 1])
+      for (let at = place + direction; at >= 0 && at < placed.length; at += direction) {
+        const other = placed[at];
+        if (other.box.ang !== box.ang || Math.abs(other.box.y - box.y) > reach) break;
+        if (other.box.x0 >= box.x1 || other.box.x1 <= box.x0) continue;
+        const one = leaderOf(index),
+          two = leaderOf(other.index);
+        leader[Math.max(one, two)] = Math.min(one, two);
+      }
   });
-  return blockOf;
+  const numbers = new Map();
+  return lines.map((line, index) => {
+    if (!line.box) return -1;
+    const first = leaderOf(index),
+      block = numbers.get(first) ?? numbers.size;
+    numbers.set(first, block);
+    return block;
+  });
 }
 // searchGutter's thresholds, in PDF points and fractions.
 const SEARCH_GUTTER = Object.freeze({ MIN: 8, MIDDLE: 0.2, SIDE: 0.25, BAR: 0.1 });
@@ -12339,7 +12435,8 @@ function searchGutter(lines) {
   // there.
   let running = 0;
   const coverCounts = at.slice(0, -1).map((x) => (running += coverChange.get(x) ?? 0)),
-    bar = Math.max(1, Math.floor(SEARCH_GUTTER.BAR * Math.max(...coverCounts)));
+    peak = coverCounts.reduce((most, count) => Math.max(most, count), 0),
+    bar = Math.max(1, Math.floor(SEARCH_GUTTER.BAR * peak));
   let best = null;
   for (let k = 0; k < coverCounts.length;) {
     if (coverCounts[k] > bar) {
@@ -12402,13 +12499,12 @@ function searchEdges(
     ),
     low = [-Infinity, gutter[1]],
     high = [gutter[0], Infinity];
-  const col = [0, 1].map((sideIndex) =>
-    Math.max(
-      ...lines
-        .filter((line, index) => side[index] === sideIndex && !!line.box)
-        .map((line) => Math.min(line.box.x1, high[sideIndex])),
-    ),
-  );
+  const col = [-Infinity, -Infinity];
+  lines.forEach((line, index) => {
+    const sideIndex = side[index];
+    if (line.box && (sideIndex === 0 || sideIndex === 1))
+      col[sideIndex] = Math.max(col[sideIndex], Math.min(line.box.x1, high[sideIndex]));
+  });
   const crossed = new Set(
       lines.flatMap((line, index) => (side[index] === 2 && blockOf[index] >= 0 ? [blockOf[index]] : [])),
     ),
@@ -12476,20 +12572,30 @@ function searchJoin(
   return SEARCH_CJK.test(lastCharacter) || SEARCH_CJK.test(firstCharacter) ? SEARCH_BREAK.CJK : SEARCH_BREAK.SPACE;
 }
 // A page's lines as one flow of text, so a query may run over a line's end: each line's folded text (searchLines),
-// trimmed, joined to the next by the mark of how they meet (searchJoin). Returns {t, rows}: the flow and, for each
-// line, where it starts in the flow (at), how many folded characters the trim takes off its head (cut) and its trimmed
-// length (n). Pure.
+// trimmed, joined to the next by the mark of how they meet (searchJoin). The numbers in the margin are no part of the
+// text they stand beside: a line meets the next line of text, whatever number is written between them, and the numbers
+// follow the page's text, each on its own, where a query for one still finds it. Returns {t, rows, order}: the flow, for
+// each line where it starts in the flow (at), how many folded characters the trim takes off its head (cut) and its
+// trimmed length (n), and the lines' numbers in the order the flow has them. Pure.
 function searchFlow(lines) {
+  const indexes = lines.map((_, index) => index),
+    text = indexes.filter((index) => !lines[index].margin),
+    order = [...text, ...indexes.filter((index) => lines[index].margin)],
+    edges = searchEdges(text.map((index) => lines[index])),
+    rows = new Array(lines.length);
   let flow = '';
-  const rows = [],
-    edges = searchEdges(lines);
-  lines.forEach((line, index) => {
-    const body = line.t.trim();
-    if (index) flow += searchJoin(lines[index - 1], line, edges[index - 1], edges[index]);
-    rows.push({ at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length });
+  order.forEach((index, place) => {
+    const line = lines[index],
+      body = line.t.trim();
+    if (place)
+      flow +=
+        place < text.length
+          ? searchJoin(lines[order[place - 1]], line, edges[place - 1], edges[place])
+          : SEARCH_BREAK.HARD;
+    rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;
   });
-  return { t: flow, rows };
+  return { t: flow, rows, order };
 }
 // The folded query as a pattern over a page's flow (searchFlow): every character is itself; a space is a space, a SPACE
 // break or a CJK one; between two characters there may be a CJK break, a HYPH break (with the line's hyphen before it,
@@ -12509,30 +12615,28 @@ function searchPattern(query) {
   });
   return new RegExp(source, 'gu');
 }
-// Where a pattern matches in a page's flow, left to right and without overlap. Each hit is its pieces [line, from, to]
-// - one for every line it lies on, from-to in that line's folded text - in reading order; nothing without a pattern.
-// Pure.
-function searchFind(
-  flow,
-  pattern,
-) {
-  const out = [];
+// Where a pattern matches in a page's flow, without overlap. Each hit is its pieces [line, from, to] - one for every line
+// it lies on, from-to in that line's folded text - in reading order, and so are the hits, a number in the margin at its
+// line; nothing without a pattern. Pure.
+function searchFind(flow, pattern) {
+  const { rows, order } = flow,
+    out = [];
   if (!pattern) return out;
-  let rowIndex = 0;
+  let place = 0;
   for (const match of flow.t.matchAll(pattern)) {
     const start = match.index,
       end = start + match[0].length,
       pieces = [];
-    while (rowIndex < flow.rows.length - 1 && flow.rows[rowIndex + 1].at <= start) rowIndex++;
-    for (let i = rowIndex; i < flow.rows.length && flow.rows[i].at < end; i++) {
-      const row = flow.rows[i],
+    while (place < order.length - 1 && rows[order[place + 1]].at <= start) place++;
+    for (let i = place; i < order.length && rows[order[i]].at < end; i++) {
+      const row = rows[order[i]],
         from = Math.max(start, row.at),
         to = Math.min(end, row.at + row.n);
-      if (to > from) pieces.push([i, from - row.at + row.cut, to - row.at + row.cut]);
+      if (to > from) pieces.push([order[i], from - row.at + row.cut, to - row.at + row.cut]);
     }
     if (pieces.length) out.push(pieces);
   }
-  return out;
+  return out.sort((one, other) => one[0][0] - other[0][0]);
 }
 // The hit after (direction 1) or before (direction -1) the current one of count hits, wrapping at both ends; from no
 // current hit (current < 0) the first or the last; -1 with no hits. Pure.
@@ -12625,9 +12729,10 @@ function searchKey(
 // upright (ok), where it starts along the line (x), how wide it is, where it stands across the line (y), its font size
 // and the line's angle in whole degrees.
 // One piece of a line (searchLines): its folded text, the map back to its own text, the items it holds, its last
-// character, whether its line is in one piece, and its geometry (null for text skewed past a slant, or mirrored).
-// A page's text as one flow (searchFlow): the flow and, for each line, where it starts, how many characters the trim cuts
-// off its head and its trimmed length.
+// character, whether its line is in one piece, whether it is the line's number in the margin, and its geometry (null for
+// text skewed past a slant, or mirrored).
+// A page's text as one flow (searchFlow): the flow, for each line where it starts, how many characters the trim cuts off
+// its head and its trimmed length, and the lines' numbers in the flow's order.
 // A page of the document as searchRead keeps it once read.
 // One hit (searchPageHits): its page, where its first piece starts (line, a), its pieces as searchFind gives them and the
 // boxes searchBoxes caches.
@@ -12956,15 +13061,21 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// The most text a page may hold for a drag to follow it. Reading a page and each step of a drag over it cost by the
+// text item, and a page of this many still answers a step well within a frame.
+const PASSAGE_LIMIT = Object.freeze({ ITEMS: 8192, LETTERS: 65536 });
 // Read-only measurement shared by quote recovery and interactive search.
 async function readTextPage(doc, number, bounded = false) {
   const { items, styles, vp: viewport } = await pageText(doc, number);
   // Dragging can happen on every page, including plots made of thousands of labels.
   // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
-  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+  if (
+    bounded &&
+    (items.length > PASSAGE_LIMIT.ITEMS ||
+      items.reduce((count, item) => count + item.str.length, 0) > PASSAGE_LIMIT.LETTERS)
+  )
     throw new RangeError('Too many text items to select');
   const lines = searchLines(items);
-  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
   return {
     items,
     styles,
@@ -13813,12 +13924,13 @@ const PITCH_MAX = 3;
 const widestPitches = new WeakMap();
 const passagePages = new WeakMap();
 
-// Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
-// pointer cannot measure cheaply remains selectable as an area.
+// Stay bounded on outlined lettering and malformed text layers. A page or line the pointer cannot measure cheaply
+// remains selectable as an area. What a page costs, once and for each step of a drag, grows with its text items
+// (PASSAGE_LIMIT), so the lines need no limit of their own.
 function passageLines(page) {
   const cached = passagePages.get(page);
   if (cached) return cached;
-  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536) return [];
+  if (page.items.length > PASSAGE_LIMIT.ITEMS || page.flow.t.length > PASSAGE_LIMIT.LETTERS) return [];
   const lines = page.lines.map((line, index) => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
     // Binary search requires left-to-right advances on the displayed page.
@@ -13948,32 +14060,14 @@ function passageTextAt(page, x, y) {
   return !!passagePoint(page, x, y);
 }
 
-// Whether piece `index` is the number that the lineno package writes after a line's text, in the margin to its left.
-// PDF.js puts it on a line of its own when the text ends in a superscript, and a text that starts with one stands a
-// little higher.
-function marginNumber(page, index) {
-  const text = page.lines[index - 1]?.box,
-    { box, t: digits } = page.lines[index] || {};
-  return (
-    !!text && !!box && Math.abs(box.y - text.y) < text.size * 0.5 && box.x1 < text.x0 && /^\d+$/.test(digits.trim())
-  );
-}
-
-// Whether a line is one piece of text, its margin number aside. A line in more pieces is a table's row, whose cells
-// need their own alignment, or a formula that PDF.js took apart.
-function wholeLine(page, { index }) {
-  const { box, plain } = page.lines[index],
-    before = page.lines[index - 1]?.box;
-  if (plain) return true;
-  return !!box && marginNumber(page, index + 1) && !(before && Math.abs(before.y - box.y) < box.size * 0.65);
-}
-
-// Whether two whole lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last
-// line and the next one's indented first line share no other edge or centre, and may not even overlap.
+// Whether two lines stand at one column's left edge or a paragraph's indent from it. A paragraph's short last line and
+// the next one's indented first line share no other edge or centre, and may not even overlap. Only a line in one piece
+// has a margin: one in more pieces is a table's row, whose cells need their own alignment, or a formula that PDF.js took
+// apart.
 function sameMargin(page, one, other) {
   return (
-    wholeLine(page, one) &&
-    wholeLine(page, other) &&
+    page.lines[one.index].plain &&
+    page.lines[other.index].plain &&
     (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
       Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
   );
@@ -14025,13 +14119,19 @@ function onePitch(page, previous, next) {
   );
 }
 
+// Whether one line comes right after another in the page's text, which holds no margin number (searchFlow).
+function nextInFlow({ flow }, previous, next) {
+  const row = flow.rows[previous.index];
+  return flow.rows[next.index].at === row.at + row.n + 1;
+}
+
 // Whether the next row continues the flow of text, or is at one pitch and shares an edge or the centre. This also
 // handles centred and right-aligned table entries.
 function alignedRows(page, previous, next) {
   const [x, , span] = previous.bounds,
     [left, , width] = next.bounds;
   if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
-  if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
+  if (nextInFlow(page, previous, next) && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
   return (
     onePitch(page, previous, next) &&
@@ -14046,10 +14146,11 @@ function alignedRows(page, previous, next) {
 // Whether the next line starts a paragraph after the last line of another. An indent says nothing across a change of
 // type size: a heading or a footnote starts there too.
 function indentedRows(page, previous, next) {
-  const following =
-    previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
   return (
-    following && onePitch(page, previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next)
+    nextInFlow(page, previous, next) &&
+    onePitch(page, previous, next) &&
+    sameMargin(page, previous, next) &&
+    sameSize(page, previous, next)
   );
 }
 
@@ -14058,26 +14159,30 @@ function neighbouringRows(page, previous, next) {
 }
 
 // Read only rows that intersect the two endpoints' common column. Reject a split or
-// ambiguous row instead of walking sideways into another cell or skipping over it.
+// ambiguous row instead of walking sideways into another cell or skipping over it. The numbers in a margin, this
+// column's or the next one's, are no rows of the text, nor is the text a row of the numbers.
 function passageRows(page, lines, first, last) {
   if (first === last) return [first];
   if (first.centre >= last.centre) return [];
-  const between = lines
-    .filter((line) => !!line && line.centre >= first.centre && line.centre <= last.centre)
-    .sort((previous, next) => previous.centre - next.centre);
+  const { margin } = page.lines[first.index];
   const left = Math.max(first.bounds[0], last.bounds[0]),
     right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
+  const shares = (line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left;
   // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
-  // the column, and the two ends themselves may not share one. The margin numbers of this column, or of the next one,
-  // are not in the text.
+  // the column, and the two ends themselves may not share one.
   const oneMargin = sameMargin(page, first, last);
-  const rows = between.filter(
-    (line) =>
-      line === first ||
-      line === last ||
-      ((shared.includes(line) || (oneMargin && sameMargin(page, line, first))) && !marginNumber(page, line.index)),
-  );
+  // Only the rows that count are put in order: a figure has thousands of letters beside them.
+  const rows = lines
+    .filter(
+      (line) =>
+        !!line &&
+        line.centre >= first.centre &&
+        line.centre <= last.centre &&
+        (line === first ||
+          line === last ||
+          (page.lines[line.index].margin === margin && (shares(line) || (oneMargin && sameMargin(page, line, first))))),
+    )
+    .sort((previous, next) => previous.centre - next.centre);
   if (
     (oneMargin || right > left) &&
     rows.every(
@@ -14086,6 +14191,7 @@ function passageRows(page, lines, first, last) {
   )
     return rows;
   if (right <= left) return [];
+  const shared = rows.filter(shares);
   return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
@@ -14110,23 +14216,27 @@ function passageFrom(page, runs) {
   return { quote: text.join(' ').replace(/\s+/g, ' ').trim(), pieces };
 }
 
-function passageChoices(page, frac, downhill) {
-  const [left, top, width, height] = frac,
-    right = left + width,
-    bottom = top + height;
-  const lines = passageLines(page);
+// The text from the letter under one end of a drag to the letter under the other, or null when no text joins them. It is
+// all a moving drag needs, at every step.
+function passageText(page, [left, top, width, height], downhill) {
+  const right = left + width;
   const start = passagePoint(page, downhill ? left : right, top);
-  const end = passagePoint(page, downhill ? right : left, bottom);
-  const stream = [],
-    inside = [];
-  if (start && end) {
-    for (const line of passageRows(page, lines, start.line, end.line)) {
-      const from = line === start.line ? start.position : 0;
-      const to = line === end.line ? end.position : line.units.length - 1;
-      stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
-    }
-  }
-  for (const line of lines) {
+  const end = start && passagePoint(page, downhill ? right : left, top + height);
+  if (!start || !end) return null;
+  const runs = passageRows(page, passageLines(page), start.line, end.line).map((line) => {
+    const from = line === start.line ? start.position : 0;
+    const to = line === end.line ? end.position : line.units.length - 1;
+    return { line, first: Math.min(from, to), last: Math.max(from, to) };
+  });
+  return passageFrom(page, runs);
+}
+
+// The letters whose centres are in a rectangle, or null when it holds none.
+function passageInside(page, [left, top, width, height]) {
+  const right = left + width,
+    bottom = top + height;
+  const inside = [];
+  for (const line of passageLines(page)) {
     if (!line) continue;
     const [x, y, span, depth] = line.bounds;
     if (x > right || x + span < left || y > bottom || y + depth < top) continue;
@@ -14150,7 +14260,12 @@ function passageChoices(page, frac, downhill) {
     }
     if (begin <= last) inside.push({ line, first: begin, last });
   }
-  return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
+  return passageFrom(page, inside);
+}
+
+// What a finished drag can stand for: the text it follows and the letters inside its rectangle.
+function passageChoices(page, frac, downhill) {
+  return { text: passageText(page, frac, downhill), inside: passageInside(page, frac) };
 }
 
 // A drag is the reader's selection. The source range remains the editor's context.
@@ -14271,13 +14386,21 @@ function passageQuote(passage) {
 function dragChoice(selection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
+/** The text a stroke follows, or the text it last followed (held) where it has left the text. */
+function followedText(
+  page,
+  frac,
+  downhill,
+  last,
+) {
+  const text = passageText(page, frac, downhill);
+  if (text || !last) return { text };
+  const held = passageText(page, last.frac, last.downhill);
+  return held ? { text: held, held: { text: last, area: { frac, downhill } } } : { text };
+}
 function initialChoice(page, frac, downhill, last) {
-  const { text, inside } = passageChoices(page, frac, downhill);
-  if (!text && last) {
-    const held = passageChoices(page, last.frac, last.downhill).text;
-    if (held) return { text: held, inside, mode: 'text', held: { text: last, area: { frac, downhill } } };
-  }
-  return { text, inside, mode: text ? 'text' : 'area' };
+  const followed = followedText(page, frac, downhill, last);
+  return { ...followed, inside: passageInside(page, frac), mode: followed.text ? 'text' : 'area' };
 }
 function selectMode(choice, mode) {
   if (mode !== 'area' && mode !== 'text' && mode !== 'inside') return false;
@@ -18648,8 +18771,14 @@ function hoverCursor(event) {
     });
 }
 // Keep the last readable endpoint across gutters, other cells and page margins.
-// The raw pointer is still needed for the tools and an explicit area choice.
-function strokeAt(drag, x, y) {
+// The raw pointer is still needed for the tools and an explicit area choice. `read` is followedText while the pointer
+// moves, which is all a step draws, and initialChoice on release.
+function strokeAt(
+  drag,
+  x,
+  y,
+  read,
+) {
   const number = Number(drag.pg.dataset.page);
   const page = !REPICK && dragPage(number)?.page;
   if (!page) return;
@@ -18660,7 +18789,7 @@ function strokeAt(drag, x, y) {
   }
   const frac = dragRect(number, startX, startY, x, y);
   const downhill = (x - startX) * (y - startY) >= 0;
-  const choice = initialChoice(page, frac, downhill, drag.lastText);
+  const choice = read(page, frac, downhill, drag.lastText);
   if (choice.text && !choice.held) drag.lastText = { frac, downhill };
   return choice;
 }
@@ -18697,7 +18826,7 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const text = strokeAt(DRAG, x, y)?.text;
+  const text = strokeAt(DRAG, x, y, followedText)?.text;
   if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
@@ -18782,7 +18911,7 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
-  const choice = strokeAt(drag, x, y);
+  const choice = strokeAt(drag, x, y, initialChoice);
   if (drag.mouse) hoverCursor(event);
   drag.box.classList.remove('reading');
   // Too small for a box: a click.
