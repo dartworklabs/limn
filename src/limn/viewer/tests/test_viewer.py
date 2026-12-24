@@ -1175,10 +1175,13 @@ class FrontendZoom(unittest.TestCase):
         self.assertIn("{passive:false}", blk)
 
     def test_keyboard_zoom_skips_inputs(self):
-        """Only modifier shortcuts outside fields reach the visible PDF's controller."""
+        """Only modifier shortcuts outside fields and dialogs reach the visible PDF's controller."""
         body = sq(js_listener_body("document", "keydown", "inField"))
+        self.assertLess(
+            body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), body.index("zoomKey(event)")
+        )
         self.assertIn(
-            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&!inField&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
+            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&onPage&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
             body,
         )
         self.assertIn("event.preventDefault();zoomVisiblePdf(zoomAction)", body)
@@ -2837,8 +2840,10 @@ class FrontendDocs(unittest.TestCase):
         )
 
     def test_switch_shortcuts_skip_input_fields(self):
+        """The keys that switch documents are read only on the page: outside an input field and any open dialog."""
         body = sq(js_listener_body("document", "keydown", "inField"))
-        i = body.index("if(multiDoc()&&!inField){")
+        i = body.index("if(multiDoc()&&onPage){")
+        self.assertLess(body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), i)
         self.assertIn("event.key==='PageUp'||event.key==='PageDown'", body[i:])
         self.assertIn("/^Digit[1-9]$/.test(event.code||'')", body[i:])
         self.assertLess(

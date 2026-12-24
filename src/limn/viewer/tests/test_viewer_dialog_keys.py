@@ -1,4 +1,4 @@
-"""The page's shortcuts while a modal dialog is open (docs/handbook/viewer.md §여러 문서 **키보드**).
+"""The page's shortcuts while a modal dialog is open (docs/handbook/viewer.md §여러 문서 전환 **키보드**).
 
 A dialog (help, the Trash, [더보기]) covers the page, which takes no press behind it. The shortcuts that hide the
 marks, search and judge kept off it, but those of the documents, the pin panel and the zoom acted behind the dialog: the
@@ -52,3 +52,15 @@ class KeysBehindADialog(FiveDocsBase):
                         " return now.some((value, i) => value !== began[i]);}",
                         arg=began,
                     )
+
+    def test_a_shortcut_does_nothing_in_an_input_field(self):
+        """In a text field the same keys are the field's and the browser's: nothing on the page changes."""
+        page = self.view(DESKTOP)
+        page.focus("#search-q")
+        settle(page)
+        began = page.evaluate(STATE)
+        for name, key in SHORTCUTS.items():
+            with self.subTest(shortcut=name):
+                self.assertFalse(page.evaluate(PRESS, key))
+                settle(page)
+                self.assertEqual(page.evaluate(STATE), began)
