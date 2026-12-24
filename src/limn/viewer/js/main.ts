@@ -672,7 +672,7 @@ document.addEventListener('click', (event) => {
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
   if (control.dataset.close && control.closest('#nav-sheet')) $('#nav-sheet').close();
-  if (accessAction(control.dataset.act, control, event.detail)) return; // the owner's access screen (access/flow.ts)
+  if (accessAction(control.dataset.act, control, event)) return; // the owner's access screen (access/flow.ts)
   switch (control.dataset.act) {
     case 'side':
       toggleSide();

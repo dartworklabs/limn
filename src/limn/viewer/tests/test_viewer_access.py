@@ -100,8 +100,9 @@ class AccessScreenBase(BrowserBase):
         """The selector of the member or candidate row of login."""
         return '#access-body .acc-row[data-login="%s"]' % login
 
-    def press_twice(self, page, control):
-        """Double-click control at one spot, the second press once another person's button has moved under the pointer."""
+    def press_twice(self, page, control, count=2):
+        """Press control and, at the same spot once another person's button has moved under the pointer, press again: as
+        the second press of a double click, or with count=1 as a press of its own, too late to be one."""
         login = page.get_attribute(control, "data-login")
         box = page.locator(control).bounding_box()
         spot = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -113,8 +114,8 @@ class AccessScreenBase(BrowserBase):
             "(document.elementFromPoint(x, y)?.closest('button')?.dataset.login)",
             arg=[*spot, login],
         )
-        page.mouse.down(click_count=2)
-        page.mouse.up(click_count=2)
+        page.mouse.down(click_count=count)
+        page.mouse.up(click_count=count)
         settle(page)
 
 
@@ -862,6 +863,30 @@ class AccessRefusals(AccessScreenBase):
         self.press_twice(page, self.row("m03@example.com") + ' [data-act="access-remove"]')
         self.assertEqual(self.count(page, self.row("m03@example.com")), 0)
         self.assertEqual(self.count(page, self.row("m04@example.com") + ' [data-act="access-remove"]'), 1)
+
+    def test_a_slower_second_press_takes_out_one_member(self):
+        """A second press too slow for a double click, half a second after the first, meets the next member's [빼기] all
+        the same. So soon after the rows moved it takes nobody out; the same press a moment later does."""
+        crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "editor"} for n in range(18)]
+        self.write_people([OWNER, *crowd])
+        page = self.open_screen()
+        next_out = self.row("m04@example.com") + ' [data-act="access-remove"]'
+        self.press_twice(page, self.row("m03@example.com") + ' [data-act="access-remove"]', count=1)
+        self.assertEqual(self.count(page, self.row("m03@example.com")), 0)
+        self.assertEqual(self.count(page, next_out), 1)
+        page.wait_for_timeout(1100)
+        page.click(next_out)
+        page.wait_for_selector(self.row("m04@example.com"), state="detached")
+
+    def test_another_member_can_be_taken_out_right_away(self):
+        """The guard is for the spot that was pressed: another row's [빼기], elsewhere, works at once."""
+        crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "editor"} for n in range(18)]
+        self.write_people([OWNER, *crowd])
+        page = self.open_screen()
+        page.click(self.row("m03@example.com") + ' [data-act="access-remove"]')
+        page.wait_for_selector(self.row("m03@example.com"), state="detached")
+        page.click(self.row("m06@example.com") + ' [data-act="access-remove"]')
+        page.wait_for_selector(self.row("m06@example.com"), state="detached")
 
     def test_a_double_press_admits_one_person(self):
         """Letting one person in adds a row above the tailnet's people, so another one's [들이기] comes under the pointer.
