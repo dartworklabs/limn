@@ -989,6 +989,8 @@
  "의 새 위치를 PDF에서 드래그하세요 · Esc 취소": "Drag the new location on the PDF · Esc to cancel",
  "이 PDF를 만든 뒤에 원고(.tex)가 바뀌었습니다. 지금 화면에서 고른 자리는 원문과 어긋날 수 있으니 [PDF 재빌드]를 누르세요": "The manuscript (.tex) has changed since this PDF was built. The spot you select now may not match the source, so press [Rebuild PDF]",
  "이 PDF에는 이동할 수 있는 목차가 없습니다.": "This PDF has no outline to navigate to.",
+ "이 PDF의 목차를 읽지 못했습니다.": "Couldn't read this PDF's outline.",
+ "아직 PDF가 없습니다.": "There is no PDF yet.",
  "이 검토 대기로 넘어왔습니다 — 결과를 보고 [확인]하세요": "has moved to awaiting review — check the result and press [Confirm]",
  "이 기기에서 브라우저 알림을 켰습니다 — 나를 부르거나 내 핀에 일이 생기면 알립니다": "Turned on browser notifications for this device — you'll be notified when mentioned or when something happens to your pin",
  "이 기기에서 켜져 있습니다. 누르면 끕니다": "Turned on for this device. Click to turn off",

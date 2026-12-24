@@ -5,7 +5,7 @@
 build and delivered after it, and one that never comes or is cut off, must not leave the pages of the build before - or
 none - on screen
 (docs/handbook/viewer.md §여러 문서 전환, docs/handbook/build-sync.md §끝난 빌드 세기). ``NeverBuilt`` opens a document
-that has no build at all and reads what the screen says of its PDF.
+that has no build at all and reads what the screen says of its PDF, ``LostPdf`` one whose PDF does not come.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_document_visit.py
 """
@@ -22,6 +22,8 @@ from helpers_browser import BrowserBase, settle, until
 from helpers_figure import BUILD1, BUILD2, viewer_build
 
 DOCUMENT_SEAMS = "documents/state-seams.ts"
+# What the outline panel says in place of a list.
+OUTLINE_SAYS = "document.querySelector('#outline-items').textContent"
 
 
 class DocumentVisitActions(unittest.TestCase):
@@ -472,3 +474,37 @@ class NeverBuilt(BuiltDocuments):
                     self.opened(lang).evaluate("document.querySelector('#build-err b').textContent"), title
                 )
                 self.assertIn(line, self.opened(lang, **phone).evaluate("document.querySelector('#status').innerText"))
+
+    def test_a_document_without_a_pdf_asks_for_none_and_says_so_in_its_outline(self):
+        """No request goes out for new's PDF, so nothing says that its pages are shown as images, and the outline says
+        that there is no PDF instead of being read for ever. Back on ms, which has pages, its PDF is asked for again."""
+        asked = []
+        page = self.open(0)
+        page.on("request", lambda request: "/pdf?" in request.url and asked.append(request.url.split("doc=")[-1]))
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.to(page, "new")
+        settle(page)
+        self.assertEqual(page.evaluate(OUTLINE_SAYS), "아직 PDF가 없습니다.")
+        self.assertEqual((asked, page.evaluate("document.querySelector('#vec-chip').hidden")), ([], True))
+        self.to(page, "sup")
+        settle(page)
+        self.assertEqual(asked, ["sup"])
+
+
+class LostPdf(BuiltDocuments):
+    """The pages of a document are on screen, but its PDF cannot be had from the server."""
+
+    def test_an_outline_that_will_not_be_read_says_so(self):
+        """The server fails to send sup's PDF, or PDF.js itself: the outline, which said it was being read, says that it
+        could not be, both on the first document and after a switch."""
+        for lost in ("**/pdf?*", "**/vendor/pdfjs/pdf.min.mjs*"):
+            with self.subTest(lost=lost):
+                page = self.open(0)
+                page.route(lost, lambda route: route.fulfill(status=500, body="no"))
+                page.reload()
+                page.wait_for_function("typeof META!=='undefined'&&META&&DOC==='ms'")
+                settle(page)
+                self.assertEqual(page.evaluate(OUTLINE_SAYS), "이 PDF의 목차를 읽지 못했습니다.")
+                self.to(page, "sup")
+                settle(page)
+                self.assertEqual(page.evaluate(OUTLINE_SAYS), "이 PDF의 목차를 읽지 못했습니다.")
