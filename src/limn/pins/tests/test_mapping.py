@@ -76,6 +76,18 @@ class SynctexRange(unittest.TestCase):
         hits = [("main.tex", 740), ("table.tex", 4), ("main.tex", 801), ("main.tex", 742), ("main.tex", 741)]
         self.assertEqual(mapping.synctex_range(hits), ("main.tex", 740, 742))
 
+    def test_files_with_as_many_samples_go_to_the_one_sampled_first(self):
+        """Two files hit by as many samples: the first sample's file is chosen, in every run of the server. Which one it
+        is must not hang on the order a set of names happens to have, or the same box is answered in one run and
+        refused in the next."""
+        files = ("main.tex", "main.toc", "table.tex", "notes.tex")
+        for first in files:
+            for second in files:
+                if first != second:
+                    with self.subTest(first=first, second=second):
+                        hits = [(first, 7), (second, 3), (second, 4), (first, 8)]
+                        self.assertEqual(mapping.synctex_range(hits), (first, 7, 8))
+
     def test_no_mapped_sample_gives_no_range(self):
         """A box whose sample points all miss has no SyncTeX candidate to compare with text matching."""
         self.assertIsNone(mapping.synctex_range([]))

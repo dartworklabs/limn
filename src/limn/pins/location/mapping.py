@@ -90,11 +90,14 @@ def synctex_range(hits: Sequence[tuple[str, int]]) -> tuple[str, int, int] | Non
     """Choose the file hit by the most sampled PDF points and its densest cluster of source lines.
 
     None means no point mapped to a source. Callers sample points and run SyncTeX; this function only
-    judges its answers. A tie between files has no ranking guarantee, as in the original selection rule.
+    judges its answers. Of files hit by as many points the one hit first, in the order of hits, is chosen: the same
+    points get the same file in every run.
     """
     if not hits:
         return None
-    best = max({file for file, _ in hits}, key=lambda file: sum(1 for hit_file, _ in hits if hit_file == file))
+    best = max(
+        dict.fromkeys(file for file, _ in hits), key=lambda file: sum(1 for hit_file, _ in hits if hit_file == file)
+    )
     lines = densest(sorted(line for file, line in hits if file == best))
     return best, lines[0], lines[-1]
 
