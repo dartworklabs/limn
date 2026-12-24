@@ -5855,7 +5855,7 @@ function unmanagedBand(view) {
           ? html`<small class="acc-band-s" translate="no">--allow ${allow.join(', ')}</small>`
           : view.args.members_only
             ? html`<small class="acc-band-s">${translate('--members-only 로 멤버만 들어옵니다')}</small>`
-            : html`<small class="acc-band-s">${translate('지금은 테일넷의 누구나 들어옵니다')}</small>`
+            : html`<small class="acc-band-s">${translate('지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다')}</small>`
       }
     </p>
     <button class="btn-sm btn-default acc-band-b" data-act="access-manage">${translate('화면 관리로 전환')}</button>
@@ -5952,7 +5952,7 @@ function transitionColumns(transition, everyone) {
     ${
       everyone
         ? html`<p class="acc-note">
-            ${translate('지금은 테일넷의 누구나 들어옵니다 — 전환하면 이 목록에 있는 사람만 들어옵니다')}
+            ${translate('지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다 — 전환하면 이 목록에 있는 사람만 들어옵니다')}
           </p>`
         : null
     }
@@ -5997,7 +5997,8 @@ function offLine(member) {
  * that names nobody who could get in (empty, or only logins no person could hold) - no one at all. The server says which (after_everyone), so the empty list is never read as
  * "nobody" by mistake. */
 function offAfterRows(view, preview) {
-  if (preview.after_everyone) return html`<p class="acc-every">${translate('신원 헤더가 확인한 테일넷의 모두')}</p>`;
+  if (preview.after_everyone)
+    return html`<p class="acc-every">${translate('테일넷이나 인증 프록시로 로그인한 모두')}</p>`;
   if (!preview.admitted_after.length)
     return html`<p class="acc-every">${translate('아무도 들어오지 못합니다 — 목록에 들어올 수 있는 로그인이 없습니다')}</p>`;
   return loginRows(preview.admitted_after, view.members).map(offLine);
@@ -6046,7 +6047,7 @@ function offColumns(view, preview) {
     ${
       preview.after_everyone
         ? html`<p class="acc-note">
-            ${translate('이 실행에는 목록이 없어, 끄면 신원 헤더가 확인한 테일넷의 모두가 들어옵니다')}
+            ${translate('이 실행에는 목록이 없어, 끄면 테일넷이나 인증 프록시로 로그인한 모두가 들어옵니다')}
           </p>`
         : null
     }

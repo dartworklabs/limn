@@ -485,9 +485,10 @@ class AccessUnmanaged(AccessScreenBase):
 
     def test_the_band_says_only_what_is_true_of_this_instance(self):
         """The headline claims no option: with no list it does not say --allow, and the line under it names the state the
-        instance is in - nobody listed (anyone on the tailnet comes in), --allow with its list, or --members-only."""
+        instance is in - nobody listed (anyone who signs in comes in, through the tailnet or a trusted proxy), --allow with
+        its list, or --members-only."""
         cases = (
-            ("no list", {}, "지금은 테일넷의 누구나 들어옵니다", False),
+            ("no list", {}, "지금은 테일넷이나 인증 프록시로 로그인한 누구나 들어옵니다", False),
             ("--allow", {"allow": frozenset({OWNER["login"]})}, "--allow " + OWNER["login"], True),
             (
                 "--members-only",
@@ -559,10 +560,10 @@ class AccessOff(AccessScreenBase):
 
     def test_an_open_instance_says_after_is_everyone_not_an_empty_column(self):
         """With neither --allow nor --members-only, turning management off reopens the instance to every login the
-        tailnet identifies. The column says that in words - it cannot be a list."""
+        tailnet or a trusted proxy identifies. The column says that in words - it cannot be a list."""
         page = self.open_off()
         right = page.locator("#access-body .acc-col").nth(1)
-        self.assertIn("신원 헤더가 확인한 테일넷의 모두", right.inner_text())
+        self.assertIn("테일넷이나 인증 프록시로 로그인한 모두", right.inner_text())
         self.assertEqual(right.locator(".acc-check").count(), 0)
         body = page.inner_text("#access-body .acc-tr").replace("\n", " ")
         self.assertIn("이 실행에는 목록이 없어", body)
