@@ -6,7 +6,8 @@ import { sequence } from '@mermaid-js/diagram-sequence';
 import mermaid from '@mermaid-js/mermaid-base';
 
 const MAX_BYTES = 16 * 1024;
-// The one tag a label may hold, on one line as Mermaid reads it. Mermaid ends the line there and draws no HTML for it.
+// The one tag a label may hold: Mermaid ends the line there and draws no HTML for it. Only on one line of the source - a
+// sequence diagram ends a statement at the line's end and would draw the first half of a broken tag as text.
 const LINE_BREAK = /<br[ \t]*\/?>/gi;
 const statements = new Set([
   'Document',
