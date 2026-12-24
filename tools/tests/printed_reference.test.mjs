@@ -297,6 +297,9 @@ test('a sentence that opens a page with a name does not take it from the caption
     const chosen = chooseTarget(nameTargets([...sentence, ...own]), 'table', ['ii']);
     assert.equal(chosen, own[1], caption);
   }
+  // Hangul prints 그림 with a space in one caption and without it in the next: one form all the same.
+  const spaced = captions('그 림 1 순서', '그림 2 배치', '그림 3 모형', '그 림. 2 우리는', '그 림. 4 다음');
+  assert.equal(chooseTarget(nameTargets(spaced), 'figure', ['2']), spaced[1]);
   // One of each tells nothing: no link is better than a wrong one.
   assert.equal(chooseTarget(nameTargets([...sentence, ...captions('TABLE II')]), 'table', ['ii']), null);
   // The usual form names one and the surer form another.
