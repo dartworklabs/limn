@@ -718,19 +718,27 @@ def held_words(
 
 
 def named_lines(
-    pdf: Path, page: int, answers: PointAnswers, name: str, lines: Mapping[int, str], held: Sequence[PageWord]
+    pdf: Path,
+    page: int,
+    answers: PointAnswers,
+    name: str,
+    lines: Mapping[int, str],
+    held: Sequence[PageWord],
+    ranged: tuple[int, int] | None = None,
 ) -> set[int]:
     """The lines of the input file name that SyncTeX names for what a box prints, empty when it does not say what the
     box begins or ends on; answers is what it answered at each of the box's points (by_synctex), lines the file's lines
-    in the range those give, by number, and held the words the box holds (held_words).
+    by number, held the words the box holds (held_words), and ranged the range the points give, whose pictures are read
+    (first and last line; None for all of lines).
 
     A point tells when it is level with a held word and between the outermost of those at that height: SyncTeX names
     white space for the text or the display on one side of it, not for what the box is around. SyncTeX is asked at the
     middle of the box's highest and lowest word as well, where no point level with them told, so a short line at the
     edge of the box tells too. The points of a wide box are far apart and miss a narrow table beside another, so it is
-    asked at the middle of the first and the last word from the left as well, where no point as far out told. A line
-    that sets nothing (sets_nothing) tells nothing there: SyncTeX names the side of a display by its \\begin line or the
-    blank line below it too.
+    asked at the middle of the first and the last word from the left as well, where no point as far out told. So it is
+    at the first word of the highest row and the last of the lowest, where the text the box holds begins and ends: a
+    paragraph of the box may print one word there, between its points. A line that sets nothing (sets_nothing) tells
+    nothing at these words: SyncTeX names the side of a display by its \\begin line or the blank line below it too.
 
     A picture may print no word. SyncTeX names a line that draws it (drawing_lines) for the white space around it as
     well, beside a display next to it and in the gap between the two. So a point named so tells only where the box goes
@@ -749,7 +757,8 @@ def named_lines(
     hits = {at: hit for at, hit in answers.items() if hit is not None and hit != blank}
     told = {at: hit for at, hit in hits.items() if _in_print(*at, held)}
     edges = [w for w in held if not w.text.isdigit()] or held
-    for word in (min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)):
+    highest, lowest = min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)
+    for word in (highest, lowest):
         if not any(word.top <= y <= word.bottom for _, y in told):
             at, hit = _at_middle(pdf, page, word)
             if hit is None or hit == blank:
@@ -758,11 +767,19 @@ def named_lines(
     first, last = min(edges, key=lambda w: w.left), max(edges, key=lambda w: w.right)
     missed = [first] if all(x > first.right for x, _ in told) else []
     missed += [last] if all(x < last.left for x, _ in told) else []
-    for at, hit in [_at_middle(pdf, page, word) for word in missed]:
+    ends = min(_level(edges, highest), key=lambda w: w.left), max(_level(edges, lowest), key=lambda w: w.right)
+    missed += [w for w in ends if not any(w.left <= x <= w.right and w.top <= y <= w.bottom for x, y in told)]
+    for at, hit in each(lambda word: _at_middle(pdf, page, word), list(dict.fromkeys(missed))):
         if hit is not None and hit != blank and not sets_nothing(lines.get(hit[1], "")):
             told[at] = hit
-    into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(lines), edges)
+    near = lines if ranged is None else {n: lines[n] for n in range(ranged[0], ranged[1] + 1) if n in lines}
+    into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(near), edges)
     return {line for file, line in told.values() if file == name} | into
+
+
+def _level(words: Sequence[PageWord], beside: PageWord) -> list[PageWord]:
+    """The words printed in the row of beside, one of them: those whose middle is level with it."""
+    return [w for w in words if beside.top <= (w.top + w.bottom) / 2 <= beside.bottom]
 
 
 def _pictures(hits: Collection[tuple[float, int]], pictures: Collection[int], words: Sequence[PageWord]) -> set[int]:

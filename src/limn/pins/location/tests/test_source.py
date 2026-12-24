@@ -648,6 +648,30 @@ def test_the_first_and_the_last_word_from_the_left_are_asked_when_no_point_is_as
     assert asked(lines, 305.0) == ({1, 3}, [105.0, 4015.0])
 
 
+def test_the_word_a_box_begins_on_and_the_one_it_ends_on_are_asked(monkeypatch):
+    """The text of a box may begin or end with one word of another paragraph, which no point is on: named_lines asks
+    SyncTeX at the first word of the highest row and at the last of the lowest, unless a point that told is on them. A
+    line that sets nothing tells nothing there."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(x)) + int(float(y)))
+    rows = [(top, left) for top in (10.0, 30.0, 50.0) for left in (100.0, 200.0, 300.0, 400.0)]
+    words = [source.PageWord(left, top, left + 20.0, top + 10.0, "x") for top, left in rows]
+    row = {(x, y): ("main.tex", 7) for x in (215.0, 315.0) for y in (15.0, 35.0, 55.0)}
+    row |= dict.fromkeys([(105.0, 35.0), (415.0, 35.0)], ("main.tex", 7))
+
+    def asked(lines, points=()):
+        """The lines of the box's words when its points told line 7, and where else SyncTeX was asked."""
+        started.clear()
+        answers = row | dict.fromkeys(points, ("main.tex", 7))
+        named = source.named_lines(Path("x.pdf"), 1, answers, "main.tex", lines, words)
+        return named, sorted((x, y) for _, x, y in started if (x, y) != (0.0, 0.0))
+
+    lines = {125: "The start.", 465: "The end."}
+    assert asked(lines) == ({7, 125, 465}, [(110.0, 15.0), (410.0, 55.0)])
+    assert asked(lines, [(105.0, 15.0), (415.0, 55.0)]) == ({7}, [])
+    assert asked(lines, [(105.0, 55.0), (415.0, 15.0)]) == ({7, 125, 465}, [(110.0, 15.0), (410.0, 55.0)])
+    assert asked(lines | {125: ""}) == ({7, 465}, [(110.0, 15.0), (410.0, 55.0)])
+
+
 def test_a_picture_tells_where_the_box_goes_on_into_it(monkeypatch):
     """A picture may print no word, and SyncTeX names its line for the white space around it as well. named_lines gives
     that line when points at two heights above the box's words, or below them, are named so: not for one of a height,

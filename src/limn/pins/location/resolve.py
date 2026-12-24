@@ -378,7 +378,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     ranged = dict(enumerate(numbered[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
     if sy and len(ranged) > 1 and leaves_paragraph(ranged.values()):
         held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
-        named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
+        named = source.named_lines(pdf, page, answers, sy[0], dict(enumerate(numbered, 1)), held, (sy[1], sy[2]))
     lines, mtime = found.snapshot()
     if not lines:
         return SourceUnreadable(found.path)
