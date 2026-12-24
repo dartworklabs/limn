@@ -29044,7 +29044,8 @@ function setAssignNewTouched(value) {
 // restores it (restoreDraft). Saving clears it; a discard clears it once its undo window is over (DRAFT.holds has that
 // document's undo). Only this tab sees it. The tab owns the debounce timer and the active document's draft key; a
 // discard's undo holds its own document's key. A draft the storage refuses (it is full, or the browser blocks it) is
-// kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does.
+// kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does, which asks
+// first.
 // A discarded draft kept until its undo note leaves: the note, the stored draft's key and the bytes it held.
 const DRAFT = {
   timer: 0,
@@ -29222,6 +29223,15 @@ function parkDraft() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) syncDraft();
+});
+// Leaving the page (a reload, another language, closing the tab) with a draft only this page has asks first, in the
+// browser's own words, as a judgment's reason does (verdict/input-reason.ts). A discarded one, waiting for its undo to
+// end, is not asked about.
+window.addEventListener('beforeunload', (event) => {
+  syncDraft();
+  if (![...UNSTORED$1.keys()].some((key) => !DRAFT.holds.has(key))) return;
+  event.preventDefault();
+  event.returnValue = '';
 });
 
 // ------------------------------------------------ The text fields a pin is written in

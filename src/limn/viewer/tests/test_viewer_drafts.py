@@ -95,6 +95,37 @@ class DraftsOfTwoDocuments(TwoDocuments):
         self.go(page, "ms")
         self.assertEqual(page.evaluate(SCREEN)[:2], ["처음부터 끝까지", True])
 
+    def test_leaving_the_page_asks_about_a_note_only_this_page_has(self):
+        """The storage refuses the note: [새로 고침] of a newer Limn asks before it reloads, and staying keeps the note,
+        also from another document. A note the storage has, and one saved as a pin, are left without a question."""
+        page = self.open(0, **DESK)
+        asked = []
+        page.on("dialog", lambda dialog: (asked.append(dialog.type), dialog.dismiss()))
+        page.mouse.click(5, 5)  # a browser asks only on a page a person has used
+        self.write(page, "저장소에 있는 메모")
+        page.evaluate("() => {window.stayed = true; setTimeout(reloadForUpdate);}")
+        page.wait_for_function("window.stayed === undefined && typeof COMPOSE !== 'undefined' && !!COMPOSE.current")
+        self.assertEqual([page.evaluate(SCREEN)[0], asked], ["저장소에 있는 메모", []])
+        page.evaluate(
+            "() => {Storage.prototype.setItem = () => {throw new DOMException('no room', 'QuotaExceededError');};"
+            "window.stayed = true;}"
+        )
+        page.mouse.click(5, 5)
+        self.write(page, "이 페이지에만 있는 메모")
+        page.evaluate("() => {setTimeout(reloadForUpdate);}")
+        page.wait_for_timeout(300)
+        self.assertEqual([page.evaluate(SCREEN)[0], asked], ["이 페이지에만 있는 메모", ["beforeunload"]])
+        self.go(page, "rr")
+        page.evaluate("() => {setTimeout(reloadForUpdate);}")
+        page.wait_for_timeout(300)
+        self.assertEqual([page.evaluate("window.stayed"), len(asked)], [True, 2])
+        self.go(page, "ms")
+        page.evaluate("savePin()")
+        page.wait_for_function("!COMPOSE.saving&&" + NO_SELECTION, timeout=8000)
+        page.evaluate("() => {setTimeout(reloadForUpdate);}")
+        page.wait_for_function("window.stayed === undefined")
+        self.assertEqual(len(asked), 2)
+
     def test_the_message_about_a_restored_note_stays_with_its_document(self):
         """'작성 중이던 메모를 되살렸습니다 [버리기]' is about the note on screen: it is gone on the next document, where
         its button would discard nothing, and is said once when the first one is open again."""

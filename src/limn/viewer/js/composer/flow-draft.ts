@@ -5,7 +5,8 @@
 // restores it (restoreDraft). Saving clears it; a discard clears it once its undo window is over (DRAFT.holds has that
 // document's undo). Only this tab sees it. The tab owns the debounce timer and the active document's draft key; a
 // discard's undo holds its own document's key. A draft the storage refuses (it is full, or the browser blocks it) is
-// kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does.
+// kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does, which asks
+// first.
 import { DOC, KIND_NEW, META, COMPOSE } from '../app/state.ts';
 import { NOTICES, endTopic } from '../platform/notices.ts';
 import { NOTICE_TOPIC } from '../platform/tables.ts';
@@ -202,6 +203,15 @@ function parkDraft() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) syncDraft();
+});
+// Leaving the page (a reload, another language, closing the tab) with a draft only this page has asks first, in the
+// browser's own words, as a judgment's reason does (verdict/input-reason.ts). A discarded one, waiting for its undo to
+// end, is not asked about.
+window.addEventListener('beforeunload', (event) => {
+  syncDraft();
+  if (![...UNSTORED.keys()].some((key) => !DRAFT.holds.has(key))) return;
+  event.preventDefault();
+  event.returnValue = '';
 });
 export {
   clearSavedDraft,
