@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.5.2 — 2026-12-24
+
+- Open a LaTeX manuscript on a computer that has Docker but no TeX. When
+  `limn serve` finds no `latexmk`, it runs TeX in a container; Limn itself stays
+  on the computer. The first start makes the image, which takes several minutes
+  and about 1.3 GB of disk. `--tex host` or `--tex docker` chooses one, and
+  `--tex-image` names an image of your own. An installed TeX is used as before.
+- A pin is saved on the text you picked, also when somebody edits the manuscript
+  while you write the note. It used to be saved by its line numbers, on whatever
+  text stood there by then. When the text you picked is gone, nothing is saved:
+  Limn says so under the note, keeps what you wrote, and asks you to pick again.
+- A drag finds the source it should:
+  - a box around an equation, or around a table of symbols, that reaches into
+    the white space goes to the equation or the table, not to the paragraph
+    next to it;
+  - an equation or a sentence that uses macros goes to the line that calls them,
+    not to their definitions in the preamble or in a macro file;
+  - a table in a file that `\input` brings in goes to that file.
+- When the row of a pin is deleted and the next one edited in the same save, or
+  two rows change places while both are edited, the pin is marked as lost. It used
+  to move to the other row without a word.
+- A drag goes on from one paragraph into the next, and the quote no longer takes
+  a letter of the neighbouring sentence.
+- The pages stay on the screen when the TeX tools or `~/.latexmkrc` changed and
+  the server starts again, while Limn builds the manuscript anew. The same holds
+  for a Typst manuscript that does not compile just then. They used to vanish
+  until the next build succeeded.
+- `--git-pull` stops when a new commit would overwrite a file that Git ignores.
+  It used to replace that file, so notes or outputs kept only there were lost.
+  Move or remove the file, and the next pull goes on.
+- **Changes** shows what a pull request changed when a pin was closed with its
+  merge commit. It showed nothing, or a change on other lines.
+- A reply that did not reach the server is kept. Its text comes back into its box
+  with an error, and a page you open later says that there is a reply that was
+  not sent.
+- In the viewer:
+  - the newest build comes to the screen also when an answer is late or lost;
+  - **View** on a pin of another document ends at the pin, and says that its place
+    cannot be identified only after the PDF had its time to open;
+  - a person who may only read sees the note on the card of an open pin;
+  - the rebuild button's icon shows when the manuscript is newer than its PDF,
+    the counts in the phone's bar are not cut off in Safari, and the undo of a
+    pin in a Markdown document stands beside its badge.
+- If you keep the state folder inside the manuscript folder on a Mac, update
+  soon: the rule that keeps its files from being read as manuscript is now
+  stricter. The default place, outside the manuscript, was not affected.
+- For agents, the HTTP API gains fields and changes none. `POST /api/pick` and
+  `GET /api/snippet` give `src_mtime`, the version of the file that the lines
+  were counted in. A save may send it back; the answer then may hold `moved`, or
+  be `409 source_changed`. Without it a save is answered as before.
+  `GET /api/revision-diff` with `pin` and no `commit` answers with the commit
+  that closed the pin. The format of `pins.md` is unchanged.
+- Going back to 0.5.1 or older hides the pages of a LaTeX or Typst document until
+  a build succeeds. Pins and the history stay.
+
 ## 0.5.1 — 2026-12-23
 
 - A pin no longer disappears because of a character in its text. When a note, a
