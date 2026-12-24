@@ -162,20 +162,23 @@ class ImageReads:
             for header, changed in _changes(raw or b"", main):
                 sha, parents, *_ = header.split("\x1f", 2)
                 included = False
+                first = parents.split()[0] if parents else ""
                 if changed is not None and re.fullmatch("[0-9a-f]{40}", sha):
                     paths = inherited.get(sha)
                     if changed and paths is None:
                         paths = self._paths_at(repo, sha, main, known)
                     if paths is not None:
                         included = not paths.isdisjoint(changed)
-                        if parents:
-                            inherited[parents.split()[0]] = paths
-                    text = texts.get(sha)
+                        if first:
+                            inherited[first] = paths
+                    # The text of the first parent is the same, so of the same commit: a merged branch finds what the
+                    # main line learned, and one git call serves them all.
+                    text = texts.get(sha) or texts.get(first)
                     if included and text is None:
                         text = self._text_of(repo, sha, pathspec)
                     included = included and text in listed
-                    if text is not None and parents:
-                        texts[parents.split()[0]] = text
+                    if text is not None and first:
+                        texts[first] = text
                 rows.append((header, included))
         except ValueError:
             self.limited = True

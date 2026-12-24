@@ -3,6 +3,7 @@
 import json
 import shutil
 from pathlib import Path
+from unittest import mock
 
 from hypothesis import given, strategies as st
 
@@ -10,6 +11,7 @@ from limn.documents.assets import ASSET_MAX_BYTES, ASSET_POLICY
 from limn.platform.files import in_state_folder
 from limn.platform.git import run_git
 from limn.revisions.image_parse import references
+from limn.revisions.image_service import ImageReads
 from limn.runtime.documents import Doc
 
 from helpers import ps, req, split_resp
@@ -278,6 +280,21 @@ class RevisionImages(AccessBase):
                     self.assertEqual(self.read(route, kept, "&base=" + commit)[0], 404)
             self.assertEqual(self.image(commit)[0], 404)
         self.assertEqual(self.read("revision-source", chart)[1]["new"]["lines"][-1], "Kept.")
+
+    def test_merged_picture_branches_share_one_look_for_their_text(self):
+        """Where a text comes from is asked of the whole history below a commit. Branches merged one after another have
+        the same text, so it is asked once, not once a branch: the time limit of a request is for every picture."""
+        for n in range(4):
+            self.git("checkout", "-qb", "chart%d" % n)
+            self.pic.write_bytes(A if n % 2 == 0 else B)
+            self.commit("chart %d" % n)
+            self.git("checkout", "-q", "main")
+            self.git("merge", "-q", "--no-ff", "-m", "merge %d" % n, "chart%d" % n)
+        with mock.patch.object(ImageReads, "_text_of", autospec=True, side_effect=ImageReads._text_of) as asked:
+            body = self.read("revisions")[1]
+        self.assertEqual(len([row for row in body["revisions"] if row.get("images_only")]), 9)
+        self.assertNotIn("images_limited", body)
+        self.assertEqual(asked.call_count, 1)
 
     def test_distinct_path_limit_keeps_repeated_occurrences_and_reports_truncation(self):
         """At most 64 unique paths qualify even when some are absent, and duplicates still have distinct ordinals."""
