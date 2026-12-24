@@ -22,6 +22,7 @@ import { isMarkdownDoc, withDocQuery } from '../documents/state.ts';
 import { restoreAnchor, topAnchor } from '../layout/flow.ts';
 import { ARRIVAL, arrivalSoon, arrivalLetGo } from '../layout/flow-scroll.ts';
 import { pageChanges, pageMarkdown, pageMarks, pageVerdicts } from './state-seams.ts';
+import { updateSectionStripSoon } from './view-outline.ts';
 import { clampPage, arrivePage } from './view-page-jump.ts';
 import { ZOOM_STEP } from './rules-zoom-step.ts';
 
@@ -143,7 +144,9 @@ function fitScale() {
 }
 // Sets the scale PAGE_SCALE within widthBounds and gives every page box its own width (pageWidth); saved in wide unless
 // save is false (saveScale). The marks' badges follow the new widths (markBadgeSides), and so do the page verdict lines
-// (sizePageLines), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom).
+// (sizeLinesAtScale), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom). The section strip and the page
+// count are read again at the next frame: at the document's top a zoom brings another page under the reading line
+// without a scroll.
 function setScale(scale: number, save?: boolean) {
   const widest = widestPagePoints(),
     bounds = widthBounds(fitWidth(), widest * POINT_PX);
@@ -161,6 +164,7 @@ function setScale(scale: number, save?: boolean) {
   }
   invalidateVectorDraws();
   drawZoom();
+  if (META) updateSectionStripSoon();
 }
 // Gives every page box its width at the scale PAGE_SCALE, bounded or not (setScale bounds the scale first).
 function sizePages() {

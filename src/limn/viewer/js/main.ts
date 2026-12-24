@@ -225,7 +225,7 @@ import { watchVerdictFold } from './verdict/input-typing-fold.ts';
 import { cancelLineVerdict, undoFromLine, verdictUndo, withdrawPin } from './verdict/flow-cancel.ts';
 import { verdictPress } from './verdict/flow-save.ts';
 import { watchVerdictFonts } from './verdict/view-line-fit.ts';
-import { sizePageLines } from './verdict/view-line-fit.ts';
+import { sizeLinesAtScale } from './verdict/view-line-fit.ts';
 import { renderVerdictRow, figureVerdictBody, figureVerdictRoot, verdictDropped } from './verdict/flow-words.ts';
 import {
   drawPageVerdicts,
@@ -486,7 +486,7 @@ setFrameHost({
 });
 // The seams the page surface calls the features above it through (pdf/state-seams.ts).
 setPageMarks({ draw: marks, placeBadges: markBadgeSides });
-setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizePageLines, pagePins: pageVerdictPins });
+setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizeLinesAtScale, pagePins: pageVerdictPins });
 setPageSelection({
   pick,
   syncSelectionTranslation,

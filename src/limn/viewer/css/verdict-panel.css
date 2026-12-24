@@ -32,12 +32,17 @@ body.pv-beside #doc .pgw:not(:has(>.pv-sum))>.pg{margin-bottom:var(--space-6)}  
   display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 #doc #pv-panel>.pv-fig-sep{display:none}
 /* The words right under the name, sharing their row (three words with their keys take about 210px of the 254px). */
-#doc #pv-panel>.vd-btns{order:0;flex:1 1 100%}
+#doc #pv-panel>.vd-btns{order:0;flex:1 1 100%;margin-bottom:0}
 #doc #pv-panel>.vd-btns button{flex:1 1 0}   /* each its share of the row: the pressed word's check moves no word between pages */
+/* With a word armed in that row (.pv-words-row, components.css) the row's spare room stands evenly beside the labels, as on a
+   page line: equal shares left the longer label ('삭제 확정') 2px from its ring. */
+#doc #pv-panel.pv-words-row>.vd-btns:has(>.armed) button{flex-basis:auto}
 /* The state under the words, set off by a hairline: '판정 #7 채택 · 처리 대기'; the reason - or [이유 추가], a kept draft - on a
    row of its own; then the text actions ([판정 취소], the earlier link, a take-back's [되돌리기]) - wrapping in the panel's
    width, nothing cut but the reason's line. A row's first part has no dot before it. */
 #doc #pv-panel>.pv-t{order:0;flex:1 1 100%;min-height:0;flex-wrap:wrap;row-gap:0;padding-top:var(--space-2);border-top:1px solid var(--border)}
+#doc #pv-panel>.pv-t::before{content:none}   /* the rows' own heights: nothing floats here */
+#doc #pv-panel>.pv-err{order:4}   /* after the state: the words above never move */
 #doc #pv-panel>.pv-t>*{white-space:nowrap}
 #doc #pv-panel .pv-t>:is(.pv-rn,.pv-ra){display:flex;flex:1 1 100%;min-width:0}
 #doc #pv-panel .pv-t>:is(.pv-rn,.pv-ra)>.pv-sep,#doc #pv-panel .pv-t>:is(.pv-rn,.pv-ra)+.pv-sep{display:none}

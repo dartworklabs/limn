@@ -34,6 +34,7 @@ import { verdictPress } from './flow-save.ts';
 import { ARMED_VERDICT, disarmVerdict } from './flow-words.ts';
 import { openReadingReason, isKeyGuarded } from './input-reason.ts';
 import { stickSoon } from './state-line-renderer.ts';
+import { liftCards } from './view-floating-line.ts';
 import { READING_LINE_PAGE, CANCEL_OUT, pageLineSlot } from './state-lines.ts';
 import {
   pageUnderReadingLine,
@@ -507,7 +508,12 @@ function watchVerdictLayout() {
   panel.addEventListener('animationend', (event) => {
     if (event.target === panel) stickSoon();
   });
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(stickSoon).observe(panel);
+  if (typeof ResizeObserver !== 'undefined')
+    new ResizeObserver(() => {
+      // before this frame is painted: a message's card never shows over the words it would cover
+      liftCards(findAll(document, '#doc .pv', HTMLElement));
+      stickSoon();
+    }).observe(panel);
   $('#left').addEventListener(
     'scroll',
     () => {

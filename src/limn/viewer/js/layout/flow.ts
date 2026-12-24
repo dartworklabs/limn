@@ -1019,6 +1019,16 @@ function topAnchor(offset?: number) {
   }
   return null;
 }
+// The page being read and how far down it the reading line stands, readingDepth under the PDF area's top. Past the last
+// page it is still that page, at its end: a phone's area at the end of the document shows little of the last figure over
+// its verdict line, and the reading line falls on that line or under it. Null while no page is shown.
+function readingSpot(): { page: number; frac: number } | null {
+  const area = $('#left'),
+    anchor = topAnchor(readingDepth(area));
+  if (anchor || !area.getClientRects().length) return anchor;
+  const last = findAll(document, '.pg', HTMLElement).pop();
+  return last ? { page: Number(last.dataset.page), frac: 1 } : null;
+}
 // Scrolls the PDF back to a reading spot from topAnchor() after a re-fit, with the space above its page (gap): without
 // it a spot between two pages would put the page's top on the edge, as much as that space off. On a touch screen -
 // where the select mode lives - a spot taken at the very top stays at the top, so the space above page 1 (its margin,
@@ -1158,6 +1168,7 @@ export {
   showSheet,
   toggleSide,
   topAnchor,
+  readingSpot,
   restoreAnchor,
   applyOutlineState,
   toggleOutline,
