@@ -9325,6 +9325,11 @@ function setCurrentBuild(value) {
 function setBuildUnchanged(value) {
   SHOWN_BUILD.unchanged = value;
 }
+// The source of the status line's word of another document's failed build (platform/notices.ts): one per document, gone
+// once a build of it succeeds or it is on screen, where its panel and chip say it.
+function buildFailureSource(doc) {
+  return 'build ' + doc;
+}
 
 // ------------------------------------------------ PDF rebuild
 // The reading spot: the page at the PDF scroller's top edge (or `offset` px below it) and how far down that page the
@@ -11001,6 +11006,7 @@ function resetBuildForDoc() {
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
+  sourceOk(buildFailureSource(DOC)); // its panel and chip say it from now on
   // A build of it that ended while another document was on screen has replaced the failure kept here.
   if (BUILD_ERR_BY.get(DOC)?.seq !== BUILD.lastSeq) BUILD_ERR_BY.delete(DOC);
   setBuildError(BUILD_ERR_BY.get(DOC) || null);
@@ -27863,8 +27869,8 @@ async function pollLightOnce(editing = false) {
   if (back) digestSoon(DIGEST_TAIL_MS);
 }
 // Reflects another document's staleness/in-progress build on its tab, and if that document's build finished in the
-// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
-// meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
+// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure once per document until [x], a
+// build of it that succeeds or the document on screen - and drops the meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
 // (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
 // it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
@@ -27897,15 +27903,17 @@ function noteOtherDocs(list) {
     if (fresh.key === DOC || was === undefined || was === fresh.build_seq) return;
     META_BY.delete(fresh.key);
     redraw = true;
-    if (fresh.last_state === BUILD_STATE.OK) checkDocUpdate(fresh.key, {});
-    else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
+    if (fresh.last_state === BUILD_STATE.OK) {
+      sourceOk(buildFailureSource(fresh.key));
+      checkDocUpdate(fresh.key, {});
+    } else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
       lineNote(
         translateTemplate(fresh.last_state === BUILD_STATE.FAIL ? '{name} 빌드 실패' : '{name} 빌드에 LaTeX 오류', {
           name: stored.name,
         }),
         fresh.last_state === BUILD_STATE.FAIL ? NOTICE_KIND.ERR : NOTICE_KIND.WARN,
         { label: '열기', tip: '그 문서로 바꿔 오류를 봅니다', fn: () => switchDoc(fresh.key) },
-        { literal: true },
+        { literal: true, source: buildFailureSource(fresh.key) },
       );
   });
   if (redraw) drawDocTabs();

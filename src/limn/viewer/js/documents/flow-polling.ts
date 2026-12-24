@@ -2,7 +2,7 @@
 import { DOC, DOC_SEQ, META_BY, SWITCHSEQ, rendersInBrowser } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { API_WAIT, api } from '../platform/api.ts';
-import { announce, digestBegin, digestSoon, lineNote } from '../platform/notices.ts';
+import { announce, digestBegin, digestSoon, lineNote, sourceOk } from '../platform/notices.ts';
 import { drawDocTabs } from './view-tabs.ts';
 import { switchDoc } from './flow-switch.ts';
 import { updateStaleBadge, updateSyncBadge } from './view-meta.ts';
@@ -15,6 +15,7 @@ import { BUILD_STATE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery } from './state.ts';
 import { documentPins, markdownSurface, offlineQueue, pinNotifications, splitPane } from './state-seams.ts';
 import { drawStatus } from './view-status.ts';
+import { buildFailureSource } from './state-build.ts';
 import { PAIR_PINS_STALE, forgetPlace, markPairPins, touchPair } from './state-pair.ts';
 import { refreshPair } from './flow-pair.ts';
 import { retryLag } from './flow-pair-lag.ts';
@@ -188,8 +189,8 @@ async function pollLightOnce(editing = false) {
   if (back) digestSoon(DIGEST_TAIL_MS);
 }
 // Reflects another document's staleness/in-progress build on its tab, and if that document's build finished in the
-// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
-// meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
+// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure once per document until [x], a
+// build of it that succeeds or the document on screen - and drops the meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
 // (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
 // it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
@@ -222,15 +223,17 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
     if (fresh.key === DOC || was === undefined || was === fresh.build_seq) return;
     META_BY.delete(fresh.key);
     redraw = true;
-    if (fresh.last_state === BUILD_STATE.OK) checkDocUpdate(fresh.key, {});
-    else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
+    if (fresh.last_state === BUILD_STATE.OK) {
+      sourceOk(buildFailureSource(fresh.key));
+      checkDocUpdate(fresh.key, {});
+    } else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
       lineNote(
         translateTemplate(fresh.last_state === BUILD_STATE.FAIL ? '{name} 빌드 실패' : '{name} 빌드에 LaTeX 오류', {
           name: stored.name,
         }),
         fresh.last_state === BUILD_STATE.FAIL ? NOTICE_KIND.ERR : NOTICE_KIND.WARN,
         { label: '열기', tip: '그 문서로 바꿔 오류를 봅니다', fn: () => switchDoc(fresh.key) },
-        { literal: true },
+        { literal: true, source: buildFailureSource(fresh.key) },
       );
   });
   if (redraw) drawDocTabs();

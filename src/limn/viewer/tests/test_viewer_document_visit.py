@@ -104,18 +104,9 @@ class DocumentVisitActions(unittest.TestCase):
         self.assertEqual(result, {"doc": "other", "target": None, "back": None, "modeCalls": 0})
 
 
-class NewestBuildStays(BrowserBase):
-    """The manuscript ms, open beside a second LaTeX document (sup), is built again while one of the page's reads of it
-    is late or lost. The page's own timers are off: each light poll is the test's, so what one poll does is what is
-    read."""
-
-    # What the page says of the build on screen: the meta's, the first page picture's, the count taken as processed.
-    SHOWN = (
-        "()=>({meta:META.pages_build,picture:new URL(document.querySelector('#p1 img').src).pathname.split('/')[2],"
-        "seq:BUILD.lastSeq})"
-    )
-    DONE = "PDF 재빌드 완료"
-    LOST = "화면 정보 읽기 실패"
+class BuiltDocuments(BrowserBase):
+    """The manuscript ms on screen beside a second LaTeX document (sup). The page's own timers are off: each light poll
+    is the test's, so what one poll does is what is read (holds no test)."""
 
     def setUp(self):
         """Serve the two documents, each with BUILD1 on screen as its fourth finished build."""
@@ -124,39 +115,16 @@ class NewestBuildStays(BrowserBase):
         docs = startup_documents.make_docs(["ms=본문:main.tex", "sup=부록:sup.tex"], self.main.parent, ps.APP.C.paths)
         assert isinstance(docs, list), docs
         ps.APP.set_docs(docs)
-        self.ms = docs[0]
+        self.ms, self.sup = docs
         for doc in docs:
             viewer_build(doc, BUILD1)
             self.count(doc, 4)
-        self.on_full_meta = None  # what to do with the next full meta read of ms: a function of its route, used once
-        self.full_reads = 0
-        self.lost_polls = 0  # how many of the page's next build polls of ms lose their answer
 
     @staticmethod
     def count(doc, seq, state="ok"):
         """Set doc's finished-build count and how the last one ended, as the server publishes them together."""
         with doc.bstate_lock:
-            doc.bstate.update(state=state, phase=None, seq=seq, elapsed_s=3, errors=[])
-
-    def finish_build(self, seq=5, name=BUILD2):
-        """A build of ms finishes: its pages are on screen first, then it is counted (builds/run.py finish_build)."""
-        viewer_build(self.ms, name)
-        self.count(self.ms, seq)
-
-    def route(self, route):
-        """Count the page's full meta reads of ms and hand the next one to on_full_meta when a test set it; lose the
-        build polls a test asked to lose."""
-        address = urlparse(route.request.url)
-        query = parse_qs(address.query)
-        if address.path == "/api/build" and query.get("doc") == ["ms"] and self.lost_polls:
-            self.lost_polls -= 1
-            return route.abort("connectionreset")
-        if address.path == "/api/meta" and query.get("doc") == ["ms"] and "light" not in query:
-            self.full_reads += 1
-            act, self.on_full_meta = self.on_full_meta, None
-            if act:
-                return act(route)
-        return super().route(route)
+            doc.bstate.update(state=state, phase=None, seq=seq, elapsed_s=3, errors=[], last={"state": state})
 
     def view(self):
         """The viewer on ms with its light-poll timer off."""
@@ -179,6 +147,47 @@ class NewestBuildStays(BrowserBase):
     def said(self, page):
         """The status line's messages."""
         return page.evaluate("LINE.map(n=>n.title+' '+n.desc)")
+
+
+class NewestBuildStays(BuiltDocuments):
+    """The manuscript ms, open beside a second LaTeX document (sup), is built again while one of the page's reads of it
+    is late or lost. The page's own timers are off: each light poll is the test's, so what one poll does is what is
+    read."""
+
+    # What the page says of the build on screen: the meta's, the first page picture's, the count taken as processed.
+    SHOWN = (
+        "()=>({meta:META.pages_build,picture:new URL(document.querySelector('#p1 img').src).pathname.split('/')[2],"
+        "seq:BUILD.lastSeq})"
+    )
+    DONE = "PDF 재빌드 완료"
+    LOST = "화면 정보 읽기 실패"
+
+    def setUp(self):
+        """The two documents, and what a test asks to happen to the page's reads."""
+        super().setUp()
+        self.on_full_meta = None  # what to do with the next full meta read of ms: a function of its route, used once
+        self.full_reads = 0
+        self.lost_polls = 0  # how many of the page's next build polls of ms lose their answer
+
+    def finish_build(self, seq=5, name=BUILD2):
+        """A build of ms finishes: its pages are on screen first, then it is counted (builds/run.py finish_build)."""
+        viewer_build(self.ms, name)
+        self.count(self.ms, seq)
+
+    def route(self, route):
+        """Count the page's full meta reads of ms and hand the next one to on_full_meta when a test set it; lose the
+        build polls a test asked to lose."""
+        address = urlparse(route.request.url)
+        query = parse_qs(address.query)
+        if address.path == "/api/build" and query.get("doc") == ["ms"] and self.lost_polls:
+            self.lost_polls -= 1
+            return route.abort("connectionreset")
+        if address.path == "/api/meta" and query.get("doc") == ["ms"] and "light" not in query:
+            self.full_reads += 1
+            act, self.on_full_meta = self.on_full_meta, None
+            if act:
+                return act(route)
+        return super().route(route)
 
     def shows(self, page, build, seq):
         """Assert that the page's meta, page pictures and processed count are of build, the seq-th."""
@@ -383,3 +392,41 @@ class NewestBuildStays(BrowserBase):
         self.assertEqual(
             page.evaluate("[SHOWN_BUILD.error,$('#build-err').hidden,$('#build-err-chip').hidden]"), [None, True, True]
         )
+
+
+class OtherDocumentsFailures(BuiltDocuments):
+    """What the status line says of the builds of a document that is not on screen."""
+
+    FAILED, ERRORS = "부록 빌드 실패", "부록 빌드에 LaTeX 오류"
+
+    def built(self, page, seq, state):
+        """A build of sup ends in state, counted seq-th, and the page's next poll hears of it; returns the titles that
+        speak of its failure."""
+        self.count(self.sup, seq, state)
+        self.poll(page)
+        return self.failures(page)
+
+    def failures(self, page):
+        """The titles on the status line that speak of a failed build of sup."""
+        return [t for t in page.evaluate("LINE.map(n=>n.title)") if t in (self.FAILED, self.ERRORS)]
+
+    def test_each_failure_takes_the_place_of_the_one_before(self):
+        """An author who builds sup again and again until it compiles leaves one line about it, of the last build."""
+        page = self.view()
+        self.assertEqual(self.built(page, 5, "ok_errors"), [self.ERRORS])
+        self.assertEqual(self.built(page, 6, "ok_errors"), [self.ERRORS])
+        self.assertEqual(self.built(page, 7, "fail"), [self.FAILED])
+
+    def test_it_goes_once_the_document_builds_again(self):
+        """The line says what is true: a build of sup that succeeded has no failure to open."""
+        page = self.view()
+        self.assertEqual(self.built(page, 5, "fail"), [self.FAILED])
+        self.assertEqual(self.built(page, 6, "ok"), [])
+
+    def test_it_goes_once_the_document_is_on_screen(self):
+        """Opened by its tab instead of the message's [열기]: the error panel says it there, and the line no more."""
+        page = self.view()
+        self.assertEqual(self.built(page, 5, "fail"), [self.FAILED])
+        self.to(page, "sup")
+        settle(page)
+        self.assertEqual(self.failures(page), [])
