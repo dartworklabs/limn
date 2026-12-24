@@ -148,6 +148,8 @@ class RevisionZoom(BrowserBase):
         """Zoom stays bounded, rerenders and leaves manuscript settings alone."""
         page = self.comparison()
         self.assertEqual(page.locator("#revision-zoom").count(), 1)
+        page.evaluate("pollLightOnce()")  # the first poll stores the notification cursor: not between the two readings
+        until(page, "localStorage.getItem('pinNotifyCursor')!==null")
         before = page.evaluate("({k:PAGE_SCALE,prefs:{...localStorage}})")
         requests = []
         page.on("request", lambda request: requests.append(request.url))
