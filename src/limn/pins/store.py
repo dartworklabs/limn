@@ -259,7 +259,7 @@ class PinReader:
         skipped with a warning on stderr and its number returned - one bad record must not turn every request into a
         500. A line holding bytes that are not UTF-8 is read with U+FFFD in their place, so its pin stays, but it is
         numbered too: a rewrite would lose those bytes, and a caller that rewrites keeps the original file when lines
-        are numbered. Blank lines are ignored.
+        are numbered. Blank lines are ignored: those whose text is only white space, U+00A0, U+0085 and U+3000 included.
 
         With kept, a line whose text was in the last read through it is answered with the value kept for it instead
         of being parsed (KeptLines.values), and what is kept becomes this read's lines - none for a missing file.
@@ -276,7 +276,7 @@ class PinReader:
             if kept is not None:
                 kept.values((), fresh)
             return [], []
-        numbered = [(i, *line_text(line)) for i, line in enumerate(stored, 1) if line.strip()]
+        numbered = [(i, text, intact) for i, (text, intact) in enumerate(map(line_text, stored), 1) if text.strip()]
         texts = [text for _, text, _ in numbered]
         values = [fresh(t)[0] for t in texts] if kept is None else kept.values(texts, fresh)
         out: list[Parsed] = []

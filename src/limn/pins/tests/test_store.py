@@ -325,6 +325,19 @@ class CorruptLineTest(StoreBase):
         self.assertEqual((self.state / "pins.dropped.jsonl.corrupt-20260926-100000.bak").read_bytes(), other + good)
         self.assertEqual(self.read()[1], [])
 
+    def test_a_line_of_blank_characters_of_any_kind_is_no_damage(self):
+        """A line left with only a no-break space, an ideographic space (a Korean or Japanese input method) or U+0085
+        holds no record to lose: it gives no warning, and the next write makes no backup. Blank bytes that are no
+        text are still damage."""
+        for blank in ("", " \t\r", "\u00a0", "\u3000", "\x85", "\u3000 \u00a0"):
+            with self.subTest(blank=blank):
+                self.put('{"id": 1}\n%s\n{"id": 2}\n' % blank)
+                self.assertEqual(self.read(), ([{"id": 1}, {"id": 2}], []))
+                self.store.transact(self.add(3))
+        self.assertEqual(list(self.state.glob("*.corrupt-*.bak")), [])
+        self.store.files.pins_jsonl.write_bytes(b'{"id": 1}\n\xa0\n')  # U+00A0 as Latin-1 writes it
+        self.assertEqual(self.read(), ([{"id": 1}], [2]))
+
     def test_missing_file_reads_empty(self):
         """No pins.jsonl yet is an empty store, not an error."""
         self.assertEqual(self.read(), ([], []))
