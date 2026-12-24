@@ -1200,6 +1200,56 @@ class Address(SplitBase):
         self.assertEqual(self.state(page)["hash"], "#doc=ms&side=" + self.state(page)["doc"])
 
 
+class SlowPinsAtBoot(SplitBase):
+    """The first document is on screen, and answers keys and the address, before its pins are in."""
+
+    def reload_with_held_pins(self, page):
+        """Reload the page and hold its pin list back: the held requests, for release()."""
+        held = {"routes": [], "on": True}
+
+        def pins(route):
+            if held["on"]:
+                held["routes"].append(route)
+            else:
+                self.route(route)
+
+        page.route(lambda url: urlparse(url).path == "/api/pins", pins)
+        page.reload()
+        self.wait_held(page, held)
+        return held
+
+    def test_a_document_opened_while_the_pins_load_keeps_its_own_place(self):
+        """The first document's kept spot is the first document's: once the pins are in, it does not scroll the one the
+        person opened meanwhile, and the document left keeps it for the way back."""
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.4}); saveView()")
+        held = self.reload_with_held_pins(page)
+        page.keyboard.press("Alt+3")
+        page.wait_for_function("DOC==='rv' && !!document.querySelector('#doc .pg')")
+        self.release(held)
+        page.wait_for_function("BOOTED")
+        settle(page)
+        self.assertEqual(page.evaluate("topAnchor().page"), 1)
+        page.keyboard.press("Alt+1")
+        page.wait_for_function("DOC==='ms'")
+        settle(page)
+        self.assertEqual(page.evaluate("topAnchor().page"), 2)
+
+    def test_a_markdown_document_comes_back_at_its_line_when_the_pins_are_late(self):
+        """The source is read and drawn before the pins answer: the reload still stands at the line it left."""
+        page = self.view("#doc=nt")
+        page.evaluate("document.querySelector('#left').scrollTop = 1500")
+        settle(page)
+        page.evaluate("saveView()")
+        line = page.evaluate("readingAnchor().line")
+        held = self.reload_with_held_pins(page)
+        page.wait_for_function("MARKDOWN_VIEW.shown==='nt'")
+        self.release(held)
+        page.wait_for_function("BOOTED")
+        settle(page)
+        self.assertEqual(page.evaluate("readingAnchor()?.line"), line)
+
+
 class Keyboard(SplitBase):
     """The grip moves the pane's share by key and is kept on the device."""
 

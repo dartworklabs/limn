@@ -1601,8 +1601,9 @@ async function boot() {
   buildDoc();
   if (!hadWidth) autoFitWidth();
   bootVector();
-  const pinsLoaded = await loadPins();
+  // Before the pins are waited for: a Markdown document may be drawn by then, and another document may be on screen.
   restoreView(view);
+  const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
