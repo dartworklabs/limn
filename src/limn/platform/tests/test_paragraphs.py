@@ -329,6 +329,16 @@ class TestMarkedCopy:
         with pytest.raises(Unreadable, match="a.bin"):
             marked_copy(bytes(damaged))
 
+    def test_the_headers_of_a_document_share_one_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A small file can hold hundreds of headers, each with as many paragraphs as a whole document may have."""
+        header = '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p/><w:p/></w:hdr>'
+        raw = docx("가", extra={"word/header%d.xml" % n: header for n in (1, 2)})
+        monkeypatch.setattr(parts, "PARAGRAPH_LIMIT", 4)
+        marked_copy(raw)
+        monkeypatch.setattr(parts, "PARAGRAPH_LIMIT", 3)
+        with pytest.raises(Unreadable, match="paragraphs"):
+            marked_copy(raw)
+
     def test_the_text_stays_and_every_run_has_its_number(self) -> None:
         """Runs with no properties, some, a colour of their own or an empty element all get the one colour."""
         raw = docx(Para(("가", "나", "다", "라")), "마", Para(("바",), (Footnote(["사"]),)))

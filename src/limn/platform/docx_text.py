@@ -74,10 +74,10 @@ def margin_parts(package: Package) -> list[str]:
     return [name for name in found if name.endswith(".xml")]
 
 
-def read_margin(package: Package, name: str) -> tuple[bytes, list[XmlParagraph]]:
-    """A page header's or footer's part and its paragraphs, which have no number."""
+def read_margin(package: Package, name: str, meter: Meter) -> tuple[bytes, list[XmlParagraph]]:
+    """A page header's or footer's part and its paragraphs, which have no number. meter counts those of all of them."""
     part = package.read(name)
-    walker = _Part(part, name, Meter())
+    walker = _Part(part, name, meter)
     walk(part, walker)
     return part, walker.paragraphs
 

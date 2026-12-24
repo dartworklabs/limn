@@ -43,9 +43,10 @@ def marked_copy(raw: bytes) -> bytes:
             numbered.append((paragraph, colour_of(number)))
         if paragraphs:
             changed[paragraphs[0].source] = _coloured(part, numbered)
-    package = Package(raw, Meter())
+    meter = Meter()
+    package = Package(raw, meter)
     for name in margin_parts(package):
-        part, paragraphs = read_margin(package, name)
+        part, paragraphs = read_margin(package, name, meter)
         changed[name] = _coloured(part, [(paragraph, NO_PARAGRAPH) for paragraph in paragraphs])
     return package.rewritten(changed)
 
