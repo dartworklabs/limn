@@ -28,6 +28,7 @@ from limn.pins.location.mapping import (
     line_boxes,
     merge_boxes,
     range_pad,
+    sets_no_ink,
     sets_nothing,
     strip_comment,
     synctex_range,
@@ -425,9 +426,10 @@ def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, 
     return (page_w, page_h) if page_w > 0 and page_h > 0 else None
 
 
-def _only_arguments(text: str, start: int) -> bool:
-    """True when text[start:] is nothing but whitespace and balanced {...} and [...] groups: the arguments of an
-    environment's \\begin, such as {@{}lcc@{}}, {p{3cm}c}, [htbp] or [t]{0.45\\textwidth}.
+def _after_arguments(text: str, start: int) -> int:
+    """Where the arguments of an environment's \\begin that ends at text[start] end: past the whitespace and the balanced
+    {...} and [...] groups there, such as {@{}lcc@{}}, {p{3cm}c}, [htbp] or [t]{0.45\\textwidth}. A group that does not
+    close is no argument, and the end is before it.
 
     A depth counter and not a pattern: a column spec nests braces to any depth (p{\\dimexpr\\linewidth-2cm}), and a
     pattern with a fixed number of levels would pass today's specs and fail on the next. A [...] group closes at the
@@ -438,7 +440,8 @@ def _only_arguments(text: str, start: int) -> bool:
             i += 1
             continue
         if text[i] not in "{[":
-            return False
+            return i
+        opened = i
         closer = "}" if text[i] == "{" else "]"
         depth = 0  # braces open inside the group
         i += 1
@@ -454,12 +457,12 @@ def _only_arguments(text: str, start: int) -> bool:
             elif ch == closer and not depth:
                 break
             elif ch == "}":
-                return False  # a stray } inside a [...] group
+                return opened  # a stray } inside a [...] group
             i += 1
         else:
-            return False  # the group never closed
+            return opened  # the group never closed
         i += 1
-    return True
+    return n
 
 
 def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[int]:
@@ -475,10 +478,11 @@ def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[in
     no such list. A one-line environment is not a pair of delimiters - its one line carries the content - and a range
     that opens one environment and closes another, or only one end, has no pair to drop.
 
-    Each of the two lines is dropped only when it is the delimiter and nothing else: \\begin{X} followed by at most its
-    own [optional] and {mandatory} arguments, \\end{X} alone. A line that also carries ink (a tabular's header row
-    after its \\begin, a last row before its \\end) has a box of its own, so asking it is right and dropping it would
-    leave the mark short of the range's ink."""
+    Each of the two lines is dropped only when it puts no ink on the page: \\begin{X} followed by at most its own
+    [optional] and {mandatory} arguments, \\end{X} alone, and either beside commands that print nothing (sets_no_ink:
+    \\begin{figure}[t]\\centering, \\label{fig:a}\\end{figure}), which have no box either. A line that also carries ink (a
+    tabular's header row after its \\begin, a last row before its \\end) has a box of its own, so asking it is right and
+    dropping it would leave the mark short of the range's ink."""
     if lo >= hi:
         return frozenset()
     top = strip_comment(now[lo - 1]).strip()
@@ -493,9 +497,9 @@ def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[in
     if opens.group(2).strip() != closes.group(2).strip():
         return frozenset()
     own: set[int] = set()
-    if _only_arguments(top, opens.end()):
+    if sets_no_ink(top[_after_arguments(top, opens.end()) :]):
         own.add(lo)
-    if closes.start() == 0 and closes.end() == len(bottom):
+    if closes.end() == len(bottom) and sets_no_ink(bottom[: closes.start()]):
         own.add(hi)
     return frozenset(own)
 

@@ -306,7 +306,8 @@ def test_an_environment_range_answers_two_pieces(monkeypatch):
 
 def test_a_delimiter_line_that_also_carries_ink_is_still_asked(monkeypatch):
     """Dropping a delimiter is right only because it has no box of its own. A \\begin line carrying a header row, or
-    an \\end line carrying a last row, has boxes of its own: it is asked, and only a bare delimiter is dropped."""
+    an \\end line carrying a last row, has boxes of its own: it is asked. Dropped are a bare delimiter and one beside
+    commands that print nothing (\\centering, a label, a space); a command not known to print nothing is asked."""
     rows = {line: [(1, 56.69, 100.0 + 16.0 * line, 481.89, 11.5)] for line in range(1, 6)}
     cases = (
         (["\\begin{tabular}{lcc} Alpha & Beta \\\\", "delta \\\\", "\\end{tabular}"], [1, 2]),
@@ -320,6 +321,13 @@ def test_a_delimiter_line_that_also_carries_ink_is_still_asked(monkeypatch):
         (["\\begin{tabular}{p{\\dimexpr\\linewidth-2cm}c}", "delta \\\\", "\\end{tabular}"], [2]),
         (["\\begin{minipage}[t]{0.45\\textwidth} % c", "delta \\\\", "\\end{minipage}"], [2]),
         (["\\begin{tabular}{@{}lcc@{}} Alpha & Beta \\\\", "delta \\\\", "\\end{tabular}"], [1, 2]),
+        (["\\begin{figure}[t]\\centering", "delta \\\\", "\\end{figure}"], [2]),
+        (["\\begin{table}[t] \\small\\setlength{\\tabcolsep}{4pt}", "delta \\\\", "\\end{table}"], [2]),
+        (["\\begin{figure}\\vspace{-2mm}\\captionsetup[figure]{font=small}", "delta", "\\end{figure}"], [2]),
+        (["\\begin{table}[t]", "delta \\\\", "\\label{tab:a} \\vspace{1mm}\\end{table}"], [2]),
+        (["\\begin{figure}[t]\\centering\\includegraphics{a}", "delta", "\\end{figure}"], [1, 2]),
+        (["\\begin{figure}[t]\\centeringbox", "delta", "\\ourlegend\\end{figure}"], [1, 2, 3]),
+        (["\\begin{equation}\\label{eq:a} a = b", "+ c", "\\end{equation}"], [1, 2]),
     )
     for lines, asked in cases:
         calls = viewing(monkeypatch, rows)
