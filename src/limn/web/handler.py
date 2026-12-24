@@ -511,11 +511,17 @@ class Handler(BaseHTTPRequestHandler):
         """Keep the request active through any recording prompted by a successful POST."""
 
         def dispatch(work: ExitStack) -> None:
-            """Record a person only after a successful route actually changed something."""
+            """Answer the POST, then record a person if a successful route actually changed something - although the
+            answer could not be sent."""
             with observing_changes() as changes:
-                self._post(work)
-                if changes.changed:
-                    self._record(dict(self.principal.actor))
+                answer = self._post(work)
+                if answer is None:
+                    return
+                try:
+                    self._json(*answer)
+                finally:
+                    if changes.changed:
+                        self._record(dict(self.principal.actor))
 
         self._run(dispatch)
 
@@ -605,12 +611,13 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(415, "본문은 Content-Type: application/json 으로 보내세요.", reason="bad_content_type")
         return accepted(request_input.json_object(raw))
 
-    def _post(self, work: ExitStack) -> None:
-        """A POST: the guard, the role check before counting activity, the body/query, scoped authority, then the route (the caller records real changes) -
-        for the request's document when the route acts on one."""
+    def _post(self, work: ExitStack) -> tuple[object, int] | None:
+        """A POST's answer, as a JSON value and its status: the guard, the role check before counting activity, the
+        body/query, scoped authority, then the route (the caller answers and records real changes) - for the request's
+        document when the route acts on one."""
         actor = self._guard()
         if actor is None:
-            return  # A version probe can never reach a document operation.
+            return None  # A version probe can never reach a document operation.
         u = urlparse(self.path)
         path = u.path
         self.app.guards.check_role(self.principal, path)  # the one place roles are enforced, before any state change
@@ -624,18 +631,18 @@ class Handler(BaseHTTPRequestHandler):
         if registered is not None:
             D = self._request_doc(accepted(parse.parse_doc_choice(q, d, new_pin=registered.new_pin)))
             authority = self.app.guards.authorize_post(self.principal, path, D)
-            return self._json(*registered.action(PostDocRequest(q, d, D, authority, authority.principal)))
+            return registered.action(PostDocRequest(q, d, D, authority, authority.principal))
         return self._post_other(actor, path, d)
 
-    def _post_other(self, actor: Json, path: str, d: Json) -> None:
+    def _post_other(self, actor: Json, path: str, d: Json) -> tuple[object, int]:
         """Dispatch guarded POSTs by pin action or exact path; anything else is 404."""
         authority = self.app.guards.authorize_post(self.principal, path)
         m = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
         if m:
             action = self.app.routes.bundle.pin_actions.get(m.group(2))
             if action is not None:
-                return self._json(action(PinActionRequest(int(m.group(1)), authority, d, authority.principal)))
+                return action(PinActionRequest(int(m.group(1)), authority, d, authority.principal)), 200
         other_post = self.app.routes.bundle.other_posts.get(path)
         if other_post is not None:
-            return self._json(other_post(OtherPostRequest(authority, d, authority.principal)))
+            return other_post(OtherPostRequest(authority, d, authority.principal)), 200
         raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")

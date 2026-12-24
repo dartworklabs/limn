@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import os
+import socket
 import stat
 import tempfile
 import threading
@@ -424,6 +425,17 @@ class PeopleOnTheServer(Base):
         """The bytes of Bob's request for a new pin on main.tex."""
         body = json.dumps({"file": str(self.main), "lo": 4, "hi": 5}).encode()
         return req("POST", "/api/pin", body, {**self.HS, "Content-Type": "application/json"})
+
+    def test_a_person_is_recorded_although_their_connection_dropped_before_the_answer(self):
+        """The pin is saved whether or not its author is still there to read so - a phone that left the network - and
+        with it the person: otherwise others could not tag them until their next change."""
+        client, server = socket.socketpair()
+        with server:
+            client.sendall(self.add_request())
+            client.close()
+            ps.Handler(server, ("127.0.0.1", 0), None)
+        self.assertEqual(len(ps.APP.snapshot_pins()), 1)
+        self.assertEqual([p["login"] for p in ps.APP.people_directory.load()], [self.S["login"]])
 
     def test_a_failure_to_record_a_person_never_sends_a_second_answer(self):
         """people.json holds a name no file can hold as UTF-8, so it cannot be written again. The pin was saved and
