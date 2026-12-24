@@ -114,7 +114,9 @@ struct Fragment {
 }
 
 /// The share of the lower of two boxes that must overlap for them to stand on one row. A box is 1.17 em high whatever
-/// the ink, so rows set closer than that overlap at their edges; the parts of a formula overlap by two fifths or more.
+/// the ink, so rows set closer than that overlap at their edges, while the parts of a formula in running text overlap
+/// by two fifths or more. In a displayed formula, a fraction, the limits of a sum or the rows of a matrix may stand
+/// further apart: such a formula has several boxes, though it is one source line.
 const SAME_ROW: f64 = 0.35;
 
 /// Add a glyph's or an image's box to the last fragment when it continues that row, else start a fragment with it.
@@ -392,10 +394,10 @@ mod tests {
         assert_eq!(rects, [[0., 0., 100., 11.7], [0., 11.6, 20., 23.3]]);
     }
 
-    /// A superscript and the parts of a fraction are raised or lowered against the text beside them and belong to its
-    /// row: one source line's formula is one box.
+    /// In running text, a superscript and the parts of a fraction are raised or lowered against the text beside them and
+    /// belong to its row: such a formula is one box.
     #[test]
-    fn a_formula_stays_one_fragment() {
+    fn a_formula_in_running_text_stays_one_fragment() {
         let mut fragments = Vec::new();
         for rect in [
             [0., 0., 5., 11.7],

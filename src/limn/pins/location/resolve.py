@@ -141,7 +141,7 @@ class Picked:
     """A selection traced to lines of a manuscript file: the file (inside the tree), the page, the range the paths
     agreed on (limn.pins.location.mapping.Traced), the file's line count and the chosen range's text, the viewer's frac as sent, the
     region's printed text as a short quote, the stored open pins that range overlaps, and the page directory it was
-    traced in. stale: the manuscript is newer than that build's PDF (by more than 2 s) and the answer is not SyncTeX's
+    traced in. stale: the manuscript was saved after the version that build compiled, and the answer is not SyncTeX's
     range read against that build's own lines and found standing whole in the file now - the one case where a rebuild
     and a second pick would answer the same lines; building: a LaTeX build is running now. boxes: where the chosen
     range prints on that build's pages (range_boxes), empty when there is no answer - the pin's mark is then the
