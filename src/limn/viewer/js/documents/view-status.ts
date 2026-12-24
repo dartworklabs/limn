@@ -12,7 +12,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { LINE, announce, holdLine, lineVisible, noticeButtons, noticeIcon } from '../platform/notices.ts';
 import { hideTip, showTipText } from '../platform/tooltip.ts';
-import { SYNC_REASON } from './view-meta.ts';
+import { SYNC_REASON, oldPdfNote } from './view-meta.ts';
 import { POLL_FAILS, versionOutdated } from './flow-connection.ts';
 import { pullSuffix } from './view-build-chip.ts';
 import { setBuildUnchanged, SHOWN_BUILD } from './state-build.ts';
@@ -520,16 +520,10 @@ function drawStatusList(list: StatusItem[]) {
   );
 }
 // The sentence [이유] of blocked main sync explains: main sync is blocked, why (SYNC_REASON), and that the previous PDF
-// may be showing. Only translate/translateTemplate beyond its argument.
+// may be showing where there is one (oldPdfNote).
 function syncWhyText(sync: SyncStatus | null) {
   const reason = (sync && sync.reason) || '';
-  return (
-    translate('main 동기화 막힘') +
-    ' — ' +
-    translate(SYNC_REASON[reason] || reason) +
-    ' · ' +
-    translate('기존 PDF가 보일 수 있습니다')
-  );
+  return translate('main 동기화 막힘') + ' — ' + translate(SYNC_REASON[reason] || reason) + oldPdfNote();
 }
 // [이유] of blocked main sync: its sentence (syncWhyText, also the button's description) shown right at the button -
 // or, pressed in the '+N' list, which has just folded, at the line - and read out.

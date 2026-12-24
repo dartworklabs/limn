@@ -56,6 +56,11 @@ const SYNC_REASON: Record<string, string> = {
   building: '다른 PDF 빌드가 진행 중입니다',
   build_failed: '새 원고의 PDF 빌드가 실패했습니다',
 };
+// What follows the reason of a sync that did not happen: that the PDF built before may be on screen. Nothing in a document
+// the browser draws from its source, which has no PDF.
+function oldPdfNote() {
+  return isMarkdownDoc() ? '' : ' · ' + translate('기존 PDF가 보일 수 있습니다');
+}
 // The main sync badge (--git-pull) from a meta's `sync` {state, reason}: hidden when off or current, a warning when
 // blocked or failed. It also keeps the sync for the status line (STATUS_SYNC), which words the same state on compact
 // bands.
@@ -81,9 +86,7 @@ function updateSyncBadge(sync: SyncStatus | null | undefined) {
             ? 'main 확인 중'
             : 'main 동기화 확인 필요',
   );
-  badge.dataset.tip = reason
-    ? badge.textContent + ' · ' + reason + ' · ' + translate('기존 PDF가 보일 수 있습니다')
-    : badge.textContent;
+  badge.dataset.tip = reason ? badge.textContent + ' · ' + reason + oldPdfNote() : badge.textContent;
 }
 // An agent identity (role agent): it neither deletes nor restores a verdict pin (D16, 403 verdict_human), so it is
 // offered neither.
@@ -186,4 +189,13 @@ function commitShown(head: string) {
   const text = String(head == null ? '' : head).trim();
   return text === '-' || text === '?' ? '' : text;
 }
-export { SYNC_REASON, canConfirmReview, confirmAccessText, drawMeta, isAgentRole, updateStaleBadge, updateSyncBadge };
+export {
+  SYNC_REASON,
+  canConfirmReview,
+  confirmAccessText,
+  drawMeta,
+  isAgentRole,
+  oldPdfNote,
+  updateStaleBadge,
+  updateSyncBadge,
+};
