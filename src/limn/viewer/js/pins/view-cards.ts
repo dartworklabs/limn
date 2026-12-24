@@ -103,7 +103,7 @@ function card(pin: Pin) {
         html`<span class="badge" data-tip="${translateTemplate(
           '원고가 고쳐져 {n}줄 밀렸고, 핀을 찍을 때 떠 둔 첫·끝 문장으로 새 위치를 다시 찾았습니다',
           { n: moved[1].replace('+', '') },
-        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
+        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1], n: Math.abs(+moved[1]) })}</span>`,
       );
   }
   if (reading && estimatedSentence(pin))

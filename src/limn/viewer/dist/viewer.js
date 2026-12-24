@@ -23827,7 +23827,7 @@ function htmlPlaceholder(token, context) {
         .find((line) => line.trim()) || '';
   const label = countedElement('span', context);
   label.className = 'md-html-l';
-  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count });
+  label.textContent = translateTemplate('HTML {lines}줄 · 그리지 않습니다', { lines: count, n: count });
   let head = '';
   let taken = 0;
   for (const character of first.trim()) {
@@ -32967,7 +32967,7 @@ function card(pin) {
         html`<span class="badge" data-tip="${translateTemplate(
           '원고가 고쳐져 {n}줄 밀렸고, 핀을 찍을 때 떠 둔 첫·끝 문장으로 새 위치를 다시 찾았습니다',
           { n: moved[1].replace('+', '') },
-        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
+        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1], n: Math.abs(+moved[1]) })}</span>`,
       );
   }
   if (reading && estimatedSentence(pin))
@@ -36679,7 +36679,11 @@ function notePinChanges(
         return {
           msg:
             ms.length === 1
-              ? translateTemplate('#{id} 줄 {delta} 이동', { id: ms[0].id, delta: ms[0].delta })
+              ? translateTemplate('#{id} 줄 {delta} 이동', {
+                  id: ms[0].id,
+                  delta: ms[0].delta,
+                  n: Math.abs(+ms[0].delta),
+                })
               : translateTemplate('핀 {n}개 줄 이동', { n: group.moves.length }) +
                 ' — ' +
                 ms.map((x) => '#' + x.id + ' ' + x.delta).join(', '),
@@ -45631,12 +45635,14 @@ async function offlinePrepare() {
             n: all.length + lost,
             m: bad,
           })
-        : held
-          ? translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개 · PDF의 자리를 7일간 지킵니다', {
-              d: docs,
-              n: kept,
-            })
-          : translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개', { d: docs, n: kept }),
+        : [
+            translate('오프라인 준비됨'),
+            translateTemplate('문서 {n}개', { n: docs }),
+            translateTemplate('파일 {n}개', { n: kept }),
+            held ? translate('PDF의 자리를 7일간 지킵니다') : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
       bad ? NOTICE_KIND.WARN : NOTICE_KIND.OK,
       null,
       { life: bad ? NOTICE_LIFE.CLICK : NOTICE_LIFE.TIMER },
