@@ -44,7 +44,7 @@ class DocumentFacts(Protocol):
         ...
 
     @property
-    def uses_typst(self) -> bool:
+    def has_line_map(self) -> bool:
         """A document supporting both Typst line and region pins."""
         ...
 

@@ -910,6 +910,10 @@ printf '\\documentclass{article}\n\\begin{document}rr\\end{document}\n' > "$ms/s
 printf '\\documentclass{article}\n\\begin{document}wide\\end{document}\n' > "$ms/wide/deep/main2.tex"
 : > "$ms/readme.txt"
 : > "$ms/readme.docx"
+: > "$ms/report.HWP"
+: > "$ms/form.hwpx"
+: > "$ms/old.doc"
+: > "$ms/sheet.xlsx"
 : > "$ms/Plot.PY"
 printf '# Notes\n\nA plan.\n' > "$ms/readme.md"
 
@@ -922,7 +926,16 @@ chk "rejects a key rule violation (uppercase)" "! '$PV' add docs-x --manuscript 
 chk "rejects a duplicate key" \
     "! '$PV' add docs-x --manuscript '$ms' --doc 'rr=답변서:submission/review_response/review_response.tex' --doc 'rr=중복:main.tex' --no-start >/dev/null 2>&1"
 chk "rejects a path outside the manuscript (../ is compared after normalization)" "! '$PV' add docs-x --manuscript '$ms' --doc 'out=밖:../outside.tex' --no-start >/dev/null 2>&1"
-chk "rejects an unsupported extension" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=문서:readme.docx' --no-start >/dev/null 2>&1"
+chk "rejects an unsupported extension" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=문서:sheet.xlsx' --no-start >/dev/null 2>&1"
+dout=$("$PV" add docs-x --manuscript "$ms" --doc 'x=문서:old.doc' --no-start 2>&1)
+drc=$?
+chk "an old Word document is refused with what to do" "[[ $drc -ne 0 ]] && grep -q 'save it as .docx' <<< \"\$dout\""
+hout=$("$PV" add docs-x --manuscript "$ms" --main report.HWP --no-start 2>&1)
+hrc=$?
+chk "--main refuses a HWP document (any case) and names the --doc form" "[[ $hrc -ne 0 ]] && grep -q -- '--doc <key>=<name>:report.HWP' <<< \"\$hout\""
+chk "HWP and Word documents are registered (any case)" \
+    "'$PV' add office --manuscript '$ms' --doc 'a=보고서:report.HWP' --doc 'b=서식:form.hwpx' --doc 'c=계약:readme.docx' --no-serve --no-start >/dev/null 2>&1"
+rm -f "$T/src/office.env" "$T/config/office.env"
 chk "the '::' form rejects a Markdown document" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=노트:.::readme.md' --no-start >/dev/null 2>&1"
 mout=$("$PV" add docs-x --manuscript "$ms" --main readme.md --no-start 2>&1)
 mrc=$?

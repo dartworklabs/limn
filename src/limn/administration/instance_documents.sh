@@ -202,8 +202,9 @@ doc_check_path() {
         # The kind by name_suffix, as serve_documents.parse_doc_arg reads it (a figure map by its exact-case suffix).
         if [[ "$main" != *.limnmap.json ]]; then
             case "$(name_suffix "$main")" in
-                .tex | .typ | .pdf | .md) ;;
-                *) doc_is_text "$main" || die "--doc $key: only .tex (LaTeX), .typ (Typst), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (${DOC_TEXT_SUFFIXES}) are accepted: $main" ;;
+                .tex | .typ | .pdf | .md | .hwp | .hwpx | .docx) ;;
+                .doc) die "--doc $key: the old Word format (.doc) is not accepted; save it as .docx in Word: $main" ;;
+                *) doc_is_text "$main" || die "--doc $key: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (${DOC_TEXT_SUFFIXES}) are accepted: $main" ;;
             esac
         fi
     fi

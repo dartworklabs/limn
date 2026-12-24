@@ -24,6 +24,12 @@
 
 `src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다. 다른 테스트가 띄운 서버는 Docker에 닿지 않는다. 루트 `conftest.py`가 `DOCKER_HOST`를 없는 주소로 두고, 실제 컨테이너 테스트만 원래 값을 되돌린다.
 
+## HWP·Word 도구 확인
+
+실제 rhwp와 LibreOffice로 문서를 그리는 테스트는 `LIMN_TEST_OFFICE_IMAGE`가 이미지를 가리킬 때만 돈다. `docker build -t limn-office:test - < src/limn/builds/office_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_OFFICE_IMAGE=limn-office:test uv run pytest -q -rs src/limn/builds/tests/test_office_container.py src/limn/paragraph_edit/tests/test_edited_documents.py`를 실행한다. CI의 `office-container` 작업이 같은 일을 한다. 세 형식의 표 칸, 글상자, 각주에서 문단을 찾는지, `limn para`로 고친 글이 다시 그린 쪽에 나오는지 확인한다.
+
+한글과 Word가 고친 파일을 여는지는 자동으로 확인할 수 없다. 고치는 코드를 바꾸면 릴리스 전에 사람이 `.hwp`·`.hwpx`·`.docx`를 하나씩 고쳐 두 프로그램에서 열어 본다.
+
 ## 합격의 뜻
 
 Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이 아니다. 내부 구현 세부나 목(mock)을 어설프게 고정한 녹색 테스트는 거짓 경보(false alarm)를 숨길 수 있다. 테스트는 구조가 아니라 관찰 가능한 동작(Kent Beck's Test Desiderata, Khorikov의 리팩토링 내성)을 고정해야 하며, 순수 함수는 출력 기반으로, 도메인 불변식은 성질 기반(PBT; Hypothesis)으로, 그리고 테스트를 의도적으로 실패시켜 보지 않은 테스트(변이 테스트 / red 단계)는 신뢰하지 않는다([code-style-roadmap.md](code-style-roadmap.md) §R9).
@@ -370,7 +376,7 @@ CI는 uv `0.12.23`을 쓰고, 패키지 빌드는 Hatchling `1.32.4`를 요구�
 | --- | --- |
 | 측정 대상 | 파이썬: 문법 오류, 쓰지 않는 import, 정의되지 않은 이름, 흔한 버그 패턴(`B`), 종료 코드를 정하지 않은 `subprocess.run`(`PLW1510`), 스타일 규칙(`E`·`W`, import 순서 `I`, 옛 문법 `UP`, 단순화 `SIM`), 프로덕션 공개 항목의 docstring 누락(`D100`–`D107`)과 테스트 모듈·클래스의 누락(`D100`·`D101`), 그리고 코드 모양이 `ruff format`의 출력과 같은지. 셸: `administration/instances.sh`·`instance_*.sh`·`test_instances.sh`의 ShellCheck 경고 |
 | 적용 조건 | 모든 변경. CI `lint` 작업이 항상 돈다 |
-| 실행 | `uv sync --group dev` 뒤 `uv run ruff check`, `uv run ruff format --check`, `uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh`. 포매팅이 어긋나면 `uv run ruff format`이 고친다. 두 도구 모두 개발 의존성이라 로컬과 CI가 `uv.lock`의 같은 버전을 쓴다 |
+| 실행 | `uv sync --group dev` 뒤 `uv run ruff check`, `uv run ruff format --check`, `uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh src/limn/builds/office_image/make.sh`. 포매팅이 어긋나면 `uv run ruff format`이 고친다. 두 도구 모두 개발 의존성이라 로컬과 CI가 `uv.lock`의 같은 버전을 쓴다 |
 | 합격 기준 | 세 명령이 0으로 끝난다. 규칙을 끄려면 그 줄에 이유를 적은 주석과 함께 끈다 (예: `# shellcheck disable=SC2016` 위에 이유 한 줄). 포매터를 `# fmt: off`로 끄는 것은 정말 표 모양인 데이터에만 쓴다 |
 | 보장 범위 | 켠 규칙만이다. 규칙 목록과 끈 규칙은 `pyproject.toml`의 `[tool.ruff.lint]`가 정본이고, 끈 이유는 [code-style-roadmap.md](code-style-roadmap.md) §R4에 있다. docstring은 프로덕션 공개 항목과 테스트 모듈·클래스의 누락을 검사하며 private 도우미·테스트 함수·메서드는 제외한다 (§6). 타입은 §9가 본다. 뷰어 JS에는 린터가 없다. 타입은 §9의 `tsc`가 보고, §1의 `test_viewer_files`가 node로 문법을, `test_viewer_source`가 토큰으로 죽은 함수·주석에 삼켜진 문장·닫힌 값 표를, `test_viewer_markup`이 HTML 싱크와 `html` 태그 규칙([viewer.md](viewer.md) §마크업 만들기)을 본다 |
 

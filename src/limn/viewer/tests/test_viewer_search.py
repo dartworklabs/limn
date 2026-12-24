@@ -332,8 +332,10 @@ class SearchLogic(unittest.TestCase):
             {"str": "", "hasEOL": True},
             {"str": "reading", "hasEOL": False},
         ]
-        js = fns("searchFold", "searchLines") + (
-            "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.parts])));" % json.dumps(items)
+        js = (
+            consts("SLANT_MAX")
+            + fns("searchFold", "searchHeight", "searchLines")
+            + ("\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.parts])));" % json.dumps(items))
         )
         self.assertEqual(
             node_json(self, js),
@@ -357,8 +359,13 @@ class SearchLogic(unittest.TestCase):
         items += [item("re", 72, 10), item("'", 80, 3), item("sume", 82, 20, True)]
         items += [item("of ", 260, 10), item("^", 270.3, 4.98), item("A", 267.7, 7.47, True)]
         items += [item("`", 134.7, 4.98), item("Ecole", 133.8, 30, True)]
-        js = fns("searchFold", "searchLines") + (
-            "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));" % json.dumps(items)
+        js = (
+            consts("SLANT_MAX")
+            + fns("searchFold", "searchHeight", "searchLines")
+            + (
+                "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
+                % json.dumps(items)
+            )
         )
         self.assertEqual(
             node_json(self, js),
@@ -387,8 +394,13 @@ class SearchLogic(unittest.TestCase):
         items += [item("12", 362, 10), item(".", 358, 2.5), item("5", 342.9, 5, eol=True)]
         items += [item("the word ", 72, 40), item(reads[:2], 125, 10, "rtl"), item(reads[2:], 115, 9, "rtl")]
         items += [item(" stands", 135, 30), item("7", 57, 5, eol=True)]
-        js = fns("searchFold", "searchLines") + (
-            "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));" % json.dumps(items)
+        js = (
+            consts("SLANT_MAX")
+            + fns("searchFold", "searchHeight", "searchLines")
+            + (
+                "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
+                % json.dumps(items)
+            )
         )
         self.assertEqual(
             node_json(self, js),
@@ -723,7 +735,9 @@ class SearchLogic(unittest.TestCase):
             "const turned={str:'abcdefghij',width:100,transform:[0,12,-12,0,72,700]};"
             "const r=b=>b.map(v=>Math.round(v*1e4)/1e4);"
             "console.log(JSON.stringify([r(searchBox(up,st,vt,612,792,2,5,m)),r(searchBox(turned,st,vt,612,792,2,5,m)),"
-            "r(searchBox(up,{},vt,612,792,0,10,m)),r(searchBox(up,{ascent:NaN,descent:NaN},vt,612,792,0,10,m))]));"
+            "r(searchBox(up,{},vt,612,792,0,10,m)),r(searchBox(up,{ascent:NaN,descent:NaN},vt,612,792,0,10,m)),"
+            "r(searchBox(up,{ascent:0,descent:0},vt,612,792,0,10,m)),"
+            "r(searchBox({...up,transform:[12,0,4,12,72,700]},st,vt,612,792,2,5,m))]));"
         )
         got = node_json(self, js)
         self.assertEqual(
@@ -735,6 +749,8 @@ class SearchLogic(unittest.TestCase):
         self.assertEqual(got[2][0], round(72 / 612, 4))  # no font metrics: the whole item, with a default ascent
         self.assertEqual(got[2][2], round(100 / 612, 4))
         self.assertEqual(got[2], got[3])  # PDF.js may return non-finite metrics for embedded fonts.
+        self.assertEqual(got[2], got[4])  # LibreOffice may write 0 for both: a font of no height gives no box to see.
+        self.assertEqual(got[0], got[5])  # Slanted letters take the box they would have upright.
 
 
 # ---------------------------------------------------------------- real two-column manuscripts, under node
@@ -811,10 +827,11 @@ def corpus_answers(test, case):
             "main": json.dumps(str(vendor / "pdf.min.mjs")),
             "worker": json.dumps(str(vendor / "pdf.worker.min.mjs")),
             "pdf": json.dumps(str(pdf)),
-            "fns": consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+            "fns": consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SLANT_MAX")
             + "\n"
             + fns(
                 "searchFold",
+                "searchHeight",
                 "searchLines",
                 "searchBlocks",
                 "searchGutter",

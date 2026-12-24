@@ -20,6 +20,7 @@ import {
   setComposeIntent,
   setComposePicking,
   setComposeRetrySave,
+  paragraphWords,
 } from '../app/state.ts';
 import { dragChoice, changeDragMode } from '../pdf/view-quote.ts';
 import { renderOverlapBanner, recomputeOverlap } from './view-overlap.ts';
@@ -203,9 +204,9 @@ function renderComposer() {
     pageText +
     (scope ? ' · ' + scope : '') +
     ' · ' +
-    translateTemplate('{n}줄', { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
+    translateTemplate(paragraphWords('{n}줄'), { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
     ' · ' +
-    translateTemplate('드래그한 줄 {range}', { range: lineRange(selection.raw_lo, selection.raw_hi) });
+    translateTemplate(paragraphWords('드래그한 줄 {range}'), { range: lineRange(selection.raw_lo, selection.raw_hi) });
   const locationTag = viaTag(selection),
     tagElement = $('#c-tag');
   tagElement.hidden = !locationTag;
@@ -230,7 +231,8 @@ function renderComposer() {
   $('#c-expand').hidden = !over;
   $('#c-expand').textContent = SNIP_OPEN
     ? translate('원문 접기')
-    : translate('원문 펼치기') + (lineCount > 1 ? ' · ' + translateTemplate('{n}줄', { n: lineCount }) : '');
+    : translate('원문 펼치기') +
+      (lineCount > 1 ? ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: lineCount }) : '');
   drawExcerpt(selection, $('#c-xp'), false, renderComposer); // the range excerpt (composer/view-excerpt.ts)
   drawComposerQuote(selection);
   renderSuggest(selection); // the [제안 수정] switch and its editor follow the range (composer/flow-suggest.ts)

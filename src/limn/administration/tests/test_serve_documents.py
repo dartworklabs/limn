@@ -15,6 +15,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 from limn.administration import serve_documents
 from limn.administration.serve_documents import (
     DocExtendedWrongKind,
@@ -31,6 +33,7 @@ from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, Pai
 from limn.runtime.startup import StartupRefused
 
 from helpers import DEFAULT_ACCESS, needs_tex
+from helpers_office import docx, hwp, hwpx
 
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
 PDF = b"%PDF-1.4\n"
@@ -86,7 +89,7 @@ class DocumentKindFromPath(StartupTree):
                 self.assertEqual(got, DocKindUnknown("nt", self.ms / rel))
                 self.assertEqual(
                     serve_documents.doc_refusal_message(got),
-                    "--doc nt: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                    "--doc nt: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
                     % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
                 )
 
@@ -407,7 +410,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocKindUnknown("fig", self.ms / rel))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc fig: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+            "--doc fig: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
             % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
         )
         got = serve_documents.parse_doc_arg("fig=그림:figs/out/figures.json", self.ms)
@@ -792,8 +795,60 @@ def test_typst_registration(tmp_path: Path) -> None:
         ["a=A:main.tex", "b=B:.::body.typ"], tmp_path, RunPaths(tmp_path, tex, tmp_path / "state")
     )
     assert isinstance(docs, list)
-    assert docs[1].uses_typst and docs[1].takes_suggestions and docs[1].takes_line_pins
+    assert docs[1].has_line_map and docs[1].takes_suggestions and docs[1].takes_line_pins
     assert docs[1].builds_from_source and not docs[1].shows_revisions
     parsed = serve_documents.parse_docs(["a=A:main.tex", "b=B:body.typ"], tmp_path)
     assert isinstance(parsed, list)
     assert isinstance(serve_documents.parse_pairs(["a=b"], parsed), serve_documents.PairNotLatex)
+
+
+@pytest.fixture
+def office(tmp_path: Path) -> Path:
+    """A manuscript folder with one small document of each paragraph format, and a LaTeX one."""
+    (tmp_path / "main.tex").write_text(TEX)
+    for name, raw in (("a.hwp", hwp(["글"])), ("b.HWPX", hwpx(["글"])), ("c.docx", docx("글"))):
+        (tmp_path / name).write_bytes(raw)
+    return tmp_path
+
+
+def test_hwp_and_word_documents_are_registered_by_suffix(office: Path) -> None:
+    """.hwp and .hwpx (any case) are the kind hwp and .docx is word; their build root is the folder that holds them."""
+    specs = serve_documents.parse_docs(["a=가:a.hwp", "b=나:b.HWPX", "c=다:c.docx"], office)
+    assert isinstance(specs, list)
+    assert [(spec["kind"], spec["src"], spec["main"].name) for spec in specs] == [
+        ("hwp", office, "a.hwp"),
+        ("hwp", office, "b.HWPX"),
+        ("word", office, "c.docx"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "raw", "words"),
+    [
+        ("locked.hwp", hwp(["글"], flags=3), "password"),
+        ("copy.hwp", hwp(["글"], flags=5), "distribution copy"),
+        ("cut.docx", docx("글")[:200], "damaged"),
+        ("empty.hwpx", b"", "damaged"),
+        ("old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ".docx"),
+    ],
+    ids=["password", "distribution", "cut", "empty", "old-word"],
+)
+def test_a_document_that_cannot_be_read_is_refused_at_startup_with_the_reason(
+    office: Path, name: str, raw: bytes, words: str
+) -> None:
+    """A password, a distribution copy, damage and the old Word format are said before anything is served."""
+    (office / name).write_bytes(raw)
+    refused = serve_documents.pick_documents(office, ["x=문서:" + name], None)
+    assert isinstance(refused, StartupRefused)
+    assert words in refused.message and name in refused.message
+
+
+def test_a_paragraph_document_takes_no_build_root_no_pair_and_no_main(office: Path) -> None:
+    """`::` and --pair are for LaTeX, and --main names the --doc form instead of building the file as LaTeX."""
+    assert isinstance(serve_documents.parse_docs(["a=가:.::a.hwp"], office), serve_documents.DocExtendedWrongKind)
+    specs = serve_documents.parse_docs(["m=본문:main.tex", "c=다:c.docx"], office)
+    assert isinstance(specs, list)
+    assert isinstance(serve_documents.parse_pairs(["m=c"], specs), serve_documents.PairNotLatex)
+    for name in ("a.hwp", "b.HWPX", "c.docx"):
+        refused = serve_documents.pick_documents(office, [], name)
+        assert isinstance(refused, StartupRefused) and refused.message.endswith("--doc <key>=<name>:" + name)

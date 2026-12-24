@@ -34,13 +34,16 @@ DOCS_MAX = 12
 DEFAULT_DOC_KEY = "main"
 
 # What a document is, read once from a --doc path's suffix (limn.administration.serve_documents.parse_doc_arg);
-# an instance started without --doc serves one "tex" or "typst" document; a path ending in MAP_SUFFIX is a "figure", one ending
+# an instance started without --doc serves one "tex" or "typst" document; .hwp, .hwpx and .docx are PARAGRAPH_KINDS; a path ending in MAP_SUFFIX is a "figure", one ending
 # in ".md" a "markdown" document, which the browser draws from its source (ADR-0025), and one whose suffix is in
 # TEXT_SUFFIXES a "text" document: plain text or source code the browser shows line for line (ADR-0029).
 # Branches ask a capability of Doc - builds_from_source, watches_files, takes_line_pins, shows_revisions, view_only,
 # has_element_map, renders_in_browser, takes_suggestions - never the kind. Only what reports the kind itself reads it:
 # the API's kind, a document's authority identity, the startup line (docs/handbook/domain.md §여러 문서).
-DocKind: TypeAlias = Literal["tex", "typst", "pdf", "figure", "markdown", "text"]
+DocKind: TypeAlias = Literal["tex", "typst", "hwp", "word", "pdf", "figure", "markdown", "text"]
+
+# The suffixes (any case) of the documents whose paragraphs stand for lines (limn.platform.paragraphs).
+PARAGRAPH_KINDS: Mapping[str, DocKind] = {".hwp": "hwp", ".hwpx": "hwp", ".docx": "word"}
 
 # The suffixes (compared case-insensitively) a --doc path registers as a "text" document (ADR-0029 D2): a closed list,
 # so that a suffix's kind is chosen once - a suffix added later only adds a kind where startup refused before, and one
@@ -80,7 +83,7 @@ def kind_builds_from_source(kind: DocKind) -> bool:
 
     The one rule behind Doc.builds_from_source, for the startup decisions made on a parsed --doc
     (serve_documents.DocSpec) before its Doc exists."""
-    return kind in ("tex", "typst")
+    return kind in ("tex", "typst", "hwp", "word")
 
 
 def kind_can_pair(kind: DocKind) -> bool:
@@ -364,7 +367,8 @@ class Doc:
         build_command is the build command the instance owner set for a figure document (--doc-build), as the path
         relative to the manuscript tree it was given as - never resolved here: the build checks it again each time it
         runs it (limn.builds.figure.command_build). None: no command."""
-        self.key, self.name, self.kind = key, name, kind
+        self.key, self.name = key, name
+        self.kind: DocKind = kind
         self.apart = apart
         self.build_command: Path | None = build_command
         self._src, self._main, self.legacy = src, main, legacy
@@ -483,8 +487,20 @@ class Doc:
 
     @property
     def uses_typst(self) -> bool:
-        """Build with the offline Typst compiler and resolve page geometry from its frame spans."""
+        """Built with the offline Typst compiler."""
         return self.kind == "typst"
+
+    @property
+    def numbers_paragraphs(self) -> bool:
+        """A HWP or Word document: its line numbers are paragraph numbers, and only limn para edits the original
+        (docs/adr/0090-office-documents.md)."""
+        return self.kind in ("hwp", "word")
+
+    @property
+    def has_line_map(self) -> bool:
+        """Its build writes where each line, or paragraph, is printed (limn.builds.typst_parse.Mark). A drag and a mark
+        are answered from that map, so it needs no SyncTeX."""
+        return self.uses_typst or self.numbers_paragraphs
 
     @property
     def runs_build_command(self) -> bool:
@@ -516,7 +532,7 @@ class Doc:
         """Its pins are file/lo/hi line ranges with anchor re-sync, and a request that names only a file can route to
         it (doc_for_file): a LaTeX document, a figure document - its pins are lines of the code that drew it - and a
         Markdown or text document, whose pins are lines of its own source (docs/handbook/domain.md §여러 문서)."""
-        return self.kind in ("tex", "typst", "figure", "markdown", "text")
+        return self.kind in ("tex", "typst", "hwp", "word", "figure", "markdown", "text")
 
     @property
     def shows_revisions(self) -> bool:
@@ -552,7 +568,7 @@ class Doc:
         edits by hand (ADR-0029 D4). A view-only PDF has no lines and a figure document's lines are the code that drew
         it - a figure repository re-renders from them. The suggestion gate reads it
         (limn.pins.editing.rules.check_suggestion, through SuggestFacts on an edit)."""
-        return self.kind in ("tex", "typst", "markdown", "text")
+        return self.kind in ("tex", "typst", "hwp", "word", "markdown", "text")
 
     def rel_path(self) -> str:
         """The main file's path relative to --manuscript, for display: a document's `path` in GET /api/docs and
@@ -650,9 +666,11 @@ def doc_for_file(docs: Sequence[Doc], root: Path, path: object, reads: BuildRead
             p.relative_to(d.src.resolve())
         except (ValueError, OSError, RuntimeError):
             continue
-        preferred = d.builds_from_source and not d.uses_typst if latex_file else d.has_element_map
+        preferred = d.builds_from_source and not d.has_line_map if latex_file else d.has_element_map
         if p.suffix.lower() == ".typ":
             preferred = d.uses_typst
+        elif p.suffix.lower() in PARAGRAPH_KINDS:
+            preferred = d.numbers_paragraphs
         cand = (len(d.src.resolve().parts), preferred)
         if cand > rank:
             level, rank = [d], cand

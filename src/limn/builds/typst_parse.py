@@ -1,4 +1,7 @@
-"""Bounded, build-local Typst frame geometry. All coordinates are page fractions."""
+"""The line map of a build: where each source line is printed, in page fractions, bounded and bound to that build.
+
+The Typst helper writes one with its pages, and a HWP or Word build makes one from the layout of its document, where a
+line is a paragraph (limn.builds.office_parse). The names of the files are those of the first use."""
 
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -7,6 +10,7 @@ from typing import NamedTuple, TypeGuard
 from limn.builds.source_parse import is_object
 from limn.platform.values import is_finite_num, is_int
 
+MAPPED_SUFFIXES = (".typ", ".hwp", ".hwpx", ".docx")
 MAP_NAME = "typst.json"
 MAP_LIMIT = 32 * 1024 * 1024
 INPUT_NAME = "typst-inputs.json"
@@ -79,7 +83,7 @@ def parse(data: dict[str, object], files: Mapping[str, Sequence[str]] | None = N
         name, line, page, x, y, w, h = row
         if not (
             valid_name(name)
-            and name.lower().endswith(".typ")
+            and name.lower().endswith(MAPPED_SUFFIXES)
             and is_int(line)
             and line > 0
             and (files is None or line <= len(files.get(name, ())))

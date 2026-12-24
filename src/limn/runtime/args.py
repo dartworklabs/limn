@@ -84,7 +84,8 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         default=[],
         metavar="KEY=NAME:PATH",
         help="A document the viewer can switch to (repeatable). PATH is relative to --manuscript. "
-        ".tex = LaTeX, .typ = Typst (build root is that folder), "
+        ".tex = LaTeX, .typ = Typst (build root is that folder), .hwp/.hwpx = HWP and .docx = Word (a paragraph stands "
+        "for a line; drawn with the tools `limn para setup` prepares), "
         "<build root>::<main.tex> = build root given separately, .pdf = view-only, "
         ".limnmap.json = figure document (the PDF its element map names, imported; ROOT::map sets the map's source "
         "folder), .md = Markdown document (the viewer draws its source; no build), .txt/.py/.json/.bib and other plain "

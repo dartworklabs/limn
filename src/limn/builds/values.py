@@ -33,15 +33,19 @@ BuildFailureKind: TypeAlias = Literal[
     "pdf_missing",
     "figure_unready",
     "typst",
+    "hwp",
+    "word",
     "figure_build",
     "crashed",
     "worker_crashed",
 ]
+# The compilers that write a line map name their build phase and their failure alike.
+LineMapPhase: TypeAlias = Literal["typst", "hwp", "word"]
 RenderFailureKind: TypeAlias = Literal["render", "pdf_copy"]
 # figure_unready is also an AbortKind: a figure document's build command can run and still leave a map and a PDF that
 # do not agree, a failure that carries the command's output; an import asked for outside the watch aborts with it.
 OutputFailureKind: TypeAlias = Literal[
-    "timeout", "no_pdf", "no_synctex", "render", "pdf_copy", "typst", "figure_build", "figure_unready"
+    "timeout", "no_pdf", "no_synctex", "render", "pdf_copy", "typst", "hwp", "word", "figure_build", "figure_unready"
 ]
 AbortKind: TypeAlias = Literal["pdf_missing", "figure_unready", "crashed", "worker_crashed"]
 

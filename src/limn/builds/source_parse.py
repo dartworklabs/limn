@@ -78,7 +78,7 @@ def restated_builds(history: Mapping[str, object], name: str, fingerprint: str) 
     guessed at becomes a recorded one. Builds that hold the digest it replaces get it too, so builds of one manuscript
     still compare equal."""
     builds = history.get("builds")
-    entries = [entry for entry in builds if is_object(entry)] if _is_list(builds) else []
+    entries = [entry for entry in builds if is_object(entry)] if is_list(builds) else []
     replaced = {entry.get("src_hash") for entry in entries if entry.get("build") == name} - {None}
     found: list[dict[str, object]] = []
     for entry in entries:
@@ -89,7 +89,8 @@ def restated_builds(history: Mapping[str, object], name: str, fingerprint: str) 
     return found
 
 
-def _is_list(value: object) -> TypeGuard[list[object]]:
+def is_list(value: object) -> TypeGuard[list[object]]:
+    """Whether a decoded JSON value is a list."""
     return isinstance(value, list)
 
 
@@ -167,7 +168,7 @@ def _input_entry(value: object) -> InputNames | None:
     if not is_object(value):
         return None
     names = value.get("names")
-    if not _is_list(names) or len(names) > FORWARD_NAMES_MAX:
+    if not is_list(names) or len(names) > FORWARD_NAMES_MAX:
         return None
     # A full list written before the overflow flag might have been silently truncated.
     overflow = value.get("overflow", len(names) == FORWARD_NAMES_MAX)

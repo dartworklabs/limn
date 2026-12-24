@@ -29,6 +29,9 @@ from functools import cached_property
 from pathlib import Path
 
 from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_utf8
+from limn.platform.files import read_below
+from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
+from limn.platform.paragraphs import paragraph_lines
 from limn.platform.text import SyncTeXInputName
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
@@ -54,35 +57,17 @@ def text_lines(raw: bytes) -> list[str] | None:
         return None
 
 
-def read_below(root: Path, rel: str, limit: int) -> bytes | None:
-    """The bytes of the plain file at rel ('a/b.tex', POSIX) below the folder root, when it holds at most limit of them.
-
-    Every folder on the way and the file itself are opened by name from the descriptor of the folder above with
-    O_NOFOLLOW, so no symlink below root is followed, and the file is checked on its own descriptor: it must be a
-    regular file. None for an empty or absolute path, a part that is empty, '.', '..' or dot-named (the manuscript
-    tree's rule for dot names), a missing file, a link, a folder, a device, a file over limit (never read) and any
-    read error."""
-    parts = rel.split("/")
-    if not rel or any(not part or part.startswith(".") or "\x00" in part for part in parts):
-        return None
-    opened: list[int] = []
+def lines_below(root: Path, rel: str) -> list[str] | None:
+    """The lines of the file at rel below root as it is now, or None when it cannot be read as text. A HWP or Word
+    document answers its paragraphs, as it does where a pin reads it (limn.platform.files.ManuscriptFile)."""
+    if not holds_paragraphs(rel):
+        raw = read_below(root, rel, FILE_MAX_BYTES)
+        return None if raw is None else text_lines(raw)
+    raw = read_below(root, rel, FILE_LIMIT)
     try:
-        opened.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
-        for part in parts[:-1]:
-            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
-        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1])
-        opened.append(leaf)
-        found = os.fstat(leaf)
-        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
-            return None
-        with os.fdopen(leaf, "rb", closefd=False) as stream:
-            data = stream.read(limit + 1)
-    except OSError:
+        return None if raw is None else paragraph_lines(rel, raw)
+    except Unreadable:
         return None
-    finally:
-        for descriptor in reversed(opened):
-            os.close(descriptor)
-    return None if len(data) > limit else data
 
 
 def collect(root: Path, sources: Iterable[str], named: Iterable[str] = ()) -> dict[str, list[str]]:

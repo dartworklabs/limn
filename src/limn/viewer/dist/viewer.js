@@ -36,11 +36,13 @@ const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a p
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
 // how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst' });
+const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst', HWP: 'hwp', WORD: 'word' });
 // a document's `kind` in /api/docs and /api/meta (limn.runtime.documents.DocKind)
 const DOC_KIND = Object.freeze({
   TEX: 'tex',
   TYPST: 'typst',
+  HWP: 'hwp',
+  WORD: 'word',
   PDF: 'pdf',
   FIGURE: 'figure',
   MARKDOWN: 'markdown',
@@ -146,6 +148,55 @@ const MARKDOWN_LIMIT = Object.freeze({
   NUL: 'nul',
 }); // the limit a Markdown document's drawing hit (markdown/state.ts, MARKDOWN_LIMITS): #md's data-limit
 
+// ------------------------------------------------ Closed value tables platform code compares
+// The closed sets (docs/handbook/viewer.md §닫힌 값 표) that the platform modules read: a notice's kind, place, host,
+// life, dot and topic, the UI language, the list order and an event's type. The app's other tables are in
+// app/rules-tables.ts. Each is a frozen table compared by member, never by a string literal.
+const EVENT_TYPE = Object.freeze({
+  MENTION: 'mention',
+  REVIEW_REQUESTED: 'review_requested',
+  REPLIED: 'replied',
+  REOPENED: 'reopened',
+  ASSIGNED: 'assigned',
+  DROPPED: 'dropped',
+}); // an event's `type` (events.EventType)
+const UI_LANG = Object.freeze({ KO: 'ko', EN: 'en' }); // LANG
+// what a message reports (platform/notices.ts): its icon, colour and how it is read out
+const NOTICE_KIND = Object.freeze({ OK: 'ok', WARN: 'warn', ERR: 'err', INFO: 'info' });
+const NOTICE_PLACE = Object.freeze({
+  LINE: 'line',
+  BANNER: 'banner',
+  CHIP: 'chip',
+  ROW: 'row',
+  CARD: 'card',
+  TRASH: 'trash',
+}); // where a message is drawn (platform/notices.ts)
+const NOTICE_HOST = Object.freeze({
+  COMPOSER: 'composer',
+  LIST: 'list',
+  REVIEW: 'review',
+  TRASH: 'trash',
+  LINE: 'line',
+}); // a banner's panel or section; LINE puts an api() error on the status line
+// how long a message stays (armNotice)
+const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
+// the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
+const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
+// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
+const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
+// the pin list's order (orderPins); index.html data-order
+const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
+// The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
+// key the table does not name, so the caller's fallback stands for both.
+function tableEntry(table, key) {
+  return key == null ? undefined : table[key];
+}
+// Whether a value read from outside the code (parsed JSON, a stored copy, a message, an error's body) is an object
+// whose fields can be read - each field still unknown. Arrays are objects too. Pure.
+function isRecord(value) {
+  return typeof value === 'object' && value !== null;
+}
+
 ('use strict');
 const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 // Reduced motion (live, not only at load): read where it acts and never kept, so a setting changed with the page open
@@ -175,10 +226,40 @@ const BAND_MODE = Object.freeze({
 function isFigureKind(kind) {
   return kind === DOC_KIND.FIGURE;
 }
-// Whether a document of this `kind` is rebuilt from its source: a LaTeX or Typst manuscript. A view-only PDF and a figure redraw
+// Whether a document of this `kind` is rebuilt from its source: a LaTeX, Typst, HWP or Word manuscript. A view-only PDF and a figure redraw
 // when their files change, so they have no rebuild and word a finished build as a redraw.
 function buildsFromSource(kind) {
-  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST;
+  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST || numbersParagraphs(kind);
+}
+// Whether the line numbers of a document of this `kind` are paragraph numbers (the server's numbers_paragraphs,
+// limn.runtime.documents.Doc.numbers_paragraphs): a HWP and a Word one.
+function numbersParagraphs(kind) {
+  return kind === DOC_KIND.HWP || kind === DOC_KIND.WORD;
+}
+// Whether a document of this `kind` has the changes view (the server's shows_revisions): latexdiff compares LaTeX only,
+// and a figure and a browser-drawn document compare in their own ways.
+function hasChangesView(kind) {
+  return kind !== DOC_KIND.TYPST && !numbersParagraphs(kind);
+}
+// What the words about lines say in a document whose numbers are paragraph numbers.
+const PARAGRAPH_WORDS = Object.freeze({
+  '{n}줄': '{n}문단',
+  '드래그한 줄': '드래그한 문단',
+  '드래그한 줄 {range}': '드래그한 문단 {range}',
+  '저장하면 핀이 가리킬 원문 줄. 누르면 복사': '저장하면 핀이 가리킬 문단 번호. 누르면 복사',
+  '넓히기 전에 드래그 영역이 직접 가리킨 줄만 잡습니다': '넓히기 전에 드래그 영역이 직접 가리킨 문단만 잡습니다',
+  '흐린 줄을 누르면 그 줄까지 넓어집니다': '흐린 문단을 누르면 그 문단까지 넓어집니다',
+  '흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다':
+    '흐린 문단을 누르면 그 문단까지 넓어지고, −를 누르면 그 문단이 빠집니다',
+  '이 줄 빼기 (L{n})': '이 문단 빼기 (L{n})',
+  '제안 수정은 80줄까지': '제안 수정은 80문단까지',
+  '제안 수정은 80줄까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다':
+    '제안 수정은 80문단까지의 범위만 바꿉니다. 범위를 줄이면 켤 수 있습니다',
+});
+// The UI words `text` (a key of the English table) as the document on screen says them: about paragraphs instead of
+// lines when its numbers are paragraph numbers.
+function paragraphWords(text) {
+  return (numbersParagraphs(META?.kind) && tableEntry(PARAGRAPH_WORDS, text)) || text;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
 // limn.runtime.documents.Doc.renders_in_browser): a Markdown one and a text one (ADR-0029). It has no pages - #doc
@@ -739,55 +820,6 @@ function findAnyPin(id) {
     DONE_ALL.find((pin) => pin.id === id) ||
     null
   );
-}
-
-// ------------------------------------------------ Closed value tables platform code compares
-// The closed sets (docs/handbook/viewer.md §닫힌 값 표) that the platform modules read: a notice's kind, place, host,
-// life, dot and topic, the UI language, the list order and an event's type. The app's other tables are in
-// app/rules-tables.ts. Each is a frozen table compared by member, never by a string literal.
-const EVENT_TYPE = Object.freeze({
-  MENTION: 'mention',
-  REVIEW_REQUESTED: 'review_requested',
-  REPLIED: 'replied',
-  REOPENED: 'reopened',
-  ASSIGNED: 'assigned',
-  DROPPED: 'dropped',
-}); // an event's `type` (events.EventType)
-const UI_LANG = Object.freeze({ KO: 'ko', EN: 'en' }); // LANG
-// what a message reports (platform/notices.ts): its icon, colour and how it is read out
-const NOTICE_KIND = Object.freeze({ OK: 'ok', WARN: 'warn', ERR: 'err', INFO: 'info' });
-const NOTICE_PLACE = Object.freeze({
-  LINE: 'line',
-  BANNER: 'banner',
-  CHIP: 'chip',
-  ROW: 'row',
-  CARD: 'card',
-  TRASH: 'trash',
-}); // where a message is drawn (platform/notices.ts)
-const NOTICE_HOST = Object.freeze({
-  COMPOSER: 'composer',
-  LIST: 'list',
-  REVIEW: 'review',
-  TRASH: 'trash',
-  LINE: 'line',
-}); // a banner's panel or section; LINE puts an api() error on the status line
-// how long a message stays (armNotice)
-const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
-// the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
-const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
-// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
-const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
-// the pin list's order (orderPins); index.html data-order
-const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
-// The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
-// key the table does not name, so the caller's fallback stands for both.
-function tableEntry(table, key) {
-  return key == null ? undefined : table[key];
-}
-// Whether a value read from outside the code (parsed JSON, a stored copy, a message, an error's body) is an object
-// whose fields can be read - each field still unknown. Arrays are objects too. Pure.
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
 }
 
 // ------------------------------------------------ DOM lookups, escaping, icons
@@ -6390,7 +6422,7 @@ function docInfo(doc) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
 function pinHasComparison(pin) {
-  return docInfo(pdoc(pin))?.kind !== DOC_KIND.TYPST;
+  return hasChangesView(docInfo(pdoc(pin))?.kind);
 }
 function pdoc(pin) {
   return (pin && pin.doc) || DEFAULT_DOC;
@@ -7414,6 +7446,7 @@ function docTip(entry) {
     (isFigureKind(entry.kind)
       ? ' · ' + translate('그림 문서(드래그하면 요소와 그 요소를 그린 코드 줄을 찾습니다)')
       : '') +
+    (numbersParagraphs(entry.kind) ? ' · ' + translate('위치 번호는 문단 번호입니다') : '') +
     (entry.building
       ? translate(' · 빌드 중')
       : entry.stale_build
@@ -8489,9 +8522,8 @@ function drawMeta() {
   $('#update-check').hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
-  // Typst has no latexdiff comparison.
-  $('#view-revisions').hidden = meta.kind === DOC_KIND.TYPST;
-  $('#ns-view').hidden = meta.kind === DOC_KIND.TYPST;
+  $('#view-revisions').hidden = !hasChangesView(meta.kind);
+  $('#ns-view').hidden = !hasChangesView(meta.kind);
   // a figure document's marks are a frame with no tint (components.css)
   document.body.classList.toggle('fig-doc', isFigureKind(meta.kind));
   document.body.classList.toggle('md-surface', isMarkdownDoc());
@@ -9006,6 +9038,8 @@ function buildChipText(build) {
         copy: '원고 복사 중',
         latex: 'LaTeX 컴파일 중',
         typst: 'Typst 컴파일 중',
+        hwp: 'HWP 그리는 중',
+        word: 'Word 그리는 중',
         render: '쪽 그리는 중',
       },
       build.phase,
@@ -10225,6 +10259,8 @@ function statusText(item, fit) {
           copy: '원고 복사 중',
           latex: 'LaTeX 컴파일 중',
           typst: 'Typst 컴파일 중',
+          hwp: 'HWP 그리는 중',
+          word: 'Word 그리는 중',
           render: '쪽 그리는 중',
         }[item.phase] || '재빌드 중',
       ).replace(/…$/, '');
@@ -11645,7 +11681,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  const reopensChanges = keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST;
+  const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
   documentWork().openDraft();
@@ -12032,8 +12068,9 @@ function popoverFreeArea() {
 // per item with text the item's index i and where its text starts in the unfolded piece (from), the last character of
 // its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece, and where it
 // stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up being +, size: font
-// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one - or null for text that
-// is skewed, mirrored or of mixed directions. Blank pieces are left out. Pure.
+// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one and an italic made by
+// slanting an upright font as its upright line (SLANT_MAX) - or null for text that is skewed further, mirrored or of
+// mixed directions. Blank pieces are left out. Pure.
 function searchLines(items) {
   const rows = [];
   let row = [];
@@ -12041,25 +12078,19 @@ function searchLines(items) {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
     const runScale = Math.hypot(matrix[0], matrix[1]),
-      upScale = Math.hypot(matrix[2], matrix[3]),
-      ok =
-        runScale > 0 &&
-        upScale > 0 &&
-        matrix[0] * matrix[3] - matrix[1] * matrix[2] > 0 &&
-        Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= 1e-3 * runScale * upScale;
-    // The line's direction and its up.
+      size = searchHeight(matrix),
+      ok = size > 0 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= SLANT_MAX * runScale * size;
+    // The line's direction; its up is a quarter turn from it.
     const runX = ok ? matrix[0] / runScale : 1,
-      runY = ok ? matrix[1] / runScale : 0,
-      upX = ok ? matrix[2] / upScale : 0,
-      upY = ok ? matrix[3] / upScale : 1;
+      runY = ok ? matrix[1] / runScale : 0;
     row.push({
       i: index,
       it: item,
       ok,
       x: matrix[4] * runX + matrix[5] * runY,
       w: Number(item.width) || 0,
-      y: matrix[4] * upX + matrix[5] * upY,
-      size: upScale,
+      y: matrix[5] * runX - matrix[4] * runY,
+      size,
       ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
     });
     if (item.hasEOL) {
@@ -12138,6 +12169,16 @@ function searchLines(items) {
     lines.push(...mine);
   });
   return lines;
+}
+// How far along its line, in heights, the top of a slanted letter may stand from its foot. A font without an italic is
+// slanted by a fifth to a third (Word and LibreOffice do it to every Hangul font); text skewed by more than half is a
+// drawing.
+const SLANT_MAX = 0.5;
+/** The font size of a text item's matrix: its height square to its line, however far its letters are slanted. 0 for a
+ * matrix without a direction, negative for mirrored text. Pure. */
+function searchHeight(matrix) {
+  const runScale = Math.hypot(matrix[0], matrix[1]);
+  return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
 }
 // How a line meets the next one in a page's flow (searchFlow), as the mark put between them. A query crosses a line's
 // end only between two consecutive lines of one wrapped paragraph, as TeX breaks a paragraph into lines; a false hit -
@@ -12430,8 +12471,9 @@ function searchWidth(room, full, min) {
 // The box of characters [start, end) of a text item on its page, as fractions [x, y, w, h] of the viewportWidth x
 // viewportHeight viewport whose transform is viewportTransform: along the item's direction by the measured share of its
 // width (measure(text, family) in any unit - the item's own width scales it, as PDF.js's text layer does), across it
-// from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none). A turned item gives the
-// bounding box of its turned run. Pure.
+// from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none, or gives an ascent that is not
+// above its descent: LibreOffice may write 0 for both). A turned item gives the bounding box of its turned run, a slanted
+// one the box its letters would have upright. Pure.
 function searchBox(
   item,
   style,
@@ -12453,16 +12495,20 @@ function searchBox(
     viewportTransform[1] * matrix[4] + viewportTransform[3] * matrix[5] + viewportTransform[5],
   ];
   const run = Math.hypot(transformed[0], transformed[1]) || 1,
-    up = Math.hypot(transformed[2], transformed[3]) || 1,
+    slant = (transformed[0] * transformed[2] + transformed[1] * transformed[3]) / (run * run),
+    upright = [transformed[2] - slant * transformed[0], transformed[3] - slant * transformed[1]],
+    up = Math.hypot(upright[0], upright[1]) || 1,
     itemWidth = item.width * Math.hypot(viewportTransform[0], viewportTransform[1]),
     all = measure(item.str, family) || 1;
+  const flat = style.ascent !== undefined && style.descent !== undefined && style.ascent <= style.descent,
+    { ascent: high, descent: low } = flat ? {} : style;
   const ascent =
-      typeof style.ascent === 'number' && Number.isFinite(style.ascent)
-        ? style.ascent
-        : typeof style.descent === 'number' && Number.isFinite(style.descent)
-          ? 1 + style.descent
+      typeof high === 'number' && Number.isFinite(high)
+        ? high
+        : typeof low === 'number' && Number.isFinite(low)
+          ? 1 + low
           : 0.8,
-    descent = typeof style.descent === 'number' && Number.isFinite(style.descent) ? style.descent : -0.2;
+    descent = typeof low === 'number' && Number.isFinite(low) ? low : -0.2;
   const cornersX = [],
     cornersY = [];
   for (const along of [
@@ -12470,8 +12516,8 @@ function searchBox(
     (itemWidth * measure(item.str.slice(0, end), family)) / all,
   ])
     for (const across of [ascent * up, descent * up]) {
-      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * transformed[2]) / up);
-      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * transformed[3]) / up);
+      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * upright[0]) / up);
+      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * upright[1]) / up);
     }
   const x0 = Math.min(...cornersX),
     y0 = Math.min(...cornersY);
@@ -12501,7 +12547,7 @@ function searchKey(
 // upright (ok), where it starts along the line (x), how wide it is, where it stands across the line (y), its font size
 // and the line's angle in whole degrees.
 // One piece of a line (searchLines): its folded text, the map back to its own text, the items it holds, its last
-// character, whether its line is in one piece, and its geometry (null for text that is skewed or mirrored).
+// character, whether its line is in one piece, and its geometry (null for text skewed past a slant, or mirrored).
 // A page's text as one flow (searchFlow): the flow and, for each line, where it starts, how many characters the trim cuts
 // off its head and its trimmed length.
 // A page of the document as searchRead keeps it once read.
@@ -13655,6 +13701,11 @@ async function readGlyphPage(
 
 // The widest first-line or list indent in em, as searchJoin's.
 const PARAGRAPH_INDENT = 2.5;
+// The widest line pitch that joins two lines, in em, on a page set closer than that; and the widest a page's own usual
+// pitch may be. Word's double spacing is 2.3em in Times and 2.9em in a Hangul font.
+const PITCH_JOIN = 2.25;
+const PITCH_MAX = 3;
+const widestPitches = new WeakMap();
 const passagePages = new WeakMap();
 
 // Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
@@ -13828,7 +13879,7 @@ function textSize(page, { index }) {
   const letters = new Map();
   for (const part of page.lines[index].parts) {
     const item = page.items[part.i],
-      size = Math.hypot(item.transform[2], item.transform[3]);
+      size = searchHeight(item.transform);
     letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
   }
   return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
@@ -13839,13 +13890,33 @@ function sameSize(page, one, other) {
   return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
 }
 
+// The widest line pitch, in em, that still joins two lines of a page: a page whose usual pitch is wider, a double-spaced
+// one, joins at its own. The usual pitch is the median of its consecutive lines', the lower of two.
+function widestPitch(page) {
+  const cached = widestPitches.get(page);
+  if (cached) return cached;
+  const lines = passageLines(page);
+  const pitches = lines.flatMap((line, index) => {
+    const next = lines[index + 1];
+    if (!line || !next) return [];
+    const pitch = (next.centre - line.centre) / Math.max(line.fontSize, next.fontSize);
+    return pitch >= 0.65 && pitch <= PITCH_MAX ? [pitch] : [];
+  });
+  pitches.sort((one, other) => one - other);
+  const widest = Math.max(PITCH_JOIN, (pitches[(pitches.length - 1) >> 1] ?? 0) * 1.1);
+  widestPitches.set(page, widest);
+  return widest;
+}
+
 // PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
 // For a directed drag require comparable type and a single line pitch.
-function onePitch(previous, next) {
+function onePitch(page, previous, next) {
   const pitch = next.centre - previous.centre,
     fontSize = Math.max(previous.fontSize, next.fontSize);
   return (
-    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 && pitch >= fontSize * 0.65 && pitch <= fontSize * 2.25
+    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 &&
+    pitch >= fontSize * 0.65 &&
+    pitch <= fontSize * widestPitch(page)
   );
 }
 
@@ -13858,7 +13929,7 @@ function alignedRows(page, previous, next) {
   if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
   return (
-    onePitch(previous, next) &&
+    onePitch(page, previous, next) &&
     [0, 0.5, 1].some(
       (alignment) =>
         (Math.abs(x + alignment * span - (left + alignment * width)) * page.w) / page.h <=
@@ -13872,7 +13943,9 @@ function alignedRows(page, previous, next) {
 function indentedRows(page, previous, next) {
   const following =
     previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
-  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+  return (
+    following && onePitch(page, previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next)
+  );
 }
 
 function neighbouringRows(page, previous, next) {
@@ -27055,7 +27128,7 @@ function scopeLabel(owner) {
 }
 // Range-level labels come from the server in Korean ('드래그한 줄', '문단', '환경 table', '환경 table (바깥)').
 function levelLabel(label) {
-  label = String(label || '');
+  label = paragraphWords(String(label || ''));
   if (LANG !== UI_LANG.EN) return label;
   const match = /^환경 (.+?)( \(바깥( 2)?\))?$/.exec(label);
   return match
@@ -27103,9 +27176,9 @@ function rungButtons(owner, isEdit) {
             : // a rung may name its own description (a text document's paragraphs, textLevels)
               TIP_TEXT[('tip' in rung && typeof rung.tip === 'string' && rung.tip) || rung.level] || '';
     const label = isEdit && rung.level === 'raw' ? translate('지금 범위') : levelName(rung, rungs),
-      linesText = translateTemplate('{n}줄', { n: lineCount });
+      linesText = translateTemplate(paragraphWords('{n}줄'), { n: lineCount });
     return html`<button class="${on ? 'on' : ''}" data-act="level" data-level="${rung.level}" role="radio" aria-checked="${on}" aria-label="${label + ' ' + lineRange(rung.lo, rung.hi) + ' · ' + linesText}" \
-data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(tip) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
+data-tip="${lineRange(rung.lo, rung.hi) + (tip ? ' · ' + translate(paragraphWords(tip)) : '')}">${label} <span class="k${lineCount > 50 ? ' wn' : ''}">· ${linesText}</span></button>`;
   });
 }
 // A rung's line count: the server's n, else its lo-hi span (a figure rung may come without n).
@@ -27150,9 +27223,9 @@ function rangeCap(owner, isEdit) {
   const named =
     rungs.length < 2 && current && !(isEdit && current.level === 'raw') ? ' · ' + levelName(current, rungs) : '';
   const rangeHtml = isEdit
-    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate('저장하면 핀이 가리킬 원문 줄. 누르면 복사')}">${range}</span>`
+    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate(paragraphWords('저장하면 핀이 가리킬 원문 줄. 누르면 복사'))}">${range}</span>`
     : html`<span class="rg-v">${range}</span>`;
-  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate('{n}줄', { n: owner.hi - owner.lo + 1 })}${named}`;
+  return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate(paragraphWords('{n}줄'), { n: owner.hi - owner.lo + 1 })}${named}`;
 }
 const SEGMENT_FADE = 32; // how wide a scrolling segment control's edge fade is at most (composer.css)
 // Scrolls a horizontally overflowing segment control so the selected segment is visible (vertical scroll is left
@@ -29247,7 +29320,7 @@ function suggestFold(
 function suggestDiffHtml(rows) {
   return html`<div class="sg-diff" translate="no">${rows.map((row) =>
     row.k === 'fold'
-      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate('{n}줄', { n: row.n })}</span></span>`
+      ? html`<span class="rd-line rd-fold"><span class="rd-no" aria-hidden="true"></span><span class="rd-code">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</span></span>`
       : html`<span class="rd-line rd-${row.k === 'ctx' ? 'context' : row.k}"><span class="rd-no" aria-hidden="true">${row.n}</span><span class="rd-code">${row.k === 'add' ? '+' : row.k === 'del' ? '-' : ' '}${markHiddenHtml(row.t)}</span></span>`,
   )}</div>`;
 }
@@ -29289,7 +29362,7 @@ function suggestView(pin) {
   const foot =
     rows.length > SUGGEST_FOLD
       ? html`<div class="sg-foot"><button class="btn-sm btn-ghost" data-act="sg-fold" data-key="${key}" aria-expanded="${String(open)}">\
-${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate('{n}줄', { n: rows.length })}</button></div>`
+${open ? translate('제안 접기') : translate('제안 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: rows.length })}</button></div>`
       : null;
   return html`<div class="sg-view">${suggestWarnLine(pin)}${suggestDiffHtml(suggestFold(rows, open))}${foot}</div>`;
 }
@@ -29512,7 +29585,7 @@ function drawSuggest(
   elements.tg.setAttribute('aria-checked', String(draft.on));
   elements.why.hidden = shown;
   if (!shown && off) {
-    const why = SUGGEST_WHY[off];
+    const why = SUGGEST_WHY[off]?.map(paragraphWords);
     elements.why.textContent = translate(why[0]);
     elements.why.dataset.tip = why[1];
   }
@@ -29837,17 +29910,17 @@ function drawExcerpt(owner, box, isEdit, redraw) {
     }; // a character that would hide or reorder the line in its box (platform/hidden-chars.ts)
   const rows = excerptRows(owner.lo, owner.hi, owner.n_lines || owner.hi, !isEdit && SNIP_OPEN).map((row) =>
     row.kind === 'fold'
-      ? html`<div class="xp-fold">… ${translateTemplate('{n}줄', { n: row.n })}</div>`
+      ? html`<div class="xp-fold">… ${translateTemplate(paragraphWords('{n}줄'), { n: row.n })}</div>`
       : row.kind === 'ctx'
         ? html`<button class="xp-row ctx" data-act="xp-to" data-line="${row.k}" aria-label="${translateTemplate('L{n}까지 넓히기', { n: row.k })}"><span class="ln">${row.k}</span>\
 <span class="tx">${text(row.k)}</span><span class="xp-chip add" aria-hidden="true">${lucideIcon('plus')}</span></button>`
         : html`<div class="xp-row on" data-line="${row.k}"><span class="ln">${row.k}</span><span class="tx">${text(row.k)}</span>\
-${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate('이 줄 빼기 (L{n})', { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
+${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="${row.k}" aria-label="${translateTemplate(paragraphWords('이 줄 빼기 (L{n})'), { n: row.k })}">${lucideIcon('minus')}</button>` : html`<span></span>`}</div>`,
   );
   const hint =
     owner.hi > owner.lo
-      ? translate('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다')
-      : translate('흐린 줄을 누르면 그 줄까지 넓어집니다');
+      ? translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어지고, −를 누르면 그 줄이 빠집니다'))
+      : translate(paragraphWords('흐린 줄을 누르면 그 줄까지 넓어집니다'));
   setHtml(box, html`<div class="xp-hint">${hint}</div><div class="xp-list" translate="no">${rows}</div>`);
   if (had) {
     const target = excerptFocusTarget(
@@ -29868,7 +29941,7 @@ ${row.edge ? html`<button class="xp-chip xp-drop" data-act="xp-drop" data-line="
     $('#c-expand').hidden = bandSize <= 5;
     $('#c-expand').textContent = SNIP_OPEN
       ? translate('원문 접기')
-      : translate('원문 펼치기') + ' · ' + translateTemplate('{n}줄', { n: bandSize });
+      : translate('원문 펼치기') + ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: bandSize });
   }
 }
 // Sets the owner's lines by hand: first..last, the scope 'lines' and no environment; a figure pick keeps its element
@@ -30711,9 +30784,9 @@ function renderComposer() {
     pageText +
     (scope ? ' · ' + scope : '') +
     ' · ' +
-    translateTemplate('{n}줄', { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
+    translateTemplate(paragraphWords('{n}줄'), { n: onLines(selection) ? selection.hi - selection.lo + 1 : NaN }) +
     ' · ' +
-    translateTemplate('드래그한 줄 {range}', { range: lineRange(selection.raw_lo, selection.raw_hi) });
+    translateTemplate(paragraphWords('드래그한 줄 {range}'), { range: lineRange(selection.raw_lo, selection.raw_hi) });
   const locationTag = viaTag(selection),
     tagElement = $('#c-tag');
   tagElement.hidden = !locationTag;
@@ -30738,7 +30811,8 @@ function renderComposer() {
   $('#c-expand').hidden = !over;
   $('#c-expand').textContent = SNIP_OPEN
     ? translate('원문 접기')
-    : translate('원문 펼치기') + (lineCount > 1 ? ' · ' + translateTemplate('{n}줄', { n: lineCount }) : '');
+    : translate('원문 펼치기') +
+      (lineCount > 1 ? ' · ' + translateTemplate(paragraphWords('{n}줄'), { n: lineCount }) : '');
   drawExcerpt(selection, $('#c-xp'), false, renderComposer); // the range excerpt (composer/view-excerpt.ts)
   drawComposerQuote(selection);
   renderSuggest(selection); // the [제안 수정] switch and its editor follow the range (composer/flow-suggest.ts)

@@ -1,11 +1,11 @@
 // ------------------------------------------------ Document
 // The header: the document's meta, its stale and sync badges, the viewer's own name and role.
-import { META, knownMeta, buildsFromSource, isFigureKind } from '../app/state.ts';
+import { META, knownMeta, buildsFromSource, hasChangesView, isFigureKind } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { $ } from '../platform/dom.ts';
 import { tableEntry } from '../platform/tables.ts';
-import { DOC_KIND, LOCAL_LOGIN, ROLE, SYNC_STATE } from '../app/rules-tables.ts';
+import { LOCAL_LOGIN, ROLE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isAgent, who, isHuman, isOwner } from '../app/state-people.ts';
 import { avatar } from '../app/view-people.ts';
 import { isMarkdownDoc, isTextDoc, isViewer, setStatusSync } from './state.ts';
@@ -104,9 +104,8 @@ function drawMeta() {
   $('#update-check').hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
-  // Typst has no latexdiff comparison.
-  $('#view-revisions').hidden = meta.kind === DOC_KIND.TYPST;
-  $('#ns-view').hidden = meta.kind === DOC_KIND.TYPST;
+  $('#view-revisions').hidden = !hasChangesView(meta.kind);
+  $('#ns-view').hidden = !hasChangesView(meta.kind);
   // a figure document's marks are a frame with no tint (components.css)
   document.body.classList.toggle('fig-doc', isFigureKind(meta.kind));
   document.body.classList.toggle('md-surface', isMarkdownDoc());

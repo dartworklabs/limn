@@ -37,8 +37,9 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
   </picture>
 </p>
 
-Limn opens LaTeX, Typst, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for LaTeX and
-layout spans for Typst. To look around before you install TeX, [open the sample](docs/README.md#try-limn-without-tex) with `limn demo`.
+Limn opens LaTeX, Typst, HWP, Word, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for
+LaTeX and layout spans for Typst. In HWP and Word documents pins point to paragraphs. To look around before you
+install TeX, [open the sample](docs/README.md#try-limn-without-tex) with `limn demo`.
 
 ## Install
 
@@ -185,6 +186,31 @@ The compiler reads local inputs under the build root and does not download packa
 Vendor package sources locally and use relative imports. Generated content can map
 to its definition. The LaTeX comparison PDF is unavailable for Typst.
 See [build limits and deployment](docs/handbook/build-sync.md#typst-빌드).
+
+### Review a HWP or Word document
+
+`.hwp`, `.hwpx` and `.docx` files need neither Hancom Office nor Word. Limn draws them with free tools in
+[Docker](https://docs.docker.com/get-started/get-docker/). Make the image once; it takes some minutes and about 0.7 GB.
+
+```bash
+limn para setup
+limn serve --manuscript . --auth local --doc 'report=Report:report.hwp'
+```
+
+Drag over a sentence, a table cell or a text box. The pin points to its paragraph, and your agent edits that
+paragraph in the original file with `limn para`. The rest of the file stays as it was, and the last 20 versions are kept.
+Close the file in your word processor first. On a page header or footer, a displayed equation, an automatic number or
+the text in a picture, the pin points to that area of the page instead of a paragraph.
+
+```bash
+limn para show report.hwp 41-43
+limn para set report.hwp 41 --was 'The text now' --text 'The new text'
+```
+
+Lines and pages can break differently from Hancom Office or Word, whose fonts may not be distributed. Put the
+fonts your document uses in a `fonts` folder beside it. Table rows and columns, pictures, formatting and Word text boxes
+still need the word processor. Save an old `.doc` as `.docx` first. See
+[tools and limits](docs/handbook/build-sync.md#hwpword-문서).
 
 ## Review other documents
 

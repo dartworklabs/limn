@@ -229,6 +229,8 @@ function statusText(item: StatusItem, fit: 'long' | 'short') {
           copy: '원고 복사 중',
           latex: 'LaTeX 컴파일 중',
           typst: 'Typst 컴파일 중',
+          hwp: 'HWP 그리는 중',
+          word: 'Word 그리는 중',
           render: '쪽 그리는 중',
         }[item.phase] || '재빌드 중',
       ).replace(/…$/, '');

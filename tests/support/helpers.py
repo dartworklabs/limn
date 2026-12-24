@@ -112,9 +112,22 @@ def extract_js_fn(name: str) -> str:
     test pasted. The declaration is found by tokens (helpers_js), so braces, quotes and '//' inside strings, regexes
     and comments never cut it short; a name that no script declares at the top level, or declares twice, raises. The
     tables come along because a pulled function reads them from the page's shared scope, which a node harness lacks.
+    So do the questions about HWP and Word documents it asks (_paragraph_prelude).
     """
-    fn = helpers_js.function_source(HTML, name)
+    fn = _paragraph_prelude(name, helpers_js.function_source(HTML, name))
     return helpers_js.closed_set_prelude(VIEWER_CLOSED_SETS, fn) + helpers_js.setter_prelude(HTML, fn) + fn
+
+
+def _paragraph_prelude(name: str, source: str) -> str:
+    """The source of the pulled function `name`, after the page's own hasChangesView and numbersParagraphs
+    (js/app/state.ts) when it asks them. paragraphWords stands in as on a document with line numbers: the words of the
+    others are read in the browser (test_paragraph_documents_browser.py)."""
+    for asked in ("hasChangesView", "numbersParagraphs"):
+        if asked != name and re.search(r"\b%s\(" % asked, source):
+            source = helpers_js.function_source(HTML, asked) + "\n" + source
+    if name != "paragraphWords" and re.search(r"\bparagraphWords\(", source):
+        source = "function paragraphWords(text){return text;}\n" + source
+    return source
 
 
 # Stand-ins for the hooks of the viewer's update messages (js/documents/flow-updates.ts; platform/notices.ts groupNote and the gathering) for a node

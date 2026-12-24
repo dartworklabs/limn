@@ -10,6 +10,10 @@
 
 LaTeX 도구는 PATH에서 이름으로 찾는다. PATH에 `latexmk`가 없고 Docker가 있으면 빌드 기능의 `start_tex`가 같은 이름의 명령을 PATH 앞에 두어 컨테이너로 넘긴다([ADR-0082](../adr/0082-tex-container.md) D1·D5). 엔진과 핀 코드는 도구가 어디서 도는지 묻지 않는다. Docker는 선택 사항이고 서버의 Python 런타임은 표준 라이브러리만 쓴다. 상세는 [build-sync.md](build-sync.md) §컨테이너의 TeX다.
 
+## HWP·Word 도구 경계
+
+HWP와 Word의 문단은 서버가 표준 라이브러리로 읽고, 화면은 외부 도구가 그린다. 도구는 PATH에서 찾고 없으면 Limn의 이미지로 만든 컨테이너를 쓴다([build-sync.md](build-sync.md#hwpword-문서)). 원본을 고치는 코드는 `paragraph_edit/`에 있고 `limn para` 명령만 부른다. 서버의 기능은 이 패키지를 import하지 않으므로 불변식 5가 그대로 지켜진다.
+
 ## 한눈에 보는 흐름
 
 ```text
@@ -40,10 +44,11 @@ Limn은 하나의 `dartwork-limn` 배포 안에서 기능 소유권으로 나눈
 | 비교 | `revisions/` | Git 이력·원고 diff·격리 비교 PDF·작업 캐시와 응답. `scope.py`가 diff 파싱·핀 범위 귀속·범위 패치와 사본 쓰기 계획을, `macros.py`가 latexdiff에 글 명령으로 넘길 원고 정의 명령의 판정을 소유한다. `needs.py`는 주입받는 핀 조회와 그 답에서 읽는 필드를 Protocol로 선언한다 |
 | 동기화 | `sync/` | 원격 main 감시·fast-forward·문서별 재빌드 선택 |
 | 관리 | `administration/` | 토큰·멤버 명령, 명령 도움말(`command_help_parse.py`), 예제 실행(`demo_service.py`), 핀 기다리기(`wait_{rules,answer_parse,service}.py`), 열기 전 확인(`doctor_{values,rules,scan_service,state_service,answer_parse,service,command_service,application}.py`. 메인 `.tex`을 알아보는 규칙은 `main_file_service.py`를 서버 기동과 함께 쓴다), 스킬 꺼내기(`skill_service.py`. 원본은 저장소의 `skills/limn/` 하나(`SKILL.md`와 `references/`)이고, `skill/`은 옛 경로를 읽는 설정과 링크를 위해 그 파일들로 가는 심볼릭 링크만 둔다. 휠을 만들 때 `administration/skill/`로 담는다)와 설치한 스킬을 서버의 판으로 맞추기(`skill_refresh_service.py`. 펴낸 글의 목록은 `skill_editions.txt`), 문서 실행 인자, 이관, 인스턴스 셸과 `systemd/` 템플릿, 저장소의 문서 담당 선언을 읽고 판단하는 `document_claims_{rules,parse,service}.py`(서버 기동과 인스턴스 셸이 함께 쓴다), 운영자가 아닌 계정의 테일넷 항목을 열고 내리는 도우미(`tailnet_helper_service.py`. 관리자가 root 소유로 따로 설치한다) |
+| 문단 고치기 | `paragraph_edit/` | `limn para` 명령: HWP·Word 문서의 문단 하나를 바꾸는 바이트 수정(`hwp_edit_parse.py`·`xml_edit_parse.py`), 결과 대조(`document_edit_service.py`), 백업·잠금·교체(`edit_service.py`). `cli.py`만 부르고 서버의 기능은 쓰지 않는다 |
 | 뷰어 | `viewer/` | HTML·CSS, TypeScript로 쓴 ES 모듈(`js/<기능>/*.ts`와 `js/main.ts`)과 그것을 지은 스크립트(`dist/viewer.js`, `tools/build_viewer.mjs`가 짓고 저장소가 둔다), `ui_en.json`, 마크·브랜드 파일(`brand/`), 페이지 조립과 제공 경로. Markdown 문서를 그리는 화면(`js/markdown/view.ts`)과 그 파싱 worker(`md-parse.mjs`, `GET /md-parse.mjs`), 텍스트 문서를 줄 그대로 보이는 화면(`js/text/view.ts`), 모든 문서의 원문·제안 글에서 숨은 문자를 표시하는 조각(`js/platform/hidden-chars.ts`)도 여기 있다 |
 | 실행 자원 | `runtime/` | 시작 규칙·인자·얼린 설정, 실행별 문서와 잠금, 상태 파일의 고정 위치(`paths.py`), `resources.py`의 자원 수명과 감시 스레드 정리 |
 | 보안 | `security/` | 신원·Host/Origin·역할·권한 발급, 사람 사실, 인증 안내, 감사 파일 |
-| 기능 독립 장치 | `platform/` | 원자적 파일 교체·검사된 원고 핸들과 그 제한 읽기, 파일을 열지 않는 정체 stat(`files.py`), Git 프로세스(`git.py`), JSON 숫자 판정(`values.py`), 제한된 텍스트와 자유 글 별칭 `FreeText`(`text.py`), `match`의 마지막 팔 `assert_never`(`never.py`) |
+| 기능 독립 장치 | `platform/` | 원자적 파일 교체·검사된 원고 핸들과 그 제한 읽기, 파일을 열지 않는 정체 stat(`files.py`), Git 프로세스(`git.py`), JSON 숫자 판정(`values.py`), HWP·Word 파일의 문단 읽기(`paragraphs.py`와 형식별 파서), 제한된 텍스트와 자유 글 별칭 `FreeText`(`text.py`), `match`의 마지막 팔 `assert_never`(`never.py`) |
 | HTTP 전송 | `web/` | 처리기·요청 파서·응답과 경로 등록 계약. `WebApplication`은 요청 경계의 구체 협력자만 묶으며 기능 서비스와 오류 표를 소유하지 않는다 |
 | 조립·진입점 | `server.py`, `cli.py`, `__main__.py` | 자원 생성과 기능 연결·명령 전달. 서버는 기능별 조립 결과를 연결하고 시작·리스닝·종료 순서를 정한다 |
 

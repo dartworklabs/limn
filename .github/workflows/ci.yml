@@ -66,7 +66,7 @@ jobs:
       - name: Ruff format
         run: uv run ruff format --check
       - name: ShellCheck
-        run: uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh
+        run: uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh src/limn/builds/office_image/make.sh
       # basedpyright as Linux and as macOS, where the standard library declares fewer names (os.sched_getaffinity),
       # so a checkout is clean on both. A recorded error that is gone fails too until the lowered baseline is committed.
       - name: Types
@@ -539,13 +539,40 @@ jobs:
           LIMN_TEST_TEX_IMAGE: limn-tex:ci
         run: uv run pytest -q -rs -n 2 -o faulthandler_timeout=600 src/limn/builds/tests/test_tex_container.py
 
+  office-container:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
+    # Limn's own image for HWP and Word documents from the Dockerfile the package ships, and the tests that draw documents
+    # in containers started from it (LIMN_TEST_OFFICE_IMAGE), edited ones too. Everywhere else these tests skip.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.23"
+          python-version: "3.12"
+      - name: Install dev dependencies
+        run: uv sync --group dev --locked
+      - name: Make the image
+        timeout-minutes: 15
+        run: docker build -t limn-office:ci - < src/limn/builds/office_image/Dockerfile
+      - name: Container tests
+        env:
+          LIMN_TEST_OFFICE_IMAGE: limn-office:ci
+        run: >-
+          uv run pytest -q -rs -n 2 -o faulthandler_timeout=600
+          src/limn/builds/tests/test_office_container.py src/limn/paragraph_edit/tests/test_edited_documents.py
+
   # GitHub records the checkout tree in a job name, tied to this run and its head SHA.
   # Only the complete PR suite can produce a successful record. The installation
   # smoke test still builds and installs the actual commit on every main push.
   verified:
     name: Verified ${{ needs.tree.outputs.tree }} on ${{ github.event.pull_request.base.sha }}
     if: always() && github.event_name == 'pull_request' && github.base_ref == 'main'
-    needs: [tree, lint, test, browser-result-3-12, macos, macos-browser, instances, install, tex, tex-container, typst]
+    needs: [tree, lint, test, browser-result-3-12, macos, macos-browser, instances, install, tex, tex-container, office-container, typst]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

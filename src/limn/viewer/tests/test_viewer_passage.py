@@ -16,9 +16,12 @@ def passage():
     flow, selection, fold = helpers_js.module_texts(
         [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
     )
-    constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+    constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SLANT_MAX")
     source = [helpers_js.module_declaration(flow, name) for name in constants]
-    source.extend(helpers_js.module_declaration(selection, name) for name in ("PARAGRAPH_INDENT", "passagePages"))
+    source.extend(
+        helpers_js.module_declaration(selection, name)
+        for name in ("PARAGRAPH_INDENT", "PITCH_JOIN", "PITCH_MAX", "passagePages", "widestPitches")
+    )
     for module in (flow, selection, fold):
         source.extend(
             module[fn.start : fn.end] for fn in helpers_js.top_level_functions(module) if fn.name != "searchMeasure"
@@ -52,6 +55,49 @@ def test_drag_direction_determines_reading_order_but_not_the_rectangle(passage):
     assert forward["text"]["pieces"][0] == pytest.approx([0.2, 0.1, 0.4, 0.1])
     assert forward["text"]["pieces"][1] == pytest.approx([0.1, 0.22, 0.4, 0.1])
     assert forward["inside"]["pieces"][1] == pytest.approx([0.2, 0.22, 0.3, 0.1])
+
+
+def test_a_font_that_gives_no_height_is_selected_like_any_other(passage):
+    """LibreOffice may write an ascent and a descent of 0 for the fonts of a Word document. Their lines are read as a font
+    without heights is, not left out as lines of no height."""
+    flat, plain = passage("""[{ascent: 0, descent: 0}, {}].map(style => {
+      const items = [run('ABCDEFGHIJ', 10, 82), run('klmnopqrst', 10, 70)].map(item => ({...item, fontName: 'f'}));
+      return passageChoices({...page(...items), styles: {f: style}}, [.22, .14, .26, .14], true);
+    })""")
+    assert flat == plain
+    assert (flat["text"]["quote"], flat["inside"]["quote"]) == ("CDEFGHIJ klmnopqr", "CDEFGH mnopqr")
+
+
+def test_letters_slanted_for_want_of_an_italic_are_selected_as_upright_ones(passage):
+    """Word and LibreOffice slant an upright font that has no italic, as no Hangul font has. Such a line, or a word of it
+    in an upright line, is selected where the upright letters would stand; text skewed further is a drawing."""
+    upright, slanted, word, skewed = passage("""[[0, 0], [3.5, 3.5], [0, 3.5], [6, 6]].map(([one, other]) => {
+      const slant = (item, by) => ({...item, transform: [10, 0, by, 10, item.transform[4], item.transform[5]]});
+      const p = page(slant(run('ABCDE', 10, 82, false), one), slant(run('FGHIJ', 35, 82), other),
+                     slant(run('klmnopqrst', 10, 70), other));
+      return passageChoices(p, [.22, .14, .26, .14], true);
+    })""")
+    assert upright["text"]["quote"] == "CDEFGHIJ klmnopqr"
+    assert slanted == word == upright
+    assert skewed == {"text": None, "inside": None}
+    paragraphs = passage("""(() => {
+      const last = {...run('NOPQRS', 25, 58), transform: [10, 0, 3.5, 10, 25, 58]};
+      const p = page(run('ABCDEFGHIJ', 10, 82), run('klm', 10, 70), last);
+      return passageChoices(p, [.12, .14, .26, .24], true).text?.quote ?? null;
+    })()""")
+    assert paragraphs == "ABCDEFGHIJ klm NOP"
+
+
+def test_double_spaced_lines_are_one_text_on_a_page_set_that_way(passage):
+    """Word's double spacing of a Hangul font puts lines 2.6 em and more apart. A drag follows the text there, and a
+    single gap as wide on a page set closer still ends it."""
+    quotes = passage("""[[90, 64, 38, 12], [90, 78, 66, 40]].map(([one, two, three, four]) => {
+      const p = page(run('ABCDEFGHIJ', 10, one), run('KLMNOPQRST', 10, two), run('uvwxyzabcd', 10, three),
+                     run('efghijklmn', 10, four));
+      const top = (100 - three) / 100 - .03;
+      return passageChoices(p, [.12, top, .2, (three - four) / 100], true).text?.quote ?? null;
+    })""")
+    assert quotes == ["uvwxyzabcd efghi", None]
 
 
 def test_fragmented_runs_keep_case_ligatures_and_explicit_spaces(passage):
