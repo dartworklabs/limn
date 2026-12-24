@@ -767,6 +767,44 @@ class SelectionBoxesOnScreen(BrowserBase):
         self.assertEqual(self.asked_boxes, [(3, 9)])
         self.assertGreater(self.height(page), paragraph)
 
+    def test_a_question_that_fails_after_a_redraw_is_asked_again(self):
+        """The redraw that came while the question was out left the range to its answer. The question fails: the range is
+        asked again with nothing else happening, and the box goes to it."""
+        page = self.view()
+        self.drag(page)
+        paragraph = self.height(page)
+        self.details(page)
+        held = []
+        page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route), times=1)
+        page.click('#c-levels [data-act=level][data-level="env"]')
+        until(page, lambda: held)
+        page.evaluate("renderComposer()")
+        held[0].abort()
+        until(page, lambda: self.asked_boxes)
+        settle(page)
+        self.assertEqual(self.asked_boxes, [(3, 9)])
+        self.assertGreater(self.height(page), paragraph)
+
+    def test_a_rung_left_and_taken_again_does_not_ask_twice(self):
+        """While the environment's question is out the dragged lines are chosen and the environment again, before their
+        own question has gone: the one that then goes out would be the environment's a second time."""
+        page = self.view()
+        self.drag(page)
+        self.details(page)
+        held = []
+        page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route))
+        page.click('#c-levels [data-act=level][data-level="env"]')
+        until(page, lambda: held)
+        page.evaluate(
+            "() => {for (const level of ['raw', 'env'])"
+            " document.querySelector(`#c-levels [data-act=level][data-level='${level}']`).click();}"
+        )
+        until(page, "__limnIdle.timers.size===0")
+        for route in held:
+            self.route(route)
+        settle(page)
+        self.assertEqual(self.asked_boxes, [(3, 9)])
+
     def test_a_range_whose_question_failed_is_asked_again(self):
         """A question that got no answer is not taken as one that is still out: the next redraw asks again."""
         page = self.view()

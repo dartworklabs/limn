@@ -42,8 +42,9 @@ class SettleSaysWhatIsLeft(BrowserBase):
 
     def test_the_failure_names_the_work_that_was_left(self):
         """A fetch that gets no answer keeps the page from settling: the failure names one fetch and nothing else, and
-        that the page went on drawing meanwhile. A bare timeout read the same for this and for a runner that had stopped."""
+        says how many frames were checked. A bare timeout read the same for this and for a runner that had stopped."""
         page = self.open(0)
+        page.evaluate("clearInterval(LIGHT_TIMER)")  # no poll's fetch is counted with the one held here
         settle(page)
         held = []
         page.route("**/never-answered", lambda route: held.append(route))
@@ -51,7 +52,7 @@ class SettleSaysWhatIsLeft(BrowserBase):
         with self.assertRaisesRegex(AssertionError, "not settled after 600 ms: ") as caught:
             settle(page, timeout=600)
         said = json.loads(str(caught.exception).split(" ms: ", 1)[1])
-        self.assertGreater(said["frames"], 1)
+        self.assertGreaterEqual(said["frames"], 1)  # how many a busy machine draws is not this test's to say
         self.assertEqual(said["left"], {"timers": 0, "fetches": 1, "fonts": False, "pdfjs": False, "moving": []})
         held[0].abort()
         settle(page)

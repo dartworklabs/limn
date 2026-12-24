@@ -575,6 +575,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
                 extract_js_fn("rangeKey"),
+                extract_js_fn("awaitsAnswer"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
@@ -594,7 +595,7 @@ class VisitLocalContinuations(unittest.TestCase):
         self.assertEqual(json.loads(run_node(js)), {"old": "old", "current": "new", "renders": 0})
 
     def test_a_question_is_out_only_for_the_visit_that_will_take_its_answer(self):
-        """While a range's question is out its redraws leave the range alone (isAnswerDue). After leaving the document and
+        """While a range's question is out its redraws leave the range alone (awaitsAnswer). After leaving the document and
         coming back the answer will be dropped, so the range counts as not asked; and that dropped answer does not take
         the mark off the question the new visit has sent since."""
         js = "\n".join(
@@ -606,7 +607,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("stillOwns"),
                 extract_js_fn("sameVersion"),
                 extract_js_fn("rangeKey"),
-                extract_js_fn("isAnswerDue"),
+                extract_js_fn("awaitsAnswer"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
@@ -616,7 +617,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 function clearTimeout(){}function setTimeout(fn){fire=fn;return 1;}function takeRangeBoxes(){}
                 function withDocQuery(path){return path;}function api(){return new Promise(resolve=>{answers.push(resolve);});}
                 (async()=>{
-                  const pick=COMPOSE.current, due=()=>isAnswerDue(pick,'b1'), answer={data:{lo:1,hi:1,snippet:'new'}};
+                  const pick=COMPOSE.current, due=()=>awaitsAnswer(pick,'b1'), answer={data:{lo:1,hi:1,snippet:'new'}};
                   const seen={before:due()};
                   refetchSnip(pick,()=>{});const first=fire();seen.out=due();
                   SWITCHSEQ+=2;seen.back=due();
@@ -644,6 +645,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("stillOwns"),
                 extract_js_fn("sameVersion"),
                 extract_js_fn("rangeKey"),
+                extract_js_fn("awaitsAnswer"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
