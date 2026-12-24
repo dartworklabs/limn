@@ -848,6 +848,25 @@ class Swap(SplitBase):
         self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
         self.assertEqual(page.evaluate(rv_view), kept, "a lent view stayed as the side document's own")
 
+    def test_a_swap_after_moving_on_from_a_slow_one_goes_through(self):
+        """The first swap's read is still out when another document is opened in the main pane and another in the side
+        one: that swap is over, and [⇄] trades the two documents now on screen instead of doing nothing until the read
+        ends. The late answer changes nothing."""
+        page = self.view()
+        self.open_split(page, "rv")
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        page.keyboard.press("Alt+2")
+        page.wait_for_function("DOC==='fig'")
+        page.select_option("#split-doc", "nt")
+        page.wait_for_function("SPLIT.doc==='nt' && !!document.querySelector('#split-body .sp-md')")
+        page.click("#split-swap")
+        page.wait_for_function("DOC==='nt' && SPLIT.doc==='fig'", timeout=5000)
+        self.release(held)
+        settle(page)
+        self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("nt", "fig"))
+
     def test_a_view_kept_while_the_swap_finishes_stays(self):
         page = self.view()
         page.click("#doc-links [data-doc='rv']")  # rv's meta is kept: the swap's switch shows rv at once

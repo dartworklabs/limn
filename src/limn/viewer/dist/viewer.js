@@ -52678,9 +52678,11 @@ let SIDE_READING = null,
   SIDE_DRAWN = null;
 // Whether the pane has booted (bootSplit): before, the address's side document is the one to keep (sideDoc).
 let BOOTED = false;
-// Whether a swap is waiting for the main pane to show its document: [⇄] pressed again meanwhile does nothing, so the view
-// the first lent is never taken for the side document's own.
-let SWAPPING = false;
+// The swap waiting for the main pane to show its document, or null: that document, the pane's turn it was pressed in and
+// what takes the view it lent back. [⇄] pressed again meanwhile does nothing. Once the person has moved on - another
+// document in either pane, a step through the history - it hands nothing over any more: a new press takes its loan back
+// first, so that the lent view is never taken for the document's own.
+let SWAPPING = null;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
 // it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
 // a redraw or a close would take that for the person's spot). Behind the changes view nothing in the pane can be
@@ -52890,18 +52892,27 @@ async function swapPanes() {
     swapSpots(sideHere, mainHere);
     return;
   }
-  if (SWAPPING) return;
+  if (SWAPPING) {
+    if (SWAPPING.turn === SPLIT.turn && switchPending(SWAPPING.side)) return;
+    SWAPPING.takeBack();
+  }
   const before = keptView(side),
     turn = SPLIT.turn,
-    lent = sideHere ? asKeptView(sideHere) : null;
+    lent = sideHere ? asKeptView(sideHere) : null,
+    takeBack = () => {
+      if (!lent || keptView(side) !== lent) return; // a view kept since stays
+      if (before) keepView(side, before);
+      else forgetView(side);
+    },
+    swap = { side, turn, takeBack };
   if (lent) keepView(side, lent);
-  SWAPPING = true;
+  SWAPPING = swap;
   let arrived = false;
   try {
     await switchDoc(side, {
       arrive: () => {
         arrived = true;
-        SWAPPING = false;
+        SWAPPING = null;
         if (SPLIT.turn !== turn) return; // moved on since: what the person did stays
         savePrefs({ splitDoc: main });
         void openSideDoc(main, mainHere);
@@ -52911,12 +52922,8 @@ async function swapPanes() {
     });
   } finally {
     if (!arrived) {
-      SWAPPING = false;
-      // nothing kept a view of the side document since: the one lent goes back
-      if (lent && keptView(side) === lent) {
-        if (before) keepView(side, before);
-        else forgetView(side);
-      }
+      if (SWAPPING === swap) SWAPPING = null;
+      takeBack();
     }
   }
 }
