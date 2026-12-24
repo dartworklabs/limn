@@ -119,6 +119,7 @@ import {
   setStatusSig,
   placeStatus,
 } from './documents/view-status.ts';
+import { dropLeftLayer } from './layout/flow-back.ts';
 import { applySideWidth, outlineOverlay } from './layout/flow-panel-size.ts';
 import { arrivalLetGo } from './layout/flow-scroll.ts';
 import {
@@ -1632,6 +1633,7 @@ async function boot() {
   drawNotify();
   if (prefs().notify && notifySupported() && notifyPerm() === 'granted') notifyRegister();
   if (link.pin) openPinFromLink(link.doc || DOC, link.pin, link.restore);
+  dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
 boot();

@@ -1236,6 +1236,22 @@ class DraftPersistence(ViewerBase):
         self.assertEqual(got[:3], [True, lo, "폰에서 쓰던 메모"])
         self.assertTrue(page.evaluate("SIDE_OPEN"))  # a restored draft opens the collapsed sheet
 
+    def test_back_after_reloads_with_a_draft_open_closes_the_sheet_and_then_leaves(self):
+        """Phone, history fallback: a reload brings the draft and its sheet back over the entry the sheet had, and does
+        not add another: after two of them the first back still closes the sheet and the second leaves."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        self.long_press_pick(self.cdp(page), page)
+        page.tap("[data-act=pop-more]")
+        page.locator("#note").fill("다시 읽는 메모")
+        page.wait_for_function(DRAFT_SAVED, arg="다시 읽는 메모")
+        for _ in range(2):
+            self.reload(page)
+            self.assertTrue(page.evaluate("SIDE_OPEN&&BACK.kind==='history'"))
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN")
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
     def test_discard_on_the_restore_message_clears_the_draft_after_its_undo_window(self):
         """[버리기] goes through the usual discard (with its own undo); once that undo is gone nothing is kept."""
         page = self.view(DESK)
@@ -1806,6 +1822,20 @@ class PhoneSheet(ViewerBase):
         page.go_back()
         page.wait_for_function("!SIDE_OPEN")
         self.assertEqual(page.evaluate("window.__pinViewerBoot"), boot)
+
+    def test_back_after_a_reload_with_the_sheet_open_is_not_spent_on_the_sheet(self):
+        """History fallback: the page reloaded with its sheet open starts with it folded, and the entry the sheet had
+        goes: the next back leaves Limn at once."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        self.tap(self.cdp(page), *self.center(page, "#btn-side"))
+        page.wait_for_function("SIDE_OPEN&&!!(history.state&&history.state.limnLayer)")
+        page.reload()
+        page.wait_for_function(BOOTED, timeout=20000)
+        settle(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.wait_for_function("!BACK_SKIP")  # the entry goes with history.back(), which lands later
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
 
     def test_close_watcher_closes_the_sheet_on_a_close_request(self):
         """With CloseWatcher (Chrome on Android), the sheet listens for the system back; Esc is the desktop close request."""

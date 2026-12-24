@@ -66,9 +66,15 @@ function armBack(closeTopLayer: () => void) {
   BACK = { kind: 'history' };
   if (!BACK_SKIP) pushLayerEntry();
 }
-// The history entry that stands for the open layer: the same URL, marked as ours.
+// Whether the history entry on screen is a layer's: the one of now, or one a reload with the layer open came back to.
+function onLayerEntry() {
+  const state: unknown = window.history.state;
+  return isRecord(state) && !!state.limnLayer;
+}
+// The history entry that stands for the open layer: the same URL, marked as ours. An entry a reload came back to is
+// that one: another on top of it would cost a press of back that does nothing.
 function pushLayerEntry() {
-  window.history.pushState({ limnLayer: 1 }, '', window.location.href);
+  if (!onLayerEntry()) window.history.pushState({ limnLayer: 1 }, '', window.location.href);
 }
 // Removes the layer without closing anything: destroys the watcher, or pops our entry (that popstate is skipped). A
 // layer still waiting for the last one's entry to go has none of its own to pop.
@@ -80,12 +86,18 @@ function disarmBack() {
     if (layer.w) layer.w.destroy();
     return;
   }
-  if (BACK_SKIP) return;
-  const state: unknown = window.history.state;
-  if (isRecord(state) && state.limnLayer) {
-    BACK_SKIP = true;
-    window.history.back();
-  }
+  popLayerEntry();
+}
+// Pops the layer's entry on screen, if there is one and it is not on its way out already.
+function popLayerEntry() {
+  if (BACK_SKIP || !onLayerEntry()) return;
+  BACK_SKIP = true;
+  window.history.back();
+}
+// Called once boot() has put its layers up (a kept draft opens its sheet): with none open, the entry of a layer that
+// was open when the page was reloaded goes, or the next back would do nothing.
+function dropLeftLayer() {
+  if (!BACK) popLayerEntry();
 }
 // Listen after document navigation, which reads the back entry before it is consumed.
 function watchBackLayer(closeTopLayer: () => void, setHash: (doc: string) => void) {
@@ -114,4 +126,4 @@ function watchBackLayer(closeTopLayer: () => void, setHash: (doc: string) => voi
     closeTopLayer();
   });
 }
-export { BACK, BACK_SKIP, syncBackLayer, sheetDialog, backLayer, watchBackLayer };
+export { BACK, BACK_SKIP, syncBackLayer, dropLeftLayer, sheetDialog, backLayer, watchBackLayer };
