@@ -41,6 +41,7 @@ from helpers_browser import (
     ime_compose,
     ime_end_with,
     open_details,
+    press_marks_key,
     settle,
     touch_drag,
     touch_line,
@@ -2277,7 +2278,7 @@ class FigureDocuments(BrowserBase):
         at 90%."""
         page = self.open_fig()
         shown, kept = {}, {}
-        page.keyboard.press("h")  # the marks off: both drags start where the first mark would have its number
+        press_marks_key(page)  # the marks off: both drags start where the first mark would have its number
         for name, drag in (("sure", self.SURE_AROUND_JULY), ("margin", self.AROUND_JULY)):
             pid = self.saved_pin_at(page, drag, "note " + name)
             shown[name] = "위치 불확실" in self.text(page, '.pin[data-id="%d"] .tags' % pid)

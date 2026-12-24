@@ -1,7 +1,7 @@
 """Recognize only static inline Markdown pictures whose source context is unambiguous."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -107,8 +107,9 @@ def _path(folder: Path, raw: str) -> Path | None:
     return at
 
 
-def references(text: str, main: Path, root: Path, state: Path, repo: Path) -> References:
-    """Resolve provable one-line references lexically in the registered tree and the same Git repository."""
+def references(text: str, main: Path, root: Path, in_state: Callable[[Path], bool], repo: Path) -> References:
+    """Resolve provable one-line references lexically in the registered tree and the same Git repository. A reference to
+    a path in_state says is in the state folder is none."""
     if not main.is_relative_to(root):
         return References([], False)
     folder = main.parent.relative_to(root)
@@ -118,7 +119,9 @@ def references(text: str, main: Path, root: Path, state: Path, repo: Path) -> Re
     for line, raw in _ordinary_lines(text):
         for match in _INLINE.finditer(raw):
             path = _path(folder, match[1])
-            if path is None or not (root / path).is_relative_to(repo) or (root / path).is_relative_to(state):
+            if path is None or not (root / path).is_relative_to(repo):
+                continue
+            if in_state(root / path):
                 continue
             rel = path.as_posix()
             if len(rel) > ASSET_PATH_MAX or re.search(r"[\x00-\x1f\x7f\\]", rel) or asset_suffix(rel) is None:

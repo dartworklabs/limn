@@ -27,6 +27,7 @@ from limn.platform.files import (
     OutsideTree,
     TreeBounds,
     file_within,
+    in_state_folder,
     part_within,
     tree_bounds,
 )
@@ -301,8 +302,8 @@ def recorded_place(
       change outside its record's root), for one with a dot-named part below root and for one in the state folder
       `state` (the tree rule, limn.platform.files.tree_part, judged on the path's own parts).
 
-    Nothing here asks the manuscript tree anything (only `state` is resolved): the changes view's pin scope reads its
-    files from Git (limn.revisions.core.revision_pin_scope), never from this path, so a folder replaced by a symlink
+    The manuscript tree is asked nothing about the file (only `state` is resolved, and a path below a state folder in
+    the tree is told by whether that folder stands on its way): the changes view's pin scope reads its files from Git (limn.revisions.core.revision_pin_scope), never from this path, so a folder replaced by a symlink
     after startup moves neither the pin nor its recorded ranges to another file, and a path is placed even when its
     file is gone, as the commit the pin was closed on still names it. folders is the startup's answer, never asked
     again. The tail guesses of locate_file, which read the tree as it is now, place a pin everywhere else (its
@@ -388,13 +389,12 @@ def _recorded_rel(stored: Path, record: Mapping[str, Any], root: Path) -> Path |
 
 
 def _in_state(path: Path, root: Path, state: Path) -> bool:
-    """Does path lie in the state folder `state` held inside root (the tree rule's state part, state resolved)? True
-    when state cannot be resolved, so that nothing is placed then."""
+    """Does path, below root, lie in the state folder `state` held inside root (the tree rule's state part, state
+    resolved)? True when state cannot be resolved or placed, so that nothing is placed then."""
     try:
-        held = state.resolve()
+        return in_state_folder(root, state.resolve())(path)
     except (OSError, RuntimeError):
         return True
-    return held.is_relative_to(root) and path.is_relative_to(held)
 
 
 def _below(path: Path, folder: Path) -> Path | None:

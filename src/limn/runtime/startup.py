@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from limn.platform.files import in_state_folder, state_in_tree
 from limn.platform.git import run_git
 from limn.platform.text import truncate_quote
 from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
@@ -315,16 +316,22 @@ def state_placement(state: Path, src: Path, served: Sequence[Path]) -> StateInMa
     """Where the state folder lies against the manuscript folder src, both with symlinks resolved: None outside it
     (the default place, or a folder that holds the manuscript), StateInManuscript inside it, and a refusal when it
     also holds a file of `served` (the documents' main files) - the tree rule never reads a file of the state
-    folder, so such a document could take no pin (a state folder that is the manuscript folder itself is one)."""
+    folder, so such a document could take no pin (a state folder that is the manuscript folder itself is one). When
+    the system does not say what stands there, a state folder spelled below src is inside it."""
     try:
         held, base = state.resolve(), src.resolve()
     except (OSError, RuntimeError):
         return None
-    if not held.is_relative_to(base):
+    try:
+        inside = state_in_tree(base, held)
+        in_state = in_state_folder(base, held)
+    except OSError:
+        return StateInManuscript(held, base) if held.is_relative_to(base) else None
+    if not inside:
         return None
     for f in served:
         with contextlib.suppress(OSError, RuntimeError):
-            if f.resolve().is_relative_to(held):
+            if in_state(f.resolve()):
                 return StartupRefused(
                     "The state folder %s holds %s, a document this run serves: Limn never reads a file of its state "
                     "folder as manuscript, so that document could take no pin. Give a --state-dir outside the "

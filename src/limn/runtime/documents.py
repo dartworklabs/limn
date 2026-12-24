@@ -251,7 +251,7 @@ def apart_paths(src: Path, main: Path, others: Iterable[tuple[DocKind, Path, Pat
     - Anything outside src sets nothing apart.
     - A document the browser draws (a Markdown file) sets nothing apart: the source list keeps only LaTeX and figure-set
       suffixes (limn.builds.artifacts.SRC_MTIME_EXTS), so its file is never one of this document's sources.
-    Symlinks are resolved on both sides, as limn.builds.artifacts.state_in_source does."""
+    Symlinks are resolved on both sides, as limn.platform.files.state_in_source does."""
     try:
         root = src.resolve()
         main_real = main.resolve()

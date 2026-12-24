@@ -45,7 +45,7 @@ from limn.builds.artifacts import (
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
 from limn.builds.values import LineMapPhase
 from limn.platform import synctex
-from limn.platform.files import atomic_write, read_below
+from limn.platform.files import atomic_write, in_folder, read_below, state_in_source
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
 from limn.platform.process import run_logged
@@ -102,14 +102,14 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     an OS error. The caller must not compile dest after that.
     """
     rs = shutil.which("rsync")
-    held = build.state_in_source(src, state)
+    held = state_in_source(src, state)
     try:
         if rs:
             excl = []
             for d in BUILD_EXCLUDE_DIRS:
                 excl += ["--exclude", d + "/"]
-            if held is not None:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
-                excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in held) + "/"]
+            for parts in held:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
+                excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in parts) + "/"]
             for rel in keep:  # anchored too: an excluded file is neither sent nor deleted
                 excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in rel.split("/"))]
             r = subprocess.run(
@@ -128,7 +128,7 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))
-            shutil.copytree(src, dest, ignore=_copy_ignore(src, held, frozenset(keep)), dirs_exist_ok=True)
+            shutil.copytree(src, dest, ignore=_copy_ignore(src, state, frozenset(keep)), dirs_exist_ok=True)
     except (subprocess.TimeoutExpired, OSError) as e:
         raise ManuscriptCopyError(str(e)) from e
 
@@ -148,28 +148,27 @@ def _clear_except(folder: Path, rel: tuple[str, ...], keep: frozenset[str]) -> N
             os.unlink(entry.path)
 
 
-def _copy_ignore(
-    src: Path, held: tuple[str, ...] | None, keep: frozenset[str] = frozenset()
-) -> Callable[[str, list[str]], set[str]]:
-    """shutil.copytree's ignore for copy_manuscript without rsync: BUILD_EXCLUDE_DIRS and *.synctex.gz by name, the
-    state folder `held` (its parts below src, state_in_source) at that one place, and the kept paths (keep, POSIX
-    below src) at theirs, so a source file of a kept name is never copied over the build's. Folders are compared with
-    symlinks resolved, as held is: copytree follows a linked folder, so a link into the state folder copies nothing of
-    it."""
+def _copy_ignore(src: Path, state: Path, keep: frozenset[str]) -> Callable[[str, list[str]], set[str]]:
+    """shutil.copytree's ignore for copy_manuscript without rsync: BUILD_EXCLUDE_DIRS and *.synctex.gz by name, what is
+    in the state folder, and the kept paths (keep, POSIX below src) at their place, so a source file of a kept name is
+    never copied over the build's. Each entry is judged with symlinks resolved: copytree copies what a link leads to, so
+    a link to the state folder or to a file of it, however it spells the way and wherever the folder stands, copies
+    nothing of it. A state folder that src itself lies in takes nothing away, as in the tree rule. OS errors propagate,
+    from the copy too: an entry the system does not answer for is never left out as if it were known."""
     by_name = shutil.ignore_patterns(*BUILD_EXCLUDE_DIRS, "*.synctex.gz")
     base = os.path.realpath(src)
+    in_state = in_folder(state.resolve())
+    src_in_state = in_state(Path(base))
 
     def ignore(folder: str, names: list[str]) -> set[str]:
         """The names of folder to skip."""
         out = set(by_name(folder, names))
         rel = Path(os.path.relpath(os.path.realpath(folder), base)).parts
         here = () if rel == (".",) else rel
-        if held is not None:
-            if here[: len(held)] == held:
-                return set(names)
-            if here == held[:-1] and held[-1] in names:
-                out.add(held[-1])
         out.update(n for n in names if "/".join(here + (n,)) in keep)
+        if not src_in_state:
+            asked = [n for n in names if n not in out]
+            out.update(n for n in asked if in_state(Path(os.path.realpath(os.path.join(folder, n)))))
         return out
 
     return ignore
