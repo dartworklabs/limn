@@ -33,8 +33,11 @@ TEXT_COMMANDS_FILE = "textcmd.txt"  # in a job's work folder, beside the old/ an
 NAME_EDGES = rb"\s{}\[\]()<>,;:=%\"'`|\\/"
 NAME_WORD = re.compile(rb"[^" + NAME_EDGES + rb"]+")
 NAME_EDGE = re.compile(rb"[" + NAME_EDGES + rb"]")
-COMPARISON_NOTE = "수식 내부와 같은 파일명의 그림 내용 변경은 강조되지 않을 수 있습니다. 그림·서지·스타일 변경은 소스 변경사항도 확인하세요."
-NO_MARKS_NOTE = "본문에 강조할 문장 차이가 없습니다. 서지·스타일 또는 주석만 바뀌었을 수 있습니다."
+COMPARISON_NOTE = (
+    "수식과 표 안, 프리앰블(제목·저자·매크로), 같은 파일명의 그림 내용 변경은 강조되지 않을 수 있습니다. "
+    "그림·서지·스타일 변경은 소스 변경사항도 확인하세요."
+)
+NO_MARKS_NOTE = "본문에 강조할 문장 차이가 없습니다. 프리앰블·서지·스타일 또는 주석만 바뀌었을 수 있습니다."
 UNMARKED_FILES_NOTE = "이 파일의 변경은 강조되지 않았습니다. 소스 변경사항을 확인하세요: %s"
 UNMARKED_FILES_SHOWN = 10  # names in the note; a longer list ends in an ellipsis
 NOTED_FILES = REVISION_NAMED_FILES | {".bbl", ".bib", ".bst", ".cls", ".sty"}  # COMPARISON_NOTE speaks of these

@@ -1137,6 +1137,23 @@ class ManuscriptRevisions(Base):
                 self.assertIn("newword", text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_the_warnings_name_the_changes_that_have_no_mark(self):
+        """latexdiff takes a table as one piece and does not compare the preamble, where the title stands: the PDF has
+        the new cell or title, the old one is nowhere and no mark is drawn. The warnings say so of both."""
+        doc = (
+            "\\documentclass{article}\n\\title{%s}\n\\date{}\n\\begin{document}\n\\maketitle\n"
+            "\\begin{tabular}{ll}Size & %s\\\\\\end{tabular}\n\nThe %s sentence.\n\\end{document}\n"
+        )
+        self.commit_main(doc % ("Oldtitle", "oldcell", "oldword"), "first")
+        built, job = self.build_comparison(self.commit_main(doc % ("Newtitle", "newcell", "newword"), "reword"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        self.assertEqual([word in text for word in ("oldword", "Oldtitle", "oldcell")], [True, False, False])
+        for kind in ("표", "제목"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, built.warnings[0])
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_manuscript_in_an_eight_bit_encoding_is_compared(self):
         """latexdiff reads UTF-8 unless told otherwise, and stops at the first accented letter of a Latin-1 file. The
         comparison of such a manuscript, its chapter in a file of its own, builds with its accents."""
