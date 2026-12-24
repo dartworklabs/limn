@@ -11,26 +11,34 @@ import { setOutlineSelected, markOutline } from '../pdf/view-outline.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 
 let HEADING_JUMP: { el: HTMLElement; doc: string | null } | null = null;
-// The elements that carry lines, in document order (line spans and blocks). Their tops never decrease in that order - a
-// block precedes what it holds and stands no lower - so the one at a height is found by halving (lineElementAt), never
-// by measuring them all.
+// The elements that carry lines, in document order (line spans and blocks). As they stand in the column (standing) their
+// tops never decrease in that order - a block precedes what it holds and stands no lower - so the one at a height is
+// found by halving (lineElementAt), never by measuring them all.
 function lineElements() {
   const column = $('#md');
   return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
 }
-// The last of elements whose top is at or above y (viewport px), or null before the first. O(log n) measures.
+// The element whose place in the column a line element has: for a line of a code block that scrolls inside itself that
+// block, else the element. The lines such a block does not show measure as if they ran on below it, over what follows.
+function standing(element: HTMLElement) {
+  const pre = element.dataset.line ? findClosest(element, 'pre', HTMLElement) : null;
+  if (!pre || pre.scrollHeight <= pre.clientHeight) return element;
+  return findClosest(pre, '[data-lo]', HTMLElement) || element;
+}
+// The last of elements whose top is at or above y (viewport px), or null before the first. A line of a code block that
+// scrolls inside itself gives the block (standing). O(log n) measures.
 function lineElementAt(elements: HTMLElement[], y: number) {
   let low = 0,
     high = elements.length - 1,
     at = -1;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (elements[middle].getBoundingClientRect().top <= y) {
+    if (standing(elements[middle]).getBoundingClientRect().top <= y) {
       at = middle;
       low = middle + 1;
     } else high = middle - 1;
   }
-  return at < 0 ? null : elements[at];
+  return at < 0 ? null : standing(elements[at]);
 }
 // The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
 // that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,

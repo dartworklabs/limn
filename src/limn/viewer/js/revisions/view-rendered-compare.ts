@@ -17,7 +17,7 @@ import { html, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
-import { limitText, formatMebibytes, waitLine, markedCharactersText } from '../markdown/view-source.ts';
+import { limitReason, formatMebibytes, waitLine, markedCharactersText } from '../markdown/view-source.ts';
 import { buildApart, newApartParser, parseApart, stopApartParse } from '../markdown/flow-apart.ts';
 import type { ApartParser } from '../markdown/flow-apart.ts';
 import { $, findAll, findElement } from '../platform/dom.ts';
@@ -1278,19 +1278,22 @@ function compareSideDraw() {
   };
 }
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
-// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root} or {why}; {root:null,why:''} once
-// live() is false.
+// draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root}, or {why} and whether it may be drawn
+// when asked for again (again: the parser did not load); {root:null,why:''} once live() is false.
 async function drawSide(
   lines: string[] | null | undefined,
   live: () => boolean,
-): Promise<{ root: HTMLElement | null; why?: string }> {
+): Promise<{ root: HTMLElement | null; why?: string; again?: boolean }> {
   if (!lines) return { root: await buildApart([], [], live, compareSideDraw()) };
-  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitText(MARKDOWN_LIMIT.NUL) };
+  if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitReason(MARKDOWN_LIMIT.NUL) };
   const parsed = await parseApart(RENDERED_COMPARE.parser, lines.join('\n'));
   if (!parsed || !live()) return { root: null, why: '' };
-  if (!parsed.ok) return { root: null, why: limitText(String(parsed.limit || MARKDOWN_LIMIT.ERROR)) };
+  if (!parsed.ok) {
+    const limit = String(parsed.limit || MARKDOWN_LIMIT.ERROR);
+    return { root: null, why: limitReason(limit), again: limit === MARKDOWN_LIMIT.LOAD };
+  }
   const root = await buildApart(parsed.tokens, lines, live, compareSideDraw());
-  return root ? { root } : { root: null, why: live() ? limitText(MARKDOWN_LIMIT.ELEMENTS) : '' };
+  return root ? { root } : { root: null, why: live() ? limitReason(MARKDOWN_LIMIT.ELEMENTS) : '' };
 }
 // Shows the rendered compare of commit id (from base for a range) in #revision-rendered, for the visit seq of document
 // docKey: reads both sides, draws and compares them, lays them out in one column, rings a pin's blocks when the view
@@ -1367,6 +1370,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
   if (!live()) return;
   if (!oldSide.root || !newSide.root) {
+    if (oldSide.again || newSide.again) RENDERED_COMPARE.key = ''; // as after a failed read of the two versions
     pane.replaceChildren(
       compareNotice(
         translateTemplate('그려 비교하지 못했습니다 — {why}', {
