@@ -18115,7 +18115,7 @@ function markHitSides() {
 // The pin a badge drag is placing again: its number, the box it stands on (a region pin's, which moves whole; empty
 // for a line pin, whose drag sends a probe instead - docs/adr/0051-pin-badge-drag-reposition.md D3, D7), and which of
 // the two it is. On the drag itself, `began` marks a re-place the drag turned on, so cancelling it turns that off
-// again.
+// again. `buttons` says that the pointer is a mouse that told which button it held as it was pressed (dragLost).
 let DRAG = null,
   LONG_PRESS = null;
 const clampUnit = (value) => Math.min(1, Math.max(0, value));
@@ -18241,10 +18241,12 @@ function cancelDrag() {
   DRAG = null;
 }
 // Whether the drag under way can no longer end in a selection: its release never came (a menu or a dialog of the system
-// took it: a mouse that moves with its button up), or its page left the screen (a build with another page count,
-// another document), where no point of the page can be measured. The caller cancels it.
+// took it: a mouse that moves with every button up), or its page left the screen (a build with another page count,
+// another document), where no point of the page can be measured. The caller cancels it. A button that went down during
+// the drag and outlasts the left one still holds it: its pointerup comes with the last button. A pen, or a mouse whose
+// press named no button, says nothing by a move without one.
 function dragLost(drag, event) {
-  return !drag.pg.isConnected || (drag.mouse && event.type === 'pointermove' && !(event.buttons & 1));
+  return !drag.pg.isConnected || (drag.buttons && event.type === 'pointermove' && !event.buttons);
 }
 function cancelLongPress() {
   if (LONG_PRESS) {
@@ -18411,6 +18413,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
       sy: startY,
       id: event.pointerId,
       mouse,
+      buttons: mouse && event.buttons > 0,
       cx: event.clientX,
       cy: event.clientY,
       box: mouse && !badge ? newBox(pageElement) : null,

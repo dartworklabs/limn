@@ -56,24 +56,30 @@ class LostGesture(SearchBase):
 
 
 class LostMouse(LostGesture):
-    """A mouse button whose release never came."""
+    """A mouse button whose release never came, and those that look like it."""
+
+    def mouse(self, page):
+        """mouse(kind, x, y, buttons, button): one mouse event at fractions (x, y) of page 1 with `buttons` held after
+        it (1 left, 2 right); button names the one that goes down or up."""
+        cdp = page.context.new_cdp_session(page)
+
+        def send(kind, x, y, buttons, button="none"):
+            """Dispatch the event through the browser's own input."""
+            at_x, at_y = self.spot(page, x, y)
+            cdp.send(
+                "Input.dispatchMouseEvent",
+                {"type": kind, "x": at_x, "y": at_y, "button": button, "buttons": buttons}
+                | ({} if kind == "mouseMoved" else {"clickCount": 1}),
+            )
+
+        return send
 
     def test_a_mouse_that_moves_with_its_button_up_draws_no_more(self):
         """The release went to a menu of the system: the box being drawn goes at the next move, and the next drag
         makes the one selection."""
         page = self.open_viewer()
-        cdp = page.context.new_cdp_session(page)
-
-        def mouse(kind, x, y, buttons):
-            """One mouse event at fractions (x, y) of page 1 with `buttons` held."""
-            at_x, at_y = self.spot(page, x, y)
-            cdp.send(
-                "Input.dispatchMouseEvent",
-                {"type": kind, "x": at_x, "y": at_y, "button": "left" if buttons else "none", "buttons": buttons}
-                | ({"clickCount": 1} if kind == "mousePressed" else {}),
-            )
-
-        mouse("mousePressed", 0.2, 0.5, 1)
+        mouse = self.mouse(page)
+        mouse("mousePressed", 0.2, 0.5, 1, "left")
         mouse("mouseMoved", 0.4, 0.55, 1)
         self.assertEqual(page.evaluate(BOXES), [1, 1])
         mouse("mouseMoved", 0.6, 0.6, 0)
@@ -86,6 +92,46 @@ class LostMouse(LostGesture):
         settle(page)
         self.assertEqual(page.evaluate(BOXES)[1], 0)
         self.assertEqual(len(self.picks), 1)
+
+    def test_a_drag_goes_on_when_another_button_outlasts_the_left_one(self):
+        """The right button goes down during a drag and the left one comes up first: the browser sends that release as
+        a move, with the right button held. The drag is still in the hand, and ends where the last button comes up."""
+        page = self.open_viewer()
+        page.evaluate("window.addEventListener('contextmenu', event => event.preventDefault())")
+        mouse = self.mouse(page)
+        mouse("mousePressed", 0.1, 0.05, 1, "left")
+        mouse("mouseMoved", 0.4, 0.1, 1)
+        mouse("mousePressed", 0.4, 0.1, 3, "right")
+        mouse("mouseReleased", 0.4, 0.1, 2, "left")
+        mouse("mouseMoved", 0.8, 0.2, 2)
+        self.assertEqual(page.evaluate(BOXES), [1, 1])
+        mouse("mouseReleased", 0.8, 0.2, 0, "right")
+        page.wait_for_function("!!COMPOSE.box")
+        settle(page)
+        self.assertEqual(page.evaluate(BOXES)[1], 0)
+        self.assertEqual(len(self.picks), 1)
+
+    def test_a_pointer_that_names_no_buttons_draws_on(self):
+        """A pen, or a mouse a browser reports without its buttons, moves with none named from its press on: that is no
+        sign of a release, and the drag makes its selection."""
+        for kind in ("mouse", "pen"):
+            with self.subTest(pointer=kind):
+                page = self.open_viewer()
+                page.evaluate("setSelectMode(true)")
+                points = [self.spot(page, *at) for at in ((0.1, 0.05), (0.4, 0.1), (0.8, 0.2))]
+                page.evaluate(
+                    """([pointerType, [from, over, to]]) => {
+                      const send = (type, [clientX, clientY]) => document.elementFromPoint(clientX, clientY).dispatchEvent(
+                        new PointerEvent(type, {pointerType, pointerId: 41, isPrimary: true, buttons: 0, button: 0,
+                          clientX, clientY, bubbles: true, cancelable: true}));
+                      send('pointerdown', from); send('pointermove', over); send('pointermove', to);
+                      window.__drawn = document.querySelectorAll('.pg .sel:not(.quoted)').length;
+                      send('pointerup', to);}""",
+                    [kind, points],
+                )
+                self.assertEqual(page.evaluate("window.__drawn"), 1)
+                self.assertTrue(page.evaluate("!!COMPOSE.box"))
+                settle(page)
 
     def test_a_finger_down_while_the_button_is_held_leaves_no_box_behind(self):
         """[선택] is on, the mouse is drawing and a finger draws too: the finger's selection is the one that stands."""
