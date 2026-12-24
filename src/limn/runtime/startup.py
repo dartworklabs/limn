@@ -261,8 +261,8 @@ def listen_refusal(bind: str, port: int, e: OSError) -> StartupRefused:
 
 
 def probe_port(bind: str, port: int) -> StartupRefused | None:
-    """Refuses (one line, exit 1) when --port is taken - before a build that can take minutes, and instead of the
-    Errno 98 traceback the server constructor would print (observed in the v0.2.0 QA)."""
+    """Refuses (one line, exit 1) when --port is taken or is no port number - before a build that can take minutes, and
+    instead of the traceback the server constructor would print (observed in the v0.2.0 QA)."""
     fam = socket.AF_INET6 if ":" in bind else socket.AF_INET
     s = socket.socket(fam, socket.SOCK_STREAM)
     try:
@@ -270,6 +270,8 @@ def probe_port(bind: str, port: int) -> StartupRefused | None:
         s.bind((bind, port))
     except OSError as e:
         return listen_refusal(bind, port, e)
+    except OverflowError:
+        return StartupRefused("limn serve: --port takes a number from 1 to 65535: %d" % port)
     finally:
         s.close()
     return None
@@ -289,6 +291,11 @@ def state_dir(state_dir_arg: str | None, src: Path, data_home: Path) -> Path:
     return (
         Path(state_dir_arg).expanduser().resolve() if state_dir_arg else data_home / "limn" / "serve" / state_slug(src)
     )
+
+
+def state_refusal(state: Path, e: OSError) -> StartupRefused:
+    """The one line for a state folder that cannot be made or written: its path and the OS's reason."""
+    return StartupRefused("limn serve: cannot use the state folder %s: %s" % (state, e.strerror or e))
 
 
 @dataclass(frozen=True)

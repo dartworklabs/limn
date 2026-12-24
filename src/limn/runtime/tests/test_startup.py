@@ -374,6 +374,15 @@ class Port(unittest.TestCase):
             )
         self.assertIsNone(startup.probe_port("127.0.0.1", port))
 
+    def test_probe_refuses_a_number_that_is_no_port(self):
+        """A --port outside 1-65535 is one line naming the number, not the socket module's OverflowError."""
+        for port in (-5, 65536, 70000):
+            with self.subTest(port=port):
+                self.assertEqual(
+                    startup.probe_port("127.0.0.1", port),
+                    StartupRefused("limn serve: --port takes a number from 1 to 65535: %d" % port),
+                )
+
     def test_no_free_port_is_a_refusal(self):
         """Every port of the range answers: the refusal names the range."""
         with mock.patch.object(startup.socket, "socket") as sock:
@@ -668,6 +677,40 @@ class DocBuildArgs(unittest.TestCase):
             refused = ps.configure_run(ps.build_arg_parser().parse_args(base), DEFAULT_ACCESS)
             self.assertIsInstance(refused, StartupRefused)
             self.assertIn("figures.limnmap.json", refused.message)
+
+
+class UnusableStateFolder(unittest.TestCase):
+    """A --state-dir that cannot be made or written stops the start with one line that names it and the OS's reason."""
+
+    def setUp(self):
+        """A manuscript and the folder the state folders are put in."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / "main.tex").write_text(TEX, encoding="utf-8")
+
+    def test_a_folder_that_cannot_be_made_is_refused(self):
+        """The state folder's place is taken by a file, or lies under one."""
+        taken = self.root / "taken"
+        taken.write_text("a file\n", encoding="utf-8")
+        for state in (taken, taken / "state"):
+            with self.subTest(state=state.name):
+                argv = ["--manuscript", str(self.root), "--state-dir", str(state), "--no-build"]
+                got = ps.configure_run(ps.build_arg_parser().parse_args(argv), DEFAULT_ACCESS)
+                assert isinstance(got, StartupRefused), got
+                self.assertEqual(got.status, 1)
+                self.assertTrue(got.message.startswith("limn serve: cannot use the state folder %s: " % state))
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only directory")
+    def test_a_folder_that_cannot_be_written_is_refused(self):
+        """The folder is there but its lock file cannot be made."""
+        state = self.root / "state"
+        state.mkdir(mode=0o500)
+        self.addCleanup(state.chmod, 0o700)
+        self.assertEqual(
+            ps.hold_state(state),
+            StartupRefused("limn serve: cannot use the state folder %s: Permission denied" % state),
+        )
 
 
 class ManuscriptThroughALink(unittest.TestCase):
