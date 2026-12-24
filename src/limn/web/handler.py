@@ -13,6 +13,7 @@ limn.web.errors. Statuses, headers and bodies are the agent contract (docs/handb
 
 from __future__ import annotations
 
+import io
 import re
 import socket
 import threading
@@ -20,10 +21,9 @@ import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext, suppress
-from email.errors import MissingHeaderBodySeparatorDefect
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseServer, TCPServer
-from typing import Any, ClassVar
+from typing import Any, ClassVar, final
 from urllib.parse import urlparse
 
 from limn.platform.diagnostics import diagnostics
@@ -107,6 +107,23 @@ class Server6(Server):
     address_family = socket.AF_INET6
 
 
+@final
+class _KeptLines(io.BufferedIOBase):
+    """A connection's stream that keeps the lines read through it: the header block as it was sent."""
+
+    def __init__(self, stream: io.BufferedIOBase) -> None:
+        """Read from stream, with nothing kept yet."""
+        super().__init__()
+        self._stream = stream
+        self.lines: list[bytes] = []
+
+    def readline(self, size: int | None = -1, /) -> bytes:
+        """The stream's next line, kept."""
+        line = self._stream.readline(size)
+        self.lines.append(line)
+        return line
+
+
 class Handler(BaseHTTPRequestHandler):
     """One connection's requests. Unbound: a subclass sets `app` (server.Handler) before it serves anything."""
 
@@ -115,6 +132,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
     connection: socket.socket
+    rfile: io.BufferedIOBase
     request_version: str
     app: ClassVar[WebApplication]
     principal: Principal
@@ -140,17 +158,23 @@ class Handler(BaseHTTPRequestHandler):
         """Read the request line and headers; False once a request that cannot be read has its 400 page.
 
         http.server's own parse, plus three refusals. An HTTP/0.9 request (a request line without a version) has no
-        headers, so none of the checks here could apply, and its answer would be a bare body without a status. At a line
-        that is no header (a space before the colon, no colon) the header parser stops and drops every header after it,
-        so the body's length would go unread and a request a proxy forwarded would look local. A target that is no URL
-        (unpaired brackets) names no path to answer for."""
-        if not super().parse_request():
+        headers, so none of the checks here could apply, and its answer would be a bare body without a status. A header
+        block that is not whole (request_input.header_block) hides headers from every check: the body's length would go
+        unread and a request a proxy forwarded would look local. A target that is no URL (unpaired brackets) names no
+        path to answer for."""
+        stream, block = self.rfile, _KeptLines(self.rfile)
+        self.rfile = block
+        try:
+            parsed = super().parse_request()
+        finally:
+            self.rfile = stream
+        if not parsed:
             return False
         if self.request_version == "HTTP/0.9":
             self.request_version = ""  # as http.server does for its own refusals: answer with a status and headers
             self.send_error(400, "Bad request syntax (no HTTP version)")
             return False
-        if MissingHeaderBodySeparatorDefect in map(type, self.headers.defects):
+        if not request_input.header_block(b"".join(block.lines)):
             self.send_error(400, "Bad header line")
             return False
         try:
