@@ -16,6 +16,7 @@ queries and applies the resulting position facts.
 """
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
@@ -149,6 +150,18 @@ def _reverse_rel(rel: RangeRel) -> RangeRel:
     return "partial"
 
 
+def _meeting(spans: Sequence[LineSpan]) -> list[tuple[int, int]]:
+    """The positions i < j of every two spans that share a line, in ascending order. Each span, by where it starts, is
+    compared only with the ones that start before it ends, so spans apart from one another cost no more than sorting."""
+    by_start = sorted(range(len(spans)), key=lambda i: spans[i].lo)
+    starts = [spans[i].lo for i in by_start]
+    return sorted(
+        (min(i, j), max(i, j))
+        for at, i in enumerate(by_start, 1)
+        for j in by_start[at : bisect_right(starts, spans[i].hi)]
+    )
+
+
 def overlaps_by_id(pins: Sequence[Pin], file_of: Callable[[Pin], str]) -> dict[int, list[dict[str, Any]]]:
     """The relationship of every pair of open line pins on the same file (never stored): {id: [{"id", "rel"}, ...]},
     with an entry (possibly empty) for every open pin, in the pins' order.
@@ -168,17 +181,14 @@ def overlaps_by_id(pins: Sequence[Pin], file_of: Callable[[Pin], str]) -> dict[i
             continue
         by_file.setdefault(file_of(pin), []).append((pin.core.pid, span))
     for group in by_file.values():
-        for i, (a, sa) in enumerate(group):
-            for b, sb in group[i + 1 :]:
-                if (sa.lo, sa.hi) == (sb.lo, sb.hi):
-                    rel_a: RangeRel = "contains" if a < b else "inside"
-                else:
-                    relation = range_rel(sa.lo, sa.hi, sb.lo, sb.hi)
-                    if relation is None:
-                        continue
-                    rel_a = relation
-                out[a].append({"id": b, "rel": rel_a})
-                out[b].append({"id": a, "rel": _reverse_rel(rel_a)})
+        for i, j in _meeting([span for _, span in group]):
+            (a, sa), (b, sb) = group[i], group[j]
+            rel_a = range_rel(sa.lo, sa.hi, sb.lo, sb.hi)
+            assert rel_a is not None  # the two share a line
+            if (sa.lo, sa.hi) == (sb.lo, sb.hi):
+                rel_a = "contains" if a < b else "inside"
+            out[a].append({"id": b, "rel": rel_a})
+            out[b].append({"id": a, "rel": _reverse_rel(rel_a)})
     return out
 
 
