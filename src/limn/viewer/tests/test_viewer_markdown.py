@@ -38,6 +38,7 @@ from helpers_browser import (
     hold_pin_reads,
     ime_compose,
     ime_end_with,
+    press_marks_key,
     settle,
     until,
 )
@@ -1882,7 +1883,7 @@ class SaveUndoPlace(MarkdownBase):
         page = self.open_md(**self.SCREENS["desktop"])
         self.save_line(page, "desktop", fixture_line("둘째 항목"))
         page.evaluate("document.activeElement.blur()")
-        page.keyboard.press("h")
+        press_marks_key(page)
         page.wait_for_function("document.body.classList.contains('marks-off')", timeout=5000)
         settle(page)
         self.assertFalse(page.locator("#md .md-badge").is_visible())
