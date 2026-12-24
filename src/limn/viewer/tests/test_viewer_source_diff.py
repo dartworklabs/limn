@@ -117,6 +117,15 @@ class DrawnPatch(unittest.TestCase):
         self.assertNotIn("similarity index", drawn)
         self.assertEqual(names, ["b.tex", "한.tex", "c.tex", "파일 4"])
 
+    def test_a_folder_whose_name_ends_in_b_stays_in_the_file_name(self):
+        """`part b/intro.tex` holds the ` b/` that parts the header's two sides."""
+        patch = "diff --git a/part b/intro.tex b/part b/intro.tex\ndiff --git a/intro.tex b/intro.tex\n"
+        drawn, names = evaluate(
+            self, "[String(renderRevisionDiff(args[0])), revisionFiles(args[0]).map(f=>f.name)]", patch
+        )
+        self.assertEqual(names, ["part b/intro.tex", "intro.tex"])
+        self.assertIn(">part b/intro.tex<", drawn)
+
 
 if __name__ == "__main__":
     unittest.main()

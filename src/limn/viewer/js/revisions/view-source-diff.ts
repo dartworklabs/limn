@@ -15,6 +15,8 @@ const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its w
 function patchFileName(head: string): string | null {
   const quoted = / "b\/((?:[^"\\]|\\.)*)"$/.exec(head);
   if (quoted) return unquotedPath(quoted[1]);
+  const same = /^diff --git a\/(.+) b\/\1$/.exec(head); // a folder may itself end in ` b`: `part b/intro.tex`
+  if (same) return same[1];
   const at = head.lastIndexOf(' b/');
   return at < 0 ? null : head.slice(at + 3);
 }
