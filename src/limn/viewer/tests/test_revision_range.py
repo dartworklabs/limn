@@ -561,6 +561,21 @@ class RangePicker(PickerBase):
         page.wait_for_selector('.revision-page[data-state="ready"] canvas', timeout=15000)
         self.assertEqual(len(answered), 3)
 
+    def test_coming_back_to_a_comparison_that_failed_builds_it_again(self):
+        """A range's comparison PDF fails, the reader looks at its source diff and presses [변경 PDF] again: it is asked
+        for once more and shows. Before, the pane stayed empty under the range's summary, without the reason."""
+        page = self.open(0, init=self.seen_script(self.commits[4]))
+        self.changes(page)
+        page.wait_for_function("REVISION_VIEW.seenState==='ok'", timeout=15000)
+        failed = revisions.StepFailed("compile_failed")
+        with mock.patch.object(revision_execution, "revision_compile", return_value=failed):
+            page.click("#revision-pdf-tab")
+            page.wait_for_function("()=>/^비교 PDF: /.test($('#revision-status').textContent)", timeout=15000)
+        page.click("#revision-source-tab")
+        page.wait_for_function("REVISION_VIEW.format==='source'", timeout=5000)
+        page.click("#revision-pdf-tab")
+        page.wait_for_selector('.revision-page[data-state="ready"] canvas', timeout=5000)
+
     def test_desktop_lays_the_list_beside_the_changes(self):
         """At 1440x900 the list is a 304px column left of the changes, rows at least 48px, the quick range in the
         history, and nothing overflows the view sideways."""
