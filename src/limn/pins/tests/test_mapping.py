@@ -423,7 +423,8 @@ class TraceRange(unittest.TestCase):
     def test_one_word_of_what_maketitle_prints_is_found_where_it_is_written(self):
         """\\maketitle prints the title and the authors, which are written above it. One word of them that is on one line
         of the file is enough there, as at \\end{frontmatter}; one that a sentence repeats is not, nor one that only a
-        command's name or a label spells, and a picture's line keeps its own words."""
+        command's name or a label spells, and a picture's line keeps its own words. A \\begin line prints nothing that is
+        written elsewhere: TeX puts pages out while it reads one, and a table of another file is named by it."""
         head = ("\\title{Beyond the start}", "\\author{Ada Quill}", "\\begin{document}")
         filler = ("filler",) * 40
         t = mapping.trace_range([("Quill", 0.5)], (*head, "\\maketitle", *filler), (4, 4), self.envs)
@@ -433,6 +434,7 @@ class TraceRange(unittest.TestCase):
             ("Quill", "\\includegraphics{plot.pdf} by", "filler"),
             ("chapter", "\\maketitle", "\\chapter*{}"),
             ("Quartz", "\\maketitle", "filler\\label{Quartz}"),
+            ("baseline", "\\begin{align}", "The baseline is a constant."),
         ):
             t = mapping.trace_range([(word, 0.5)], (*head, line, *filler, last), (4, 4), self.envs)
             self.assertEqual((t.via, t.raw_lo), ("synctex", 4), (word, line, last))

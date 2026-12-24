@@ -535,9 +535,13 @@ def score_range(
 def one_word_will_do(tw: TokenWeights, lines: Sequence[str], near: int | None) -> bool:
     """Whether one word may place a drag: SyncTeX named a line that prints no word of its own (near, prints_no_word; it
     names a word of the title by \\maketitle or \\end{frontmatter}), and the word is on exactly one line of the file and
-    there neither in a command's name nor in a key (keyless). A line of text is an answer to weigh, and a word found
-    there or not says too little to overrule it, so a drag on the wrong file keeps its warning."""
+    there neither in a command's name nor in a key (keyless). A \\begin line does not count: it prints nothing that is
+    written elsewhere, but TeX often reads one when it puts a page out, and SyncTeX then names a table of another file by
+    it. A line of text is an answer to weigh, and a word found there or not says too little to overrule it, so a drag on
+    the wrong file keeps its warning."""
     if len(tw) != 1 or near is None or not 0 < near <= len(lines) or not prints_no_word(lines, near, near):
+        return False
+    if any(which == "begin" for which, _name in ENV_TOK_RE.findall(strip_comment(lines[near - 1]))):
         return False
     word = tw[0][0]
     holding = [line for line in lines if word in line]
