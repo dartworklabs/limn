@@ -31,7 +31,7 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { savePrefs } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
-import { drawDocTabs, hashDoc, hashPin, multiDoc, setHash, drawDocsMenu } from './view-tabs.ts';
+import { drawDocTabs, hashDoc, hashPin, hashSide, multiDoc, setHash, drawDocsMenu } from './view-tabs.ts';
 import { drawMeta } from './view-meta.ts';
 import { BUILD, processNextBuild, resetBuildForDoc } from './flow-build.ts';
 import { checkDocUpdate } from './flow-updates.ts';
@@ -653,13 +653,15 @@ window.addEventListener('hashchange', followHash);
 // before the pane opened, or a side document that is none of the instance's, would leave the address without the one
 // shown. A link to a pin is left to the pins' own listener, which opens the pin's document itself
 // (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before that listener
-// reads it.
+// reads it. An address that names no document of the instance, or only one for the side pane, names the ones on screen
+// again.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
   if (hashPin()) return;
-  if (doc && doc === DOC) setHash(DOC);
-  else if (doc && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc !== DOC && docInfo(doc)) {
+    if (!switchPending(doc)) switchDoc(doc, { keepMode: true });
+  } else if ((doc || hashSide()) && DOC && docInfo(DOC)) setHash(DOC);
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.

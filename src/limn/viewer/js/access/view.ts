@@ -168,9 +168,10 @@ function unmanagedBand(view: AccessView) {
     <button class="btn-sm btn-default acc-band-b" data-act="access-manage">${translate('화면 관리로 전환')}</button>
   </div>`;
 }
-/** Why the last change was refused, inside the screen: a banner would stand behind the modal dialog. */
-function noteLine() {
-  return NOTE ? html`<p class="acc-err errline flush" role="alert">${NOTE}</p>` : null;
+/** A message inside the screen - why the last change was refused, or why the lists are away -, or nothing for '': a banner
+ * would stand behind the modal dialog. */
+function errorLine(text: string) {
+  return text ? html`<p class="acc-err errline flush" role="alert">${text}</p>` : null;
 }
 /** The line that says how the instance decides admission now. */
 function statusLine(view: AccessView) {
@@ -251,7 +252,7 @@ function summaryLine(transition: AccessTransition) {
 /** The transition view: two columns side by side (stacked in compact), the checkboxes in the right one. */
 function transitionColumns(transition: AccessTransition, everyone: boolean) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
+    ${errorLine(NOTE)}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
     <p class="acc-note">
       ${translate('전환하면 이 목록이 입장을 정합니다 — [전환 뒤 들어오는 사람]에서 계속 들어올 사람을 고르세요')}
     </p>
@@ -345,7 +346,7 @@ function offSummary(preview: AccessOffPreview) {
  * press, and where it holds the press is not offered at all: the server would refuse it (409 locks_out_owner). */
 function offColumns(view: AccessView, preview: AccessOffPreview) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
+    ${errorLine(NOTE)}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
     <p class="acc-note">
       ${translate('끄면 이 멤버 목록이 아니라 이 실행이 받은 --allow·--members-only 가 다시 입장을 정합니다')}
     </p>
@@ -452,11 +453,11 @@ function tailnetSection(view: AccessView) {
  * would be refused (409 not_managed): the band's switch is its one action. After a write whose read-back failed, no
  * list is drawn at all: it would be the world before the write. */
 function screenBody(view: AccessView): Html {
-  if (STALE) return html`${noteLine()}${resultBlock()}`;
+  if (STALE) return html`${errorLine(NOTE)}${errorLine(STALE)}${resultBlock()}`;
   if (!view.managed && TRANSITION_OPEN && view.transition)
     return transitionColumns(view.transition, view.unmanaged_admits_everyone);
   if (view.managed && OFF_OPEN && view.off_preview) return offColumns(view, view.off_preview);
-  return html`${noteLine()}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
+  return html`${errorLine(NOTE)}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
     <section class="acc-sec">
       <h3 class="acc-h">
         ${translate('이 인스턴스의 멤버')}

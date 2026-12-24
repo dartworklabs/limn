@@ -1,7 +1,7 @@
 // ------------------------------------------------ Access management: reading the screen and sending its changes
 // Only an owner has this screen: /api/access is owner-only, and nothing of it (the entry in [더보기], the dialog's
 // contents) is drawn for anyone else - not hidden, not there (docs/handbook/viewer.md §접근 관리).
-import { api, isRefusal } from '../platform/api.ts';
+import { API_WAIT, api, isRefusal } from '../platform/api.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
 import { errText, translate } from '../platform/i18n.ts';
 import { $, findMaybe } from '../platform/dom.ts';
@@ -12,7 +12,7 @@ import {
   CHECKED,
   TOUCHED,
   PICKED_ROLE,
-  STALE,
+  TYPED_LOGIN,
   TYPED_ROLE,
   pickedRole,
   setAccess,
@@ -58,15 +58,14 @@ function redraw() {
   } else if (again instanceof HTMLElement) again.focus();
   else $('#access').focus({ preventScroll: true });
 }
-/** Says why a request failed inside the open dialog, where the owner can read it: a banner on the status line would stand
- * under the modal dialog (and under a phone's sheet). A refusal carries the server's words; an unreached server and any
- * other failure say so. */
-function failed(what: string, error: unknown) {
+/** Why a request failed, for the open dialog, where the owner can read it: a banner on the status line would stand under
+ * the modal dialog (and under a phone's sheet). A refusal carries the server's words; an unreached server and any other
+ * failure say so. */
+function failure(what: string, error: unknown) {
   const body = error instanceof Error && 'data' in error ? error.data : null;
   const status = error instanceof Error && 'status' in error ? error.status : null;
   const why = errText(body) || (status ? 'HTTP ' + String(status) : translate('서버에 닿지 않습니다'));
-  setNote(what + ' — ' + why);
-  redraw();
+  return what + ' — ' + why;
 }
 // The reads of GET /api/access as they were sent, and the oldest of them that may still be drawn: the one the screen was
 // last drawn from, or the first one sent after a change that went through.
@@ -81,7 +80,7 @@ function dropEarlierReads() {
  * that it is the status line's. A read that comes back after a later one was drawn, or that was sent before a change that
  * went through, is dropped: what the screen shows or says is newer. Answers false when the screen may now be behind the
  * store: this read failed, or nobody but an owner may read it. With keep, a read that fails leaves the open dialog as it
- * stands, its message included. */
+ * stands. A comparison opened for the way management stood before is closed: its press has gone through. */
 async function loadAccess(keep = false) {
   if (!isOwner()) return false;
   const dialogOpen = $('#access').open;
@@ -92,6 +91,7 @@ async function loadAccess(keep = false) {
       what,
       where: NOTICE_HOST.LINE,
       silent: dialogOpen || keep,
+      wait: API_WAIT.READ,
       retry: () => void loadAccess(), // no other press reads it again while the entry is not there
     });
     if (read < readFrom) return true;
@@ -100,15 +100,16 @@ async function loadAccess(keep = false) {
   } catch (error) {
     if (read < readFrom) return true;
     if (dialogOpen && !keep) {
-      setStale(true);
-      failed(what, error);
+      setStale(failure(what, error));
+      redraw();
     }
     return false;
   }
   const view = ACCESS;
   if (!view) return false;
-  if (STALE) setNote(''); // it said why the lists were away
-  setStale(false);
+  setStale('');
+  if (view.managed) setTransitionOpen(false);
+  else setOffOpen(false);
   // The transition's checks are rebuilt from the answer: whoever gets in today is checked, which is the state
   // the owner would keep and makes the default press a no-op. A row the owner has decided by hand is not
   // rebuilt - their answer stands as they left it, whether the read lands while they are choosing, after they
@@ -127,7 +128,7 @@ function openAccess() {
   if (!ACCESS) return;
   setTransitionOpen(false);
   setOffOpen(false);
-  if (!STALE) setNote(''); // with the lists away, the reason is all there is to read until the read below answers
+  setNote('');
   setResult(null);
   redraw();
   showSheet($('#access'));
@@ -148,41 +149,54 @@ function refused(what: string, body: unknown) {
 /** Says that a write failed or its answer never came. The store may have changed all the same, so the lists are read
  * again under the message. */
 function unanswered(what: string, error: unknown) {
-  failed(what, error);
+  setNote(failure(what, error));
+  redraw();
   void loadAccess(true);
 }
 /** A write went through and the read after it did not: the lists on show are the old ones, so they are taken off the
  * screen and the owner is told the change was made. */
 function afterWriteUnread(what: string) {
-  setStale(true);
-  setNote(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
+  setStale(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
   redraw();
 }
-/** The changes on their way, each by what it asks for, until the lists read after it are drawn. */
-const SENDING = new Set<string>();
-/** Runs send for a change unless the same one is on its way already: the second press of a double click (or of a held
- * Enter) asks for what the first is asking, and its answer - "already a member", or nobody newly let in - would be told
- * over the first one's. */
-async function sendOnce(change: string, send: () => Promise<void>) {
-  if (SENDING.has(change)) return;
-  SENDING.add(change);
+/** The last change sent about each subject - a person by login, or how the instance admits (ADMISSION) - until the lists
+ * read after it are drawn. */
+const LAST_SENT = new Map<string, { change: string }>();
+const ADMISSION = '';
+/** Runs send for a change unless it is the last one sent about its subject and still on its way: the second press of a
+ * double click (or of a held Enter) asks for what the first is asking, and its answer - "already a member", or nobody
+ * newly let in - would be told over the first one's. After another change about the same subject the press asks for
+ * something new. */
+async function sendOnce(subject: string, change: string, send: () => Promise<void>) {
+  if (LAST_SENT.get(subject)?.change === change) return;
+  const sent = { change };
+  LAST_SENT.set(subject, sent);
   try {
     await send();
   } finally {
-    SENDING.delete(change);
+    if (LAST_SENT.get(subject) === sent) LAST_SENT.delete(subject);
   }
 }
 type MemberEndpoint = 'POST /api/members/add' | 'POST /api/members/role' | 'POST /api/members/remove';
+/** What a member change asks for: whom it is about, and for some the role and the name. */
+type MemberChange = { login: string; role?: string; name?: string };
 /** Sends one member change, once (sendOnce). */
-function sendMember(endpoint: MemberEndpoint, body: Record<string, unknown>, what: string, done?: () => void) {
-  void sendOnce(endpoint + ' ' + JSON.stringify(body), () => changeMember(endpoint, body, what, done));
+function sendMember(endpoint: MemberEndpoint, body: MemberChange, what: string, done?: () => void) {
+  const change = endpoint + ' ' + JSON.stringify(body);
+  void sendOnce(body.login, change, () => changeMember(endpoint, body, what, done));
 }
 /** The change itself: sends it and reads the screen again, so the rows show what the store now holds. */
-async function changeMember(endpoint: MemberEndpoint, body: Record<string, unknown>, what: string, done?: () => void) {
+async function changeMember(endpoint: MemberEndpoint, body: MemberChange, what: string, done?: () => void) {
   setNote('');
   setResult(null);
   try {
-    const answer = await api(endpoint, { body, what, silent: true, expect: [400, 409] as const });
+    const answer = await api(endpoint, {
+      body,
+      what,
+      silent: true,
+      wait: API_WAIT.SAVE,
+      expect: [400, 409] as const,
+    });
     if (isRefusal(answer.data)) {
       refused(what, answer.data);
       return;
@@ -204,8 +218,11 @@ function addTyped() {
     return;
   }
   sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
-    if (field) field.value = ''; // the draw that follows reads the field, so it is emptied first
-    setTypedLogin('');
+    // the draw that follows reads the field, so it is emptied first: the one on screen, since a draw makes it anew.
+    // Another login typed meanwhile stays
+    const shown = findMaybe(document, '#acc-login', HTMLInputElement);
+    if (shown && shown.value.trim() === login) shown.value = '';
+    if (TYPED_LOGIN.trim() === login) setTypedLogin('');
   });
 }
 /** Sends the transition: the checked settable rows become the member list, and the flag goes on. */
@@ -225,6 +242,7 @@ async function applyManaged() {
       body: { managed: true, members, confirm: CONFIRM_MANAGED },
       what,
       silent: true,
+      wait: API_WAIT.SAVE,
       expect: [400, 409] as const,
     });
     if (isRefusal(answer.data)) {
@@ -258,6 +276,7 @@ async function applyOff() {
       body: { managed: false, confirm: CONFIRM_MANAGED },
       what,
       silent: true,
+      wait: API_WAIT.SAVE,
       expect: [400, 409] as const,
     });
     if (isRefusal(answer.data)) {
@@ -276,7 +295,8 @@ async function applyOff() {
 }
 /** Every action of the access screen, by its data-act; answers whether it was one of them. presses is the click's place
  * in a row of quick ones at the same spot (event.detail; 0 from the keyboard). The rows move as soon as a person is let
- * in or taken out, so the second press of a double click lands on another person's button: it changes nobody. */
+ * in or taken out, or the message above them goes, so the second press of a double click lands on another person's
+ * button: it changes nobody. */
 function accessAction(act: string | undefined, control: HTMLElement, presses: number) {
   const login = control.dataset.login || '',
     role = control.dataset.role || '';
@@ -288,6 +308,7 @@ function accessAction(act: string | undefined, control: HTMLElement, presses: nu
       $('#access').close();
       return true;
     case 'access-role':
+      if (presses > 1) return true;
       sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
       return true;
     case 'access-pick':
@@ -326,7 +347,7 @@ function accessAction(act: string | undefined, control: HTMLElement, presses: nu
       redraw();
       return true;
     case 'access-manage-apply':
-      void sendOnce(act, applyManaged);
+      void sendOnce(ADMISSION, act + ' ' + [...CHECKED].sort().join(' '), applyManaged);
       return true;
     case 'access-off':
       setOffOpen(true);
@@ -337,7 +358,7 @@ function accessAction(act: string | undefined, control: HTMLElement, presses: nu
       redraw();
       return true;
     case 'access-off-apply':
-      void sendOnce(act, applyOff);
+      void sendOnce(ADMISSION, act, applyOff);
       return true;
     case undefined: // the control matched [data-act], so the attribute is there
     default:

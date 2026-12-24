@@ -5645,11 +5645,11 @@ let RESULT = null;
 function setResult(result) {
   RESULT = result;
 }
-/** Whether the screen on show is older than the server: a write went through and the read that should have followed it
- * failed. While it is, the lists are not drawn - only what the server said and why they are missing. */
-let STALE = false;
-function setStale(stale) {
-  STALE = stale;
+/** Why the lists in hand are not drawn, or '' while they are: the last read failed, maybe the one after a write that went
+ * through, so they may be older than the server. The screen then shows this and what the server said. */
+let STALE = '';
+function setStale(why) {
+  STALE = why;
 }
 /** Why the last change was refused, drawn at the top of the screen; '' when the last one went through. A banner would
  * stand behind the modal dialog (and under a phone's sheet), where the owner cannot read it. */
@@ -5860,9 +5860,10 @@ function unmanagedBand(view) {
     <button class="btn-sm btn-default acc-band-b" data-act="access-manage">${translate('화면 관리로 전환')}</button>
   </div>`;
 }
-/** Why the last change was refused, inside the screen: a banner would stand behind the modal dialog. */
-function noteLine() {
-  return NOTE$1 ? html`<p class="acc-err errline flush" role="alert">${NOTE$1}</p>` : null;
+/** A message inside the screen - why the last change was refused, or why the lists are away -, or nothing for '': a banner
+ * would stand behind the modal dialog. */
+function errorLine(text) {
+  return text ? html`<p class="acc-err errline flush" role="alert">${text}</p>` : null;
 }
 /** The line that says how the instance decides admission now. */
 function statusLine(view) {
@@ -5943,7 +5944,7 @@ function summaryLine(transition) {
 /** The transition view: two columns side by side (stacked in compact), the checkboxes in the right one. */
 function transitionColumns(transition, everyone) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
+    ${errorLine(NOTE$1)}<h3 class="acc-h">${translate('화면 관리로 전환')}</h3>
     <p class="acc-note">
       ${translate('전환하면 이 목록이 입장을 정합니다 — [전환 뒤 들어오는 사람]에서 계속 들어올 사람을 고르세요')}
     </p>
@@ -6037,7 +6038,7 @@ function offSummary(preview) {
  * press, and where it holds the press is not offered at all: the server would refuse it (409 locks_out_owner). */
 function offColumns(view, preview) {
   return html`<div class="acc-tr">
-    ${noteLine()}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
+    ${errorLine(NOTE$1)}<h3 class="acc-h">${translate('접근 관리 끄기')}</h3>
     <p class="acc-note">
       ${translate('끄면 이 멤버 목록이 아니라 이 실행이 받은 --allow·--members-only 가 다시 입장을 정합니다')}
     </p>
@@ -6144,11 +6145,11 @@ function tailnetSection(view) {
  * would be refused (409 not_managed): the band's switch is its one action. After a write whose read-back failed, no
  * list is drawn at all: it would be the world before the write. */
 function screenBody(view) {
-  if (STALE) return html`${noteLine()}${resultBlock()}`;
+  if (STALE) return html`${errorLine(NOTE$1)}${errorLine(STALE)}${resultBlock()}`;
   if (!view.managed && TRANSITION_OPEN && view.transition)
     return transitionColumns(view.transition, view.unmanaged_admits_everyone);
   if (view.managed && OFF_OPEN && view.off_preview) return offColumns(view, view.off_preview);
-  return html`${noteLine()}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
+  return html`${errorLine(NOTE$1)}${resultBlock()}${view.managed ? managedRow(view) : unmanagedBand(view)}
     <section class="acc-sec">
       <h3 class="acc-h">
         ${translate('이 인스턴스의 멤버')}
@@ -6236,15 +6237,14 @@ function redraw() {
   } else if (again instanceof HTMLElement) again.focus();
   else $('#access').focus({ preventScroll: true });
 }
-/** Says why a request failed inside the open dialog, where the owner can read it: a banner on the status line would stand
- * under the modal dialog (and under a phone's sheet). A refusal carries the server's words; an unreached server and any
- * other failure say so. */
-function failed(what, error) {
+/** Why a request failed, for the open dialog, where the owner can read it: a banner on the status line would stand under
+ * the modal dialog (and under a phone's sheet). A refusal carries the server's words; an unreached server and any other
+ * failure say so. */
+function failure(what, error) {
   const body = error instanceof Error && 'data' in error ? error.data : null;
   const status = error instanceof Error && 'status' in error ? error.status : null;
   const why = errText(body) || (status ? 'HTTP ' + String(status) : translate('서버에 닿지 않습니다'));
-  setNote(what + ' — ' + why);
-  redraw();
+  return what + ' — ' + why;
 }
 // The reads of GET /api/access as they were sent, and the oldest of them that may still be drawn: the one the screen was
 // last drawn from, or the first one sent after a change that went through.
@@ -6259,7 +6259,7 @@ function dropEarlierReads() {
  * that it is the status line's. A read that comes back after a later one was drawn, or that was sent before a change that
  * went through, is dropped: what the screen shows or says is newer. Answers false when the screen may now be behind the
  * store: this read failed, or nobody but an owner may read it. With keep, a read that fails leaves the open dialog as it
- * stands, its message included. */
+ * stands. A comparison opened for the way management stood before is closed: its press has gone through. */
 async function loadAccess(keep = false) {
   if (!isOwner()) return false;
   const dialogOpen = $('#access').open;
@@ -6270,6 +6270,7 @@ async function loadAccess(keep = false) {
       what,
       where: NOTICE_HOST.LINE,
       silent: dialogOpen || keep,
+      wait: API_WAIT.READ,
       retry: () => void loadAccess(), // no other press reads it again while the entry is not there
     });
     if (read < readFrom) return true;
@@ -6278,15 +6279,16 @@ async function loadAccess(keep = false) {
   } catch (error) {
     if (read < readFrom) return true;
     if (dialogOpen && !keep) {
-      setStale(true);
-      failed(what, error);
+      setStale(failure(what, error));
+      redraw();
     }
     return false;
   }
   const view = ACCESS;
   if (!view) return false;
-  if (STALE) setNote(''); // it said why the lists were away
-  setStale(false);
+  setStale('');
+  if (view.managed) setTransitionOpen(false);
+  else setOffOpen(false);
   // The transition's checks are rebuilt from the answer: whoever gets in today is checked, which is the state
   // the owner would keep and makes the default press a no-op. A row the owner has decided by hand is not
   // rebuilt - their answer stands as they left it, whether the read lands while they are choosing, after they
@@ -6305,7 +6307,7 @@ function openAccess() {
   if (!ACCESS) return;
   setTransitionOpen(false);
   setOffOpen(false);
-  if (!STALE) setNote(''); // with the lists away, the reason is all there is to read until the read below answers
+  setNote('');
   setResult(null);
   redraw();
   showSheet($('#access'));
@@ -6326,40 +6328,52 @@ function refused(what, body) {
 /** Says that a write failed or its answer never came. The store may have changed all the same, so the lists are read
  * again under the message. */
 function unanswered(what, error) {
-  failed(what, error);
+  setNote(failure(what, error));
+  redraw();
   void loadAccess(true);
 }
 /** A write went through and the read after it did not: the lists on show are the old ones, so they are taken off the
  * screen and the owner is told the change was made. */
 function afterWriteUnread(what) {
-  setStale(true);
-  setNote(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
+  setStale(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
   redraw();
 }
-/** The changes on their way, each by what it asks for, until the lists read after it are drawn. */
-const SENDING$1 = new Set();
-/** Runs send for a change unless the same one is on its way already: the second press of a double click (or of a held
- * Enter) asks for what the first is asking, and its answer - "already a member", or nobody newly let in - would be told
- * over the first one's. */
-async function sendOnce(change, send) {
-  if (SENDING$1.has(change)) return;
-  SENDING$1.add(change);
+/** The last change sent about each subject - a person by login, or how the instance admits (ADMISSION) - until the lists
+ * read after it are drawn. */
+const LAST_SENT = new Map();
+const ADMISSION = '';
+/** Runs send for a change unless it is the last one sent about its subject and still on its way: the second press of a
+ * double click (or of a held Enter) asks for what the first is asking, and its answer - "already a member", or nobody
+ * newly let in - would be told over the first one's. After another change about the same subject the press asks for
+ * something new. */
+async function sendOnce(subject, change, send) {
+  if (LAST_SENT.get(subject)?.change === change) return;
+  const sent = { change };
+  LAST_SENT.set(subject, sent);
   try {
     await send();
   } finally {
-    SENDING$1.delete(change);
+    if (LAST_SENT.get(subject) === sent) LAST_SENT.delete(subject);
   }
 }
+/** What a member change asks for: whom it is about, and for some the role and the name. */
 /** Sends one member change, once (sendOnce). */
 function sendMember(endpoint, body, what, done) {
-  void sendOnce(endpoint + ' ' + JSON.stringify(body), () => changeMember(endpoint, body, what, done));
+  const change = endpoint + ' ' + JSON.stringify(body);
+  void sendOnce(body.login, change, () => changeMember(endpoint, body, what, done));
 }
 /** The change itself: sends it and reads the screen again, so the rows show what the store now holds. */
 async function changeMember(endpoint, body, what, done) {
   setNote('');
   setResult(null);
   try {
-    const answer = await api(endpoint, { body, what, silent: true, expect: [400, 409] });
+    const answer = await api(endpoint, {
+      body,
+      what,
+      silent: true,
+      wait: API_WAIT.SAVE,
+      expect: [400, 409],
+    });
     if (isRefusal(answer.data)) {
       refused(what, answer.data);
       return;
@@ -6381,8 +6395,11 @@ function addTyped() {
     return;
   }
   sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
-    if (field) field.value = ''; // the draw that follows reads the field, so it is emptied first
-    setTypedLogin('');
+    // the draw that follows reads the field, so it is emptied first: the one on screen, since a draw makes it anew.
+    // Another login typed meanwhile stays
+    const shown = findMaybe(document, '#acc-login', HTMLInputElement);
+    if (shown && shown.value.trim() === login) shown.value = '';
+    if (TYPED_LOGIN.trim() === login) setTypedLogin('');
   });
 }
 /** Sends the transition: the checked settable rows become the member list, and the flag goes on. */
@@ -6402,6 +6419,7 @@ async function applyManaged() {
       body: { managed: true, members, confirm: CONFIRM_MANAGED },
       what,
       silent: true,
+      wait: API_WAIT.SAVE,
       expect: [400, 409],
     });
     if (isRefusal(answer.data)) {
@@ -6435,6 +6453,7 @@ async function applyOff() {
       body: { managed: false, confirm: CONFIRM_MANAGED },
       what,
       silent: true,
+      wait: API_WAIT.SAVE,
       expect: [400, 409],
     });
     if (isRefusal(answer.data)) {
@@ -6453,7 +6472,8 @@ async function applyOff() {
 }
 /** Every action of the access screen, by its data-act; answers whether it was one of them. presses is the click's place
  * in a row of quick ones at the same spot (event.detail; 0 from the keyboard). The rows move as soon as a person is let
- * in or taken out, so the second press of a double click lands on another person's button: it changes nobody. */
+ * in or taken out, or the message above them goes, so the second press of a double click lands on another person's
+ * button: it changes nobody. */
 function accessAction(act, control, presses) {
   const login = control.dataset.login || '',
     role = control.dataset.role || '';
@@ -6465,6 +6485,7 @@ function accessAction(act, control, presses) {
       $('#access').close();
       return true;
     case 'access-role':
+      if (presses > 1) return true;
       sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
       return true;
     case 'access-pick':
@@ -6503,7 +6524,7 @@ function accessAction(act, control, presses) {
       redraw();
       return true;
     case 'access-manage-apply':
-      void sendOnce(act, applyManaged);
+      void sendOnce(ADMISSION, act + ' ' + [...CHECKED].sort().join(' '), applyManaged);
       return true;
     case 'access-off':
       setOffOpen(true);
@@ -6514,7 +6535,7 @@ function accessAction(act, control, presses) {
       redraw();
       return true;
     case 'access-off-apply':
-      void sendOnce(act, applyOff);
+      void sendOnce(ADMISSION, act, applyOff);
       return true;
     case undefined: // the control matched [data-act], so the attribute is there
     default:
@@ -11937,13 +11958,15 @@ window.addEventListener('hashchange', followHash);
 // before the pane opened, or a side document that is none of the instance's, would leave the address without the one
 // shown. A link to a pin is left to the pins' own listener, which opens the pin's document itself
 // (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before that listener
-// reads it.
+// reads it. An address that names no document of the instance, or only one for the side pane, names the ones on screen
+// again.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
   if (hashPin()) return;
-  if (doc && doc === DOC) setHash(DOC);
-  else if (doc && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc !== DOC && docInfo(doc)) {
+    if (!switchPending(doc)) switchDoc(doc, { keepMode: true });
+  } else if ((doc || hashSide()) && DOC && docInfo(DOC)) setHash(DOC);
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -56017,7 +56040,8 @@ function mainSpotNow() {
 // [⇄]: the two panes trade documents, each at the spot the other had. Two documents: the main pane switches to the
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
 // the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
-// view the main pane kept for the side's document too (unless a view was kept for it since); a document chosen in the
+// view the main pane kept for the side's document too (unless a view was kept for it since). A side document still being
+// read has no spot of its own yet, and goes over at the one kept for it (sideSpot). A document chosen in the
 // pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. The
 // pane takes its document as the main pane draws its own, not when switchDoc ends: that waits for the latest meta of a
 // document whose kept one it has drawn. One document in both panes: the two spots trade.
@@ -56025,7 +56049,7 @@ async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
     side = SPLIT.doc,
-    sideHere = currentSideSpot(),
+    sideHere = currentSideSpot() || sideSpot(side),
     mainHere = mainSpotNow();
   if (side === main) {
     swapSpots(sideHere, mainHere);

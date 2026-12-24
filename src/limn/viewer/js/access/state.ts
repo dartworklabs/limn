@@ -48,11 +48,11 @@ let RESULT: { done: ManagedChanged; previewed: string[] } | null = null;
 function setResult(result: { done: ManagedChanged; previewed: string[] } | null) {
   RESULT = result;
 }
-/** Whether the screen on show is older than the server: a write went through and the read that should have followed it
- * failed. While it is, the lists are not drawn - only what the server said and why they are missing. */
-let STALE = false;
-function setStale(stale: boolean) {
-  STALE = stale;
+/** Why the lists in hand are not drawn, or '' while they are: the last read failed, maybe the one after a write that went
+ * through, so they may be older than the server. The screen then shows this and what the server said. */
+let STALE = '';
+function setStale(why: string) {
+  STALE = why;
 }
 /** Why the last change was refused, drawn at the top of the screen; '' when the last one went through. A banner would
  * stand behind the modal dialog (and under a phone's sheet), where the owner cannot read it. */

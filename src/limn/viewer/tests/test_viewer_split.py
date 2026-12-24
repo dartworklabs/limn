@@ -809,6 +809,22 @@ class Swap(SplitBase):
         self.assertEqual(page.evaluate("topAnchor()")["page"], 2, "the main pane at the side's page")
         self.assertEqual(page.inner_text("#split-page"), "2 / 2", "the side pane at the main pane's page")
 
+    def test_a_side_document_still_being_read_goes_over_at_its_kept_spot(self):
+        """[⇄] while the pane reads a document this tab showed there before: the main pane shows it at the page the pane
+        would have opened it at, not at the first."""
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        self.choose(page, "nt")
+        held = self.hold(page, "/api/meta", "rv")
+        page.select_option("#split-doc", "rv")
+        self.wait_held(page, held)
+        page.click("#split-swap")
+        self.release(held)
+        page.wait_for_function("DOC==='rv' && SPLIT.doc==='ms'", timeout=10000)
+        settle(page)
+        self.assertEqual(page.evaluate("topAnchor()")["page"], 2)
+
     def test_a_document_chosen_during_the_swap_stays(self):
         page = self.view()
         self.open_split(page, "rv")
@@ -1220,6 +1236,18 @@ class Address(SplitBase):
         self.open_split(page, "nt")
         page.evaluate("location.hash = '#doc=ms&side=zz'")
         page.wait_for_function("location.hash==='#doc=ms&side=nt'", timeout=5000)
+
+    def test_an_address_naming_no_document_names_the_ones_on_screen(self):
+        """An address typed with only a side document, or with a main one the instance does not have, would open something
+        else when copied or loaded again."""
+        page = self.view()
+        self.open_split(page, "nt")
+        for typed in ("#side=nt", "#doc=zz", "#doc=zz&side=rv"):
+            with self.subTest(typed=typed):
+                page.evaluate("typed => { location.hash = typed; }", typed)
+                page.wait_for_function(
+                    "location.hash.startsWith('#doc=ms&side=') && location.hash.endsWith(SPLIT.doc)", timeout=5000
+                )
 
     def test_a_menu_closing_by_history_keeps_the_side(self):
         page = self.view(device=PHONE, init=NO_CLOSE_WATCHER)
