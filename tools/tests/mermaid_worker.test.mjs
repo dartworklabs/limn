@@ -8,30 +8,37 @@ const moduleURL = new URL('../../src/limn/vendor/mermaid/worker.mjs', import.met
 const harness = `
   const {parentPort,workerData} = require('node:worker_threads');
   globalThis.self = new EventTarget();
+  self.name = workerData.name;
   self.close = () => parentPort.close();
   self.postMessage = data => parentPort.postMessage(data);
-  import(workerData).then(() => {
+  import(workerData.href).then(() => {
     parentPort.on('message', requests => {
       for (const data of requests) self.dispatchEvent(new MessageEvent('message',{data}));
     });
   });
 `;
 
-/** Queue requests before startup, collect replies through exit, and fail a worker that never closes itself. */
-async function send(...requests) {
-  const worker = new Worker(harness, { eval: true, workerData: moduleURL.href });
-  const replies = [];
-  worker.on('message', (data) => replies.push(data));
+/** Every reply of a worker by that name to the requests queued before its startup; it fails if it never closes itself. */
+async function replies(name, requests) {
+  const worker = new Worker(harness, { eval: true, workerData: { href: moduleURL.href, name } });
+  const answers = [];
+  worker.on('message', (data) => answers.push(data));
   try {
     const exited = once(worker, 'exit', { signal: AbortSignal.timeout(5000) });
     worker.postMessage(requests);
     assert.deepEqual(await exited, [0]);
-    assert.deepEqual(replies.shift(), { ready: true });
-    assert.equal(replies.length, 1);
-    return replies[0];
+    return answers;
   } finally {
     await worker.terminate();
   }
+}
+
+/** The one drawing a worker that is asked to say when it is ready gives to the requests. */
+async function send(...requests) {
+  const [ready, reply, ...more] = await replies('ready', requests);
+  assert.deepEqual(ready, { ready: true });
+  assert.equal(more.length, 0);
+  return reply;
 }
 
 test('one worker answers the first request only, with plain Korean SVG and fixed paint', async () => {
@@ -40,6 +47,12 @@ test('one worker answers the first request only, with plain Korean SVG and fixed
   assert.deepEqual(Object.keys(reply), ['svg']);
   assert.match(reply.svg, /<text\b[^>]*>초안<\/text>/);
   assert.doesNotMatch(reply.svg, /결정|<foreignObject|<style| style=|var\(/i);
+});
+
+test('a page from before the ready message, which names no worker, gets the drawing as its first reply', async () => {
+  const [first, ...more] = await replies('', [{ code: 'graph TD\nA --> B' }]);
+  assert.match(first.svg, /<svg/);
+  assert.equal(more.length, 0);
 });
 
 test('invalid messages, syntax errors and unavailable diagrams return no source or partial picture', async () => {

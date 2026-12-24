@@ -20,6 +20,7 @@ import type { KeptView } from '../documents/flow-switch.ts';
 import { keptSpot } from '../documents/flow-rebuild.ts';
 import { foldOutlineForSplit, relayout, restoreAnchor, setSide, topAnchor } from '../layout/flow.ts';
 import { MARKDOWN_VIEW } from '../markdown/state.ts';
+import { lineOfPlace } from '../markdown/rules-location.ts';
 import { readSpot, readingAnchor, restoreReadingAnchor } from '../markdown/view-reading.ts';
 import { readSideMeta, readSideSource } from './api.ts';
 import {
@@ -54,7 +55,14 @@ import {
   retrySidePictures,
   zoomSidePages,
 } from './view-pages.ts';
-import { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse } from './view-source.ts';
+import {
+  buildSideSource,
+  placeLineSpot,
+  readLineSpot,
+  sideNotice,
+  sideParserCame,
+  stopSideParse,
+} from './view-source.ts';
 import { releaseSideSearch } from './flow-search.ts';
 
 // The build or source stamp of the side document being read now (refreshSide), so that a light poll in the meantime
@@ -128,9 +136,10 @@ async function drawSideDoc(doc: string, visit: number) {
       body.replaceChildren(root);
       setSplitLines(lines);
       preparePictures(root);
-      prepareDiagrams(root);
+      const line = spot && typeof spot.line === 'number' ? spot : null;
+      prepareDiagrams(root, line ? lineOfPlace(line, lines) : 0);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
-      placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
+      placeLineSpot(line);
     } else {
       const meta = await readSideMeta(doc);
       if (!live()) return;
@@ -351,8 +360,15 @@ function refreshSide() {
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING) return;
-  if (stamp === SIDE_DRAWN) retrySidePictures();
-  else void drawSideDoc(doc, nextSplitVisit());
+  if (stamp === SIDE_DRAWN) {
+    retrySidePictures();
+    void retrySideParser(doc, SPLIT.visit);
+  } else void drawSideDoc(doc, nextSplitVisit());
+}
+// The side document stands as its lines because the parser's code did not come: asks for it again and draws the document
+// once it is there, as the main pane does (markdown/view.ts retryMarkdownParser). The lines stay until then.
+async function retrySideParser(doc: string, visit: number) {
+  if ((await sideParserCame()) && SPLIT.open && SPLIT.visit === visit) void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.

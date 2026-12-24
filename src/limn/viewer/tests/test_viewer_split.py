@@ -651,6 +651,24 @@ class SideSource(SplitBase):
         self.assertEqual(lines.count(), 200)
         self.assertIn("value_001 = 1", lines.first.inner_text())
 
+    def test_a_document_shown_as_lines_is_drawn_once_the_parser_loads(self):
+        """The parser's module does not load, and the pane shows the source's lines. While it still fails, a light poll
+        leaves those lines as they are; once it loads, the next one draws the document, its source unchanged."""
+        page = self.view()
+        parser = "**/vendor/markdown-it/**"
+        page.route(parser, lambda route: route.fulfill(status=404, body=b"no"))
+        self.open_split(page, "nt")
+        self.assertIn("파서를 불러오지 못해", page.inner_text("#split-body .md-limit"))
+        page.evaluate("window.__lines=document.querySelector('#split-body .sp-md')")
+        with page.expect_request(parser, timeout=15000):
+            page.evaluate("pollLightOnce()")
+        page.wait_for_function("!SIDE_PARSER.job", timeout=15000)
+        settle(page)
+        self.assertTrue(page.evaluate("document.querySelector('#split-body .sp-md')===window.__lines"))
+        page.unroute(parser)
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body h1')?.textContent==='서론'", timeout=15000)
+
     def test_a_changed_source_is_drawn_again(self):
         page = self.view()
         self.open_split(page, "nt")

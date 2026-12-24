@@ -28,6 +28,13 @@ const SIDE_PARSER = newApartParser();
 function stopSideParse() {
   stopApartParse(SIDE_PARSER, null);
 }
+// Asks for the parser's code again while the pane shows a document's lines for want of it, with nothing to parse: whether
+// it came. false too while an earlier question waits, or once a newer draw or the pane's close ended this one.
+async function sideParserCame() {
+  if (SIDE_PARSER.job || !findMaybe($('#split-body'), '.sp-md[data-limit="' + MARKDOWN_LIMIT.LOAD + '"]', HTMLElement))
+    return false;
+  return !!(await parseApart(SIDE_PARSER, ''))?.ok;
+}
 // Document doc's source lines (a Markdown document unless text) drawn for the pane: the root to put in it, or null when
 // live() turned false on the way (a newer draw).
 async function buildSideSource(doc: string, lines: string[], text: boolean, live: () => boolean) {
@@ -68,6 +75,7 @@ async function sideLines(lines: string[], limit: string | null, live: () => bool
   root.lang = '';
   root.style.setProperty('--gut', String(String(lines.length).length + 1));
   if (limit) {
+    root.dataset.limit = limit;
     const head = document.createElement('div');
     head.className = 'md-limit';
     head.setAttribute('role', 'status');
@@ -140,4 +148,4 @@ function placeLineSpot(spot: { line: number; off: number; lines?: readonly strin
   body.scrollTop += element.getBoundingClientRect().top - body.getBoundingClientRect().top + spot.off;
 }
 
-export { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse };
+export { buildSideSource, placeLineSpot, readLineSpot, sideNotice, sideParserCame, stopSideParse };

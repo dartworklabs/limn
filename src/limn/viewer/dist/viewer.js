@@ -21809,7 +21809,7 @@ function renderDiagram(code) {
   return new Promise((resolve) => {
     let worker;
     try {
-      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module' });
+      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module', name: 'ready' }); // told when its code is there
     } catch {
       resolve({ error: 'unavailable' });
       return;
@@ -21961,18 +21961,35 @@ async function drawDiagram(pre) {
   }
   if (pre.isConnected) placeDiagram(pre, results, true);
 }
-// Draws a fence whose programs are all known while its document is being put on the page, before anyone reads it. false:
-// a renderer has to be asked (drawDiagram).
-function placeKnownDiagram(pre) {
+// How much drawing (characters of SVG) is put in a document while it goes on the page, in one task: some twenty diagrams
+// of a usual size. The rest come as the reader nears them, as new ones do.
+const PLACED_AT_ONCE = 256 * 1024;
+// The drawings a fence came to before, or null: one of its programs is not known (drawDiagram asks a renderer), or it has
+// none to draw.
+function knownResults(pre) {
   const programs = programsOf(pre),
     results = [];
   for (const program of programs) {
     const result = known.get(program);
-    if (!result) return false;
+    if (!result) return null;
     results.push(result);
   }
-  if (results.length) placeDiagram(pre, results, false);
-  return results.length > 0;
+  return results.length ? results : null;
+}
+// Draws the known fences of a document being put on the page, before anyone reads it, from the reading place (line)
+// outwards until PLACED_AT_ONCE is reached: those left are still to draw.
+function placeKnownDiagrams(blocks, line) {
+  const away = (pre) => Math.max(Number(pre.dataset.lo) - line, line - Number(pre.dataset.hi), 0),
+    left = [];
+  let room = PLACED_AT_ONCE;
+  for (const pre of blocks.slice().sort((one, other) => away(one) - away(other))) {
+    const results = room > 0 ? knownResults(pre) : null;
+    if (results) {
+      placeDiagram(pre, results, false);
+      for (const result of results) if ('svg' in result) room -= result.svg.length;
+    } else left.push(pre);
+  }
+  return left;
 }
 // Puts what a fence's programs came to in the block: the drawings, or why there is none above the source.
 function placeDiagram(pre, results, isRead) {
@@ -22024,11 +22041,12 @@ function scrollerOf(element) {
 // Each surface owns at most one set of off-screen fences. Disconnect the old observer
 // even when the next document has no diagrams.
 const observers = new Map();
-function prepareDiagrams(root) {
+// line: the source line the reader will stand at, 0 for the top.
+function prepareDiagrams(root, line = 0) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
   observers.get(surface)?.disconnect();
   observers.delete(surface);
-  const blocks = findAll(root, fence, HTMLElement).filter((pre) => !placeKnownDiagram(pre));
+  const blocks = placeKnownDiagrams(findAll(root, fence, HTMLElement), line);
   if (!blocks.length) return;
   const observer = new IntersectionObserver(
     (entries) => {
@@ -22620,15 +22638,20 @@ function linkAction(
   return { open: null, href: plain.href, why: 'unregistered' };
 }
 // A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
-// percent codes markdown-it puts them in. A code that stands for a separator ('%23' in a file's name) stays, and an
-// address with a scheme or a host is shown as it is asked.
+// percent codes markdown-it puts them in. Only the codes of letters and of a space are read: any other ('%23' or '%0A' in a
+// file's name, a character that hides or reorders text) stays, and an address with a scheme or a host is shown as it is
+// asked.
 function shownAddress(raw) {
   if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
-  try {
-    return decodeURI(raw);
-  } catch (error) {
-    return raw;
-  }
+  return raw
+    .replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+      try {
+        return decodeURIComponent(codes).replace(/[\p{C}\p{Z}]/gu, encodeURIComponent);
+      } catch (error) {
+        return codes;
+      }
+    })
+    .replace(/%20/g, ' ');
 }
 
 /** Draw a link according to the action allowed for its destination. */
@@ -23910,7 +23933,7 @@ function* renderTokens(
 ) {
   const renderer = makeRenderer(root, context),
     work = { n: 0 },
-    opening = tokens[0]?.type;
+    opening = tokens[0]?.map?.[0] === 0 ? tokens[0].type : ''; // what line 1 is
   if (opening !== 'paragraph_open' && opening !== 'front_matter') context.bom = false; // the mark is in no text drawn
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -24104,12 +24127,12 @@ function headingText(node, leftOut = '') {
   if (!(node instanceof HTMLElement) || (leftOut && node.matches(leftOut))) return '';
   return node.dataset.tex ?? Array.from(node.childNodes, (child) => headingText(child, leftOut)).join('');
 }
-// GitHub's heading slug: lower case, everything but letters, their combining marks, numbers, '_' and '-' dropped,
-// spaces to '-'. Pure.
+// GitHub's heading slug: lower case, spaces to '-', and everything dropped but '-' and what Ruby's \p{Word} holds -
+// letters, their combining marks, decimal digits ('²' and '½' are none) and '_' with its like. Pure.
 function headingSlug(text) {
   return String(text)
     .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
+    .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\s-]/gu, '')
     .replace(/\s/g, '-');
 }
 
@@ -43470,7 +43493,8 @@ function showDocumentNode(node) {
   recordDrawnSource(isNotice);
   preparePictures(node);
   openChosenSource(node);
-  prepareDiagrams(node);
+  const place = isMeasured ? anchor : MARKDOWN_VIEW.spot;
+  prepareDiagrams(node, place ? lineOfPlace(place, MARKDOWN_VIEW.lines) : 0);
   setShownDocument(DOC);
   fitWideFormulas();
   if (isMeasured) restoreReadingAnchor(anchor);
@@ -53379,6 +53403,13 @@ const SIDE_PARSER = newApartParser();
 function stopSideParse() {
   stopApartParse(SIDE_PARSER, null);
 }
+// Asks for the parser's code again while the pane shows a document's lines for want of it, with nothing to parse: whether
+// it came. false too while an earlier question waits, or once a newer draw or the pane's close ended this one.
+async function sideParserCame() {
+  if (SIDE_PARSER.job || !findMaybe($('#split-body'), '.sp-md[data-limit="' + MARKDOWN_LIMIT.LOAD + '"]', HTMLElement))
+    return false;
+  return !!(await parseApart(SIDE_PARSER, ''))?.ok;
+}
 // Document doc's source lines (a Markdown document unless text) drawn for the pane: the root to put in it, or null when
 // live() turned false on the way (a newer draw).
 async function buildSideSource(doc, lines, text, live) {
@@ -53419,6 +53450,7 @@ async function sideLines(lines, limit, live) {
   root.lang = '';
   root.style.setProperty('--gut', String(String(lines.length).length + 1));
   if (limit) {
+    root.dataset.limit = limit;
     const head = document.createElement('div');
     head.className = 'md-limit';
     head.setAttribute('role', 'status');
@@ -53687,9 +53719,10 @@ async function drawSideDoc(doc, visit) {
       body.replaceChildren(root);
       setSplitLines(lines);
       preparePictures(root);
-      prepareDiagrams(root);
+      const line = spot && typeof spot.line === 'number' ? spot : null;
+      prepareDiagrams(root, line ? lineOfPlace(line, lines) : 0);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
-      placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
+      placeLineSpot(line);
     } else {
       const meta = await readSideMeta(doc);
       if (!live()) return;
@@ -53910,8 +53943,15 @@ function refreshSide() {
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING) return;
-  if (stamp === SIDE_DRAWN) retrySidePictures();
-  else void drawSideDoc(doc, nextSplitVisit());
+  if (stamp === SIDE_DRAWN) {
+    retrySidePictures();
+    void retrySideParser(doc, SPLIT.visit);
+  } else void drawSideDoc(doc, nextSplitVisit());
+}
+// The side document stands as its lines because the parser's code did not come: asks for it again and draws the document
+// once it is there, as the main pane does (markdown/view.ts retryMarkdownParser). The lines stay until then.
+async function retrySideParser(doc, visit) {
+  if ((await sideParserCame()) && SPLIT.open && SPLIT.visit === visit) void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.

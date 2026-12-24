@@ -94,4 +94,5 @@ self.addEventListener(
   },
   { once: true },
 );
-self.postMessage({ ready: true });
+// Only a page that knows the word is told: one opened before an update takes any first reply for the drawing's.
+if (self.name === 'ready') self.postMessage({ ready: true });

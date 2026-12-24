@@ -59,7 +59,7 @@ function* renderTokens(
 ): Generator<void, void, void> {
   const renderer = makeRenderer(root, context),
     work = { n: 0 },
-    opening = tokens[0]?.type;
+    opening = tokens[0]?.map?.[0] === 0 ? tokens[0].type : ''; // what line 1 is
   if (opening !== 'paragraph_open' && opening !== 'front_matter') context.bom = false; // the mark is in no text drawn
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -253,12 +253,12 @@ function headingText(node: Node, leftOut = ''): string {
   if (!(node instanceof HTMLElement) || (leftOut && node.matches(leftOut))) return '';
   return node.dataset.tex ?? Array.from(node.childNodes, (child) => headingText(child, leftOut)).join('');
 }
-// GitHub's heading slug: lower case, everything but letters, their combining marks, numbers, '_' and '-' dropped,
-// spaces to '-'. Pure.
+// GitHub's heading slug: lower case, spaces to '-', and everything dropped but '-' and what Ruby's \p{Word} holds -
+// letters, their combining marks, decimal digits ('²' and '½' are none) and '_' with its like. Pure.
 function headingSlug(text: string) {
   return String(text)
     .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
+    .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\s-]/gu, '')
     .replace(/\s/g, '-');
 }
 

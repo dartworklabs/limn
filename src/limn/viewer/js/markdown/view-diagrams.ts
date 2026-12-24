@@ -31,7 +31,7 @@ function renderDiagram(code: string): Promise<DiagramResult> {
   return new Promise((resolve) => {
     let worker: Worker;
     try {
-      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module' });
+      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module', name: 'ready' }); // told when its code is there
     } catch {
       resolve({ error: 'unavailable' });
       return;
@@ -183,18 +183,35 @@ async function drawDiagram(pre: HTMLElement) {
   }
   if (pre.isConnected) placeDiagram(pre, results, true);
 }
-// Draws a fence whose programs are all known while its document is being put on the page, before anyone reads it. false:
-// a renderer has to be asked (drawDiagram).
-function placeKnownDiagram(pre: HTMLElement) {
+// How much drawing (characters of SVG) is put in a document while it goes on the page, in one task: some twenty diagrams
+// of a usual size. The rest come as the reader nears them, as new ones do.
+const PLACED_AT_ONCE = 256 * 1024;
+// The drawings a fence came to before, or null: one of its programs is not known (drawDiagram asks a renderer), or it has
+// none to draw.
+function knownResults(pre: HTMLElement) {
   const programs = programsOf(pre),
     results: DiagramResult[] = [];
   for (const program of programs) {
     const result = known.get(program);
-    if (!result) return false;
+    if (!result) return null;
     results.push(result);
   }
-  if (results.length) placeDiagram(pre, results, false);
-  return results.length > 0;
+  return results.length ? results : null;
+}
+// Draws the known fences of a document being put on the page, before anyone reads it, from the reading place (line)
+// outwards until PLACED_AT_ONCE is reached: those left are still to draw.
+function placeKnownDiagrams(blocks: HTMLElement[], line: number) {
+  const away = (pre: HTMLElement) => Math.max(Number(pre.dataset.lo) - line, line - Number(pre.dataset.hi), 0),
+    left: HTMLElement[] = [];
+  let room = PLACED_AT_ONCE;
+  for (const pre of blocks.slice().sort((one, other) => away(one) - away(other))) {
+    const results = room > 0 ? knownResults(pre) : null;
+    if (results) {
+      placeDiagram(pre, results, false);
+      for (const result of results) if ('svg' in result) room -= result.svg.length;
+    } else left.push(pre);
+  }
+  return left;
 }
 // Puts what a fence's programs came to in the block: the drawings, or why there is none above the source.
 function placeDiagram(pre: HTMLElement, results: DiagramResult[], isRead: boolean) {
@@ -246,11 +263,12 @@ function scrollerOf(element: HTMLElement) {
 // Each surface owns at most one set of off-screen fences. Disconnect the old observer
 // even when the next document has no diagrams.
 const observers = new Map<string, IntersectionObserver>();
-function prepareDiagrams(root: HTMLElement) {
+// line: the source line the reader will stand at, 0 for the top.
+function prepareDiagrams(root: HTMLElement, line = 0) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
   observers.get(surface)?.disconnect();
   observers.delete(surface);
-  const blocks = findAll(root, fence, HTMLElement).filter((pre) => !placeKnownDiagram(pre));
+  const blocks = placeKnownDiagrams(findAll(root, fence, HTMLElement), line);
   if (!blocks.length) return;
   const observer = new IntersectionObserver(
     (entries) => {

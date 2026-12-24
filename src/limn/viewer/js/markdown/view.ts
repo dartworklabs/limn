@@ -44,6 +44,7 @@ import { drawOutline, updateMarkdownStrip } from './view-outline.ts';
 import { relevelForLineView } from './flow-pick.ts';
 import { markChosenLines, openChosenSource, shownChoice, finishPendingPinJump, drawPinMarks } from './view-marks.ts';
 import { finishPendingHeading } from './flow-links.ts';
+import { lineOfPlace } from './rules-location.ts';
 
 let MARKDOWN_DRAW_WAITING = false;
 // Whether a redraw would take a text field from under the person typing in it: a field inside #doc that is composing,
@@ -220,7 +221,8 @@ function showDocumentNode(node: HTMLElement) {
   recordDrawnSource(isNotice);
   preparePictures(node);
   openChosenSource(node);
-  prepareDiagrams(node);
+  const place = isMeasured ? anchor : MARKDOWN_VIEW.spot;
+  prepareDiagrams(node, place ? lineOfPlace(place, MARKDOWN_VIEW.lines) : 0);
   setShownDocument(DOC);
   fitWideFormulas();
   if (isMeasured) restoreReadingAnchor(anchor);

@@ -36,8 +36,9 @@ build:check scripts also run these steps. [SHA256SUMS](SHA256SUMS) records the h
 
 ## Message contract
 
-The worker first says `{ready: true}`: its code has arrived, and the time a drawing may take counts from there. The first
-message to it must contain only `{code: string}`. It replies once with `{svg: string}` or `{error: string}` and closes. The error values are `invalid`, `unsupported` and `limit`. The input limit is 16 KiB of UTF-8.
+A worker created with the name `ready` first says `{ready: true}`: its code has arrived, and the time a drawing may take
+counts from there. Under any other name it says nothing, since a page opened before an update takes its first reply for
+the drawing's. The first message to it must contain only `{code: string}`. It replies once with `{svg: string}` or `{error: string}` and closes. The error values are `invalid`, `unsupported` and `limit`. The input limit is 16 KiB of UTF-8.
 Mermaid also limits nodes and edges to 256 each, nesting to 32 and serialized SVG to 1,048,576 UTF-16 units.
 
 Mermaid uses its built-in deterministic font metrics, SVG text and fixed paint values. HTML, image and interaction

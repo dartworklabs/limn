@@ -172,6 +172,7 @@ class Diagrams(MarkdownBase):
         page.route("**/vendor/mermaid/worker.mjs", lambda route: held.append(route))
         page.reload()
         page.wait_for_function(DRAWN, timeout=15000)
+        self.wait_held(page, held)
         page.wait_for_timeout(2300)
         self.assertEqual(len(held), 1)
         page.unroute("**/vendor/mermaid/worker.mjs")
@@ -238,6 +239,25 @@ class DiagramPlace(MarkdownBase):
             self.assertEqual(page.locator("#md .md-diagram > svg").count(), 1)
             self.assertAlmostEqual(page.evaluate(self.ABOVE), 60, delta=1)
         self.assertEqual(len(started), drawn)
+
+    def test_of_many_known_diagrams_only_the_nearest_are_put_back_at_once(self):
+        """A document of forty large diagrams, all drawn before, is edited while its middle is read: those around the reader
+        are there at once, and the others come when they are neared, so that no edit stops the page for all of them."""
+        flow = "```mermaid\nflowchart TD\n%s```\n\n" % "".join(
+            "A%d[단계] --> A%d[단계]\n" % (n, n + 1) for n in range(60)
+        )
+        text = "첫 문단\n\n" + flow * 40
+        self.write(text)
+        page = self.open_md()
+        page.evaluate("document.querySelectorAll('#md pre')[20].scrollIntoView()")
+        page.locator("#md pre").nth(20).locator(".md-diagram > svg").wait_for(timeout=15000)
+        settle(page)
+        self.edit(page, text.replace("첫 문단", "고친 문단"))
+        drawn = page.evaluate("[...document.querySelectorAll('#md pre')].map(e=>!!e.querySelector('.md-diagram'))")
+        self.assertEqual(drawn[18:23], [True] * 5)
+        self.assertLess(sum(drawn), 20)
+        page.evaluate("document.querySelectorAll('#md pre')[39].scrollIntoView()")
+        page.locator("#md pre").nth(39).locator(".md-diagram > svg").wait_for(timeout=15000)
 
     def test_a_source_the_reader_opened_stays_open_after_an_edit(self):
         """[원문] is pressed, then text is added above and the program itself is edited: the block still shows its source

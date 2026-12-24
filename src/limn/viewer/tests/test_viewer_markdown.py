@@ -178,6 +178,10 @@ class MarkdownBase(BrowserBase):
         page.evaluate("window.__mdBefore=document.querySelector('#md'); buildMarkdownDoc()")
         page.wait_for_function("document.querySelector('#md')!==window.__mdBefore&&" + DRAWN, timeout=timeout)
 
+    def wait_held(self, page, held):
+        """Wait until a request has come to the route that keeps it in held."""
+        until(page, lambda: len(held) > 0)
+
     def line_el(self, page, n):
         """A locator for source line n's element on screen (its line span, else the smallest block that starts there)."""
         return page.locator("#md [data-line='%d']" % n).first
@@ -707,7 +711,8 @@ class HeadingLinks(MarkdownBase):
         '<a name="install"></a>Install it': "install-it",
         "Setup <sub>beta</sub> notes": "setup-beta-notes",
         "हिन्दी शीर्षक": "हिन्दी-शीर्षक",
-        "Café": "café",
+        "Cafe\u0301": "cafe\u0301",
+        "넓이 10 m² ½": "넓이-10-m-",
         "Build ![상태](https://ci.example/badge.svg)": "build-",
         "![로고](missing.png) Limn": "-limn",
         "`a_b` and **c.d**": "a_b-and-cd",
@@ -715,8 +720,8 @@ class HeadingLinks(MarkdownBase):
     MD_TEXT = "# 노트\n\n" + "".join("## %s\n\n본문\n\n" % h for h in HEADINGS)
 
     def test_a_heading_is_found_by_githubs_name_for_it(self):
-        """A heading's name is its text alone, as GitHub reads it: a raw HTML tag and an image give nothing to it, and a
-        combining mark is part of its word. A link by that name goes to the heading."""
+        """A heading's name is its text alone, as GitHub reads it: a raw HTML tag and an image give nothing to it, a
+        combining mark is part of its word, and '²' or '½' is no digit. A link by that name goes to the heading."""
         page = self.open_md()
         for at, (heading, slug) in enumerate(self.HEADINGS.items(), start=1):
             with self.subTest(heading=heading):
@@ -740,23 +745,40 @@ class ByteOrderMark(MarkdownBase):
                 if kind == "h1":
                     self.assertEqual(page.evaluate("MARKDOWN_VIEW.heads.map(h=>h.title)"), ["제목"])
 
+    def test_the_mark_is_shown_in_no_text_but_that_of_line_1(self):
+        """A paragraph on line 1 begins with the mark, as the file does. One further down - after an empty line, or after a
+        link's address, which draws nothing - does not."""
+        page = self.open_md()
+        for text, first in (
+            ("본문\n", "\ufeff본문"),
+            ("\n본문\n", "본문"),
+            ("[가]: https://a.example\n\n본문\n", "본문"),
+        ):
+            with self.subTest(text=text):
+                self.write("\ufeff" + text)
+                self.redraw(page)
+                self.assertEqual(page.evaluate("document.querySelector('#md p').textContent"), first)
+
 
 class InertAddresses(MarkdownBase):
     """What the tips of links and images that are not opened call their target."""
 
     MD_TEXT = (
         "# 노트\n\n[규정](부록/운영규정.txt) [밖](../상위/계획.md) [몫](할인%2350%25.txt)\n\n"
-        "![](../상위/배치도.png) ![표](부록/표.한글)\n"
+        "![](../상위/배치도.png) ![표](부록/표.한글)\n\n"
+        "[줄](가%0A나.txt) [뜻](a%2523.txt) [숨김](가%E2%80%AE나.txt) [빈칸](가%20나.txt)\n"
     )
 
     def test_a_tip_names_the_path_as_it_is_written(self):
-        """A path of Hangul is read in Hangul, not in the percent codes markdown-it puts it in; a '#' that belongs to a
-        file's name keeps its code, as it would start a heading's name; an image without an alt text shows the same."""
+        """A path of Hangul is read in Hangul, not in the percent codes markdown-it puts it in; a '#', a '%', a
+        line break or a character that reorders text in a file's name keeps its code; an image without an alt text shows
+        the same."""
         page = self.open_md()
         tips = page.evaluate("[...document.querySelectorAll('#md .md-rel,#md .md-img')].map(e=>e.dataset.tip)")
         self.assertEqual(
             [tip.split(" · ")[1] for tip in tips],
-            ["부록/운영규정.txt", "../상위/계획.md", "할인%2350%.txt", "../상위/배치도.png", "부록/표.한글"],
+            ["부록/운영규정.txt", "../상위/계획.md", "할인%2350%25.txt", "../상위/배치도.png", "부록/표.한글"]
+            + ["가%0A나.txt", "a%2523.txt", "가%E2%80%AE나.txt", "가 나.txt"],
         )
         self.assertEqual(page.locator("#md .md-img").first.text_content(), "그림: ../상위/배치도.png")
 
@@ -1704,13 +1726,19 @@ class Limits(MarkdownBase):
     def test_every_limit_fixture_is_drawn_or_shown_as_lines_in_time(self):
         """The time is the viewer's own: reading, parsing, building. The joined '<a' are set in a system font (SYSTEM_FONT),
         since the browser takes the square of their number to lay them out in the bundled one, which says nothing about
-        the limits (viewer.md §한도와 원문 줄 보기)."""
+        the limits (viewer.md §한도와 원문 줄 보기). The font changes on the first, small document: on a fixture the browser
+        would lay all of it out again, in the time of the next one."""
         page = self.open_md()
+        fonts = ""
         for name, (text, want) in LIMIT_CASES.items():
             with self.subTest(name=name):
-                self.write(text)
                 font = "sans-serif" if name in SYSTEM_FONT else ""
-                page.evaluate("f=>document.documentElement.style.setProperty('--font-sans', f)", font)
+                if font != fonts:
+                    self.write(self.MD_TEXT)
+                    self.redraw(page)
+                    page.evaluate("f=>document.documentElement.style.setProperty('--font-sans', f)", font)
+                    fonts = font
+                self.write(text)
                 t0 = time.monotonic()
                 self.redraw(page)
                 took = time.monotonic() - t0
@@ -1780,6 +1808,7 @@ class Limits(MarkdownBase):
         page.evaluate(
             "stopMarkdownParse(null); MARKDOWN_WORKER&&MARKDOWN_WORKER.terminate(); MARKDOWN_WORKER=null; setShownDocument(''); buildMarkdownDoc(); 0"
         )
+        self.wait_held(page, held)
         page.wait_for_timeout(page.evaluate("MARKDOWN_LIMITS.ms") + 300)
         self.assertEqual(len(held), 1)
         held[0].fallback()
