@@ -45,6 +45,11 @@ TEXT_COMMANDS_FALLBACK_LOG = (
     "limn: the run with the document's text commands (--append-textcmd) did not build; this is plain latexdiff's.\n"
 )
 
+# The ways to write an \input that latexdiff --flatten reads over: a quoted name, a name without braces, a space before the
+# brace. It also expands no more than the last one of a line.
+INPUT_QUOTED = re.compile(rb'\\input[ \t]*(?:\{[ \t]*"([^"{}\\\n]+)"[ \t]*\}|"([^"{}\\\n]+)")')
+INPUT_BARE = re.compile(rb"\\input[ \t]+(?:([\w./:+@\x80-\xff-]+)|(?=\{))")
+INPUT_BEFORE_INPUT = re.compile(rb"(\\in(?:put|clude)\{[^{}\n]*\})(?=[^%\n]*?\\in(?:put|clude)\{)")
 # What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
 INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
@@ -359,9 +364,10 @@ def revision_compile(
     spec: RevisionSpec, jobdir: Path, timeout: int, text_commands_of: Callable[[str], tuple[str, ...]] = text_macros
 ) -> ComparisonBuilt | BuildFailure:
     """Builds the comparison PDF of spec into jobdir/revision.pdf (and jobdir/build.log) inside the bwrap sandbox:
-    snapshots of both sides - for a pin scope, old + only its blocks (revision_apply_scope) - then latexdiff, told the
-    commands text_commands_of finds in the new side's main file (revision_text_commands; the parameter is the seam
-    tests use to force a list), then latexmk with timeout seconds (_diff_and_build). When a run with a list ends in
+    snapshots of both sides - for a pin scope, old + only its blocks (revision_apply_scope) - with every \\input written
+    as latexdiff expands it (spell_inputs), then latexdiff, told the commands text_commands_of finds in the new side's
+    main file (revision_text_commands; the parameter is the seam tests use to force a list), then latexmk with timeout
+    seconds (_diff_and_build). When a run with a list ends in
     diff_failed or compile_failed, it is built once more with plain latexdiff, and a success says so in its warnings
     (TEXT_COMMANDS_FALLBACK_NOTE) and build log (TEXT_COMMANDS_FALLBACK_LOG). Changed files whose text latexdiff did not
     compare are named in a warning (unmarked_changes). Returns ComparisonBuilt with the warnings
@@ -380,6 +386,8 @@ def revision_compile(
                 failed = revision_snapshot(spec, spec.head, work / "new", old)
         if failed is not None:
             return failed
+        for side in ("old", "new"):
+            spell_snapshot_inputs(work / side)
         written = snapshot_names(work / "new")
         text_commands = revision_text_commands(work, spec.main, text_commands_of)
         built = _diff_and_build(spec, work, jobdir, timeout, text_commands, "")
@@ -422,6 +430,25 @@ def unmarked_changes(work: Path, folder: Path, written: set[str]) -> list[str]:
         if Path(name).suffix.lower() not in NOTED_FILES
         and not ((work / "old" / name).is_file() and filecmp.cmp(work / "old" / name, work / "new" / name, False))
     )
+
+
+def spell_inputs(data: bytes) -> bytes:
+    """A TeX source whose \\input commands latexdiff --flatten can expand: a name without braces or in quotes stands in
+    braces, and each \\input or \\include that another one follows ends its line. TeX reads the same files either way; the
+    words of a listing that shows such a command change their look."""
+    data = INPUT_QUOTED.sub(lambda m: b"\\input{%b}" % (m[1] or m[2]), data)
+    data = INPUT_BARE.sub(lambda m: b"\\input{%b}" % m[1] if m[1] else b"\\input", data)
+    return INPUT_BEFORE_INPUT.sub(rb"\1\n", data)
+
+
+def spell_snapshot_inputs(side: Path) -> None:
+    """Write spell_inputs of every .tex file of a written snapshot over the file."""
+    for path in side.rglob("*"):
+        if path.suffix.lower() == ".tex" and path.is_file():
+            data = path.read_bytes()
+            spelled = spell_inputs(data)
+            if spelled != data:
+                path.write_bytes(spelled)
 
 
 def text_lost(log: str) -> bool:

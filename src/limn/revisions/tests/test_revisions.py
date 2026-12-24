@@ -1061,6 +1061,25 @@ class ManuscriptRevisions(Base):
                 self.assertEqual(built.warnings[1:], [revision_execution.UNMARKED_FILES_NOTE % name])
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_every_way_to_write_an_input_marks_the_change_in_its_file(self):
+        """An \\input without braces, with a quoted name, with a space before the brace, or before another one on its
+        line reads the file like \\input{one}: the old words stand beside the new ones and nothing is left unmarked."""
+        for number, (include, name) in enumerate(
+            (
+                ("\\input parts/bare\\par More.", "parts/bare.tex"),
+                ('\\input{"parts/quoted name"}', "parts/quoted name.tex"),
+                ('\\input "parts/quoted alone"', "parts/quoted alone.tex"),
+                ("\\input {parts/spaced}", "parts/spaced.tex"),
+                ("\\input{parts/first} \\input{parts/bare}", "parts/first.tex"),
+            )
+        ):
+            with self.subTest(include=include, number=number):
+                built, text = self.included_change(include, name)
+                self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                self.assertIn("oldword", text)
+                self.assertIn("newword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_file_tex_wrote_or_nobody_changed_is_no_unmarked_change(self):
         """TeX also reads files the commit does not hold, which it wrote itself in this build, and files both sides hold
         alike. Neither is a change of the manuscript, so the comparison has no warning but its standing note."""
