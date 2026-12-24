@@ -179,13 +179,13 @@ class FileCache(Generic[T]):
 
 def _stat_key(p: Path) -> object:
     """What identifies this version of file p: (inode, mtime_ns, size, mode, ctime_ns); None if it does not exist,
-    "unreadable" if it cannot be stat'ed. The mode and ctime make a chmod or chown - which change neither the content
-    nor mtime but decide whether the file can be read - a new version, so a people.json or tokens.json made readable
-    again is read again without a restart."""
+    "unreadable" if it cannot be stat'ed, which holds of a link whose target is away too. The mode and ctime make a
+    chmod or chown - which change neither the content nor mtime but decide whether the file can be read - a new
+    version, so a people.json or tokens.json made readable again is read again without a restart."""
     try:
         st = p.stat()
     except FileNotFoundError:
-        return None
+        return "unreadable" if p.is_symlink() else None
     except OSError:
         return "unreadable"
     return (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_ctime_ns)
@@ -980,7 +980,9 @@ def read_tokens(path: Path) -> list[Json] | TokensUnreadable:
     """The token entries of the tokens.json at path ([] if absent), or TokensUnreadable."""
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        if path.is_symlink():  # the file is kept elsewhere, and elsewhere is away (limn.platform.files.text_if_there)
+            return TokensUnreadable("cannot read %s: %s" % (path, e))
         return []
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.security.access_store and people_store read their files the same way).

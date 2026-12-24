@@ -1,5 +1,5 @@
-"""An access file that is there but cannot be read just now: closed while that lasts and right again without a restart
-(docs/handbook/operations.md §상태 파일 배치)."""
+"""An access file that is there but cannot be read just now: closed while that lasts, right again without a restart, and
+never taken for a file nobody has written yet (docs/handbook/operations.md §상태 파일 배치)."""
 
 import contextlib
 import errno
@@ -11,7 +11,7 @@ from unittest import mock
 from limn.security.access_store import write_access
 
 from helpers import ps
-from helpers_access import B_LOGIN, BOB, AccessBase, member_add, token_create
+from helpers_access import ALICE, B_LOGIN, BOB, AccessBase, member_add, token_create
 
 
 @contextlib.contextmanager
@@ -58,6 +58,49 @@ class ReadThatFailsInPassing(AccessBase):
                 self.assertEqual(self.call("GET", "/api/pins", token=token)[1]["reason"], "bad_token")
         self.assertEqual(err.getvalue().count("no agent token is accepted"), 1)
         self.assertEqual(self.call("GET", "/api/pins", token=token)[0], 200)
+
+
+class LinkToNothing(AccessBase):
+    """An access file that is a link whose target is away (a drive that is not mounted) is not an absent one: what it
+    holds is unknown, so it grants nothing and nothing takes its place."""
+
+    def away(self, path):
+        """Make path a link to a file that is not there; returns path."""
+        path.unlink(missing_ok=True)
+        path.symlink_to(self.src.parent / "drive" / path.name)
+        return path
+
+    def test_people_json_makes_nobody_an_editor(self):
+        """Without a people.json everyone is an editor; behind a dead link everyone is a viewer and the link stays,
+        also after a member command, which refuses."""
+        link = self.away(ps.APP.C.people_file)
+        code, body = self.call("POST", "/api/pin", {}, headers=ALICE)
+        self.assertEqual((code, body["reason"]), (403, "viewer_only"))
+        with self.assertRaisesRegex(ValueError, "cannot read"):
+            member_add(ps.APP.C.state, B_LOGIN, "owner")
+        self.assertTrue(link.is_symlink())
+
+    def test_people_json_on_a_managed_instance_names_the_file(self):
+        """A member is told that the list cannot be read, not that they are not on it."""
+        write_access(ps.APP.C.access_file, True, "2026-01-02 03:04:05", B_LOGIN)
+        self.away(ps.APP.C.people_file)
+        self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[1]["reason"], "people_unreadable")
+
+    def test_access_json_admits_nobody(self):
+        """A managed instance does not open to everyone the network identifies."""
+        self.away(ps.APP.C.access_file)
+        code, body = self.call("GET", "/api/pins", headers=ALICE)
+        self.assertEqual(code, 403)
+        self.assertEqual(body["reason"], "access_unreadable")
+
+    def test_tokens_json_is_not_replaced(self):
+        """`limn token create` refuses rather than put a file with one token in the link's place, and no token is
+        accepted."""
+        link = self.away(ps.APP.C.tokens_file)
+        with self.assertRaisesRegex(ValueError, "cannot read"):
+            token_create(ps.APP.C.state, "ci")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.call("GET", "/api/pins", token="limn_x")[1]["reason"], "bad_token")
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.platform.files import atomic_write
+from limn.platform.files import atomic_write, text_if_there
 from limn.security.values import ManagedAccess
 
 
@@ -58,14 +58,15 @@ def _parse(text: str) -> object:
 
 def read_access(path: Path) -> AccessFile:
     """The access flag at path. Same split as limn.security.people_store.load_people: a file that does not exist is the
-    ordinary "not managed" (nothing was ever switched on); a file that exists but cannot be used - it cannot be read,
-    is not UTF-8 JSON (including a document nested past the parser's depth), is not an object, has a `version` other
-    than 1, or a `managed` that is not a boolean - is "unusable" with a reason naming the file. Never raises for a bad
-    file."""
+    ordinary "not managed" (nothing was ever switched on); a file that exists but cannot be used - it cannot be read
+    (a link to a file that is away included), is not UTF-8 JSON (including a document nested past the parser's depth),
+    is not an object, has a `version` other than 1, or a `managed` that is not a boolean - is "unusable" with a reason
+    naming the file. Never raises for a bad file."""
     try:
-        d = _parse(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return AccessFile("not-managed", None, None, None)
+        text = text_if_there(path)
+        if text is None:
+            return AccessFile("not-managed", None, None, None)
+        d = _parse(text)
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.platform.tailnet reads a status body the same way).
     except (OSError, ValueError, RecursionError) as e:
