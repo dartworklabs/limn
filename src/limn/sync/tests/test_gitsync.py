@@ -15,6 +15,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -319,6 +320,48 @@ class RealRepository(unittest.TestCase):
         shutil.rmtree(self.bare)
         self.assertEqual(pull(d, False, gitrun.git), PullFailed("fetch_failed", self._head(d)))
 
+    def _stalling_remote(self, d):
+        """Give d a remote that sends the first part of a new commit's pack and then stands still. git keeps what it
+        receives in a file from the first object on (fetch.unpackLimit)."""
+        stalls = self.root / "stalling-upload-pack"
+        stalls.write_text(
+            "#!%s\n"
+            "import os, subprocess, sys, time\n"
+            "sent, sender = 0, subprocess.Popen(['git', 'upload-pack', *sys.argv[1:]], stdout=subprocess.PIPE)\n"
+            "while sent < 200_000 and (data := os.read(sender.stdout.fileno(), 65536)):\n"
+            "    sent += os.write(1, data)\n"
+            "time.sleep(60)\n" % sys.executable,
+            encoding="utf-8",
+        )
+        stalls.chmod(0o755)
+        self._run(["git", "config", "remote.origin.uploadpack", str(stalls)], d)
+        self._run(["git", "config", "fetch.unpackLimit", "1"], d)
+        other = self._clone("large")
+        (other / "figure.bin").write_bytes(os.urandom(1_000_000))
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "a large figure"], other)
+        self._run(["git", "push", "--quiet"], other)
+
+    def test_a_fetch_that_runs_out_of_time_leaves_nothing_behind(self):
+        """The part of a pack a stopped fetch had received goes with it - a round a minute would fill the disk - from
+        a clone and from a linked worktree, whose packs are its repository's. A file that was there before stays."""
+        d = self._clone("c12")
+        linked = self.root / "linked"
+        self._run(["git", "worktree", "add", "--quiet", "-b", "linked", str(linked), "origin/main"], d)
+        self._stalling_remote(d)
+        packs = d / ".git" / "objects" / "pack"
+        packs.mkdir(exist_ok=True)
+        (packs / "tmp_pack_before").write_bytes(b"another git's")
+
+        def hurried(args, cwd):
+            """The real git, given two seconds."""
+            return gitrun.git(args, cwd, timeout=2)
+
+        for checkout in (d, linked):
+            with self.subTest(checkout=checkout.name):
+                self.assertEqual(pull(checkout, False, hurried), PullFailed("fetch_timeout", self._head(checkout)))
+                self.assertEqual([p.name for p in packs.glob("tmp_*")], ["tmp_pack_before"])
+
 
 class ScriptedGit:
     """A git runner answering each subcommand from a table, recording the calls (for answers a real repository
@@ -338,6 +381,7 @@ class ScriptedGit:
 SCRIPT = {
     "rev-parse --show-toplevel": (0, "/repo\n", ""),
     "rev-parse HEAD": (0, A + "\n", ""),
+    "rev-parse --git-path objects/pack": (0, ".git/objects/pack\n", ""),
     "fetch --quiet --no-recurse-submodules": (0, "", ""),
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
     "status --porcelain --untracked-files=no --ignore-submodules=all": (0, "", ""),
@@ -353,7 +397,13 @@ class ScriptedPull(unittest.TestCase):
         git = ScriptedGit(dict(SCRIPT, **{"fetch --quiet --no-recurse-submodules": (None, "", "")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("fetch_timeout", A))
         self.assertEqual(
-            git.calls, ["rev-parse --show-toplevel", "rev-parse HEAD", "fetch --quiet --no-recurse-submodules"]
+            git.calls,
+            [
+                "rev-parse --show-toplevel",
+                "rev-parse HEAD",
+                "rev-parse --git-path objects/pack",
+                "fetch --quiet --no-recurse-submodules",
+            ],
         )
 
     def test_status_failure_is_an_error_not_a_skip(self):

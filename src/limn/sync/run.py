@@ -118,14 +118,21 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     (error:merge_timeout, skipped:diverged, error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
     track, ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull
     that moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
-    failing. git runs with list arguments (no shell); nothing from a request reaches them."""
+    failing. The part of a pack a fetch had received when its time ran out is removed: the next one starts from nothing,
+    and a round a minute would fill the disk with them. git runs with list arguments (no shell); nothing from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
         return PullSkipped("not_git", None)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
+    packs = packs_folder(git, root)
+    others = unfinished_packs(packs)
     rc, _, _ = git(["-C", root, "fetch", "--quiet", "--no-recurse-submodules"], root)
+    if rc is None:
+        for left in unfinished_packs(packs) - others:
+            with contextlib.suppress(OSError):
+                left.unlink()
     failed = fetch_failure(rc, head)
     if failed is not None:
         return failed
@@ -148,6 +155,19 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         return refused_merge(git, root, rc, head)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
+
+
+def packs_folder(git: Git, root: str) -> Path | None:
+    """Where the repository at root keeps its packs (`rev-parse --git-path`, so a linked worktree's is its
+    repository's), or None when git does not say."""
+    rc, out, _ = git(["-C", root, "rev-parse", "--git-path", "objects/pack"], root)
+    return Path(root) / out.removesuffix("\n") if rc == 0 and out.strip() else None
+
+
+def unfinished_packs(packs: Path | None) -> frozenset[Path]:
+    """The files in the folder packs that a git is still receiving a pack into, or was when it was killed: git never
+    reads them, and removes them only in a `git gc` two weeks later."""
+    return frozenset(packs.glob("tmp_*")) if packs is not None else frozenset()
 
 
 def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:
