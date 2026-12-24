@@ -2245,6 +2245,11 @@ tn remove tn-a < <(sleep 8)
 chk "the operator's own entry from the helper, which tailscale takes down only after a question: remove does it through the helper" \
     "[[ $rc -eq 0 && \$(served) == 'nothing unmarked' && \$(grep '^sudo' '$STUB_LOG') == 'sudo -n $LIMN_TAILNET_HELPER off $tn_ts $tn_lp' ]] && has 'tailscale serve :$tn_ts unset' < '$T/tn.out'"
 chk "...without waiting for an answer to a question that nobody sees" "! grep -q 'waited for an answer' '$STUB_LOG'"
+"$PV" add tn-a --manuscript "$ms" --no-start --port "$tn_lp" --ts-port "$tn_ts" > /dev/null 2>&1
+publish "$me"
+STUB_TS_KEEPS=1 STUB_TS_SAYS='try again later' tn remove tn-a < /dev/null
+chk "...and when tailscale no longer says what it serves, remove takes the helper's word that the entry is down" \
+    "[[ $rc -eq 0 && \$(served) == 'nothing unmarked' ]] && has 'tailscale serve :$tn_ts unset' < '$T/tn.out' && ! has 'warning' < '$T/tn.out'"
 for keeps in "" 1; do
     "$PV" add tn-a --manuscript "$ms" --no-start --port "$tn_lp" --ts-port "$tn_ts" > /dev/null 2>&1
     publish "$me"
@@ -2402,6 +2407,21 @@ chk "a slow tailscale: an entry published for another account is still not taken
 tn start tn-a
 chk "an entry published for another account is not taken for this one's" "[[ $rc -ne 0 ]] && has 'uid $other' < '$T/tn.out' && ! has 'already set' < '$T/tn.out'"
 chk "...and this account's running server goes off, so that the address does not show it" "[[ \$(unit_calls) == 'disable --now ' ]]"
+# tailscaled comes back while start goes on: it leaves the first three questions about its entries without an answer.
+mkdir -p "$T/late"
+cat > "$T/late/tailscale" << STUB
+#!/usr/bin/env bash
+if [[ "\$*" == "serve status --json" && \$(wc -l < "$T/late/asked") -lt 3 ]]; then
+    echo >> "$T/late/asked"
+    exit 1
+fi
+exec "$T/bin/tailscale" "\$@"
+STUB
+chmod +x "$T/late/tailscale"
+: > "$T/late/asked"
+PATH="$T/late:$PATH" tn start tn-a
+chk "...also when tailscale says so only once start is about to open the address" \
+    "[[ $rc -ne 0 && \$(wc -l < '$T/late/asked') -eq 3 && \$(unit_calls) == 'enable start disable --now ' ]] && has 'uid $other' < '$T/tn.out' && ! has 'already set' < '$T/tn.out'"
 tn remove tn-a
 chk "...and remove leaves it alone, also for the operator" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp $other' ]] && has 'leaving it alone' < '$T/tn.out' && ! grep -qE '^sudo|serve --' '$STUB_LOG'"
