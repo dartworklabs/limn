@@ -10,6 +10,7 @@ import { showSheet } from '../layout/flow.ts';
 import {
   ACCESS,
   CHECKED,
+  STALE,
   TOUCHED,
   PICKED_ROLE,
   TYPED_LOGIN,
@@ -100,7 +101,7 @@ async function loadAccess(keep = false) {
   } catch (error) {
     if (read < readFrom) return true;
     if (dialogOpen && !keep) {
-      setStale(failure(what, error));
+      if (!STALE) setStale(failure(what, error)); // a change that went through is said until the lists show it
       redraw();
     }
     return false;

@@ -6258,7 +6258,7 @@ async function loadAccess(keep = false) {
   } catch (error) {
     if (read < readFrom) return true;
     if (dialogOpen && !keep) {
-      setStale(failure(what, error));
+      if (!STALE) setStale(failure(what, error)); // a change that went through is said until the lists show it
       redraw();
     }
     return false;
@@ -9136,6 +9136,18 @@ function isPinFileUnshown(target) {
     own = pinFileIndex(REVISION_VIEW.files, target.file);
   return own >= 0 && choice !== 'all' && Number(choice) !== own;
 }
+/** What the source diff on screen says of target's lines: nothing until the diff is read (or when it could not be), nor
+ * under another file the reader chose. With isScoped, the diff is the pin's own changes alone. */
+function sourceGuideText(target, isScoped) {
+  if (REVISION_VIEW.sourceCommit !== revisionKey() || isPinFileUnshown(target)) return '';
+  if (pinFileIndex(REVISION_VIEW.files, target.file) < 0)
+    return translate(isScoped ? '이 핀의 변경은 다른 파일에 있습니다' : '이 커밋의 diff에 핀의 파일이 없습니다');
+  if (target.hit === false)
+    return translate('이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다');
+  if (target.near)
+    return translate('핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다');
+  return translate('강조한 줄이 핀 범위입니다');
+}
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
 function drawPinGuide(message) {
@@ -9183,17 +9195,7 @@ function drawPinGuide(message) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : isPinFileUnshown(target)
-              ? ''
-              : translate(
-                  pinFileIndex(REVISION_VIEW.files, target.file) < 0
-                    ? '이 커밋의 diff에 핀의 파일이 없습니다'
-                    : target.hit === false
-                      ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                      : target.near
-                        ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                        : '강조한 줄이 핀 범위입니다',
-                ));
+            : sourceGuideText(target, !!pinScope));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
@@ -26097,6 +26099,12 @@ function drawRevisionFormat() {
   if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
     $('#revision-status').textContent = REVISION_VIEW.rangeLine;
 }
+/** Reads the source diff of the range on screen beside its rendered compare, unless it is read already: the range's
+ * list painting and its last-seen count come with that answer. */
+function readRangeCounts() {
+  if (REVISION_VIEW.base && REVISION_VIEW.sourceCommit !== revisionKey())
+    loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
+}
 // Switches the format shown, keeping the comparison's scale for the selected commit.
 function setRevisionFormat(format) {
   chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, isMarkdownDoc(), isDrawnFromMarkdown()));
@@ -26105,9 +26113,7 @@ function setRevisionFormat(format) {
     if (RENDERED_COMPARE.key !== revisionKey())
       showRenderedCompare(REVISION_VIEW.commit, REVISION_VIEW.base, REVISION_VIEW.seq, DOC);
     else $('#revision-status').textContent = RENDERED_COMPARE.line;
-    // a range's list painting and its last-seen count come with its source diff's answer: read it beside the compare
-    if (REVISION_VIEW.base && REVISION_VIEW.sourceCommit !== revisionKey())
-      loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
+    readRangeCounts();
   }
   if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && !REVISION_VIEW.base && isDrawnFromMarkdown())
     $('#revision-status').textContent = '';
@@ -26146,6 +26152,7 @@ function setViewMode(mode, leaving) {
   if (!revisions) {
     clearRevisionTarget();
     clearRenderedCompare();
+    sourceOk(HISTORY_SOURCE); // its [다시 시도] reads for this view
   }
   if (revisions) loadRevisions();
   else {
@@ -26169,6 +26176,8 @@ function revisionQuery(query, doc) {
   return withDocQuery(query + (isDrawnFromMarkdown() ? '&images=1' : ''), doc);
 }
 
+// What the message of a history that could not be read again is keyed by.
+const HISTORY_SOURCE = 'revisions';
 // Reads the document's recent commits into the changes view. Without history (not Git, a view-only PDF, no recent
 // commit, or more history files than the server names one by one: reason too_many_files) the one reason line stays and
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
@@ -26219,6 +26228,7 @@ async function loadRevisions() {
         query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
         where: NOTICE_HOST.LINE,
+        source: HISTORY_SOURCE,
         retry: () => {
           if (document.body.classList.contains('revision-open')) void loadRevisions();
         },
@@ -26226,7 +26236,9 @@ async function loadRevisions() {
       })
     ).data;
   } catch (error) {
-    if (!stay && seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
+    // the reader is back in the manuscript: a list that did not come concerns nothing on screen
+    if (!document.body.classList.contains('revision-open')) sourceOk(HISTORY_SOURCE);
+    else if (!stay && seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
     return;
   }
   if (read !== HISTORY_READ || docKey !== DOC) return;
@@ -26339,8 +26351,10 @@ async function loadRevisions() {
     )
       resolveSeen(docKey || '', rows[0].id);
     const range = kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id };
-    if (stay && isShown(range)) drawRange();
-    else showRange(range, REVISION_VIEW.format);
+    if (stay && isShown(range)) {
+      if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) readRangeCounts();
+      drawRange();
+    } else showRange(range, REVISION_VIEW.format);
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
@@ -26390,12 +26404,13 @@ function sideRows(rows) {
   });
   return out;
 }
-// Whether a range is what the pane on screen shows already, or its comparison PDF is on its way. A range's comparison
-// PDF never counts: read again, a range comes back in its source diff.
+// Whether a range is what the pane on screen shows already, or its comparison is on its way: not one that failed. A
+// range's comparison PDF never counts: read again, a range comes back in its source diff.
 function isShown(range) {
   const request = rangeRequest(range, REVISION_VIEW.seen);
   if (request.commit !== REVISION_VIEW.commit || request.base !== REVISION_VIEW.base) return false;
   if (REVISION_VIEW.format === DIFF_FORMAT.PDF) return !request.base && REVISION_VIEW.pdfCommit === revisionKey();
+  if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) return RENDERED_COMPARE.key === revisionKey();
   return REVISION_VIEW.format !== DIFF_FORMAT.SOURCE || REVISION_VIEW.sourceCommit === revisionKey();
 }
 // Shows a range: opens what it asks, then draws the picker - a range always in its source diff (its comparison PDF is
@@ -27107,11 +27122,19 @@ function highlightPinLines(target) {
   if (top) requestAnimationFrame(() => top.scrollIntoView({ block: 'center' }));
 }
 // REVISION_VIEW.back remembers the manuscript document that opened [변경 보기], so [원고로] returns there.
-// [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from.
+// [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from. The focus
+// the closing view had goes to the button on the pin's card that opened it, else to the document (focusHold), not to
+// <body>, from which Tab starts the page anew.
 function returnToManuscript() {
-  const back = takeReturnDocument();
+  const back = takeReturnDocument(),
+    pin = REVISION_VIEW.target?.id,
+    focused = document.activeElement,
+    isLeft = !!focused && $('#revision-view').contains(focused);
   setViewMode(VIEW_MODE.MANUSCRIPT);
   if (back && back !== DOC && docInfo(back)) switchDoc(back);
+  if (!isLeft) return;
+  const opener = pin ? findAll($('#right'), `[data-id="${pin}"] [data-act="change"]`, HTMLElement) : [];
+  focusHold(opener.find((button) => button.getClientRects().length > 0) || $('#left'));
 }
 /** Open the diff for the selected close, even if another list arrives while switching to the pin's document. */
 async function showChange(id) {
@@ -55600,17 +55623,18 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
-// What the message of a first read that failed is keyed by, whichever document it was for.
+// What the message of a first read that is asked again is keyed by, whichever document it was for.
 const FIRST_META_SOURCE = 'first-meta';
 /** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; throws what api()
- * throws. `again` is what the [다시 시도] on the message of a read without an answer runs. */
+ * throws. `again` is what the [다시 시도] on the message of a read without an answer runs, and the message then stays
+ * until openFirstDocument has a document; without it the message is that document's own, gone once its meta is read. */
 async function readFirstMeta(again) {
   setDoc(initialDoc());
   const answer = await api('GET /api/meta', {
     query: withDocQuery(''),
     what: '화면 정보 읽기',
     where: NOTICE_HOST.LINE,
-    source: FIRST_META_SOURCE,
+    source: again ? FIRST_META_SOURCE : undefined,
     retry: again,
   });
   return answer.data;

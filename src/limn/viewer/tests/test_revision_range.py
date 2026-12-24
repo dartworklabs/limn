@@ -741,6 +741,49 @@ class PinFiles(LongManuscript):
         self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
         self.assertEqual(page.locator("#revision-pin .rp-msg").inner_text(), "이 커밋의 diff에 핀의 파일이 없습니다")
 
+    def test_the_guide_says_nothing_of_the_lines_before_the_diff_is_read(self):
+        """While the commit's diff is on its way, and after it failed, the guide does not say what is in it: it said that
+        the pin's file is not, for want of any file. Read at last, it speaks of the marked line."""
+        page = self.open(0, **DESKTOP)
+        page.wait_for_function("id => REVIEW_ALL.some((pin) => pin.id === id)", arg=self.pin)
+        held = []
+        page.route("**/api/revision-diff?*", lambda route: held.append(route))
+        page.evaluate("id => { showChange(id); }", self.pin)
+        guide = page.locator("#revision-pin .rp-msg")
+        until(page, lambda: held)
+        self.assertEqual(guide.inner_text(), "")
+        with page.expect_event("requestfailed"):
+            held.pop().abort()
+        page.wait_for_function("/읽지 못했습니다/.test($('#revision-diff').textContent)", timeout=5000)
+        self.assertEqual(guide.inner_text(), "")
+        page.click("#revision-pdf-tab")
+        page.click("#revision-source-tab")
+        until(page, lambda: held)
+        held.pop().fallback()
+        page.wait_for_selector("#revision-diff .rd-pin")
+        self.assertEqual(guide.inner_text(), "강조한 줄이 핀 범위입니다")
+
+    def test_a_pin_whose_changes_are_in_another_file_says_so(self):
+        """The commit changed the pin's file too, but the pin was closed with a change of another file alone: the diff
+        shows that change, and the guide says where it is, not that the commit left the pin's file alone."""
+        (self.main.parent / "intro.tex").write_text("".join("Intro %d.\n" % n for n in range(60)), encoding="utf-8")
+        self.rewrite("Paragraph forty of", "Paragraph 40th of")
+        self.git("add", "intro.tex")
+        commit = self.commit("Two files")
+        self.assertEqual(self.talk(jreq("POST", "/api/pins/%d/reopen" % self.pin, {}))[0], 200)
+        changes = [{"file": "intro.tex", "lo": 1, "hi": 60}]
+        close = jreq("POST", "/api/pins/%d/close" % self.pin, {"ref": commit[:8], "changes": changes})
+        self.assertEqual(self.talk(close)[0], 200)
+        page = self.open(0, **DESKTOP)
+        page.wait_for_function("id => REVIEW_ALL.some((pin) => pin.id === id)", arg=self.pin)
+        page.evaluate("id => { showChange(id); }", self.pin)
+        page.wait_for_selector("#revision-diff .rd-add")
+        settle(page)
+        self.assertEqual(
+            page.locator("#revision-pin .rp-msg").inner_text(),
+            "이 핀의 변경 1곳만 보입니다 (에이전트가 기록한 줄) · 이 핀의 변경은 다른 파일에 있습니다",
+        )
+
     def test_a_file_chosen_stays_when_the_diffs_tab_was_pressed_twice_while_it_was_read(self):
         """[소스 diff], away and back over a slow connection asks for the diff once: no later answer undoes the choice."""
         (self.main.parent / "intro.tex").write_text("".join("Intro %d.\n" % n for n in range(60)), encoding="utf-8")
@@ -870,6 +913,42 @@ class ReadAgain(LongManuscript):
         page.wait_for_function("/^변경사항 읽기 실패/.test($('#sr-alert').textContent)", timeout=5000)
         self.assertIn("Paragraph forty", page.locator("#revision-diff").inner_text())
         self.assertFalse(page.locator("#revision-list").is_visible())
+
+    def test_a_history_left_while_it_was_read_again_says_nothing(self):
+        """Back in the manuscript before the new build's list came: that it did not come concerns nobody there, and the
+        message's [다시 시도] had nothing to read."""
+        page = self.changes(self.open(0, **DESKTOP))
+        held = []
+        page.route("**/api/revisions?*", lambda route: held.append(route), times=1)
+        with page.expect_request("**/api/revisions?*"):
+            page.evaluate("refreshDoc()")
+        until(page, lambda: held)
+        page.click("#view-manuscript")
+        with page.expect_event("requestfailed"):
+            held.pop().abort()
+        settle(page)
+        titles = "[...NOTICES.values()].map((notice) => notice.title).filter((title) => title.startsWith('변경사항'))"
+        self.assertEqual(page.evaluate(titles), [])
+
+    def test_escape_leaves_the_keyboard_where_it_goes_on(self):
+        """Esc in the diff goes back to the manuscript. The focus the changes view had goes to the card's button that
+        opened it, else to the document, whose keys then scroll - not to nowhere, from which Tab starts the page anew."""
+        focused = "[document.activeElement.id, document.activeElement.dataset.act || '', document.activeElement.closest('[data-id]')?.dataset.id || '']"
+        page = self.open(0, **DESKTOP)
+        page.wait_for_function("id => REVIEW_ALL.some((pin) => pin.id === id)", arg=self.pin)
+        page.click(f'#review-pins [data-id="{self.pin}"] [data-act="card-change"]')
+        page.focus("#review-pins .card-changes [data-act=change]")
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#revision-diff .rd-pin")
+        page.focus("#revision-pin [data-act=rev-back]")
+        page.keyboard.press("Escape")
+        settle(page)
+        self.assertEqual(page.evaluate(focused), ["", "change", str(self.pin)])
+        page = self.changes(page)
+        page.focus("#revision-source-tab")
+        page.keyboard.press("Escape")
+        settle(page)
+        self.assertEqual(page.evaluate(focused)[0], "left")
 
     def test_a_commit_pressed_while_the_history_is_read_again_shows_over_the_new_list(self):
         """The press wins the pane, the answer the list, and no line is left that says it is being read."""

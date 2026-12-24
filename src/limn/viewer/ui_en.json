@@ -1022,6 +1022,7 @@
  "이 줄을 바꾼 가장 최근 커밋": "The most recent commit that changed this line",
  "이 창이 다루는 논문. 여러 뷰어를 동시에 열었을 때 구분용": "the paper this window shows — tells windows apart when several instances are open",
  "이 커밋에서 표시할 원고 텍스트 변경이 없습니다.": "There are no manuscript text changes to show in this commit.",
+ "이 핀의 변경은 다른 파일에 있습니다": "This pin's changes are in another file",
  "이 커밋의 diff에 핀의 파일이 없습니다": "This commit's diff doesn't have the pin's file",
  "이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다": "The pin's range wasn't found in this commit's diff — showing the nearest line",
  "이 커밋의 다른 변경 {n}곳": {

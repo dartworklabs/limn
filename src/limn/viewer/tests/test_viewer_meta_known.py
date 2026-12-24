@@ -433,6 +433,26 @@ class LostFirstMeta(FirstMetaPages):
         self.assertEqual(page.evaluate("[...NOTICES.values()].map(n=>n.title)"), [])
         self.assertEqual(self.errors, [])
 
+    def test_a_message_about_the_document_the_address_names_goes_with_that_document(self):
+        """The document list came only when asked again and the address names the figures, whose meta then got no answer:
+        the viewer starts with the manuscript and says so. The message goes once the figures are opened."""
+        helpers_figure.viewer_docs(ps.APP, ps.APP.C.src)
+        lose_figures = lambda route: (  # noqa: E731 - given to LOSE
+            route.abort() if "doc=fig" in route.request.url else FirstMetaPages.route(self, route)
+        )
+        self.errors, self.asked, self.LOSE = [], 0, lose_figures
+        page = self.page_on(DESK)
+        page.route("**/api/docs*", lambda route: route.abort(), times=1)
+        page.goto("http://viewer.test/?lang=ko#doc=fig", wait_until="load")
+        page.wait_for_function(booted(0), timeout=20000)
+        titles = "[...NOTICES.values()].map(n=>n.title).filter(title=>title.startsWith('화면 정보 읽기 실패'))"
+        self.assertEqual((page.evaluate("DOC !== 'fig'"), len(page.evaluate(titles))), (True, 1))
+        self.LOSE = None
+        page.evaluate("()=>{void switchDoc('fig');}")
+        until(page, "DOC==='fig'&&META.doc==='fig'")
+        settle(page)
+        self.assertEqual(page.evaluate(titles), [])
+
     def test_a_refusal_is_final_and_a_gateway_without_its_server_is_not(self):
         """A 403 is the server's answer: asked once, however long the page stays. A 502 is a proxy's word that the
         server behind it is away, as while it restarts: asked again."""

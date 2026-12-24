@@ -18,7 +18,7 @@ from limn.security.access_store import write_access
 
 from helpers import DEFAULT_ACCESS, ps, set_config
 from helpers_access import ALICE, BOB, CAROL
-from helpers_browser import BrowserBase, settle, until
+from helpers_browser import BrowserBase, clock_still, settle, until
 
 OWNER = {"login": "alice@example.com", "name": "Alice Kim", "role": "owner"}
 EDITOR = {"login": "bob@example.com", "name": "Bob Park", "role": "editor"}
@@ -100,9 +100,10 @@ class AccessScreenBase(BrowserBase):
         """The selector of the member or candidate row of login."""
         return '#access-body .acc-row[data-login="%s"]' % login
 
-    def press_twice(self, page, control, count=2):
+    def press_twice(self, page, control, count=2, wait=None):
         """Press control and, at the same spot once another person's button has moved under the pointer, press again: as
-        the second press of a double click, or with count=1 as a press of its own, too late to be one."""
+        the second press of a double click, or with count=1 as a press of its own, too late to be one. With wait, on a
+        page whose clock stands still, that many milliseconds of the page's time lie between the two."""
         login = page.get_attribute(control, "data-login")
         box = page.locator(control).bounding_box()
         spot = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -114,9 +115,12 @@ class AccessScreenBase(BrowserBase):
             "(document.elementFromPoint(x, y)?.closest('button')?.dataset.login)",
             arg=[*spot, login],
         )
+        if wait is not None:
+            page.clock.run_for(wait)
         page.mouse.down(click_count=count)
         page.mouse.up(click_count=count)
-        settle(page)
+        if wait is None:
+            settle(page)
 
 
 class AccessAbsentForNonOwners(AccessScreenBase):
@@ -821,6 +825,7 @@ class AccessRefusals(AccessScreenBase):
             page.click(again)
         settle(page)
         self.assertEqual(page.evaluate("document.activeElement.dataset.act"), "access-again")
+        self.assertIn("멤버 빼기 — 바뀌었지만", page.inner_text("#access-body .acc-err"))  # still what was done
         self.fail_reads = False
         page.click(again)
         page.wait_for_selector("#access-body .acc-sec")
@@ -883,15 +888,21 @@ class AccessRefusals(AccessScreenBase):
 
     def test_a_slower_second_press_takes_out_one_member(self):
         """A second press too slow for a double click, half a second after the first, meets the next member's [빼기] all
-        the same. So soon after the rows moved it takes nobody out; the same press a moment later does."""
+        the same. So soon after the rows moved it takes nobody out; the same press a moment later does. The page's clock
+        stands still between the two presses, so a slow machine does not make the second one late."""
         crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "editor"} for n in range(18)]
         self.write_people([OWNER, *crowd])
         page = self.open_screen()
         next_out = self.row("m04@example.com") + ' [data-act="access-remove"]'
-        self.press_twice(page, self.row("m03@example.com") + ' [data-act="access-remove"]', count=1)
+        sent = []
+        page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/api/members/remove") else None)
+        page.clock.install()
+        clock_still(page)
+        self.press_twice(page, self.row("m03@example.com") + ' [data-act="access-remove"]', count=1, wait=500)
         self.assertEqual(self.count(page, self.row("m03@example.com")), 0)
         self.assertEqual(self.count(page, next_out), 1)
-        page.wait_for_timeout(1100)
+        self.assertEqual(len(sent), 1)
+        page.clock.run_for(501)
         page.click(next_out)
         page.wait_for_selector(self.row("m04@example.com"), state="detached")
 
