@@ -176,6 +176,16 @@ def test_a_value_with_a_line_separator_stays_on_one_line():
     assert copied.split("\n")[2:] == text.replace("/old", "/new").split("\n")
 
 
+def test_a_lone_carriage_return_does_not_split_a_line_of_the_copy(box):
+    """A config line ends at LF, as instances.sh reads it: a CR inside a label stays in the label. Read as a line end it made two
+    lines of one, and what followed it became a setting of its own."""
+    old = box["old_cfg"] / "paper-c.env"
+    old.write_bytes(old.read_bytes().replace(b"LABEL=paper-c", b"LABEL=paper\rMAIN=other.tex"))
+    r = box["run"]("migrate", "paper-c")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert b"\nLABEL=paper\rMAIN=other.tex\n" in (box["cfg"] / "limn" / "paper-c.env").read_bytes()
+
+
 def test_migrate_is_idempotent(box):
     assert box["run"]("migrate").returncode == 0
     before = box["snapshot"]()

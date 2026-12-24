@@ -247,8 +247,8 @@ valid_port() { [[ "$1" =~ ^[1-9][0-9]{3,4}$ ]] && (($1 >= 1024 && $1 <= 65535));
 conf_of() { printf '%s/%s.env' "$CONFIG_DIR" "$1"; }
 src_of() { printf '%s/%s.env' "$SOURCE_DIR" "$1"; }
 
-env_get() { # env_get <file> <KEY>
-    awk -v k="$2" -v q="'" '
+env_get() { # env_get <file> <KEY>; in the C locale, so that every awk takes the same characters for spaces
+    LC_ALL=C awk -v k="$2" -v q="'" '
         { sub(/\r$/, "") }
         $0 ~ "^[[:space:]]*" k "=" {
             v = $0; sub("^[[:space:]]*" k "=", "", v); sub(/[[:space:]]+$/, "", v)

@@ -28,9 +28,11 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
+from limn.administration.instance_config_store import config_text, config_value
+
 OLD = "pin-viewer"
 NEW = "limn"
-KEY_RE = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)=(.*)$")
+KEY_RE = re.compile(r"^[ \t\v\f\r]*([A-Z_][A-Z0-9_]*)=(.*)$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 OLD_WORD_RE = re.compile(r"pin[-_ ]?viewer|pin_server|manuscript-pin-picker|핀 뷰어", re.I)
 HEADER_2 = "# Not sourced by a shell — do not use shell syntax in values."
@@ -46,17 +48,8 @@ def xdg(var: str, default: str) -> Path:
     return Path(v) if v else Path.home() / default
 
 
-def unquote(v: str) -> str:
-    """A config value as instances.sh reads it: surrounding whitespace dropped, then one layer of matching single or
-    double quotes removed. Nothing inside is unescaped."""
-    v = v.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-        return v[1:-1]
-    return v
-
-
 def emit(key: str, val: str) -> str:
-    """One KEY=VALUE config line; the value is wrapped in double quotes when it holds whitespace or '#', so unquote()
+    """One KEY=VALUE config line; the value is wrapped in double quotes when it holds whitespace or '#', so config_value()
     and instances.sh read it back unchanged (a value containing '"' is not escaped)."""
     if re.search(r"[\s#]", val):
         return '%s="%s"' % (key, val)
@@ -75,7 +68,7 @@ def parse(text: str) -> dict[str, str]:
     for ln in config_lines(text):
         m = KEY_RE.match(ln.rstrip("\r"))
         if m:
-            vals[m.group(1)] = unquote(m.group(2))
+            vals[m.group(1)] = config_value(m.group(2))
     return vals
 
 
@@ -192,7 +185,7 @@ def _write_config(dst: Path, text: str) -> None:
 def _migrate_config(dst: Path, want: str, data_root: Path, name: str, dry: bool) -> bool:
     """Write or recognize one destination config; refuse a different existing config."""
     if dst.exists():
-        cur, new = parse(dst.read_text(encoding="utf-8")), parse(want)
+        cur, new = parse(config_text(dst)), parse(want)
         if cur == new or (without_state(cur) == without_state(new) and cur.get("STATE_DIR") == str(data_root / name)):
             print("  new config  %s — already migrated" % dst)
             return True
@@ -208,7 +201,7 @@ def _migrate_config(dst: Path, want: str, data_root: Path, name: str, dry: bool)
 def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: Path, state: str) -> int:
     """Report or move one state directory; return one problem when a requested move is blocked, or when an earlier one was
     stopped between the folder and the config that names it - a requested move then finishes it."""
-    cur_state = parse(dst.read_text(encoding="utf-8")).get("STATE_DIR", state) if dst.exists() else state
+    cur_state = parse(config_text(dst)).get("STATE_DIR", state) if dst.exists() else state
     sp = Path(cur_state)
     if not under(sp, a.old_data_root):
         print("  state dir   %s — kept as is (pins and build history continue)" % sp)
@@ -246,15 +239,16 @@ def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: P
         if not halfway:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(sp), str(target))
-        _write_config(dst, set_state(dst.read_text(encoding="utf-8"), str(target)))
+        _write_config(dst, set_state(config_text(dst), str(target)))
     return 0
 
 
 def _migrate_one(a: argparse.Namespace, name: str, claimed: set[Path]) -> tuple[int, bool]:
     """Report and migrate one instance; return its problem count and whether to show its switch commands."""
+    src: Path
     src = a.old_config_dir / ("%s.env" % name)
     dst = a.config_dir / ("%s.env" % name)
-    text = src.read_text(encoding="utf-8")
+    text = config_text(src)
     vals = parse(text)
     had_state = bool(vals.get("STATE_DIR"))
     state = vals.get("STATE_DIR") or str(a.old_data_root / name)
