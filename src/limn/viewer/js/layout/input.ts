@@ -419,11 +419,17 @@ function dragSheetTo(height: number) {
     }
   });
 })();
+// Whether `from`, or a box between it and `box`, is scrolled down: a pull-down on it scrolls that inner box back first.
+function scrolledWithin(from: Element | null, box: HTMLElement) {
+  for (let element = from; element && element !== box; element = element.parentElement)
+    if (element.scrollTop > 0) return true;
+  return false;
+}
 // A pull-down that a scroll box at its top hands to its sheet (the phone sheet's content, the documents sheet): touch
 // events, because the browser cancels a pointer stream as soon as it starts its own scroll. The first move decides -
-// down, mostly vertical, the box at scrollTop 0, not in a text field or a nested scroller - and from then on the move
-// is the sheet's (preventDefault). ok(event) filters the touchstart; onMove(deltaY) follows; onEnd(deltaY, speed)
-// settles (deltaY null = cancelled; speed in px/ms, down positive).
+// down, mostly vertical, the box and every list inside it under the finger at scrollTop 0 (scrolledWithin), not in a
+// text field - and from then on the move is the sheet's (preventDefault). ok(event) filters the touchstart;
+// onMove(deltaY) follows; onEnd(deltaY, speed) settles (deltaY null = cancelled; speed in px/ms, down positive).
 function pullDown(
   box: HTMLElement,
   ok: (event: TouchEvent) => boolean,
@@ -431,22 +437,19 @@ function pullDown(
   onMove: (deltaY: number) => void,
   onEnd: (deltaY: number | null, speed: number) => void,
 ) {
-  let pull: { x: number; y: number; on: boolean; pts: DragSample[] } | null = null;
+  let pull: { x: number; y: number; on: boolean; from: Element | null; pts: DragSample[] } | null = null;
   box.addEventListener(
     'touchstart',
     (event: TouchEvent) => {
       if (pull && pull.on) onEnd(null, 0);
       pull = null;
-      const touch = event.touches[0];
+      const touch = event.touches[0],
+        from = eventElement(event);
       // A second finger cancels a pull. The order control does not scroll and heads the list, where a pull starts, so
       // it is not skipped like the other segment controls.
-      if (
-        event.touches.length !== 1 ||
-        !ok(event) ||
-        eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
-      )
+      if (event.touches.length !== 1 || !ok(event) || from?.closest('textarea,input,select:not(#list-order),pre,.seg'))
         return;
-      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [[event.timeStamp, touch.clientY]] };
+      pull = { x: touch.clientX, y: touch.clientY, on: false, from, pts: [[event.timeStamp, touch.clientY]] };
     },
     { passive: true },
   );
@@ -459,7 +462,8 @@ function pullDown(
         deltaY = touch.clientY - pull.y;
       if (!pull.on) {
         if (Math.hypot(deltaX, deltaY) < 8) return;
-        if (!(deltaY > 0 && deltaY > Math.abs(deltaX) && box.scrollTop <= 0 && event.cancelable)) {
+        const down = deltaY > 0 && deltaY > Math.abs(deltaX);
+        if (!(down && box.scrollTop <= 0 && !scrolledWithin(pull.from, box) && event.cancelable)) {
           pull = null;
           return;
         }
