@@ -1520,6 +1520,30 @@ class SuggestionApplied(unittest.TestCase):
                 self.assertEqual(self.saved(before, span, text, [after], before)[:2], want)
                 self.assertEqual(self.saved(before, span, text, [after, ["% note", *after]], before)[:2], (4, 6))
 
+    def test_a_suggestion_put_in_as_it_was_keeps_its_pin_though_the_document_said_its_words_before(self):
+        """The edit made as suggested: a one-line paragraph cut to its first sentence, that one with nothing else in the
+        file, and a heading given a name that the text below already uses in the middle of a line. All that stands in the
+        place of the pin's lines is the suggested text, so the pin is on it, at this save and the next one."""
+        first = "Savings were quite big overall."
+        rest = (
+            " The meters in the cellar agreed with the bills of the utility to within three percent."
+            " Two flats on the north side stood empty during the second winter and were left out."
+            " Nobody complained about cold rooms, although the set point was lowered by two degrees at night."
+            " A longer study would have to follow the same families through more than one mild winter."
+        )
+        body = ["", "본 연구 방법은 두 단계로 이루어진다.", "", *PARAGRAPHS]
+        for name, above, line, text, below in (
+            ("cut", PARAGRAPHS[:2], first + rest, first, PARAGRAPHS[3:]),
+            ("alone in its file", [], first + rest, first, []),
+            ("heading", PARAGRAPHS[:2], "방법", "연구 방법", body),
+        ):
+            with self.subTest(name=name):
+                before, now = ([*above, own, *below] for own in (line, text))
+                at = len(above) + 1
+                self.assertEqual(self.saved(before, (at, at), text, [now], before)[:2], (at, at))
+                later = [now, ["% note", *now]]
+                self.assertEqual(self.saved(before, (at, at), text, later, before)[:2], (at + 1, at + 1))
+
     def test_a_suggestion_written_beside_the_pins_line_does_not_take_it(self):
         """The suggested text was written above the pinned line, which stands as it was: the pin stays on its line, or
         on more, and is not carried to the text alone."""

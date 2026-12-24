@@ -65,6 +65,8 @@ ALIKE_EXACT = {
 PARAGRAPH_DOCUMENTS = 150
 PARAGRAPH_EXACT = 98  # the same for one save to a paragraph of one line, whatever it brings beside it
 SUGGESTED_DOCUMENTS = 200
+# What a live server follows without a miss, though the document said the last two texts before, on other lines.
+SUGGESTED_FOLLOWED = (("fresh", "applied"), ("end", "applied"), ("signed", "broken"))
 SUGGESTED_BROKEN_EXACT = 0.8  # the rest keep all but a few words that were parted from a line
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
@@ -231,7 +233,7 @@ def test_a_suggested_text_takes_its_pin_nowhere_but_where_it_was_put_in(text, fi
     tally = run_suggestions(sync_now, SUGGESTED_DOCUMENTS, text, first, keep, SEED)
     print("\nsuggested %-9s %-9s %s" % (text, first, "live" if keep else "restarted"), table(tally))
     assert tally["wrong"] == 0
-    if first == "untouched" or (keep and (text, first) in (("fresh", "applied"), ("signed", "broken"))):
+    if first == "untouched" or (keep and (text, first) in SUGGESTED_FOLLOWED):
         assert tally["exact"] == sum(tally.values())
     if keep and first == "broken":
         assert share(tally, "exact") >= SUGGESTED_BROKEN_EXACT
