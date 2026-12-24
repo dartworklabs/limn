@@ -17,7 +17,7 @@ from limn.revisions import core as revisions, execution as revision_execution
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import add_pin, extract_js_fn, jreq, ps, run_node
-from helpers_browser import BrowserBase, clock_still, nothing_follows
+from helpers_browser import BrowserBase, clock_still, nothing_follows, until
 
 PHONE = {"viewport": {"width": 411, "height": 908}, "is_mobile": True, "has_touch": True}
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -785,6 +785,37 @@ class ReadAgain(LongManuscript):
         self.assertEqual(self.shown(page)[0], self.long)
         self.assertEqual(page.locator("#revision-commits .rc-row").count(), 34)
         self.assertFalse(page.locator("#revision-more").is_visible())
+
+    def test_the_keyboard_stays_on_the_pins_buttons_while_the_page_reads_on(self):
+        """[원고로] and [확인] keep the focus over the diff's arrival and over a pin another person adds; a [확인] taken
+        away with the review leaves it on [원고로]."""
+        page = self.open(0, **DESKTOP)
+        page.wait_for_function("id => REVIEW_ALL.some((pin) => pin.id === id)", arg=self.pin)
+        held = []
+        page.route("**/api/revision-diff?*", lambda route: held.append(route))
+        page.evaluate("id => { showChange(id); }", self.pin)
+        until(page, lambda: held)
+        focused = "document.activeElement.dataset.act || document.activeElement.tagName"
+        page.focus(".rp-acts [data-act=rev-back]")
+        page.unroute("**/api/revision-diff?*")
+        for route in held:
+            route.fallback()
+        page.wait_for_selector("#revision-diff .rd-pin")
+        self.assertEqual(page.evaluate(focused), "rev-back")
+        for act in ("rev-back", "confirm"):
+            page.focus(f".rp-acts [data-act={act}]")
+            other = add_pin(
+                {"file": str(self.main), "page": 1, "lo": 9, "hi": 9, "note": act, "frac": [0.2, 0.1, 0.6, 0.04]},
+                LOCAL_ACTOR,
+            ).record["id"]
+            page.evaluate("loadPins()")
+            page.wait_for_function("id => OPEN_ALL.some((pin) => pin.id === id)", arg=other)
+            self.assertEqual(page.evaluate(focused), act)
+        status, _, body = self.talk(jreq("POST", f"/api/pins/{self.pin}/reopen", {}))
+        self.assertEqual(status, 200, body)
+        page.evaluate("loadPins()")
+        page.wait_for_function("id => OPEN_ALL.some((pin) => pin.id === id)", arg=self.pin)
+        self.assertEqual(page.evaluate(focused), "rev-back")
 
     def test_a_history_that_cannot_be_read_again_leaves_the_diff_and_says_so(self):
         """The failure is the list's: the diff stays, and the status line says what failed."""
