@@ -338,6 +338,16 @@ class Transition(StateBase):
                 self.assertEqual(self.apply([]).removed, ())
                 self.assertEqual(self.roles()["c@example.com"], roles[-1])
 
+    def test_a_press_without_a_list_keeps_the_rows_of_a_login_that_also_has_an_owner_or_agent_row(self):
+        """Leaving the rows as they are, in either direction, is not refused over a person whose rows are kept anyway."""
+        for managed in (True, False):
+            for roles in (("viewer", "owner"), ("owner", "viewer"), ("editor", "agent")):
+                with self.subTest(managed=managed, roles=roles):
+                    self.seed(row("owner@example.com", "owner"), *(row("c@example.com", role) for role in roles))
+                    result = self.apply(None, managed=managed, allow=frozenset({"owner@example.com"}))
+                    self.assertEqual((result.added, result.removed, result.changed), ((), (), ()))
+                    self.assertEqual(self.roles(), {"owner@example.com": "owner", "c@example.com": roles[-1]})
+
     def test_owner_and_agent_rows_are_preserved_when_absent_from_targets(self):
         self.seed(
             row("owner@example.com", "owner"),
