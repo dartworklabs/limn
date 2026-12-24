@@ -17759,7 +17759,7 @@ function letHandleGo(handle, event, cancel) {
   });
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
-    if (releaseLost(drag.buttons, event)) {
+    if (releaseLost(drag.buttons, event) || LAYOUT === LAYOUT_MODE.NARROW) {
       letHandleGo(grip, event, end);
       return;
     }
@@ -17773,10 +17773,11 @@ function letHandleGo(handle, event, cancel) {
     showSideWidth(snap.w, bounds);
     cue(snap.zone, drag.rail);
   });
-  // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
-  // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
-  // in the min and blocked zones).
-  const end = (event, cancelled = event.type === 'pointercancel') => {
+  // The release: a cancel restores the state before the drag, and so does the panel having become the sheet meanwhile
+  // (a phone or a fold turned under the finger); a tap opens the rail or closes the panel; a rail drag opens past half
+  // the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum in the min and
+  // blocked zones).
+  const end = (event, cancelled = event.type === 'pointercancel' || LAYOUT === LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
@@ -18011,7 +18012,7 @@ function dragSheetTo(height) {
   bar.addEventListener('pointerdown', (event) => down(event, true));
   window.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.id) return;
-    if (releaseLost(drag.buttons, event)) {
+    if (releaseLost(drag.buttons, event) || LAYOUT !== LAYOUT_MODE.NARROW) {
       letHandleGo(drag.el, event, end);
       return;
     }
@@ -18033,14 +18034,17 @@ function dragSheetTo(height) {
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
-  const end = (event, cancelled = event.type === 'pointercancel') => {
+  // The sheet having become a panel meanwhile (the screen turned under the finger) ends the drag as a cancel does, but
+  // the panel stands as the new layout has it.
+  const end = (event, cancelled = event.type === 'pointercancel' || LAYOUT !== LAYOUT_MODE.NARROW) => {
     if (!drag || event.pointerId !== drag.id) return;
     const released = drag;
     drag = null;
     released.el.classList.remove('on');
     document.body.classList.remove('resizing');
     if (cancelled) {
-      if (released.moved) putSheetBack(released.stood);
+      if (released.moved && LAYOUT === LAYOUT_MODE.NARROW) putSheetBack(released.stood);
+      else applySheet();
       return;
     }
     if (!released.moved) {
@@ -18165,6 +18169,10 @@ function pullDown(
     (deltaY) => dragSheetTo(startHeight - deltaY),
     (deltaY, speed) => {
       document.body.classList.remove('resizing');
+      if (LAYOUT !== LAYOUT_MODE.NARROW) {
+        applySheet();
+        return;
+      } // the sheet became a panel under the finger
       if (deltaY === null) {
         putSheetBack(stood);
         return;

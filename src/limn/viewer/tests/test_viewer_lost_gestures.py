@@ -343,3 +343,28 @@ class HandleByTouch(LostGesture):
                 touch("touchCancel")
                 settle(page)
                 self.assertEqual(page.evaluate(SHEET), began)
+
+    def test_a_drag_ends_with_the_layout_its_handle_belongs_to(self):
+        """The phone turns under the finger that drags the sheet by its handle or pulls it down by what it holds, and the
+        sheet is a panel beside the page: the release neither opens it nor keeps a height, or a fold, that nobody chose."""
+        for held, way in (("#sheet-grip", -1), ("#right", 1)):
+            with self.subTest(held=held):
+                page = self.open_viewer(PHONE)
+                page.evaluate("setSide(true)")
+                settle(page)
+                touch = self.fingers(page)
+                x, y = self.middle(page, held)
+                touch("touchStart", (x, y))
+                touch("touchMove", (x, y + 15 * way))
+                touch("touchMove", (x, y + 30 * way))
+                self.assertTrue(page.evaluate("document.body.classList.contains('resizing')"))
+                page.set_viewport_size({"width": 841, "height": 673})
+                page.wait_for_function("LAYOUT === LAYOUT_MODE.MID")
+                settle(page)
+                turned = page.evaluate(PANEL)
+                touch("touchMove", (x, y + 40 * way))
+                touch("touchEnd")
+                settle(page)
+                self.assertEqual(page.evaluate(PANEL), turned)
+                self.assertFalse(page.evaluate("document.body.classList.contains('resizing')"))
+                self.assertEqual(page.evaluate("[prefs().sheetF ?? null, prefs().midClosed ?? null]"), [None, None])
