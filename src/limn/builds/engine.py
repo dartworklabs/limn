@@ -829,10 +829,8 @@ def _attribute_pages(doc: Manuscript, pages: Path, state: Path) -> StartupPages:
     if doc.uses_typst:
         if main not in build.build_reads(doc, pages.name):
             return UnattributedPages()
-        # One scan for both forms: an edit saved between two would be recorded as what the pages show. A build leaves
-        # out the names its helper cannot take (_typst_snapshot), so they are no edit here.
-        found = build.scan_sources(doc, doc.src, state, build.build_inputs(doc))
-        scan = {name: source for name, source in found.items() if typst_parse.valid_name(name)}
+        # One scan for both forms: an edit saved between two would be recorded as what the pages show.
+        scan = build.scan_sources(doc, doc.src, state, build.build_inputs(doc))
         bound = build.fingerprint_of(scan, typst=doc)
         if source_parse.publication_matches(history, pages.name, bound):
             return RegisteredPages()
@@ -1489,8 +1487,6 @@ def _typst_snapshot(doc: Manuscript, state: Path, dest: Path) -> dict[str, build
     scan: dict[str, build.ScannedSource] = {}
     remaining = SNAPSHOT_LIMIT
     for name, entry in build.iter_sources(doc, doc.src, state, keep_apart=True):
-        if not typst_parse.valid_name(name):
-            continue
         rel = (doc.registered_src / name).relative_to(doc.registered_manuscript)
         when = entry.stat(follow_symlinks=False).st_mtime
         raw = built_source.read_below(doc.registered_manuscript, rel.as_posix(), remaining)

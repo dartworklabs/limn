@@ -153,6 +153,20 @@ class Typst(Base):
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
+    def test_a_file_no_typst_source_can_name_never_makes_the_manuscript_look_modified(self):
+        """No build reads such a file, so one saved later is no edit: it neither marks the PDF on screen as older than the
+        manuscript, which no rebuild could clear, nor has the watch build again."""
+        saved = max(f.stat().st_mtime for f in (self.doc.main, self.section))
+        watched = engine.typst_signature(self.doc, ps.APP.C.state)
+        folder = os.fsencode(self.src)
+        os.mkdir(folder + b"/a\\b")
+        for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ"):
+            with open(folder + name, "wb") as stray:
+                stray.write(b"x")
+            os.utime(folder + name, (saved + 3600, saved + 3600))
+        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(engine.typst_signature(self.doc, ps.APP.C.state), watched)
+
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
         out = self.src.parent

@@ -1332,7 +1332,8 @@ def iter_sources(
     src_mtime (badge / stale-PDF warning) and source_fingerprint (build fingerprint) look at the same list -
     if they saw different files, mismatches like "badge is off but estimation is on" would appear. Dot (.)
     directories, build artifacts / directories the build rsync excludes (BUILD_OUTDIRS), the state directory
-    (state_dir) when placed inside the manuscript, and the root's main PDF are all excluded. So are the files another
+    (state_dir) when placed inside the manuscript, and the root's main PDF are all excluded; for a Typst document, so are
+    the names its helper cannot take (typst_parse.valid_name), which no source of it can read. So are the files another
     document owns (D.apart, set_apart) - unless the build read them (reads, build_inputs(D)) or keep_apart is
     True, which the build asks for to hash everything once and choose after latexmk has said what it read. The paths of
     D.apart are relative to the build root, so the list is the same over D.src and over the build copy D.build."""
@@ -1360,12 +1361,13 @@ def iter_sources(
             elif e.is_file(follow_symlinks=False):
                 if e.name == main_pdf and rel_parts == main_at:
                     continue
-                if D.uses_typst and e.name.startswith("."):
-                    continue
                 if os.path.splitext(e.name)[1].lower() in extensions:
+                    rel = "/".join(rel_parts + (e.name,))
+                    if D.uses_typst and not typst_parse.valid_name(rel):
+                        continue
                     if set_apart(apart, rel_parts + (e.name,), reads):
                         continue
-                    yield "/".join(rel_parts + (e.name,)), e
+                    yield rel, e
 
     yield from walk(root, ())
 
