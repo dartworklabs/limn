@@ -382,7 +382,7 @@ cmd_remove() {
     with_lock
     # config = port reservation. Both the home link and its target (the file the link points to —
     # possibly a different checkout) must be deleted together for it to drop out of the ledger.
-    local f targets=()
+    local f kept="" targets=()
     if [[ -L "$(conf_of "$n")" ]]; then
         f=$(readlink "$(conf_of "$n")")
         [[ "$f" == /* ]] || f="$CONFIG_DIR/$f" # a relative link starts at its own folder, not at the current one
@@ -392,7 +392,11 @@ cmd_remove() {
     [[ -f "$(src_of "$n")" ]] && targets+=("$(src_of "$n")")
     for f in "${targets[@]+"${targets[@]}"}"; do
         [[ -e "$f" || -L "$f" ]] || continue
-        rm -f "$f" && say "deleted config: $f"
+        if ! rm -f "$f"; then
+            kept="$kept $f"
+            continue
+        fi
+        say "deleted config: $f"
         case "$f" in
             "$SOURCE_DIR"/"$n".env)
                 [[ "$SOURCE_DIR" == "$CONFIG_DIR" ]] || say "  commit this deletion in the config source repo: $f"
@@ -401,6 +405,7 @@ cmd_remove() {
     done
     ledger_refresh
     unlock
+    [[ -z "$kept" ]] || die "could not delete$kept, so '$n' is still there and holds its ports — once its folder can be written: limn remove $n"
     say "freed the port reservation: $port/$ts (config deleted)"
     sysu reset-failed "$(unit_of "$n")" > /dev/null 2>&1 || true
     say "state dir was not deleted: $state"

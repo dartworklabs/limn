@@ -472,6 +472,16 @@ for args in "remove off-t --dry-run" "remove off-t other" "stop off-t other"; do
     chk "limn $args is refused before anything is stopped or removed" \
         "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
 done
+# The folder of the config cannot be written: the file that reserves the ports is still there.
+chmod u-w "$T/src"
+out=$("$PV" remove off-t 2>&1)
+rc=$?
+chmod u+w "$T/src"
+chk "remove fails and names the config that it cannot delete, instead of saying that its ports are free" \
+    "[[ $rc -eq 1 && -f '$T/src/off-t.env' ]] && grep -qF 'could not delete $T/src/off-t.env' <<< \"\$out\" && ! grep -q 'freed the port' <<< \"\$out\""
+chk "...and finishes when it is run again after that" \
+    "'$PV' remove off-t > /dev/null 2>&1 && [[ ! -e '$T/src/off-t.env' && ! -L '$T/config/off-t.env' ]]"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
 # systemctl without an answer, as over an SSH login that has no user manager.
 mkdir -p "$T/nobus"
 printf '#!/bin/sh\necho "Failed to connect to bus" >&2\nexit 1\n' > "$T/nobus/systemctl"
