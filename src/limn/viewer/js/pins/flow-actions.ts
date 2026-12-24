@@ -163,8 +163,10 @@ function confirmPin(id: number, guide?: ReviewClose, anchor?: DOMRect) {
   drawPins();
   marks();
   const pendingConfirm = deferred(
-    async () => {
+    async (leaving) => {
       try {
+        // A reply written before the confirm goes first. A page that is being left has already sent it, and cannot wait.
+        if (!leaving) await sendWaitingReplies(id, 0);
         const fresh = CONFIRMING_PIN.get(id);
         if (fresh && !sameReviewClose(shown, fresh)) {
           confirmConflict(id, fresh);

@@ -671,3 +671,20 @@ class UnsentReply(BrowserBase):
         titles = self.edit_over_a_reply(page, lambda: self.arrive(self.other, "먼저 쓴 답글"))
         self.assertEqual(titles, ["다른 쪽(에이전트나 자동 줄 맞춤)이 이 핀을 먼저 바꿨습니다"])
         self.assertEqual(find_record(ps.APP.snapshot_pins(), self.other)["note"], "확인")
+
+    def test_a_confirm_sent_early_does_not_pass_the_reply_before_it(self):
+        """A reply that opens the pin again still waits when the pin is confirmed, and [x] sends the confirm at once: the
+        reply goes first, and the confirm is refused aloud. The other way round the pin would open again without a word."""
+        page = self.open(1)
+        card = self.write(page, self.review)
+        page.locator(card + ' [data-act="reply-send"]').click()
+        page.locator(card + ' .acts [data-act="confirm"]').click()
+        page.locator('#review-pins .nt-row [data-act="notice-x"]').click()
+        until(page, lambda: self.TEXT in self.said(self.review))
+        settle(page)
+        self.assertEqual(
+            page.evaluate("[...BANNERS.values()].map(notice=>notice.title)"),
+            ["핀 #%d 은 이미 다시 열렸습니다" % self.review],
+        )
+        record = find_record(ps.APP.snapshot_pins(), self.review)
+        self.assertEqual([entry["ev"] for entry in record["thread"]], ["close", "reopen"])
