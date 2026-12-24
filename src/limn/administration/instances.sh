@@ -366,6 +366,17 @@ access_args() {
     return 0
 }
 
+# char_count <text> — how many characters the UTF-8 text has, in any locale: ${#x} counts bytes where the locale is not a UTF-8
+# one (LC_ALL=C, or a locale this machine does not have), and a Hangul syllable is three. Every byte but the ones that continue a
+# character is counted. Printed.
+char_count() {
+    (
+        LC_ALL=C
+        leading=${1//[$'\x80'-$'\xbf']/}
+        printf '%s' "${#leading}"
+    )
+}
+
 safe_value() { # is this value safe to write to a config file?
     # '\' below is a pattern for one literal backslash, not an attempt to escape a quote.
     # shellcheck disable=SC1003

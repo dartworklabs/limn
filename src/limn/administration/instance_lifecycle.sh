@@ -209,7 +209,7 @@ cmd_add() {
     valid_ui_lang "$ui_lang" || die "--ui-lang must be ko or en: $ui_lang"
     [[ -n "$label" ]] || label=$(default_label "$manuscript")
     [[ -n "$label" ]] || label=$n
-    ((${#label} <= 40)) || die "--label must be 40 characters or fewer: $label"
+    (($(char_count "$label") <= 40)) || die "--label must be 40 characters or fewer: $label"
     [[ -n "$state" ]] || state="$DATA_ROOT/$n"
     if [[ "$ignore" == 1 ]] && ! ignores_claims "$extra_args"; then
         extra_args="${extra_args:+$extra_args }--ignore-claims"

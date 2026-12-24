@@ -654,6 +654,22 @@ chk "text documents (.txt, an upper-case .PY) are accepted as plain paths" "[[ $
 chk "DOCS keeps the text entries as given" "grep -qx 'DOCS=\"ms=본문:main.tex;tx=노트:readme.txt;py=그림 코드:Plot.PY\"' '$T/src/docs-tx.env'"
 "$PV" remove docs-tx > /dev/null 2>&1
 
+echo "── 8b. a name is measured in characters, whatever the locale ──"
+# Each Hangul syllable is three bytes: 20 of them are 60 bytes, and 40 characters are the limit.
+k20=가나다라마바사아자차카타파하거너더러머버
+"$PV" add loc-t --manuscript "$ms" --label "$k20$k20" --doc "ms=$k20$k20:main.tex" --no-serve --no-start > /dev/null 2>&1
+for loc in C POSIX en_US.UTF-8; do
+    argv=$(LC_ALL=$loc LIMN_PRINT_ARGV=1 "$PV" run loc-t 2> "$T/loc.err")
+    rc=$?
+    chk "run under LC_ALL=$loc takes a document name and a label of 40 Hangul syllables" \
+        "[[ $rc -eq 0 ]] && grep -qx 'ms=$k20$k20:main.tex' <<< \"\$argv\" && grep -qx '$k20$k20' <<< \"\$argv\""
+done
+chk "add under LC_ALL=C takes a label of 40 syllables" \
+    "LC_ALL=C '$PV' add loc-u --manuscript '$ms' --label '$k20$k20' --main main.tex --no-serve --no-start >/dev/null 2>&1"
+chk "...and refuses one of 41, as it does a document name" \
+    "! LC_ALL=C '$PV' add loc-v --manuscript '$ms' --label '$k20${k20}가' --main main.tex --no-start >/dev/null 2>&1 && ! LC_ALL=C '$PV' doc add loc-t --doc 'b=$k20${k20}가:main.tex' >/dev/null 2>&1"
+for n in loc-t loc-u; do "$PV" remove "$n" > /dev/null 2>&1; done
+
 echo "── 9. doc list/add/remove: single document ↔ multi-document switch ──"
 "$PV" add single-1 --manuscript "$ms" --main main.tex --no-serve --no-start > /dev/null 2>&1
 chk "doc list on a single-document instance reports MAIN" "'$PV' doc list single-1 | has 'single document (MAIN=main.tex)'"
