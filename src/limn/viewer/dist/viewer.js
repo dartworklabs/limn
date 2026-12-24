@@ -878,6 +878,18 @@ function searchToPage() {
   pdfArea.addEventListener('blur', () => pdfArea.removeAttribute('tabindex'), { once: true });
   pdfArea.focus({ preventScroll: true });
 }
+// The pin whose number badge has the focus - on a page's mark or in a Markdown document's gutter - or null. A redraw makes
+// the badges anew, and the focus goes back to that pin's new one (badgeRefocus).
+function badgeFocus() {
+  const focused = focusedElement();
+  return (focused && focused.matches('[data-act="mark-jump"]') && focused.dataset.id) || null;
+}
+// Gives the focus that fell with a redrawn badge back to pin id's new one, without a scroll. Nothing when the pin has
+// none any more, or when the focus is somewhere again.
+function badgeRefocus(id) {
+  if (!id || (document.activeElement && document.activeElement !== document.body)) return;
+  findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement)?.focus({ preventScroll: true });
+}
 function focusFell() {
   const focused = document.activeElement;
   return !focused || focused === document.body || $('#composer').contains(focused) || $('#sel-pop').contains(focused);
@@ -4457,8 +4469,10 @@ function afterLayerEntry(act) {
 function dropLeftLayer() {
   if (!BACK) popLayerEntry();
 }
-// Listen after document navigation, which reads the back entry before it is consumed.
-function watchBackLayer(closeTopLayer, setHash) {
+// Listen after document navigation, which reads the back entry before it is consumed. A link to a pin (namesPin) followed
+// while our entry stands is no step back, though it fires popstate too: the layer stays, and the address is left for the
+// listener that reads the pin.
+function watchBackLayer(closeTopLayer, setHash, namesPin) {
   for (const dialog of $$('#nav-sheet,#more,#help,#trash,#status-list,#access'))
     new MutationObserver(() => syncBackLayer(closeTopLayer)).observe(dialog, {
       attributes: true,
@@ -4466,7 +4480,7 @@ function watchBackLayer(closeTopLayer, setHash) {
     });
   window.addEventListener('popstate', () => {
     const ours = BACK_SKIP || (BACK && BACK.kind === 'history');
-    if (!ours) return;
+    if (!ours || (!BACK_SKIP && namesPin())) return;
     if (DOC) setHash(DOC); // the entry below may carry an older #doc= - the document on screen stays
     if (BACK_SKIP) {
       BACK_SKIP = false;
@@ -7397,6 +7411,12 @@ function hashDoc() {
   const match = /(?:^#|[#&])doc=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
   return match ? match[1] : null;
 }
+// The pin the address names (#doc=<key>&pin=<n>), or null: a one-shot link, which pins/flow-notification.ts takes out of
+// the address and follows.
+function hashPin() {
+  const match = /(?:^#|[#&])pin=(\d{1,9})(?:&|$)/.exec(window.location.hash || '');
+  return match ? +match[1] : null;
+}
 // The document the address names for the side pane (&side=<key>, split/flow.ts), or null.
 function hashSide() {
   const match = /(?:^#|[#&])side=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
@@ -7415,8 +7435,10 @@ function setHash(doc) {
     side = shown === undefined ? hashSide() : shown;
   writeHash(docHash(doc, side && docInfo(side) ? side : null));
 }
-// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.
+// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does. An address that
+// still names a pin is left to the listener that takes the pin out of it (hashPin).
 function setSideHash(side) {
+  if (hashPin()) return;
   writeHash(docHash(DOC, side));
 }
 function writeHash(hash) {
@@ -9207,6 +9229,8 @@ async function refreshDoc(meta) {
     listed.n_pages = snapshot.pages.length;
     drawDocTabs();
   }
+  // A pin's number that has the focus is drawn at its new place only once the pins are read again (load, below).
+  const focusedBadge = badgeFocus();
   const same = META && snapshot.pages.length === META.pages.length;
   const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
@@ -9237,6 +9261,7 @@ async function refreshDoc(meta) {
   pageSurface().openVector();
   if (document.body.classList.contains('revision-open')) changesView().load();
   await documentPins().load();
+  if (visitDoc === DOC && seq === SWITCHSEQ) badgeRefocus(focusedBadge);
 }
 // On ok_errors|fail, the panel itself is opened right away: it is where a failed build is said (with the pull's line,
 // pullSuffix), and the status line's failure item (compact) and #build-err-chip (the desktop's chips, while the panel
@@ -11816,10 +11841,13 @@ window.addEventListener('popstate', () => {
 window.addEventListener('hashchange', followHash);
 // Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
 // side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
-// with the side document the pane shows.
+// with the side document the pane shows. A link to a pin is left to the pins' own listener, which opens the pin's
+// document itself (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before
+// that listener reads it.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
+  if (hashPin()) return;
   if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
@@ -15656,9 +15684,12 @@ function buildDoc() {
   pageMarkdown().drawn().shown = '';
   // A draw of the Markdown surface still on its way stops here.
   document.body.classList.remove('md-surface');
-  // A focus in the reason popover comes back with the pages (restoreReasonFocus).
+  // A focus on a page - in the reason popover, on a save's undo, on a pin's number - goes with the boxes and comes back
+  // with the new ones.
   const doc = $('#doc'),
-    focus = pageVerdicts().holdReasonFocus();
+    focus = pageVerdicts().holdReasonFocus(),
+    focusedNotice = noticeFocus(),
+    focusedBadge = badgeFocus();
   doc.replaceChildren();
   setComposeBox(null);
   knownMeta().pages.forEach((page, index) => {
@@ -15681,6 +15712,8 @@ function buildDoc() {
   });
   pageWidthVars();
   pageMarks().draw();
+  noticeRefocus(focusedNotice);
+  badgeRefocus(focusedBadge);
   observeVectorPages();
   drawZoom();
   pageVerdicts().restoreReasonFocus(focus);
@@ -18045,7 +18078,11 @@ function dismissOutcome(distance, size, speed) {
 })();
 
 // ------------------------------------------------ The back gesture closes the top layer (touch)
-watchBackLayer(closeTopLayer, (doc) => frameHost().setHash(doc));
+watchBackLayer(
+  closeTopLayer,
+  (doc) => frameHost().setHash(doc),
+  () => frameHost().addressNamesPin(),
+);
 
 // ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
 // Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
@@ -23032,7 +23069,8 @@ function pinPassage(pin, leaves) {
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
-  const focused = noticeFocus(); // on a save's undo: it leaves the page with its badge, and the focus with it
+  const focused = noticeFocus(), // on a save's undo: it leaves the page with its badge, and the focus with it
+    focusedBadge = badgeFocus();
   column.querySelectorAll('.md-badges').forEach((element) => element.remove());
   column.querySelectorAll('.md-pin').forEach((element) => element.classList.remove('md-pin', 'rv', 'st'));
   const pins = PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC))
@@ -23108,6 +23146,7 @@ function drawPinMarks() {
   paintPassages('limn-md-open', open);
   paintPassages('limn-md-review', review, 1);
   drawChips(focused); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
+  badgeRefocus(focusedBadge);
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
@@ -30358,6 +30397,9 @@ SELECTION_POPOVER_FIELD._mirrorOf = $('#note'); // its @-tags are the note's, wh
 // The box the popover belongs to; null while it is closed. It is the selection's pending box, which stands on the first
 // piece of the chosen range; the range's other pieces are boxes beside it (pdf/input-selection.ts selectionParts).
 let SELECTION_POPOVER_BOX = null;
+// Where that box last stood: the popover's place while a redraw of a Markdown document has taken the box off the page and
+// none of the new drawing's lines are the chosen ones (their text was edited).
+let SELECTION_POPOVER_SPOT = null;
 /**
  * The part of a selection the popover stands by: the smallest rectangle holding every one of the selection's pieces
  * that lies in the free area, or null when none does (the selection is scrolled away). A piece lies in the area when it
@@ -30425,6 +30467,13 @@ function openSelectionPopover(box) {
   drawSelectionPopover();
   if (!SELECTION_POPOVER.hidden && LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
 }
+/** A Markdown document was drawn again: an open popover stands by box, the chosen lines' first new element, and stays
+ * where it is when the drawing has none of them (null). */
+function moveSelectionPopover(box) {
+  if (!isSelectionPopoverOpen()) return;
+  if (box) SELECTION_POPOVER_BOX = box;
+  placeSelectionPopover();
+}
 /** Puts the caret back in the note after a press on one of the popover's own buttons; a touch keeps its keyboard as it was. */
 function resumePopoverNote() {
   if (LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
@@ -30443,6 +30492,7 @@ function holdNote(on) {
 }
 function closeSelectionPopover() {
   SELECTION_POPOVER_BOX = null;
+  SELECTION_POPOVER_SPOT = null;
   SELECTION_POPOVER.hidden = true;
   holdNote(false);
   if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionClose();
@@ -30450,14 +30500,20 @@ function closeSelectionPopover() {
 function isSelectionPopoverOpen() {
   return !SELECTION_POPOVER.hidden;
 }
+// Whether a selection whose box is off the page is one in the Markdown document on screen, drawn again since.
+function isDrawnOver(selection) {
+  return !!SELECTION_POPOVER_SPOT && !!selection && isMarkdownDoc() && selection.doc === DOC;
+}
 // Draws the popover from the selection: the location (or '찾는 중' while the pick runs), the note's placeholder, its
-// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed.
+// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed;
+// a box that a redraw of the same Markdown document took off the page leaves it open where it stood
+// (SELECTION_POPOVER_SPOT).
 function drawSelectionPopover() {
   const selection = COMPOSE.current;
   if (
     !SELECTION_POPOVER_BOX ||
     (!isMarkdownDoc() && COMPOSE.box !== SELECTION_POPOVER_BOX) ||
-    !document.contains(SELECTION_POPOVER_BOX) ||
+    !(SELECTION_POPOVER_BOX.isConnected || isDrawnOver(selection)) ||
     $('#composer').hidden ||
     (!selection && !COMPOSE.picking) ||
     REPICK
@@ -30576,8 +30632,11 @@ function placeSelectionPopover() {
     area.top = Math.max(area.top, viewport.offsetTop);
     area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
   }
-  const box = anchor.getBoundingClientRect(),
-    parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
+  // an element off the page measures 0,0, which would send the note to the corner
+  const isDrawn = anchor !== SELECTION_POPOVER_BOX || SELECTION_POPOVER_BOX.isConnected;
+  const box = (!isDrawn && SELECTION_POPOVER_SPOT) || anchor.getBoundingClientRect();
+  SELECTION_POPOVER_SPOT = box;
+  const parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
   const gap = SELECTION_POPOVER_GAP;
   const room = area.bottom - area.top - 2 * gap;
@@ -36949,6 +37008,8 @@ function marks() {
   // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
   // pins, and would put the light out as it comes on.
   const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
+  const undo = noticeFocus(), // on a save's undo: it leaves the page with its mark, and the focus with it
+    badge = badgeFocus();
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
@@ -37051,7 +37112,8 @@ function marks() {
       marks();
     });
   markBadgeSides();
-  drawChips();
+  drawChips(undo);
+  badgeRefocus(badge);
   // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
   // for a pin that is gone.
   for (const { passage, page } of lit)
@@ -38159,10 +38221,6 @@ function notifyWhy(text) {
 }
 // Clicking a notification (service worker -> postMessage, or a new tab's #doc=<key>&pin=<number>) switches to that
 // document and opens that pin.
-function hashPin() {
-  const match = /(?:^#|[#&])pin=(\d{1,9})(?:&|$)/.exec(window.location.hash || '');
-  return match ? +match[1] : null;
-}
 // Reads a one-shot pin link (#doc=<key>&pin=<n>[&act=restore]) and removes pin=/act= from the address right away, so a
 // reload never repeats it (a reload of an &act=restore link would restore again a pin someone has since deleted).
 function takeLinkHash() {
@@ -38175,7 +38233,7 @@ function takeLinkHash() {
     window.history.replaceState(
       window.history.state,
       '',
-      window.location.pathname + window.location.search + (link.doc ? '#doc=' + link.doc : ''),
+      window.location.pathname + window.location.search + (link.doc ? docHash(link.doc, hashSide()) : ''),
     );
   return link;
 }
@@ -38230,7 +38288,10 @@ if ('serviceWorker' in navigator)
   });
 window.addEventListener('hashchange', () => {
   const link = takeLinkHash();
-  if (link.pin) openPinFromLink(link.doc, link.pin, link.restore);
+  if (!link.pin) return;
+  // A switch writes the address of its document; without one it names what is on screen, whatever keys the link had.
+  if (!link.doc || link.doc === DOC || !docInfo(link.doc)) setHash(DOC);
+  openPinFromLink(link.doc, link.pin, link.restore);
 });
 // Sets WORKER_REGISTRATION, which this module declares, for another module that changes it (ADR-0042 D1); answers the
 // value.
@@ -42404,7 +42465,8 @@ function showDocumentNode(node) {
   const shown = isColumnShown(),
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
-  const focused = noticeFocus(); // on a save's undo: it goes with the column, and comes back to the new badge
+  const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
+    focusedBadge = badgeFocus();
   $('#doc').replaceChildren(node);
   recordDrawnSource();
   preparePictures(node);
@@ -42416,8 +42478,10 @@ function showDocumentNode(node) {
   drawOutline();
   lineMarks().draw();
   noticeRefocus(focused);
+  badgeRefocus(focusedBadge);
   relevelForLineView();
   markChosenLines(shownChoice());
+  linePick().movePopover(findMaybe(document, '#md .md-sel', HTMLElement));
   updateMarkdownStrip();
   readSpot(true);
   tintChangedLines();
@@ -53466,6 +53530,7 @@ setFrameHost({
   fitBarWords,
   searchOpen: () => SEARCH.open,
   setHash,
+  addressNamesPin: () => !!hashPin(),
 });
 // The seams the page surface calls the features above it through (pdf/state-seams.ts).
 setPageMarks({ draw: marks, placeBadges: markBadgeSides });
@@ -53493,7 +53558,14 @@ setPageMarkdown({
 setPageChanges({ setMode: setViewMode });
 // The seams the Markdown surface calls the features above it through (markdown/state-seams.ts).
 setTextSurface({ build: buildTextView, levels: textLevels });
-setLinePick({ openPopover: openSelectionPopover, compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
+setLinePick({
+  openPopover: openSelectionPopover,
+  movePopover: moveSelectionPopover,
+  compare: bannerCompare,
+  setBusy,
+  renderComposer,
+  renderVerdictRow,
+});
 setLineMarks({ draw: marks, quoteOpen });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the

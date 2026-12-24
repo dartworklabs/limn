@@ -313,7 +313,7 @@ class PinListVerdicts(unittest.TestCase):
                     [
                         PIN_FEATURES,
                         r"""
-            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[];
+            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}, noticeFocus=()=>null, badgeFocus=()=>null, badgeRefocus=()=>{}; let PINS=[], REVIEW_ALL=[];
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
             const isMarkdownDoc=()=>false;
             const $$=()=>[]; const esc=s=>String(s);
