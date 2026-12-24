@@ -86,7 +86,12 @@ async function loadAccess(keep = false) {
   const what = translate('접근 정보 읽기'),
     read = ++readsSent;
   try {
-    const answer = await api('GET /api/access', { what, where: NOTICE_HOST.LINE, silent: dialogOpen || keep });
+    const answer = await api('GET /api/access', {
+      what,
+      where: NOTICE_HOST.LINE,
+      silent: dialogOpen || keep,
+      retry: () => void loadAccess(), // no other press reads it again while the entry is not there
+    });
     if (read < readFrom) return true;
     readFrom = read;
     setAccess(answer.data);

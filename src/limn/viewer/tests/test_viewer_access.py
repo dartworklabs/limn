@@ -193,6 +193,25 @@ class AccessMembers(AccessScreenBase):
         stored = json.loads(ps.APP.C.people_file.read_text(encoding="utf-8"))["people"]
         self.assertNotIn(EDITOR["login"], [x["login"] for x in stored])
 
+    def test_a_first_read_that_failed_can_be_tried_again(self):
+        """The entry is drawn from the first answer. When the server could not be reached for it, the status line offers
+        [다시 시도], which brings the entry without a page reload."""
+        failed = []
+
+        def first(route):
+            if failed:
+                route.fallback()
+            else:
+                failed.append(route)
+                route.abort()
+
+        page = self.open(0)
+        page.route("**/api/access", first)
+        page.reload()
+        page.click("button:has-text('다시 시도')")
+        page.wait_for_selector("#m-access", state="attached")
+
+
 class AccessTailnet(AccessScreenBase):
     """The tailnet section: who could be let in, and that the list is only part of the people."""
 
