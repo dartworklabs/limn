@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -56,28 +56,42 @@ from limn.runtime.documents import Doc as Manuscript
 Checkout: TypeAlias = Callable[[], AbstractContextManager[Json]]
 
 
-def latex_errors(text: str) -> list[dict[str, Any]]:
-    """Pulls out up to 5 '! ' lines and the first following 'l.<n>' line each (no file guessing)."""
+ERROR_LINE_WITHIN = 39  # lines after an error in which TeX's "l.<n>", the source line it stopped at, is looked for
+
+
+def latex_errors(lines: Iterable[str]) -> list[dict[str, Any]]:
+    """The first 5 '! ' lines of a TeX log's lines, each with the number of the first 'l.<n>' line that follows it before
+    the next error (no file guessing). Takes no more of lines than that needs."""
     out: list[dict[str, Any]] = []
-    lines = text.splitlines()
-    for i, ln in enumerate(lines):
-        if not ln.startswith("! "):
-            continue
-        line_no = None
-        for nxt in lines[i + 1 : i + 40]:
-            m = re.match(r"l\.(\d+)", nxt)
-            if m:
-                line_no = int(m.group(1))
-                break
-            if nxt.startswith("! "):
-                break
-        out.append({"line": line_no, "msg": ln[2:].strip()[:200]})
-        if len(out) >= 5:
+    until = -1  # the last line in which the last error's number may still come
+    for n, line in enumerate(lines):
+        error = line.startswith("! ")
+        if len(out) == 5 and (error or n > until):
             break
+        if error:
+            out.append({"line": None, "msg": line[2:].strip()[:200]})
+            until = n + ERROR_LINE_WITHIN
+        elif n <= until and (m := re.match(r"l\.(\d+)", line)):
+            out[-1]["line"] = int(m.group(1))
+            until = n
     return out
 
 
-OUTPUT_END = 4 * 1024 * 1024  # bytes kept of each end of a build's output and of TeX's log; ordinary ones are shorter
+LOG_LINE = 1024  # bytes read of one line of TeX's log: TeX wraps at 79, and an error keeps 200 characters
+
+
+def _log_lines(log: Path) -> Iterator[str]:
+    """The lines of TeX's log, the first LOG_LINE bytes of each, read as they are asked for: the log of a manuscript stuck
+    in a printing loop is many GB long and may be one line. Raises OSError."""
+    with open(log, "rb") as f:
+        starts = True
+        while piece := f.readline(LOG_LINE):
+            if starts:
+                yield piece.decode("utf-8", "replace")
+            starts = piece.endswith(b"\n")
+
+
+OUTPUT_END = 4 * 1024 * 1024  # bytes kept of each end of a build's output; an ordinary one is shorter
 
 
 def _ends_text(head: bytes, tail: bytes, dropped: int) -> str:
@@ -132,17 +146,6 @@ class _Output:
         """What is kept of it (_ends_text)."""
         tail = bytes(self._tail[-OUTPUT_END:])
         return _ends_text(bytes(self._head), tail, self._size - len(self._head) - len(tail))
-
-
-def _log_text(log: Path) -> str:
-    """TeX's log, only its two ends when it is a runaway run's (_Output). Raises OSError."""
-    with open(log, "rb") as f:
-        head = f.read(OUTPUT_END)
-        rest = os.fstat(f.fileno()).st_size - len(head)
-        if rest > OUTPUT_END:
-            f.seek(-OUTPUT_END, os.SEEK_END)
-        tail = f.read(OUTPUT_END)
-    return _ends_text(head, tail, max(0, rest - len(tail)))
 
 
 def run_logged(
@@ -1026,10 +1029,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         return now is not None and now != before[f]
 
     try:
-        logtxt = _log_text(texlog) if written(texlog) else out
+        errors = latex_errors(_log_lines(texlog) if written(texlog) else out.splitlines())
     except OSError:
-        logtxt = out
-    errors = latex_errors(logtxt)
+        errors = latex_errors(out.splitlines())
 
     # A warm copy where latexmk compiled nothing: the PDF, SyncTeX and .aux it left are the last run's, which matched the
     # manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone

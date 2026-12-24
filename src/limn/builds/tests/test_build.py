@@ -219,13 +219,25 @@ class LatexErrors(unittest.TestCase):
         """Each '! ' line is an error; the first following 'l.<n>' is its line."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
-            build_engine.latex_errors(log),
+            build_engine.latex_errors(log.splitlines()),
             [{"line": 12, "msg": "Undefined control sequence."}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
         """A runaway log is cut to five errors."""
-        self.assertEqual(len(build_engine.latex_errors("! e\n" * 9)), 5)
+        self.assertEqual(len(build_engine.latex_errors(["! e"] * 9)), 5)
+
+    def test_the_fifth_error_has_its_line_number_and_ends_the_reading(self):
+        """The fifth error's own line is read, and nothing after it: a runaway log goes on for GB."""
+        log = iter(["! e", "l.3 x"] * 5 + ["never read", "not even asked for"])
+        self.assertEqual(build_engine.latex_errors(log), [{"line": 3, "msg": "e"}] * 5)
+        self.assertEqual(next(log), "not even asked for")
+
+    def test_the_line_number_belongs_to_the_error_right_before_it(self):
+        """TeX prints 'l.<n>' within a few lines of its error; one much further on is ordinary text."""
+        for between, line in ((38, 5), (39, None)):
+            log = ["! e", *[""] * between, "l.5 x"]
+            self.assertEqual(build_engine.latex_errors(log), [{"line": line, "msg": "e"}])
 
 
 class CompileTimeout(unittest.TestCase):
@@ -309,27 +321,42 @@ class RunawayOutput(unittest.TestCase):
         (rc, out, _), _ = self.run_code(code, 60)
         self.assertEqual((rc, out), (0, ("가나다" * 9 + "\n") * 20000))
 
-    def test_the_first_errors_of_a_runaway_log_are_reported(self):
-        """TeX's log of such a run is as long: the build reports the errors at its start without reading all of it."""
+    def build_with_log(self, script: str) -> tuple[object, float]:
+        """compile_tex's outcome when latexmk fails after the shell script `script` has written main.log, and the memory
+        it took."""
         main = self.folder / "ms" / "main.tex"
         main.parent.mkdir()
         main.write_text("x", encoding="utf-8")
         fake = self.folder / "bin" / "latexmk"
         fake.parent.mkdir()
-        fake.write_text(
-            "#!/bin/sh\nprintf '! Undefined control sequence.\\nl.4 \\\\x\\n' > main.log\n"
-            "dd if=/dev/zero of=main.log bs=1048576 seek=99 count=1 conv=notrunc 2> /dev/null\nexit 12\n",
-            encoding="utf-8",
-        )
+        fake.write_text("#!/bin/sh\n" + script + "\nexit 12\n", encoding="utf-8")
         fake.chmod(0o755)
         D = PlainDoc(src=main.parent, main=main, dir=self.folder / "state" / "docs" / "a")
         cfg = build.BuildConfig(state=self.folder / "state", dpi=150, timeout=30)
         path = str(fake.parent) + os.pathsep + os.environ.get("PATH", "")
         with mock.patch.dict(os.environ, {"PATH": path}):
-            res, peak = peak_mb(lambda: build_engine.compile_tex(D, cfg, None))
+            return peak_mb(lambda: build_engine.compile_tex(D, cfg, None))
+
+    def test_the_first_errors_of_a_runaway_log_are_reported(self):
+        """TeX's log of such a run is as long: the build reports the errors at its start without holding all of it."""
+        res, peak = self.build_with_log(
+            "printf '! Undefined control sequence.\\nl.4 \\\\x\\n' > main.log\n"
+            "dd if=/dev/zero of=main.log bs=1048576 seek=99 count=1 conv=notrunc 2> /dev/null"
+        )
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual(res.errors, [{"line": 4, "msg": "Undefined control sequence."}])
         self.assertLess(peak, 64)
+
+    def test_an_error_anywhere_in_a_long_log_is_reported(self):
+        """The first errors of a long log may stand far from both of its ends: a build that lost them would pass for one
+        without errors. Text inside a line is no error, however long the line is."""
+        log = self.folder / "log"
+        filler = ("x" * 78 + "\n") * 70000
+        inside = "".join("x" * n + "! not at the start of a line\n" for n in (1, 512, 1024, 4096, 65536))
+        log.write_text(filler + inside + "! Missing $ inserted.\n<inserted text>\nl.7 a_b\n" + filler, encoding="utf-8")
+        res, _ = self.build_with_log("cp '%s' main.log" % log)
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual(res.errors, [{"line": 7, "msg": "Missing $ inserted."}])
 
 
 class TwoDocumentsAtOnce(unittest.TestCase):
