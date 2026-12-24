@@ -457,6 +457,15 @@ class QueuedPinsScreen(BrowserBase):
         page.click("#queue-rows [data-q=drop]")
         page.wait_for_function("OFF.n===0")
 
+    def keep(self, page, note, y=0.2):
+        """Press [핀 저장] on a selection made while cut off, once the connection is back: kept, then sent at once."""
+        return page.evaluate(
+            """([note,y])=>offlineQueueSave({kind:'region',page:1,frac:[0.2,y,0.5,0.05],quote:'q',name:'',offline:true,
+              pdf_build:META.pages_build,doc:DOC,rect:{x0:122,y0:792*y,x1:428,y1:792*y+40},levels:[],overlaps:[]},
+              note,{kind:'fix',assignee:'agent'},[])""",
+            [note, y],
+        )
+
     def test_a_record_dropped_while_its_place_is_asked_for_stays_dropped(self):
         """Another tab of this browser drops the record ([버리기]) while this one asks where its box lies. The refusal
         that comes back does not put the record there again as a held pin."""
@@ -470,6 +479,30 @@ class QueuedPinsScreen(BrowserBase):
         page.wait_for_function("!OFF.flushing")
         settle(page)
         self.assertEqual(page.evaluate(QUEUE), [])
+
+    def test_a_kept_pin_offers_its_undo_on_the_status_line(self):
+        """Right after a pin is kept the status line's list holds its [되돌리기], behind the count of kept pins, and a
+        press takes the record back out of the queue."""
+        page = self.view()
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()")
+        self.assertTrue(self.keep(page, "되돌릴 핀"))
+        page.click("[data-act=status-more]:visible")
+        page.click("#status-list [data-act=notice-act]", timeout=8000)
+        page.wait_for_function("OFF.n===0")
+        self.assertEqual(page.evaluate(QUEUE), [])
+
+    def test_the_undo_of_a_kept_pin_that_was_sent_says_it_was_not_undone(self):
+        """The connection was back, so the kept pin went out at once and is on the server when [되돌리기] is pressed. The
+        line says the pin was not taken back instead of closing as if it had been."""
+        page = self.view()
+        self.assertTrue(self.keep(page, "이미 보낸 핀"))
+        page.wait_for_function("OFF.n===0&&!OFF.flushing")
+        settle(page)
+        page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
+        page.wait_for_function("!LINE.some(n=>n.undo)")
+        self.assertIn("이미 보낸 핀이라 되돌리지 못했습니다", page.evaluate("LINE.map(n=>n.title).join('|')"))
+        self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["이미 보낸 핀"])
 
     def test_redo_undo_takes_the_note_back_out(self):
         page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "되돌릴 메모"}])

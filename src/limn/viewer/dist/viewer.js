@@ -43458,6 +43458,22 @@ async function offMark(rec) {
 function offPut(rec) {
   return offQueue('readwrite', (store) => store.put(rec));
 }
+/** Take a record back out of the queue unless its write was tried: its pin is then on the server or may be. Looked up
+ * and dropped in one transaction, so it is never dropped while its write goes out. Answers whether it was taken back. */
+async function offTakeBack(id) {
+  let taken = false;
+  await offQueue('readwrite', (store) => {
+    const request = store.openCursor(id);
+    request.addEventListener('success', () => {
+      const record = request.result?.value;
+      if (!request.result || !isRecord(record) || record.sent) return;
+      taken = true;
+      request.result.delete();
+    });
+    return request;
+  });
+  return taken;
+}
 // Drops a record from the queue.
 function offDel(id) {
   return offQueue('readwrite', (store) => store.delete(id));
@@ -44615,19 +44631,24 @@ async function offlineQueueSave(
     return false;
   }
   await offlineSync();
-  undoNote(
-    NOTICE_PLACE.LINE,
+  lineNote(
     translateTemplate('쌓아 둠 · 오프라인 핀 {n}개 — 연결되면 반영합니다', { n: OFF.n }),
+    NOTICE_KIND.OK,
     {
       label: '되돌리기',
+      tip: TIP_TEXT.undo,
       wait: true,
       fn: async () => {
-        await offDel(id);
+        const taken = await offTakeBack(id);
         await offlineSync();
-        return true;
+        if (!taken)
+          lineNote('이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요', NOTICE_KIND.WARN, null, {
+            life: NOTICE_LIFE.CLICK,
+          });
+        return taken;
       },
     },
-    { literal: true },
+    { literal: true, undo: true, life: NOTICE_LIFE.TIMER },
   );
   // A selection picked while cut off is kept even once the connection is back (it still has no lines). Then there is
   // nothing to wait for: it goes out now, rather than sitting in the queue until the next reconnect or reload.
