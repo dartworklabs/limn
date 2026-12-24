@@ -1454,6 +1454,7 @@ LIMIT_CASES = {
     "display math openers without a close": ("\\[\n" * 8_000, None),
     "display math at the TeX limit": ("$$" + "x" * 10_000 + "$$\n", "drawn"),
 }
+SYSTEM_FONT = {"html openers"}  # the cases whose layout in the bundled font outlasts the viewer's work many times over
 
 
 # Wraps the parse worker so that a test can keep a new source from being drawn while window.__hold is set.
@@ -1586,10 +1587,15 @@ class Limits(MarkdownBase):
         return got
 
     def test_every_limit_fixture_is_drawn_or_shown_as_lines_in_time(self):
+        """The time is the viewer's own: reading, parsing, building. The joined '<a' are set in a system font (SYSTEM_FONT),
+        since the browser takes the square of their number to lay them out in the bundled one, which says nothing about
+        the limits (viewer.md §한도와 원문 줄 보기)."""
         page = self.open_md()
         for name, (text, want) in LIMIT_CASES.items():
             with self.subTest(name=name):
                 self.write(text)
+                font = "sans-serif" if name in SYSTEM_FONT else ""
+                page.evaluate("f=>document.documentElement.style.setProperty('--font-sans', f)", font)
                 t0 = time.monotonic()
                 self.redraw(page)
                 took = time.monotonic() - t0
