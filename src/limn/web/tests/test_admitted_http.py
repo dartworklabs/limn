@@ -435,9 +435,12 @@ def test_a_refusal_reaches_a_client_still_sending_its_body(http_app, chunked, st
     assert not run.errors
 
 
-def test_a_refused_body_that_never_ends_is_given_up(http_app, monkeypatch):
-    """After refusing a body it does not read, the server waits for the client no longer than the socket's time limit,
-    even while bytes keep coming, and then the connection's capacity comes back."""
+@pytest.mark.parametrize("silent", [False, True], ids=["keeps sending", "goes silent"])
+def test_a_refused_body_that_never_ends_is_given_up(http_app, monkeypatch, silent):
+    """After refusing a body it does not read, the server waits for the client no longer than the socket's time limit -
+    30 seconds, as the Handbook states it - whether bytes keep coming or none do, and then the connection's capacity
+    comes back."""
+    assert composition.Handler.timeout == 30
 
     class ShortPatience(composition.Handler):
         """The server's transport with a one-second limit."""
@@ -451,11 +454,27 @@ def test_a_refused_body_that_never_ends_is_given_up(http_app, monkeypatch):
     with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
         head = req("POST", "/api/pin", headers={**ALICE, "Content-Length": "9" * 20})
         assert response(client, head)[2]["reason"] == "body_too_large"
-        deadline = time.monotonic() + CLIENT_SECONDS
-        with pytest.raises(ConnectionError):
-            while time.monotonic() < deadline:
-                client.sendall(b"x")
-                time.sleep(0.05)
+        if not silent:
+            deadline = time.monotonic() + CLIENT_SECONDS
+            with pytest.raises(ConnectionError):
+                while time.monotonic() < deadline:
+                    client.sendall(b"x")
+                    time.sleep(0.05)
+        assert recovered_request(address)[0] == 200
+    assert not run.errors
+
+
+@pytest.mark.parametrize("body", [b"", b"{"], ids=["no body", "body read"])
+def test_a_refused_request_that_was_read_whole_frees_its_connection_at_once(http_app, body):
+    """Nothing of such a request is left to discard, so the server closes the connection with the refusal: a client that
+    keeps its end open takes no capacity."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        path = "/api/pin" if body else "/api/none"
+        refused = response(client, req("POST", path, body, {**ALICE, "Content-Type": "application/json"}))
+        assert refused[2]["reason"] == ("bad_json" if body else "not_found")
         assert recovered_request(address)[0] == 200
     assert not run.errors
 
