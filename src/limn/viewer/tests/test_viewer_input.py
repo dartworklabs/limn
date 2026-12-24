@@ -1598,6 +1598,23 @@ class FoldOverlay(ViewerBase):
         page.wait_for_function("!SIDE_OPEN")
         self.assertEqual(page.evaluate("window.__pinViewerBoot"), boot)
 
+    def test_back_gesture_closes_the_panel_that_replaced_the_outline(self):
+        """Without CloseWatcher: [핀 N] pressed over the open outline closes it and opens the panel at once, so one
+        layer's history entry goes as the next one's comes. Back closes the panel and Limn stays; with nothing open the
+        entry is gone, so no press of back is spent on it."""
+        page = self.view(FOLD, init=NO_CLOSE_WATCHER)
+        boot = page.evaluate("window.__pinViewerBoot")
+        cdp = self.cdp(page)
+        self.tap(cdp, *self.center(page, "#nav-toc-toggle"))
+        page.wait_for_function("OUTLINE_MID_OPEN&&!!(history.state&&history.state.limnLayer)")
+        settle(page)
+        self.open_panel(page, cdp)
+        self.assertFalse(page.evaluate("OUTLINE_MID_OPEN"))
+        page.wait_for_function("!BACK_SKIP")
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN")
+        self.assertEqual(page.evaluate("[window.__pinViewerBoot,!!history.state,BACK]"), [boot, False, None])
+
     def test_side_by_side_panel_has_no_swipe(self):
         """901-1099px: the panel sits beside the document, so only the handle changes it."""
         page = self.view(SIDE_BY_SIDE)

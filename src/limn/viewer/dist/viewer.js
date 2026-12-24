@@ -4382,7 +4382,9 @@ function syncBackLayer(closeTopLayer) {
   if (want && !BACK) armBack(closeTopLayer);
   else if (!want && BACK) disarmBack();
 }
-// Stands one CloseWatcher for the open layer, or pushes one history entry (same URL) where CloseWatcher is missing.
+// Stands one CloseWatcher for the open layer, or pushes one history entry (same URL) where CloseWatcher is missing. While
+// the last layer's entry is still on its way out (BACK_SKIP: a panel that takes the outline's place) a new one would go
+// with it, and the next back would leave Limn, so it is pushed once that one has gone (watchBackLayer).
 function armBack(closeTopLayer) {
   if (window.CloseWatcher) {
     try {
@@ -4397,10 +4399,15 @@ function armBack(closeTopLayer) {
       return;
     } catch (error) {}
   }
-  window.history.pushState({ limnLayer: 1 }, '', window.location.href);
   BACK = { kind: 'history' };
+  if (!BACK_SKIP) pushLayerEntry();
 }
-// Removes the layer without closing anything: destroys the watcher, or pops our entry (that popstate is skipped).
+// The history entry that stands for the open layer: the same URL, marked as ours.
+function pushLayerEntry() {
+  window.history.pushState({ limnLayer: 1 }, '', window.location.href);
+}
+// Removes the layer without closing anything: destroys the watcher, or pops our entry (that popstate is skipped). A
+// layer still waiting for the last one's entry to go has none of its own to pop.
 function disarmBack() {
   const layer = BACK;
   BACK = null;
@@ -4409,6 +4416,7 @@ function disarmBack() {
     if (layer.w) layer.w.destroy();
     return;
   }
+  if (BACK_SKIP) return;
   const state = window.history.state;
   if (isRecord(state) && state.limnLayer) {
     BACK_SKIP = true;
@@ -4428,6 +4436,7 @@ function watchBackLayer(closeTopLayer, setHash) {
     if (DOC) setHash(DOC); // the entry below may carry an older #doc= - the document on screen stays
     if (BACK_SKIP) {
       BACK_SKIP = false;
+      if (BACK && BACK.kind === 'history') pushLayerEntry();
       return;
     }
     BACK = null;
