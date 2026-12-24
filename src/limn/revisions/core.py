@@ -18,6 +18,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias, final
 
@@ -84,6 +85,7 @@ REVISION_PAGE_MAX = 50  # rows of one page of GET /api/revisions?limit=
 RANGE_FILES_MAX = 2 * 1024 * 1024  # bytes of `git diff --numstat -z` read for a range's file list
 MERGE_SUBJECTS_MAX = 4 * 1024 * 1024  # bytes of `git log` read for the subjects of the newest merges
 FOLDER_FILES_MAX = 2 * 1024 * 1024  # bytes of `git ls-tree` read for one side of a comparison, as for its snapshot
+STATE_FOLDER_FILES_MAX = 16 * 1024 * 1024  # bytes of file names read for the names of a committed state folder
 READABLE_FILES_MAX = 16 * 1024 * 1024  # bytes of object ids read for the folders of a whole history window
 # What a TeX build reads only when something names it: finished PDFs and pictures. A build root past the limits has those no
 # other file names stand as blank files (execution.revision_snapshot) - a manuscript folder that keeps its past comparison
@@ -578,17 +580,46 @@ def state_folders(D: RevisionDoc, repo: Path) -> StateNames:
     return StateNames(names, found.any_case) if names else NO_STATE_NAMES
 
 
-def state_excludes(folders: StateNames) -> list[str]:
-    """The exclude pathspecs that leave the state folder (state_folders) and every file in it out of a history, each name
-    composed and decomposed. git matches only ASCII letters in any case, so a name with others is given in lower and
-    upper case too. A character past ASCII is escaped, or git on macOS would compose the decomposed name. Pure."""
-    found: list[str] = []
-    for name in folders.names:
-        cased = (name, name.lower(), name.upper()) if folders.any_case and not name.isascii() else (name,)
-        found += [unicodedata.normalize(form, one) for one in cased for form in ("NFC", "NFD")]
-    magic = "exclude,glob,icase" if folders.any_case else "exclude,glob"
-    literal = [re.sub(r"([^\x00-\x7f])", r"\\\1", glob_literal(name)) for name in dict.fromkeys(found)]
-    return [":(%s)%s" % (magic, name + below) for name in literal for below in ("", "/**")]
+def state_excludes(repo: Path, folders: StateNames) -> list[str]:
+    """The exclude pathspecs that leave the state folder (state_folders) and every file in it out of a history of repo:
+    the folder's names here, and each name a commit of HEAD's history holds it under, as folders tells it, spelled as
+    that commit does (_committed_names). When git does not list those, every name that may be one (_like_name).
+    Nothing is asked of git for a state folder elsewhere."""
+    if not folders.names:
+        return []
+    rc, out, _ = git(["rev-parse", "--verify", "-q", "HEAD"], repo)
+    committed = _committed_names(repo, out.strip(), folders) if rc == 0 else None
+    if committed is None:
+        _committed_names.cache_clear()  # a git that failed once is asked again
+        return [":(%s)%s" % (magic, like) for magic, like in _like_name(folders, "exclude,glob")]
+    # A character past ASCII is escaped, or git on macOS would compose what a commit spells decomposed.
+    names = dict.fromkeys((*folders.names, *committed))
+    literal = [re.sub(r"([^\x00-\x7f])", r"\\\1", glob_literal(name)) for name in names]
+    return [":(exclude,glob)" + name + below for name in literal for below in ("", "/**")]
+
+
+@lru_cache(maxsize=8)
+def _committed_names(repo: Path, head: str, folders: StateNames) -> tuple[str, ...] | None:
+    """The names under which the commits of head's history hold the state folder (StateNames.folder_of), each once; None
+    when git fails or passes a bound. Every commit is read, those of merged lines too, against each parent. A history
+    is read once per HEAD."""
+    cmd = ["log", "--full-history", "--diff-merges=separate", "--root", "--no-renames", "--no-show-signature"]
+    cmd += ["--format=", "--name-only", "-z", head, "--"]
+    cmd += [":(%s)%s" % (magic, like) for magic, like in _like_name(folders, "glob")]
+    listed = _read_git(cmd, repo, GIT_TIMEOUT, STATE_FOLDER_FILES_MAX)
+    if listed is None:
+        return None
+    found = (folders.folder_of(name.decode("utf-8", "surrogateescape")) for name in set(listed.split(b"\0")))
+    return tuple(sorted({name for name in found if name is not None}))
+
+
+def _like_name(folders: StateNames, magic: str) -> list[tuple[str, str]]:
+    """Pathspecs, as (magic words, pattern), that match every spelling of the state folder's names, and other names too:
+    anything stands for the characters past ASCII, whose composition and letter case git does not compare. Pure."""
+    if folders.any_case:
+        magic += ",icase"
+    likes = [re.sub(r"[^\x00-\x7f]+", "*", glob_literal(unicodedata.normalize("NFC", n))) for n in folders.names]
+    return [(magic, like + below) for like in dict.fromkeys(likes) for below in ("", "/**")]
 
 
 def repo_files(repo: Path, files: Sequence[Path]) -> list[str]:
@@ -663,7 +694,7 @@ def revision_scope(
     # Nothing under a dot-named part is the manuscript (limn.platform.files.tree_part; the build copy skips dot folders,
     # limn.builds.artifacts._excluded_dir), so a committed .private/notes.tex or .old.bib is no document's history.
     # Neither is a committed state folder: it is no part of the tree or of the build copy.
-    return repo, paths + dot_excludes(prefix) + state_excludes(state_folders(D, repo))
+    return repo, paths + dot_excludes(prefix) + state_excludes(repo, state_folders(D, repo))
 
 
 def _files_scope(D: RevisionDoc, files: Sequence[Path]) -> tuple[Path, list[str]] | TooManyFiles | None:
@@ -690,7 +721,7 @@ def _files_scope(D: RevisionDoc, files: Sequence[Path]) -> tuple[Path, list[str]
         return None
     if len(rels) > HISTORY_PATHS_MAX:
         return TooManyFiles()
-    left_out = dot_excludes("" if prefix == "." else prefix + "/") + state_excludes(state_folders(D, repo))
+    left_out = dot_excludes("" if prefix == "." else prefix + "/") + state_excludes(repo, state_folders(D, repo))
     return repo, files_pathspec(rels) + left_out
 
 
@@ -963,7 +994,9 @@ def _read_folder_in_history(
     cmd = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--full-history", "--sparse"]
     cmd += [*commits, head, "--"]
     cmd += [":(literal)" + source] if prefix else []
-    readable = _read_git(cmd + dot_excludes(prefix) + state_excludes(left_out), repo, GIT_TIMEOUT, READABLE_FILES_MAX)
+    readable = _read_git(
+        cmd + dot_excludes(prefix) + state_excludes(repo, left_out), repo, GIT_TIMEOUT, READABLE_FILES_MAX
+    )
     if readable is None:
         return None
     return merge if shown.issubset(readable.split()) else ""
@@ -980,7 +1013,7 @@ def _folder_files(repo: Path, source: str, commit: str, left_out: StateNames) ->
     found: set[bytes] = set()
     for row in tree.split(b"\0"):
         meta, _, name = row.partition(b"\t")
-        named = name.decode("utf-8", "replace")
+        named = name.decode("utf-8", "surrogateescape")
         path = named[len(prefix) :]
         if (
             path

@@ -307,8 +307,17 @@ class StateNames:
 
     def hold(self, name: str) -> bool:
         """Is the POSIX path name - relative to the same folder - one of the names or below one? Pure."""
-        asked = self._compared(name)
-        return any(asked == held or asked.startswith(held + "/") for held in map(self._compared, self.names))
+        return self.folder_of(name) is not None
+
+    def folder_of(self, name: str) -> str | None:
+        """The part of the POSIX path name that is the state folder, as name spells it; None when name is not in the
+        folder. Pure."""
+        parts = name.split("/")
+        for held in self.names:
+            lead = "/".join(parts[: held.count("/") + 1])
+            if self._compared(lead) == self._compared(held):
+                return lead
+        return None
 
     def _compared(self, name: str) -> str:
         """name in the form two names are compared in."""
@@ -332,11 +341,13 @@ def state_names(base: Path, state: Path) -> StateNames:
 
 
 def _opens_in_any_case(base: Path, name: str) -> bool:
-    """Whether the folder at name below base also opens with the letter case of the name turned round. True as well when
-    the system does not tell or nothing stands there: a name too many is left out rather than one too few."""
+    """Whether the folder at name below base also opens with the letter case of the name turned round: of its ASCII
+    letters, which every disk pairs alike, or of the others when it has none. True as well when the system does not tell
+    or nothing stands there: a name too many is left out rather than one too few."""
+    turned = re.sub("[A-Za-z]+", lambda letters: letters[0].swapcase(), name)
     try:
         stands = _standing_at(base / name)
-        return stands is None or _standing_at(base / name.swapcase()) == stands
+        return stands is None or _standing_at(base / (turned if turned != name else name.swapcase())) == stands
     except OSError:
         return True
 

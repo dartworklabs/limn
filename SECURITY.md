@@ -85,8 +85,9 @@ What the server does defend against:
   so do the change list, the source diff and both sides of a comparison PDF when its files were committed under a name
   the folder has now (files committed before it was moved to another name are not told); a figure map may not name a PDF
   in it. The server prints one warning at startup; keep such a folder out of git and file sync.
-  Only the folder itself is told: do not mount a single folder or file of it into the manuscript. A state folder
-  that would hold a served document's main file (the manuscript folder itself, say) refuses to start.
+  Only the folder itself is told: do not mount a single folder or file of it into the manuscript, and do not give
+  `--state-dir` a mount of a folder that lies in the manuscript (the routes refuse it, the build copy does not). A state
+  folder that would hold a served document's main file (the manuscript folder itself, say) refuses to start.
 - Roles, identity providers and how a principal was identified are closed types in the code, so a mistyped comparison
   fails the type check; a `people.json` role Limn does not know is a `viewer`.
 - An unusable `people.json` fails closed. If it exists but cannot be read or is not a Limn people file (truncated,
