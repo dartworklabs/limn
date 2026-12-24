@@ -712,10 +712,10 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
             if cleanup_errors:
                 if serving_error is None:
                     for error in cleanup_errors[1:]:
-                        print(f"warning: server cleanup failed: {error}", file=sys.stderr)
+                        print(f"warning: server cleanup failed: {str(error) or type(error).__name__}", file=sys.stderr)
                     raise cleanup_errors[0]
                 for error in cleanup_errors:
-                    print(f"warning: server cleanup failed: {error}", file=sys.stderr)
+                    print(f"warning: server cleanup failed: {str(error) or type(error).__name__}", file=sys.stderr)
         finally:
             if isinstance(serving_error, FatalConnectionStart):
                 raise serving_error from serving_error.original

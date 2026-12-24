@@ -5,18 +5,21 @@ Each test starts the real composition (server.start) on a folder of its own and 
 Run: uv run pytest -q src/limn/runtime/tests/test_interrupted_run.py
 """
 
+import argparse
 import contextlib
 import io
 import json
+import os
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from limn import server as composition
 from limn.platform.files import store_lock
-from limn.runtime.startup import StartupRefused
+from limn.runtime.startup import StartupRefused, drop_unfinished_writes
 
 
 @pytest.fixture
@@ -108,3 +111,45 @@ def test_a_leftover_that_cannot_be_removed_is_a_warning(state, monkeypatch):
             pass
     assert "warning: could not remove" in output.getvalue()
     assert "Operation not permitted" in output.getvalue()
+
+
+def test_a_leftover_that_cannot_be_removed_keeps_no_other_one(state, capsys):
+    """A folder of another account's files and a document folder that cannot be listed are each named in a warning, and
+    what else a killed run left is gone all the same: a login must not stay because of a file beside it."""
+    stuck, closed = state / ".maintenance-ab12_xyz", state / "docs" / "closed"
+    for folder in (stuck, closed):
+        folder.mkdir()
+        (folder / ".pins.md.tmp771.1").write_text("half", encoding="utf-8")
+    left = [state / f".people.json.tmp771.{number}" for number in range(6)]
+    left.append(state / "docs" / "body" / ".pages.cur.tmp771.7")
+    for path in left:
+        path.write_text("alice@example.com", encoding="utf-8")
+    stuck.chmod(0o500)
+    closed.chmod(0)
+    try:
+        if os.access(closed, os.R_OK):
+            pytest.skip("this account may read and write every folder")
+        drop_unfinished_writes(state, [closed, state, state / "docs" / "body"])
+    finally:
+        stuck.chmod(0o700)
+        closed.chmod(0o700)
+    assert [path.name for path in left if path.exists()] == []
+    said = capsys.readouterr().err
+    assert "removed 7 unfinished write(s)" in said
+    assert [name for name in (str(stuck), str(closed)) if name not in said] == []
+    assert said.count("warning: could not remove") == 2
+
+
+def test_ctrl_c_again_while_the_server_ends_is_named_in_the_warning(monkeypatch, capsys):
+    """An interruption says nothing of its own, so the warning that the ending was cut short names what cut it."""
+
+    def interrupted(*_args):
+        """What Ctrl+C raises in the main thread."""
+        raise KeyboardInterrupt
+
+    server = SimpleNamespace(readiness=None, server_port=1, serve_forever=interrupted, server_close=lambda: None)
+    run = SimpleNamespace(server=server, runtime=SimpleNamespace(stop=interrupted))
+    monkeypatch.setattr(composition, "start", lambda _args: run)
+    with pytest.raises(KeyboardInterrupt):
+        composition.serve(argparse.Namespace(), lambda _port: None)
+    assert capsys.readouterr().err == "warning: server cleanup failed: KeyboardInterrupt\n"

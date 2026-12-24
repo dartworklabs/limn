@@ -366,21 +366,36 @@ def drop_unfinished_writes(state: Path, folders: Sequence[Path]) -> None:
     The caller holds the state folder (.serve.lock) and has started no thread, so the only other writers are
     `limn member` and `limn token`. They write under the people and tokens locks: what was listed before both locks
     are held and is still there after is nobody's. Nothing to remove takes no lock. Says on stderr how many it
-    removed; what cannot be listed, locked or removed is a warning there, never a refused start."""
-    try:
-        left = [path for folder in dict.fromkeys(folders) for path in unfinished_writes(folder)]
-        if not left:
-            return
-        with store_lock(state, "people"), store_lock(state, "tokens"):
-            for path in left:
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink(missing_ok=True)
-    except OSError as error:
+    removed; what cannot be listed, locked or removed is a warning there, never a refused start, and keeps nothing else
+    from being removed."""
+    left: list[Path] = []
+    failed: list[OSError] = []
+    for folder in dict.fromkeys(folders):
+        try:
+            left += unfinished_writes(folder)
+        except OSError as error:
+            failed.append(error)
+    removed = 0
+    if left:
+        try:
+            with store_lock(state, "people"), store_lock(state, "tokens"):
+                for path in left:
+                    try:
+                        if path.is_dir():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink()
+                        removed += 1
+                    except FileNotFoundError:
+                        pass  # the command that wrote it has put it in place
+                    except OSError as error:
+                        failed.append(error)
+        except OSError as error:
+            failed.append(error)
+    if removed:
+        print("state: removed %d unfinished write(s) of a killed run from %s" % (removed, state), file=sys.stderr)
+    for error in failed:
         print("warning: could not remove what a killed run left in %s: %s" % (state, error), file=sys.stderr)
-        return
-    print("state: removed %d unfinished write(s) of a killed run from %s" % (len(left), state), file=sys.stderr)
 
 
 def tighten_state_perms(people_file: Path) -> None:
