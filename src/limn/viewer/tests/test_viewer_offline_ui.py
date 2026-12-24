@@ -504,6 +504,22 @@ class QueuedPinsScreen(BrowserBase):
         self.assertIn("이미 보낸 핀이라 되돌리지 못했습니다", page.evaluate("LINE.map(n=>n.title).join('|')"))
         self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["이미 보낸 핀"])
 
+    def test_a_pin_kept_while_the_queue_is_being_sent_goes_out_too(self):
+        """A second pin is kept while the first is on its way. Both are written now; the second does not wait for the
+        next time the connection is lost and found."""
+        page = self.view()
+        asked = []
+        page.route("**/api/pick", lambda route: asked.append(route))
+        self.assertTrue(self.keep(page, "첫째"))
+        until(page, lambda: page.evaluate("OFF.flushing") and asked)
+        self.assertTrue(self.keep(page, "둘째", 0.4))
+        page.unroute("**/api/pick")
+        asked[0].fallback()
+        page.wait_for_function("OFF.n===0&&!OFF.flushing")
+        self.assertEqual(
+            page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note).sort()}"), ["둘째", "첫째"]
+        )
+
     def test_redo_undo_takes_the_note_back_out(self):
         page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "되돌릴 메모"}])
         page.click("#queue-rows [data-q=redo]")

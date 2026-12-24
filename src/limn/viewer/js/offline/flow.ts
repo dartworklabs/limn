@@ -77,12 +77,14 @@ const OFF_READS: ApiEndpoint[] = [
 // before which none is tried again; failSaid - that failure was said this visit. holder: the server said it counts a
 // build's hold per holder (meta's hold_holder); me: this browser's name among those holders, once read or made
 // (offHolderId).
-// n, held: the records queued and those of them that lost their place; flushing: a send of the queue is running;
+// n, held: the records queued and those of them that lost their place; flushing: a send of the queue is running; late: a
+// pin was kept since that send read the queue;
 // prep: [오프라인으로 받기] is running; saidStale: the stored reads' age was said this visit; db: the opened store.
 interface OfflineState {
   n: number;
   held: number;
   flushing: boolean;
+  late: boolean;
   prep: boolean;
   saidStale: boolean;
   boot: boolean;
@@ -104,6 +106,7 @@ const OFF: OfflineState = {
   n: 0,
   held: 0,
   flushing: false,
+  late: false,
   prep: false,
   saidStale: false,
   boot: true,
@@ -1614,8 +1617,10 @@ async function offlineQueueSave(
     { literal: true, undo: true, life: NOTICE_LIFE.TIMER },
   );
   // A selection picked while cut off is kept even once the connection is back (it still has no lines). Then there is
-  // nothing to wait for: it goes out now, rather than sitting in the queue until the next reconnect or reload.
-  if (!offlineNow()) void offlineFlush();
+  // nothing to wait for: it goes out now, rather than sitting in the queue until the next reconnect or reload - or
+  // after the send that is running, which read the queue before this pin was in it.
+  if (OFF.flushing) OFF.late = true;
+  else if (!offlineNow()) void offlineFlush();
   return true;
 }
 
@@ -1807,6 +1812,7 @@ async function offlineFlush() {
   // writes.
   if (OFF.flushing || offlineNow() || viewerBlocked()) return;
   OFF.flushing = true;
+  OFF.late = false;
   const all = await offAll();
   if (!all.length) {
     OFF.flushing = false;
@@ -2060,6 +2066,8 @@ async function offlineFlush() {
       },
       { literal: true },
     );
+  // The pins kept while this one ran.
+  if (OFF.late) void offlineFlush();
 }
 
 // Boot: the worker is registered, the queue is counted, and a queue waiting on a live connection is sent right away.
