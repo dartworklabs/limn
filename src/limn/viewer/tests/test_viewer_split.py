@@ -1167,6 +1167,27 @@ class Address(SplitBase):
         self.wait_drawn(page)
         self.assertEqual(self.state(page)["hash"], "#doc=rv&side=tx")
 
+    def test_a_step_back_to_an_entry_without_the_side_names_it_again(self):
+        """The entry under a followed link was written before the pane opened. Back on it, with its document on screen
+        already, the address names the pane's document too, so a reload or a copied link opens both."""
+        self.note.write_text("[코드](check.py)\n\n" + NOTE, encoding="utf-8")
+        page = self.view("#doc=nt")
+        page.click("#left [data-act=md-doc]")
+        page.wait_for_function("DOC==='tx'")
+        self.open_split(page, "rv")
+        page.click("#doc-links [data-doc='nt']")
+        page.wait_for_function("DOC==='nt'")
+        settle(page)
+        page.go_back()
+        page.wait_for_function("location.hash==='#doc=nt&side=rv'", timeout=5000)
+        self.assertEqual(self.state(page)["doc"], "rv")
+
+    def test_an_unknown_side_typed_in_the_address_gives_way_to_the_one_shown(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        page.evaluate("location.hash = '#doc=ms&side=zz'")
+        page.wait_for_function("location.hash==='#doc=ms&side=nt'", timeout=5000)
+
     def test_a_menu_closing_by_history_keeps_the_side(self):
         page = self.view(device=PHONE, init=NO_CLOSE_WATCHER)
         page.click("#btn-settings")

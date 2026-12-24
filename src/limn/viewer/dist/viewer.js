@@ -7415,6 +7415,11 @@ function setHash(doc) {
     side = shown === undefined ? hashSide() : shown;
   writeHash(docHash(doc, side && docInfo(side) ? side : null));
 }
+/** Whether the address names documents and nothing else. A pin link (pins/flow-notification.ts) names a pin too, which
+ * its reader has yet to take. */
+function hashNamesDocsOnly() {
+  return window.location.hash === docHash(hashDoc(), hashSide());
+}
 // Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.
 function setSideHash(side) {
   writeHash(docHash(DOC, side));
@@ -11816,11 +11821,13 @@ window.addEventListener('popstate', () => {
 window.addEventListener('hashchange', followHash);
 // Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
 // side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
-// with the side document the pane shows.
+// with the side document the pane shows. With its document on screen already no switch writes it, and an entry from
+// before the pane opened, or a side document that is none of the instance's, would leave the address without the one shown.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc === DOC && hashNamesDocsOnly()) setHash(DOC);
+  else if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.

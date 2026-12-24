@@ -45,6 +45,11 @@ function setHash(doc: string | null) {
     side = shown === undefined ? hashSide() : shown;
   writeHash(docHash(doc, side && docInfo(side) ? side : null));
 }
+/** Whether the address names documents and nothing else. A pin link (pins/flow-notification.ts) names a pin too, which
+ * its reader has yet to take. */
+function hashNamesDocsOnly() {
+  return window.location.hash === docHash(hashDoc(), hashSide());
+}
 // Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.
 function setSideHash(side: string | null) {
   writeHash(docHash(DOC, side));
@@ -792,6 +797,7 @@ export {
   drawTabHints,
   docHash,
   hashDoc,
+  hashNamesDocsOnly,
   hashSide,
   initialDoc,
   loadDocs,
