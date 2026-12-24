@@ -540,6 +540,39 @@ class ManuscriptRevisions(Base):
         head = self.commit_files({"main.tex": tex, "fig1.pdf": b"used"})
         self.assertEqual(self.snapshot_files(head), {"fig1.pdf": 4, "main.tex": len(tex)})
 
+    def test_a_snapshot_of_many_files_starts_few_git_processes(self):
+        """A process for each file made a folder of hundreds of figures cost seconds a side, and its 60 seconds on a busy
+        machine. Files are read many at a time and each still gets its own bytes: an empty one, two alike, one without a
+        final newline, a binary one, and one past what a single read takes, whose neighbours are read apart from it."""
+        files = {"part%02d.tex" % n: b"part %d\n" % n for n in range(40)}
+        files |= {
+            "empty.tex": b"",
+            "copy.tex": files["part07.tex"],
+            "open.tex": b"no newline",
+            "a.bin": bytes(range(256)),
+        }
+        files |= {"main.tex": b"text\n", "big.dat": b"\0big" * 1024}
+        head = self.commit_files(files)
+        dest = self.repo / "snapshot"
+        with (
+            mock.patch.object(revision_execution, "SNAPSHOT_READ_MAX", 4096),
+            mock.patch.object(revisions, "git_exec", wraps=revisions.git_exec) as asked,
+        ):
+            self.assertIsNone(revision_execution.revision_snapshot(revision_spec(self.latest), head, dest))
+        self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()}, files)
+        self.assertLessEqual(asked.call_count, 5)  # the list of files, and the files in at most four reads
+
+    def test_a_snapshot_refuses_a_file_git_cannot_read_whole(self):
+        """An object whose stored file is cut short (a full disk) is a step failure, not a short or a shifted snapshot."""
+        damaged = os.urandom(8192)
+        head = self.commit_files({"main.tex": b"text\n", "damaged.png": damaged, "other.tex": b"other\n"})
+        oid = self.git("rev-parse", head + ":ms/damaged.png").strip()
+        stored = self.repo / ".git" / "objects" / oid[:2] / oid[2:]
+        kept = stored.read_bytes()[:4096]
+        stored.unlink()
+        stored.write_bytes(kept)
+        self.assertEqual(self.snapshot_files(head), revisions.StepFailed("snapshot_blob"))
+
     def test_a_build_root_stays_refused_where_the_named_files_are_past_the_limits(self):
         """What the build reads is not left out: named files over the limit refuse the snapshot, as does a source over it."""
         head = self.commit_files({"main.tex": rb"\includegraphics{big}", "big.pdf": b"x" * 4096})

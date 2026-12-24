@@ -27,6 +27,7 @@ from limn.revisions.core import (
 from limn.revisions.macros import PREAMBLE_MAX, text_macros
 from limn.revisions.scope import ScopeRefusal, ScopeUnwritable, UnsafePath, plan_scope_writes
 
+SNAPSHOT_READ_MAX = 16 * 1024 * 1024  # bytes of files one git process reads for a snapshot; a larger file is read alone
 TEXT_COMMANDS_FILE = "textcmd.txt"  # in a job's work folder, beside the old/ and new/ snapshots
 # A word of a source file that can be a file's name: \includegraphics[width=2cm]{images/fig1.pdf} has images and fig1.pdf.
 NAME_EDGES = rb"\s{}\[\]()<>,;:=%\"'`|\\/"
@@ -153,25 +154,52 @@ def scope_sources(spec: RevisionSpec) -> list[bytes]:
     return [w.data for w in writes if w.data is not None] if isinstance(writes, list) else []
 
 
-def write_tree_file(spec: RevisionSpec, entry: TreeFile, dest: Path, deadline: float) -> bytes | StepFailed:
-    """Writes one file of a snapshot under dest from git objects, within deadline: its bytes, or the step failure."""
-    if time.monotonic() >= deadline:
-        return StepFailed("snapshot_timeout")
-    ran = core.git_exec(
-        ["cat-file", "blob", entry.oid],
-        spec.repo,
-        min(15, max(0.01, deadline - time.monotonic())),
-        entry.size + 4096,
-    )
-    if isinstance(ran, StepFailed):
-        return ran
-    rc, data, _ = ran
-    if rc != 0 or len(data) != entry.size:
-        return StepFailed("snapshot_blob")
-    target = dest / entry.path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
-    return data
+def read_groups(entries: list[TreeFile]) -> Iterator[list[TreeFile]]:
+    """entries in their order, in groups of at most SNAPSHOT_READ_MAX bytes; a file past that is a group of its own."""
+    group: list[TreeFile] = []
+    size = 0
+    for entry in entries:
+        if group and size + entry.size > SNAPSHOT_READ_MAX:
+            yield group
+            group, size = [], 0
+        group.append(entry)
+        size += entry.size
+    if group:
+        yield group
+
+
+def write_tree_files(
+    spec: RevisionSpec, entries: list[TreeFile], dest: Path, deadline: float
+) -> Iterator[bytes | StepFailed]:
+    """Writes files of a snapshot under dest from git objects, within deadline, and yields the bytes of each in turn, or
+    the step failure, which is the last thing it yields. One git process reads a group of files: `git show` of blobs
+    prints them one after another as they are, and each one's size is known."""
+    for group in read_groups(entries):
+        if time.monotonic() >= deadline:
+            yield StepFailed("snapshot_timeout")
+            return
+        size = sum(entry.size for entry in group)
+        ran = core.git_exec(
+            ["show", "--no-textconv", *(entry.oid for entry in group)],
+            spec.repo,
+            max(0.01, deadline - time.monotonic()),
+            size + 4096,
+        )
+        if isinstance(ran, StepFailed):
+            yield StepFailed("snapshot_timeout") if ran.kind == "timeout" else ran
+            return
+        rc, data, _ = ran
+        if rc != 0 or len(data) != size:
+            yield StepFailed("snapshot_blob")
+            return
+        start = 0
+        for entry in group:
+            own = data[start : start + entry.size]
+            start += entry.size
+            target = dest / entry.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(own)
+            yield own
 
 
 def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterable[bytes] = ()) -> None | StepFailed:
@@ -222,8 +250,7 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
     found: set[bytes] = set()
     dest.mkdir(parents=True)
     deadline = time.monotonic() + 60
-    for entry in entries:
-        data = write_tree_file(spec, entry, dest, deadline)
+    for data in write_tree_files(spec, entries, dest, deadline):
         if isinstance(data, StepFailed):
             return data
         names = names_found(data, wanted, deadline) if held else found
@@ -242,8 +269,7 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
     ]
     if snapshot_over_limits(entries + needed):
         return StepFailed("snapshot_size")
-    for entry in needed:
-        data = write_tree_file(spec, entry, dest, deadline)
+    for data in write_tree_files(spec, needed, dest, deadline):
         if isinstance(data, StepFailed):
             return data
     for entry in held:
