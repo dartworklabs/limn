@@ -16,18 +16,25 @@ valid_doc_key() { # [a-z0-9-]{1,24}
     ((len >= 1 && len <= 24))
 }
 
-# doc_parse_kv <spec> — on success fills the DOC_KEY/DOC_NAME/DOC_PATH globals. On failure, die.
+# doc_split <entry of DOCS> — fills the DOC_KEY/DOC_NAME/DOC_PATH globals with what <key>=<display name>:<path> holds, judging
+# nothing. For the commands that only read a config: a document an older limn registered against a rule of today is still
+# listed, and can be removed.
+doc_split() {
+    local rest=${1#*=}
+    DOC_KEY=${1%%=*}
+    DOC_NAME=${rest%%:*}
+    DOC_PATH=${rest#*:}
+}
+
+# doc_parse_kv <spec> — doc_split for a document that is to be served: dies when the form, the key or the name breaks a rule.
 doc_parse_kv() {
-    local spec=$1 rest
+    local spec=$1
     # The DOCS line is split on ';', so with one in a name or a path nothing could read the config again.
     [[ "$spec" != *';'* ]] || die "--doc: the display name and the path cannot contain ';' (the DOCS separator): $spec"
     [[ "$spec" == *=* ]] || die "--doc must be in the form <key>=<display name>:<path>: $spec"
-    DOC_KEY=${spec%%=*}
-    rest=${spec#*=}
+    doc_split "$spec"
     valid_doc_key "$DOC_KEY" || die "--doc key must match [a-z0-9-]{1,24}: $DOC_KEY"
-    [[ "$rest" == *:* ]] || die "--doc $DOC_KEY: no ':' between the display name and the path: $spec"
-    DOC_NAME=${rest%%:*}
-    DOC_PATH=${rest#*:}
+    [[ "${spec#*=}" == *:* ]] || die "--doc $DOC_KEY: no ':' between the display name and the path: $spec"
     [[ "$DOC_NAME" == *[![:space:]]* ]] || die "--doc $DOC_KEY: display name is empty"
     (($(char_count "$DOC_NAME") <= DOC_NAME_MAX)) || die "--doc $DOC_KEY: display name must be ${DOC_NAME_MAX} characters or fewer: $DOC_NAME"
     [[ -n "$DOC_PATH" ]] || die "--doc $DOC_KEY: path is empty"
@@ -238,7 +245,7 @@ doc_keys() { # doc_keys <DOCS string> -> comma-joined key list ("main" = single 
     local specs=() spec out=""
     IFS=';' read -ra specs <<< "$d"
     for spec in "${specs[@]}"; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         [[ -z "$out" ]] || out+=","
         out+="$DOC_KEY"
     done
@@ -371,7 +378,7 @@ doc_kind_of() {
     local specs=() spec
     IFS=';' read -ra specs <<< "$1"
     for spec in ${specs[@]+"${specs[@]}"}; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         [[ "$DOC_KEY" == "$2" ]] || continue
         if [[ "$DOC_PATH" == *.limnmap.json ]]; then printf figure; else printf other; fi
         return 0
@@ -469,7 +476,7 @@ doc_latex_kind_of() {
     kind=$(doc_kind_of "$1" "$2") || return 1
     IFS=';' read -ra specs <<< "$1"
     for spec in ${specs[@]+"${specs[@]}"}; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         [[ "$DOC_KEY" == "$2" ]] || continue
         if [[ "$kind" != figure && "$(name_suffix "${DOC_PATH##*::}")" == .tex ]]; then printf tex; else printf other; fi
         return 0
@@ -603,7 +610,7 @@ cmd_doc_list() {
     IFS=';' read -ra specs <<< "$C_DOCS"
     printf '%-10s %-24s %s\n' KEY NAME PATH
     for spec in "${specs[@]}"; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         build=$(doc_build_of "$C_DOC_BUILDS" "$DOC_KEY") || build=""
         printf '%-10s %-24s %s%s\n' "$DOC_KEY" "$DOC_NAME" "$DOC_PATH" "${build:+  (build: $build)}"
     done
@@ -720,7 +727,7 @@ cmd_doc_remove() {
     local specs=() spec kept=() found=0
     IFS=';' read -ra specs <<< "$C_DOCS"
     for spec in "${specs[@]}"; do
-        doc_parse_kv "$spec"
+        doc_split "$spec"
         if [[ "$DOC_KEY" == "$key" ]]; then found=1; else kept+=("$spec"); fi
     done
     ((found == 1)) || die "key not found: $key ($(doc_keys "$C_DOCS"))"

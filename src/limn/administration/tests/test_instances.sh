@@ -911,6 +911,32 @@ chk "a rewritten config keeps its permissions and the link to its source" \
     "[[ \$(mode_of '$env_whole') == 640 && -L '$T/config/whole-t.env' && -z \$(ls '$T/src' | grep -v '\.env\$') ]]"
 "$PV" remove whole-t > /dev/null 2>&1
 
+echo "── 9c. a document an older limn registered, which the rules refuse now ──"
+"$PV" add old-t --manuscript "$ms" --doc 'x=X:main.tex' --doc 'y=Text:main.tex' --port 19180 --ts-port 19080 --no-start > /dev/null 2>&1
+env_old="$T/src/old-t.env"
+sed 's/^DOCS=.*/DOCS="x= :main.tex;y=Text:main.tex"/' "$env_old" > "$T/old.env" && cat "$T/old.env" > "$env_old"
+out=$("$PV" doc list old-t 2>&1)
+rc=$?
+chk "doc list shows a document with a blank name, and the ones after it" \
+    "[[ $rc -eq 0 ]] && grep -qE '^x +main.tex$' <<< \"\$out\" && grep -qE '^y +Text +main.tex$' <<< \"\$out\""
+chk "status and snippet name its key with the others" \
+    "'$PV' status old-t 2>&1 | has -E '^  docs +2: x,y$' && '$PV' snippet old-t 2>&1 | has -F 'Docs: x,y'"
+out=$("$PV" run old-t 2>&1)
+rc=$?
+chk "run refuses it, as the server does, and names it" "[[ $rc -eq 1 && \"\$out\" == 'limn: --doc x: display name is empty' ]]"
+chk "doc add refuses another one" \
+    "! '$PV' doc add old-t --doc 'z=  :main.tex' > '$T/old.out' 2>&1 && grep -qx 'limn: --doc z: display name is empty' '$T/old.out'"
+cp "$env_old" "$T/old.env"
+out=$("$PV" doc remove old-t y 2>&1)
+rc=$?
+chk "a healthy document beside it can be removed, with a warning about the one that stays" \
+    "[[ $rc -eq 0 ]] && grep -qx 'DOCS=\"x= :main.tex\"' '$env_old' && grep -q 'warning: .*--doc x: display name is empty' <<< \"\$out\""
+cat "$T/old.env" > "$env_old"
+out=$("$PV" doc remove old-t x 2>&1)
+rc=$?
+chk "...and so can the one with the blank name" "[[ $rc -eq 0 ]] && grep -qx 'DOCS=y=Text:main.tex' '$env_old' && ! grep -q warning <<< \"\$out\""
+"$PV" remove old-t > /dev/null 2>&1
+
 echo "── 10. run with DOCS; MAIN/DOCS conflict; documents in list/status/snippet ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-1 2> "$T/docs-run.err")
 rc=$?
