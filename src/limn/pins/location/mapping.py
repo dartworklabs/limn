@@ -62,8 +62,9 @@ def comment_marker(path: str) -> str:
 
 
 def strip_comment(line: str) -> str:
-    """The line without its trailing LaTeX comment; an escaped \\% stays."""
-    return re.sub(r"(?<!\\)%.*", "", line)
+    """The line without its trailing LaTeX comment. A \\% is printed and stays; the % after a \\\\, which ends a row or a
+    line, starts a comment."""
+    return re.sub(r"(?<!\\)((?:\\\\)*)%.*", r"\1", line) if "%" in line else line
 
 
 # ---------------------------------------------------------------- Reverse mapping: picking lines
