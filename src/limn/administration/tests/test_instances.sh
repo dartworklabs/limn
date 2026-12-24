@@ -410,6 +410,16 @@ rc=$?
 chk "remove goes on then, with a warning in place of 'stopped'" \
     "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*does not say whether limn@off-t.service stopped' <<< \"\$out\" && ! grep -q 'stopped and disabled' <<< \"\$out\""
 
+# tailscaled is not running: its entries come back with it, so nothing may be said about them.
+mkdir -p "$T/notailscaled"
+printf '#!/bin/sh\necho "failed to connect to local tailscaled" >&2\nexit 1\n' > "$T/notailscaled/tailscale"
+chmod +x "$T/notailscaled/tailscale"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
+rc=$?
+chk "remove warns that the tailnet entry may still be there when tailscale does not answer" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*tailscale serve --https=19040 off' <<< \"\$out\" && ! grep -q 'not set' <<< \"\$out\""
+
 echo "── 6. update: reinstall through uv tool, restart running instances ──"
 : > "$STUB_LOG"
 out=$("$PV" update --ref v9.9.9 --dry-run 2>&1)

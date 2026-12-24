@@ -1142,6 +1142,10 @@ serve_on() {
 serve_off() {
     local ts=$1 lp=$2 cur owner
     command -v tailscale > /dev/null 2>&1 || return 0
+    if ! tailscale serve status --json > /dev/null 2>&1; then
+        warn "tailscale does not answer, so tailnet :$ts may still lead to local port $lp — once it does, take it down with: tailscale serve --https=$ts off"
+        return 0
+    fi
     read -r _ cur _ owner <<< "$(ts_map | awk -v p="$ts" '$1 == p { print; exit }')"
     if [[ -z "$cur" ]]; then
         say "tailscale serve :$ts not set"
