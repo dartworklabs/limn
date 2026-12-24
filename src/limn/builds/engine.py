@@ -48,7 +48,7 @@ from limn.platform import synctex
 from limn.platform.files import atomic_write, in_folder, state_in_source
 from limn.platform.git import run_git
 from limn.platform.pdf import Box, page_report, special_pages
-from limn.platform.process import end_group
+from limn.platform.process import end_group, ends_with_limn
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
 
@@ -176,7 +176,7 @@ def run_logged(
 ) -> tuple[int | None, str, bool]:
     """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk); the
     output left after the kill is read for a bounded time only (limn.platform.process.end_group), so a process that
-    left the group cannot hold the build open.
+    left the group cannot hold the build open. The group ends with the server too (ends_with_limn).
 
     env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
     inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
@@ -198,7 +198,9 @@ def run_logged(
     except FileNotFoundError:
         return None, "%s 를 찾지 못했습니다." % cmd[0], False
     output = _Output()
-    if output.read(p, timeout):
+    with ends_with_limn(p):
+        ended = output.read(p, timeout)
+    if ended:
         if p.stdout is not None:
             p.stdout.close()
         return p.returncode, output.text(), False

@@ -13,6 +13,8 @@ import ast
 import contextlib
 import json
 import os
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -67,6 +69,7 @@ from limn.web.errors import HTTPError
 from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req
 from helpers_figure import BUILD1, b2_map, figure_doc, write_build
 from helpers_folder_names import another_name
+from helpers_process import process_gone
 
 BUILD_PY = Path(build.__file__)
 RUN_PY = Path(build_run.__file__)
@@ -389,6 +392,70 @@ class RunawayOutput(unittest.TestCase):
         res, _ = self.build_with_log("cp '%s' main.log" % log)
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual(res.errors, [{"line": 7, "msg": "Missing $ inserted."}])
+
+
+class ToolsEndWithTheServer(unittest.TestCase):
+    """latexmk and a figure's build command lead their own process group, which neither Ctrl+C nor a closed terminal
+    reaches. Left behind, one stuck in an endless loop runs on without the time limit, which was the server's to keep."""
+
+    def setUp(self):
+        """A manuscript, and a latexmk that notes its pid and then takes a minute."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.pid = self.folder / "pid"
+        (self.folder / "ms").mkdir()
+        (self.folder / "ms" / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+        fake = self.folder / "bin" / "latexmk"
+        fake.parent.mkdir()
+        fake.write_text("#!/bin/sh\necho $$ > '%s'\nexec sleep 60\n" % self.pid, encoding="utf-8")
+        fake.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(fake.parent) + os.pathsep + os.environ.get("PATH", ""))
+
+    def tool_of(self, code: str, *args: str) -> tuple[subprocess.Popen[bytes], int]:
+        """A Python program running code, and the pid of the tool it started."""
+        self.pid.unlink(missing_ok=True)
+        log = (self.folder / "log").open("wb")
+        self.addCleanup(log.close)
+        program = subprocess.Popen(
+            [sys.executable, "-c", code, *args], stdin=subprocess.PIPE, stdout=log, stderr=log, env=self.env
+        )
+        self.addCleanup(program.wait, 10)
+        self.addCleanup(program.kill)
+        self.addCleanup(program.stdin.close)
+        deadline = time.monotonic() + 30
+        while not (self.pid.exists() and self.pid.read_text().endswith("\n")):
+            self.assertIsNone(program.poll(), (self.folder / "log").read_text())
+            self.assertLess(time.monotonic(), deadline, "the tool did not start")
+            time.sleep(0.02)
+        tool = int(self.pid.read_text())
+        self.addCleanup(lambda: process_gone(tool, 0.1) or os.kill(tool, signal.SIGKILL))
+        return program, tool
+
+    def test_the_tool_of_a_startup_build_ends_with_the_server(self):
+        """However the server is told to stop - and it stops as it always did: by the signal, or by Ctrl+C's error."""
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = str(free.getsockname()[1])
+        args = ["--manuscript", str(self.folder / "ms"), "--state-dir", str(self.folder / "state"), "--port", port]
+        for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(name.name):
+                server, tool = self.tool_of("from limn.server import main; main()", *args)
+                server.send_signal(name)
+                self.assertEqual(server.wait(20), -name)
+                self.assertTrue(process_gone(tool), "the tool outlived the server")
+
+    def test_the_tool_of_a_build_in_the_background_ends_with_the_server(self):
+        """A build someone asked for runs in a thread that ends with the program, wherever it is."""
+        server, tool = self.tool_of(
+            "import sys, threading\nfrom pathlib import Path\nfrom limn.builds.engine import run_logged\n"
+            "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
+            "build.start(); sys.stdin.read()",
+            str(self.folder),
+        )
+        server.stdin.close()
+        self.assertEqual(server.wait(20), 0)
+        self.assertTrue(process_gone(tool), "the tool outlived the server")
 
 
 class TwoDocumentsAtOnce(unittest.TestCase):
