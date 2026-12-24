@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import time
+from pathlib import Path
 from unittest import mock
 from urllib.parse import urlparse
 
@@ -1543,6 +1544,48 @@ class ScopedViewer(RevisionPins):
         self.assertEqual(page.get_attribute("#revision-other-toggle", "aria-expanded"), "false")
         self.assertFalse(self.visible(page, "#revision-other"))
         self.assertNotIn("blueberries", page.inner_text("#revision-diff"))
+
+
+class ChangedFiles(RevisionPins):
+    """What Git's history says of a closed pin's own file."""
+
+    def close(self, pid: int, ref: str, *changes: dict) -> None:
+        """Close pin pid as the agent does, with ref as its reference and the changes it records."""
+        ps.APP.pin_lifecycle.close_pin(
+            pid,
+            post_authority(ps.APP.pin_lifecycle.context().store, dict(LOCAL_ACTOR), "close", pid),
+            CloseRequest(reply="done", ref=ref, changes=changes),
+        )
+
+    def part(self, name: str) -> Path:
+        """A second manuscript file of twenty numbered lines, committed."""
+        path = self.main.parent / name
+        path.write_text("".join("Line %d.\n" % n for n in range(1, 21)), encoding="utf-8")
+        self.commit("add a part")
+        return path
+
+    def reword(self, path: Path, line: int) -> str:
+        """Commit path with that line reworded; the commit."""
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("Line %d.\n" % line, "Line %d, reworded.\n" % line), encoding="utf-8")
+        return self.commit("reword line %d" % line)
+
+    def test_a_closed_pins_lines_are_followed_through_later_commits(self):
+        """What its number goes to: the place the lines have now. The manuscript is a folder of its repository."""
+        for name in ("plain.tex",):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                path = self.part(name)
+                pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+                fixed = self.reword(path, 8)
+                change = lifecycle_input.CloseChange(str(path.resolve()), 8, 8).record()
+                self.close(pid, fixed[:8], change)
+                path.write_text("One.\nTwo.\nThree.\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+                self.commit("three lines above")
+                page = self._page = self.open(0, lang="ko", **DEVICES["desktop"])
+                place = page.evaluate("id=>historyLines(findAnyPin(id)).then(at=>at&&[at.lo,at.hi])", pid)
+                self.assertEqual(place, [11, 11])
 
 
 # The two screens of the review-in-changes checks (docs/superpowers/specs/2026-10-01-viewer-bar-and-sheets-design.md §V11).

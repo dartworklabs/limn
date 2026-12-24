@@ -29,29 +29,39 @@ interface TrackedRange {
   evidence?: string;
   renames: Map<string, string>;
   path: string;
+  root: string;
   added: { start: number; lines: string[] }[];
 }
 
-function sourcePath(pin: Pin, path: string) {
-  return pin.rel_path ? path === pin.rel_path : path === pin.file || pin.file?.endsWith('/' + path);
+// Git names a file from the top of the repository, a pin from the manuscript folder, which can be a folder of it.
+// Answers the folder between the two ('' or 'ms/') when `path` is the pin's file, and null when it is another file.
+function manuscriptRoot(pin: Pin, path: string): string | null {
+  if (path === pin.rel_path) return '';
+  if (path !== pin.file && !pin.file?.endsWith('/' + path)) return null;
+  if (!pin.rel_path) return '';
+  return path.endsWith('/' + pin.rel_path) ? path.slice(0, -pin.rel_path.length) : null;
 }
 
-// Decode exactly one file. Work on changed runs inside hunks: context is unchanged,
-// including lines immediately adjacent to an insertion. Git's zero-count starts
-// name the *previous* line. Refuse incomplete patches and inconsistent counters.
+// Decode exactly one file, its path answered from the manuscript folder as the pin's is.
+// Work on changed runs inside hunks: context is unchanged, including lines immediately
+// adjacent to an insertion. Git's zero-count starts name the *previous* line. Refuse
+// incomplete patches and inconsistent counters.
 function trackPatch(pin: Pin, diff: string): TrackedRange | null {
   const firstLine = pin.lo,
     lastLine = pin.hi;
   if (!firstLine || !lastLine || firstLine > lastLine || lastLine - firstLine >= 512 || !diff || diff.length > 524288)
     return null;
   const files = diff.split(/^diff --git /m).slice(1);
-  const matches = files.filter((file) => {
+  const matches = files.flatMap((file) => {
     const from = /^--- a\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename from ([^\n]+)/m.exec(file)?.[1];
-    return from && sourcePath(pin, from);
+    const root = from ? manuscriptRoot(pin, from) : null;
+    return root === null ? [] : [{ file, root }];
   });
   if (matches.length !== 1) return null;
-  const file = matches[0];
-  const path = /^\+\+\+ b\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename to ([^\n]+)/m.exec(file)?.[1];
+  const { file, root } = matches[0];
+  const to = /^\+\+\+ b\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename to ([^\n]+)/m.exec(file)?.[1];
+  if (!to?.startsWith(root)) return null;
+  const path = to.slice(root.length);
   if (!path || path.startsWith('/') || path.split('/').some((part) => !part || part.startsWith('.'))) return null;
   const hunks = file.split(/^@@ -/m).slice(1);
   if (!hunks.length) {
@@ -59,7 +69,7 @@ function trackPatch(pin: Pin, diff: string): TrackedRange | null {
     // the revision's structured old_path/path pair before using the new path.
     if (!/^similarity index 100%\nrename from [^\n]+\nrename to [^\n]+\n?$/m.test(file) || file.includes('\n--- '))
       return null;
-    return { lo: firstLine, hi: lastLine, prior: [], path, added: [], renames: new Map() };
+    return { lo: firstLine, hi: lastLine, prior: [], path, root, added: [], renames: new Map() };
   }
   const before = new Map<number, string>();
   const runs: EditRun[] = [];
@@ -122,7 +132,15 @@ function trackPatch(pin: Pin, diff: string): TrackedRange | null {
     if (stop <= lastLine) last += run.added - run.removed;
     else if (run.oldLine <= lastLine) last = run.newLine + run.added - 1;
   }
-  return { lo: first <= last ? first : null, hi: first <= last ? last : null, prior, path, added, renames: new Map() };
+  return {
+    lo: first <= last ? first : null,
+    hi: first <= last ? last : null,
+    prior,
+    path,
+    root,
+    added,
+    renames: new Map(),
+  };
 }
 
 // Restrict the old drag to its source object before translating between frames.
