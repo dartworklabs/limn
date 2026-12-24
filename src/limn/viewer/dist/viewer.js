@@ -6216,13 +6216,15 @@ function controlKey(control) {
   if (accCheck !== undefined) return 'check|' + accCheck;
   return act ? [act, login || '', role || ''].join('|') : control.id;
 }
-/** Draws the screen again and puts the focus back on the same control; when that control is gone (a row that was
- * pressed to leave, a transition that closed) the focus rests on the dialog, as when it opened. */
+/** Draws the screen again and puts the focus back on the same control, in the login field with its caret or picked
+ * letters; when that control is gone (a row that was pressed to leave, a transition that closed) the focus rests on the
+ * dialog, as when it opened. */
 function redraw() {
   const key = controlKey(document.activeElement);
   const wasInside = !!key;
   const typed = findMaybe(document, '#acc-login', HTMLInputElement);
   if (typed) setTypedLogin(typed.value); // the login being typed survives the draw
+  const [start, stop, direction] = typed ? [typed.selectionStart, typed.selectionEnd, typed.selectionDirection] : [];
   drawAccess();
   if (!wasInside) return;
   const again = [...document.querySelectorAll('#access-body [data-act],#access-body input')].find(
@@ -6230,7 +6232,7 @@ function redraw() {
   );
   if (again instanceof HTMLInputElement && again.type === 'text') {
     again.focus();
-    again.setSelectionRange(again.value.length, again.value.length);
+    again.setSelectionRange(start ?? again.value.length, stop ?? again.value.length, direction ?? undefined);
   } else if (again instanceof HTMLElement) again.focus();
   else $('#access').focus({ preventScroll: true });
 }
