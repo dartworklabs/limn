@@ -758,7 +758,7 @@ def registered_repo(folder: Path) -> Path | None:
     rc, top, _ = git(["-C", str(start), "rev-parse", "--show-toplevel"], start)
     if rc != 0 or not top.strip():
         return None
-    return Path(top.strip()).resolve()
+    return Path(top.removesuffix("\n")).resolve()  # and no more: a folder's name may end in a space
 
 
 def registered_file(D: RevisionDoc, f: Path) -> Path | None:
