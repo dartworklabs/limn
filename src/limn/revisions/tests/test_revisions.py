@@ -1001,6 +1001,40 @@ class ManuscriptRevisions(Base):
         return revision_execution.revision_compile(revision_spec(head), dest, 60, **seam), dest
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
+        """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
+        \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its
+        comparison builds and shows the change."""
+        doc = (
+            "\\documentclass{article}\n\\input{glyphtounicode}\n\\pdfgentounicode=1\n\\begin{document}\n"
+            "\\iffalse\n\\input{gone}\n\\fi\nThe %s sentence.\n"
+            "\\begin{verbatim}\n\\input{chapters/one}\n\\end{verbatim}\n\\end{document}\n"
+        )
+        self.commit_main(doc % "oldword", "first")
+        text = self.comparison_text(self.commit_main(doc % "newword", "a word"))
+        for word in ("oldword", "newword", "chapters/one"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_a_comparison_never_builds_without_a_file_the_document_reads(self):
+        """A file the document reads and its commit does not hold ends in diff_failed, whose text names a missing file,
+        and never in a PDF that is silently short of it: an \\input, an \\include (a warning to TeX, no error), and an
+        \\input only the old side lacks, whose text would all look new."""
+        doc = "\\documentclass{article}\n\\begin{document}\n%s\n%s sentence.\n\\end{document}\n"
+        for name, read, files in (
+            ("input", "\\input{gone}", {}),
+            ("include", "\\include{gone}", {}),
+            ("input the old side lacks", "\\input{late}", {"late.tex": b"Written later.\n"}),
+        ):
+            with self.subTest(name=name):
+                self.commit_main(doc % (read, "Old"), name)
+                for late, data in files.items():  # commit_main adds it to the second commit
+                    (self.src / late).write_bytes(data)
+                head = self.commit_main(doc % (read, "New"), "reword")
+                self.assertEqual(self.build_comparison(head)[0], revisions.StepFailed("diff_failed"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_text_command_that_breaks_the_build_falls_back_to_plain_latexdiff(self):
         """A comparison that built before issue #162's fix never stops building because of the text-command list. The
         classifier is strict enough that no accepted macro was found whose marked argument breaks the build, so this

@@ -40,6 +40,12 @@ TEXT_COMMANDS_FALLBACK_LOG = (
     "limn: the run with the document's text commands (--append-textcmd) did not build; this is plain latexdiff's.\n"
 )
 
+# What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
+INPUT_LEFT = re.compile(
+    r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
+)
+TEX_LACKS_FILE = "LaTeX Error: File `"
+
 
 @dataclass(frozen=True)
 class TreeFile:
@@ -383,14 +389,31 @@ def revision_compile(
     return built if isinstance(built, StepFailed) else ComparisonBuilt([COMPARISON_NOTE] + built)
 
 
+def text_lost(log: str) -> bool:
+    """Whether latexdiff --flatten, which goes on without a file it does not find, may have left out text that TeX will not
+    miss. Not for an \\input of the new side: the comparison still has the command, and TeX either finds the file in its
+    own tree (glyphtounicode), never runs the command (\\iffalse, verbatim) or stops the build. So for any other include
+    (TeX only warns of an \\include it has no file for) and for an \\input only the old side lacks, whose text would all
+    be marked as new."""
+    left: dict[str, set[str]] = {"old": set(), "new": set()}
+    for line in log.splitlines():
+        if "Could not find" in line:
+            found = INPUT_LEFT.search(line)
+            if found is None:
+                return True
+            left[found[1]].add(found[2])
+    return not left["old"] <= left["new"]
+
+
 def _diff_and_build(
     spec: RevisionSpec, work: Path, jobdir: Path, timeout: int, text_commands: list[str], log_note: str
 ) -> list[str] | StepFailed:
     """One latexdiff + latexmk run over the snapshots in work, with the extra latexdiff arguments text_commands. On
     success the PDF is moved to jobdir/revision.pdf and the notes to show after COMPARISON_NOTE are returned (no
-    marked difference, then up to 12 warning lines of the final engine log); otherwise the step that failed. Either
-    way a run that got to latexdiff leaves its log tail, after log_note, in jobdir/build.log. Removes the previous
-    run's pin_revision.* files first, so a second run starts clean."""
+    marked difference, then up to 12 warning lines of the final engine log); otherwise the step that failed, which is
+    diff_failed (its text names a missing file) also when TeX lacks a file after latexdiff did. Either way a run that
+    got to latexdiff leaves its log tail, after log_note, in jobdir/build.log. Removes the previous run's
+    pin_revision.* files first, so a second run starts clean."""
     main = spec.main.as_posix()
     head_label = spec.head[:8] + ("+scoped" if spec.scope else "")
     args = [
@@ -416,7 +439,7 @@ def _diff_and_build(
     rc, diff, err = ran
     log = err.decode("utf-8", errors="replace")
     keep = 8000 - len(log_note)
-    if rc != 0 or b"\\begin{document}" not in diff or "Could not find" in log:
+    if rc != 0 or b"\\begin{document}" not in diff or text_lost(log):
         atomic_write(jobdir / "build.log", log_note + log[-keep:])
         return StepFailed("diff_failed")
     notes = []
@@ -436,11 +459,13 @@ def _diff_and_build(
     if isinstance(ran, StepFailed):
         return ran
     rc, stdout, stderr = ran
-    log += (stdout + stderr).decode("utf-8", errors="replace")
+    left_to_tex = "Could not find" in log
+    tex_log = (stdout + stderr).decode("utf-8", errors="replace")
+    log += tex_log
     atomic_write(jobdir / "build.log", log_note + log[-keep:])
     pdf = out / "pin_revision.pdf"
     if rc != 0 or not pdf.is_file() or pdf.stat().st_size > REVISION_PDF_MAX:
-        return StepFailed("compile_failed")
+        return StepFailed("diff_failed" if left_to_tex and TEX_LACKS_FILE in tex_log else "compile_failed")
     if not pdf.read_bytes().startswith(b"%PDF-"):
         return StepFailed("invalid_pdf")
     # Earlier latexmk passes normally contain unresolved citations. Report the final
