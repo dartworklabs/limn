@@ -911,7 +911,7 @@ def shows_whole_papers(D: BuildDoc, cfg: BuildConfig) -> bool:
     The image's own size tells, beside the boxes pdfinfo reads in the PDF published with it: nothing recorded says by
     which rule it was drawn. Asked once, at startup - only another run can have drawn it - and the report is handed on
     (cfg.remember_geometry), so the first drag on these pages need not ask for it. False when it cannot be told: no
-    such PDF, no pdfinfo, images of another resolution."""
+    such PDF or no pdfinfo."""
     pages = build.cur_pages(D)
     pdf = pages / D.pdf_name
     if not pdf.is_file():
@@ -927,12 +927,14 @@ def shows_whole_papers(D: BuildDoc, cfg: BuildConfig) -> bool:
     cropped = {page: boxes for page, boxes in special_pages(done.stdout).items() if boxes.cropped}
     if not cropped:
         return False
-    for name, width, height in build.read_folder_pages(pages).sized:
+    images = build.read_folder_pages(pages)
+    dpi = images.dpi or cfg.dpi
+    for name, width, height in images.sized:
         image = _PAGE_IMAGE.fullmatch(name)
         boxes = cropped.get(int(image[1])) if image else None
         if boxes is not None:
             sides = (height, width) if boxes.turn in (90, 270) else (width, height)
-            if _drawn_at(boxes.paper, sides, cfg.dpi) and not _drawn_at(boxes.shown, sides, cfg.dpi):
+            if _drawn_at(boxes.paper, sides, dpi) and not _drawn_at(boxes.shown, sides, dpi):
                 return True
     return False
 

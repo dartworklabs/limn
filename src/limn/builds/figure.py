@@ -472,7 +472,7 @@ def files_changed(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> boo
     signature (watch_signature) differs from the one settled, or, at startup (first), D has no page images at dpi and
     the settled signature is not a rejection. It only reads, so the watch asks it without the build lock and takes the
     lock for pending_import only when it is True."""
-    missing_pages = first and not build.page_list(build.cur_pages(D), dpi)
+    missing_pages = first and not build.has_images_at(build.cur_pages(D), dpi)
     return import_due(watch_signature(D, looks), settled_signature(D), missing_pages, settled_rejected(D))
 
 
@@ -709,18 +709,18 @@ def output_tail(out: str) -> str:
 
 
 def _kept_build(D: BuildDoc, dpi: int, pair_hash: str) -> tuple[str, int, str] | None:
-    """Keep a successful on-screen build for an identical verified pair, returning its name, count and saved hash.
+    """Keep a successful on-screen build of images at dpi for an identical verified pair, returning its name, count and
+    saved hash.
 
     Startup already withheld other registrations. A legacy fingerprint still identifies the pair for an unchanged
     command run, so retaining it avoids a needless reimport and a change of the pins' estimation basis."""
     cur = build.cur_pages(D)
-    pages = build.page_list(cur, dpi)
-    if not pages:
+    if not build.has_images_at(cur, dpi):
         return None
     history = build.load_builds(D)
     for fingerprint in (registered_figure_hash(D, pair_hash), pair_hash):
         if warm.keeps_pages(history, cur.name, fingerprint):
-            return cur.name, len(pages), fingerprint
+            return cur.name, len(build.page_list(cur, dpi)), fingerprint
     return None
 
 

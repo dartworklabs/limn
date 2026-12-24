@@ -1,6 +1,7 @@
 """Page images an older Limn drew of a cropped page - its whole paper, not the part a viewer shows - are drawn again
 once, at the first start of a Limn that draws the crop. Coordinates are measured on the crop, so on such an image every
-drag and mark would be off by what is cut off, for as long as the document itself does not change.
+drag and mark would be off by what is cut off, for as long as the document itself does not change. The same documents
+show what a start with another --dpi does to the images there are.
 
 Run: uv run pytest -q src/limn/builds/tests/test_whole_paper_pages.py
 """
@@ -12,7 +13,7 @@ from limn.builds import artifacts as build
 from limn.builds.values import BuildOk, BuildSkipped, BuildUnchanged
 from limn.runtime.documents import Doc
 
-from helpers import MINI_PDF, Base, figure_map, map_bytes, needs_tex, ps
+from helpers import MINI_PDF, Base, figure_map, map_bytes, needs_tex, ps, set_config
 
 CROP = "/CropBox [20 30 220 130]"  # of a page 300 pt wide and 200 pt high
 TEX = r"""\documentclass{article}
@@ -106,6 +107,30 @@ class WholePaperPages(Base):
                     for again in (True, False):
                         self.assertIsInstance(self.start(doc, again), BuildSkipped | BuildUnchanged)
                     self.assertEqual(build.cur_pages(doc), after)
+
+    @needs_tex("latexmk", "pdflatex", "pdftoppm", "pdfinfo")
+    def test_a_start_at_another_dpi_keeps_the_size_of_a_page(self):
+        """Drags and marks are measured in the points of a page, which do not depend on how fine its image is. Without a
+        build of its own a LaTeX document keeps the images it has; every other one is drawn at the new dpi."""
+        for name, doc in self.documents("").items():
+            for dpi, no_build, width in ((150, False, 625), (100, False, 417), (150, True, 625), (100, True, 417)):
+                with self.subTest(name, dpi=dpi, no_build=no_build):
+                    set_config(dpi=dpi)
+                    self.start(doc, no_build)
+                    self.assertEqual(self.size(doc), (300, 200))
+                    kept = name == "tex" and no_build
+                    drawn, _ = build.png_size(build.cur_pages(doc) / "page-1.png")
+                    self.assertEqual(drawn, 417 if kept else width)
+
+    @needs_tex("latexmk", "pdflatex", "pdftoppm", "pdfinfo")
+    def test_a_cropped_page_drawn_whole_is_told_at_another_dpi_too(self):
+        """The image is compared with the paper at the resolution it was drawn at, not at this start's."""
+        doc = self.documents(CROP)["tex"]
+        self.start(doc, no_build=False)
+        self.draw_as_before(doc)
+        set_config(dpi=100)
+        self.assertIsInstance(self.start(doc, no_build=True), BuildOk)
+        self.assertEqual(self.size(doc), (200, 100))
 
     @needs_tex("pdftoppm", "pdfinfo")
     def test_a_turned_page_drawn_whole_is_drawn_again(self):

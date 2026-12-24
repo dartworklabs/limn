@@ -26,6 +26,7 @@ from limn.builds import built_source, source_parse, typst_parse
 from limn.builds.completion import render_progress
 from limn.builds.contracts import MarkPieces
 from limn.builds.figure_map import MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
+from limn.builds.png import INCH_M
 from limn.builds.values import (
     BUILD_STATES as BUILD_STATES,
     AbortKind as AbortKind,
@@ -576,41 +577,55 @@ class RangeBoxCache:
             return len(self._entries)
 
 
-def png_size(path: Path) -> tuple[int, int]:
-    """(width, height) in pixels from a PNG's IHDR chunk (bytes 16-24). Raises OSError when the file cannot be read and
-    struct.error when it is shorter than a PNG header."""
+def _png_head(path: Path) -> tuple[int, int, int | None]:
+    """(width, height) in pixels from a PNG's IHDR chunk (bytes 16-24) and the dpi it was drawn at, from the pHYs chunk
+    right behind it (limn.builds.png.png_from_ppm truncates it to pixels per metre), None without one there. Raises
+    OSError when the file cannot be read and struct.error when it is shorter than a PNG header."""
     with path.open("rb") as fh:
-        w, h = struct.unpack(">II", fh.read(24)[16:24])
-    return w, h
+        head = fh.read(50)
+    w, h = struct.unpack(">II", head[16:24])
+    if head[37:41] != b"pHYs" or head[49:] != b"\x01":  # 1: the unit is the metre
+        return w, h, None
+    return w, h, round(int.from_bytes(head[41:45], "big") * INCH_M) or None
+
+
+def png_size(path: Path) -> tuple[int, int]:
+    """(width, height) in pixels of a PNG. Raises as _png_head does."""
+    return _png_head(path)[:2]
 
 
 @dataclass(frozen=True)
 class FolderPages:
     """What one look at a page folder found: `count`, how many page-*.png names it holds, and `sized`, the
     (name, width, height in pixels) of every one whose size could be read, in name order. An image that cannot be
-    read is counted and not sized, so count can exceed len(sized). Nothing here can be changed after it is made."""
+    read is counted and not sized, so count can exceed len(sized). `dpi` is what the images say they were drawn at - one
+    render draws all of them - or None when they do not. Nothing here can be changed after it is made."""
 
     count: int
     sized: tuple[tuple[str, int, int], ...]
+    dpi: int | None = None
 
     def rows(self, dpi: int) -> list[dict[str, str | float]]:
-        """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at. A new list of new
-        dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
-        return [{"name": name, "pt_w": w * 72.0 / dpi, "pt_h": h * 72.0 / dpi} for name, w, h in self.sized]
+        """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at: their own, which an
+        earlier run with another --dpi may have chosen, and the dpi given (the run's) when they name none. A new list
+        of new dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
+        at = self.dpi or dpi
+        return [{"name": name, "pt_w": w * 72.0 / at, "pt_h": h * 72.0 / at} for name, w, h in self.sized]
 
 
 def read_folder_pages(pdir: Path) -> FolderPages:
-    """The page images of page directory pdir: one listing, then each image's header (png_size). A missing directory
+    """The page images of page directory pdir: one listing, then each image's header (_png_head). A missing directory
     has no pages. An image that cannot be read (OSError) or is shorter than a PNG header is counted and not sized."""
     names = sorted(pdir.glob("page-*.png"))
     sized: list[tuple[str, int, int]] = []
+    dpi = None
     for p in names:
         try:
-            w, h = png_size(p)
+            w, h, dpi = _png_head(p)
         except (OSError, struct.error):
             continue
         sized.append((p.name, w, h))
-    return FolderPages(len(names), tuple(sized))
+    return FolderPages(len(names), tuple(sized), dpi)
 
 
 def count_folder_pages(pdir: Path) -> int:
@@ -620,8 +635,14 @@ def count_folder_pages(pdir: Path) -> int:
 
 def page_list(pdir: Path, dpi: int) -> list[dict[str, Any]]:
     """The page images of page directory pdir in name order as {name, pt_w, pt_h}: sizes in points at the dpi they
-    were rendered at. An unreadable image is left out; a missing directory has no pages."""
+    were rendered at (FolderPages.rows). An unreadable image is left out; a missing directory has no pages."""
     return read_folder_pages(pdir).rows(dpi)
+
+
+def has_images_at(pdir: Path, dpi: int) -> bool:
+    """Whether page directory pdir has page images and they do not say they were drawn at another dpi."""
+    pages = read_folder_pages(pdir)
+    return bool(pages.sized) and pages.dpi in (None, dpi)
 
 
 # Page rows kept per run, summed over the folders. A row is a page's name and two integers - about 200 bytes with
@@ -644,7 +665,7 @@ class PageFolderCache:
     name is never given to another build (engine._new_build_name), and while it is on screen nothing writes to it.
     The same rule lets a browser keep /pages/<build>/<page> for a year (docs/handbook/api.md). So an entry is what a
     fresh read of the folder would give and a warm cache answers what a cold one does. Sizes are kept in pixels and
-    turned into points at the dpi asked for, so the dpi is not part of the key either.
+    turned into points at the dpi of the images or the one asked for, so the dpi is not part of the key either.
 
     A read is kept only when all three hold, and is answered either way:
 
