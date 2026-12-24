@@ -65,8 +65,14 @@ function followSaveWithReason(
   previousId: number,
   open: ReasonSession | null,
 ) {
-  const session = REASON_SESSION;
   rememberReasonSave(id, byKey);
+  moveReasonOnto(page, id, key, previousId, open);
+}
+
+// What followSaveWithReason does with the reasons of the line. By itself for a save that was said to have failed and
+// that the list shows after all (flow-line.ts endSaveError): `open` is null, as nothing is left to move on from.
+function moveReasonOnto(page: number, id: number, key: string, previousId: number, open: ReasonSession | null) {
+  const session = REASON_SESSION;
   if (session && isReasonOpenOn(page) && !session.writing) {
     const own = ownReasonText(session),
       dirty = hasUnsavedReason(session) && !!own.trim(),
@@ -365,4 +371,11 @@ function reviveReason(id: number) {
   verdictLineRenderer().drawPageVerdicts();
 }
 
-export { bringBackReason, followSaveWithReason, placeFailedCancelDraft, reviveReason, settleFailedCancelDraft };
+export {
+  bringBackReason,
+  followSaveWithReason,
+  moveReasonOnto,
+  placeFailedCancelDraft,
+  reviveReason,
+  settleFailedCancelDraft,
+};

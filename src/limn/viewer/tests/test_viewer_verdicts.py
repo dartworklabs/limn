@@ -9938,6 +9938,71 @@ class PageVerdictRetry(VerdictBase):
         self.assertEqual(page.evaluate(LINE, 1)["cancel"], older)
         return page, older, saved
 
+    def test_after_a_key_enter_writes_the_reason_of_the_verdict_that_landed(self):
+        """1 on page 1, both answers lost, the list showing 채택 while they were waited for: the focus goes to
+        'Enter 이유 쓰기' as after an answer. Left on the pressed word, Enter took the saved verdict back in silence."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        self.held = []
+        page.keyboard.press("1")
+        (save,) = self.take_held(page)
+        self.forward(_Swallowed(save))
+        (saved,) = self.pins()
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.lose_save(page, save)
+        self.assertEqual(page.evaluate(ADD_TEXT, 1), "Enter 이유 쓰기")
+        self.assertEqual(page.evaluate(FOCUS_AT), [1, "pv-reason-open"])
+        page.keyboard.press("Enter")
+        page.keyboard.type("이유")
+        page.keyboard.press("Enter")
+        self.assert_reason_saved(page, saved)
+
+    def test_a_reason_typed_for_the_verdict_before_goes_to_the_one_that_landed(self):
+        """'이유' is typed for 보류, or folded on it, and 채택 pressed; both answers are lost and the list shows 채택, before the
+        failure is said or after it. The text is 채택's, as when the save answers: written on 보류 no one would read it, and
+        a folded one had no mark on the line and was lost with the tab."""
+        for folded in (False, True):
+            for listed in ("before", "after"):
+                with self.subTest(folded=folded, list=listed):
+                    older = verdict_as(self, ALICE, 1, "보류")
+                    page = self.on("fig")
+                    page.wait_for_function("OPEN_ALL.length===1")
+                    page.evaluate(NO_POLL)
+                    page.locator(REASON_OPEN % 1).click()
+                    page.keyboard.type("이유")
+                    if folded:
+                        page.locator('#doc .pv-pop [data-act="pv-reason-fold"]').click()
+                    else:
+                        page.keyboard.press("Escape")
+                    self.held = []
+                    page.locator(WORD % (1, "채택")).click()
+                    (save,) = self.take_held(page)
+                    self.forward(_Swallowed(save))
+                    (saved,) = self.pins().keys() - {older}
+                    if listed == "before":
+                        self.assertTrue(page.evaluate("loadPins()"))
+                    self.lose_save(page, save)
+                    if listed == "after":
+                        self.assertEqual(len(page.evaluate(FAILED_SAVES)), 1)
+                        self.assertTrue(page.evaluate("loadPins()"))
+                        settle(page)
+                    self.assertEqual(page.evaluate(FAILED_SAVES), [])
+                    self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % saved: "이유"})
+                    if folded:
+                        self.assertIn("초안 있음", page.inner_text('#doc .pv[data-page="1"]'))
+                        page.locator(REASON_OPEN % 1).click()
+                    else:
+                        page.locator("#doc .pv-pop .pv-reason").focus()
+                    self.assertIn("#%d" % saved, page.evaluate(POP, 1)["to"])
+                    page.keyboard.press("Enter")
+                    page.wait_for_function("OPEN_ALL.some(p=>p.note==='이유')", timeout=10000)
+                    notes = {pid: p["note"] for pid, p in self.pins().items()}
+                    self.assertEqual(notes, {older: "", saved: "이유"})
+                    page.context.close()
+                    for pid in (older, saved):
+                        self.call("POST", "/api/pins/%d/drop" % pid, {})
+                        self.call("POST", "/api/pins/%d/purge" % pid, {})
+
     def check_replacement_retry(self, *, lose_write):
         """Seeing the old hold disappear during the replay must not make the replacement lose its own retry key."""
         page, older, saved = self.unanswered_change()

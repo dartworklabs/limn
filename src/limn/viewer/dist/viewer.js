@@ -48559,6 +48559,334 @@ function watchVerdictFold() {
   );
 }
 
+// A save on page `page`'s line made verdict pin id (savePageVerdict) in place of verdict pin previousId (the line's
+// current one before it, 0 for none). A popover open on that line follows it: its draft moves to the new verdict -
+// never written on the one it replaced - and says where it goes now, keeping its field, focus and composition; an empty
+// one stays open for the new verdict. A draft kept for the previous verdict without a popover (a failed write, a folded
+// one) or for the page (a verdict taken back elsewhere) moves too, and the line marks it on the new verdict. A popover
+// elsewhere that was open when the word was pressed (`open`), or one whose write is out, moves on; one opened on another
+// page since the press is being typed in and stays. No save opens one: after a click the line offers [이유 추가]; after a
+// key, 'Enter 이유 쓰기'. A change of a saved reason moves only the person's own text: the lines others added under it
+// ('(추가 HH:MM) …', as the note held them) stay on the verdict they were written on and are not copied as the person's
+// reason (ownReasonText); a change that leaves nothing of the person's own is no draft, and an unchanged one moves
+// nothing. A reason ends on one verdict: while the previous verdict's reason write is out (REASON_WRITES) its draft
+// does not move - that write settles first (settleWriteOnto: written, or found landed, it stays the previous verdict's
+// and the status line says so; not landed, the draft moves to the new verdict and its [다시 시도] goes). Moved at once,
+// a write that lands or a [다시 시도] afterwards would put the reason on both verdicts.
+function followSaveWithReason(
+  page,
+  id,
+  key,
+  byKey,
+  previousId,
+  open,
+) {
+  rememberReasonSave(id, byKey);
+  moveReasonOnto(page, id, key, previousId, open);
+}
+
+// What followSaveWithReason does with the reasons of the line. By itself for a save that was said to have failed and
+// that the list shows after all (flow-line.ts endSaveError): `open` is null, as nothing is left to move on from.
+function moveReasonOnto(page, id, key, previousId, open) {
+  const session = REASON_SESSION;
+  if (session && isReasonOpenOn(page) && !session.writing) {
+    const own = ownReasonText(session),
+      dirty = hasUnsavedReason(session) && !!own.trim(),
+      from = session.id;
+    // The draft it moves is a part moved off the verdict it leaves, with that verdict's lost writes, as moveDraft makes
+    // it - another session's write of it may still land there (moving on, then the draft opened again on that verdict
+    // and moved here) - and keeps the parts it came with (not when others' lines were left out of it: their places
+    // changed).
+    if (dirty) {
+      const fromKey = from || 'p' + page;
+      session.via = [
+        ...(own === session.text ? session.via : []),
+        ...(from ? [movedPart(reasonDraftKey(session.doc, from), { text: own, tried: session.tried })] : []),
+      ];
+      session.text = own;
+      dropDraft(session.doc, fromKey);
+      putDraft(DOC, id, own, '', -1, { mode: 'add', from: session.via });
+    } else if (from) {
+      session.text = '';
+      session.via = [];
+    } // an unbound popover keeps what is typed
+    Object.assign(session, {
+      id,
+      key,
+      base: '',
+      mode: 'add',
+      rev: -1,
+      conflict: null,
+      from: dirty ? from : 0,
+      saved: null,
+      tried: [],
+      clearTried: false,
+      failed: '',
+      listed: false,
+      escArm: '',
+    });
+    if (session.saveWhenBound) {
+      session.saveWhenBound = false;
+      const field = findReasonField();
+      if (field) setTimeout(() => saveReason(field), 0);
+    } // its Enter came before the number
+    return;
+  }
+  // its popover was moved away from: settleDetachedReason writes it; the open one stays
+  if (DETACHED_SESSIONS.has(pageLineSlot(page))) return;
+  const outWrite = previousId ? REASON_WRITES.get(reasonDraftKey(DOC, previousId)) : null;
+  if (outWrite) {
+    const writer = outWrite.r;
+    writer.onto = id;
+    outWrite.w.then((ok) => settleWriteOnto(writer, ok, page));
+  } // its write settles first
+  else if (!(previousId && moveDraft(DOC, previousId, id))) moveDraft(DOC, 'p' + page, id);
+  if (REASON_SESSION === open || isReasonOpenOn(page)) leaveReason();
+}
+
+// The text of a reason session that is the person's own: the field's text, less - when it changes a saved reason - the
+// stamped lines others added under it ('(추가 HH:MM) …') as the saved note held them. (A new reason's text is the
+// field's, as typed.)
+function ownReasonText(session) {
+  return ownText(session.mode, session.text, session.base);
+}
+
+// The write of a reason session, out while its line's verdict changed to its `onto` (followSaveWithReason), settled -
+// ok: it was written. Its reason ends on one verdict. Written - or, its answer lost or a 5xx, found landed when the pin
+// is read again (hasLanded) - it stays on the session's verdict, now an earlier one, and the status line says so
+// ('이유는 이전 판정 #15 채택에 저장됨 · 지금 판정은 #16 보류'). Not landed (also refused, or the pin gone), its draft
+// moves to the new verdict - or to the page's draft, when that verdict is no longer the line's or already has a draft
+// or a popover - its failure and that [다시 시도] go, and the status line says where it went with [보기] - remembering
+// the pins the draft came from before (from), as every move does, and this verdict while its write may land yet. A read
+// that fails decides nothing: the status line says so with [다시 시도], which reads again. (writeReason and
+// sayReasonFailed say nothing of such a write themselves.)
+async function settleWriteOnto(session, ok, page) {
+  const to = session.onto,
+    doc = session.doc,
+    src = 'POST /api/pins/' + session.id + '/edit reason';
+  if (!to) return;
+  const target = targetNameOn(doc, page, session.id),
+    saved = () => {
+      session.onto = 0;
+      saySavedOn(doc, page, session.id, session.key);
+    };
+  if (ok) {
+    if (session.text.trim()) saved();
+    else session.onto = 0;
+    return;
+  } // nothing of it was left to write: a pin it came from had it (commitReason)
+  let pin = undefined;
+  try {
+    pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
+  } catch (error) {
+    const x = isApiError(error) ? error : null;
+    if (!x || !x.status || x.status >= 500) {
+      lineNote(
+        translateTemplate('이유 저장 실패 · {why} — {target}', { why: translate('서버에 닿지 않습니다'), target }),
+        NOTICE_KIND.ERR,
+        { label: '다시 시도', fn: () => settleWriteOnto(session, false, page) },
+        { source: src, literal: true },
+      );
+      return;
+    }
+    pin = null;
+  }
+  const live = pin && !pin.dropped_at ? pin : null,
+    got = live ? [...session.tried].reverse().find((attempt) => hasLanded(attempt, live)) : null;
+  RETRY_NOTICES.delete(session); // its [다시 시도] goes either way (sourceOk)
+  if (got) {
+    session.saved = got.text;
+    session.tried = [];
+    dropDraft(doc, session.id);
+    sourceOk(src);
+    takeWrittenText(doc, session.id, session.key, got.text, session);
+    saved();
+    if (doc === DOC) loadPins().catch(() => {});
+    return;
+  }
+  // Not landed - yet: one sent against the rev the pin still has may still be on its way. The draft keeps it as a part
+  // moved off this verdict with that evidence, so a write of it on the new verdict fences it off first
+  // (checkLostWrites).
+  const can =
+    pin && !pin.dropped_at
+      ? session.tried.filter((attempt) => attempt.rev >= (typeof pin.rev === 'number' ? pin.rev : 0))
+      : [];
+  session.onto = 0;
+  session.tried = [];
+  sourceOk(src);
+  const x = getDraft(doc, session.id) || {
+    text: session.text,
+    base: session.base,
+    mode: session.mode,
+    tried: [],
+    from: session.via,
+  };
+  const moved = draftMovedOff(can.length ? reasonDraftKey(doc, session.id) : '', { ...x, tried: can }),
+    text = moved.text,
+    via = moved.from;
+  dropDraft(doc, session.id);
+  if (!text.trim()) return;
+  const open = !!REASON_SESSION && REASON_SESSION.doc === doc && REASON_SESSION.page === page,
+    cur = currentVerdictOn(doc, page); // it moves with the pins it came from
+  if (cur && cur.id === to && !open && !getDraft(doc, to))
+    putDraft(doc, to, text, '', -1, { mode: 'add', folded: true, from: via });
+  else {
+    const joined = joinDrafts(getDraft(doc, 'p' + page), { text, from: via });
+    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
+  }
+  lineNote(
+    translateTemplate(
+      '판정 #{id} 이유는 저장되지 않아 지금 판정의 초안으로 옮겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}',
+      {
+        id: session.id,
+        target,
+      },
+    ),
+    NOTICE_KIND.WARN,
+    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
+    { literal: true, source: 'reason-onto' },
+  );
+  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
+}
+
+// A take-back of verdict pin id about page `page` of document doc failed (cancelVerdictPin): the verdict is back. Its
+// reason popover left with it (kept: that session, or null) and comes back with its text while nothing took its place:
+// no other popover open (a newer session: another page's, the earlier verdict's the line showed meanwhile, a new
+// verdict's, also one still waiting for its verdict's number), the same document and visit, and the verdict is its
+// line's current one again (a save out on the line then moves it to the new verdict, followSaveWithReason - unless its
+// own write is out too). Otherwise what was typed - kept as the verdict's draft when it left (cancelVerdictPin) - is
+// never let go without a word (placeFailedCancelDraft).
+function bringBackReason(id, page, doc, kept) {
+  const cur = currentVerdictOn(doc, page),
+    back = !!cur && cur.id === id;
+  // opened again meanwhile (its line's '초안 있음' came back with it)
+  if (REASON_SESSION && REASON_SESSION.id === id) return;
+  if (
+    kept &&
+    back &&
+    !REASON_SESSION &&
+    doc === DOC &&
+    currentVisit(kept.visit) &&
+    !(kept.writing && SAVING_LINES.has(pageLineSlot(page, doc)))
+  ) {
+    setReasonSession(kept);
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  placeFailedCancelDraft(id, page, doc, !!kept);
+}
+
+// Where the draft of verdict pin id, back but perhaps no longer current (its take-back failed, or a [되돌리기] restored
+// it under a newer verdict), waits - decided once nothing can still change it: a write of its reason that is out
+// settles first (REASON_WRITES: written, there is nothing left to keep; failed, it is the draft again), and a save out
+// on its line answers first (FAILED_CANCEL_WAITS, settleFailedCancelDraft: that save decides whether the verdict is
+// still its line's current one). When the verdict is its line's current one it waits there as its draft; when a newer
+// verdict was saved on the line it would wait on no line (a line marks its current verdict's draft only), so it becomes
+// the page's draft, which goes to the verdict it is opened on (openReason; joined under a page's draft waiting there
+// already), and remembers that all of it was moved off that verdict, with the verdict's lost writes, and the parts it
+// came with (from): a [다시 시도] of the old write that lands later takes it away, also after it moved on again
+// (takeWrittenText), and a write of it elsewhere first settles those lost writes (checkLostWrites). Either way the line
+// marks it '초안 있음' and the status line says so with [보기] (its line in view, the focus on the mark, showDraftLine)
+// - a warning after the take-back's own failure, which stands first with its [다시 시도]. shown: a popover was
+// displaced. A draft kept for the verdict without one (folded, or a failed write) moves the same way and is said too;
+// one that stays on its verdict's line, where it was before, is not.
+const FAILED_CANCEL_WAITS = new Map();
+
+function placeFailedCancelDraft(id, page, doc, shown) {
+  const outWrite = REASON_WRITES.get(reasonDraftKey(doc, id));
+  if (outWrite) {
+    outWrite.w.then(() => placeFailedCancelDraft(id, page, doc, shown));
+    return;
+  }
+  const slot = pageLineSlot(page, doc);
+  if (SAVING_LINES.has(slot)) {
+    const waiting = FAILED_CANCEL_WAITS.get(slot);
+    FAILED_CANCEL_WAITS.set(slot, { id, page, doc, shown: shown || (!!waiting && waiting.id === id && waiting.shown) });
+    return;
+  }
+  if (REASON_SESSION && REASON_SESSION.id === id) return;
+  const cur = currentVerdictOn(doc, page),
+    back = !!cur && cur.id === id,
+    draft = getDraft(doc, id);
+  if (!draft || (back && !shown)) return;
+  if (!back) {
+    const moved = draftMovedOff(reasonDraftKey(doc, id), draft);
+    dropDraft(doc, id);
+    if (!moved.text.trim()) return;
+    const joined = joinDrafts(getDraft(doc, 'p' + page), moved);
+    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
+  }
+  const target = targetNameOn(doc, page, id);
+  lineNote(
+    back
+      ? translateTemplate('판정 #{id} 이유는 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
+          id,
+          target,
+        })
+      : translateTemplate('판정 #{id} 이유는 이 쪽의 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
+          id,
+          target,
+        }),
+    NOTICE_KIND.WARN,
+    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
+    { literal: true, source: 'reason-uncancel' },
+  );
+  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
+}
+
+// The save on line `slot` answered (savePageVerdict, after it bound or kept a popover waiting for it): a failed
+// take-back's draft that waited for it is placed now.
+function settleFailedCancelDraft(slot) {
+  const waiting = FAILED_CANCEL_WAITS.get(slot);
+  if (!waiting) return;
+  FAILED_CANCEL_WAITS.delete(slot);
+  placeFailedCancelDraft(waiting.id, waiting.page, waiting.doc, waiting.shown);
+}
+
+// [되돌리기] brought verdict pin id back (a cancel's, the save chip's): its kept draft opens again on its line, without
+// the focus - only while it is that line's current verdict (a newer verdict of someone else's keeps the line;
+// afterVerdictRestore announces it).
+function reviveReason(id) {
+  const draft = getDraft(DOC, id),
+    pin = findReasonPin(id);
+  if (!draft || !pin || (REASON_SESSION && REASON_SESSION.id === id)) return;
+  const target = pageTargetOf(pin, META ? META.kind : undefined);
+  if (!target) return;
+  const cur = currentLineVerdict(target.page);
+  if (!cur || cur.id !== id) return;
+  // A reason being written on another page stays as it is, and where the popover cannot show (the panel beside the
+  // pages shows the reading page alone) none opens: the draft stays this verdict's, marked on its line or summary.
+  // Opened, it would write the other page's half text and take its field, and its own session would write on the next
+  // verdict saved anywhere.
+  if (
+    (REASON_SESSION && REASON_SESSION.page !== target.page) ||
+    (IS_BESIDE_PAGES && target.page !== READING_LINE_PAGE)
+  ) {
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  if (reopenWritingReason(target.page, id)) {
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  leaveReason();
+  const session = createReasonSession(
+    target.page,
+    id,
+    verdictOf(pin) || '',
+    draft.text,
+    draft.base,
+    draft.rev,
+    draft.mode,
+  );
+  session.tried = draft.tried;
+  session.via = draft.from;
+  session.listed = true;
+  noteReasonConflict(session, pin);
+  setReasonSession(session);
+  verdictLineRenderer().drawPageVerdicts();
+}
+
 // One page's line: its state - '판정 없음', or the newest verdict pin about its target with its state, its number and
 // word, and who made it and when if that was someone else - its reason (inlineReason: a check and its first line, a
 // kept draft, [이유 추가]), [판정 취소] on the person's own while it is open (canCancelVerdict), the earlier open
@@ -48924,13 +49252,17 @@ function showsSavedVerdict(press, current) {
 }
 
 /**
- * Page `page`'s failed save is on its line after all (showsSavedVerdict): the failure goes, from the line and from the
- * status line. Beside the saved verdict it asked for another press, and that press takes the verdict back.
+ * The failed save of `press` on page `page` is on its line after all, as verdict pin id (showsSavedVerdict): the failure
+ * goes, from the line and from the status line. Beside the saved verdict it asked for another press, and that press
+ * takes the verdict back. The reason typed for the verdict it replaced goes to it, as when a save answers.
  */
-function endSaveError(page) {
+function endSaveError(page, press, id) {
   const failure = LINE_SAVE_ERROR.get(page);
+  if (!failure) return; // its answer is still waited for: the save itself does both (flow-save.ts)
   LINE_SAVE_ERROR.delete(page);
-  failure?.notices.forEach((notice) => endNotice(notice, true));
+  PAGE_SAVE_KEYS.delete(page);
+  failure.notices.forEach((notice) => endNotice(notice, true));
+  moveReasonOnto(page, id, press.key, press.previousId, null);
 }
 
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
@@ -48963,12 +49295,13 @@ function drawPageVerdicts() {
     keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
-      if (showsSavedVerdict(press, map.get(page)?.[0])) endSaveError(page);
+      const current = map.get(page)?.[0];
+      if (current && showsSavedVerdict(press, current)) endSaveError(page, press, current.id);
       if (
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
         press.build !== (META.pages_build || '') ||
-        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
+        (serverPinsCurrent() && (current?.id ?? 0) > press.previousId)
       )
         PAGE_SAVE_KEYS.delete(page);
     }
@@ -49212,328 +49545,6 @@ function moveFocusOffPage(readingPage, was) {
   if (!active || !line || active.closest('.pv-pop')) return;
   const page = Number(line.dataset.page);
   if (page !== readingPage && (page === was || !isInAreaView(active))) searchToPage();
-}
-
-// A save on page `page`'s line made verdict pin id (savePageVerdict) in place of verdict pin previousId (the line's
-// current one before it, 0 for none). A popover open on that line follows it: its draft moves to the new verdict -
-// never written on the one it replaced - and says where it goes now, keeping its field, focus and composition; an empty
-// one stays open for the new verdict. A draft kept for the previous verdict without a popover (a failed write, a folded
-// one) or for the page (a verdict taken back elsewhere) moves too, and the line marks it on the new verdict. A popover
-// elsewhere that was open when the word was pressed (`open`), or one whose write is out, moves on; one opened on another
-// page since the press is being typed in and stays. No save opens one: after a click the line offers [이유 추가]; after a
-// key, 'Enter 이유 쓰기'. A change of a saved reason moves only the person's own text: the lines others added under it
-// ('(추가 HH:MM) …', as the note held them) stay on the verdict they were written on and are not copied as the person's
-// reason (ownReasonText); a change that leaves nothing of the person's own is no draft, and an unchanged one moves
-// nothing. A reason ends on one verdict: while the previous verdict's reason write is out (REASON_WRITES) its draft
-// does not move - that write settles first (settleWriteOnto: written, or found landed, it stays the previous verdict's
-// and the status line says so; not landed, the draft moves to the new verdict and its [다시 시도] goes). Moved at once,
-// a write that lands or a [다시 시도] afterwards would put the reason on both verdicts.
-function followSaveWithReason(
-  page,
-  id,
-  key,
-  byKey,
-  previousId,
-  open,
-) {
-  const session = REASON_SESSION;
-  rememberReasonSave(id, byKey);
-  if (session && isReasonOpenOn(page) && !session.writing) {
-    const own = ownReasonText(session),
-      dirty = hasUnsavedReason(session) && !!own.trim(),
-      from = session.id;
-    // The draft it moves is a part moved off the verdict it leaves, with that verdict's lost writes, as moveDraft makes
-    // it - another session's write of it may still land there (moving on, then the draft opened again on that verdict
-    // and moved here) - and keeps the parts it came with (not when others' lines were left out of it: their places
-    // changed).
-    if (dirty) {
-      const fromKey = from || 'p' + page;
-      session.via = [
-        ...(own === session.text ? session.via : []),
-        ...(from ? [movedPart(reasonDraftKey(session.doc, from), { text: own, tried: session.tried })] : []),
-      ];
-      session.text = own;
-      dropDraft(session.doc, fromKey);
-      putDraft(DOC, id, own, '', -1, { mode: 'add', from: session.via });
-    } else if (from) {
-      session.text = '';
-      session.via = [];
-    } // an unbound popover keeps what is typed
-    Object.assign(session, {
-      id,
-      key,
-      base: '',
-      mode: 'add',
-      rev: -1,
-      conflict: null,
-      from: dirty ? from : 0,
-      saved: null,
-      tried: [],
-      clearTried: false,
-      failed: '',
-      listed: false,
-      escArm: '',
-    });
-    if (session.saveWhenBound) {
-      session.saveWhenBound = false;
-      const field = findReasonField();
-      if (field) setTimeout(() => saveReason(field), 0);
-    } // its Enter came before the number
-    return;
-  }
-  // its popover was moved away from: settleDetachedReason writes it; the open one stays
-  if (DETACHED_SESSIONS.has(pageLineSlot(page))) return;
-  const outWrite = previousId ? REASON_WRITES.get(reasonDraftKey(DOC, previousId)) : null;
-  if (outWrite) {
-    const writer = outWrite.r;
-    writer.onto = id;
-    outWrite.w.then((ok) => settleWriteOnto(writer, ok, page));
-  } // its write settles first
-  else if (!(previousId && moveDraft(DOC, previousId, id))) moveDraft(DOC, 'p' + page, id);
-  if (REASON_SESSION === open || isReasonOpenOn(page)) leaveReason();
-}
-
-// The text of a reason session that is the person's own: the field's text, less - when it changes a saved reason - the
-// stamped lines others added under it ('(추가 HH:MM) …') as the saved note held them. (A new reason's text is the
-// field's, as typed.)
-function ownReasonText(session) {
-  return ownText(session.mode, session.text, session.base);
-}
-
-// The write of a reason session, out while its line's verdict changed to its `onto` (followSaveWithReason), settled -
-// ok: it was written. Its reason ends on one verdict. Written - or, its answer lost or a 5xx, found landed when the pin
-// is read again (hasLanded) - it stays on the session's verdict, now an earlier one, and the status line says so
-// ('이유는 이전 판정 #15 채택에 저장됨 · 지금 판정은 #16 보류'). Not landed (also refused, or the pin gone), its draft
-// moves to the new verdict - or to the page's draft, when that verdict is no longer the line's or already has a draft
-// or a popover - its failure and that [다시 시도] go, and the status line says where it went with [보기] - remembering
-// the pins the draft came from before (from), as every move does, and this verdict while its write may land yet. A read
-// that fails decides nothing: the status line says so with [다시 시도], which reads again. (writeReason and
-// sayReasonFailed say nothing of such a write themselves.)
-async function settleWriteOnto(session, ok, page) {
-  const to = session.onto,
-    doc = session.doc,
-    src = 'POST /api/pins/' + session.id + '/edit reason';
-  if (!to) return;
-  const target = targetNameOn(doc, page, session.id),
-    saved = () => {
-      session.onto = 0;
-      saySavedOn(doc, page, session.id, session.key);
-    };
-  if (ok) {
-    if (session.text.trim()) saved();
-    else session.onto = 0;
-    return;
-  } // nothing of it was left to write: a pin it came from had it (commitReason)
-  let pin = undefined;
-  try {
-    pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
-  } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!x || !x.status || x.status >= 500) {
-      lineNote(
-        translateTemplate('이유 저장 실패 · {why} — {target}', { why: translate('서버에 닿지 않습니다'), target }),
-        NOTICE_KIND.ERR,
-        { label: '다시 시도', fn: () => settleWriteOnto(session, false, page) },
-        { source: src, literal: true },
-      );
-      return;
-    }
-    pin = null;
-  }
-  const live = pin && !pin.dropped_at ? pin : null,
-    got = live ? [...session.tried].reverse().find((attempt) => hasLanded(attempt, live)) : null;
-  RETRY_NOTICES.delete(session); // its [다시 시도] goes either way (sourceOk)
-  if (got) {
-    session.saved = got.text;
-    session.tried = [];
-    dropDraft(doc, session.id);
-    sourceOk(src);
-    takeWrittenText(doc, session.id, session.key, got.text, session);
-    saved();
-    if (doc === DOC) loadPins().catch(() => {});
-    return;
-  }
-  // Not landed - yet: one sent against the rev the pin still has may still be on its way. The draft keeps it as a part
-  // moved off this verdict with that evidence, so a write of it on the new verdict fences it off first
-  // (checkLostWrites).
-  const can =
-    pin && !pin.dropped_at
-      ? session.tried.filter((attempt) => attempt.rev >= (typeof pin.rev === 'number' ? pin.rev : 0))
-      : [];
-  session.onto = 0;
-  session.tried = [];
-  sourceOk(src);
-  const x = getDraft(doc, session.id) || {
-    text: session.text,
-    base: session.base,
-    mode: session.mode,
-    tried: [],
-    from: session.via,
-  };
-  const moved = draftMovedOff(can.length ? reasonDraftKey(doc, session.id) : '', { ...x, tried: can }),
-    text = moved.text,
-    via = moved.from;
-  dropDraft(doc, session.id);
-  if (!text.trim()) return;
-  const open = !!REASON_SESSION && REASON_SESSION.doc === doc && REASON_SESSION.page === page,
-    cur = currentVerdictOn(doc, page); // it moves with the pins it came from
-  if (cur && cur.id === to && !open && !getDraft(doc, to))
-    putDraft(doc, to, text, '', -1, { mode: 'add', folded: true, from: via });
-  else {
-    const joined = joinDrafts(getDraft(doc, 'p' + page), { text, from: via });
-    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
-  }
-  lineNote(
-    translateTemplate(
-      '판정 #{id} 이유는 저장되지 않아 지금 판정의 초안으로 옮겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}',
-      {
-        id: session.id,
-        target,
-      },
-    ),
-    NOTICE_KIND.WARN,
-    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
-    { literal: true, source: 'reason-onto' },
-  );
-  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
-}
-
-// A take-back of verdict pin id about page `page` of document doc failed (cancelVerdictPin): the verdict is back. Its
-// reason popover left with it (kept: that session, or null) and comes back with its text while nothing took its place:
-// no other popover open (a newer session: another page's, the earlier verdict's the line showed meanwhile, a new
-// verdict's, also one still waiting for its verdict's number), the same document and visit, and the verdict is its
-// line's current one again (a save out on the line then moves it to the new verdict, followSaveWithReason - unless its
-// own write is out too). Otherwise what was typed - kept as the verdict's draft when it left (cancelVerdictPin) - is
-// never let go without a word (placeFailedCancelDraft).
-function bringBackReason(id, page, doc, kept) {
-  const cur = currentVerdictOn(doc, page),
-    back = !!cur && cur.id === id;
-  // opened again meanwhile (its line's '초안 있음' came back with it)
-  if (REASON_SESSION && REASON_SESSION.id === id) return;
-  if (
-    kept &&
-    back &&
-    !REASON_SESSION &&
-    doc === DOC &&
-    currentVisit(kept.visit) &&
-    !(kept.writing && SAVING_LINES.has(pageLineSlot(page, doc)))
-  ) {
-    setReasonSession(kept);
-    verdictLineRenderer().drawPageVerdicts();
-    return;
-  }
-  placeFailedCancelDraft(id, page, doc, !!kept);
-}
-
-// Where the draft of verdict pin id, back but perhaps no longer current (its take-back failed, or a [되돌리기] restored
-// it under a newer verdict), waits - decided once nothing can still change it: a write of its reason that is out
-// settles first (REASON_WRITES: written, there is nothing left to keep; failed, it is the draft again), and a save out
-// on its line answers first (FAILED_CANCEL_WAITS, settleFailedCancelDraft: that save decides whether the verdict is
-// still its line's current one). When the verdict is its line's current one it waits there as its draft; when a newer
-// verdict was saved on the line it would wait on no line (a line marks its current verdict's draft only), so it becomes
-// the page's draft, which goes to the verdict it is opened on (openReason; joined under a page's draft waiting there
-// already), and remembers that all of it was moved off that verdict, with the verdict's lost writes, and the parts it
-// came with (from): a [다시 시도] of the old write that lands later takes it away, also after it moved on again
-// (takeWrittenText), and a write of it elsewhere first settles those lost writes (checkLostWrites). Either way the line
-// marks it '초안 있음' and the status line says so with [보기] (its line in view, the focus on the mark, showDraftLine)
-// - a warning after the take-back's own failure, which stands first with its [다시 시도]. shown: a popover was
-// displaced. A draft kept for the verdict without one (folded, or a failed write) moves the same way and is said too;
-// one that stays on its verdict's line, where it was before, is not.
-const FAILED_CANCEL_WAITS = new Map();
-
-function placeFailedCancelDraft(id, page, doc, shown) {
-  const outWrite = REASON_WRITES.get(reasonDraftKey(doc, id));
-  if (outWrite) {
-    outWrite.w.then(() => placeFailedCancelDraft(id, page, doc, shown));
-    return;
-  }
-  const slot = pageLineSlot(page, doc);
-  if (SAVING_LINES.has(slot)) {
-    const waiting = FAILED_CANCEL_WAITS.get(slot);
-    FAILED_CANCEL_WAITS.set(slot, { id, page, doc, shown: shown || (!!waiting && waiting.id === id && waiting.shown) });
-    return;
-  }
-  if (REASON_SESSION && REASON_SESSION.id === id) return;
-  const cur = currentVerdictOn(doc, page),
-    back = !!cur && cur.id === id,
-    draft = getDraft(doc, id);
-  if (!draft || (back && !shown)) return;
-  if (!back) {
-    const moved = draftMovedOff(reasonDraftKey(doc, id), draft);
-    dropDraft(doc, id);
-    if (!moved.text.trim()) return;
-    const joined = joinDrafts(getDraft(doc, 'p' + page), moved);
-    putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
-  }
-  const target = targetNameOn(doc, page, id);
-  lineNote(
-    back
-      ? translateTemplate('판정 #{id} 이유는 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
-          id,
-          target,
-        })
-      : translateTemplate('판정 #{id} 이유는 이 쪽의 초안으로 남겼습니다 · 줄의 [초안 있음]이 엽니다 — {target}', {
-          id,
-          target,
-        }),
-    NOTICE_KIND.WARN,
-    doc === DOC ? { label: '보기', fn: () => showDraftLine(page) } : null,
-    { literal: true, source: 'reason-uncancel' },
-  );
-  if (doc === DOC) verdictLineRenderer().drawPageVerdicts();
-}
-
-// The save on line `slot` answered (savePageVerdict, after it bound or kept a popover waiting for it): a failed
-// take-back's draft that waited for it is placed now.
-function settleFailedCancelDraft(slot) {
-  const waiting = FAILED_CANCEL_WAITS.get(slot);
-  if (!waiting) return;
-  FAILED_CANCEL_WAITS.delete(slot);
-  placeFailedCancelDraft(waiting.id, waiting.page, waiting.doc, waiting.shown);
-}
-
-// [되돌리기] brought verdict pin id back (a cancel's, the save chip's): its kept draft opens again on its line, without
-// the focus - only while it is that line's current verdict (a newer verdict of someone else's keeps the line;
-// afterVerdictRestore announces it).
-function reviveReason(id) {
-  const draft = getDraft(DOC, id),
-    pin = findReasonPin(id);
-  if (!draft || !pin || (REASON_SESSION && REASON_SESSION.id === id)) return;
-  const target = pageTargetOf(pin, META ? META.kind : undefined);
-  if (!target) return;
-  const cur = currentLineVerdict(target.page);
-  if (!cur || cur.id !== id) return;
-  // A reason being written on another page stays as it is, and where the popover cannot show (the panel beside the
-  // pages shows the reading page alone) none opens: the draft stays this verdict's, marked on its line or summary.
-  // Opened, it would write the other page's half text and take its field, and its own session would write on the next
-  // verdict saved anywhere.
-  if (
-    (REASON_SESSION && REASON_SESSION.page !== target.page) ||
-    (IS_BESIDE_PAGES && target.page !== READING_LINE_PAGE)
-  ) {
-    verdictLineRenderer().drawPageVerdicts();
-    return;
-  }
-  if (reopenWritingReason(target.page, id)) {
-    verdictLineRenderer().drawPageVerdicts();
-    return;
-  }
-  leaveReason();
-  const session = createReasonSession(
-    target.page,
-    id,
-    verdictOf(pin) || '',
-    draft.text,
-    draft.base,
-    draft.rev,
-    draft.mode,
-  );
-  session.tried = draft.tried;
-  session.via = draft.from;
-  session.listed = true;
-  noteReasonConflict(session, pin);
-  setReasonSession(session);
-  verdictLineRenderer().drawPageVerdicts();
 }
 
 // This person sends pin id to the Trash (dropPin, with its arguments and answer): a verdict among them was not taken back
@@ -50270,7 +50281,8 @@ async function savePageVerdict(
       unanswered = !x || !x.status || x.status >= 500;
     // The list may have shown the verdict while the answer was still waited for: nothing failed.
     const current = currentVerdictOn(context.doc, page);
-    if (!saved && unanswered && attempt && current && showsSavedVerdict(attempt, current)) listed = current.id;
+    if (!saved && unanswered && sameLogin() && attempt && current && showsSavedVerdict(attempt, current))
+      listed = current.id;
     if (!saved && !listed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
@@ -50278,18 +50290,19 @@ async function savePageVerdict(
     SAVING_LINES.delete(slot);
     SAVED_LINES.delete(slot);
     KEY_SAVE_OUT.delete(slot);
-    if (saved) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
-    // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
-    // (the list still being read) or the list shows the verdict, else, the save failed, its text kept as the page's
-    // draft.
     const verdictId = saved ? got : listed;
+    if (verdictId) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
+    // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
+    // (the list still being read), else, the save failed, its text kept as the page's draft. A verdict that only the
+    // list shows takes every reason of the line now, as an answer would have had it (above).
     const waitingPopover =
       here() &&
       REASON_SESSION &&
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && verdictId) followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
+    if (verdictId && here() && (listed || waitingPopover))
+      followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
     const kept = !verdictId && here() ? keepUnboundReason(page) : null;
     // one moved away from meanwhile: written on this verdict wherever the person is now
     const left = settleDetachedReason(slot, verdictId, key);
@@ -50302,14 +50315,14 @@ async function savePageVerdict(
         '#doc .pv[data-page="' + page + '"] [data-act="pv-reason-open"]',
         HTMLElement,
       );
-      if (!reasonOpen || !saved) refocusLineWord(page, key);
+      if (!reasonOpen || !verdictId) refocusLineWord(page, key);
       else if (!focusLine(page)) searchToPage(); // the line holds it back: Enter opens the reason from the pages too
       // never left on nothing: the line's own control
-      if (saved && document.activeElement === document.body && !focusLine(page)) searchToPage();
+      if (verdictId && document.activeElement === document.body && !focusLine(page)) searchToPage();
       // The focus the save moved there raises no description box: the press's own description of the pressed word
       // stands over the words for a few seconds (showPressedHint), and on a one-row line the two boxes would overlap. A
       // focus the person moves raises it.
-      if (saved) hideTip();
+      if (verdictId) hideTip();
     }
     const next = NEXT_PRESS.get(slot);
     NEXT_PRESS.delete(slot);

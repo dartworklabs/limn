@@ -19,6 +19,7 @@ import {
   leaveReasonOffPage,
   refocusAfterLines,
 } from './flow-reason.ts';
+import { moveReasonOnto } from './flow-reason-transfer.ts';
 import { ARMED_VERDICT, armStillHolds, disarmVerdict, refocusVerdictButton } from './flow-words.ts';
 import { syncTypingFold } from './input-typing-fold.ts';
 import type { PageSaveKey } from './state-lines.ts';
@@ -190,13 +191,17 @@ function showsSavedVerdict(press: PageSaveKey, current: Pin | null | undefined):
 }
 
 /**
- * Page `page`'s failed save is on its line after all (showsSavedVerdict): the failure goes, from the line and from the
- * status line. Beside the saved verdict it asked for another press, and that press takes the verdict back.
+ * The failed save of `press` on page `page` is on its line after all, as verdict pin id (showsSavedVerdict): the failure
+ * goes, from the line and from the status line. Beside the saved verdict it asked for another press, and that press
+ * takes the verdict back. The reason typed for the verdict it replaced goes to it, as when a save answers.
  */
-function endSaveError(page: number) {
+function endSaveError(page: number, press: PageSaveKey, id: number) {
   const failure = LINE_SAVE_ERROR.get(page);
+  if (!failure) return; // its answer is still waited for: the save itself does both (flow-save.ts)
   LINE_SAVE_ERROR.delete(page);
-  failure?.notices.forEach((notice) => endNotice(notice, true));
+  PAGE_SAVE_KEYS.delete(page);
+  failure.notices.forEach((notice) => endNotice(notice, true));
+  moveReasonOnto(page, id, press.key, press.previousId, null);
 }
 
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
@@ -229,12 +234,13 @@ function drawPageVerdicts() {
     keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
-      if (showsSavedVerdict(press, map.get(page)?.[0])) endSaveError(page);
+      const current = map.get(page)?.[0];
+      if (current && showsSavedVerdict(press, current)) endSaveError(page, press, current.id);
       if (
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
         press.build !== (META.pages_build || '') ||
-        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
+        (serverPinsCurrent() && (current?.id ?? 0) > press.previousId)
       )
         PAGE_SAVE_KEYS.delete(page);
     }
