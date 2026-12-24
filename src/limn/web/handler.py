@@ -13,15 +13,16 @@ limn.web.errors. Statuses, headers and bodies are the agent contract (docs/handb
 
 from __future__ import annotations
 
+import io
 import re
 import socket
 import threading
 import traceback
 from collections.abc import Callable
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseServer, TCPServer
-from typing import Any, ClassVar
+from typing import Any, ClassVar, final
 from urllib.parse import urlparse
 
 from limn.platform.diagnostics import diagnostics
@@ -33,19 +34,23 @@ from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
 from limn.web.app import Document, Json, Principal, WebApplication
 from limn.web.errors import HTTPError, InputRejected, error_page_html, page_lang
+from limn.web.pace import Pace
 from limn.web.reply import Reply, etag_matches, json_reply as _json_reply
 from limn.web.routes import GetRequest, GetRoute, OtherPostRequest, PathPolicy, PinActionRequest, PostDocRequest
 
 READ_SLOTS = threading.BoundedSemaphore(4)
 # The most GET answers held in memory at once in the process: bodies made (or being computed) and not yet sent.
 # An answer's whole body is in memory from the route's return until the last byte leaves (a listing of 1,000 pins is
-# about 3 MB, /viewer.js about 2 MB, a PDF its file size), and a client may take its bytes as slowly as the socket
-# timeout allows. Sending happens outside READ_SLOTS, so without this bound the number of bodies held would follow
-# the number of connections, which nothing bounds by default (--max-connections is optional). 32 is eight times the
-# computation slots: far above what the viewer's own traffic holds at once (a browser keeps at most six connections
+# about 3 MB, /viewer.js about 2 MB, a PDF its file size), and a client may take its bytes as slowly as
+# Handler.slowest_rate allows. Sending happens outside READ_SLOTS, so without this bound the number of bodies held would
+# follow the number of connections, which nothing bounds by default (--max-connections is optional). 32 is eight times
+# the computation slots: far above what the viewer's own traffic holds at once (a browser keeps at most six connections
 # to one origin, and a send on a healthy connection lasts milliseconds), and it caps the bodies held at 32 however
 # many readers stall. A GET that finds all 32 taken waits for one - it is never refused.
 ANSWER_SLOTS = threading.BoundedSemaphore(32)
+# The bytes of an answer handed to the socket at a time. Each must be taken within Handler.timeout, so a client that
+# stops reading is cut off long before the whole answer's time is over.
+SEND_BYTES = 1 << 16
 MAX_BODY = 1 << 20
 _READINESS_HEADER = "X-Limn-Readiness"
 INTERNAL_ERROR = "서버 내부 오류"  # the 500 sentence; the contract of its two forms is internal_error_body's
@@ -81,6 +86,15 @@ class Server(ThreadingHTTPServer):
         host, self.server_port = self.server_address[:2]
         self.server_name = str(host)
 
+    def get_request(self) -> tuple[socket.socket, object]:
+        """Accept a connection whose answers leave as they are written (TCP_NODELAY).
+
+        An answer is several writes: its headers, then its body in pieces. By default the kernel holds a short write
+        until the client acknowledges the one before, and a client that waits for the rest acknowledges 40 ms late."""
+        connected = super().get_request()
+        connected[0].setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return connected
+
     def server_close(self) -> None:
         """Invalidate this listener's proof key even if closing the socket fails."""
         try:
@@ -102,23 +116,104 @@ class Server6(Server):
     address_family = socket.AF_INET6
 
 
+@final
+class _KeptLines(io.BufferedIOBase):
+    """A connection's stream that keeps the lines read through it: the header block as it was sent."""
+
+    def __init__(self, stream: io.BufferedIOBase) -> None:
+        """Read from stream, with nothing kept yet."""
+        super().__init__()
+        self._stream = stream
+        self.lines: list[bytes] = []
+
+    def readline(self, size: int | None = -1, /) -> bytes:
+        """The stream's next line, kept."""
+        line = self._stream.readline(size)
+        self.lines.append(line)
+        return line
+
+
 class Handler(BaseHTTPRequestHandler):
     """One connection's requests. Unbound: a subclass sets `app` (server.Handler) before it serves anything."""
 
     protocol_version = "HTTP/1.1"
-    # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time.
+    # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time, and so is one whose client stops taking its answer (SEND_BYTES).
     timeout = 30
+    # The slowest client served, in bytes per second: a body or an answer of n bytes has timeout + n / slowest_rate
+    # seconds to arrive or to leave, a request's line and headers have timeout (limn.web.pace). At 64 KiB/s a 20 MB PDF
+    # has about five and a half minutes.
+    slowest_rate: ClassVar[int] = 1 << 16
 
     connection: socket.socket
+    rfile: io.BufferedIOBase
+    request_version: str
     app: ClassVar[WebApplication]
     principal: Principal
     _admitted: Principal | None  # this request's principal once _guard admits it; None before (reset per request)
     _raw: bytes
     # the HTML page's Content-Security-Policy for the response being sent (_send); end_headers uses it once
     _page_policy: str | None = None
+    # whether the request may still have body bytes nobody read: _read_raw refused it (reset per request)
+    _unread: bool = False
+    # whether an answer's headers have been sent for this request (reset per request)
+    _answered: bool = False
+
+    def __init__(self, request: socket.socket, client_address: object, server: BaseServer) -> None:
+        """Serve the connection to its end, as the base class does, with its client's time limits."""
+        self._pace: Pace = Pace(request, self.timeout or 0, self.slowest_rate)
+        super().__init__(request, client_address, server)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's parameter name
         """No access log: requests carry identities and pin text, and the server prints what it needs itself."""
+
+    def setup(self) -> None:
+        """Open the connection's streams, the input within the client's time limits."""
+        super().setup()
+        self.rfile.close()
+        self.rfile = self._pace.reader()
+
+    def handle_one_request(self) -> None:
+        """Wait for the connection's next request and serve it; one that does not come in time ends the connection."""
+        self._pace.await_request()
+        super().handle_one_request()
+
+    def handle(self) -> None:
+        """Serve the connection's requests until it closes. A client that resets the socket between requests or inside
+        one's headers ends it silently, as _run ends one reset later."""
+        try:
+            super().handle()
+        except ConnectionError:
+            self.close_connection = True
+
+    def parse_request(self) -> bool:
+        """Read the request line and headers; False once a request that cannot be read has its 400 page.
+
+        http.server's own parse, plus three refusals. An HTTP/0.9 request (a request line without a version) has no
+        headers, so none of the checks here could apply, and its answer would be a bare body without a status. A header
+        block that is not whole (request_input.header_block) hides headers from every check: the body's length would go
+        unread and a request a proxy forwarded would look local. A target that is no URL (unpaired brackets) names no
+        path to answer for."""
+        stream, block = self.rfile, _KeptLines(self.rfile)
+        self.rfile = block
+        try:
+            parsed = super().parse_request()
+        finally:
+            self.rfile = stream
+        if not parsed:
+            return False
+        if self.request_version == "HTTP/0.9":
+            self.request_version = ""  # as http.server does for its own refusals: answer with a status and headers
+            self.send_error(400, "Bad request syntax (no HTTP version)")
+            return False
+        if not request_input.header_block(b"".join(block.lines)):
+            self.send_error(400, "Bad header line")
+            return False
+        try:
+            urlparse(self.path)
+        except ValueError:
+            self.send_error(400, "Bad request target")
+            return False
+        return True
 
     def _send(
         self,
@@ -135,7 +230,9 @@ class Handler(BaseHTTPRequestHandler):
         WWW-Authenticate on 401, Connection: close on every error, and the anti-framing pair end_headers adds - with
         csp, an HTML page's own policy (limn.web.csp.page_policy), as its Content-Security-Policy. A 200
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
-        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304."""
+        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. The body goes
+        out SEND_BYTES at a time. A client that does not take one within `timeout`, or not all of them within
+        `timeout` and the time slowest_rate gives the body's size, is cut off (TimeoutError)."""
         self._page_policy = csp
         if etag is not None and code == 200 and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
@@ -163,8 +260,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("WWW-Authenticate", 'Bearer realm="limn"')
         if self.close_connection:
             self.send_header("Connection", "close")
+        self._pace.begin(len(body))
         self.end_headers()
-        self.wfile.write(body)
+        for start in range(0, len(body), SEND_BYTES):
+            with self._pace.step():
+                self.wfile.write(memoryview(body)[start : start + SEND_BYTES])
 
     def end_headers(self) -> None:
         """Close the header block of every response - _send's and the base class's own error pages (a malformed
@@ -180,12 +280,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(page_csp.HEADER, fixed.csp if fixed else policy or page_csp.FRAME_ONLY)
         if fixed:
             self.send_header("Cross-Origin-Resource-Policy", fixed.resource_policy)
+        self._answered = True
         super().end_headers()
 
     def _path_policy(self) -> PathPolicy | None:
-        """The fixed policies the request's path registered, or None (no path read yet, or none registered)."""
+        """The fixed policies the request's path registered, or None (no path read yet, a target that is no URL, or
+        none registered)."""
         raw = getattr(self, "path", None)
-        return self.app.policies.get(urlparse(raw).path) if isinstance(raw, str) else None
+        try:
+            return self.app.policies.get(urlparse(raw).path) if isinstance(raw, str) else None
+        except ValueError:
+            return None
 
     def _json(self, obj: object, code: int = 200) -> None:
         """Send obj as a UTF-8 JSON response (non-ASCII kept as is)."""
@@ -197,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         Responding without reading it first would let the same connection's leftover bytes be interpreted
         as a "local request with no headers" - since tailscale serve reuses the backend connection, a tailnet user could slip through that gap."""
         self._raw = b""
+        self._unread = True
         if self.headers.get("Transfer-Encoding") is not None:
             self.close_connection = True
             raise HTTPError(
@@ -208,6 +314,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Content-Length 가 여러 개입니다.", reason="bad_content_length")
         cl = cls[0].strip() if cls else ""
         if cl == "":
+            self._unread = False
             return b""
         if not re.fullmatch(r"[0-9]+", cl):  # isdigit() would also accept latin-1 digits like '²'
             self.close_connection = True
@@ -218,6 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise HTTPError(413, "요청 본문이 너무 큽니다(1 MiB 이하).", reason="body_too_large")
         n = int(digits)
+        self._pace.begin(n)
         raw = self.rfile.read(n) if n else b""
         if len(raw) != n:  # a truncated request - never acted on (including /api/clear)
             self.close_connection = True
@@ -225,7 +333,19 @@ class Handler(BaseHTTPRequestHandler):
                 400, "요청 본문이 Content-Length 보다 짧습니다(연결이 끊겼습니다).", reason="body_truncated"
             )
         self._raw = raw
+        self._unread = False
         return raw
+
+    def _discard_body(self) -> None:
+        """Take what the client still sends of a refused body, unread by anyone, until it stops or Handler.timeout.
+
+        Closing a socket that holds unread bytes resets it, and a client that sends its whole body before it reads
+        would then see a broken connection instead of the refusal it was sent."""
+        self._pace.begin(0)
+        with suppress(OSError):
+            self.connection.shutdown(socket.SHUT_WR)
+            while self.rfile.read1(1 << 16):
+                pass
 
     def _check_singleton_headers(self, settings: AccessOptions) -> None:
         """Reject ambiguous security headers before either value can become identity.
@@ -357,21 +477,29 @@ class Handler(BaseHTTPRequestHandler):
         every refused outcome), a dropped connection silently, anything else as a 500 with the traceback on stderr and
         the body internal_error_body chooses for this request's admitted principal - none until _guard admits one,
         so a failure while identifying gets the fixed sentence, and a keep-alive connection's earlier request never
-        lends its principal. A browser opening / gets an HTML page instead of JSON. An admitted request's
+        lends its principal. A failure after the answer has begun only closes the connection: a second answer would be
+        read as the next request's. A browser opening / gets an HTML page instead of JSON. An admitted request's
         activity ends after sending even a refusal or failure, before waiting for the next request."""
         self._admitted = None
+        self._unread = False
+        self._answered = False
         work = ExitStack()
         try:
             with reading() if self.command in ("GET", "HEAD") else nullcontext():
                 fn(work)
         except HTTPError as err:
             self._refuse(err)
+            if self._unread:
+                self._discard_body()
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception as e:  # noqa: BLE001 — reports as JSON instead of dropping the connection
             frames = traceback.extract_tb(e.__traceback__)
             cause = repr((type(e).__name__, [(f.filename, f.lineno) for f in frames]))
             diagnostics.emit(cause, traceback.format_exc)
+            if self._answered:
+                self.close_connection = True
+                return
             try:
                 self._json(internal_error_body(self._admitted, e), 500)
             except OSError:
@@ -388,11 +516,17 @@ class Handler(BaseHTTPRequestHandler):
         """Keep the request active through any recording prompted by a successful POST."""
 
         def dispatch(work: ExitStack) -> None:
-            """Record a person only after a successful route actually changed something."""
+            """Answer the POST, then record a person if a successful route actually changed something - although the
+            answer could not be sent."""
             with observing_changes() as changes:
-                self._post(work)
-                if changes.changed:
-                    self._record(dict(self.principal.actor))
+                answer = self._post(work)
+                if answer is None:
+                    return
+                try:
+                    self._json(*answer)
+                finally:
+                    if changes.changed:
+                        self._record(dict(self.principal.actor))
 
         self._run(dispatch)
 
@@ -482,12 +616,13 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(415, "본문은 Content-Type: application/json 으로 보내세요.", reason="bad_content_type")
         return accepted(request_input.json_object(raw))
 
-    def _post(self, work: ExitStack) -> None:
-        """A POST: the guard, the role check before counting activity, the body/query, scoped authority, then the route (the caller records real changes) -
-        for the request's document when the route acts on one."""
+    def _post(self, work: ExitStack) -> tuple[object, int] | None:
+        """A POST's answer, as a JSON value and its status: the guard, the role check before counting activity, the
+        body/query, scoped authority, then the route (the caller answers and records real changes) - for the request's
+        document when the route acts on one."""
         actor = self._guard()
         if actor is None:
-            return  # A version probe can never reach a document operation.
+            return None  # A version probe can never reach a document operation.
         u = urlparse(self.path)
         path = u.path
         self.app.guards.check_role(self.principal, path)  # the one place roles are enforced, before any state change
@@ -501,18 +636,18 @@ class Handler(BaseHTTPRequestHandler):
         if registered is not None:
             D = self._request_doc(accepted(parse.parse_doc_choice(q, d, new_pin=registered.new_pin)))
             authority = self.app.guards.authorize_post(self.principal, path, D)
-            return self._json(*registered.action(PostDocRequest(q, d, D, authority, authority.principal)))
+            return registered.action(PostDocRequest(q, d, D, authority, authority.principal))
         return self._post_other(actor, path, d)
 
-    def _post_other(self, actor: Json, path: str, d: Json) -> None:
+    def _post_other(self, actor: Json, path: str, d: Json) -> tuple[object, int]:
         """Dispatch guarded POSTs by pin action or exact path; anything else is 404."""
         authority = self.app.guards.authorize_post(self.principal, path)
         m = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
         if m:
             action = self.app.routes.bundle.pin_actions.get(m.group(2))
             if action is not None:
-                return self._json(action(PinActionRequest(int(m.group(1)), authority, d, authority.principal)))
+                return action(PinActionRequest(int(m.group(1)), authority, d, authority.principal)), 200
         other_post = self.app.routes.bundle.other_posts.get(path)
         if other_post is not None:
-            return self._json(other_post(OtherPostRequest(authority, d, authority.principal)))
+            return other_post(OtherPostRequest(authority, d, authority.principal)), 200
         raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")

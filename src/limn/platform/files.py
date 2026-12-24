@@ -75,6 +75,25 @@ def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
         raise
 
 
+def is_away(path: Path) -> bool:
+    """Of a path that cannot be opened because nothing is there: is that because the drive it is on is not mounted,
+    rather than because nobody wrote the file yet? So it is for a link whose target is missing and for a file whose
+    folder is."""
+    return path.is_symlink() or not path.parent.is_dir()
+
+
+def text_if_there(path: Path) -> str | None:
+    """The text of the UTF-8 file at path, or None when nobody has written it yet. A file that is away (is_away) is
+    not that: like any file that is there and cannot be read, it raises OSError. ValueError (UnicodeDecodeError) for a
+    file that is not UTF-8."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if is_away(path):
+            raise
+        return None
+
+
 @contextlib.contextmanager
 def store_lock(state: Path, name: str) -> Iterator[None]:
     """Cross-process lock around one read-modify-write of a state file. The running server (record_person) and

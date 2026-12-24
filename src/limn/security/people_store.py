@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeAlias, TypeVar, final
 
-from limn.platform.files import atomic_write, store_lock
+from limn.platform.files import atomic_write, store_lock, text_if_there
 from limn.runtime.paths import PEOPLE_FILE as PEOPLE_FILE
 from limn.security.values import LOGIN_MAX, NAME_MAX, ROLES, ManagedAccess, is_role, role_value, valid_login
 
@@ -73,13 +73,14 @@ class PeopleUnreadable:
 
 def load_people(path: Path) -> list[Row] | PeopleUnreadable:
     """The valid entries of the people.json at path (valid_people); [] when the file does not exist (nobody recorded
-    yet); PeopleUnreadable when it exists but cannot be used - it cannot be read, is not UTF-8 JSON, is nested past
-    the parser's depth, or is not a people file. An entry that is not a person is dropped as before; only a file that
-    is not a people file as a whole is unreadable."""
+    yet); PeopleUnreadable when it exists but cannot be used - it cannot be read (a link to a file that is away
+    included), is not UTF-8 JSON, is nested past the parser's depth, or is not a people file. An entry that is not a
+    person is dropped as before; only a file that is not a people file as a whole is unreadable."""
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
+        text = text_if_there(path)
+        if text is None:
+            return []
+        d = json.loads(text)
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.platform.tailnet reads a status body the same way).
     except (OSError, ValueError, RecursionError) as e:

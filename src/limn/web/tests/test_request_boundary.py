@@ -1,9 +1,89 @@
 """Ambiguous HTTP input is refused before attribution or feature side effects."""
 
 import json
+import socket
+from types import SimpleNamespace
+
+from hypothesis import given, strategies as st
+
+from limn.web.handler import Handler
 
 from helpers import Base, ps, req, set_config, split_resp
 from helpers_access import BOB, member_add
+
+
+def headers_read(block):
+    """The (name, value) pairs a route sees of a GET with this header block and the bytes left for the next request,
+    or None when the request is refused before any route."""
+    seen = []
+
+    class Reader(Handler):
+        """The server's transport with a route that only notes what it was given."""
+
+        app = SimpleNamespace(policies={})
+
+        def do_GET(self):
+            """Keep the headers and what follows them; end the connection."""
+            seen.append((self.headers.items(), self.rfile.read()))
+            self.close_connection = True
+
+    client, server = socket.socketpair()
+    with client, server:
+        client.sendall(b"GET / HTTP/1.1\r\n" + block)
+        client.shutdown(socket.SHUT_WR)
+        Reader(server, ("127.0.0.1", 0), None)
+        server.shutdown(socket.SHUT_WR)
+        if not seen:
+            assert client.recv(4096).startswith(b"HTTP/1.1 400 ")
+    return seen[0] if seen else None
+
+
+HEADER_PIECES = ["X: a", "From x", "From: x", "Content-Type: message/rfc822", "a", ":", " ", "\t", "\r", "\n", "\r\n"]
+HEADER_PIECES += ["\0", "\x0b", "\x85", "\xa0"]
+
+
+@given(st.lists(st.sampled_from(HEADER_PIECES), max_size=30).map("".join))
+def test_every_header_line_sent_is_seen_or_the_request_is_refused(text):
+    """Whatever a header block holds, a route sees each of its lines up to the empty one that ends it - alone or as the
+    continuation it is - and nothing of the block is left to run as a request; or no route runs."""
+    block = text.encode("latin-1") + b"\r\nX-Last: 1\r\n\r\nrest"
+    sent, rest = [], block
+    while True:
+        line, end, rest = rest.partition(b"\n")
+        if line in (b"", b"\r"):
+            break
+        name, _, value = ("", "", line) if line[:1] in (b" ", b"\t") else line.partition(b":")
+        if name or not sent:
+            sent.append([name, value + end])
+        else:
+            sent[-1][1] += value + end
+    read = headers_read(block)
+    if read is not None:
+        seen = [(name.encode("latin-1"), value.encode("latin-1").strip()) for name, value in read[0]]
+        assert (seen, read[1]) == ([(name, value.strip()) for name, value in sent], rest)
+
+
+@given(
+    st.lists(
+        st.tuples(
+            st.text("abcXYZ-_09!#$%&'*+.^`|~", min_size=1, max_size=9),
+            st.lists(st.text(st.characters(max_codepoint=255, exclude_characters="\r\n")), min_size=1, max_size=3),
+            st.sampled_from(["\r\n", "\n"]),
+        ),
+        max_size=8,
+    ),
+    st.sampled_from(
+        ["message/rfc822", "message/delivery-status", "multipart/mixed", "multipart/form-data; boundary=x"]
+    ),
+)
+def test_a_well_formed_header_block_is_never_refused(fields, content_type):
+    """Any token names a header, any bytes but CR and LF are its value, folded or not, and what the content type says
+    of the body does not matter while the headers are read."""
+    sent = [("Content-Type", [content_type], "\r\n"), *fields]
+    block = "".join("%s: %s%s" % (name, (end + " ").join(parts), end) for name, parts, end in sent) + "\r\n"
+    read = headers_read(block.encode("latin-1") + b"rest")
+    assert read is not None
+    assert ([name for name, _ in read[0]], read[1]) == ([name for name, _, _ in sent], b"rest")
 
 
 class RequestBoundary(Base):
@@ -28,6 +108,59 @@ class RequestBoundary(Base):
         self.assertEqual(headers["connection"], "close")
         self.assertEqual(response.count(b"HTTP/1.1 "), 1)
         self.assertEqual(self.state_files(), before)
+
+    def assert_malformed(self, raw):
+        """The request and an appended valid write produce one 400 page of http.server's own and no writes."""
+        before = self.state_files()
+        response = self.talk(raw + req("POST", "/api/clear", b'{"confirm":true}', {"Content-Type": "application/json"}))
+        code, headers, _ = split_resp(response)
+        self.assertEqual((code, headers.get("connection")), (400, "close"))
+        self.assertEqual(response.count(b"HTTP/1.1 "), 1)
+        self.assertEqual(self.state_files(), before)
+
+    def test_a_request_line_without_a_version_is_refused(self):
+        """HTTP/0.9 has no headers to check and no status or header to answer with: a 400 page, not a bare body."""
+        self.assert_malformed(b"GET /api/version\r\n\r\n")
+        self.assert_malformed(b"GET /api/version\r\nHost: evil.example\r\n\r\n")
+
+    def test_a_line_that_is_no_header_refuses_the_request(self):
+        """A header line the parser cannot read is dropped or ends the headers it returns, so the rest - the body's
+        length, the forwarding header that tells a proxied request from a local one - would be missed: 400 instead."""
+        no_name = ("Content-Length : 5", "X Account: a", "no colon", "X-N\xe9: a", "From a proxy", ": 5")
+        for line in (*no_name, "X: a\r", "\r", "X: a\rX-N: b", "\rX: a"):
+            for route in ("GET /api/pins", "POST /api/clear"):
+                with self.subTest(line=line, route=route):
+                    head = "%s HTTP/1.1\r\nHost: localhost\r\n%s\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n"
+                    self.assert_malformed((head % (route, line)).encode("latin-1"))
+
+    def test_a_first_header_line_that_continues_nothing_refuses_the_request(self):
+        """A leading space makes a header line the continuation of the one before it. The first line has none, and the
+        parser drops it: a body length or a forwarding header written so would be missed."""
+        for line in (" X-Forwarded-For: 192.0.2.1", "\tContent-Length: 5", " "):
+            with self.subTest(line=line):
+                self.assert_malformed(("POST /api/clear HTTP/1.1\r\n%s\r\nHost: localhost\r\n\r\n" % line).encode())
+
+    def test_headers_cut_off_before_their_end_are_never_acted_on(self):
+        """A connection that ends inside the headers sent an unknown rest, like a body cut short: a proxy that went
+        away before its forwarding header would otherwise have asked as the local agent."""
+        pid = self.add()
+        before = self.state_files()
+        for head in ("", "Host: localhost\r\n", "Host: localhost\r\nX-Forwarded-For: 192.0.2.1", "Host: localhost"):
+            with self.subTest(head=head):
+                response = self.talk(("POST /api/pins/%d/drop HTTP/1.1\r\n%s" % (pid, head)).encode())
+                self.assertEqual(split_resp(response)[0], 400)
+                self.assertEqual(self.state_files(), before)
+
+    def test_a_target_that_is_no_url_is_answered(self):
+        """A request target whose brackets do not pair gets the 400 page, or the parser's own refusal when the headers
+        are too many - never a connection closed without an answer."""
+        page = "Host: localhost\r\nAccept: text/html\r\n"
+        for line in ("GET http://[/", "GET http://[::1/api/pins", "POST http://[::1/api/clear"):
+            for headers in ("Host: localhost\r\n", page):
+                with self.subTest(line=line, headers=headers):
+                    self.assert_malformed(("%s HTTP/1.1\r\n%s\r\n" % (line, headers)).encode())
+        crowded = "GET http://[/ HTTP/1.1\r\n%s\r\n" % ("X-N: a\r\n" * 200)
+        self.assertEqual(split_resp(self.talk(crowded.encode()))[0], 431)
 
     def test_json_ambiguity_never_records_a_person(self):
         """Duplicate nested/escaped keys and nonstandard constants do not update people."""
@@ -83,6 +216,12 @@ class RequestBoundary(Base):
                         else "duplicate_header"
                     )
                     self.assert_rejected(head.encode(), reason, 401 if name == "Authorization" else 400)
+
+    def test_an_origin_that_is_no_url_is_a_foreign_origin(self):
+        """An Origin whose brackets do not pair or hold no address is refused as bad_origin, never a 500."""
+        for origin in ("http://[", "http://[::1", "http://[localhost]", "http://]"):
+            with self.subTest(origin=origin):
+                self.assert_rejected(req("POST", "/api/clear", headers={"Origin": origin}), "bad_origin", 403)
 
     def test_configured_proxy_identity_headers_are_singletons(self):
         """Custom trusted-proxy user/name/email names receive the same ambiguity guard."""

@@ -175,7 +175,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
     document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
     file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
-    (refused when it holds a served document, warned about on stderr when it lies inside the manuscript, and created
+    (refused when it holds a served document or cannot be made, warned about on stderr when it lies inside the manuscript, and created
     here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
     the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
     settings, the port, access lists, the label and accent. The rules are limn.runtime.startup's and
@@ -194,13 +194,16 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
         return StartupRefused(claims.refusal, claims.status)
     for line in claims.notes:
         print(line)
-    state = startup.state_dir(a.state_dir, src, Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")))
+    state = startup.state_dir(a.state_dir, src, startup.data_home(os.environ))
     placed = startup.state_placement(state, src, [file for _key, file in served])
     if isinstance(placed, StartupRefused):
         return placed
     if isinstance(placed, startup.StateInManuscript):
         print(placed.warning(), file=sys.stderr)
-    state.mkdir(parents=True, exist_ok=True)
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return startup.state_refusal(state, error)
     match run_doc_builds(doc_build_values(a), picked.docs, src, state):
         case StartupRefused() as refused:
             return refused
@@ -351,7 +354,6 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             built_head=builds.published_head,
             refresh_now=builds.commands.refresh_now,
             git=_git,
-            clock=time.time,
             build_timeout=settings().timeout,
         )
     )
@@ -554,10 +556,14 @@ def hold_state(state: Path) -> FolderHold | StartupRefused:
     start when another run holds it: two servers writing one folder each rewrite pins.jsonl from what they read and
     lose the other's pins (docs/handbook/operations.md §상태 파일 배치). The refusal's status is 1, so a service manager
     restarts into it - a restart whose old process is still ending gets the folder on a later try. Makes the folder
-    when it is not there."""
-    state.mkdir(parents=True, exist_ok=True)
+    when it is not there; one that cannot be made or written refuses too."""
     lock = state / SERVE_LOCK_FILE
-    match hold_exclusively(lock):
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        held = hold_exclusively(lock)
+    except OSError as error:
+        return startup.state_refusal(state, error)
+    match held:
         case FolderHold() as hold:
             return hold
         case HeldElsewhere():

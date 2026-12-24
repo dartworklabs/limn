@@ -70,7 +70,6 @@ class RefreshWatched(unittest.TestCase):
                 built_head=lambda doc: "",
                 refresh_now=lambda doc, wait: self.log.append(("refresh", doc.key, wait)),
                 git=git or not_git,
-                clock=lambda: 0.0,
                 refresh_budget=budget,
                 build_timeout=build_timeout,
                 command_due=command_due or (lambda doc: False),
@@ -80,7 +79,8 @@ class RefreshWatched(unittest.TestCase):
     def up_to_date_git(self, args, cwd, timeout=30.0):
         """A repository on main tracking origin/main whose fetch brings nothing new: the pull ends UpToDate."""
         self.log.append(("git", args[2] if args[0] == "-C" else args[0]))
-        answers = {"--show-toplevel": "/srv/paper", "--abbrev-ref": "origin/main", "symbolic-ref": "main"}
+        answers = {"--show-toplevel": "/srv/paper", "--abbrev-ref": "origin/main"}
+        answers["for-each-ref"] = "* origin refs/heads/main"
         for key, answer in answers.items():
             if key in args:
                 return 0, answer, ""
@@ -293,6 +293,32 @@ class RefreshWatched(unittest.TestCase):
         self.assertEqual((out["state"], out["reason"]), ("error", "fetch_timeout"))
         self.assertTrue(all(entry[2] <= 0.6 for entry in self.log if entry[0] == "git"))
         self.assertEqual(self.kinds()[-1], "refresh")
+
+    def test_a_rebuild_pulls_itself_after_a_close_ran_out_of_time(self):
+        """A close whose budget ends in its pull says nothing about the checkout: a LaTeX rebuild right after it pulls
+        and gets the answer of its own pull - after a fetch that was cut off, and after a pull that had no time to
+        ask git anything (which reads as not_git)."""
+
+        def cut_off_git(args, cwd, timeout=30.0):
+            """Answer as up_to_date_git does, except that the close's fetch runs out of time."""
+            answer = self.up_to_date_git(args, cwd, timeout)
+            closing = not any(entry[0] == "refresh" for entry in self.log)
+            return (None, "", "") if closing and "fetch" in args else answer
+
+        for budget, reason in ((30.0, "fetch_timeout"), (0.0, "not_git")):
+            with self.subTest(reason=reason):
+                self.log.clear()
+                service = self.service(budget=budget, git=cut_off_git)
+                self.assertEqual(service.refresh_watched("fig")["reason"], reason)
+                with service.checkout() as record:
+                    self.assertEqual((record["state"], "shared" in record), ("up_to_date", False))
+
+    def test_a_rebuild_shares_the_pull_of_a_close_that_went_through(self):
+        """A close whose pull went through in time spares a LaTeX rebuild right after it a second one."""
+        service = self.service(git=self.up_to_date_git)
+        service.refresh_watched("fig")
+        with service.checkout() as record:
+            self.assertEqual((record["state"], record.get("shared")), ("up_to_date", True))
 
 
 class FigureCloseThroughTheServer(AccessBase):

@@ -21,6 +21,7 @@ from limn.sync.rules import (
     UpToDate,
     after_pull,
     behind,
+    concerns_builds,
     deferred,
     fetch_failure,
     head_of,
@@ -105,12 +106,22 @@ class ReadingGit(unittest.TestCase):
         self.assertEqual(fetch_failure(1, None), PullFailed("fetch_failed", None))
 
     def test_tracks_main_needs_branch_main_and_a_main_upstream(self):
-        """Only branch main tracking some remote's main passes; a detached HEAD (rc 1) or another branch does not."""
-        self.assertTrue(tracks_main(0, "main\n", "origin/main\n"))
-        self.assertTrue(tracks_main(0, "main", "upstream/main"))
-        self.assertFalse(tracks_main(0, "feature", "origin/feature"))
-        self.assertFalse(tracks_main(0, "main", "origin/develop"))
-        self.assertFalse(tracks_main(1, "", "origin/main"))
+        """Only a checked-out branch main that tracks some remote's main passes: not one that is not checked out, not
+        another branch of a remote, not a local branch (the remote `.`), and no branch at all or a failed git."""
+        self.assertTrue(tracks_main(0, "* origin refs/heads/main\n"))
+        self.assertTrue(tracks_main(0, "* team/origin refs/heads/main"))
+        for out in (
+            "  origin refs/heads/main\n",
+            "* origin refs/heads/develop\n",
+            "* origin refs/heads/feature/main\n",
+            "* . refs/heads/main\n",
+            "*  \n",
+            "",
+        ):
+            with self.subTest(out=out):
+                self.assertFalse(tracks_main(0, out))
+        self.assertFalse(tracks_main(1, "* origin refs/heads/main"))
+        self.assertFalse(tracks_main(None, ""))
 
     def test_dirty_means_a_listed_change(self):
         """Any porcelain line is dirty; blank output is clean."""
@@ -159,6 +170,20 @@ class WatchRounds(unittest.TestCase):
         """Both set state, reason and checked_at only, so the previous heads stay when merged."""
         self.assertEqual(deferred("t"), {"state": "deferred", "reason": "building", "checked_at": "t"})
         self.assertEqual(unexpected("t"), {"state": "error", "reason": "unexpected", "checked_at": "t"})
+
+    def test_a_build_takes_a_rounds_pull_unless_the_refusal_is_the_rounds_own(self):
+        """A pull that went through counts for a build after any round. A refusal counts after a round of the watch,
+        which gives git its time, except the watch's rule not_main; after a round in a close's budget none does."""
+        for outcome in (Pulled(A, B), UpToDate(A)):
+            for in_budget in (False, True):
+                with self.subTest(outcome=type(outcome).__name__, in_budget=in_budget):
+                    self.assertTrue(concerns_builds(outcome, in_budget))
+        for outcome in (PullSkipped("dirty", A), PullSkipped("not_git", None), PullFailed("fetch_timeout", A)):
+            with self.subTest(reason=outcome.reason):
+                self.assertTrue(concerns_builds(outcome, False))
+                self.assertFalse(concerns_builds(outcome, True))
+        for in_budget in (False, True):
+            self.assertFalse(concerns_builds(PullSkipped("not_main", A), in_budget))
 
     def test_behind_reads_short_ids_and_missing_builds(self):
         """No head.txt, a build outside git ("-") or another commit is behind; a prefix of head is not."""

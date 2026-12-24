@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from limn.administration.targets import AuditSink
-from limn.platform.files import atomic_write, store_lock
+from limn.platform.files import atomic_write, is_away, store_lock
 from limn.security.access import Json, load_tokens, token_hash
 
 TOKEN_PREFIX = "limn_"
@@ -63,9 +63,11 @@ def token_create(state: Path, name: str | None, audit: AuditSink) -> tuple[Json,
 
 def token_revoke(state: Path, ref: str, audit: AuditSink) -> Json | None:
     """Removes the token whose id or name is ref -> the removed entry, or None if there is none. A removal records
-    `token_revoked` {id, name} through audit; None writes nothing."""
+    `token_revoked` {id, name} through audit; None writes nothing. ValueError or OSError when the tokens cannot be
+    read, so that a token is never said to be gone that comes back with the drive it is on."""
     state = Path(state)
-    if not (state / "tokens.json").exists():
+    tokens = state / "tokens.json"
+    if not tokens.exists() and not is_away(tokens):
         return None
     with store_lock(state, "tokens"):
         rows = load_tokens(state, strict=True)
