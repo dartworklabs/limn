@@ -9,6 +9,7 @@ import sys
 import threading
 import unittest
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 from xml.etree import ElementTree
 
@@ -423,6 +424,28 @@ class Typst(Base):
         self.section.write_bytes(mark + b"= Section\n")
         self.doc.main.write_bytes(mark + b'#set page(width: 200pt)\n= Opening\n#include "section.typ"\n')
         self.assertEqual(self.printed(), ["Opening Section"])
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_a_manuscript_that_prints_the_date_is_built(self):
+        """A title block with datetime.today() prints this machine's date, or the date at the offset it names."""
+        self.section.write_text(
+            "#datetime.today().display() #datetime.today(offset: 14).display() #datetime.today(offset: -12).display()\n"
+        )
+
+        def dates() -> str:
+            """The three dates now: local, UTC+14 and UTC-12."""
+            now = datetime.now(UTC)
+            return " ".join(
+                (now.astimezone(zone)).strftime("%Y-%m-%d")
+                for zone in (None, timezone(timedelta(hours=14)), timezone(timedelta(hours=-12)))
+            )
+
+        before = dates()
+        page = self.printed()[0]
+        self.assertTrue(before in page or dates() in page, page)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
