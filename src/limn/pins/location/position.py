@@ -249,6 +249,10 @@ SETTLE_CELLS = 250_000
 # The most steps telling whose rewording a line is (_Rewordings) takes for one pin, each a run of pieces looked up on one
 # line: a tenth or two of a second. Past it the pin is lost.
 REWORDING_STEPS = 2_000_000
+# The most lines, old and new, of a replaced stretch whose new lines are read for the range's text (_text_kept).
+GROWN_LINES = 1000
+# How a line starts that a source keeps as a comment: LaTeX, Typst, and a Python script or a Markdown heading.
+COMMENT_STARTS = ("%", "//", "#")
 # What a run of pieces that one replaced line holds says of that line; one that n lines hold says an nth of it (_Likeness).
 # A whole number that divides by every n up to 16, so that two lines that share as much are exactly as near.
 RUN_WEIGHT = 720_720
@@ -656,6 +660,7 @@ class _Rewordings:
         self._left = REWORDING_STEPS
         self._around: list[tuple[int, int, int, int]] = []
         self._answers: dict[int, bool] = {}
+        self._grown: dict[tuple[int, int, int, int], tuple[int, int] | None] = {}
 
     def stretch(self, i: int) -> tuple[int, int, int, int]:
         """_stretch around line i of prev. The two asked for last are remembered, one around the range and one around
@@ -680,6 +685,23 @@ class _Rewordings:
         if j not in self._answers:
             self._answers[j] = self._anothers(self.stretch(i), j)
         return self._answers[j] or self._left <= 0
+
+    def grown(self, i: int) -> tuple[int, int] | None:
+        """The first and last line of now (0-based) that hold the text of the range's lines around line i, when more lines
+        replaced them than there were and the range held every line replaced there. With no neighbour among those
+        lines, a new one that keeps their words is not a neighbour reworded alike: a paragraph was split, or lines
+        arrived beside or inside it (_text_kept). None when words do not tell, or one of the two lines is a line of
+        another place reworded: the edge is then told by its distance (_start, _end)."""
+        stretch = self.stretch(i)
+        start, end, first_now, last_now = stretch
+        were, are = end - start + 1, last_now - first_now + 1
+        if are <= were or start < self.own[0] or end > self.own[1] or were + are > GROWN_LINES:
+            return None
+        if stretch not in self._grown:
+            kept = _text_kept(self._diff.prev[start : end + 1], self._diff.now[first_now : last_now + 1])
+            span = None if kept is None else (first_now + kept[0], first_now + kept[1])
+            self._grown[stretch] = None if span is None or any(self.of_another(i, j) for j in span) else span
+        return self._grown[stretch]
 
     def _anothers(self, stretch: tuple[int, int, int, int], j: int) -> bool:
         """Whether line j of now, in this stretch, is a line outside the range reworded, or cannot be told from one.
@@ -728,7 +750,8 @@ class _Rewordings:
 def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], rewordings: _Rewordings) -> int | None:
     """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
     when its stretch was deleted, or the line of the stretch that replaced it as far from the stretch's end - from the
-    range's paired lines after it - as i was: lines that arrived above the range stay outside it. None when the line
+    range's paired lines after it - as i was: lines that arrived above the range stay outside it. When the stretch
+    gained lines and was the range's alone, the first line that holds its text (_Rewordings.grown). None when the line
     as far from the stretch's start keeps most of i's words, or the line i goes to is a neighbour's (_edge_in_doubt)."""
     i, last = rewordings.own
     pair = pairs[i]
@@ -737,13 +760,15 @@ def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None],
     start, end, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return next((p for p in pairs[i : last + 1] if p is not None), None)
+    if (grown := rewordings.grown(i)) is not None:
+        return grown[0]
     usual = max(first_now, last_now - (end - i))
     return None if _edge_in_doubt(prev, now, i, usual, min(last_now, first_now + (i - start)), rewordings) else usual
 
 
 def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], rewordings: _Rewordings) -> int | None:
-    """The line of now (0-based) the range's last line i goes to, as _start does from the other end: as far from the
-    stretch's start as i was, or None when the line as far from its end may be i reworded, or the line i goes to is a
+    """The line of now (0-based) the range's last line i goes to, as _start does from the other end: the last line that
+    holds the range's text, as far from the stretch's start as i was, or None when the line as far from its end may be i reworded, or the line i goes to is a
     neighbour's (_edge_in_doubt)."""
     first, i = rewordings.own
     pair = pairs[i]
@@ -752,6 +777,8 @@ def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], r
     start, end, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
+    if (grown := rewordings.grown(i)) is not None:
+        return grown[1]
     usual = min(last_now, first_now + (i - start))
     return None if _edge_in_doubt(prev, now, i, usual, max(first_now, last_now - (end - i)), rewordings) else usual
 
@@ -787,18 +814,56 @@ def _replaced_alike(
 ) -> bool:
     """Whether unpaired line i of prev was replaced by a line of mostly its words (_similar) inside answer (0-based
     first and last lines of now): the line of the stretch that replaced it as far from the stretch's start as i was,
-    or as far from its end - and not a line outside the range reworded (_Rewordings.of_another). A line left outside
-    the answer vouches for nothing in it - two sentences that differ in their subject keep half their words, and words
+    or as far from its end - and not a line outside the range reworded (_Rewordings.of_another); or by more lines that
+    hold its stretch's text between them (_Rewordings.grown). A line left outside the answer vouches for nothing in it - two sentences that differ in their subject keep half their words, and words
     cannot tell a rewording from its neighbour."""
     if pairs[i] is not None:
         return False
     first, last, first_now, last_now = rewordings.stretch(i)
     if last_now < first_now:
         return False
+    grown = rewordings.grown(i)
+    if grown is not None and answer[0] <= grown[0] and grown[1] <= answer[1]:
+        return True
     near = {min(last_now, first_now + (i - first)), max(first_now, last_now - (last - i))}
     return any(
         answer[0] <= j <= answer[1] and _similar(prev[i], now[j]) and not rewordings.of_another(i, j) for j in near
     )
+
+
+def _text_kept(old: Sequence[str], new: Sequence[str]) -> tuple[int, int] | None:
+    """The first and last of the new lines (0-based) that hold the old lines' text between them, or None when words do
+    not tell.
+
+    One line is the old text reworded: the one that shares the most words with it. A further line holds some of that text
+    too when most of what it says beyond the lines already taken is the old text's: the rest of a paragraph that was
+    split says what the first part left out, while a sentence of the same kind that arrived beside it repeats what the
+    reworded one says and adds words of its own. The lines taken keep mostly the old text's words between them, as one
+    reworded line must (_similar). Two lines equally like the old text, neither with more of it than the other, may
+    each be it reworded. A comment is no text of the range - the old wording is often left as one above the new -
+    unless the range held one."""
+    said = set[str]().union(*map(_words, old))
+    held_comment = any(line.lstrip().startswith(COMMENT_STARTS) for line in old)
+    words = {
+        j: found
+        for j, line in enumerate(new)
+        if (found := _words(line)) and (held_comment or not line.lstrip().startswith(COMMENT_STARTS))
+    }
+    if len(said) < SIMILAR_MIN_WORDS or not words:
+        return None
+    alike = {j: len(found & said) / len(found | said) for j, found in words.items()}
+    best, *others = sorted(words, key=lambda j: (-alike[j], j))
+    held, taken = set(words[best]), [best]
+    for j in others:
+        beyond = words[j] - held
+        if 2 * len(beyond & said) > len(beyond):
+            taken.append(j)
+            held |= words[j]
+    if len(held & said) / len(held | said) < SIMILAR_WORDS:
+        return None
+    if any(alike[j] == alike[best] and j not in taken for j in others):
+        return None
+    return min(taken), max(taken)
 
 
 def _words(line: str) -> set[str]:

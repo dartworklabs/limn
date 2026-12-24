@@ -7,7 +7,8 @@ is for: on a live server, where the run keeps the version each pin was synced at
 nothing can tell from a replacement (a block replaced in place, a copied block rewritten, a block copied and changed
 in place within one save), counted apart with a ceiling. Rows that keep half of each other's words (a list, a table)
 are edited apart from those, one save each: there too no pin lands on the row beside its own, and a table run again
-with every value drawn anew keeps each pin on its row, whether a word, a number or two words name the row. After a
+with every value drawn anew keeps each pin on its row, whether a word, a number or two words name the row. Paragraphs
+of one line are edited apart as well, each in the save that parts it in two or puts another beside it. After a
 restart the re-sync has no copy and searches by the anchor: wrong answers and pins lost while their text is there each
 stay under a ceiling. The bounds are this code's measured shares with a margin; a regression shows as a failed bound.
 Seeds start at 5000, which no threshold was tuned on.
@@ -27,6 +28,7 @@ from limn.pins.model import parse_pin
 import helpers_resync
 from helpers_resync import (
     ALIKE_OPS,
+    PARAGRAPH_OPS,
     PATH,
     TABLE_NAMES,
     TABLE_VALUES,
@@ -35,6 +37,7 @@ from helpers_resync import (
     classify,
     run_alike,
     run_live,
+    run_paragraphs,
     run_restart,
     run_table,
     table,
@@ -57,6 +60,8 @@ ALIKE_EXACT = {
     "swap_change_both": 48,
     "insert": 98,
 }
+PARAGRAPH_DOCUMENTS = 150
+PARAGRAPH_EXACT = 98  # the same for one save to a paragraph of one line, whatever it brings beside it
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
 APART_EXACT = {5: 39, 20: 83, 60: 93}
@@ -199,6 +204,16 @@ def test_a_live_server_moves_no_pin_onto_the_row_beside_it(op):
     assert tally["wrong"] == 0
     assert tally["near"] == 0 or op == "swap"  # two rows one of which moved past a third line span all three
     assert share(tally, "exact") >= ALIKE_EXACT[op]
+
+
+@pytest.mark.parametrize("op", PARAGRAPH_OPS)
+def test_a_paragraph_edited_in_the_save_that_puts_another_beside_it_keeps_its_pin(op):
+    """One save that rewords a paragraph of one line and parts it in two, or puts another paragraph beside it: no pin
+    lands silently on other text, and most span the paragraph's text and nothing else."""
+    tally = run_paragraphs(sync_now, PARAGRAPH_DOCUMENTS, op, SEED)
+    print("\nparagraph %-12s" % op, table(tally))
+    assert tally["wrong"] == 0
+    assert share(tally, "exact") >= PARAGRAPH_EXACT
 
 
 @pytest.mark.parametrize("size", TABLES)

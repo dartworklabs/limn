@@ -546,6 +546,53 @@ def run_alike(sync: Sync, blocks_: int, op: str, seed0: int) -> collections.Coun
     return tally
 
 
+# What one save does to a paragraph of one line, and what it brings beside it (run_paragraphs): the rest of the paragraph
+# in one of its own, a paragraph on something else, or a sentence of the same kind.
+PARAGRAPH_OPS = ["part", "part_blank", "part_before", "add", "add_blank", "add_both", "add_alike"]
+
+
+def run_paragraphs(sync: Sync, documents: int, op: str, seed0: int) -> collections.Counter[str]:
+    """A live server and one save: documents manuscripts of five paragraphs of one line each, as Word and Hangul
+    documents and many Markdown and LaTeX sources have them. One is reworded (_change_words) and op (PARAGRAPH_OPS)
+    happens to it: what it parts with goes into a paragraph of its own, which is the pin's text as well, and what is
+    added is not. Every pin (_one_save) classified."""
+    tally: collections.Counter[str] = collections.Counter()
+    for c in range(documents):
+        corpus = Corpus.seeded(seed0 + c)
+        rng = corpus.rng
+        if op == "add_alike":
+            rows = alike_rows(corpus, 5)
+        else:
+            rows = [Line(corpus.sentence(rng.randint(30, 90)) + ".", corpus.new_id(), 0) for _ in range(5)]
+        i = rng.randrange(len(rows))
+        own, blank = rows[i], Line("", 0, 0)
+        if op.startswith("part"):
+            words = own.text.split(" ")
+            at = rng.randint(len(words) // 3, 2 * len(words) // 3)
+            first, rest = (Line(" ".join(part), own.lid, 0) for part in (words[:at], words[at:]))
+            put = [_change_words(corpus, first), *([blank] if op == "part_blank" else []), rest]
+            put = put[::-1] if op == "part_before" else put
+        elif op == "add_alike":
+            put = [_change_row(corpus, own), alike_rows(corpus, 1)[0]]
+            rng.shuffle(put)
+        else:
+            fresh = [Line(corpus.sentence(rng.randint(30, 90)) + ".", corpus.new_id(), 0) for _ in range(2)]
+            put = [_change_words(corpus, own), *([blank] if op == "add_blank" else []), fresh[0]]
+            put = [fresh[1], *put] if op == "add_both" else put
+        above = [*corpus.block("para"), Line("", corpus.new_id(), 0)]
+        below = [Line("", corpus.new_id(), 0), *corpus.block("para")]
+        tally.update(_one_save(sync, corpus, above, rows, [*rows[:i], *put, *rows[i + 1 :]], below))
+    return tally
+
+
+def _change_words(corpus: Corpus, line: Line) -> Line:
+    """The line with one in ten of its words replaced, one at least."""
+    words = line.text.split(" ")
+    for at in corpus.rng.sample(range(len(words)), max(1, len(words) // 10)):
+        words[at] = corpus.rng.choice(corpus.words)
+    return Line(" ".join(words), line.lid, line.bid)
+
+
 # What tells the rows of a results table apart (run_table), made of as many words: a word each, a number behind a word
 # they all start with, or two words that other rows say too, no two rows the same two.
 TABLE_NAMES: dict[str, Callable[[list[str]], list[str]]] = {
