@@ -63,16 +63,20 @@ function initialDoc() {
   if (typeof last === 'string' && last && docInfo(last)) return last;
   return DOCS.length ? DOCS[0].key : null;
 }
-async function loadDocs() {
+/** Reads the document list into DOCS and answers whether it was read; unread, DOCS is empty. */
+async function loadDocs(): Promise<boolean> {
+  let read = true;
   try {
     const answer = (await api('GET /api/docs', { what: '문서 목록', silent: true })).data;
     setDocs(Array.isArray(answer.docs) ? answer.docs : []);
     setDefaultDoc(answer.default || (DOCS[0] && DOCS[0].key) || 'main');
   } catch (error) {
     setDocs([]);
+    read = false;
   }
   document.body.classList.toggle('docs-multi', multiDoc());
   $('#all-docs').hidden = !multiDoc();
+  return read;
 }
 function docCount(doc: string) {
   return OPEN_ALL.filter((pin) => pdoc(pin) === doc).length;

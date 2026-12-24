@@ -429,6 +429,7 @@ class PinListLoading(unittest.TestCase):
                 js_markup(),
                 JS_OFFLINE_STUBS,
                 extract_js_fn("takeLanguageMenu"),
+                extract_js_fn("openFirstDocument"),
                 extract_js_fn("boot"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),
@@ -457,7 +458,7 @@ class PinListLoading(unittest.TestCase):
                 function $(sel){return {hidden:true,innerHTML:''};}
                 function i18nStart(){} function takeLinkHash(){return {};}
                 function applyTheme(){} function applyLayout(){} function initDiffWrap(){}
-                function saveButtonLabel(){return html`save`;} async function loadDocs(){}
+                function saveButtonLabel(){return html`save`;} async function loadDocs(){return true;}
                 function initialDoc(){return 'main';} function multiDoc(){return false;}
                 function loadViews(){} function drawMeta(){} function loadAccess(){} function applySideWidth(){}
                 function applyOutlineState(){} function applyViewWidth(){return false;}
@@ -496,6 +497,7 @@ class PinListLoading(unittest.TestCase):
                 js_markup(),
                 JS_OFFLINE_STUBS,
                 extract_js_fn("takeLanguageMenu"),
+                extract_js_fn("openFirstDocument"),
                 extract_js_fn("boot"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),
@@ -512,7 +514,7 @@ class PinListLoading(unittest.TestCase):
                 function $(sel){return {hidden:true,innerHTML:''};}
                 function i18nStart(){} function takeLinkHash(){return {};}
                 function applyTheme(){} function applyLayout(){} function initDiffWrap(){}
-                function saveButtonLabel(){return html`save`;} async function loadDocs(){}
+                function saveButtonLabel(){return html`save`;} async function loadDocs(){return true;}
                 function initialDoc(){return 'main';} function multiDoc(){return false;}
                 function loadViews(){} function drawMeta(){} function loadAccess(){} function applySideWidth(){}
                 function applyOutlineState(){} function applyViewWidth(){return false;}

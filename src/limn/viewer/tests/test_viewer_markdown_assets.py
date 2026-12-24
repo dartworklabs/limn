@@ -1667,6 +1667,52 @@ class LinksUnderTheBackLayer(AssetsBase):
         until(page, "DOC==='nt'&&" + DRAWN, 10)
 
 
+class ListReadLate(AssetsBase):
+    """The page's first read of the document list fails and the document's own does not."""
+
+    def setUp(self):
+        """How many of the next list reads go unanswered."""
+        self.lost_lists = 0
+        super().setUp()
+
+    def route(self, route):
+        """Drop a read of the document list while self.lost_lists says so."""
+        if self.lost_lists and urlparse(route.request.url).path == "/api/docs":
+            self.lost_lists -= 1
+            return route.abort()
+        return super().route(route)
+
+    def lists_read(self):
+        """How many document list reads went through."""
+        return sum(path.startswith("/api/docs") for path in self.asked)
+
+    def test_a_first_list_read_that_fails_is_asked_again(self):
+        """The tabs stand and the document's links to the others are links. The page took the missing list for an instance
+        of one document until it was reloaded: no tabs, and every link said its document was not registered."""
+        self.lost_lists = 1
+        page = self.open_md()
+        self.assertEqual(self.lists_read(), 1)
+        self.assertEqual(
+            page.evaluate("[...document.querySelectorAll('#doc-links [data-doc]')].map(a=>a.dataset.doc)"),
+            ["nt", "gd", "ms"],
+        )
+        self.assertEqual(page.evaluate("document.querySelector('#md a.md-doclink').dataset.doc"), "gd")
+
+    def test_the_document_the_address_names_is_the_one_that_opens(self):
+        """An address that names the second document opens it, not the first one the server answers with."""
+        self.lost_lists = 1
+        page = self.open_md(init="history.replaceState(null,'','#doc=gd')")
+        self.assertEqual(
+            page.evaluate("[DOC,META.doc,MARKDOWN_VIEW.shown,location.hash]"), ["gd", "gd", "gd", "#doc=gd"]
+        )
+
+    def test_a_list_that_cannot_be_read_leaves_the_document_readable(self):
+        """Neither read answers: the document still opens, alone."""
+        self.lost_lists = 2
+        page = self.open_md()
+        self.assertEqual(page.evaluate("[MARKDOWN_VIEW.shown,DOCS.length]"), ["nt", 0])
+
+
 class FailedOpening(AssetsBase):
     """A document that did not open: its meta never came, because the connection was gone."""
 
