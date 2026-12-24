@@ -404,6 +404,14 @@ out=$(STUB_DISABLE_FAILS=1 STUB_ACTIVE=limn@off-t.service "$PV" remove off-t 2>&
 rc=$?
 chk "remove of an instance that goes on running fails and keeps its config and ports" \
     "[[ $rc -eq 1 && -f '$T/src/off-t.env' && -L '$T/config/off-t.env' ]] && grep -q 'limn@off-t.service is still active' <<< \"\$out\" && ! grep -q 'freed the port' <<< \"\$out\""
+for args in "remove off-t --dry-run" "remove off-t other" "stop off-t other"; do
+    : > "$STUB_LOG"
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$("$PV" $args 2>&1)
+    rc=$?
+    chk "limn $args is refused before anything is stopped or removed" \
+        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
+done
 # systemctl without an answer, as over an SSH login that has no user manager.
 mkdir -p "$T/nobus"
 printf '#!/bin/sh\necho "Failed to connect to bus" >&2\nexit 1\n' > "$T/nobus/systemctl"

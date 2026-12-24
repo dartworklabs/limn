@@ -341,6 +341,7 @@ cmd_start() {
 cmd_stop() {
     local n=${1:-}
     need_name "$n"
+    (($# == 1)) || die "unknown argument: $2"
     # A unit that runs on after its config was deleted by hand can still be stopped.
     load "$n" || [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" == active ]] || die "no config found: $n"
     stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
@@ -350,6 +351,7 @@ cmd_stop() {
 cmd_remove() {
     local n=${1:-}
     need_name "$n"
+    (($# == 1)) || die "unknown argument: $2"
     load "$n" || die "no config found: $n"
     local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT rc=0
     stop_unit "$n" || rc=$?
