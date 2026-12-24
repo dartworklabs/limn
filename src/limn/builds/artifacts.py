@@ -53,7 +53,7 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write
+from limn.platform.files import PATH_MAX_CHARS, atomic_write, dot_named, state_in_tree
 from limn.platform.values import is_finite_num, is_int, is_num
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
 
@@ -374,8 +374,8 @@ def build_pdf(D: BuildDoc, name: object) -> Path | None:
 
 def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
     """rel - the PDF path a figure map names, POSIX separators - resolved from the folder start, when it lies strictly
-    inside base (already resolved) and no part below base starts with '.', the manuscript tree's rule for dot names
-    (limn.platform.files.tree_part). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
+    inside base (already resolved) and no part below base is dot-named, the manuscript tree's rule for dot names
+    (limn.platform.files.dot_named). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
     the folder base itself, or a path that cannot be resolved. Symlinks are resolved, so a link that leads out of base
     is outside. The file need not exist; only metadata is read."""
     if not rel or len(rel) > PATH_MAX_CHARS or rel.startswith("/") or "\\" in rel or "\x00" in rel:
@@ -385,7 +385,7 @@ def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
         below = real.relative_to(base)
     except (ValueError, OSError, RuntimeError):
         return None
-    if not below.parts or any(part.startswith(".") for part in below.parts):
+    if not below.parts or any(map(dot_named, below.parts)):
         return None
     return real
 
@@ -836,11 +836,18 @@ def last_build_failed(D: BuildStateHolder) -> bool:
 
 def state_in_source(src: Path, state: Path) -> tuple[str, ...] | None:
     """The parts of the state folder below the folder src, both with symlinks resolved, when --state-dir puts it
-    strictly inside src; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk)."""
+    strictly inside src, named as src's folders list them - the names a walk or a copy of src meets, however the
+    option spelled them; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk). When
+    the system does not say what stands there, the spelling decides."""
     try:
-        parts = state.resolve().relative_to(src.resolve()).parts
-    except (ValueError, OSError, RuntimeError):
+        base, held = src.resolve(), state.resolve()
+    except (OSError, RuntimeError):
         return None
+    try:
+        inside = state_in_tree(base, held)
+        parts = () if inside is None else inside.listed_parts()
+    except OSError:
+        parts = held.relative_to(base).parts if held.is_relative_to(base) else ()
     return parts or None
 
 

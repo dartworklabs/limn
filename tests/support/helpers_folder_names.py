@@ -1,0 +1,39 @@
+"""One folder under two names, for the tests of the rule that tells the state folder by the folder itself.
+
+macOS opens a folder under any letter case and any composition of its accents; most Linux disks do not. another_name
+gives a test the second name on both: the disk's own where the disk has one, else a copy of the folder that the rule
+is told is the same folder.
+"""
+
+import contextlib
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+from unittest import mock
+
+from limn.platform import files
+
+
+@contextlib.contextmanager
+def another_name(folder: Path, name: str, listed: bool = True) -> Iterator[Path]:
+    """The path of the existing folder under another name beside it. On a disk where that name does not open the folder,
+    what stands at the path and below it is reported as what stands at the folder, and with listed a copy of the folder
+    is made there, so that its files open; without it the folder's parent lists the folder alone, as a disk with two
+    names for it does. The copy is removed again."""
+    other = folder.with_name(name)
+    if other.exists():
+        yield other
+        return
+    standing_at = files._standing_at
+
+    def one_folder(at: Path) -> files.FolderIdentity | None:
+        """What stands at the place itself, whichever of the two names it is asked by."""
+        return standing_at(folder / at.relative_to(other) if at.is_relative_to(other) else at)
+
+    if listed:
+        shutil.copytree(folder, other)
+    try:
+        with mock.patch.object(files, "_standing_at", one_folder):
+            yield other
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
