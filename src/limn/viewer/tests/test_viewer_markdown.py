@@ -43,6 +43,7 @@ from helpers_browser import (
 )
 from helpers_figure import BUILD1, viewer_build
 from helpers_outline import outline_pdf
+from helpers_trace import laid_out, traced
 
 # Resolves when the Markdown document on screen is drawn (a document, the line view or a notice) and no parse is in flight.
 DRAWN = "typeof MARKDOWN_VIEW!=='undefined'&&MARKDOWN_VIEW.shown===DOC&&!!document.querySelector('#md')&&!MARKDOWN_JOB"
@@ -1887,6 +1888,33 @@ class SaveUndoPlace(MarkdownBase):
         settle(page)
         self.assertFalse(page.locator("#md .md-badge").is_visible())
         self.assertTrue(page.evaluate(self.PLACE)["pressed"])
+
+
+class ManyPins(MarkdownBase):
+    """A document with a pin on each of its sixty paragraphs."""
+
+    N = 60
+
+    def test_drawing_their_marks_lays_the_document_out_once_not_for_each_pin(self):
+        """The marks are drawn again whenever a pin changes, and each layout walks the whole document. Every badge still
+        stands at its own line."""
+        self.write("".join("Paragraph %d of the note.\n\n" % n for n in range(1, self.N + 1)))
+        for n in range(self.N):
+            line = 2 * n + 1
+            add_pin({"file": str(self.md), "lo": line, "hi": line, "note": "here"}, actor(ALICE), doc=ps.APP.docs[0])
+        page = self.open_md(self.N)
+        _, events = traced(
+            page, "async () => {drawPinMarks(); await new Promise(r => requestAnimationFrame(() => r()));}", None
+        )
+        laid = laid_out(events)
+        self.assertTrue(laid, "no layout in the trace")
+        self.assertLess(len(laid), self.N // 6)
+        off = page.evaluate(
+            "[...document.querySelectorAll('#md .md-badge')].map(b => b.getBoundingClientRect().top"
+            " - document.querySelector(`#md [data-line='${findAnyPin(+b.dataset.id).lo}']`).getBoundingClientRect().top)"
+        )
+        self.assertEqual(len(off), self.N)
+        self.assertLess(max(map(abs, off)), 2)  # the column's border and a rounding; the lines are 20px and more apart
 
 
 class Zoom(MarkdownBase):

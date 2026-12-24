@@ -10,7 +10,7 @@ import { REPICK, COMPOSE, DOC, PINS, REVIEW_ALL, SWITCHSEQ, findAnyPin } from '.
 import { levelOf } from '../documents/rules.ts';
 import { $$, $ } from '../platform/dom.ts';
 import { setSpotSelectionVisible, MARKDOWN_VIEW } from './state.ts';
-import { lineLeaves, isColumnShown, isChosenSeen, readSpot } from './view-reading.ts';
+import { lineLeafFinder, lineLeaves, isColumnShown, isChosenSeen, readSpot } from './view-reading.ts';
 import { pinState, lineRange } from '../app/rules-pins.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
@@ -112,18 +112,27 @@ function drawPinMarks() {
     review: Range[] = [];
   const rows: Map<number, HTMLElement> = new Map(),
     top = column.getBoundingClientRect().top;
-  const index = sourceIndex(MARKDOWN_VIEW.lines);
-  for (const pin of pins) {
-    const inReview = pinState(pin) === PIN_STATE.REVIEW;
+  const index = sourceIndex(MARKDOWN_VIEW.lines),
+    leavesOf = lineLeafFinder();
+  // Every pin's place is read before any is drawn: a badge put in between would have the browser lay the document out
+  // again for the next pin's.
+  const placed = pins.flatMap((pin) => {
     const found = locateSourceLines(pin, MARKDOWN_VIEW.lines, index);
     // Keep a live open pin's line tint while its server-side position catches up with a redraw.
     // A closed pin never relies on the old line number after its anchor has moved.
-    const range = found && !found.context ? found : !inReview && !pin.stale ? pin : null;
-    if (!range) continue;
-    const leaves = lineLeaves(range.lo, range.hi);
-    if (!leaves.length) continue;
-    const lost = !!pin.stale;
+    const range = found && !found.context ? found : pinState(pin) !== PIN_STATE.REVIEW && !pin.stale ? pin : null;
+    if (!range) return [];
+    const leaves = leavesOf(range.lo, range.hi);
+    if (!leaves.length) return [];
     const passage = found && !found.context ? pinPassage(pin, leaves) : null;
+    // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
+    // a paragraph, list or table, so it moves no text).
+    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
+    return [{ pin, range, leaves, passage, y }];
+  });
+  for (const { pin, range, leaves, passage, y } of placed) {
+    const inReview = pinState(pin) === PIN_STATE.REVIEW,
+      lost = !!pin.stale;
     if (passage) (inReview ? review : open).push(passage);
     else
       leaves.forEach((element) => {
@@ -131,9 +140,7 @@ function drawPinMarks() {
         if (inReview) element.classList.add('rv');
         if (lost) element.classList.add('st');
       });
-    // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
-    // a paragraph, list or table, so it moves no text). Pins whose first lines share a height stack down.
-    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
+    // Pins whose first lines share a height stack down.
     let box = rows.get(y);
     if (!box) {
       box = document.createElement('span');

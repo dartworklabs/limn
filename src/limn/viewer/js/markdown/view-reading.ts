@@ -225,24 +225,32 @@ function isChosenSeen() {
 // spans of its own and no smaller block in range (a rule, an HTML block) - the smallest things on screen that carry
 // those lines. A table cell's line stands for its row: the row is what is tinted, so a pinned row reads as one band.
 function lineLeaves(first: number, last: number) {
+  return lineLeafFinder()(first, last);
+}
+/** lineLeaves for many ranges of the column as it is now: its elements are read once, for all of them. */
+function lineLeafFinder(): (first: number, last: number) => HTMLElement[] {
   const column = $('#md');
-  if (!column) return [];
-  const lines = findAll(column, '[data-line]', HTMLElement).filter((element) => {
-    const line = +(element.dataset.line || 0);
-    return line >= first && line <= last;
-  });
-  const blocks = findAll(column, '[data-lo]', HTMLElement).filter((element) => {
-    const block = element,
-      start = +(block.dataset.lo || 0),
-      end = +(block.dataset.hi || 0);
-    return start <= last && end >= first && !block.querySelector('[data-line],[data-lo]');
-  });
-  const out = new Set<HTMLElement>();
-  for (const element of [...lines, ...blocks]) {
-    const row = findClosest(element, 'tr[data-lo]', HTMLElement);
-    out.add(row && column.contains(row) ? row : element);
-  }
-  return [...out];
+  if (!column) return () => [];
+  const lines = findAll(column, '[data-line]', HTMLElement).map((element) => ({
+      element,
+      line: +(element.dataset.line || 0),
+    })),
+    blocks = findAll(column, '[data-lo]', HTMLElement).map((element) => ({
+      element,
+      start: +(element.dataset.lo || 0),
+      end: +(element.dataset.hi || 0),
+    }));
+  return (first, last) => {
+    const out = new Set<HTMLElement>();
+    const add = (element: HTMLElement) => {
+      const row = findClosest(element, 'tr[data-lo]', HTMLElement);
+      out.add(row && column.contains(row) ? row : element);
+    };
+    for (const { element, line } of lines) if (line >= first && line <= last) add(element);
+    for (const { element, start, end } of blocks)
+      if (start <= last && end >= first && !element.querySelector('[data-line],[data-lo]')) add(element);
+    return [...out];
+  };
 }
 // Goes to heading index: the pane scrolls (smoothly unless reduced motion is asked for) until the heading stands 8px
 // under its top. The jump is kept in flight (HEADING_JUMP) until it lands there (endLandedJump) or the person
@@ -306,6 +314,7 @@ function stopHeadingJump() {
 }
 
 export {
+  lineLeafFinder,
   lineLeaves,
   isColumnShown,
   isChosenSeen,

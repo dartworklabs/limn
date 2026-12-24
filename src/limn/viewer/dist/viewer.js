@@ -20890,24 +20890,32 @@ function isChosenSeen() {
 // spans of its own and no smaller block in range (a rule, an HTML block) - the smallest things on screen that carry
 // those lines. A table cell's line stands for its row: the row is what is tinted, so a pinned row reads as one band.
 function lineLeaves(first, last) {
+  return lineLeafFinder()(first, last);
+}
+/** lineLeaves for many ranges of the column as it is now: its elements are read once, for all of them. */
+function lineLeafFinder() {
   const column = $('#md');
-  if (!column) return [];
-  const lines = findAll(column, '[data-line]', HTMLElement).filter((element) => {
-    const line = +(element.dataset.line || 0);
-    return line >= first && line <= last;
-  });
-  const blocks = findAll(column, '[data-lo]', HTMLElement).filter((element) => {
-    const block = element,
-      start = +(block.dataset.lo || 0),
-      end = +(block.dataset.hi || 0);
-    return start <= last && end >= first && !block.querySelector('[data-line],[data-lo]');
-  });
-  const out = new Set();
-  for (const element of [...lines, ...blocks]) {
-    const row = findClosest(element, 'tr[data-lo]', HTMLElement);
-    out.add(row && column.contains(row) ? row : element);
-  }
-  return [...out];
+  if (!column) return () => [];
+  const lines = findAll(column, '[data-line]', HTMLElement).map((element) => ({
+      element,
+      line: +(element.dataset.line || 0),
+    })),
+    blocks = findAll(column, '[data-lo]', HTMLElement).map((element) => ({
+      element,
+      start: +(element.dataset.lo || 0),
+      end: +(element.dataset.hi || 0),
+    }));
+  return (first, last) => {
+    const out = new Set();
+    const add = (element) => {
+      const row = findClosest(element, 'tr[data-lo]', HTMLElement);
+      out.add(row && column.contains(row) ? row : element);
+    };
+    for (const { element, line } of lines) if (line >= first && line <= last) add(element);
+    for (const { element, start, end } of blocks)
+      if (start <= last && end >= first && !element.querySelector('[data-line],[data-lo]')) add(element);
+    return [...out];
+  };
 }
 // Goes to heading index: the pane scrolls (smoothly unless reduced motion is asked for) until the heading stands 8px
 // under its top. The jump is kept in flight (HEADING_JUMP) until it lands there (endLandedJump) or the person
@@ -22746,18 +22754,27 @@ function drawPinMarks() {
     review = [];
   const rows = new Map(),
     top = column.getBoundingClientRect().top;
-  const index = sourceIndex(MARKDOWN_VIEW.lines);
-  for (const pin of pins) {
-    const inReview = pinState(pin) === PIN_STATE.REVIEW;
+  const index = sourceIndex(MARKDOWN_VIEW.lines),
+    leavesOf = lineLeafFinder();
+  // Every pin's place is read before any is drawn: a badge put in between would have the browser lay the document out
+  // again for the next pin's.
+  const placed = pins.flatMap((pin) => {
     const found = locateSourceLines(pin, MARKDOWN_VIEW.lines, index);
     // Keep a live open pin's line tint while its server-side position catches up with a redraw.
     // A closed pin never relies on the old line number after its anchor has moved.
-    const range = found && !found.context ? found : !inReview && !pin.stale ? pin : null;
-    if (!range) continue;
-    const leaves = lineLeaves(range.lo, range.hi);
-    if (!leaves.length) continue;
-    const lost = !!pin.stale;
+    const range = found && !found.context ? found : pinState(pin) !== PIN_STATE.REVIEW && !pin.stale ? pin : null;
+    if (!range) return [];
+    const leaves = leavesOf(range.lo, range.hi);
+    if (!leaves.length) return [];
     const passage = found && !found.context ? pinPassage(pin, leaves) : null;
+    // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
+    // a paragraph, list or table, so it moves no text).
+    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
+    return [{ pin, range, leaves, passage, y }];
+  });
+  for (const { pin, range, leaves, passage, y } of placed) {
+    const inReview = pinState(pin) === PIN_STATE.REVIEW,
+      lost = !!pin.stale;
     if (passage) (inReview ? review : open).push(passage);
     else
       leaves.forEach((element) => {
@@ -22765,9 +22782,7 @@ function drawPinMarks() {
         if (inReview) element.classList.add('rv');
         if (lost) element.classList.add('st');
       });
-    // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
-    // a paragraph, list or table, so it moves no text). Pins whose first lines share a height stack down.
-    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
+    // Pins whose first lines share a height stack down.
     let box = rows.get(y);
     if (!box) {
       box = document.createElement('span');
