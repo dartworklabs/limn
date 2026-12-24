@@ -2034,13 +2034,17 @@ def holding_default(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequen
     return para, "paragraph" if para["level"] == "para" else kind
 
 
+_END_ALONE_RE = re.compile(r"\s*\\end\{[^{}]*\}\s*")
+
+
 def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> tuple[list[Level], Level, str]:
     """The range ladder as values: every rung, the default rung, and the kind.
 
     The rungs are the dragged line / the paragraph (trailing comments excluded) / the enclosing environments,
     innermost to outermost, up to 3 levels. envs are the float environments (--float-envs) a selection expands to by
     default. In a list the paragraph rung never runs past the items the drag is on (item_bounds), and it is the default
-    there, the list being the environment rung above it.
+    there, the list being the environment rung above it. A drag on an environment's \\end line alone defaults to that
+    environment: TeX sets one it reads whole (a beamer frame) at that line, which tells none of its paragraphs.
 
     Snippets are included up front so the client can switch levels without a server round trip. There is no
     section level - that would easily produce hundred-line ranges, against the "hand over only a line range" principle."""
@@ -2135,6 +2139,8 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
                 break
         if default is None:
             default = next((lv for lv in levels if lv["level"].startswith("env")), None)
+    elif encl and raw_lo == raw_hi and _END_ALONE_RE.fullmatch(strip_comment(lines[raw_lo - 1])):
+        default, kind = find_level(levels, "env"), "block"
     if default is None:
         default = find_level(levels, "para")
         kind = "paragraph"

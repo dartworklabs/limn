@@ -462,6 +462,19 @@ class TraceRange(unittest.TestCase):
         self.assertEqual((t.via, t.raw_lo, t.lo, t.hi, t.score), ("synctex", 5, 1, 5, 1.0))
         self.assertEqual({lv["level"]: lv["score"] for lv in t.levels}["raw"], 0.0)
 
+    def test_the_end_line_of_an_environment_stands_for_all_of_it(self):
+        """TeX reads a beamer frame whole and sets it at its \\end line, which SyncTeX then names for every word of the
+        frame, its title included. Nothing says which paragraph the drag is on, so the default is the frame, for a word
+        too common to be weighed as well; a line within the frame still has its paragraph."""
+        frame = ("\\begin{frame}{Pump sizing}", "The inlet is warm.", "", "The inlet is wide.", "\\end{frame} % 3")
+        lines = (*frame, "", "after") + ("filler",) * 6
+        for tw, score in (((), None), ([("inlet", 0.25)], 1.0)):
+            t = mapping.trace_range(tw, lines, (5, 5), self.envs)
+            self.assertEqual((t.via, t.raw_lo, t.raw_hi, t.lo, t.hi, t.score), ("synctex", 5, 5, 1, 5, score))
+            self.assertEqual(t.default_level, "env")
+        t = mapping.trace_range([("inlet", 0.25)], lines, (2, 2), self.envs)
+        self.assertEqual((t.lo, t.hi, t.default_level), (2, 2, "para"))
+
     def test_a_picture_keeps_its_pin_and_has_no_measure(self):
         """A drag over words inside a picture: SyncTeX names its \\includegraphics line. The same words in a sentence elsewhere
         do not take the pin there, and they tell nothing about the place, so there is no score, not a 0% match."""
