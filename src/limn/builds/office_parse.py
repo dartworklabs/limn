@@ -31,6 +31,7 @@ TREE_DEPTH = 256
 
 Rect: TypeAlias = tuple[float, float, float, float]
 _load: Callable[[bytes], object] = json.loads
+_NOT_WORD = re.compile(r"\W+")
 _SIGNS = re.compile(r"[^\w\s]+")
 # Python before 3.14 sorts a row of combining signs in a time that grows with the square of its length. A joiner that
 # prints nothing, put behind every thirty, ends the row (the Stream-Safe Text Format of Unicode's UAX #15). The two
@@ -65,26 +66,40 @@ class MapResult:
         return self.missed <= (self.found + self.missed) * MISSES_SHARE
 
 
-class Key(NamedTuple):
-    """A text as two programs can be expected to agree on it: its letters and digits, and all of it but the spaces."""
+class Form(NamedTuple):
+    """One form of a text: its letters and digits, and all of it but the spaces."""
 
     letters: str
     solid: str
 
 
+class Key(NamedTuple):
+    """A text as it is compared: the way it is written, and the way two programs can be expected to agree on it."""
+
+    written: Form
+    plain: Form
+
+
 def key_of(text: str) -> Key:
-    """The key of a text. Capitals, joined letters (the one character for f and i) and letters written in parts are a
+    """The key of a text. In its plain form capitals, joined letters (the one character for f and i) and letters written in parts are a
     matter of the style, the font or the keyboard, so they count as the plain letters. So does the order of the two
     letters in an Arabic ligature, which a PDF does not keep, also where a vowel sign stands between them."""
+    written = Form(_NOT_WORD.sub("", text), _BLANK.sub("", text))
     text = unicodedata.normalize("NFKC", _ROW.sub(r"\g<0>" + _JOINER, text)).casefold()
     words = _LAM_ALEF.sub(lambda found: "".join(sorted(found[0])), _SIGNS.sub("", text))
-    return Key(_BLANK.sub("", words), _BLANK.sub("", text))
+    return Key(written, Form(_BLANK.sub("", words), _BLANK.sub("", text)))
 
 
 def belongs(printed: Key, paragraph: Key) -> bool:
-    """Whether a printed line is part of a paragraph. Letters and digits decide where there are any; a full stop that
-    was printed as a piece of its own is looked for as it is. A number the program printed before the paragraph's own
-    text is passed over."""
+    """Whether a printed line is part of a paragraph, in either form: a letter at the end of a line can read otherwise
+    beside the one that follows it in the paragraph."""
+    return _within(printed.written, paragraph.written) or _within(printed.plain, paragraph.plain)
+
+
+def _within(printed: Form, paragraph: Form) -> bool:
+    """Whether a printed line is part of a paragraph in this form. Letters and digits decide where there are any; a full
+    stop that was printed as a piece of its own is looked for as it is. A number the program printed before the
+    paragraph's own text is passed over."""
     said, whole = printed.letters, paragraph.letters
     if not said:
         return printed.solid in paragraph.solid
@@ -94,9 +109,9 @@ def belongs(printed: Key, paragraph: Key) -> bool:
 
 
 def reach(printed: Key, paragraph: Key, start: int | None = None) -> int | None:
-    """How many of the paragraph's letters are printed up to the end of this line, or None when it is not in them. With
-    start, the line has to go on right behind that many."""
-    said, whole = printed.letters, paragraph.letters
+    """How many letters of the paragraph's plain form are printed up to the end of this line, or None when it is not in
+    them. With start, the line has to go on right behind that many."""
+    said, whole = printed.plain.letters, paragraph.plain.letters
     if start is not None:
         return start + len(said) if said and whole.startswith(said, start) else None
     for cut in range(min(LABEL_MAX, max(0, len(said) - 2)) + 1):
@@ -105,7 +120,7 @@ def reach(printed: Key, paragraph: Key, start: int | None = None) -> int | None:
     return None
 
 
-def is_whole(printed: Key, paragraph: Key) -> bool:
+def is_whole(printed: Form, paragraph: Form) -> bool:
     """Whether the line prints all of the paragraph, with or without a label in front: a number or one letter."""
     said, whole = printed.letters, paragraph.letters
     label = said[: max(0, len(said) - len(whole))]
@@ -164,7 +179,7 @@ class HwpPlaces:
 
     def printed_out(self, number: int, reached: int) -> bool:
         """Whether nothing of the paragraph is left to print after `reached` letters."""
-        return reached >= len(self._key(number - 1).letters)
+        return reached >= len(self._key(number - 1).plain.letters)
 
     def at(self, place: Place, printed: Key) -> int | None:
         """The number of the paragraph at place that holds the printed text. A control counted differently by the two
@@ -178,18 +193,24 @@ class HwpPlaces:
         """The number of the one paragraph in a box, a note or a caption of the section that holds the text, or of the
         one that reads so when several hold it. done is a paragraph that is printed to its end already."""
         among = [index for index in self._loose.get(section, ()) if index + 1 != done]
-        return self._only(among, printed) or self._only(
-            [index for index in among if is_whole(printed, self._key(index))], printed
-        )
+        return self._only(among, printed, or_whole=True)
 
     def continues(self, number: int, printed: Key) -> bool:
         """Whether the text can also be part of the paragraph the line before it belongs to."""
         return belongs(printed, self._key(number - 1))
 
-    def _only(self, among: Iterable[int], printed: Key) -> int | None:
-        """The one of these paragraphs that holds the text, or None when none or several do."""
-        found = [index for index in among if belongs(printed, self._key(index))]
-        return found[0] + 1 if len(found) == 1 else None
+    def _only(self, among: Sequence[int], printed: Key, or_whole: bool = False) -> int | None:
+        """The number of the one of these paragraphs that holds the text, or None when none or several do; with
+        or_whole, of the one that reads so when several hold it. The plain form is asked only when no paragraph holds
+        the text as it is written: beside one that reads ① another can read 1, and in the plain form both read 1."""
+        for form in range(len(printed)):
+            held = [index for index in among if _within(printed[form], self._key(index)[form])]
+            if or_whole and len(held) > 1:
+                whole = [index for index in held if is_whole(printed[form], self._key(index)[form])]
+                return whole[0] + 1 if len(whole) == 1 else None
+            if held:
+                return held[0] + 1 if len(held) == 1 else None
+        return None
 
 
 def _any_control(place: Place) -> Place:
@@ -228,7 +249,7 @@ def map_hwp(name: str, paragraphs: Sequence[Paragraph], sections: Sequence[int],
             if follows is not None and (reached := places.reached(follows[0], printed, follows[1])) is not None:
                 number = follows[0]
             # a line of dots has no letters to say how far the paragraph is printed
-            out = follows is not None and bool(printed.letters) and places.printed_out(*follows)
+            out = follows is not None and bool(printed.plain.letters) and places.printed_out(*follows)
             if number is None:
                 number = _number(places, section, line, printed, follows[0] if follows is not None and out else None)
             if number is None and follows is not None and not out and places.continues(follows[0], printed):
@@ -423,12 +444,12 @@ def _moved(pieces: Iterable[Printed], shown: Iterable[Printed]) -> set[tuple[int
     band counts as well: bold letters in a piece move its middle a little."""
     letters: dict[tuple[int, int], Counter[str]] = {}
     for printed in shown:
-        letters.setdefault(_height(printed), Counter()).update(key_of(printed.text).solid)
+        letters.setdefault(_height(printed), Counter()).update(key_of(printed.text).plain.solid)
     moved: set[tuple[int, int]] = set()
     for printed in pieces:
         page, band = _height(printed)
         near = [letters[page, at] for at in (band - 1, band, band + 1) if (page, at) in letters]
-        said = Counter(key_of(printed.text).solid)
+        said = Counter(key_of(printed.text).plain.solid)
         if any(count > sum(line[letter] for line in near) for letter, count in said.items()):
             moved.add((page, band))
     return moved

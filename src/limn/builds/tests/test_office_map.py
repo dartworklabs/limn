@@ -110,8 +110,17 @@ def test_a_long_row_of_combining_signs_is_read_in_one_pass(signs):
 @pytest.mark.parametrize("count", [29, 30, 31, 95])
 def test_a_long_row_of_signs_reads_as_it_is(count):
     """What keeps a long row readable in one pass leaves nothing in the text, such as a leader of dots."""
-    assert key_of("." * count).solid == "." * count
-    assert key_of("장 %s 12" % ("." * count)).solid == "장%s12" % ("." * count)
+    assert key_of("." * count).plain.solid == "." * count
+    assert key_of("장 %s 12" % ("." * count)).plain.solid == "장%s12" % ("." * count)
+
+
+@given(text=st.text("e\u0301ﬁ™㈜①1\u0644\u0650\u0627가\u1100\u1161. ", min_size=1, max_size=12), data=st.data())
+def test_any_part_of_a_paragraph_belongs_to_it(text, data):
+    """Wherever a line or a change of font cuts it: between a letter and its accent, two letters that are printed as
+    one, or the parts of a syllable."""
+    start = data.draw(st.integers(0, len(text) - 1))
+    part = text[start : data.draw(st.integers(start + 1, len(text)))]
+    assert not part.strip() or belongs(key_of(part), key_of(text))
 
 
 def test_a_short_line_is_not_cut_down_until_it_fits():
@@ -178,6 +187,29 @@ def test_a_box_or_a_note_is_found_by_its_text_only_when_one_paragraph_fits(holde
     result, texts = mapped([body], page(node(holder, line("상자 글", 0), line("둘", 0, y=200))))
     assert texts[1] == "상자 글"
     assert (placed(result), result.missed) == ([(1, 2)], 1)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [["①", "1", "②", "2", "③", "3"], ["Input", "INPUT", "Model", "MODEL", "Output", "OUTPUT"], ["ﬁle", "file"]],
+    ids=["numbers in circles", "capitals", "a joined letter"],
+)
+def test_boxes_that_differ_in_the_form_of_their_letters_alone_are_told_apart(said):
+    """rhwp prints them as the file has them, so each line is that of the one that is written so."""
+    lines = [node("TextBox", line(text, 0, y=20.0 * n)) for n, text in enumerate(said * 2)]
+    result, texts = mapped([[Para(("",), tuple(TextBox([text]) for text in said))]], page(*lines))
+    assert result.fits and result.missed == 0
+    assert [texts[mark.line - 1] for mark in result.marks] == said * 2
+
+
+def test_a_box_is_found_in_another_form_only_when_none_is_written_so():
+    """A heading in the capitals of its style is the one box that reads so. A number two boxes hold belongs to neither,
+    and not to the third that only looks like it."""
+    boxes = Para(("",), tuple(TextBox([text]) for text in ("Methods", "12 월", "12 일", "½")))
+    lines = [node("TextBox", line(text, 0, y=20.0 * n)) for n, text in enumerate(("METHODS", "12", "½"))]
+    result, texts = mapped([[boxes]], page(*lines))
+    found = {round(mark.rect[1] * TALL / 20): texts[mark.line - 1] for mark in result.marks}
+    assert (found, result.missed) == ({0: "Methods", 2: "½"}, 1)
 
 
 def test_a_table_in_a_text_box_is_found_by_its_text():
