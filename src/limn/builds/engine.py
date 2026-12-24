@@ -19,7 +19,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple, TypeAlias
+from typing import Any, NamedTuple, TypeAlias, final
 
 from limn.builds import artifacts as build, built_source, holds, png, source_parse, typst_parse, warm
 from limn.builds.artifacts import (
@@ -88,6 +88,7 @@ def _ends_text(head: bytes, tail: bytes, dropped: int) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+@final
 class _Output:
     """What a command prints, as it arrives. A manuscript stuck in a printing loop writes many MB a second until the
     time limit, so only the first and the last OUTPUT_END bytes are kept."""

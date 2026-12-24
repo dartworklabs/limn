@@ -316,7 +316,7 @@ def slim_pages(pdir: Path) -> None:
     page_list leaves it out."""
     images = sorted(pdir.glob("page-*.png"))
     if not is_slimmed(pdir):
-        sizes = []
+        sizes: list[Json] = []
         for p in images:
             try:
                 w, h = png_size(p)
