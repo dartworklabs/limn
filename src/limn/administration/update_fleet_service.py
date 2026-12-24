@@ -137,21 +137,23 @@ def _idle_pid(name: str, props: dict[str, str], version: str | None, window: Man
             return pid
 
 
-def _snapshot(version: str | None, window: ManualWindow | None = None, *, preview: bool = False) -> dict[str, int]:
+def _snapshot(
+    version: str | None, window: ManualWindow | None = None, *, preview: bool = False, once: bool = False
+) -> dict[str, int]:
     """Only a confirmed stopped instance can be left out of the shared installation check."""
     result: dict[str, int] = {}
-    for name in _names(once=preview):
-        props = _show(name, once=preview)
+    for name in _names(once):
+        props = _show(name, once)
         if (props["ActiveState"], props["SubState"], props["MainPID"]) == ("inactive", "dead", "0"):
             continue
         result[name] = _running(name, props) if preview else _idle_pid(name, props, version, window)
     return result
 
 
-def running_fleet() -> dict[str, int]:
-    """Count the processes requiring consent, even if some are currently busy. The settings dialog waits for this, so a
-    connection that systemd drops is told at once and not asked for again."""
-    return _snapshot(None, preview=True)
+def running_fleet(once: bool = False) -> dict[str, int]:
+    """Count the processes requiring consent, even if some are currently busy. once is for a request the settings dialog
+    waits for: a connection that systemd drops is told at once and not asked for again."""
+    return _snapshot(None, preview=True, once=once)
 
 
 def idle_fleet(version: str, window: ManualWindow | None = None) -> dict[str, int]:

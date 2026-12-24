@@ -215,9 +215,11 @@ def test_a_lost_connection_is_told_at_once_to_the_settings_dialog(account: Path,
     """The dialog waits 30 seconds for its answer, less than the pauses: it gets the failure and not a silence."""
     (account / f"fail-{verb}").write_text(LOST + "\n")
     with pytest.raises(RuntimeError, match=f"^systemctl --user {verb} failed .Transport endpoint is not connected.$"):
-        fleet.running_fleet()
+        fleet.running_fleet(once=True)
     assert pauses == []
-    assert fleet.running_fleet() == {"paper": 101, "review": 201}
+    (account / f"fail-{verb}").write_text(LOST + "\n")
+    assert fleet.running_fleet() == {"paper": 101, "review": 201}  # the installation it approved asks again
+    assert pauses == [2]
 
 
 @pytest.mark.parametrize("lost", ["after:", "during:"])

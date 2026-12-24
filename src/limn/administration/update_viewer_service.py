@@ -83,7 +83,7 @@ def propose(state: Path, grant: Grant, current: str, candidate: str, people: Pat
     if version_key(candidate) <= version_key(current):
         raise ValueError("not a newer release")
     _available(state, grant, candidate)
-    fleet = running_fleet()
+    fleet = running_fleet(once=True)
     if fleet.get(grant.name) != os.getpid():
         raise RuntimeError("not designated instance")
     commit = release_commit(candidate, state)
@@ -129,7 +129,8 @@ def submit(state: Path, proposal: Proposal, cutoff: int) -> None:
     job = replace(proposal, cutoff=cutoff)
     with account_lock(state):
         _available(state, job.grant, job.candidate)
-        if time.time() >= job.expires or running_fleet() != job.fleet or job.fleet.get(job.grant.name) != os.getpid():
+        fleet = running_fleet(once=True)
+        if time.time() >= job.expires or fleet != job.fleet or fleet.get(job.grant.name) != os.getpid():
             raise RuntimeError("expired or changed target")
         existing = read(state / "viewer-job")
         if existing and parse_proposal(existing).expires > time.time():
