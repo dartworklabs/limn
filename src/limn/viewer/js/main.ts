@@ -269,6 +269,7 @@ import { confirmTicked, setReviewPicking, goToReviewCard } from './pins/flow-rev
 import {
   watchPinPlacement,
   cardNeighbour,
+  afterPins,
   drawPins,
   currentSection,
   focusCard,
@@ -297,7 +298,14 @@ import { offerUnsentReplies } from './pins/flow-unsent.ts';
 import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip, takeStored } from './pins/flow-edit.ts';
 import { setComposerPins, setComposerQueue, setComposerVerdict, setPinFields } from './composer/state-seams.ts';
 import { setPinVerdicts } from './pins/state-seams.ts';
-import { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick } from './composer/flow-repick.ts';
+import {
+  applyRepick,
+  badgeMovePin,
+  endGoneRepick,
+  repickFromBadge,
+  restartRepick,
+  startRepick,
+} from './composer/flow-repick.ts';
 import { downloadPdf, hideBuildErr, showBuildErr, syncBuildErrChip } from './documents/flow-rebuild.ts';
 import { NOTICE_HOST, NOTICE_KIND } from './platform/tables.ts';
 import { $, $$, eventElement, findClosest, findElement, focusedElement } from './platform/dom.ts';
@@ -533,6 +541,7 @@ setComposerVerdict({
   dropped: verdictDropped,
 });
 setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
+afterPins(endGoneRepick);
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, takeStored, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({

@@ -52534,6 +52534,13 @@ async function applyRepick() {
     repick.saving = false;
   }
 }
+/** After each pin list: a re-place ends with its pin - deleted, or closed with no edit card left that keeps it. The list
+ * has said what became of the pin; its banner would go on offering a place for it. */
+function endGoneRepick() {
+  const repick = REPICK;
+  if (!repick || repick.saving || OPEN_ALL.some((pin) => pin.id === repick.id)) return;
+  if (!EDITOR.current || EDITOR.current.id !== repick.id) cancelRepick();
+}
 
 // ------------------------------------------------ The column a person reads on the main pane's pages
 // Where across a page of the main pane the person last pointed: the mouse's last move over a page, the last tap of a
@@ -54678,6 +54685,7 @@ setComposerVerdict({
   dropped: verdictDropped,
 });
 setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
+afterPins(endGoneRepick);
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, takeStored, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
