@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -367,14 +368,17 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
     """@-tag candidates {login: {login,name,pic?,last_seen?}} - from people.json rows plus flat actor facts.
     The caller's owner extracts actors; this function never interprets their records. An actor is skipped when it is not a dict with a
     non-empty string login or when is_agent says it is an agent. The first entry seen for a login sets its name; a
-    later one only fills a missing pic, and a people.json last_seen is kept. Pure: the caller reads the rows."""
+    later one only fills a missing pic, and a people.json last_seen is kept. A name comes with its letters composed
+    (NFC), whatever form it is stored in, so that what is typed after an '@' matches it. Pure: the caller reads the
+    rows."""
     out: dict[str, Row] = {}
 
     def add(a: object, seen: object = None) -> None:
         """Adds actor a to out as described above (seen: its people.json last_seen, if any)."""
         if not isinstance(a, dict) or not isinstance(a.get("login"), str) or not a["login"] or is_agent(a):
             return
-        cur = out.setdefault(a["login"], {"login": a["login"], "name": a.get("name") or a["login"]})
+        name = unicodedata.normalize("NFC", a.get("name") or a["login"])
+        cur = out.setdefault(a["login"], {"login": a["login"], "name": name})
         if a.get("pic") and not cur.get("pic"):
             cur["pic"] = a["pic"]
         if seen:

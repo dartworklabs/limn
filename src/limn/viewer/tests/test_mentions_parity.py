@@ -15,6 +15,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_mentions_parity.py
 import json
 import os
 import shutil
+import unicodedata
 import unittest
 
 from limn.pins.mentions import resolve_mentions
@@ -91,6 +92,16 @@ CORPUS = [
     ("a name that lower-cases longer", [{"login": "ip@example.com", "name": "İpek"}], "@İpek 봐", []),
     ("a letter right after the longest candidate", [{"login": "qq@x.io", "name": "Alexandra"}], "@Alexandrab", []),
     ("a name that lower-cases longer, then a letter", [{"login": "i@b.co", "name": "İİİİİİa"}], "@İİİİİİab", []),
+    # letters written decomposed (NFD), as macOS hands out some Hangul and accents; names come composed from the server
+    ("decomposed Korean name", TEAM, unicodedata.normalize("NFD", "@김서준님 확인"), []),
+    ("decomposed accented name", [{"login": "e@x.io", "name": "Élodie Martin"}], "@E\u0301lodie 봐", []),
+    ("decomposed letter before @", TEAM, "e\u0301@rlee 봐 주세요", []),
+    (
+        "a decomposed syllable is no shorter name",
+        [{"login": "s@x.io", "name": "서주"}],
+        "@\u1109\u1165\u110c\u116e\u11ab",
+        [],
+    ),
     # nothing to find
     ("empty text", TEAM, "", []),
     ("no @", TEAM, "그냥 메모", []),

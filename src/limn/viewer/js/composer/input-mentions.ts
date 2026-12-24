@@ -57,7 +57,9 @@ function mentionQuery(field: HTMLTextAreaElement) {
   return match ? { start: pos - match[2].length - 1, q: match[2] } : null;
 }
 function mentionMatches(query: string, people: PersonSeen[], meLogin: string | null) {
-  query = String(query || '').toLowerCase();
+  query = String(query || '')
+    .normalize('NFC')
+    .toLowerCase();
   const rows = people
     .filter((person) => person.login !== meLogin)
     .map((person) => {
@@ -196,7 +198,7 @@ function mentionBadSettled(bad: string[], text: string, typing: { start: number;
   if (!typing) return bad;
   const typed = typing.q,
     before = String(text || '').slice(0, typing.start);
-  return bad.filter((badWord) => badWord !== typed || before.includes('@' + typed));
+  return bad.filter((badWord) => badWord !== typed.normalize('NFC') || before.includes('@' + typed));
 }
 function mentionClose() {
   MENTION.ta = null;
@@ -219,7 +221,8 @@ function mentionResolve(
   people: PersonSeen[],
   byHint: boolean,
 ): { hit: string[]; bad: string[] } {
-  text = String(text || '');
+  // Letters composed, as the server reads the text and gives the names: a tag may be pasted decomposed (macOS).
+  text = String(text || '').normalize('NFC');
   const tokens = mentionTokens(people),
     order = [...hints],
     hinted = new Set(order),
