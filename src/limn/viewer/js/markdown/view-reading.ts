@@ -33,16 +33,15 @@ function lineElementAt(elements: HTMLElement[], y: number) {
   return at < 0 ? null : elements[at];
 }
 // The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
-// that top; line 0 at the document's very top. While the column is hidden (under the changes view) nothing can be
-// measured: the line of the spot kept for the way back. null: no line is drawn.
+// that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,
+// nothing can be measured: the line of the spot kept for the way back. null: there is none.
 function readingAnchor(): ReadingPlace | null {
   const pane = $('#left');
-  if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
+  if (!$('#md')) return null;
   const elements = lineElements(),
     top = pane.getBoundingClientRect().top,
     element = pane.scrollTop > 0 ? lineElementAt(elements, top) : null;
-  if (!elements.length) return null;
-  if (!isColumnShown()) {
+  if (!elements.length || !isColumnShown()) {
     const spot = MARKDOWN_VIEW.spot;
     return spot && spot.doc === DOC ? { line: spot.line, off: 0, key: spot.key, lines: spot.lines } : null;
   }
@@ -91,7 +90,7 @@ function restoreReadingAnchor(anchor: ReadingPlace | null) {
 // keep). While the column is not laid out (hidden under the changes view, or 0 wide) nothing is read: the spot read
 // before stays - a redraw there too (showDocumentNode) - for keepReadingSpot to put back once the column is shown
 // again. A spot a hidden redraw left to be put back (again) is not read over before that, even at its width: the scroll
-// the column's showing makes is not the person's.
+// the column's showing makes is not the person's. Nor is anything read or put back under a notice, which draws no line.
 function readSpot(force?: boolean) {
   const column = $('#md'),
     pane = $('#left');
@@ -99,6 +98,7 @@ function readSpot(force?: boolean) {
     setReadingSpot(null);
     return;
   }
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const spot = MARKDOWN_VIEW.spot,
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
@@ -171,6 +171,7 @@ function keepReadingSpot() {
     column = $('#md'),
     pane = $('#left');
   if (!spot || spot.doc !== DOC || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const width = column.getBoundingClientRect().width;
   if ((width === spot.w && !spot.again) || !isColumnLaidOut(width)) return;
   if (goOnToHeading()) {

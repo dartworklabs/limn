@@ -20053,8 +20053,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
-// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source; while a newer source
-// is being drawn, lines and mtime are already the newer one's.
+// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source (none under a
+// notice); while a newer source is being drawn, lines and mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -20112,10 +20112,10 @@ function setShownDocument(doc) {
   MARKDOWN_VIEW.shown = doc;
 }
 
-/** Record that the lines on screen are now the ones of the source last read. */
-function recordDrawnSource() {
+/** Record that the lines on screen are now the ones of the source last read, or none under a notice. */
+function recordDrawnSource(isNotice) {
   MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
-  MARKDOWN_VIEW.drawnLines = MARKDOWN_VIEW.lines;
+  MARKDOWN_VIEW.drawnLines = isNotice ? [] : MARKDOWN_VIEW.lines;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -20150,12 +20150,13 @@ function clearMarkdownHeadings() {
   MARKDOWN_VIEW.heads = [];
 }
 
-/** Consume the requested reading anchor and preserve it across a redraw of a hidden column. */
-function prepareMarkdownColumn(doc, limit, shown) {
+/** Consume the requested reading anchor. When the place cannot be read off the column or put back in it now (measured
+ * false), it becomes the spot, marked to be put back once it can. */
+function prepareMarkdownColumn(doc, limit, measured) {
   const want = MARKDOWN_VIEW.want;
   MARKDOWN_VIEW.want = null;
   MARKDOWN_VIEW.limit = limit;
-  if (!shown) {
+  if (!measured) {
     const spot = MARKDOWN_VIEW.spot;
     if (want)
       MARKDOWN_VIEW.spot = {
@@ -21277,16 +21278,15 @@ function lineElementAt(elements, y) {
   return at < 0 ? null : elements[at];
 }
 // The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
-// that top; line 0 at the document's very top. While the column is hidden (under the changes view) nothing can be
-// measured: the line of the spot kept for the way back. null: no line is drawn.
+// that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,
+// nothing can be measured: the line of the spot kept for the way back. null: there is none.
 function readingAnchor() {
   const pane = $('#left');
-  if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
+  if (!$('#md')) return null;
   const elements = lineElements(),
     top = pane.getBoundingClientRect().top,
     element = pane.scrollTop > 0 ? lineElementAt(elements, top) : null;
-  if (!elements.length) return null;
-  if (!isColumnShown()) {
+  if (!elements.length || !isColumnShown()) {
     const spot = MARKDOWN_VIEW.spot;
     return spot && spot.doc === DOC ? { line: spot.line, off: 0, key: spot.key, lines: spot.lines } : null;
   }
@@ -21335,7 +21335,7 @@ function restoreReadingAnchor(anchor) {
 // keep). While the column is not laid out (hidden under the changes view, or 0 wide) nothing is read: the spot read
 // before stays - a redraw there too (showDocumentNode) - for keepReadingSpot to put back once the column is shown
 // again. A spot a hidden redraw left to be put back (again) is not read over before that, even at its width: the scroll
-// the column's showing makes is not the person's.
+// the column's showing makes is not the person's. Nor is anything read or put back under a notice, which draws no line.
 function readSpot(force) {
   const column = $('#md'),
     pane = $('#left');
@@ -21343,6 +21343,7 @@ function readSpot(force) {
     setReadingSpot(null);
     return;
   }
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const spot = MARKDOWN_VIEW.spot,
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
@@ -21415,6 +21416,7 @@ function keepReadingSpot() {
     column = $('#md'),
     pane = $('#left');
   if (!spot || spot.doc !== DOC || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const width = column.getBoundingClientRect().width;
   if ((width === spot.w && !spot.again) || !isColumnLaidOut(width)) return;
   if (goOnToHeading()) {
@@ -42584,19 +42586,24 @@ async function buildMarkdownDoc() {
 // the outline, the strip and the chosen lines. While the column is hidden (under the changes view) nothing can be
 // measured: the spot read before it was hidden (MARKDOWN_VIEW.spot, or the view a return asks for) is kept as its line
 // and marked to be put back on that line's new element once the column is shown, at whatever width (keepReadingSpot).
+// The same around a notice, which has no line to read the spot off or to put it back on: the document drawn after it -
+// once a read that failed is answered - is at the spot read before.
 function showDocumentNode(node) {
-  const shown = isColumnShown(),
-    want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
-    anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
+  const isNotice = node.classList.contains('md-note'),
+    isMeasured = isColumnShown() && !isNotice && MARKDOWN_VIEW.drawnLines.length > 0;
+  if (isNotice) refreshMovedSpot();
+  const want = prepareMarkdownColumn(DOC, node.dataset.limit || null, isMeasured),
+    anchor = isMeasured ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
     focusedBadge = badgeFocus();
   $('#doc').replaceChildren(node);
-  recordDrawnSource();
+  recordDrawnSource(isNotice);
   preparePictures(node);
   prepareDiagrams(node);
   setShownDocument(DOC);
   fitWideFormulas();
-  restoreReadingAnchor(anchor);
+  if (isMeasured) restoreReadingAnchor(anchor);
+  else keepReadingSpot();
   if (COLUMN_OBSERVER) COLUMN_OBSERVER.observe(node);
   drawOutline();
   lineMarks().draw();

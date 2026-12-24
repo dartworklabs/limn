@@ -12,8 +12,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
-// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source; while a newer source
-// is being drawn, lines and mtime are already the newer one's.
+// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source (none under a
+// notice); while a newer source is being drawn, lines and mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -110,10 +110,10 @@ function setShownDocument(doc: string | null) {
   MARKDOWN_VIEW.shown = doc;
 }
 
-/** Record that the lines on screen are now the ones of the source last read. */
-function recordDrawnSource() {
+/** Record that the lines on screen are now the ones of the source last read, or none under a notice. */
+function recordDrawnSource(isNotice: boolean) {
   MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
-  MARKDOWN_VIEW.drawnLines = MARKDOWN_VIEW.lines;
+  MARKDOWN_VIEW.drawnLines = isNotice ? [] : MARKDOWN_VIEW.lines;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -148,12 +148,13 @@ function clearMarkdownHeadings() {
   MARKDOWN_VIEW.heads = [];
 }
 
-/** Consume the requested reading anchor and preserve it across a redraw of a hidden column. */
-function prepareMarkdownColumn(doc: string | null, limit: string | null, shown: boolean) {
+/** Consume the requested reading anchor. When the place cannot be read off the column or put back in it now (measured
+ * false), it becomes the spot, marked to be put back once it can. */
+function prepareMarkdownColumn(doc: string | null, limit: string | null, measured: boolean) {
   const want = MARKDOWN_VIEW.want;
   MARKDOWN_VIEW.want = null;
   MARKDOWN_VIEW.limit = limit;
-  if (!shown) {
+  if (!measured) {
     const spot = MARKDOWN_VIEW.spot;
     if (want)
       MARKDOWN_VIEW.spot = {

@@ -1349,6 +1349,41 @@ class Redrawing(MarkdownBase):
         )
         self.assertLessEqual(abs(page.evaluate("readingLine()") - before), 1)
 
+    def test_a_failed_read_leaves_the_reading_place_for_the_next_drawing(self):
+        """The source changes, one read of it fails and the notice stands in for the document, then a read answers: the
+        document comes back at the place it was read at, not at its start. The same when the changes view is opened and
+        closed over the notice."""
+        page = self.open_md(viewport={"width": 1440, "height": 500})
+        place = "(e=>e.getBoundingClientRect().top-$('#left').getBoundingClientRect().top)(document.querySelector('#md pre'))"
+        page.evaluate("$('#left').scrollTop+=%s" % place)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(place), 0, delta=1)
+        failing = []
+
+        def source(route):
+            if failing:
+                route.abort()
+            else:
+                route.fallback()
+
+        page.route("**/api/source*", source)
+        for view in (False, True):
+            with self.subTest(changes_view=view):
+                failing.append(True)
+                self.write(FIXTURE + "\n%s 끝\n" % view)
+                page.evaluate("pollLightOnce()")
+                until(page, "!!document.querySelector('#md.md-note')")
+                if view:
+                    page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+                    settle(page)
+                    page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
+                    settle(page)
+                failing.clear()
+                page.evaluate("pollLightOnce()")
+                until(page, DRAWN + "&&document.querySelector('#md').textContent.includes('%s 끝')" % view)
+                settle(page)
+                self.assertAlmostEqual(page.evaluate(place), 0, delta=1)
+
     def test_a_read_that_failed_is_asked_again_on_the_next_poll(self):
         """An edit whose source read fails once (the request aborted) leaves the notice; once reads answer again, the next
         light polls read and draw the new text - a read that failed does not count as the source read at that time."""

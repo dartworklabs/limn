@@ -32,7 +32,14 @@ import { parseMarkdown } from './flow-parse.ts';
 import type { MarkdownParse } from './flow-parse.ts';
 import { hasMath, loadTexRenderer, fitWideFormulas } from './view-math.ts';
 import { renderDocument } from './view-blocks.ts';
-import { isColumnShown, readingAnchor, restoreReadingAnchor, readSpot, keepReadingSpot } from './view-reading.ts';
+import {
+  isColumnShown,
+  readingAnchor,
+  restoreReadingAnchor,
+  readSpot,
+  refreshMovedSpot,
+  keepReadingSpot,
+} from './view-reading.ts';
 import { drawOutline, updateMarkdownStrip } from './view-outline.ts';
 import { relevelForLineView } from './flow-pick.ts';
 import { markChosenLines, shownChoice, finishPendingPinJump, drawPinMarks } from './view-marks.ts';
@@ -189,19 +196,24 @@ async function buildMarkdownDoc() {
 // the outline, the strip and the chosen lines. While the column is hidden (under the changes view) nothing can be
 // measured: the spot read before it was hidden (MARKDOWN_VIEW.spot, or the view a return asks for) is kept as its line
 // and marked to be put back on that line's new element once the column is shown, at whatever width (keepReadingSpot).
+// The same around a notice, which has no line to read the spot off or to put it back on: the document drawn after it -
+// once a read that failed is answered - is at the spot read before.
 function showDocumentNode(node: HTMLElement) {
-  const shown = isColumnShown(),
-    want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
-    anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
+  const isNotice = node.classList.contains('md-note'),
+    isMeasured = isColumnShown() && !isNotice && MARKDOWN_VIEW.drawnLines.length > 0;
+  if (isNotice) refreshMovedSpot();
+  const want = prepareMarkdownColumn(DOC, node.dataset.limit || null, isMeasured),
+    anchor = isMeasured ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
     focusedBadge = badgeFocus();
   $('#doc').replaceChildren(node);
-  recordDrawnSource();
+  recordDrawnSource(isNotice);
   preparePictures(node);
   prepareDiagrams(node);
   setShownDocument(DOC);
   fitWideFormulas();
-  restoreReadingAnchor(anchor);
+  if (isMeasured) restoreReadingAnchor(anchor);
+  else keepReadingSpot();
   if (COLUMN_OBSERVER) COLUMN_OBSERVER.observe(node);
   drawOutline();
   lineMarks().draw();
