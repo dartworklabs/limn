@@ -7,7 +7,7 @@ import struct
 import sys
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import replace
 
 import pytest
@@ -413,6 +413,50 @@ def test_admitted_tcp_internal_error_keeps_role_specific_detail(http_app, monkey
         status, _, body = response(client, req("GET", path, headers={**identity, "Connection": "close"}))
         assert (status, body) == (500, {"error": "서버 내부 오류" + detail, "reason": "internal"})
         assert_transport_closed(client)
+    assert not run.errors
+
+
+@pytest.mark.parametrize(
+    ("chunked", "status", "reason"), [(False, 413, "body_too_large"), (True, 400, "transfer_encoding")]
+)
+def test_a_refusal_reaches_a_client_still_sending_its_body(http_app, chunked, status, reason):
+    """A client that sends its whole body before it reads - urllib, http.client, fetch in Node - gets the refusal of a
+    body the server does not read, not a broken connection."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    part = b" " * (1 << 16)
+    body = iter([part] * 256) if chunked else part * 256
+    with running_listener(listener) as run:
+        with closing(http.client.HTTPConnection(*listener.server_address[:2], timeout=CLIENT_SECONDS)) as client:
+            client.request("POST", "/api/pin", body, {**ALICE, "Content-Type": "application/json"})
+            with client.getresponse() as answer:
+                assert (answer.status, json.loads(answer.read())["reason"]) == (status, reason)
+        assert recovered_request(listener.server_address[:2])[0] == 200
+    assert not run.errors
+
+
+def test_a_refused_body_that_never_ends_is_given_up(http_app, monkeypatch):
+    """After refusing a body it does not read, the server waits for the client no longer than the socket's time limit,
+    even while bytes keep coming, and then the connection's capacity comes back."""
+
+    class ShortPatience(composition.Handler):
+        """The server's transport with a one-second limit."""
+
+        timeout = 1
+
+    monkeypatch.setattr(composition, "Handler", ShortPatience)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        head = req("POST", "/api/pin", headers={**ALICE, "Content-Length": "9" * 20})
+        assert response(client, head)[2]["reason"] == "body_too_large"
+        deadline = time.monotonic() + CLIENT_SECONDS
+        with pytest.raises(ConnectionError):
+            while time.monotonic() < deadline:
+                client.sendall(b"x")
+                time.sleep(0.05)
+        assert recovered_request(address)[0] == 200
     assert not run.errors
 
 

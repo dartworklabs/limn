@@ -16,9 +16,10 @@ from __future__ import annotations
 import re
 import socket
 import threading
+import time
 import traceback
 from collections.abc import Callable
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from email.errors import MissingHeaderBodySeparatorDefect
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseServer, TCPServer
@@ -121,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
     _raw: bytes
     # the HTML page's Content-Security-Policy for the response being sent (_send); end_headers uses it once
     _page_policy: str | None = None
+    # whether the request may still have body bytes nobody read: _read_raw refused it (reset per request)
+    _unread: bool = False
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's parameter name
         """No access log: requests carry identities and pin text, and the server prints what it needs itself."""
@@ -242,6 +245,7 @@ class Handler(BaseHTTPRequestHandler):
         Responding without reading it first would let the same connection's leftover bytes be interpreted
         as a "local request with no headers" - since tailscale serve reuses the backend connection, a tailnet user could slip through that gap."""
         self._raw = b""
+        self._unread = True
         if self.headers.get("Transfer-Encoding") is not None:
             self.close_connection = True
             raise HTTPError(
@@ -253,6 +257,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Content-Length 가 여러 개입니다.", reason="bad_content_length")
         cl = cls[0].strip() if cls else ""
         if cl == "":
+            self._unread = False
             return b""
         if not re.fullmatch(r"[0-9]+", cl):  # isdigit() would also accept latin-1 digits like '²'
             self.close_connection = True
@@ -270,7 +275,21 @@ class Handler(BaseHTTPRequestHandler):
                 400, "요청 본문이 Content-Length 보다 짧습니다(연결이 끊겼습니다).", reason="body_truncated"
             )
         self._raw = raw
+        self._unread = False
         return raw
+
+    def _discard_body(self) -> None:
+        """Take what the client still sends of a refused body, unread by anyone, until it stops or Handler.timeout.
+
+        Closing a socket that holds unread bytes resets it, and a client that sends its whole body before it reads
+        would then see a broken connection instead of the refusal it was sent."""
+        deadline = time.monotonic() + (self.timeout or 0)
+        with suppress(OSError):
+            self.connection.shutdown(socket.SHUT_WR)
+            while (left := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                if not self.rfile.read1(1 << 16):
+                    return
 
     def _check_singleton_headers(self, settings: AccessOptions) -> None:
         """Reject ambiguous security headers before either value can become identity.
@@ -405,12 +424,15 @@ class Handler(BaseHTTPRequestHandler):
         lends its principal. A browser opening / gets an HTML page instead of JSON. An admitted request's
         activity ends after sending even a refusal or failure, before waiting for the next request."""
         self._admitted = None
+        self._unread = False
         work = ExitStack()
         try:
             with reading() if self.command in ("GET", "HEAD") else nullcontext():
                 fn(work)
         except HTTPError as err:
             self._refuse(err)
+            if self._unread:
+                self._discard_body()
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception as e:  # noqa: BLE001 — reports as JSON instead of dropping the connection
