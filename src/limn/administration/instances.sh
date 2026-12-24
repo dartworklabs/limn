@@ -1110,6 +1110,8 @@ sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /de
 # limn-tailnet is installed, through that. sudo never asks for a password here (-n). Fails with the reason on stderr. Once
 # limn-tailnet is there, tailscale's own refusal is left out: it advises to become the operator, which only one account can be.
 # Taking an entry down gets TS_CHANGE_S seconds; opening one gets as long as it takes, since tailscale may wait for a person.
+# An entry that is still there after tailscale ended without an error counts as a failure: tailscale asks before it takes down
+# one with more than one path, as limn-tailnet makes it, and does nothing without a yes.
 TS_CHANGE_S=30
 change_serve() {
     local what=$1 ts=$2 lp=$3 why also rc=0
@@ -1125,8 +1127,13 @@ change_serve() {
         why=$(tailscale serve --bg --https="$ts" "http://127.0.0.1:$lp" 2>&1 >&3 3>&-) || rc=$?
         exec 3>&-
     else
-        why=$(with_timeout "$TS_CHANGE_S" tailscale serve --https="$ts" off 2>&1 > /dev/null) || rc=$?
+        # Nobody sees its question, so nothing on stdin answers it: it would wait there until its time is up.
+        why=$(with_timeout "$TS_CHANGE_S" tailscale serve --https="$ts" off 2>&1 > /dev/null < /dev/null) || rc=$?
         [[ $rc -eq 0 || -n "$why" ]] || why="tailscale did not take tailnet :$ts down, and gave no reason (status $rc)"
+        if [[ $rc -eq 0 && -n "$(ts_proxy_of "$ts" "$TS_QUERY_S")" ]]; then
+            rc=1
+            why="$why${why:+$'\n'}tailscale left tailnet :$ts open — to take it down: tailscale serve --yes --https=$ts off"
+        fi
     fi
     if [[ $rc -eq 0 ]]; then
         [[ -z "$why" ]] || printf '%s\n' "$why" >&2 # what tailscale warns about while it does the change

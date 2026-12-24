@@ -667,7 +667,7 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 - `tailscale serve`는 `tailscale` 방식에서만 쓴다. `add`와 `start`는 `AUTH=local`·`AUTH=trusted-proxy` 인스턴스에 serve를 거부한다. 이런 인스턴스는 `--no-serve`로 띄운다. `AUTH=local` 서버는 프록시를 거쳐 온 요청에 토큰이 없으면 `403`으로 거절하므로, serve로 열어도 브라우저로는 볼 수 없다. `AUTH=trusted-proxy`를 serve로 열면 테일넷 사람이 프록시 헤더를 직접 보낼 수 있다. 이 방식은 자체 프록시 뒤에 둔다.
 - 에이전트는 토큰으로 인증한다. 서버 머신의 에이전트는 토큰 파일 `~/.config/limn/<이름>.token`을 쓴다(위 '서버 머신의 에이전트: 토큰 파일' 절). "헤더 없는 loopback 요청 = 에이전트"라는 v0.1 규칙은 `tailscale` 방식에서 아직 되지만 폐지 예정이고, 서버 로그에 경고가 남는다. 에이전트가 토큰을 쓰게 되면 `AGENT_LOOPBACK=0`을 둔다. 이 규칙은 이 기기를 부른 요청에만 해당한다. `tailscale serve`를 거쳐 온 헤더 없는 요청(태그 장치, 공용 CI 노드)은 0.2.1부터 `403`이다. 원격 에이전트에게는 토큰을 준다(`TAILNET_AGENT=1`이 옛 동작을 되살리지만 폐지 예정이다).
 - **funnel은 쓰지 않는다.** 미공개 원고이기 때문이다. `add`와 `start`는 serve 설정을 되읽어, 그 포트가 funnel이면 멈춘다.
-- **sudo로는 `limn-tailnet` 하나만 부른다.** `tailscale serve`가 실패하고 관리자가 그 도우미를 설치해 둔 때에만 `sudo -n`으로 부르므로 비밀번호를 묻지 않는다(위 '운영자가 아닌 계정의 테일넷 공개' 절). 도우미가 없으면 tailscale operator인 계정만 serve를 걸 수 있고, 다른 계정은 오류로 멈춘다. tailscale operator 설정은 바꾸지 않는다.
+- **sudo로는 `limn-tailnet` 하나만 부른다.** `tailscale serve`가 실패하고 관리자가 그 도우미를 설치해 둔 때에만 `sudo -n`으로 부르므로 비밀번호를 묻지 않는다(위 '운영자가 아닌 계정의 테일넷 공개' 절). 항목을 내리는 명령이 오류 없이 끝났는데 항목이 남아 있어도 실패로 본다. 도우미가 연 항목처럼 경로가 둘 이상이면 tailscale이 내리기 전에 묻고, 답이 없으면 그대로 두기 때문이다. 도우미로도 내리지 못하면 `limn remove`가 남은 항목과 내리는 명령을 알린다. 도우미가 없으면 tailscale operator인 계정만 serve를 걸 수 있고, 다른 계정은 오류로 멈춘다. tailscale operator 설정은 바꾸지 않는다.
 - 남의 serve 항목을 덮거나 내리지 않는다. `serve reset`은 기기 전체 설정이라 쓰지 않는다.
 
 ## 환경 변수
