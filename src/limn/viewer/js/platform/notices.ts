@@ -793,7 +793,8 @@ function noticeClose(number: number) {
   endNotice(notice, false, true);
   back();
 }
-// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened).
+// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened),
+// the word of a restored draft with that draft (DRAFT).
 function endTopic(topic: string) {
   NOTICES.forEach((notice) => {
     if (notice.topic === topic) endNotice(notice, false, true);

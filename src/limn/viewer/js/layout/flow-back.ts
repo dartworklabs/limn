@@ -102,10 +102,17 @@ function afterLayerEntry(act: () => void) {
   if (BACK_SKIP) AFTER_ENTRY.push(act);
   else act();
 }
-// Called once boot() has put its layers up (a kept draft opens its sheet): with none open, the entry of a layer that
-// was open when the page was reloaded goes, or the next back would do nothing.
+// Called once boot() has put its layers up (a kept draft opens its sheet), and while it still waits for its first
+// document: with none open, the entry of a layer that was open when the page was reloaded goes, or the next back would
+// do nothing. The address stays the one on screen: the entry below may name the document the layer was opened over, and
+// a page that has no document yet opens the one its address names.
 function dropLeftLayer() {
-  if (!BACK) popLayerEntry();
+  if (BACK || BACK_SKIP || !onLayerEntry()) return;
+  const address = window.location.href;
+  popLayerEntry();
+  afterLayerEntry(() => {
+    if (window.location.href !== address) window.history.replaceState(window.history.state, '', address);
+  });
 }
 // Listen after document navigation, which reads the back entry before it is consumed. A link to a pin (namesPin) followed
 // while our entry stands is no step back, though it fires popstate too: the layer stays, and the address is left for the

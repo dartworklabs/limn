@@ -551,7 +551,9 @@ async function switchDoc(
       documentWork().restoreDraft();
       return false;
     }
-    // The old PDF was still interactive during the read. Its pick and translation must end before DOC changes.
+    // The old PDF was still interactive during the read. What was picked and written there meanwhile is its draft, and
+    // its pick and translation must end before DOC changes.
+    documentWork().parkDraft();
     endSelection();
   }
   // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be

@@ -554,6 +554,8 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("showDoc"),
                 js_seams_wired(DOCUMENT_SEAMS),  # what documents asks the features above it, wired as js/main.ts does
                 extract_js_fn("resetBuildForDoc"),
+                extract_js_fn("buildFailureSource"),
+                "function sourceOk(){}",
                 """
                 let DOC='a',META={build_seq:1},SWITCHSEQ=0,NAVGEN=0,COMPOSE={current:null}; const EDITOR={current:null,saving:false};
                 let OPEN_ALL=[{id:1,doc:'a'},{id:2,doc:'b'}],PINS=[OPEN_ALL[0]];
@@ -809,6 +811,8 @@ class ViewerPollingVisits(unittest.TestCase):
         js = "\n".join(
             [
                 extract_js_fn("resetBuildForDoc"),
+                extract_js_fn("buildFailureSource"),
+                "function sourceOk(){}",
                 """
                 let DOC='b',KNOWN={build_seq:3}; const BUILD={timer:null,inflight:null,lastSeq:null,booted:true};
                 const SHOWN_BUILD={error:null},BUILD_ERR_BY=new Map([['b',{state:'fail',seq:3}]]),nodes=new Map();

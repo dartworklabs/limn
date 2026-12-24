@@ -270,6 +270,7 @@ import { confirmTicked, setReviewPicking, goToReviewCard } from './pins/flow-rev
 import {
   watchPinPlacement,
   cardNeighbour,
+  afterPins,
   drawPins,
   currentSection,
   focusCard,
@@ -298,7 +299,14 @@ import { offerUnsentReplies } from './pins/flow-unsent.ts';
 import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip, takeStored } from './pins/flow-edit.ts';
 import { setComposerPins, setComposerQueue, setComposerVerdict, setPinFields } from './composer/state-seams.ts';
 import { setPinVerdicts } from './pins/state-seams.ts';
-import { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick } from './composer/flow-repick.ts';
+import {
+  applyRepick,
+  badgeMovePin,
+  endGoneRepick,
+  repickFromBadge,
+  restartRepick,
+  startRepick,
+} from './composer/flow-repick.ts';
 import { downloadPdf, hideBuildErr, showBuildErr, syncBuildErrChip } from './documents/flow-rebuild.ts';
 import { NOTICE_HOST, NOTICE_KIND } from './platform/tables.ts';
 import { $, $$, eventElement, findClosest, findElement, focusedElement } from './platform/dom.ts';
@@ -535,6 +543,7 @@ setComposerVerdict({
   dropped: verdictDropped,
 });
 setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
+afterPins(endGoneRepick);
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, takeStored, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
@@ -1411,6 +1420,12 @@ document.addEventListener('keydown', (event) => {
     toggleSide();
     return;
   }
+  // A save key held down is one press: while the place is still being found the next press takes the queued save back
+  // (composer/view-save.ts), and the key's repeats would do that. Enter repeats on [핀 저장] as clicks.
+  if (event.key === 'Enter' && event.repeat && target && target.closest('#btn-save,[data-act="pop-save"]')) {
+    event.preventDefault();
+    return;
+  }
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     if (
       target &&
@@ -1420,7 +1435,7 @@ document.addEventListener('keydown', (event) => {
         (target.closest && target.closest('#composer') && !$('#composer').hidden && !inField))
     ) {
       event.preventDefault();
-      if (!viewerBlocked()) savePin();
+      if (!event.repeat && !viewerBlocked()) savePin();
     } else if (
       target &&
       target.classList &&
@@ -1603,6 +1618,7 @@ async function openFirstDocument(): Promise<boolean> {
     } catch (error) {
       if (isApiError(error) && error.status < 500) return false;
     }
+    dropLeftLayer(); // no layer is up while the page waits for its document
     await new Promise<void>((resolve) => {
       const heard = new AbortController(),
         timer = setTimeout(() => again(), FIRST_META_AGAIN_MS);

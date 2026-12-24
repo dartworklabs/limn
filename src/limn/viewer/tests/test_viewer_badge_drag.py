@@ -317,6 +317,27 @@ class BadgeDragOnScreen(BrowserBase):
         )
         self.assertEqual(page.locator(".sel-part[data-owner=repick]").count(), 0)
 
+    def test_a_pin_deleted_elsewhere_ends_its_re_place(self):
+        """Somebody deletes the pin while its new place is on offer, from its badge or from its edit card: once the list
+        has it, the banner, the box and the pieces go. They went on offering to move a pin that was not there, and the
+        next drag chose a place for it instead of a new pin's."""
+        for start in ("badge", "card"):
+            with self.subTest(start=start):
+                page = self.view()
+                if start == "card":
+                    page.click('#list .pin.card[data-id="%d"] [data-act=edit]' % self.movable)
+                    page.click("#list .edit [data-act=repick]")
+                self.drag_badge(page, self.movable)
+                page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+                page.evaluate("id=>api('POST /api/pins/{id}/drop',{id,body:{}})", self.movable)
+                self.assertTrue(page.evaluate("loadPins()"))
+                settle(page)
+                self.assertFalse(page.is_visible("#banner"))
+                self.assertEqual(page.locator(".sel.pending,.sel-part[data-owner=repick]").count(), 0)
+                self.open_composer(page)
+                page.evaluate("id=>api('POST /api/pins/{id}/restore',{id,body:{}})", self.movable)
+                page.context.close()
+
     def test_a_second_press_while_the_place_is_being_saved_sends_nothing(self):
         """A double press on [이 위치로 바꾸기] is one save. The second would name the revision the first is changing,
         and its refusal would tell the person that somebody else had changed the pin first. The first save's own

@@ -8,7 +8,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { api } from '../platform/api.ts';
-import { onLines, refetchSnip, sameVersion } from './view-levels.ts';
+import { onLines, refetchSnip, sameVersion, sourceReads } from './view-levels.ts';
 import type { LineOwner, RangeOwner } from './view-levels.ts';
 import { recomputeOverlap } from './view-overlap.ts';
 import { snippetLines } from '../markdown/rules-location.ts';
@@ -87,6 +87,7 @@ async function excerptFetch(owner: LineOwner, redraw: () => void) {
       const { data } = await api('GET /api/snippet', {
         query: withDocQuery('?file=' + encodeURIComponent(owner.file) + '&lo=' + from + '&hi=' + to, owner.doc),
         what: '원문 읽기',
+        source: sourceReads(owner),
       });
       if (!sameVersion(owner, data)) continue; // another version's lines at these numbers are not the owner's
       excerptTake(owner, data.snippet);

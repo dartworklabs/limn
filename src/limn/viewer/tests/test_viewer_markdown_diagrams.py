@@ -272,6 +272,28 @@ class DiagramPlace(MarkdownBase):
             ".filter(e=>e.getBoundingClientRect().top<=$('#left').getBoundingClientRect().top).length-1"
         )
 
+    def test_the_line_said_inside_a_scrolling_block_is_the_one_seen_there(self):
+        """The line number at the top is that of the line on the reading line, also in a long code block that scrolls inside
+        itself: it goes on with the block's own scrolling, and with the document's to the text after it. A line the block
+        does not show is never said, though it measures as if the block ran on over the text around it."""
+        code = "".join("줄 %d\n" % n for n in range(300))
+        self.write("앞 문단\n\n" * 30 + "```text\n" + code + "```\n\n" + "뒤 문단\n\n" * 60)
+        page = self.open_md()
+        first = 30 * 2 + 2  # the source line of "줄 0"
+        seen = """()=>{const pre=document.querySelector('#md pre'), y=$('#left').getBoundingClientRect().top+readingDepth($('#left'));
+          return [...pre.querySelectorAll('[data-line]')].filter(e=>e.getBoundingClientRect().top<=y).length-1}"""
+        page.evaluate("document.querySelector('#md pre').scrollIntoView()")
+        self.assertTrue(page.evaluate("(e=>e.scrollHeight>e.clientHeight+500)(document.querySelector('#md pre'))"))
+        for inner in (0, 400, 900):
+            page.evaluate("y=>{document.querySelector('#md pre').scrollTop=y; $('#left').scrollTop+=1}", inner)
+            settle(page)
+            line = page.evaluate(seen)
+            self.assertGreater(line, inner // 30)
+            self.assertEqual(page.evaluate("readingLine()"), first + line)
+        page.evaluate("$('#left').scrollTop+=document.querySelector('#md pre').getBoundingClientRect().height+40")
+        settle(page)
+        self.assertGreater(page.evaluate("readingLine()"), first + 300)
+
     def test_of_many_known_diagrams_only_the_nearest_are_put_back_at_once(self):
         """A document of forty large diagrams, all drawn before, is edited twice while its middle is read: those around the
         reader are there at once, and the others come when they are neared, so that no edit stops the page for all of

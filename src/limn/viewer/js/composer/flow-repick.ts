@@ -5,6 +5,7 @@ import {
   LAYOUT,
   COARSE_POINTER_QUERY,
   META,
+  OPEN_ALL,
   PICKSEQ,
   REPICK,
   SWITCHSEQ,
@@ -239,4 +240,11 @@ async function applyRepick() {
     repick.saving = false;
   }
 }
-export { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick };
+/** After each pin list: a re-place ends with its pin - deleted, or closed with no edit card left that keeps it. The list
+ * has said what became of the pin; its banner would go on offering a place for it. */
+function endGoneRepick() {
+  const repick = REPICK;
+  if (!repick || repick.saving || OPEN_ALL.some((pin) => pin.id === repick.id)) return;
+  if (!EDITOR.current || EDITOR.current.id !== repick.id) cancelRepick();
+}
+export { applyRepick, badgeMovePin, endGoneRepick, repickFromBadge, restartRepick, startRepick };
