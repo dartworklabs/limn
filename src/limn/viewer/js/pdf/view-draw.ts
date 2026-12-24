@@ -20,7 +20,8 @@ import {
   setVectorFirstDrawn,
 } from './state-vector.ts';
 import { readMarkedPage } from './view-quote.ts';
-import { dismissReference, readReferences, releaseReferences } from './view-reference.ts';
+import { dismissReference } from './view-reference.ts';
+import { readReferences, releaseReferences } from './view-reference-links.ts';
 import { searchOffer } from './flow.ts';
 import { $, $$ } from '../platform/dom.ts';
 // Closes one document - PDFDocumentProxy has no destroy of its own; loadingTask frees the worker-side resources too.

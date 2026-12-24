@@ -1,6 +1,7 @@
 // The reference window lives in the uncovered manuscript rectangle. Each link starts
 // beside its source, regardless of how the reader arranged the previous preview.
 import { translate } from '../platform/i18n.ts';
+import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { popoverFreeArea } from './view-area.ts';
 
 type Box = Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
@@ -66,9 +67,50 @@ function positionCard(panel: HTMLElement, source: HTMLElement) {
   const { left, top: at } = bounded({ left: bounds.left - 2 * gap, top, width, height }, area);
   Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(at) + 'px' });
 }
-/** The widest a card may be drawn: the manuscript's uncovered width. */
-function cardRoom() {
-  return room().width;
+/** The most a card may take: the manuscript's uncovered width, and the taller of the rooms over and under its link. */
+function cardRoom(source: HTMLElement) {
+  const area = room(),
+    bounds = source.getBoundingClientRect();
+  const below = area.top + area.height - bounds.bottom - gap,
+    above = bounds.top - gap - area.top;
+  return { width: area.width, height: Math.min(area.height, Math.max(above, below)) };
+}
+
+/** An icon button of a preview's title bar. */
+function referenceButton(label: string, icon: string, action: () => void) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn-ghost btn-icon';
+  button.setAttribute('aria-label', label);
+  setHtml(button, html`${lucideIcon(icon)}`);
+  button.addEventListener('click', action);
+  return button;
+}
+
+/** A card's title bar: what it shows, [쪽 보기] and [닫기]. */
+function cardHead(caption: string, showPage: () => void, close: () => void) {
+  const head = document.createElement('div'),
+    label = document.createElement('span');
+  head.className = 'ref-head';
+  label.textContent = caption;
+  const whole = document.createElement('button');
+  whole.type = 'button';
+  whole.className = 'btn-ghost btn-sm';
+  whole.textContent = translate('쪽 보기');
+  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
+  whole.addEventListener('click', showPage);
+  head.append(label, whole, referenceButton(translate('닫기'), 'x', close));
+  return head;
+}
+
+/** The part of a card that shows the page: a named region that takes the focus. */
+function cardCrop(caption: string) {
+  const crop = document.createElement('div');
+  crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
+  return crop;
 }
 
 function bindReferenceFrame(
@@ -152,4 +194,4 @@ function bindReferenceFrame(
     });
   }
 }
-export { bindReferenceFrame, cardRoom, positionCard, positionReference };
+export { bindReferenceFrame, cardCrop, cardHead, cardRoom, positionCard, positionReference, referenceButton };

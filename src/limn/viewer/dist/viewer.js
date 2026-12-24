@@ -5624,9 +5624,9 @@ function setStale(stale) {
 }
 /** Why the last change was refused, drawn at the top of the screen; '' when the last one went through. A banner would
  * stand behind the modal dialog (and under a phone's sheet), where the owner cannot read it. */
-let NOTE = '';
+let NOTE$1 = '';
 function setNote(text) {
-  NOTE = text;
+  NOTE$1 = text;
 }
 
 // ------------------------------------------------ Access management: what the screen may offer, as pure decisions
@@ -5833,7 +5833,7 @@ function unmanagedBand(view) {
 }
 /** Why the last change was refused, inside the screen: a banner would stand behind the modal dialog. */
 function noteLine() {
-  return NOTE ? html`<p class="acc-err errline flush" role="alert">${NOTE}</p>` : null;
+  return NOTE$1 ? html`<p class="acc-err errline flush" role="alert">${NOTE$1}</p>` : null;
 }
 /** The line that says how the instance decides admission now. */
 function statusLine(view) {
@@ -14640,6 +14640,1404 @@ function citationLines(lines, point, name) {
   return result;
 }
 
+/** Find the places in a page's text that name a figure, a table or an equation by its number. */
+
+/** What a printed reference names. The words for one kind stand for each other: 그림, Figure and Fig. */
+/** One reference in a text: its range, where its number starts, and the labels it may mean, the most exact first. */
+
+// The text is folded for search (platform/text-fold.ts) and may be a page's flow, whose lines meet at a mark. A word and
+// its number may stand on two lines of one paragraph, never on either side of a hard break.
+const SPACE = '[ \\n\\u0002]';
+// 1, 2-3, 2- 3 (HWP sets a space after the hyphen), 4.1, A1, E-1, A.1 and Ⅱ-1.
+const NUMBER = '(?:(?:[a-z]{1,2}|[ivxlc]{3,6})(?:- ?|\\.)|[a-z]{1,2})?\\d{1,3}(?:(?:- ?|\\.)\\d{1,3}){0,3}(?!\\d)';
+const ROMAN = '[ivxlc]{1,6}(?![\\p{L}\\p{N}])';
+const KIND_WORDS =
+  '(?:(?<figure>그 ?림|fig(?:ure)?s?(?![a-z])\\.?)|(?<table>표|tables?(?![a-z]))|(?<equation>(?:수|방정)?식|eqn?s?(?![a-z])\\.?|equations?(?![a-z])))';
+// 별표 (an annex of a Korean regulation) ends in the word for a table and is another thing.
+const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
+const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
+const NEXT = new RegExp('(?<open>\\()?(?<number>' + NUMBER + ')', 'uy');
+// A part of a figure: 3a, 3(a), 3 (a), 3-a and 3(가).
+const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
+// A Korean number followed by one of these counts things: 표 2개, 그림 3 장.
+const COUNTED =
+  /[ \n\u0002]?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|가지|페이지|번째|월|일|년|차)(?:[은는이가을를의에로와과도만씩]|(?![\p{L}\p{N}]))/uy;
+const PARTICLE =
+  '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
+// What may follow the last number of an unbracketed Korean list, so that "표 1, 3월" does not name table 3.
+const LIST_END = new RegExp(
+  '(?:$|(?!' + SPACE + '?[\\p{L}\\p{N}])|' + SPACE + '?(?:' + PARTICLE + '|참조|참고))',
+  'uy',
+);
+const PLURAL_JOIN = new RegExp(
+  '(?:,?' + SPACE + '?(?:and|or|to|&)' + SPACE + '|,' + SPACE + '?|' + SPACE + '?[-~]' + SPACE + '?)',
+  'uy',
+);
+// Tables 2-1 and 2-3: numbers with a chapter, not a range.
+const COMPOUND_NEXT = new RegExp(PLURAL_JOIN.source + '\\d{1,3}[-.]\\d', 'uy');
+const KOREAN_JOIN = new RegExp(
+  '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
+  'uy',
+);
+// Another document's figure: Supplementary Fig. 1, [3]의 그림 2, Fig. 2 of [5].
+const ELSEWHERE_BEFORE =
+  /(?:supplementa(?:ry|l)|supporting|extended data|online|[\])]의|et al\.?의|등의)[ \n\u0002]?$/u;
+const ELSEWHERE_AFTER = /[ \n\u0002](?:of|in|from)[ \n\u0002](?:\[|ref(?:s|erences?)?(?![a-z]))/uy;
+
+/** A sticky pattern's match exactly at a place of the text, or null. */
+function matchAt(pattern, text, place) {
+  pattern.lastIndex = place;
+  return pattern.exec(text);
+}
+
+/** A printed number as its label: 2- 1 and 2-1 are one. */
+function labelOf(number) {
+  return number.replace(/ /g, '');
+}
+
+/** Whether a letter of the text was printed as a capital. The folded text has none; `printed` keeps them in place. */
+function isCapital(printed, place) {
+  return /^\p{Lu}/u.test(printed.slice(place, place + 2));
+}
+
+/**
+ * The references of a text to a numbered figure, table or equation, in order and without overlap. `printed` is the text
+ * before it was folded, letter for letter, and tells a Roman number (Table IV) from a word. A plural or a bracketed list
+ * gives one reference for each number it prints. A part of a figure (3a) falls back to the whole (3). Pure.
+ */
+function mentionsIn(text, printed = text) {
+  const found = [];
+  WORD.lastIndex = 0;
+  for (let word = WORD.exec(text); word; word = WORD.exec(text)) {
+    const kind = word.groups?.figure ? 'figure' : word.groups?.table ? 'table' : 'equation';
+    const after = WORD.lastIndex;
+    const first = matchAt(FIRST, text, after);
+    if (!first?.groups) continue;
+    const { open, number, roman } = first.groups;
+    if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
+    // 방정식 and 수식 name a numbered equation only with its bracket: 수식 2 may as well count them.
+    if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
+    if (ELSEWHERE_BEFORE.test(text.slice(Math.max(0, word.index - 20), word.index))) continue;
+    const korean = /\p{Script=Hangul}/u.test(word[0]);
+    const plural = !korean && /s\.?$/.test(word[0]);
+    const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
+    if (!read || matchAt(ELSEWHERE_AFTER, text, read.to)) continue;
+    const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
+    if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
+      // Figs. 3-5 names two figures and those between them.
+      const start = FIRST.lastIndex - number.length;
+      const end = start + range[1].length;
+      found.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
+      const last = end + range[2].length;
+      found.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
+    } else {
+      found.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
+    }
+    let place = read.to;
+    while (plural || korean || (kind === 'equation' && open)) {
+      const join = matchAt(plural ? PLURAL_JOIN : KOREAN_JOIN, text, place);
+      if (!join) break;
+      const start = place + join[0].length;
+      const next = matchAt(NEXT, text, start);
+      if (!next?.groups || !!next.groups.open !== !!open) break;
+      const more = readNumber(text, NEXT.lastIndex, next.groups.number.length, !!open, korean);
+      if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
+      found.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
+      place = more.to;
+    }
+    WORD.lastIndex = place;
+  }
+  return found;
+}
+
+/** The rest of a number that ends at `end` and is `length` long: its part letter, its closing bracket and its labels.
+ * Null where the number goes on (1,000), counts something (2개) or its bracket is never closed. */
+function readNumber(text, end, length, open, korean) {
+  const label = labelOf(text.slice(end - length, end));
+  let to = end;
+  const part = matchAt(PART, text, to);
+  const letter = part?.groups?.letter ?? part?.groups?.inside;
+  if (part && !(open && part.groups?.inside)) to += part[0].length;
+  if (open) {
+    if (text[to] !== ')') return null;
+    to += 1;
+  }
+  if (/^(?:[-.]?\d|,\d{3}(?!\d)|%)/.test(text.slice(to, to + 5))) return null;
+  if (korean && !open && matchAt(COUNTED, text, to)) return null;
+  const labels = letter && to > end ? [label + letter, label] : [label];
+  return { to, number: end - length, labels };
+}
+
+/** Find on a page the captions of its figures and tables and the numbers of its equations: what a reference means. */
+
+/** One piece of a printed line in the page's own frame, in points from the top left, its baseline at `base`. `turn` is
+ * the direction it runs in on the screen, in degrees: 0 for upright text. `text` is folded, `printed` is not. */
+/** A column of body text. */
+/** What stands at a caption or an equation's number: the row it starts on, its label and the number as printed. `sure`
+ * tells a form only a caption has from a line that a title alone makes a caption. `end` is where the number ends in the
+ * row's text. */
+
+const OPENING = '<[(【〈《「『{';
+const CLOSING = '>])】〉》」』}';
+const START = new RegExp(
+  '^ ?(?<open>[' + OPENING.replace('[', '\\[') + ']) ?|^ ?', //
+  'u',
+);
+const NAMED = new RegExp(
+  KIND_WORDS + '\\.? ?(?:(?<number>' + NUMBER + ')(?<part>[a-z](?![\\p{L}\\p{N}]))?|(?<roman>' + ROMAN + '))',
+  'uy',
+);
+const SENTENCE = new RegExp('^ ?(?:' + PARTICLE + '|(?:참조|참고|같이)(?![\\p{L}\\p{N}]))', 'u');
+const SAYS_AFTER_BRACKET = /^(?:[\p{L}\p{N}.,;:)]| ?(?:은|는|을|를|과|와|의|에|에서|참조|참고)(?![\p{L}\p{N}]))/u;
+const CONTINUED = /^[\s.:|(<[-]*(?:continued|cont[.']|cont(?![a-z])|계속|이어서)/u;
+const CONTINUED_END = /(?:\(|[-–—] ?)(?:continued|cont(?:['’]?d)?\.?|계속|이어서)\)?\.?$/u;
+const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
+const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
+const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+
+/** The end of a row's text, long enough for dot leaders and a number. The patterns that look for them start anew at each
+ * dot, so a whole line of dots would cost its length squared. */
+function endOf(text) {
+  return text.trimEnd().slice(-40);
+}
+
+/** Whether two rows stand on one line. */
+function onOneLine(one, other) {
+  return one.turn === other.turn && Math.abs(one.base - other.base) <= 0.35 * Math.max(one.size, other.size);
+}
+
+/** The value a share of the sorted numbers stands below. */
+function quantile(values, share) {
+  const sorted = [...values].sort((one, other) => one - other);
+  return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
+}
+
+/**
+ * The columns the page's text is set in, one or two, or none on a page with too little text. Two columns are read from
+ * wide rows that end before the page's middle and start after it, with few that cross it. A page whose text fills only
+ * one of them has the other opposite it. Pure.
+ */
+function pageColumns(rows, pageWidth) {
+  const wide = rows.filter(
+    (row) => row.turn === 0 && row.right - row.left >= 0.25 * pageWidth && row.text.length >= 12,
+  );
+  if (wide.length < 2) return [];
+  const middle = pageWidth / 2;
+  const before = wide.filter((row) => row.right <= middle + 6),
+    after = wide.filter((row) => row.left >= middle - 6);
+  const most = Math.max(before.length, after.length);
+  if (most >= 4 && before.length + after.length >= 0.7 * wide.length) {
+    const left =
+      before.length >= 4
+        ? {
+            left: quantile(
+              before.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              before.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const right =
+      after.length >= 4
+        ? {
+            left: quantile(
+              after.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              after.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
+    if (left) return [left, right ?? mirror(left)];
+    if (right) return [mirror(right), right];
+  }
+  return [
+    {
+      left: quantile(
+        wide.map((row) => row.left),
+        0.1,
+      ),
+      right: quantile(
+        wide.map((row) => row.right),
+        0.9,
+      ),
+    },
+  ];
+}
+
+/** The column a stretch of a line stands in: the one holding its middle, or all of them together where it crosses the
+ * gap between two. */
+function columnOf(columns, left, right) {
+  if (!columns.length) return null;
+  const all = { left: columns[0].left, right: columns[columns.length - 1].right };
+  if (columns.length === 1) return all;
+  if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
+  return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
+}
+
+/** The row right over another that shares some of its width, no further off than 2.6 lines, or null. */
+function rowAbove(rows, row) {
+  let above = null;
+  for (const other of rows) {
+    if (other === row || other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    const drop = row.base - other.base;
+    if (drop > 0.6 * row.size && drop <= 2.6 * row.size && (!above || other.base > above.base)) above = other;
+  }
+  return above;
+}
+
+/** The usual distance between two lines of the page's text, in type sizes. */
+function linePitch(rows) {
+  const drops = rows.flatMap((row) => {
+    const above = row.right - row.left >= 12 * row.size ? rowAbove(rows, row) : null;
+    return above && Math.abs(above.size - row.size) <= 0.6 ? [(row.base - above.base) / row.size] : [];
+  });
+  return drops.length ? quantile(drops, 0.5) : 2.6;
+}
+
+/** Whether a row goes on with the paragraph above it: the row over it is as large, no further off than the page's lines
+ * are, ends at the paragraph's right edge and starts where this one does. A caption starts anew. */
+function goesOn(rows, index, pitch) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  if (!above || Math.abs(above.size - row.size) > 0.6 || above.right - above.left < 8 * row.size) return false;
+  if (row.base - above.base > 1.4 * pitch * row.size) return false;
+  let edge = row.right;
+  for (const other of rows) {
+    if (other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    if (Math.abs(other.base - row.base) < 8 * row.size && Math.abs(other.size - row.size) <= 0.6)
+      edge = Math.max(edge, other.right);
+  }
+  const inset = row.left - above.left;
+  return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
+}
+
+/** Whether a row is a line of a list of tables or figures: dot leaders, or a page number at the line's far end with
+ * another such line right over or under it. */
+function isListed(rows, index, starts) {
+  const row = rows[index];
+  if (LEADERS.test(endOf(row.text))) return true;
+  const numbered = (line) =>
+    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
+    LEADERS.test(endOf(line.text));
+  if (!numbered(row)) return false;
+  return [...starts].some((other) => {
+    const line = rows[other];
+    const distance = Math.abs(line.base - row.base);
+    return other !== index && distance > 0 && distance <= 4 * row.size && numbered(line);
+  });
+}
+
+/** The caption a row has the form of, or null. A caption closes its number with a bracket or a mark, or goes straight to a title;
+ * a sentence that opens with the same words goes on with a particle or a verb. */
+function captionAt(rows, index) {
+  const { text, printed } = rows[index];
+  const start = START.exec(text);
+  const open = start?.groups?.open;
+  const found = matchAt(NAMED, text, start?.[0].length ?? 0);
+  if (!found?.groups || found.groups.equation) return null;
+  const { figure, number, part, roman } = found.groups;
+  const end = NAMED.lastIndex;
+  const digits = number ? number + (part || '') : roman;
+  if (roman && !(isCapital(printed, found.index) && isCapital(printed, end - roman.length))) return null;
+  const target = {
+    row: index,
+    kind: figure ? ('figure') : ('table'),
+    label: labelOf(digits),
+    printed: labelOf(printed.slice(end - digits.length, end)),
+    end,
+  };
+  let rest = text.slice(end);
+  if (/^[-.]?\d/.test(rest)) return null;
+  let sure = false;
+  if (open) {
+    const close = CLOSING[OPENING.indexOf(open)];
+    const closed = /^ ?(.)/u.exec(rest);
+    if (closed?.[1] !== close) return null;
+    rest = rest.slice(closed[0].length);
+    if (SAYS_AFTER_BRACKET.test(rest)) return null;
+    // A sentence can end in (표 1), so round brackets alone prove nothing.
+    sure = open !== '(';
+  } else {
+    const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
+    if (mark) {
+      rest = rest.slice(mark[0].length);
+      sure = true;
+    } else {
+      if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
+      // A title starts with a capital, a digit or a bracket. "Table 2 shows" is a sentence.
+      const title = printed.slice(end).trimStart();
+      if (title && !/^[\p{Lu}\p{Lo}\p{N}<"“‘'[]/u.test(title)) return null;
+    }
+  }
+  if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
+  // "fig.1" alone is a word in a drawing or a file's name. A caption's own word is printed with a capital.
+  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
+    return null;
+  return { ...target, sure };
+}
+
+/** Whether a label alone on its row can be a caption: nothing stands beside it, or its title does, a little apart. */
+function titled(rows, index) {
+  const row = rows[index];
+  const beside = rows.filter(
+    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
+  );
+  const next = beside.filter((other) => other.left >= row.right);
+  if (!beside.length) return true;
+  return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
+}
+
+/** The equation number a row prints, or null: a number in round brackets that ends its line at the column's right edge,
+ * apart from what stands before it, or behind dot leaders. The head of a table's columns, (1) (2) (3), is none. */
+function equationAt(rows, index, columns) {
+  const row = rows[index];
+  if (row.turn !== 0) return null;
+  const text = row.text.trim();
+  const alone = EQUATION_NUMBER.exec(text);
+  const found = alone ?? EQUATION_END.exec(endOf(text));
+  const column = columnOf(columns, row.right - row.size, row.right);
+  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
+  if (alone) {
+    const line = rows.filter(
+      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
+    );
+    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
+      return null;
+    const near = rows.some(
+      (other) =>
+        other !== row &&
+        other.turn === row.turn &&
+        other.right <= row.left - 2 * row.size &&
+        other.left >= column.left - 6 &&
+        Math.abs(other.base - row.base) <= 1.5 * row.size,
+    );
+    if (!near) return null;
+  }
+  const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
+  const end = start + found.groups.label.length;
+  const printed = labelOf(row.printed.slice(start, end));
+  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, end };
+}
+
+/** The captions and equation numbers of a page, in the order of its rows. A line of a list of tables or figures is none.
+ * Pure. */
+function targetsOn(rows, pageWidth) {
+  const columns = pageColumns(rows, pageWidth);
+  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
+  const starts = new Set(captions.map((target) => target.row));
+  const pitch = captions.length ? linePitch(rows) : 0;
+  const kept = captions.filter(
+    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch), //
+  );
+  // Of two with one name on a page, the one punctuated unlike the page's other captions is a sentence at a page's top.
+  const mark = (target) => rows[target.row].text.charAt(target.end);
+  const alike = (target) => kept.filter((other) => mark(other) === mark(target)).length;
+  const own = kept.filter((target) =>
+    kept.every(
+      (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target), //
+    ),
+  );
+  const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
+  return [...own, ...equations].sort((one, other) => one.row - other.row);
+}
+
+/** The targets by kind and label, for chooseTarget: under each label the only sure one, or the only one there is. Null
+ * stands where more than one fits. Pure. */
+function nameTargets(targets) {
+  const named = new Map();
+  const add = (target) => {
+    const name = target.kind + ' ' + target.label;
+    named.set(name, named.has(name) ? null : target);
+  };
+  const sure = targets.filter((target) => target.sure);
+  sure.forEach(add);
+  const known = new Set(named.keys());
+  for (const target of targets) if (!target.sure && !known.has(target.kind + ' ' + target.label)) add(target);
+  return named;
+}
+
+/** The target that the first of the labels with any stands for, or null. Pure. */
+function chooseTarget(
+  named,
+  kind,
+  labels,
+) {
+  for (const label of labels) {
+    const target = named.get(kind + ' ' + label);
+    if (target !== undefined) return target;
+  }
+  return null;
+}
+
+/** Read in idle time which figures, tables and equations the PDF on screen has and where its text names them. */
+
+/** A reference printed in a page's text: what it may name and its box in page fractions [x, y, width, height]. */
+/** A caption or an equation's number, and the page it stands on. */
+/** A reference in a page's text whose target is known. */
+/** A page's references whose targets are known, and its lines in reading order. */
+/** What is kept of a page once read. Its text is not; the places of its lines in reading order, as mention boxes are
+ * given, are kept only where it names something. */
+/** A document's reading: the pages read so far, how much text and time they took, and the links once all are read. A
+ * document past a limit is `over` and has none. */
+
+// A label is sure only when every page was read, so a document past one of these gets no links at all.
+const REFERENCE_LIMIT = Object.freeze({
+  PAGES: 1000,
+  LETTERS: 4_000_000,
+  READING: 60_000, // ms spent on reading pages, waiting left out
+});
+const REST = 250, // ms without a press, a key or a scroll before the next page is read
+  RECHECK = 120; // ms between two looks at whether the viewer is at rest
+const INDEXES = new WeakMap();
+let touched = 0;
+
+/** The upright and turned rows of a read page as the caption rules take them, with each row's line and its rectangle on
+ * the page. The rules see a turned row in its own direction. */
+function pageRows(page) {
+  const rows = [],
+    lines = [],
+    places = [];
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
+  page.lines.forEach((line, index) => {
+    const { box } = line;
+    if (!box || !(box.x1 > box.x0)) return;
+    const angle = (box.ang * Math.PI) / 180;
+    const shown = (along, up) => {
+      const x = along * Math.cos(angle) - up * Math.sin(angle),
+        y = along * Math.sin(angle) + up * Math.cos(angle);
+      return [scaleX * x + skewX * y + offsetX, skewY * x + scaleY * y + offsetY];
+    };
+    const [startX, startY] = shown(box.x0, box.y),
+      [endX, endY] = shown(box.x1, box.y);
+    const length = Math.hypot(endX - startX, endY - startY),
+      size = (box.size * length) / (box.x1 - box.x0);
+    const runX = (endX - startX) / length,
+      runY = (endY - startY) / length;
+    const [topX, topY] = shown(box.x1, box.y + box.size);
+    const letters = line.parts.map((part) => page.items[part.i].str).join('');
+    rows.push({
+      text: line.t,
+      printed: line.at
+        .slice(0, line.t.length)
+        .map((place) => letters[place] ?? ' ')
+        .join(''),
+      left: startX * runX + startY * runY,
+      right: endX * runX + endY * runY,
+      base: startY * runX - startX * runY,
+      size,
+      turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
+    });
+    lines.push(index);
+    places.push({
+      left: Math.min(startX, endX, topX),
+      right: Math.max(startX, endX, topX),
+      top: Math.min(startY, endY, topY),
+      bottom: Math.max(startY, endY, topY),
+    });
+  });
+  return { rows, lines, places };
+}
+
+/** The captions, equation numbers and references of a read page. A caption's own label is no reference. */
+function pageReferences(page, number) {
+  const { rows, lines, places } = pageRows(page);
+  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
+  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  const printed = page.flow.t.split('');
+  rows.forEach((row, index) => {
+    const { at, cut, n: length } = page.flow.rows[lines[index]];
+    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+  });
+  let line = 0;
+  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
+    while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
+    // A reference broken over a line end is linked where its number stands.
+    const { at, cut, n: length } = page.flow.rows[line];
+    const from = Math.max(mention.from, at) - at + cut,
+      to = Math.min(mention.to, at + length) - at + cut;
+    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+    const box = searchPieceBox(page, [line, from, to]);
+    return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
+  });
+  const shown = places.map(({ left, right, top, bottom }) => [
+    left / page.w,
+    top / page.h,
+    (right - left) / page.w,
+    (bottom - top) / page.h,
+  ]);
+  return { mentions, targets, lines: mentions.length ? shown : [] };
+}
+
+/** Wait until nothing is drawn, searched or touched, and the browser is idle. False once another document is on
+ * screen. */
+async function restOn(doc) {
+  for (;;) {
+    if (doc !== VECTOR_PDF.doc) return false;
+    if (isResting(doc)) {
+      await new Promise((resolve) =>
+        'requestIdleCallback' in window ? requestIdleCallback(resolve, { timeout: 1000 }) : setTimeout(resolve, 30),
+      );
+      // A drawing or a search may have begun while the idle moment was awaited.
+      if (doc === VECTOR_PDF.doc && isResting(doc)) return true;
+    } else await new Promise((resolve) => setTimeout(resolve, RECHECK));
+  }
+}
+function isResting(doc) {
+  return !VECTOR_PDF.pumping && !VECTOR_PDF.cur && SEARCH.reading !== doc && performance.now() - touched >= REST;
+}
+
+/** What a page holds, read now unless the search has its text. A page that cannot be read, or is too large to, holds
+ * nothing. */
+async function readPrinted(doc, number) {
+  const known = searchPages(doc)[number - 1];
+  let text = known;
+  if (!text) {
+    text = await readTextPage(doc, number, true).catch(() => null);
+    releasePageData(await doc.getPage(number));
+  }
+  return {
+    found: text ? pageReferences(text, number) : { mentions: [], targets: [], lines: [] },
+    letters: text?.flow.t.length ?? 0,
+  };
+}
+
+/** Read the document's pages one by one while the viewer rests, and say whether its links are known. Left for another
+ * document, the reading goes on from the same page when the document comes back. */
+async function indexReferences(doc) {
+  let index = INDEXES.get(doc);
+  if (!index) {
+    const over = doc.numPages > REFERENCE_LIMIT.PAGES;
+    index = { pages: [], letters: 0, spent: 0, reading: false, over, named: new Map(), links: null };
+    INDEXES.set(doc, index);
+  }
+  if (index.reading || index.over || index.links) return false;
+  index.reading = true;
+  try {
+    while (index.pages.length < doc.numPages) {
+      if (!(await restOn(doc))) return false;
+      const started = performance.now();
+      const { found, letters } = await readPrinted(doc, index.pages.length + 1);
+      index.pages.push(found);
+      index.letters += letters;
+      index.spent += performance.now() - started;
+      if (index.letters > REFERENCE_LIMIT.LETTERS || index.spent > REFERENCE_LIMIT.READING) {
+        index.over = true;
+        index.pages = [];
+        return false;
+      }
+    }
+    const named = nameTargets(index.pages.flatMap((page) => page.targets));
+    index.named = named;
+    index.links = index.pages.map(({ mentions, lines }) => ({
+      lines,
+      links: mentions.flatMap(({ kind, labels, box }) => {
+        const target = chooseTarget(named, kind, labels);
+        return target ? [{ box, target }] : [];
+      }),
+    }));
+  } catch {
+    return false; // the document was closed while a page was read
+  } finally {
+    index.reading = false;
+  }
+  return doc === VECTOR_PDF.doc;
+}
+
+/** The references of a page whose targets are known. None before the whole document is read. */
+function printedLinks(doc, number) {
+  return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
+}
+
+/** The one caption or number in the document that a reference's words name, or null: none, several, or not read yet. */
+function printedTarget(doc, kind, labels) {
+  return chooseTarget(INDEXES.get(doc)?.named ?? new Map(), kind, labels);
+}
+
+/** The reference printed under a point of a page, given in page fractions, or null. */
+async function mentionAt(doc, number, x, y) {
+  const page = INDEXES.get(doc)?.pages[number - 1] ?? (await readPrinted(doc, number)).found;
+  return (
+    page.mentions.find(
+      ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
+    ) ?? null
+  );
+}
+
+/** Note when the reader last did something, so that reading waits for a pause. */
+function watchReaderActivity() {
+  for (const type of ['scroll', 'wheel', 'pointerdown', 'touchmove', 'keydown'])
+    window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
+}
+
+/** Tell which figure, table or equation a link's destination stands for. */
+
+/** The kind a destination's name gives, or null: hyperref, caption and cleveref write figure.2, figure.caption.3,
+ * subfigure.1.2, table.1 and equation.2.4; Pandoc and Quarto write the label, fig:flow or tbl-cases. Pure. */
+function destinationKind(name) {
+  const found = /^(?:(sub)?(figure|table)\*?\.|(?:sub)?equation(?:group)?\*?\.|ams\.|(fig|tab|tbl|eqn?)[:-])/i.exec(
+    name ?? '',
+  );
+  if (!found) return null;
+  const word = (found[2] || found[3] || 'equation').toLowerCase();
+  return word.startsWith('fig') ? 'figure' : word.startsWith('t') ? 'table' : 'equation';
+}
+
+/**
+ * The target on its page that a link means, or null. `labels` is what the link's own text names and settles it: a page
+ * without that label is no answer. Without them the first target of the kind at or below the destination in its column
+ * is meant, since a destination stands at the top of its float. `point` is in points from the page's top left, and its x
+ * is null where the destination gives none. Pure.
+ */
+function destinationTarget(
+  rows,
+  targets,
+  kind,
+  labels,
+  point,
+  width,
+) {
+  if (labels) return chooseTarget(nameTargets(targets), kind, labels);
+  if (!point) return null;
+  const columns = pageColumns(rows, width);
+  const { x, y } = point;
+  const below = targets
+    .filter((target) => {
+      const row = rows[target.row];
+      if (target.kind !== kind || row.turn !== 0 || row.base < y - 0.3 * row.size) return false;
+      const column = columnOf(columns, row.left, row.right);
+      return x === null || !column || (x >= column.left - 2 * row.size && x <= column.right + row.size);
+    })
+    .sort((one, other) => rows[one.row].base - rows[other.row].base);
+  const [first, second] = below;
+  if (!first) return null;
+  // Two captions on one line belong to one float: the place alone does not tell them apart.
+  return second && Math.abs(rows[first.row].base - rows[second.row].base) < rows[first.row].size ? null : first;
+}
+
+/** Read what is drawn on a page from a small grid of its ink: the separate drawn parts, and where a stretch is blank. */
+
+/** A rectangle on the page as shown, in points from its top left. */
+/** A page's ink: `width` x `height` cells of `cell` points each, row by row, 1 where something is printed. */
+
+/** The rectangle round all the given ones. */
+function areaAround(areas) {
+  const around = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (const { left, top, right, bottom } of areas) {
+    around.left = Math.min(around.left, left);
+    around.top = Math.min(around.top, top);
+    around.right = Math.max(around.right, right);
+    around.bottom = Math.max(around.bottom, bottom);
+  }
+  return around;
+}
+
+/** The rectangles round each connected piece of ink, touching corners included. Runs of dark cells are joined to those
+ * of the row above, so the work grows with the grid and not with the shapes on it. Pure. */
+function drawnParts({ width, height, cell, dark }) {
+  const parent = [];
+  const boxes = [];
+  const rootOf = (run) => {
+    let root = run;
+    while (parent[root] !== root) root = parent[root] = parent[parent[root]];
+    return root;
+  };
+  let above = [];
+  for (let y = 0; y < height; y++) {
+    const runs = [];
+    let place = 0;
+    for (let x = 0; x < width; x++) {
+      if (!dark[y * width + x]) continue;
+      const from = x;
+      while (x < width && dark[y * width + x]) x++;
+      const run = parent.length;
+      parent.push(run);
+      boxes.push({ left: from, top: y, right: x, bottom: y + 1 });
+      runs.push({ from, to: x, run });
+      while (place < above.length && above[place].to < from) place++;
+      for (let i = place; i < above.length && above[i].from <= x; i++) {
+        const one = rootOf(above[i].run),
+          other = rootOf(run);
+        if (one === other) continue;
+        parent[other] = one;
+        boxes[one] = areaAround([boxes[one], boxes[other]]);
+      }
+    }
+    above = runs;
+  }
+  return boxes.flatMap(({ left, top, right, bottom }, run) =>
+    parent[run] === run ? [{ left: left * cell, top: top * cell, right: right * cell, bottom: bottom * cell }] : [],
+  );
+}
+
+/** The cells an area covers, kept on the grid. */
+function cellsOf({ width, height, cell }, area) {
+  const within = (value, most) => Math.min(most, Math.max(0, value));
+  return {
+    left: within(Math.floor(area.left / cell), width),
+    right: within(Math.ceil(area.right / cell), width),
+    top: within(Math.floor(area.top / cell), height),
+    bottom: within(Math.ceil(area.bottom / cell), height),
+  };
+}
+
+/** The rectangle round the ink inside an area, or null where it is blank. Pure. */
+function inkWithin(grid, area) {
+  const cells = cellsOf(grid, area);
+  const found = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (let y = cells.top; y < cells.bottom; y++) {
+    for (let x = cells.left; x < cells.right; x++) {
+      if (!grid.dark[y * grid.width + x]) continue;
+      found.left = Math.min(found.left, x);
+      found.right = Math.max(found.right, x + 1);
+      found.top = Math.min(found.top, y);
+      found.bottom = y + 1;
+    }
+  }
+  if (found.right < 0) return null;
+  const { cell } = grid;
+  return {
+    left: found.left * cell,
+    top: found.top * cell,
+    right: found.right * cell,
+    bottom: found.bottom * cell,
+  };
+}
+
+/** The stretches of an area from top to bottom that hold ink, each as its top and bottom. Pure. */
+function inkBands(grid, area) {
+  const cells = cellsOf(grid, area);
+  const bands = [];
+  let start = -1;
+  for (let y = cells.top; y <= cells.bottom; y++) {
+    let inked = false;
+    for (let x = cells.left; y < cells.bottom && x < cells.right && !inked; x++)
+      inked = !!grid.dark[y * grid.width + x];
+    if (inked && start < 0) start = y;
+    if (!inked && start >= 0) {
+      bands.push({ top: start * grid.cell, bottom: y * grid.cell });
+      start = -1;
+    }
+  }
+  return bands;
+}
+
+/** The grid with the given areas blank. Pure. */
+function withoutInk(grid, areas) {
+  const dark = grid.dark.slice();
+  for (const area of areas) {
+    const { left, right, top, bottom } = cellsOf(grid, area);
+    for (let y = top; y < bottom; y++) dark.fill(0, y * grid.width + left, y * grid.width + right);
+  }
+  return { ...grid, dark };
+}
+
+/** Tell which part of a page is the figure, the table or the equation that a caption or a number stands at. */
+
+/** A numbered object on its page: all of it with its caption or number, or null where the page does not tell; the lines
+ * of the caption or the number alone; and for an equation the blank stretch before its number, which a narrow card may
+ * leave out. */
+/** A caption with its lines, and the width its object may take. */
+/** A page sorted into what the rules look at: its text, the rows that belong to body text, what is drawn besides text
+ * and the captions. */
+/** The room on one side of a caption, up to body text, another caption or the page's end, and what stands in it.
+ * `rival` is the caption that ends it, and `open` says that only the page's end does. */
+
+const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
+const PART_LABEL = /^\(?[a-z가-힣]\)/u;
+const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const FUNCTION_WORD =
+  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
+
+/** The rectangle a row of text takes. */
+function rowArea({ left, right, base, size }) {
+  return { left, right, top: base - 0.95 * size, bottom: base + 0.28 * size };
+}
+function across(one, other) {
+  return Math.min(one.right, other.right) - Math.max(one.left, other.left);
+}
+function contains(outer, inner, slack) {
+  return (
+    inner.left >= outer.left - slack &&
+    inner.right <= outer.right + slack &&
+    inner.top >= outer.top - slack &&
+    inner.bottom <= outer.bottom + slack
+  );
+}
+
+/** The rows of a caption: the one it starts on, what stands beside its label, and each line it runs on to. */
+function captionRows(rows, target, starts, pitch) {
+  const first = rows[target.row];
+  const block = [first];
+  // A label set apart from its title: <표 1-2>   제목.
+  const title = rows.find(
+    (row) =>
+      row !== first && onOneLine(first, row) && row.left >= first.right && row.left - first.right <= 3 * first.size,
+  );
+  if (title && !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '')) block.push(title);
+  let last = areaAround(block.map(rowArea)),
+    base = first.base;
+  for (let count = 0; count < 12; count++) {
+    const under = rows
+      .filter(
+        (row) =>
+          row.turn === first.turn &&
+          row.base - base > 0.6 * first.size &&
+          row.base - base <= Math.max(1.5, 1.1 * pitch) * first.size &&
+          across(row, last) > 0,
+      )
+      .sort((one, other) => one.base - other.base);
+    const next = under.filter((row) => onOneLine(under[0], row));
+    const [row] = next;
+    // A wrapped line is full, so the line after it is no longer. Several pieces on a line are a table's cells.
+    if (
+      next.length !== 1 ||
+      starts.has(row) ||
+      Math.abs(row.size - first.size) > 0.4 ||
+      row.right > last.right + first.size ||
+      row.left < last.left - 2 * first.size ||
+      last.right - last.left < 16 * first.size
+    )
+      break;
+    block.push(row);
+    base = row.base;
+    last = rowArea(row);
+  }
+  return block;
+}
+
+/** The lines of text in the page's top and bottom margin: a running title or a page number, apart from the rest. */
+function marginRows(rows, parts, height) {
+  const margin = new Set();
+  const solid = parts.filter((part) => part.bottom - part.top > 3);
+  for (const atTop of [true, false]) {
+    const outward = rows
+      .filter((row) => row.turn === 0 && (atTop ? row.base < 0.12 * height : row.base > 0.9 * height))
+      .sort((one, other) => (atTop ? one.base - other.base : other.base - one.base));
+    const [edge] = outward;
+    if (!edge) continue;
+    const line = outward.filter((row) => onOneLine(edge, row));
+    const { top, bottom } = areaAround(line.map(rowArea));
+    const others = [...rows.filter((row) => !line.includes(row)).map(rowArea), ...solid];
+    const apart = others.every((other) =>
+      atTop ? other.top >= bottom + 0.6 * edge.size : other.bottom <= top - 0.6 * edge.size,
+    );
+    if (apart) for (const row of line) margin.add(row);
+  }
+  return margin;
+}
+
+/** Whether a row is one of three or more lines in a row set to the same two edges, as text beside a figure is. */
+function isJustified(rows, row, pitch) {
+  if (row.right - row.left < 14 * row.size) return false;
+  const stack = rows
+    .filter((other) => other.turn === 0 && Math.abs(other.left - row.left) <= 0.5 * row.size)
+    .sort((one, other) => one.base - other.base);
+  const place = stack.indexOf(row);
+  /** How many lines next to the row on one side are set like it. */
+  const alike = (step) => {
+    let count = 0;
+    for (let at = place + step; at >= 0 && at < stack.length; at += step) {
+      const drop = Math.abs(stack[at].base - stack[at - step].base);
+      if (drop > 1.3 * pitch * row.size || Math.abs(stack[at].right - row.right) > 0.7 * row.size) break;
+      if (stack[at].text.trim().split(' ').length < 4) break;
+      count++;
+    }
+    return count;
+  };
+  return row.text.trim().split(' ').length >= 4 && alike(1) + alike(-1) >= 2;
+}
+
+/** The rows of body text: long lines, lines set to one width, and the lines that go on from one. What a drawn frame
+ * holds is none. */
+function proseRows(rows, frames, columns, pitch) {
+  const prose = new Set();
+  /** Whether another cell stands beside a row. A bullet, a number or a line number is none. */
+  const inCells = (row, column) =>
+    rows.some(
+      (other) =>
+        other !== row &&
+        onOneLine(row, other) &&
+        across(other, column) > 0 &&
+        (other.text.match(/\p{L}/gu)?.length ?? 0) >= 2,
+    );
+  const order = rows.map((row, index) => ({ row, index })).sort((one, other) => one.row.base - other.row.base);
+  for (const { row, index } of order) {
+    if (row.turn !== 0 || frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
+    const column = columnOf(columns, row.left, row.right);
+    if (!column || inCells(row, column)) continue;
+    const letters = row.text.match(/\p{L}/gu)?.length ?? 0;
+    const long =
+      letters >= 16 && (row.right - row.left >= 0.6 * (column.right - column.left) || isJustified(rows, row, pitch));
+    const above = [...prose].some(
+      (other) => other.base < row.base && row.base - other.base <= 1.5 * pitch * row.size && across(other, row) > 0,
+    );
+    if (long || (above && letters >= 2 && goesOn(rows, index, pitch))) prose.add(row);
+  }
+  return prose;
+}
+
+/** Sort a page into text, body text, drawn parts and captions. */
+function layoutOf(
+  rows,
+  grid,
+  targets,
+  width,
+  height,
+) {
+  const columns = pageColumns(rows, width);
+  const pitch = linePitch(rows);
+  const named = targets.filter((target) => target.kind !== 'equation' && rows[target.row].turn === 0);
+  const starts = new Set(named.map((target) => rows[target.row]));
+  const blocks = named.map((target) => ({ target, block: captionRows(rows, target, starts, pitch) }));
+  // A caption set tight against its table touches the frame. Without its letters the frame starts where it is drawn.
+  const drawing = withoutInk(
+    grid,
+    blocks.flatMap(({ block }) => block.map((row) => ({ ...rowArea(row), bottom: row.base + 0.22 * row.size }))),
+  );
+  const texts = rows.filter((row) => row.turn === 0).map(rowArea);
+  const parts = drawnParts(drawing).filter(
+    (part) =>
+      Math.max(part.right - part.left, part.bottom - part.top) >= 4 &&
+      // A page's own frame, or a band across it from edge to edge, belongs to no object on it.
+      !(part.right - part.left > 0.85 * width && part.bottom - part.top > 0.85 * height) &&
+      !(part.left < 0.02 * width && part.right > 0.98 * width) &&
+      !texts.some((text) => contains(text, part, 2)),
+  );
+  const frames = parts.filter((part) => part.right - part.left >= 40 && part.bottom - part.top >= 14);
+  const taken = new Set(blocks.flatMap(({ block }) => block));
+  const rest = rows.filter((row) => row.turn === 0 && !taken.has(row));
+  const prose = proseRows(rest, frames, columns, pitch);
+  const margin = marginRows(rest, parts, height);
+  const ruled = (part) =>
+    part.bottom - part.top <= 3 &&
+    part.right - part.left >= 0.4 * width &&
+    [...margin].some((row) => {
+      const { top, bottom } = rowArea(row);
+      return part.top <= bottom + 1.2 * row.size && part.bottom >= top - 1.2 * row.size;
+    });
+  const captions = blocks.map(({ target, block }) => {
+    const lines = block.map(rowArea);
+    const area = areaAround(lines);
+    const span = { ...(columnOf(columns, area.left, area.right) ?? { left: 0.04 * width, right: 0.96 * width }) };
+    // What stands beside the caption bounds its object: text a figure is set into, or another object's caption.
+    for (const row of [...prose, ...taken]) {
+      const other = rowArea(row);
+      if (block.includes(row) || other.bottom <= area.top || other.top >= area.bottom) continue;
+      const share = taken.has(row) ? 0.5 : 0;
+      if (other.right <= area.left) span.left = Math.max(span.left, other.right + share * (area.left - other.right));
+      else if (other.left >= area.right)
+        span.right = Math.min(span.right, other.left - share * (other.left - area.right));
+    }
+    return { target, area, lines, size: block[0].size, span };
+  });
+  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
+}
+
+function opposite(side) {
+  return side === 'below' ? 'above' : 'below';
+}
+/** How far from the caption a rectangle starts and ends, on a side of it. */
+function reachOf(caption, side, area) {
+  return side === 'below'
+    ? { near: area.top - caption.area.bottom, far: area.bottom - caption.area.bottom }
+    : { near: caption.area.top - area.bottom, far: caption.area.top - area.top };
+}
+
+/** The room on one side of a caption. */
+function roomBeside(layout, caption, side) {
+  const { span } = caption;
+  let limit = side === 'below' ? layout.height - caption.area.bottom : caption.area.top;
+  let rival = null,
+    open = true;
+  const meets = (area) => across(area, span) > 0.1 * Math.min(area.right - area.left, span.right - span.left);
+  for (const row of [...layout.prose, ...layout.margin]) {
+    const area = rowArea(row);
+    const { near } = reachOf(caption, side, area);
+    if (near <= -0.5 * caption.size || near >= limit || !meets(area)) continue;
+    limit = Math.max(0, near);
+    open = layout.margin.has(row);
+  }
+  for (const other of layout.captions) {
+    if (other === caption || !meets(other.area)) continue;
+    const { near } = reachOf(caption, side, other.area);
+    if (near >= 0 && near < limit) {
+      limit = near;
+      rival = other;
+      open = false;
+    }
+  }
+  const inside = (area) => {
+    const { near, far } = reachOf(caption, side, area);
+    return (
+      near >= -2 &&
+      far <= limit + 2 &&
+      across(area, span) >= 0.3 * Math.min(area.right - area.left, span.right - span.left)
+    );
+  };
+  const parts = layout.parts.filter(inside);
+  const rows = layout.rows.filter((row) => !layout.margin.has(row) && !layout.prose.has(row) && inside(rowArea(row)));
+  return { side, limit, parts, rows, rival, open };
+}
+
+/** The lines of a room that are set in several pieces, as a table's rows are. */
+function celledRows(rows) {
+  return rows.filter((row) => rows.some((other) => other !== row && onOneLine(row, other)));
+}
+
+/** Whether a room holds something the caption can be of, close enough to it: for a figure a drawing, for a table rules, a
+ * picture or lines of cells. */
+function holds(caption, room) {
+  const { size } = caption;
+  const large = room.parts.filter((part) => Math.max(part.right - part.left, part.bottom - part.top) >= 3 * size);
+  const cells = caption.target.kind === 'table' ? celledRows(room.rows) : [];
+  const near = Math.min(
+    ...[...room.parts, ...room.rows.map(rowArea)].map((area) => reachOf(caption, room.side, area).near),
+  );
+  if (near > 6 * size) return false;
+  if (caption.target.kind === 'table')
+    return large.some((part) => part.right - part.left >= 3 * size) || cells.length >= 4;
+  if (!large.length) return false;
+  const around = areaAround(large);
+  return around.right - around.left >= 3 * size && around.bottom - around.top >= 1.5 * size;
+}
+
+/** The rooms a caption's object may be in, the likelier first, and whether the first of several may be taken. A figure
+ * stands over its caption and a table under it. The other side counts only close to the caption, and not where the usual
+ * one ends with the page soon: the object may be on the next page. Where both hold something and the other side is far
+ * closer, a line of text before the usual one's settles it, and else only the captions around do. */
+function likelyRooms(layout, caption) {
+  const [usual, other] = (
+    caption.target.kind === 'figure' ? (['above', 'below']) : (['below', 'above'])
+  ).map((side) => roomBeside(layout, caption, side));
+  const { size } = caption;
+  const near = (room, areas) =>
+    Math.min(...areas.map((area) => reachOf(caption, room.side, area).near));
+  const gap = (room) => {
+    const cells = celledRows(room.rows);
+    return near(room, [
+      ...room.parts.filter((part) => part.right - part.left >= 3 * size),
+      ...(cells.length >= 4 ? cells.map(rowArea) : []),
+    ]);
+  };
+  const second = holds(caption, other) && gap(other) <= 2.5 * size ? [other] : [];
+  if (!holds(caption, usual))
+    return { rooms: usual.open && usual.limit < 0.3 * layout.height ? [] : second, sure: true };
+  if (second.length && gap(usual) > 2.5 * size && gap(other) < 1.5 * size) {
+    const between = usual.rows.filter((row) => !/^[(<[]/.test(row.text)).map(rowArea);
+    if (near(usual, between) < gap(usual) - size) return { rooms: second, sure: true };
+    return { rooms: [usual, other], sure: false };
+  }
+  return { rooms: [usual, ...second], sure: true };
+}
+
+/** Give each caption the side its object is on, or none. Two captions with one object between them cannot both have it:
+ * the one with no other side gets it. */
+function chooseSides(layout) {
+  const usual = (caption) => (caption.target.kind === 'figure' ? 'above' : 'below');
+  const likely = new Map(layout.captions.map((caption) => [caption, likelyRooms(layout, caption)]));
+  const open = new Map([...likely].map(([caption, { rooms }]) => [caption, rooms]));
+  const chosen = new Map();
+  const settle = (caption, room) => {
+    chosen.set(caption, room);
+    open.delete(caption);
+    const { rival } = room;
+    const others = rival && open.get(rival);
+    if (!others || leavesRoom(layout, caption, room, rival)) return;
+    open.set(
+      rival,
+      others.filter((other) => other.rival !== caption),
+    );
+  };
+  while (open.size) {
+    const entries = [...open].filter(([, rooms]) => rooms.length);
+    if (!entries.length) break;
+    const forced = entries.filter(([, rooms]) => rooms.length === 1);
+    const next =
+      forced.find(([one, [room]]) => room.side === usual(one)) ??
+      forced[0] ??
+      entries
+        .filter(([caption]) => likely.get(caption)?.sure)
+        .sort(([one], [other]) => one.area.top - other.area.top)[0];
+    if (!next) break;
+    settle(next[0], next[1][0]);
+  }
+  return chosen;
+}
+
+/** Whether a room holds a table for one caption and a drawing beyond it for the other. */
+function leavesRoom(layout, caption, room, rival) {
+  const table = caption.target.kind === 'table' ? caption : rival;
+  const figure = table === caption ? rival : caption;
+  if (table.target.kind !== 'table' || figure.target.kind !== 'figure') return false;
+  const side = table === caption ? room.side : opposite(room.side);
+  const end = tableReach(layout, table, side);
+  if (end === null) return false;
+  const beyond = room.parts.filter((part) => reachOf(table, side, part).near >= end - 1);
+  return holds(figure, { ...room, side: opposite(side), parts: beyond });
+}
+
+/** What stands on one side of a caption within its width, the nearest first, up to the next caption. */
+function outward(layout, caption, side) {
+  const { size, span } = caption;
+  const next = layout.captions.flatMap((other) => {
+    const { near } = reachOf(caption, side, other.area);
+    return other !== caption && near >= 0 && across(other.area, span) > 0 ? [near] : [];
+  });
+  const most = Math.min(Infinity, ...next);
+  return [
+    ...layout.parts.map((area) => ({ area, row: null })),
+    ...layout.rows.filter((row) => !layout.margin.has(row)).map((row) => ({ area: rowArea(row), row })),
+  ]
+    .map((item) => ({ ...item, ...reachOf(caption, side, item.area) }))
+    .filter(
+      ({ area, near, far }) =>
+        near >= -0.4 * size &&
+        far <= most &&
+        across(area, span) >= 0.3 * Math.min(area.right - area.left, span.right - span.left),
+    )
+    .sort((one, other) => one.near - other.near);
+}
+
+/** How far from its caption a table ends: over its rules, frames and lines of cells as they follow one another, until
+ * body text or a wide blank. A table set between rules may hold long lines of text; then the next rule as wide as the
+ * first ends it. Null where no part of it is found. */
+function tableReach(layout, caption, side) {
+  const { size } = caption;
+  const items = outward(layout, caption, side);
+  const cells = new Set(celledRows(items.flatMap(({ row }) => row ?? [])));
+  let first = null,
+    end = null,
+    last = 0,
+    rules = 0,
+    text = false; // body text since the table's last sure part
+  for (const { area, row, near, far } of items) {
+    if (near - last > (end === null ? 6 : 1.8) * size) break;
+    const wide = area.right - area.left >= 5 * size,
+      thin = area.bottom - area.top <= 3 * size;
+    if (row && layout.prose.has(row)) {
+      if (!first || !rules || rules > 2) break;
+      text = true;
+    } else if (row) {
+      if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
+        end = Math.max(end ?? 0, far);
+    } else if (!first) {
+      if (!wide) continue;
+      first = area;
+      end = Math.max(end ?? 0, far);
+      if (thin) rules = 1;
+    } else {
+      const same = Math.abs(area.left - first.left) <= 5 && Math.abs(area.right - first.right) <= 5;
+      if (text && !(same && thin)) continue;
+      end = Math.max(end ?? 0, far);
+      if (same && thin) rules++;
+      text = false;
+    }
+    last = Math.max(last, far);
+  }
+  return end;
+}
+
+/** The notes right under a table: lines that open with an asterisk, Note or 주, and what they run on to. */
+function noteRows(layout, table, size) {
+  const notes = [];
+  let end = table.bottom;
+  for (const row of [...layout.rows].sort((one, other) => one.base - other.base)) {
+    const area = rowArea(row);
+    if (area.top < end - 0.4 * size || layout.margin.has(row) || across(area, table) <= 0) continue;
+    const last = notes[notes.length - 1];
+    const gap = area.top - end;
+    if (gap > 1.6 * size || notes.length >= 6) break;
+    if (!NOTE.test(row.text.trim()) && !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= 0.5 * size)) break;
+    notes.push(row);
+    end = area.bottom;
+  }
+  return notes;
+}
+
+/** The parts and rows of a figure: outward from its caption up to a line of text that stands alone at the column's left
+ * edge beyond a drawing, or a wide blank. */
+function figureAreas(caption, room) {
+  const { size, span } = caption;
+  const reach = (area) => reachOf(caption, room.side, area);
+  const items = [
+    ...room.parts.map((area) => ({ area, row: null })),
+    ...room.rows.map((row) => ({ area: rowArea(row), row })),
+  ].sort((one, other) => reach(one.area).near - reach(other.area).near);
+  const drawn = [],
+    texts = [];
+  let end = 0;
+  for (const { area, row } of items) {
+    const { near, far } = reach(area);
+    if (drawn.length && near - end > 8 * size) break;
+    if (row) {
+      const alone =
+        Math.abs(row.left - span.left) <= 1.5 * size &&
+        /\p{L} ?\p{L}/u.test(row.text) &&
+        !PART_LABEL.test(row.text) &&
+        !room.rows.some((other) => other !== row && onOneLine(row, other)) &&
+        !room.parts.some((part) => contains(part, area, 2));
+      if (alone && drawn.length && near - end >= 0.15 * size) break;
+      texts.push(area);
+    } else drawn.push(area);
+    end = Math.max(end, far);
+  }
+  if (!drawn.length) return [];
+  const around = areaAround(drawn);
+  const { far } = reach(around);
+  // An axis title or a legend can stand just past the drawing. Text further out is not the figure's.
+  const own = texts.filter((area) => reach(area).near <= far + 1.2 * size && across(area, around) > -3 * size);
+  // A label of several lines, or a listing beside the drawing, goes on past it.
+  for (const area of own)
+    for (const text of texts) {
+      const apart = Math.max(text.top - area.bottom, area.top - text.bottom);
+      const lined =
+        Math.abs(text.left - area.left) <= size ||
+        Math.abs(text.left + text.right - area.left - area.right) <= 2 * size;
+      if (!own.includes(text) && lined && apart <= 0.6 * size) own.push(text);
+    }
+  return [...drawn, ...own];
+}
+
+/** The figure or table of a caption, with the caption. Pure. */
+function captionedExtent(layout, target) {
+  const rooms = chooseSides(layout);
+  const caption = layout.captions.find((other) => other.target === target);
+  const unknown = { area: null, marked: caption?.lines ?? [], blank: null };
+  const room = caption && rooms.get(caption);
+  if (!caption || !room) return unknown;
+  let areas;
+  if (target.kind === 'table') {
+    const end = tableReach(layout, caption, room.side);
+    if (end === null) return unknown;
+    areas = outward(layout, caption, room.side).flatMap(({ area, far }) => (far <= end + 1 ? [area] : []));
+    if (areas.length && room.side === 'below')
+      areas.push(...noteRows(layout, areaAround(areas), caption.size).map(rowArea));
+  } else {
+    // A table between the figure and the next caption belongs to that caption.
+    const side = opposite(room.side);
+    const table = room.rival?.target.kind === 'table' && rooms.get(room.rival)?.side === side ? room.rival : null;
+    const end = table && tableReach(layout, table, side);
+    const free = (area) => !table || end === null || reachOf(table, side, area).near >= end - 1;
+    areas = figureAreas(caption, {
+      ...room,
+      parts: room.parts.filter(free),
+      rows: room.rows.filter((row) => free(rowArea(row))),
+    });
+  }
+  if (!areas.length) return unknown;
+  return { area: areaAround([...areas, caption.area]), marked: caption.lines, blank: null };
+}
+
+/** Whether a row is a line of text and not of an equation. A line with signs in it is text where it has four words, or
+ * where it opens with one that no sign follows and has three: "Since f(0) = 0, we also have". */
+function isWording(row, column) {
+  const text = row.text.replace(FUNCTION_WORD, '');
+  const words = text.match(/\p{L}{3,}|[\p{Script=Hangul}]{2,}/gu) ?? [];
+  if (words.length >= 5 && !MATH.test(text)) return true;
+  if (row.left - column.left > 4 * row.size) return false;
+  if (!words.length) return /^(?:and|for|otherwise)[,:]?$/.test(row.text.trim());
+  if (!MATH.test(text) || words.length >= 4) return true;
+  const opens = /^[a-z]{2,},? [\p{L}\d]/u.test(text);
+  return opens && (row.text.match(/(?<!\p{L})[a-z]{2,}(?!\p{L})/gu)?.length ?? 0) >= 3;
+}
+
+/** The lines of an equation up to the text over and under it, and its number. Equations one under the other are told
+ * apart by the clear blank between them; where there is none, all of them are shown. Nothing before the number leaves the
+ * extent open. Pure. */
+function equationExtent(
+  rows,
+  grid,
+  targets,
+  target,
+  width,
+  height,
+) {
+  const row = rows[target.row];
+  const { size, base } = row;
+  const column = columnOf(pageColumns(rows, width), row.right - size, row.right);
+  // The number may end a piece that starts with dot leaders.
+  const numberLeft = Math.max(row.left, row.right - 0.62 * size * (target.printed.length + 2));
+  const number = { ...rowArea(row), left: numberLeft };
+  const unknown = { area: null, marked: [number], blank: null };
+  if (!column) return unknown;
+  const margin = marginRows(rows, [], height);
+  const texts = rows.filter(
+    (other) =>
+      other.turn === 0 &&
+      across(other, column) > 0.5 * (other.right - other.left) &&
+      (isWording(other, column) || (margin.has(other) && !onOneLine(other, row))),
+  );
+  if (texts.some((other) => onOneLine(other, row))) return unknown;
+  let top = base - 16 * size,
+    bottom = base + 16 * size;
+  for (const text of texts) {
+    const area = rowArea(text);
+    if (text.base < base) top = Math.max(top, area.bottom);
+    else bottom = Math.min(bottom, area.top);
+  }
+  const area = { left: column.left - 3, right: column.right + 3, top, bottom };
+  // What is left of a descender or an accent of the text over and under it is no line.
+  const bands = inkBands(grid, area).filter(
+    (band) => band.bottom - band.top > 0.2 * size || (band.top > top + 0.2 * size && band.bottom < bottom - 0.2 * size),
+  );
+  const middle = (number.top + number.bottom) / 2;
+  const own = bands.findIndex((band) => band.top <= middle && band.bottom >= middle);
+  if (own < 0) return unknown;
+  let first = own,
+    last = own;
+  while (first > 0 && bands[first].top - bands[first - 1].bottom < 1.6 * size) first--;
+  while (last < bands.length - 1 && bands[last + 1].top - bands[last].bottom < 1.6 * size) last++;
+  for (const other of targets) {
+    const sibling = rows[other.row];
+    if (other === target || other.kind !== 'equation' || Math.abs(sibling.right - row.right) > 2 * size) continue;
+    if (sibling.base < bands[first].top || sibling.base > bands[last].bottom) continue; // already apart
+    const between = [];
+    const under = sibling.base > base;
+    const [upper, lower] = under ? [base, sibling.base] : [sibling.base, base];
+    for (let i = first; i < last; i++) {
+      const gap = bands[i + 1].top - bands[i].bottom;
+      if (bands[i].bottom > upper - 0.5 * size && bands[i + 1].top < lower + 0.2 * size)
+        between.push({ index: i, gap, off: Math.abs(bands[i].bottom + bands[i + 1].top - upper - lower) });
+    }
+    between.sort((one, another) => another.gap - one.gap);
+    if (!between.length || (between.length > 1 && between[0].gap < 1.3 * between[1].gap)) continue;
+    // In lines set tight the widest blank can be the one over a denominator.
+    if (between[0].gap < 0.5 * size && between.some((one) => one.off < between[0].off)) continue;
+    if (under) last = Math.min(last, between[0].index);
+    else first = Math.max(first, between[0].index + 1);
+  }
+  const lines = { ...area, top: bands[first].top, bottom: bands[last].bottom };
+  const formula = inkWithin(grid, { ...lines, right: number.left - 1 });
+  if (!formula || formula.right - formula.left < 0.5 * size) return unknown;
+  return {
+    area: areaAround([formula, number]),
+    marked: [number],
+    blank: number.left - formula.right > 2 * size ? { left: formula.right, right: number.left } : null,
+  };
+}
+
+/** Where the object of a target stands on its page. Pure. */
+function objectExtent(
+  rows,
+  grid,
+  targets,
+  target,
+  width,
+  height,
+) {
+  return target.kind === 'equation'
+    ? equationExtent(rows, grid, targets, target, width, height)
+    : captionedExtent(layoutOf(rows, grid, targets, width, height), target);
+}
+
 // The reference window lives in the uncovered manuscript rectangle. Each link starts
 // beside its source, regardless of how the reader arranged the previous preview.
 
@@ -14705,9 +16103,50 @@ function positionCard(panel, source) {
   const { left, top: at } = bounded({ left: bounds.left - 2 * gap, top, width, height }, area);
   Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(at) + 'px' });
 }
-/** The widest a card may be drawn: the manuscript's uncovered width. */
-function cardRoom() {
-  return room().width;
+/** The most a card may take: the manuscript's uncovered width, and the taller of the rooms over and under its link. */
+function cardRoom(source) {
+  const area = room(),
+    bounds = source.getBoundingClientRect();
+  const below = area.top + area.height - bounds.bottom - gap,
+    above = bounds.top - gap - area.top;
+  return { width: area.width, height: Math.min(area.height, Math.max(above, below)) };
+}
+
+/** An icon button of a preview's title bar. */
+function referenceButton(label, icon, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn-ghost btn-icon';
+  button.setAttribute('aria-label', label);
+  setHtml(button, html`${lucideIcon(icon)}`);
+  button.addEventListener('click', action);
+  return button;
+}
+
+/** A card's title bar: what it shows, [쪽 보기] and [닫기]. */
+function cardHead(caption, showPage, close) {
+  const head = document.createElement('div'),
+    label = document.createElement('span');
+  head.className = 'ref-head';
+  label.textContent = caption;
+  const whole = document.createElement('button');
+  whole.type = 'button';
+  whole.className = 'btn-ghost btn-sm';
+  whole.textContent = translate('쪽 보기');
+  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
+  whole.addEventListener('click', showPage);
+  head.append(label, whole, referenceButton(translate('닫기'), 'x', close));
+  return head;
+}
+
+/** The part of a card that shows the page: a named region that takes the focus. */
+function cardCrop(caption) {
+  const crop = document.createElement('div');
+  crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
+  return crop;
 }
 
 function bindReferenceFrame(
@@ -14792,8 +16231,219 @@ function bindReferenceFrame(
   }
 }
 
+/** Show the figure, table or equation a reference means: find it on its drawn page, mark its caption or number there, and
+ * draw it alone in a card by the link. */
+
+/** What a link means: a kind of object, and the labels its text gives, if any. */
+/** An object found on its page, in points from the page's top left. `area` is null where its extent is not told, and
+ * `size` is the type size of its caption or number. */
+
+const OBJECT_TEXT = 14, // px: the type size a card draws at, where the object fits
+  OBJECT_LEAST = 11, // px: a table or an equation is not drawn smaller; its card scrolls instead
+  OBJECT_WIDTH = 760, // px: the widest card
+  OBJECT_PAD = 12, // px round the object, --space-3
+  OBJECT_EDGE = 1.5, // points cut round the object, for the soft edge of its outermost strokes
+  INK_CELLS = 1_000_000,
+  INK_LIGHT = 248; // of 255: the paper; a screen shot's pale ground is ink
+
+/** An object's name as the interface says it: 그림 3, Table A1. */
+function objectName({ kind, printed }) {
+  const values = { number: printed };
+  if (kind === 'figure') return translateTemplate('그림 {number}', values);
+  return kind === 'table' ? translateTemplate('표 {number}', values) : translateTemplate('식 ({number})', values);
+}
+
+/** The ink of a drawn page, one cell to a point; coarser on a page larger than INK_CELLS points. */
+function inkOf(canvas, width, height) {
+  const cell = Math.max(1, Math.sqrt((width * height) / INK_CELLS));
+  const small = document.createElement('canvas');
+  small.width = Math.max(1, Math.round(width / cell));
+  small.height = Math.max(1, Math.round(height / cell));
+  const context = small.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!context) return null;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(canvas, 0, 0, small.width, small.height);
+  const { data } = context.getImageData(0, 0, small.width, small.height);
+  const dark = new Uint8Array(small.width * small.height);
+  for (let i = 0; i < dark.length; i++)
+    dark[i] = Number((data[i * 4] * 3 + data[i * 4 + 1] * 6 + data[i * 4 + 2]) / 10 < INK_LIGHT);
+  const grid = { width: small.width, height: small.height, cell, dark };
+  small.width = small.height = 0;
+  return grid;
+}
+
+/** Find what a link means on its page, or null where the page has no such caption or number. `canvas` shows the whole
+ * page and `point` is the link's destination on it. */
+function findObject(
+  text,
+  canvas,
+  meant,
+  point,
+) {
+  const { rows, places } = pageRows(text);
+  const targets = targetsOn(rows, text.w);
+  const target = destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
+  if (!target) return null;
+  const { size, turn } = rows[target.row];
+  const found = { kind: target.kind, name: objectName(target), size };
+  const grid = turn === 0 ? inkOf(canvas, text.w, text.h) : null;
+  // A caption set sideways is marked where it stands; what belongs to it is not looked for.
+  if (!grid) return { ...found, area: null, marked: [places[target.row]], blank: null };
+  return { ...found, ...objectExtent(rows, grid, targets, target, text.w, text.h) };
+}
+
+/** Lay a mark over part of a paper that is `width` x `height` points large. */
+function addMark(paper, { left, top, right, bottom }, width, height) {
+  const mark = document.createElement('div');
+  mark.className = 'ref-highlight';
+  Object.assign(mark.style, {
+    left: (left / width) * 100 + '%',
+    top: (top / height) * 100 + '%',
+    width: ((right - left) / width) * 100 + '%',
+    height: ((bottom - top) / height) * 100 + '%',
+  });
+  paper.append(mark);
+}
+
+/** Mark an object's caption or number on its whole page, and say where the page should open: at the object's top, or
+ * with the caption in view and room for what should stand over or under it. */
+function markObject(paper, { kind, area, marked }, width, height) {
+  for (const line of marked) addMark(paper, line, width, height);
+  const shown = area ?? areaAround(marked);
+  const lead = area ? null : kind === 'figure' ? 0.7 : kind === 'equation' ? 0.4 : 0.1;
+  return { left: shown.left / width, top: shown.top / height, lead };
+}
+
+/** Copy an object off its drawn page onto a paper of its own, with its caption or number marked. An equation's blank
+ * stretch is cut out where `folded`. */
+function cutObject(canvas, object, area, folded, pageWidth) {
+  const { blank, size, marked } = object;
+  const spans =
+    blank && folded
+      ? [
+          { from: area.left, to: blank.left + size },
+          { from: blank.right - size, to: area.right },
+        ]
+      : [{ from: area.left, to: area.right }];
+  const width = spans.reduce((sum, { from, to }) => sum + to - from, 0),
+    height = area.bottom - area.top,
+    scale = canvas.width / pageWidth;
+  const paper = document.createElement('div'),
+    piece = document.createElement('canvas');
+  paper.className = 'ref-page';
+  piece.width = Math.max(1, Math.round(width * scale));
+  piece.height = Math.max(1, Math.round(height * scale));
+  const context = piece.getContext('2d', { alpha: false });
+  if (!context) return null;
+  context.fillStyle = 'white';
+  context.fillRect(0, 0, piece.width, piece.height);
+  paper.append(piece);
+  let start = 0;
+  for (const { from, to } of spans) {
+    const span = to - from;
+    context.drawImage(
+      canvas,
+      from * scale,
+      area.top * scale,
+      span * scale,
+      height * scale,
+      start * scale,
+      0,
+      span * scale,
+      height * scale,
+    );
+    for (const line of marked) {
+      const left = Math.max(from, line.left),
+        right = Math.min(to, line.right);
+      if (right <= left) continue;
+      const shift = start - from;
+      addMark(
+        paper,
+        { left: left + shift, right: right + shift, top: line.top - area.top, bottom: line.bottom - area.top },
+        width,
+        height,
+      );
+    }
+    start += span;
+  }
+  return { paper, width, height };
+}
+
+/**
+ * Draw an object alone in the card `panel` by its link. It is drawn whole where its type can still be read. A table or
+ * an equation that would be too small is drawn at a size that can be read and scrolls from its start; a figure is shown
+ * whole. A button turns between the two. False where it cannot be drawn.
+ */
+function drawObjectCard(
+  panel,
+  source,
+  head,
+  caption,
+  canvas,
+  object,
+  page,
+) {
+  if (!object.area) return false;
+  const { size, kind } = object;
+  // The margin round it is the card's own: a wider cut could take in a stroke of the line above.
+  const area = {
+    left: Math.max(0, object.area.left - OBJECT_EDGE),
+    top: Math.max(0, object.area.top - OBJECT_EDGE),
+    right: Math.min(page.width, object.area.right + OBJECT_EDGE),
+    bottom: Math.min(page.height, object.area.bottom + OBJECT_EDGE),
+  };
+  const room = cardRoom(source);
+  const most = Math.min(OBJECT_WIDTH, room.width) - 2 * OBJECT_PAD - 2;
+  const large = OBJECT_TEXT / size;
+  const cut = cutObject(canvas, object, area, (area.right - area.left) * large > most, page.width);
+  if (!cut) return false;
+  const { paper, width, height } = cut;
+  const crop = cardCrop(caption);
+  crop.append(paper);
+  panel.classList.add('ref-card', 'ref-object');
+  panel.removeAttribute('style');
+  panel.setAttribute('aria-label', caption);
+  panel.replaceChildren(head, crop);
+  document.body.append(panel);
+  const tall = Math.max(120, room.height - head.offsetHeight - 2 * OBJECT_PAD - 2);
+  const whole = Math.min(large, most / width, tall / height),
+    legible = whole * size >= OBJECT_LEAST;
+  const near =
+    kind === 'figure' ? Math.max(large, 1.5 * whole) : Math.max(Math.min(large, most / width), OBJECT_LEAST / size);
+  /** Draw at a scale, in a window no larger than the card's room. */
+  const show = (scale) => {
+    paper.style.width = width * scale + 'px';
+    Object.assign(crop.style, {
+      width: Math.min(most, width * scale) + 'px',
+      height: Math.min(tall, Math.ceil(height * scale) + 1) + 'px', // no scrolling over a rounded pixel
+    });
+    // A scroll bar that takes room would cover the end of each line.
+    const bar = crop.offsetWidth - crop.clientWidth;
+    if (bar) crop.style.width = Math.min(most, width * scale + bar) + 'px';
+    positionCard(panel, source);
+  };
+  if (legible) {
+    show(whole);
+    return true;
+  }
+  let zoomed = kind !== 'figure';
+  const zoom = referenceButton('', 'plus', () => {
+    zoomed = !zoomed;
+    update();
+  });
+  const update = () => {
+    zoom.setAttribute('aria-label', zoomed ? translate('전체 보기') : translate('확대'));
+    setHtml(zoom, html`${lucideIcon(zoomed ? 'move-horizontal' : 'plus')}`);
+    show(zoomed ? near : whole);
+  };
+  head.querySelector('span')?.after(zoom);
+  update();
+  return true;
+}
+
 /** Preview internal destinations without changing the reading position, search, zoom or pin selection. */
 
+/** A link and where it leads: a destination the PDF gives, or a target read from the pages' text. */
 let preview = null;
 let dwell = 0,
   leave = 0;
@@ -14838,52 +16488,13 @@ function placeReferenceBox(element, view, [x, y, endX, endY]) {
   return true;
 }
 
-// PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
-function internalReference(data) {
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    !('subtype' in data) ||
-    data.subtype !== 'Link' ||
-    'url' in data ||
-    'unsafeUrl' in data ||
-    'action' in data ||
-    !('dest' in data) ||
-    !('rect' in data) ||
-    !Array.isArray(data.rect) ||
-    data.rect.length !== 4 ||
-    !data.rect.every(Number.isFinite)
-  )
-    return false;
-  const destination = data.dest;
-  if (typeof destination === 'string') return destination.length > 0;
-  if (!Array.isArray(destination) || destination.length < 2 || destination.length > 6) return false;
-  const parts = destination;
-  const [ref, kind, ...args] = parts;
-  return (
-    (Number.isInteger(ref) ||
-      (!!ref &&
-        typeof ref === 'object' &&
-        'num' in ref &&
-        'gen' in ref &&
-        Number.isInteger(ref.num) &&
-        Number.isInteger(ref.gen))) &&
-    !!kind &&
-    typeof kind === 'object' &&
-    'name' in kind &&
-    typeof kind.name === 'string' &&
-    args.every((value) => value === null || Number.isFinite(value))
-  );
-}
-
-function referenceButton(label, icon, action) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'btn-ghost btn-icon';
-  button.setAttribute('aria-label', label);
-  setHtml(button, html`${lucideIcon(icon)}`);
-  button.addEventListener('click', action);
-  return button;
+/** The title bar of a preview's card. [쪽 보기] opens the whole page in its place. */
+function cardTitle({ link }, caption) {
+  const showPage = () => {
+    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
+    showReference(link, true, true);
+  };
+  return cardHead(caption, showPage, () => dismissReference(true));
 }
 
 const CARD_TEXT = 14, // px: the entry's type size in the card, the interface's own reading size
@@ -14910,14 +16521,10 @@ function drawCitationCard(
       Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
       Math.min(...boxes.map((box) => box.y)) - size * 0.3,
     );
-  const most = Math.min(CARD_WIDTH, cardRoom()) - 2 * CARD_PAD - 2;
+  const most = Math.min(CARD_WIDTH, cardRoom(link.source).width) - 2 * CARD_PAD - 2;
   const pageWidth = Math.min((CARD_TEXT / size) * view.width, most / (right - left)),
     pageHeight = (pageWidth * view.height) / view.width;
-  const crop = document.createElement('div');
-  crop.className = 'ref-crop';
-  crop.tabIndex = 0;
-  crop.setAttribute('role', 'region');
-  crop.setAttribute('aria-label', caption);
+  const crop = cardCrop(caption);
   Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
   Object.assign(paper.style, {
     width: pageWidth + 'px',
@@ -14925,56 +16532,73 @@ function drawCitationCard(
     marginTop: -top * pageHeight + 'px',
   });
   crop.append(paper);
-  const head = document.createElement('div'),
-    label = document.createElement('span');
-  head.className = 'ref-head';
-  label.textContent = caption;
-  const whole = document.createElement('button');
-  whole.type = 'button';
-  whole.className = 'btn-ghost btn-sm';
-  whole.textContent = translate('쪽 보기');
-  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
-  whole.addEventListener('click', () => {
-    dismissReference(true); // the link has the focus again, so the page takes it as from a press on the link
-    showReference(link, true, true);
-  });
-  head.append(
-    label,
-    whole,
-    referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
-  );
   panel.classList.add('ref-card');
   panel.removeAttribute('style');
   panel.setAttribute('aria-label', caption);
-  panel.replaceChildren(head, crop);
+  panel.replaceChildren(cardTitle(current, caption), crop);
   document.body.append(panel);
   positionCard(panel, link.source);
   focusReference(current);
 }
 
-/** Draw the single destination page and its optional citation highlights before showing the current preview. */
+/** The page a link leads to and the point there in PDF units, or null for a destination that names none. LaTeX can give
+ * two objects one destination, an appendix's equation (A.1) that of equation (1): the words under the link then name
+ * the page, where the document has only one object of that name. */
+async function referencePlace({ doc, destination, ...link }, meant) {
+  const target = link.target ?? (meant?.labels ? printedTarget(doc, meant.kind, meant.labels) : null);
+  if (target) return { number: target.page, x: null, y: null, exact: false };
+  const found = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
+  if (!found || found[0] == null) return null;
+  const index = typeof found[0] === 'number' ? found[0] : await doc.getPageIndex(found[0]);
+  if (!Number.isInteger(index) || index < 0 || index >= doc.numPages) return null;
+  const kind = found[1]?.name;
+  const x = kind === 'XYZ' ? found[2] : null,
+    y = kind === 'FitH' || kind === 'FitBH' ? found[2] : kind === 'FitR' ? found[5] : found[3];
+  const number = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  return { number: index + 1, x: number(x), y: number(y), exact: kind === 'XYZ' };
+}
+
+/** The figure, table or equation a link means: by its target, by its destination's name or by the words printed under
+ * it. Null for any other link. */
+async function meantObject({ source, doc, destination, target }) {
+  if (target) return { kind: target.kind, labels: [target.label] };
+  const host = source.closest('.pg');
+  if (!(host instanceof HTMLElement)) return null;
+  const kind = destinationKind(typeof destination === 'string' ? destination : undefined);
+  const page = host.getBoundingClientRect(),
+    box = source.getBoundingClientRect();
+  const mention = await mentionAt(
+    doc,
+    Number(host.dataset.page),
+    (box.left + box.width / 2 - page.left) / page.width,
+    (box.top + box.height / 2 - page.top) / page.height,
+  );
+  if (!kind) return mention;
+  return { kind, labels: mention?.kind === kind ? mention.labels : null };
+}
+
+/** Draw the page a link leads to, and show the cited entry or the object there, or the page itself. */
 async function drawReference(current) {
   const {
+    link,
     link: { source, doc, destination },
     panel,
   } = current;
-  const target = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
-  if (!target || target[0] == null || preview !== current) return;
-  const index = typeof target[0] === 'number' ? target[0] : await doc.getPageIndex(target[0]);
-  if (!Number.isInteger(index) || index < 0 || index >= doc.numPages || preview !== current) return;
-  const page = await doc.getPage(index + 1);
+  const meant = await meantObject(link).catch(() => null);
+  const place = await referencePlace(link, meant);
+  if (!place || preview !== current) return;
+  const page = await doc.getPage(place.number);
   if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(panel, source)) return;
   const view = page.getViewport({ scale: 1 });
-  const kind = target[1]?.name;
-  const x = target[2],
-    y = kind === 'FitH' || kind === 'FitBH' ? target[2] : kind === 'FitR' ? target[5] : target[3];
-  const [atX, atY] = viewportPoint(
-    view,
-    typeof x === 'number' && kind === 'XYZ' ? x : 0,
-    typeof y === 'number' ? y : 0,
-  );
-  const top = Number.isFinite(y) && Number.isFinite(atY) ? Math.min(1, Math.max(0, atY)) : 0;
-  const title = translateTemplate('{page}쪽', { page: index + 1 });
+  const { x, y } = place;
+  const [atX, atY] = viewportPoint(view, x ?? 0, y ?? 0);
+  // Where the page opens, in page fractions; `lead` is the share of the window left over it.
+  let start = {
+    left: atX,
+    top: y !== null && Number.isFinite(atY) ? Math.min(1, Math.max(0, atY)) : 0,
+    lead: null,
+  };
+  const title = translateTemplate('{page}쪽', { page: place.number });
   const head = document.createElement('div'),
     body = document.createElement('div'),
     paper = document.createElement('div'),
@@ -14991,15 +16615,16 @@ async function drawReference(current) {
   let zoomed = false;
   /** Keep the first visible row and column on resize, or return to the destination when zooming. */
   function fit(apply) {
-    const row = apply ? body.scrollTop / canvas.offsetHeight : top;
-    const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
+    const row = apply ? body.scrollTop / canvas.offsetHeight : start.top;
+    const column = apply ? body.scrollLeft / canvas.offsetWidth : start.left;
     apply?.();
     // A very wide preview can otherwise show just the title of a plot. Keep roughly half a
     // portrait page in view on first open. Manual width fitting and zoom remain available.
     const inset = Math.min(16, body.clientHeight / 8);
     const readable = ((body.clientHeight - inset) * canvas.width) / (canvas.height * 0.46);
     paper.style.width = zoomed ? '200%' : apply ? '100%' : 'min(100%, ' + Math.max(480, readable) + 'px)';
-    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : inset);
+    const lead = start.lead === null ? inset : start.lead * body.clientHeight;
+    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : lead);
     body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
   const zoom = referenceButton(translate('확대'), 'plus', () => {
@@ -15037,11 +16662,26 @@ async function drawReference(current) {
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
   const name = typeof destination === 'string' ? destination : undefined;
   const onPage = atX >= 0 && atX <= 1 && atY >= 0 && atY <= 1;
-  const point = kind === 'XYZ' && typeof x === 'number' && typeof y === 'number' && onPage ? { x, y } : null;
+  const point = destination && place.exact && x !== null && y !== null && onPage ? { x, y } : null;
   // Use the selection limits on just this page. Missing or oversized text leaves a plain preview.
-  const text = point && mayCite(name) ? await readTextPage(doc, index + 1, true).catch(() => null) : null;
+  const text = meant || (point && mayCite(name)) ? await readTextPage(doc, place.number, true).catch(() => null) : null;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
-  const citation = point && text ? citationLines(text.lines, point, name) : null;
+  const spot = y === null ? null : { x: x === null ? null : atX * view.width, y: atY * view.height };
+  const object = meant && text ? findObject(text, canvas, meant, spot) : null;
+  if (object) {
+    const caption = object.name + ' · ' + title;
+    label.textContent = caption;
+    panel.setAttribute('aria-label', caption);
+    body.setAttribute('role', 'region');
+    body.setAttribute('aria-label', caption);
+    if (!current.whole && drawObjectCard(panel, source, cardTitle(current, caption), caption, canvas, object, view)) {
+      canvas.width = canvas.height = 0;
+      focusReference(current);
+      return;
+    }
+    start = markObject(paper, object, view.width, view.height);
+  }
+  const citation = !object && point && text ? citationLines(text.lines, point, name) : null;
   if (citation) {
     for (const { x0, x1, y: baseline, size } of citation.boxes) {
       const mark = document.createElement('div');
@@ -15114,48 +16754,6 @@ function showReference(link, fixed, whole = false) {
     });
 }
 
-/** Create an interactive hit target only for a visible, internal link on this page. */
-function addReference(host, doc, view, data) {
-  if (!internalReference(data)) return;
-  const source = document.createElement('button'),
-    link = { source, doc, destination: data.dest };
-  if (!placeReferenceBox(source, view, data.rect)) return;
-  source.type = 'button';
-  source.className = 'pdf-ref';
-  source.setAttribute('aria-label', translate('참조 미리보기'));
-  source.setAttribute('aria-expanded', 'false');
-  source.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'mouse' || event.buttons || preview?.fixed) return;
-    clearTimeout(dwell);
-    dwell = window.setTimeout(() => showReference(link, false), 180);
-  });
-  source.addEventListener('pointerleave', leaveReference);
-  source.addEventListener('click', () => showReference(link, true));
-  host.append(source);
-}
-
-const layers = new WeakMap();
-async function readReferences(host, doc, page, view) {
-  if (layers.has(host)) return;
-  const layer = document.createElement('div');
-  layer.className = 'ref-layer';
-  layers.set(host, layer);
-  host.append(layer);
-  try {
-    const items = await page.getAnnotations();
-    if (!layer.isConnected || doc !== VECTOR_PDF.doc) return;
-    for (const item of items.slice(0, 512)) addReference(layer, doc, view, item);
-  } catch {
-    layer.remove();
-  }
-}
-function releaseReferences(host) {
-  const layer = layers.get(host);
-  if (!layer) return;
-  if (preview && layer.contains(preview.link.source)) dismissReference();
-  layer.remove();
-  layers.delete(host);
-}
 function watchReferences() {
   window.addEventListener(
     'pointerdown',
@@ -15168,6 +16766,463 @@ function watchReferences() {
   );
   $('#left').addEventListener('scroll', () => dismissReference(), { passive: true });
   window.addEventListener('resize', () => dismissReference());
+}
+/** Close the preview a page's link opened, when the page's links are taken down. */
+function dismissReferenceOf(layer) {
+  if (preview && layer.contains(preview.link.source)) dismissReference();
+}
+/** Open the preview once the mouse has rested on a link, unless one is held open. */
+function dwellOnReference(link) {
+  if (preview?.fixed) return;
+  clearTimeout(dwell);
+  dwell = window.setTimeout(() => showReference(link, false), 180);
+}
+
+/** Where a page's printed references stand among the PDF's own links (docs/handbook/viewer.md §PDF 참조 미리보기). Pure.
+ * A box is [left, top, width, height] in page fractions. */
+
+/** Whether one of the PDF's own links already lies on a reference. Boxes of lines set close meet at their edges; only a
+ * real overlap is one spot. */
+function isTaken([left, top, width, height], links) {
+  return links.some(
+    ([otherLeft, otherTop, otherWidth, otherHeight]) =>
+      Math.min(left + width, otherLeft + otherWidth) > Math.max(left, otherLeft) &&
+      Math.min(top + height, otherTop + otherHeight) - Math.max(top, otherTop) > 0.3 * Math.min(height, otherHeight),
+  );
+}
+
+/** The line a box stands on, of a page's lines in reading order: the one its middle is nearest to. */
+function lineUnder([left, top, width, height], lines) {
+  const x = left + width / 2,
+    y = top + height / 2;
+  let nearest = 0,
+    least = Infinity;
+  lines.forEach(([lineLeft, lineTop, lineWidth, lineHeight], index) => {
+    const aside = Math.max(lineLeft - x, x - lineLeft - lineWidth, 0),
+      off = Math.abs(lineTop + lineHeight / 2 - y);
+    if (aside + off < least) [nearest, least] = [index, aside + off];
+  });
+  return nearest;
+}
+
+/** How many of `links`, in their order, come before a reference as the page is read: line by line in the lines' order,
+ * so that one column ends before the next begins, and from the left on one line. */
+function linksBefore(
+  box,
+  links,
+  lines,
+) {
+  const line = lineUnder(box, lines);
+  const next = links.findIndex((link) => {
+    const other = lineUnder(link, lines);
+    return other > line || (other === line && link[0] > box[0]);
+  });
+  return next < 0 ? links.length : next;
+}
+
+/** How a mark's number leaves the links near it their presses (docs/handbook/viewer.md §모바일 레이아웃). Pure. */
+
+/** A drawn box in px. */
+/** How far a number's press area may go past its drawn box on each side, in px. */
+
+/** The area two boxes share, 0 where they only touch. */
+function sharedArea(first, second) {
+  const wide = Math.min(first.x + first.w, second.x + second.w) - Math.max(first.x, second.x),
+    tall = Math.min(first.y + first.h, second.y + second.h) - Math.max(first.y, second.y);
+  return wide > 0 && tall > 0 ? wide * tall : 0;
+}
+
+/** Cut a number's press area back to the links it reaches, so that a press on a link outside the drawn number is the
+ * link's. A link clear of the number takes the area on the side where it stands furthest off, up to its edge; a link the
+ * number partly covers takes each side it sticks out on. */
+function linkRooms(badge, links, rooms) {
+  const left = { ...rooms };
+  for (const link of links) {
+    const area = {
+      x: badge.x - left.l,
+      y: badge.y - left.t,
+      w: badge.w + left.l + left.r,
+      h: badge.h + left.t + left.b,
+    };
+    if (!sharedArea(area, link)) continue;
+    const gaps = [
+      ['t', badge.y - (link.y + link.h)],
+      ['r', link.x - (badge.x + badge.w)],
+      ['b', link.y - (badge.y + badge.h)],
+      ['l', badge.x - (link.x + link.w)],
+    ];
+    const [side, gap] = gaps.reduce((best, next) => (next[1] > best[1] ? next : best));
+    if (gap >= 0) {
+      left[side] = Math.min(left[side], gap);
+      continue;
+    }
+    if (link.y < badge.y) left.t = 0;
+    if (link.y + link.h > badge.y + badge.h) left.b = 0;
+    if (link.x < badge.x) left.l = 0;
+    if (link.x + link.w > badge.x + badge.w) left.r = 0;
+  }
+  return left;
+}
+
+/** Where a number that hides more than half of a link goes instead: the shortest straight move, no longer than the
+ * number is tall, to a place on the page free of every link and of the other numbers. null when it hides none, or when
+ * no such place is that near: far from its mark a number no longer says whose it is. */
+function stepOffLinks(badge, links, others, page) {
+  if (!links.some((link) => sharedArea(badge, link) > (link.w * link.h) / 2)) return null;
+  const taken = [...links, ...others];
+  let nearest = null,
+    shortest = badge.h;
+  for (const other of taken)
+    for (const place of [
+      { ...badge, x: other.x - badge.w },
+      { ...badge, x: other.x + other.w },
+      { ...badge, y: other.y - badge.h },
+      { ...badge, y: other.y + other.h },
+    ]) {
+      const move = Math.abs(place.x - badge.x) + Math.abs(place.y - badge.y);
+      const inside =
+        place.x >= page.x &&
+        place.y >= page.y &&
+        place.x + place.w <= page.x + page.w &&
+        place.y + place.h <= page.y + page.h;
+      if (!inside || move > shortest || (nearest && move === shortest)) continue;
+      if (taken.some((spot) => sharedArea(place, spot) > 0.5)) continue;
+      nearest = place;
+      shortest = move;
+    }
+  return nearest;
+}
+
+// ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
+// Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
+// left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
+// margin) and reach how far the badge hangs left of the box (markBadgeReach for a mark's number). Only when the margin
+// and the offset together are short of the reach would the badge be clipped, and only then does it move in, over the
+// text the box points at. Pure.
+function markBadgeIn(markLeft, pageWidth, pad, reach) {
+  return markLeft * pageWidth + pad < reach;
+}
+// How far a mark's number hangs left of the mark: its drawn width less what lies over the mark (components.css
+// --badge-over), so a longer number needs more room than a short one.
+const MARK_BADGE_OVER = 6;
+/** The room a mark's number needs left of the mark, in px. Without a number (a mark's later pieces) it is 0. */
+function markBadgeReach(mark) {
+  const badge = mark.querySelector('button.mark-jump');
+  return badge instanceof HTMLElement ? Math.max(0, badge.offsetWidth - MARK_BADGE_OVER) : 0;
+}
+// A page's room: the room left of it in the PDF scroller, in scroll coordinates (a horizontal scroll does not count),
+// its width, and the reach of a pending box's '+' for the primary pointer: {pad, w, reach}. Pages have their own widths
+// and a narrower page is centred, so each page has its own margin. null for a page that is not laid out (the changes
+// view hides the pages).
+function markBadgeRoom(page) {
+  const pane = $('#left');
+  if (!pane || !page || !page.getClientRects().length) return null;
+  const rect = page.getBoundingClientRect();
+  return {
+    pad: rect.left - pane.getBoundingClientRect().left - pane.clientLeft + pane.scrollLeft,
+    w: rect.width,
+    reach: COARSE_POINTER_QUERY.matches ? 28 : 24,
+  };
+}
+// A badge's room on each side (markHitRooms): the px a neighbour leaves it, null where none limits it.
+// How far each mark badge's press area may reach on each side (docs/handbook/viewer.md §모바일 레이아웃): boxes are the
+// badges' drawn boxes {x,y,w,h} in one coordinate space and reach the press area's full size. Two badges whose press
+// areas would overlap split the gap between their drawn boxes in half, along the axis on which their centres are
+// further apart - so a press goes to the nearer badge, and a badge with no close neighbour keeps its whole area.
+// Returns one {t,r,b,l} per box: the room in px on that side, or null where no neighbour limits it; 0 where the drawn
+// boxes touch or overlap. Pure.
+function markHitRooms(boxes, reach) {
+  const rooms = boxes.map(() => ({ t: null, r: null, b: null, l: null }));
+  const cut = (room, side, value) => {
+    room[side] = room[side] === null ? value : Math.min(room[side], value);
+  };
+  boxes.forEach((box, index) => {
+    for (let j = index + 1; j < boxes.length; j++) {
+      const other = boxes[j];
+      const apartX = other.x + other.w / 2 - (box.x + box.w / 2),
+        apartY = other.y + other.h / 2 - (box.y + box.h / 2);
+      if (Math.abs(apartX) >= reach || Math.abs(apartY) >= reach) continue;
+      if (Math.abs(apartY) >= Math.abs(apartX)) {
+        const room = Math.max(0, (Math.abs(apartY) - (box.h + other.h) / 2) / 2);
+        cut(rooms[index], apartY >= 0 ? 'b' : 't', room);
+        cut(rooms[j], apartY >= 0 ? 't' : 'b', room);
+      } else {
+        const room = Math.max(0, (Math.abs(apartX) - (box.w + other.w) / 2) / 2);
+        cut(rooms[index], apartX >= 0 ? 'r' : 'l', room);
+        cut(rooms[j], apartX >= 0 ? 'l' : 'r', room);
+      }
+    }
+  });
+  return rooms;
+}
+// A number's place when its corner has printed text under it: straight left or right to the nearest room free of the
+// text (and of the numbers already placed) at the same height, but no further than its own height - a mark at the start
+// of a line has the margin right there. null when no room is that near: a number moved out of the middle of a line
+// would land in the page's margin, away from the mark it names. left and right bound the search. Pure.
+const TEXT_GAP = 3; // between the number and the text beside it, in px
+function badgeStep(badge, left, right, text) {
+  const beside = text
+    .filter((other) => other.y < badge.y + badge.h && other.y + other.h > badge.y)
+    .sort((first, second) => first.x - second.x);
+  let start = left,
+    nearest = null;
+  const consider = (end) => {
+    if (end - start < badge.w) return;
+    const x = Math.max(start, Math.min(badge.x, end - badge.w));
+    if (nearest === null || Math.abs(x - badge.x) < Math.abs(nearest - badge.x)) nearest = x;
+  };
+  for (const other of beside) {
+    consider(Math.min(other.x - TEXT_GAP, right));
+    start = Math.max(start, other.x + other.w + TEXT_GAP);
+  }
+  consider(right);
+  return nearest !== null && Math.abs(nearest - badge.x) <= badge.h ? nearest : null;
+}
+// Gives every drawn badge its sides' room (markHitRooms) as --room-t/-r/-b/-l, which the badge's ::after caps its reach
+// by (components.css); a side no neighbour limits has no property and reaches the whole way. The boxes are read in the
+// viewport, so badges on two pages are neighbours too; the press area is the touch one, 44px (a mouse's 24px lies
+// inside it). A link on the page takes its own place out of the press area, and a number that would hide a link moves
+// off it (rules-badge-link.ts). Badges that are not laid out (the changes view hides the pages) have no boxes to read:
+// nothing is set, and setViewMode measures when the pages show again.
+function markHitSides() {
+  const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
+  if (badges.some((badge) => !badge.getClientRects().length)) return;
+  // Two nearby paragraphs can share the same badge position at a small zoom. Separate
+  // their numbers before dividing tap targets, without moving the highlighted text.
+  const boxes = badges.map((badge) => {
+    const rect = badge.getBoundingClientRect();
+    const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
+    const page = badge.parentElement?.parentElement;
+    const corner = rect.left - (parseFloat(badge.style.translate) || 0);
+    return { x: corner, corner, y: origin, w: rect.width, h: rect.height, origin, page };
+  });
+  const pane = $('#left');
+  const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
+  const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
+  const printed = new Map();
+  const placed = [];
+  const linked = new Map();
+  for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
+      const page = box.page.getBoundingClientRect();
+      let text = printed.get(box.page);
+      if (!text) {
+        text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
+          x: page.left + x * page.width,
+          y: page.top + y * page.height,
+          w: width * page.width,
+          h: height * page.height,
+        }));
+        printed.set(box.page, text);
+      }
+      const others = placed.filter((other) => other.page === box.page);
+      const aside = text.length
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        : null;
+      if (aside !== null) box.x = aside;
+    }
+    // Scan in each direction once. Do not push the number far away from its paragraph.
+    const neighbours = placed.filter(
+      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
+    );
+    const overlaps = (top, other) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
+    let below = box.origin;
+    for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
+    if (below !== box.origin && box.page) {
+      let above = box.origin;
+      for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
+      const page = box.page.getBoundingClientRect();
+      const distance = (top) => Math.abs(top - box.origin);
+      const free = [below, above]
+        .sort((left, right) => distance(left) - distance(right))
+        .find((top) => top >= page.top && top + box.h <= page.bottom && distance(top) <= 2.5 * box.h);
+      if (free !== undefined) box.y = free;
+    }
+    if (box.page) {
+      let links = linked.get(box.page);
+      if (!links) {
+        links = findAll(box.page, '.pdf-ref', HTMLElement).map((link) => {
+          const { x, y, width, height } = link.getBoundingClientRect();
+          return { x, y, w: width, h: height };
+        });
+        linked.set(box.page, links);
+      }
+      const { x, y, width, height } = box.page.getBoundingClientRect();
+      const others = placed.filter((other) => other.page === box.page);
+      const from = Math.max(start, x - box.w); // the number may hang in the page's margin
+      const aside = stepOffLinks(box, links, others, { x: from, y, w: x + width - from, h: height });
+      if (aside) Object.assign(box, { x: aside.x, y: aside.y });
+    }
+    const next = placed.findIndex((other) => other.y > box.y);
+    if (next < 0) placed.push(box);
+    else placed.splice(next, 0, box);
+  }
+  const rooms = markHitRooms(boxes, 44).map((room, index) => {
+    const { page, ...box } = boxes[index],
+      links = (page && linked.get(page)) || [];
+    const reach = (44 - box.h) / 2; // the touch area's reach past the drawn number
+    const cut = linkRooms(box, links, {
+      t: room.t ?? reach,
+      r: room.r ?? reach,
+      b: room.b ?? reach,
+      l: room.l ?? reach,
+    });
+    const kept = (side) => (cut[side] < (room[side] ?? reach) ? cut[side] : room[side]);
+    return { t: kept('t'), r: kept('r'), b: kept('b'), l: kept('l') };
+  });
+  badges.forEach((badge, index) => {
+    const room = rooms[index],
+      px = (value) => (value === null ? '' : value + 'px'); // '' takes the property off
+    const offset = boxes[index].y - boxes[index].origin;
+    const shift = boxes[index].x - boxes[index].corner;
+    badge.style.translate = shift ? shift + 'px' : '';
+    badge.style.marginTop = offset ? offset + 'px' : '';
+    badge.style.setProperty('--room-t', px(room.t));
+    badge.style.setProperty('--room-r', px(room.r));
+    badge.style.setProperty('--room-b', px(room.b));
+    badge.style.setProperty('--room-l', px(room.l));
+  });
+}
+
+/** Lay buttons over a drawn page's references: the PDF's own internal links, and those only its text prints. */
+
+// PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
+function internalReference(data) {
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    !('subtype' in data) ||
+    data.subtype !== 'Link' ||
+    'url' in data ||
+    'unsafeUrl' in data ||
+    'action' in data ||
+    !('dest' in data) ||
+    !('rect' in data) ||
+    !Array.isArray(data.rect) ||
+    data.rect.length !== 4 ||
+    !data.rect.every(Number.isFinite)
+  )
+    return false;
+  const destination = data.dest;
+  if (typeof destination === 'string') return destination.length > 0;
+  if (!Array.isArray(destination) || destination.length < 2 || destination.length > 6) return false;
+  const parts = destination;
+  const [ref, kind, ...args] = parts;
+  return (
+    (Number.isInteger(ref) ||
+      (!!ref &&
+        typeof ref === 'object' &&
+        'num' in ref &&
+        'gen' in ref &&
+        Number.isInteger(ref.num) &&
+        Number.isInteger(ref.gen))) &&
+    !!kind &&
+    typeof kind === 'object' &&
+    'name' in kind &&
+    typeof kind.name === 'string' &&
+    args.every((value) => value === null || Number.isFinite(value))
+  );
+}
+
+/** Make a link's button: it opens the preview on a press, and on a mouse resting on it. */
+function referenceLink(
+  name,
+  doc,
+  destination,
+  target,
+) {
+  const source = document.createElement('button'),
+    link = { source, doc, destination, target };
+  source.type = 'button';
+  source.className = 'pdf-ref';
+  source.setAttribute('aria-label', name);
+  source.setAttribute('aria-expanded', 'false');
+  source.addEventListener('pointerenter', (event) => {
+    if (event.pointerType === 'mouse' && !event.buttons) dwellOnReference(link);
+  });
+  source.addEventListener('pointerleave', leaveReference);
+  source.addEventListener('click', () => showReference(link, true));
+  return source;
+}
+
+/** Create an interactive hit target only for a visible, internal link on this page. */
+function addReference(host, doc, view, data) {
+  if (!internalReference(data)) return;
+  const source = referenceLink(translate('참조 미리보기'), doc, data.dest, null);
+  if (placeReferenceBox(source, view, data.rect)) host.append(source);
+}
+
+/** The place of a link annotation of any kind in page fractions, or null for any other annotation. */
+function linkArea(view, data) {
+  if (!data || typeof data !== 'object' || !('subtype' in data) || data.subtype !== 'Link' || !('rect' in data))
+    return null;
+  const rect = Array.isArray(data.rect) ? data.rect : [];
+  const [startX, startY, endX, endY] = rect.map(Number);
+  const [left, top] = viewportPoint(view, startX, startY),
+    [right, bottom] = viewportPoint(view, endX, endY);
+  if (![left, top, right, bottom].every(Number.isFinite)) return null;
+  return [Math.min(left, right), Math.min(top, bottom), Math.abs(right - left), Math.abs(bottom - top)];
+}
+
+/** What a drawn page's links are made from: its layer, the PDF, and the places of the PDF's own links once read. */
+const layers = new Map();
+
+/** Add a button for each printed reference whose target is known, where the PDF has no link of its own. The buttons
+ * stand in the layer in the order the page is read. */
+function addPrintedReferences(host, { layer, doc, taken }) {
+  if (!taken || layer.dataset.printed) return;
+  const { links, lines } = printedLinks(doc, Number(host.dataset.page));
+  if (!links.length) return;
+  layer.dataset.printed = '1';
+  const own = [...layer.children];
+  const places = own.map((button) =>
+    button instanceof HTMLElement
+      ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
+          (part) => parseFloat(part) / 100,
+        )
+      : [0, 0, 0, 0],
+  );
+  for (const { box, target } of links) {
+    if (isTaken(box, taken)) continue;
+    const name = translateTemplate('{name} 미리보기', { name: objectName(target) });
+    const source = referenceLink(name, doc, null, target);
+    const [left, top, width, height] = box.map((part) => part * 100 + '%');
+    Object.assign(source.style, { left, top, width, height });
+    layer.insertBefore(source, own[linksBefore(box, places, lines)] ?? null);
+  }
+  markHitSides();
+}
+
+/** Put a drawn page's links up: the PDF's own at once, and the ones its text prints once the whole PDF is read. */
+async function readReferences(host, doc, page, view) {
+  if (layers.has(host)) return;
+  const layer = document.createElement('div');
+  layer.className = 'ref-layer';
+  const entry = { layer, doc, taken: null };
+  layers.set(host, entry);
+  host.append(layer);
+  try {
+    const items = await page.getAnnotations();
+    if (!layer.isConnected || doc !== VECTOR_PDF.doc) return;
+    for (const item of items.slice(0, 512)) addReference(layer, doc, view, item);
+    entry.taken = items.flatMap((item) => {
+      const area = linkArea(view, item);
+      return area ? [area] : [];
+    });
+    if (layer.childElementCount) markHitSides();
+    addPrintedReferences(host, entry);
+  } catch {
+    layer.remove();
+    return;
+  }
+  if (await indexReferences(doc)) for (const [shown, other] of layers) addPrintedReferences(shown, other);
+}
+function releaseReferences(host) {
+  const layer = layers.get(host)?.layer;
+  if (!layer) return;
+  dismissReferenceOf(layer);
+  layer.remove();
+  layers.delete(host);
 }
 
 // ------------------------------------------ Vector rendering: drawing the pages (docs/handbook/viewer.md §벡터 렌더링)
@@ -18094,168 +20149,6 @@ function dismissOutcome(distance, size, speed) {
 
 // ------------------------------------------------ The back gesture closes the top layer (touch)
 watchBackLayer(closeTopLayer, (doc) => frameHost().setHash(doc));
-
-// ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
-// Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
-// left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
-// margin) and reach how far the badge hangs left of the box (markBadgeReach for a mark's number). Only when the margin
-// and the offset together are short of the reach would the badge be clipped, and only then does it move in, over the
-// text the box points at. Pure.
-function markBadgeIn(markLeft, pageWidth, pad, reach) {
-  return markLeft * pageWidth + pad < reach;
-}
-// How far a mark's number hangs left of the mark: its drawn width less what lies over the mark (components.css
-// --badge-over), so a longer number needs more room than a short one.
-const MARK_BADGE_OVER = 6;
-/** The room a mark's number needs left of the mark, in px. Without a number (a mark's later pieces) it is 0. */
-function markBadgeReach(mark) {
-  const badge = mark.querySelector('button.mark-jump');
-  return badge instanceof HTMLElement ? Math.max(0, badge.offsetWidth - MARK_BADGE_OVER) : 0;
-}
-// A page's room: the room left of it in the PDF scroller, in scroll coordinates (a horizontal scroll does not count),
-// its width, and the reach of a pending box's '+' for the primary pointer: {pad, w, reach}. Pages have their own widths
-// and a narrower page is centred, so each page has its own margin. null for a page that is not laid out (the changes
-// view hides the pages).
-function markBadgeRoom(page) {
-  const pane = $('#left');
-  if (!pane || !page || !page.getClientRects().length) return null;
-  const rect = page.getBoundingClientRect();
-  return {
-    pad: rect.left - pane.getBoundingClientRect().left - pane.clientLeft + pane.scrollLeft,
-    w: rect.width,
-    reach: COARSE_POINTER_QUERY.matches ? 28 : 24,
-  };
-}
-// A badge's room on each side (markHitRooms): the px a neighbour leaves it, null where none limits it.
-// How far each mark badge's press area may reach on each side (docs/handbook/viewer.md §모바일 레이아웃): boxes are the
-// badges' drawn boxes {x,y,w,h} in one coordinate space and reach the press area's full size. Two badges whose press
-// areas would overlap split the gap between their drawn boxes in half, along the axis on which their centres are
-// further apart - so a press goes to the nearer badge, and a badge with no close neighbour keeps its whole area.
-// Returns one {t,r,b,l} per box: the room in px on that side, or null where no neighbour limits it; 0 where the drawn
-// boxes touch or overlap. Pure.
-function markHitRooms(boxes, reach) {
-  const rooms = boxes.map(() => ({ t: null, r: null, b: null, l: null }));
-  const cut = (room, side, value) => {
-    room[side] = room[side] === null ? value : Math.min(room[side], value);
-  };
-  boxes.forEach((box, index) => {
-    for (let j = index + 1; j < boxes.length; j++) {
-      const other = boxes[j];
-      const apartX = other.x + other.w / 2 - (box.x + box.w / 2),
-        apartY = other.y + other.h / 2 - (box.y + box.h / 2);
-      if (Math.abs(apartX) >= reach || Math.abs(apartY) >= reach) continue;
-      if (Math.abs(apartY) >= Math.abs(apartX)) {
-        const room = Math.max(0, (Math.abs(apartY) - (box.h + other.h) / 2) / 2);
-        cut(rooms[index], apartY >= 0 ? 'b' : 't', room);
-        cut(rooms[j], apartY >= 0 ? 't' : 'b', room);
-      } else {
-        const room = Math.max(0, (Math.abs(apartX) - (box.w + other.w) / 2) / 2);
-        cut(rooms[index], apartX >= 0 ? 'r' : 'l', room);
-        cut(rooms[j], apartX >= 0 ? 'l' : 'r', room);
-      }
-    }
-  });
-  return rooms;
-}
-// A number's place when its corner has printed text under it: straight left or right to the nearest room free of the
-// text (and of the numbers already placed) at the same height, but no further than its own height - a mark at the start
-// of a line has the margin right there. null when no room is that near: a number moved out of the middle of a line
-// would land in the page's margin, away from the mark it names. left and right bound the search. Pure.
-const TEXT_GAP = 3; // between the number and the text beside it, in px
-function badgeStep(badge, left, right, text) {
-  const beside = text
-    .filter((other) => other.y < badge.y + badge.h && other.y + other.h > badge.y)
-    .sort((first, second) => first.x - second.x);
-  let start = left,
-    nearest = null;
-  const consider = (end) => {
-    if (end - start < badge.w) return;
-    const x = Math.max(start, Math.min(badge.x, end - badge.w));
-    if (nearest === null || Math.abs(x - badge.x) < Math.abs(nearest - badge.x)) nearest = x;
-  };
-  for (const other of beside) {
-    consider(Math.min(other.x - TEXT_GAP, right));
-    start = Math.max(start, other.x + other.w + TEXT_GAP);
-  }
-  consider(right);
-  return nearest !== null && Math.abs(nearest - badge.x) <= badge.h ? nearest : null;
-}
-// Gives every drawn badge its sides' room (markHitRooms) as --room-t/-r/-b/-l, which the badge's ::after caps its reach
-// by (components.css); a side no neighbour limits has no property and reaches the whole way. The boxes are read in the
-// viewport, so badges on two pages are neighbours too; the press area is the touch one, 44px (a mouse's 24px lies
-// inside it). Badges that are not laid out (the changes view hides the pages) have no boxes to read: nothing is set,
-// and setViewMode measures when the pages show again.
-function markHitSides() {
-  const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
-  if (badges.some((badge) => !badge.getClientRects().length)) return;
-  // Two nearby paragraphs can share the same badge position at a small zoom. Separate
-  // their numbers before dividing tap targets, without moving the highlighted text.
-  const boxes = badges.map((badge) => {
-    const rect = badge.getBoundingClientRect();
-    const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
-    const page = badge.parentElement?.parentElement;
-    const corner = rect.left - (parseFloat(badge.style.translate) || 0);
-    return { x: corner, corner, y: origin, w: rect.width, h: rect.height, origin, page };
-  });
-  const pane = $('#left');
-  const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
-  const end = start + pane.scrollWidth; // the pages can be wider than the pane once zoomed
-  const printed = new Map();
-  const placed = [];
-  for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
-    if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
-      const page = box.page.getBoundingClientRect();
-      let text = printed.get(box.page);
-      if (!text) {
-        text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
-          x: page.left + x * page.width,
-          y: page.top + y * page.height,
-          w: width * page.width,
-          h: height * page.height,
-        }));
-        printed.set(box.page, text);
-      }
-      const others = placed.filter((other) => other.page === box.page);
-      const aside = text.length
-        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
-        : null;
-      if (aside !== null) box.x = aside;
-    }
-    // Scan in each direction once. Do not push the number far away from its paragraph.
-    const neighbours = placed.filter(
-      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
-    );
-    const overlaps = (top, other) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
-    let below = box.origin;
-    for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
-    if (below !== box.origin && box.page) {
-      let above = box.origin;
-      for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
-      const page = box.page.getBoundingClientRect();
-      const distance = (top) => Math.abs(top - box.origin);
-      const free = [below, above]
-        .sort((left, right) => distance(left) - distance(right))
-        .find((top) => top >= page.top && top + box.h <= page.bottom && distance(top) <= 2.5 * box.h);
-      if (free !== undefined) box.y = free;
-    }
-    const next = placed.findIndex((other) => other.y > box.y);
-    if (next < 0) placed.push(box);
-    else placed.splice(next, 0, box);
-  }
-  const rooms = markHitRooms(boxes, 44);
-  badges.forEach((badge, index) => {
-    const room = rooms[index],
-      px = (value) => (value === null ? '' : value + 'px'); // '' takes the property off
-    const offset = boxes[index].y - boxes[index].origin;
-    const shift = boxes[index].x - boxes[index].corner;
-    badge.style.translate = shift ? shift + 'px' : '';
-    badge.style.marginTop = offset ? offset + 'px' : '';
-    badge.style.setProperty('--room-t', px(room.t));
-    badge.style.setProperty('--room-r', px(room.r));
-    badge.style.setProperty('--room-b', px(room.b));
-    badge.style.setProperty('--room-l', px(room.l));
-  });
-}
 
 // ------------------------------------------------ Drag selection (mouse/touch/pen - one Pointer Events path)
 // Mouse: a drag follows text or draws an area. Touch/pen: the same gesture works only in selection mode
@@ -53544,6 +55437,7 @@ window.addEventListener('resize', dropOutlinePick);
 watchPageListPlacement();
 watchVectorViewport();
 watchReferences();
+watchReaderActivity();
 watchPairPointer();
 watchFrameSize();
 watchReadingScroll();

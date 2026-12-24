@@ -146,14 +146,16 @@ STATUS_OWN = {
 }
 
 
-def search_pdf(pages=PAGES, outline=False, *, references=False):
+def search_pdf(pages=PAGES, outline=False, *, references=False, drawings=None, links=None):
     """A PDF of `pages` (the PAGES shape; a line may carry a fourth item, the text matrix's a b c d - (0, 1, -1, 0) runs it
     upward) that PDF.js reads as text: F1 is the standard Helvetica, F2 an unembedded CID
     font whose ToUnicode map gives each code its character, so Hangul - composed or as jamo - and combining marks come
     back from getTextContent() exactly as written here. With outline True, one top-level outline entry per page, named by the
     page's first line; outline may instead list the top-level entries in their outline order, in any page order, as
     (title, page) - pointing at the top of its page (1-based) - or (title, page, top), top being the destination's top
-    edge in points from the page's bottom (XYZ at x 72), or None for the whole page (Fit)."""
+    edge in points from the page's bottom (XYZ at x 72), or None for the whole page (Fit). drawings holds the operators
+    that draw on a page besides its text, by page number, and links each page's own internal links by page number, as
+    (rectangle, page, x, y) of where they lead."""
     chars = sorted({c for page in pages for line in page for font, text in line[2] if font == "F2" for c in text})
     cid = {c: i + 1 for i, c in enumerate(chars)}
 
@@ -215,6 +217,7 @@ def search_pdf(pages=PAGES, outline=False, *, references=False):
             )
             for line in page
         )
+        body += "\n" + (drawings or {}).get(i + 1, "")
         objs.append(
             (
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R"
@@ -228,6 +231,12 @@ def search_pdf(pages=PAGES, outline=False, *, references=False):
                 b" << /Subtype /Link /Rect [180 716 225 732] /A << /S /URI /URI (https://example.com/) >> >>] >>"
             )
             objs[-1] = objs[-1][:-2] + annotations
+        elif links and links.get(i + 1):
+            annotations = " ".join(
+                "<< /Subtype /Link /Rect [%s] /Dest [%d 0 R /XYZ %d %d null] >>" % (rect, 6 + 2 * at, x, y)
+                for rect, at, x, y in links[i + 1]
+            )
+            objs[-1] = objs[-1][:-2] + (" /Annots [%s] >>" % annotations).encode("ascii")
         objs.append(stream(body.encode("ascii")))
     if entries:
         m = len(entries)
@@ -1026,6 +1035,13 @@ TEXT_GATE = """() => {const doc = VECTOR_PDF.doc, get = doc.getPage.bind(doc), T
     p.getTextContent = (...a) => {T.asked.push(n); if (T.bad.delete(n)) return Promise.reject(new Error('no text'));
       return T.free ? text(...a) : new Promise(go => T.held.set(n, go)).then(() => text(...a));};
     return p;};}"""
+
+
+def gate_text(page):
+    """Hold the text PDF.js is asked for from now on (TEXT_GATE). The reading of the pages for their references
+    (§PDF 참조 미리보기) is let finish first, so that every request held or counted is the test's own."""
+    page.wait_for_function("!!INDEXES.get(VECTOR_PDF.doc)?.links", timeout=20000)
+    page.evaluate(TEXT_GATE)
 
 
 def build_dir(doc):
@@ -2906,7 +2922,7 @@ class SearchFinds(SearchBase):
         state: VECTOR_PDF.pumping (set here as the drawing loop sets it) and the requests PDF.js gets for text (TEXT_GATE).
         The 400ms is a bounded wait for something that must not happen: reading the three pages takes a few ms."""
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         page.evaluate("window.__text.all(); VECTOR_PDF.pumping=true")
         page.click("#search-q")
         page.keyboard.type("tide")
@@ -2923,7 +2939,7 @@ class SearchFinds(SearchBase):
         """A second query asks PDF.js for no page's text again: the text of the build on screen is kept. (The cache
         has no outcome on screen; this counts the requests PDF.js gets, TEXT_GATE.)"""
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         page.evaluate("window.__text.all()")
         self.search(page, "tide")
         self.assertEqual(sorted(page.evaluate("window.__text.asked")), [1, 2, 3])
@@ -2935,7 +2951,7 @@ class SearchFinds(SearchBase):
         """With page 1 read and pages 2 and 3 still to come the count shows its hits and an ellipsis and the screen
         reader has been told nothing; with every page read the count is final and is announced once."""
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         page.click("#search-q")
         page.keyboard.type("tide")
         page.wait_for_function("window.__text.held.has(1)")
@@ -2952,7 +2968,7 @@ class SearchFinds(SearchBase):
         that a page was left out - on screen and to the screen reader - and the next query reads page 2 again and
         counts it."""
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         page.evaluate("window.__text.all(); window.__text.fail(2)")
         self.search(page, "tide", final="document.querySelector('#search-count').textContent.includes('못 읽은 쪽')")
         self.assertEqual(self.count(page), "1/6 · 못 읽은 쪽 1")
@@ -3811,7 +3827,7 @@ class SearchAcrossDocuments(FiveDocsBase):
         """The manuscript's page 1 is still being read when the response letter is opened and searched: the letter's
         own count stands - 1/4 - when the manuscript's late page arrives, and stays."""
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         self.disclose(page)
         page.keyboard.type("tide")
         page.wait_for_function("window.__text.held.has(1)")
@@ -5447,7 +5463,7 @@ class HitInAJump(SearchBase):
         the pages have left page 2 behind. The hit is shown and stays, clear of the bars: the settling took the pages on to page
         14 with the hit off the screen, and a glide stopped by the write ran on and put it under the section strip."""
         page = self.view()
-        page.evaluate(TEXT_GATE)
+        gate_text(page)
         self.disclose(page)
         page.fill("#search-q", "marker2")
         page.wait_for_function("__text.held.size>0")

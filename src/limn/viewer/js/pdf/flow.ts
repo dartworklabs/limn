@@ -1512,6 +1512,7 @@ export {
   runPageSearch,
   searchKey,
   readTextPage,
+  searchPages,
   searchPattern,
   searchFind,
   searchHeight,
