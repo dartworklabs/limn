@@ -538,9 +538,9 @@ class Doc:
     def shows_revisions(self) -> bool:
         """The changes view is available: the Git history of its files - a LaTeX document's manuscript files, compared
         as a latexdiff PDF; a figure document's map, PDF and drawing files, compared by laying the previous build's
-        pages over the current ones; a Markdown or text document's own file, compared as its source diff alone
-        (docs/handbook/viewer.md §변경 보기)."""
-        return self.kind in ("tex", "figure", "markdown", "text")
+        pages over the current ones; a Markdown or text document's own file, compared as its source diff alone; a HWP or
+        Word document's own file, compared paragraph by paragraph (docs/handbook/viewer.md §변경 보기)."""
+        return self.kind in ("tex", "figure", "markdown", "text", "hwp", "word")
 
     @property
     def view_only(self) -> bool:

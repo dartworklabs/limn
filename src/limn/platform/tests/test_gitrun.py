@@ -508,6 +508,7 @@ class CallSites(unittest.TestCase):
         repo, (first, second) = self.repo, self.commits
         doc = SimpleNamespace(
             shows_revisions=True,
+            numbers_paragraphs=False,
             main=repo / "main.tex",
             src=repo,
             registered_main=repo / "main.tex",

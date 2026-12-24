@@ -343,7 +343,7 @@ def _hunk(f: FileChange, i: int, j: int) -> list[str]:
     end = min(
         bl[j + 1].old_lo if j + 1 < len(bl) else len(f.old), bl[j].old_lo + bl[j].old_n + SCOPE_CONTEXT, len(f.old)
     )
-    shift = sum(b.new_n - b.old_n for b in bl[:i])
+    shift = bl[i].new_lo - bl[i].old_lo
     body, oc, nc, pos = [], 0, 0, start
     for b in bl[i : j + 1]:
         for ln in f.old[pos : b.old_lo]:
