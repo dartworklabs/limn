@@ -351,7 +351,7 @@ class ReadingPosition(unittest.TestCase):
             {
                 "log": [["readingAnchor"]],
                 "kept": {"line": 3, "off": 4, "lay": "wide"},
-                "want": {"line": 6, "off": 2, "top": 0},
+                "want": {"line": 6, "off": 2},
             },
         )
 
