@@ -86,6 +86,15 @@ class Server(ThreadingHTTPServer):
         host, self.server_port = self.server_address[:2]
         self.server_name = str(host)
 
+    def get_request(self) -> tuple[socket.socket, object]:
+        """Accept a connection whose answers leave as they are written (TCP_NODELAY).
+
+        An answer is several writes: its headers, then its body in pieces. By default the kernel holds a short write
+        until the client acknowledges the one before, and a client that waits for the rest acknowledges 40 ms late."""
+        connected = super().get_request()
+        connected[0].setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return connected
+
     def server_close(self) -> None:
         """Invalidate this listener's proof key even if closing the socket fails."""
         try:

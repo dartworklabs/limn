@@ -620,6 +620,22 @@ def test_an_answer_being_sent_holds_no_computation_slot(http_app, monkeypatch, h
     assert not run.errors
 
 
+def test_an_answer_on_a_kept_connection_leaves_at_once(http_app):
+    """The body of an answer does not wait for the client's receipt of its headers, which a client with nothing to say
+    sends 40 ms late: every short answer after a connection's first would take that long. The fastest of them counts,
+    so that a busy machine cannot fail this."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    with running_listener(listener) as run, socket.create_connection(listener.server_address[:2], timeout=2) as client:
+        times = []
+        for _ in range(10):
+            asked = time.monotonic()
+            assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
+            times.append(time.monotonic() - asked)
+        assert min(times[1:]) < 0.03
+    assert not run.errors
+
+
 @pytest.mark.parametrize(
     ("stalls", "rate"),
     [(False, 1 << 16), (False, 1 << 40), (True, 1 << 16)],
