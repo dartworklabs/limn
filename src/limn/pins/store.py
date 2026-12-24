@@ -510,7 +510,7 @@ class PinStore(PinReader):
             keep = unexpired(without_live_shadows(entries, pins), days, now)
             md = self.render(pins)
             if self.files.pins_md.exists():
-                old = self.files.pins_md.read_text(encoding="utf-8")
+                old = self.files.pins_md.read_text(encoding="utf-8", errors="replace")
                 stamp = r"(?m)^갱신: \d{4}-\d{2}-\d{2} \d{2}:\d{2}"
                 if re.sub(stamp, "갱신:", old) == re.sub(stamp, "갱신:", md):
                     md = old

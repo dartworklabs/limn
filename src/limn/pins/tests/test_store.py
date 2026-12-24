@@ -338,6 +338,25 @@ class CorruptLineTest(StoreBase):
         self.assertEqual((records(dropped), bad), (rows, []))
 
 
+class MaintainTest(StoreBase):
+    """maintain() brings pins.md, pins.jsonl and the Trash up to date in one pass, whatever state it finds them in."""
+
+    def test_a_pins_md_that_is_not_utf8_is_rendered_again_and_the_pass_goes_on(self):
+        """pins.md is only a rendering, so bytes in it that no text can be read from (the file saved once by an editor
+        in another encoding) are replaced like any stale text; they must not stop the re-sync and the Trash expiry,
+        which run in the same pass."""
+        self.put('{"id": 1}\n')
+        self.store.files.pins_md.write_bytes("갱신: 메모\n".encode("cp949"))
+        self.store.files.dropped.write_text(
+            '{"id": 2, "dropped_at": "2026-01-01 00:00:00", "dropped_by": {"login": "local", "name": "Agent"}}\n'
+        )
+        self.sync_result = True
+        self.store.maintain(30, time.time())
+        self.assertEqual(self.store.files.pins_md.read_text(encoding="utf-8"), "#1\n")
+        self.assertEqual(self.read()[0], [{"id": 1, "synced": True}])
+        self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), "")
+
+
 class LockTest(StoreBase):
     """One re-entrant lock orders every change; nested use under it works and excludes other threads."""
 
