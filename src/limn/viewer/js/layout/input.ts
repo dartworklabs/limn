@@ -637,5 +637,9 @@ function dismissOutcome(distance: number, size: number, speed: number) {
 })();
 
 // ------------------------------------------------ The back gesture closes the top layer (touch)
-watchBackLayer(closeTopLayer, (doc) => frameHost().setHash(doc));
+watchBackLayer(
+  closeTopLayer,
+  (doc) => frameHost().setHash(doc),
+  () => frameHost().addressNamesPin(),
+);
 export { LONGPRESS_MS };

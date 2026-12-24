@@ -614,6 +614,7 @@ class PinListLoading(unittest.TestCase):
                 function drawMeta(){} function releaseAllVectorPages(){} function findAll(){return [];} function reapplyScale(){}
                 function restoreAnchor(){} function openVectorDocument(){} function loadPins(){return Promise.resolve();}
                 function syncSelectionTranslation(){}
+                function badgeFocus(){return null;} function badgeRefocus(){}
                 const meta=n=>({pages:[{}],pages_build:'v'+n,build_seq:n});
                 async function delivered(order){
                   META=meta(4); pending=[];
@@ -650,6 +651,7 @@ class PinListLoading(unittest.TestCase):
                 function releaseAllVectorPages(){} function $$(){return [];}
                 function openVectorDocument(){} function loadPins(){return Promise.resolve();}
                 function syncSelectionTranslation(){}
+                function badgeFocus(){return null;} function badgeRefocus(){}
                 function rebuildSources(){return [];} function sourceOk(){}   // a refresh ends a failed rebuild's error
                 function withDocQuery(u,k){return u+(k||DOC);}
                 function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);requests.push(url);return Promise.resolve({data:{pages:[{id:'new'}],pages_build:'v2'}});}

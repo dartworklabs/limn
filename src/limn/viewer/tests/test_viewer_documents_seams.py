@@ -189,6 +189,7 @@ function isComposingNow(){return false;}
 // the reading page held while the pages are built again (verdict/view-panel.ts)
 var BUILD_READING_PAGE=0; function pageUnderReadingLine(){return 4;}
 function setBuildReadingPage(value){BUILD_READING_PAGE=value; return value;}
+function badgeFocus(){return null;} function badgeRefocus(){}
 function buildDoc(){LOG.push(['build',BUILD_READING_PAGE]);}
 function loadPins(){LOG.push(['loadPins']); return Promise.resolve(true);}
 // the document's entry in the tabs, which names its page count

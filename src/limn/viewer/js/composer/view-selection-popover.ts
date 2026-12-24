@@ -7,7 +7,7 @@
 // [자세히] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
 // (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
-import { KIND_NEW, LAYOUT, REPICK, COMPOSE, SIDE_OPEN } from '../app/state.ts';
+import { DOC, KIND_NEW, LAYOUT, REPICK, COMPOSE, SIDE_OPEN } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { applySide, setSide, showComposerPanel } from '../layout/flow.ts';
 import { saveDraftSoon } from './flow-draft.ts';
@@ -30,6 +30,9 @@ SELECTION_POPOVER_FIELD._mirrorOf = $('#note'); // its @-tags are the note's, wh
 // The box the popover belongs to; null while it is closed. It is the selection's pending box, which stands on the first
 // piece of the chosen range; the range's other pieces are boxes beside it (pdf/input-selection.ts selectionParts).
 let SELECTION_POPOVER_BOX: HTMLElement | null = null;
+// Where that box last stood: the popover's place while a redraw of a Markdown document has taken the box off the page and
+// none of the new drawing's lines are the chosen ones (their text was edited).
+let SELECTION_POPOVER_SPOT: DOMRect | null = null;
 type Rect = { left: number; top: number; right: number; bottom: number };
 /**
  * The part of a selection the popover stands by: the smallest rectangle holding every one of the selection's pieces
@@ -98,6 +101,13 @@ function openSelectionPopover(box: HTMLElement) {
   drawSelectionPopover();
   if (!SELECTION_POPOVER.hidden && LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
 }
+/** A Markdown document was drawn again: an open popover stands by box, the chosen lines' first new element, and stays
+ * where it is when the drawing has none of them (null). */
+function moveSelectionPopover(box: HTMLElement | null) {
+  if (!isSelectionPopoverOpen()) return;
+  if (box) SELECTION_POPOVER_BOX = box;
+  placeSelectionPopover();
+}
 /** Puts the caret back in the note after a press on one of the popover's own buttons; a touch keeps its keyboard as it was. */
 function resumePopoverNote() {
   if (LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
@@ -116,6 +126,7 @@ function holdNote(on: boolean) {
 }
 function closeSelectionPopover() {
   SELECTION_POPOVER_BOX = null;
+  SELECTION_POPOVER_SPOT = null;
   SELECTION_POPOVER.hidden = true;
   holdNote(false);
   if (MENTION.ta === SELECTION_POPOVER_FIELD) mentionClose();
@@ -123,14 +134,20 @@ function closeSelectionPopover() {
 function isSelectionPopoverOpen() {
   return !SELECTION_POPOVER.hidden;
 }
+// Whether a selection whose box is off the page is one in the Markdown document on screen, drawn again since.
+function isDrawnOver(selection: ComposerSelection | null) {
+  return !!SELECTION_POPOVER_SPOT && !!selection && isMarkdownDoc() && selection.doc === DOC;
+}
 // Draws the popover from the selection: the location (or '찾는 중' while the pick runs), the note's placeholder, its
-// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed.
+// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed;
+// a box that a redraw of the same Markdown document took off the page leaves it open where it stood
+// (SELECTION_POPOVER_SPOT).
 function drawSelectionPopover() {
   const selection = COMPOSE.current;
   if (
     !SELECTION_POPOVER_BOX ||
     (!isMarkdownDoc() && COMPOSE.box !== SELECTION_POPOVER_BOX) ||
-    !document.contains(SELECTION_POPOVER_BOX) ||
+    !(SELECTION_POPOVER_BOX.isConnected || isDrawnOver(selection)) ||
     $('#composer').hidden ||
     (!selection && !COMPOSE.picking) ||
     REPICK
@@ -249,8 +266,11 @@ function placeSelectionPopover() {
     area.top = Math.max(area.top, viewport.offsetTop);
     area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
   }
-  const box = anchor.getBoundingClientRect(),
-    parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
+  // an element off the page measures 0,0, which would send the note to the corner
+  const isDrawn = anchor !== SELECTION_POPOVER_BOX || SELECTION_POPOVER_BOX.isConnected;
+  const box = (!isDrawn && SELECTION_POPOVER_SPOT) || anchor.getBoundingClientRect();
+  SELECTION_POPOVER_SPOT = box;
+  const parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
   const gap = SELECTION_POPOVER_GAP;
   const room = area.bottom - area.top - 2 * gap;
@@ -324,6 +344,7 @@ export {
   SELECTION_POPOVER_FIELD,
   closeSelectionPopover,
   drawSelectionPopover,
+  moveSelectionPopover,
   openSelectionPopover,
   wantsSelectionPopover,
   placeSelectionPopover,
