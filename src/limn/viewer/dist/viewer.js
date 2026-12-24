@@ -4134,10 +4134,12 @@ function armGlide(to) {
     setJumpTarget(top);
     IS_GLIDING = true;
     LAST_SCROLL_AT = performance.now();
-  } else if (JUMP_TARGET !== null) {
-    setJumpTarget(null);
+  } else {
+    // This scroll replaces a glide in flight (reduced motion turned on during it), and its guard goes with it - also one
+    // whose target lapsed before it ended, as a slow machine's does (lapseJump).
+    if (JUMP_TARGET !== null) setJumpTarget(null);
     IS_GLIDING = false;
-  } // this scroll replaces a glide in flight (reduced motion turned on during it): its guard goes with it
+  }
   return how;
 }
 function glideTo(top) {
@@ -30658,6 +30660,15 @@ function draggedPlace(selection) {
 // answer (followRange) while two of these are open together, and a request another one's wait cancelled would leave
 // that box on the range it last showed with nothing to say so.
 const SNIPPET_TIMERS = new Map();
+/** A range request that is out: whose it is, the file, build and lines it asks about, and what its answer redraws. */
+// The request each role has out. The panel redraws for many reasons, and a redraw that finds a range unanswered asks
+// for it; while the answer is on its way that would put the same work on the server once more for each redraw, the
+// more often the slower it already is. So the same question is not sent again until its answer has come or failed.
+const SNIPPETS_OUT = new Map();
+/** What a request for an owner's range asks about, on the build whose pages are up. */
+function askedAbout(owner) {
+  return owner.file + ' ' + rangeKey(shownBuild(), owner.lo, owner.hi);
+}
 // Refreshes the text of a range set in the excerpt only while the owner still holds its role (stillOwns). An owner
 // whose box follows the range - the composing selection, a re-place's candidate - also asks for the ladder round those
 // lines and for where each of its rungs prints (?levels=1&boxes=1). An edit card asks for neither: its box is the
@@ -30669,8 +30680,15 @@ function refetchSnip(owner, after) {
     role = rangeRole(owner),
     composing = role !== 'edit';
   clearTimeout(SNIPPET_TIMERS.get(role));
+  const out = SNIPPETS_OUT.get(role);
+  if (out && out.owner === owner && out.about === askedAbout(owner) && stillOwns(owner, role, out.visit)) {
+    out.after = after;
+    return;
+  }
   const wait = setTimeout(async () => {
     const asked = shownBuild(); // the build the pages show as this goes out, which an answer naming none is held under
+    const request = { owner, visit, about: askedAbout(owner), after };
+    SNIPPETS_OUT.set(role, request);
     try {
       const { data } = await api('GET /api/snippet', {
         query: withDocQuery(
@@ -30684,6 +30702,9 @@ function refetchSnip(owner, after) {
           owner.doc,
         ),
         what: '원문 읽기',
+      }).finally(() => {
+        // Taken off before the answer redraws anything, so that a redraw may ask what this answer did not settle.
+        if (SNIPPETS_OUT.get(role) === request) SNIPPETS_OUT.delete(role);
       });
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
         // the manuscript changed since the pick: asked again before the pages move, this would be answered the same
@@ -30693,7 +30714,7 @@ function refetchSnip(owner, after) {
         }
         owner.snippet = data.snippet;
         if (composing) takeRangeBoxes(owner, data, asked, shownBuild());
-        after();
+        request.after();
       }
     } catch (error) {}
   }, 250);

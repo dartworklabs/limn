@@ -583,9 +583,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("shownBuild"),
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
+                extract_js_fn("rangeKey"),
+                extract_js_fn("askedAbout"),
                 extract_js_fn("refetchSnip"),
                 """
-                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map();
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), SNIPPETS_OUT=new Map();
                 let DOC='a',SWITCHSEQ=1; const COMPOSE={current:{doc:'a',file:'a.tex',lo:1,hi:1,snippet:'old'}}; const EDITOR={current:null,saving:false};
                 let fire,finish,renders=0;
                 function clearTimeout(){}function setTimeout(fn){fire=fn;return 1;}
@@ -611,9 +613,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("rangeRole"),
                 extract_js_fn("stillOwns"),
                 extract_js_fn("sameVersion"),
+                extract_js_fn("rangeKey"),
+                extract_js_fn("askedAbout"),
                 extract_js_fn("refetchSnip"),
                 """
-                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map();
+                const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), SNIPPETS_OUT=new Map();
                 let DOC='a',SWITCHSEQ=1;
                 const COMPOSE={current:null};
                 const card={doc:'a',file:'a.tex',lo:2,hi:3,snippet:'old'};
