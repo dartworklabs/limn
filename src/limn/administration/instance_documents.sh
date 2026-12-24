@@ -402,11 +402,23 @@ doc_kind_of() {
     return 1
 }
 
+# in_state_dir <absolute manuscript path> <physical path below it> <state dir> — succeeds when the path is in the state
+# dir: the dir itself stands on the way from the path up to the manuscript, under whatever name the disk opens it by
+# (limn.platform.files.LeftOut, the server's rule). A state dir above the manuscript takes nothing away.
+in_state_dir() {
+    local ms=$1 at=$2 state=$3
+    while [[ "$at" != "$ms" && "$at" != / ]]; do
+        at=$(dirname "$at")
+        [[ ! "$at" -ef "$state" ]] || return 0
+    done
+    return 1
+}
+
 # doc_build_check <absolute manuscript path> <DOCS string> <state dir> <key> <path> — dies unless key names a figure
 # document of DOCS and path, relative to the manuscript, names - its links followed - an executable regular file inside
 # the manuscript, not under a dot-named part and not in the state dir.
 doc_build_check() {
-    local ms=$1 docs=$2 state=$3 key=$4 path=$5 kind f part state_c
+    local ms=$1 docs=$2 state=$3 key=$4 path=$5 kind f part
     kind=$(doc_kind_of "$docs" "$key") || die "build command: no document has the key $key ($(doc_keys "$docs"))"
     [[ "$kind" == figure ]] || die "build command of $key: only a figure document (.limnmap.json) takes a build command"
     [[ -n "$path" ]] || die "build command of $key: the path is empty"
@@ -420,10 +432,9 @@ doc_build_check() {
     if part=$(dot_part "$ms" "$f"); then
         die "build command of $key: the file has a dot-named part ($part) — $DOT_NAMED_WHY, so it cannot run it: $f"
     fi
-    state_c=$(cd "$state" 2> /dev/null && pwd -P) || state_c=$state
-    case "$f" in
-        "$state_c"/*) die "build command of $key: the file is inside the state dir($state_c): $f" ;;
-    esac
+    if in_state_dir "$ms" "$f" "$state"; then
+        die "build command of $key: the file is inside the state dir($state): $f"
+    fi
     [[ -f "$f" && -x "$f" ]] || die "build command of $key: not an executable regular file (missing, a folder, or no execute permission): $f"
 }
 
