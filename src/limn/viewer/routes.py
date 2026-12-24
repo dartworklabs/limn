@@ -1,6 +1,7 @@
 """GET paths and replies for the viewer shell and bundled browser assets."""
 
 import functools
+import hashlib
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,6 +77,13 @@ def _page_policy(page: str) -> str:
     return page_policy(page)
 
 
+def _text_file(body: bytes, media: str, cache: str) -> Reply:
+    """One of the viewer's own text files - a script, a module or a stylesheet: compressed for a browser that takes it,
+    and tagged with its content, so a browser that still holds it gets a 304 instead of the file. The tag is weak: it
+    names the text, which reaches a client packed or plain."""
+    return Reply(200, body, media, cache, etag='W/"%s"' % hashlib.sha256(body).hexdigest()[:16], compress=True)
+
+
 def _read(path: Path) -> bytes | None:
     """Read a served file or return None when it is unavailable."""
     try:
@@ -85,14 +93,19 @@ def _read(path: Path) -> bytes | None:
 
 
 def _vendor(app: ViewerShellApp, library: VendorLibrary, path: str, name: str) -> Reply:
-    """The bundled file `name` of library as its bytes, media type and cache (VENDOR); a 404 not_found for any name the
-    validator refuses - a subpath, traversal, an encoded character, a suffix the library does not serve - or a file
-    that cannot be read."""
+    """The bundled file `name` of library as its bytes, media type and cache (VENDOR), a text file as _text_file sends
+    it and a font, which is packed already, as it is; a 404 not_found for any name the validator refuses - a subpath,
+    traversal, an encoded character, a suffix the library does not serve - or a file that cannot be read."""
     served = VENDOR[library]
     vf = app.vendor_file(library, name, served.media.keys())
     data = None if vf is None else _read(vf)
     if vf is not None and data is not None:
-        return Reply(200, data, served.media[vf.suffix], served.cache)
+        media = served.media[vf.suffix]
+        return (
+            _text_file(data, media, served.cache)
+            if media.startswith("text/")
+            else Reply(200, data, media, served.cache)
+        )
     raise HTTPError(404, "없는 vendor 파일입니다: %s" % app.hdr_text(path)[:100], reason="not_found")
 
 
@@ -100,9 +113,9 @@ def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
     """Serve the viewer shell, its script, icons, version, service worker, Markdown parse worker, or a bundled PDF.js,
     markdown-it, Mermaid, KaTeX or Pretendard file (_vendor); None for a path that is not one of them.
 
-    GET /viewer.js answers the page's script (assemble.viewer_script), revalidated on every load like the page it came in
-    before; the page names it with its content key (?v=), so a page kept for offline reading finds the script it was
-    served with.
+    GET /viewer.js answers the page's script (assemble.viewer_script), revalidated on every load: a browser that holds
+    this very script is told so (_text_file) and does not download it again. The page names it with its content key
+    (?v=), so a page kept for offline reading finds the script it was served with.
 
     An ICON_ROUTES path answers the run's vendored icon file unchanged, publicly cacheable for a day. The page's links
     carry a content key (?v=), so a new drawing gets a new URL there; only those linked URLs are busted - the bare
@@ -111,7 +124,7 @@ def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
     path = request.path
     if path == "/":
         page = app.viewer().page
-        return Reply(200, page.encode(), "text/html; charset=utf-8", csp=_page_policy(page))
+        return Reply(200, page.encode(), "text/html; charset=utf-8", csp=_page_policy(page), compress=True)
     if path in ICON_ROUTES:
         icon = app.viewer().icons.get(path)
         if icon is None:
@@ -120,17 +133,17 @@ def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
     if path == "/api/version":
         return json_reply({"name": app.APP_NAME, "version": app.app_version()})
     if path == "/sw.js":
-        return Reply(200, app.viewer().service_worker.encode(), "text/javascript; charset=utf-8", "no-cache")
+        return _text_file(app.viewer().service_worker.encode(), "text/javascript; charset=utf-8", "no-cache")
     if path == "/viewer.js":
         script = app.viewer().script
         if not script:
             raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
-        return Reply(200, script.encode(), "text/javascript; charset=utf-8", "no-cache")
+        return _text_file(script.encode(), "text/javascript; charset=utf-8", "no-cache")
     if path == "/md-parse.mjs":
         worker = app.viewer().md_worker
         if not worker:
             raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
-        return Reply(200, worker.encode(), "text/javascript; charset=utf-8", "no-cache")
+        return _text_file(worker.encode(), "text/javascript; charset=utf-8", "no-cache")
     if path == MERMAID_WORKER:
         return _vendor(app, "mermaid", path, "worker.mjs")
     if path.startswith("/vendor/pdfjs/"):

@@ -355,7 +355,11 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | `GET` | `/favicon.ico` | 탭 파비콘 `.ico`(`image/x-icon`). 먹 둥근 사각형 위 i의 16·32px 픽셀 그림 두 장이 들어 있다. 밝은 탭과 어두운 탭에 같은 그림이다. `Cache-Control: public, max-age=86400`. 뷰어의 링크는 `?v=<내용 키>` 를 붙여 그림이 바뀌면 캐시를 가른다. 브라우저가 링크 없이 스스로 묻는 `/favicon.ico` 는 쿼리가 없어 하루까지 캐시에 남을 수 있다. 0.3.5까지 `/favicon.ico` 는 빈 본문 `204` 였다 |
 | `GET` | `/favicon-16.png`, `/favicon-32.png`, `/apple-touch-icon.png` | 탭 파비콘 PNG(16·32px, 먹 픽셀 그림)와 홈 화면 아이콘(180×180 뼈종이 네모, iOS가 모서리를 깎는다). `-16` 경로는 0.3.6+다. 모두 패키지에 든 브랜드 파일(`src/limn/viewer/brand/`)을 바이트 그대로 준다([viewer.md](viewer.md) §마크와 파비콘). 인스턴스의 `--accent` 와 무관하다. `image/png`, `Cache-Control: public, max-age=86400`. 뷰어는 `?v=<내용 키>` 를 붙여 그림이 바뀌면 캐시를 가른다. 쿼리 없는 주소(iOS가 스스로 묻는 `/apple-touch-icon.png` 등)는 하루까지 캐시에 남을 수 있다. 쿼리는 그 밖의 뜻이 없다. 아이콘 경로 목록에 없는 이름(`/favicon-64.png` 등)은 아이콘이 아니다. Host·Origin·신원 검사는 이 행과 위아래 행 모두 다른 `GET` 과 같다 |
 
-쪽 이미지와 PDF(`/pages/…`, `/pdf`)의 `200` 응답에는 `ETag` 가 붙는다. 값은 따옴표 안의 쪽 디렉토리 이름과 파일의 mtime_ns·크기다. 그래서 두 빌드의 같은 바이트도 태그가 다르다. 요청의 `If-None-Match` 가 그 값을 담으면(`*`, 쉼표 목록, `W/` 접두사 포함) 본문 없는 `304` 에 같은 `ETag`·`Cache-Control` 을 준다. 다른 경로의 캐시 헤더는 바뀌지 않는다.
+쪽 이미지와 PDF(`/pages/…`, `/pdf`)의 `200` 응답에는 `ETag` 가 붙는다. 값은 따옴표 안의 쪽 디렉토리 이름과 파일의 mtime_ns·크기다. 그래서 두 빌드의 같은 바이트도 태그가 다르다. 요청의 `If-None-Match` 가 그 값을 담으면(`*`, 쉼표 목록, `W/` 접두사 포함) 본문 없는 `304` 에 같은 `ETag`·`Cache-Control` 을 준다.
+
+뷰어가 싣는 글 파일(`/viewer.js`·`/md-parse.mjs`·`/sw.js` 와 `/vendor/` 의 `.mjs`·`.css`)의 `200` 에도 `ETag` 가 붙는다. 값은 내용의 SHA-256 앞 16자리인 약한 태그(`W/"…"`)이고, `If-None-Match` 를 읽는 규칙은 위와 같다. 그래서 `no-cache` 인 스크립트도 바뀌지 않았으면 다시 내려받지 않는다.
+
+이 파일들과 `/` 는 요청의 `Accept-Encoding` 이 gzip을 받으면 `Content-Encoding: gzip` 으로 줄여 보낸다. 휴대폰의 느린 망에서 첫 화면이 이 파일들을 기다리기 때문이다. 헤더가 없거나 gzip을 거절하면(`gzip;q=0`) 그대로 보내고, 푼 내용은 어느 쪽이든 같다. 두 경우와 `304` 모두 `Vary: Accept-Encoding` 이 붙는다. 줄인 바이트는 실행마다 파일별로 한 번 만들어 둔다. 그림·글꼴·PDF는 이미 줄어 있어 그대로 보낸다. `/api/*` 와 `/pins.md`, 오류 응답은 줄이지 않는다. 사람의 글과 요청이 보낸 값이 한 본문에 들어가므로, 줄인 길이가 둘의 닮은 정도를 밖에 드러낼 수 있다.
 
 ### 빌드
 
