@@ -111,11 +111,8 @@ MAIN_TRACKING = "--format=%(HEAD) %(upstream:remotename) %(upstream:remoteref)"
 def tracks_main(rc: int | None, out: str) -> bool:
     """True when the checkout is on branch main and its upstream is some remote's main, from `git for-each-ref
     MAIN_TRACKING refs/heads/main`; the watch fast-forwards nothing else."""
-    match out.split():
-        case ["*", remote, "refs/heads/main"]:
-            return rc == 0 and remote != "."
-        case _:
-            return False
+    fields = out.split()
+    return rc == 0 and fields[:1] == ["*"] and fields[1:2] != ["."] and fields[2:] == ["refs/heads/main"]
 
 
 def is_dirty(porcelain: str) -> bool:
@@ -163,7 +160,11 @@ def sync_state(outcome: PullOutcome) -> SyncState:
 def concerns_builds(outcome: PullOutcome) -> bool:
     """Whether a build may take the watch's pull for its own. Not when the watch left the checkout alone for not being
     on main: a build pulls whatever branch is checked out."""
-    return not (isinstance(outcome, PullSkipped) and outcome.reason == "not_main")
+    match outcome:
+        case PullSkipped(reason="not_main"):
+            return False
+        case Pulled() | UpToDate() | PullSkipped() | PullFailed():
+            return True
 
 
 def after_pull(outcome: PullOutcome, checked_at: str) -> Json:
