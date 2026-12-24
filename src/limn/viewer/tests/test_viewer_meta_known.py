@@ -6,6 +6,8 @@ that needs the document, where they used to throw a TypeError, and leave the pag
 - ``EarlyReaders`` runs knownMeta and those readers under node, pulled from the served page, with META null and set.
 - ``SlowFirstMeta`` drives the real viewer while its first /api/meta is held: the controls a person can reach then
   throw nothing, and once the answer arrives the page is what a page whose answer came at once shows.
+- ``LostFirstMeta`` answers it with nothing, or with an error: the page asks again by itself, and at once when the
+  reader or the network says so, and does not ask again what the server refused.
 
 Run: LIMN_TEST_REQUIRE_BROWSER=1 uv run pytest -q src/limn/viewer/tests/test_viewer_meta_known.py
 """
@@ -16,8 +18,9 @@ import time
 import unittest
 from urllib.parse import parse_qs, urlparse
 
-from helpers import extract_js_fn, run_node
-from helpers_browser import BrowserBase, booted, settle, watch_idle
+import helpers_figure
+from helpers import extract_js_fn, ps, run_node
+from helpers_browser import BrowserBase, booted, clock_still, settle, until, watch_idle
 
 
 @unittest.skipUnless(shutil.which("node"), "node not available")
@@ -235,20 +238,8 @@ MID = {"viewport": {"width": 1000, "height": 800}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
 
 
-class SlowFirstMeta(BrowserBase):
-    """The first /api/meta answer is held while a person uses the page; the light poll and every other request are
-    answered. Nothing the person can reach throws; once the answer arrives a page only zoomed ends as a page whose answer
-    came at once (the boot sets the scale), and one whose frame was changed keeps that frame."""
-
-    HOLDING = False
-
-    def route(self, route):
-        """Hold the full meta reads while HOLDING; answer the rest (BrowserBase.route)."""
-        address = urlparse(route.request.url)
-        if self.HOLDING and address.path == "/api/meta" and "light" not in parse_qs(address.query):
-            self.held.append(route)
-            return None
-        return super().route(route)
+class FirstMetaPages(BrowserBase):
+    """Pages opened without waiting for their boot, and what they show once it is done."""
 
     def page_on(self, device):
         """A new page on device with the coach marks seen, its page errors collected in self.errors."""
@@ -269,6 +260,29 @@ class SlowFirstMeta(BrowserBase):
         page.wait_for_function(booted(0), timeout=20000)
         settle(page)
         return page.evaluate(END_STATE)
+
+    def end_at_once(self, device):
+        """The end state of a page on device whose first meta came at once and that nobody touched."""
+        self.errors = []
+        page = self.page_on(device)
+        page.goto("http://viewer.test/?lang=ko", wait_until="load")
+        return self.booted_end(page)
+
+
+class SlowFirstMeta(FirstMetaPages):
+    """The first /api/meta answer is held while a person uses the page; the light poll and every other request are
+    answered. Nothing the person can reach throws; once the answer arrives a page only zoomed ends as a page whose answer
+    came at once (the boot sets the scale), and one whose frame was changed keeps that frame."""
+
+    HOLDING = False
+
+    def route(self, route):
+        """Hold the full meta reads while HOLDING; answer the rest (BrowserBase.route)."""
+        address = urlparse(route.request.url)
+        if self.HOLDING and address.path == "/api/meta" and "light" not in parse_qs(address.query):
+            self.held.append(route)
+            return None
+        return super().route(route)
 
     def run_steps(self, page, steps):
         """Run steps (ZOOM_STEPS, FRAME_STEPS) on page; a control that does not show on this device is skipped."""
@@ -303,13 +317,6 @@ class SlowFirstMeta(BrowserBase):
         self.assertIsNone(page.evaluate("META"), "nothing set the meta while it was held")
         self.HOLDING = False
         self.forward(self.held.pop())
-        return self.booted_end(page)
-
-    def end_at_once(self, device):
-        """The end state of a page on device whose first meta came at once and that nobody touched."""
-        self.errors, self.held, self.HOLDING = [], [], False
-        page = self.page_on(device)
-        page.goto("http://viewer.test/?lang=ko", wait_until="load")
         return self.booted_end(page)
 
     def check_zoom(self, device):
@@ -355,3 +362,86 @@ class SlowFirstMeta(BrowserBase):
     def test_a_phones_frame_changed_before_its_first_meta_throws_nothing_and_is_kept(self):
         """A touch phone: the sheet's toggle and its key."""
         self.check_frame(PHONE)
+
+
+class LostFirstMeta(FirstMetaPages):
+    """The first /api/meta gets no answer - the server restarts, the connection is too slow or gone. The page stayed as
+    it was, 'PDF 목차를 읽는 중입니다' and all, until it was reloaded: nothing asked again and nothing offered to."""
+
+    LOSE = None
+
+    def route(self, route):
+        """Give each full meta read to LOSE while it is set, counted in self.asked; answer the rest."""
+        address = urlparse(route.request.url)
+        if self.LOSE and address.path == "/api/meta" and "light" not in parse_qs(address.query):
+            self.asked += 1
+            return self.LOSE(route)
+        return super().route(route)
+
+    def lost_page(self, lose, clock=False):
+        """A page whose first meta read lose() has dealt with, and which has said so on its status line; with clock, its
+        time stands still from there (clock_still)."""
+        self.errors, self.asked, self.LOSE = [], 0, lose
+        page = self.page_on(DESK)
+        if clock:
+            page.clock.install()
+        page.goto("http://viewer.test/?lang=ko", wait_until="load")
+        until(page, "[...NOTICES.values()].some(n=>n.title.startsWith('화면 정보 읽기 실패'))", timeout=20)
+        if clock:
+            clock_still(page)
+        self.assertIsNone(page.evaluate("META"))
+        return page
+
+    def test_a_first_meta_without_an_answer_is_asked_for_again_by_itself(self):
+        """The server answers from the second read on. Nothing pressed: the page ends as one whose first read was
+        answered, and no longer says that the read failed."""
+        page = self.lost_page(lambda route: route.abort())
+        self.LOSE = None
+        end = self.booted_end(page)
+        self.assertEqual(page.evaluate("[...NOTICES.values()].map(n=>n.title)"), [])
+        self.assertEqual(self.errors, [])
+        self.assertEqual(end, self.end_at_once(DESK))
+
+    def test_it_is_asked_for_at_once_when_the_reader_or_the_browser_says_so(self):
+        """[다시 시도] on the message, the browser's word that the network is back, and a return to the tab each ask
+        without waiting: the page's clock stands still, so no timer of its own does."""
+        asks = {
+            "press": lambda page: page.click('#status [data-act="notice-act"]'),
+            "online": lambda page: page.evaluate("()=>{window.dispatchEvent(new Event('online'));}"),
+            "return": lambda page: page.evaluate("()=>{document.dispatchEvent(new Event('visibilitychange'));}"),
+        }
+        for name, ask in asks.items():
+            with self.subTest(name):
+                page = self.lost_page(lambda route: route.abort(), clock=True)
+                self.assertEqual(self.asked, 1)
+                self.LOSE = None
+                ask(page)
+                until(page, "META!==null")
+                self.assertEqual(self.errors, [])
+
+    def test_a_document_opened_while_the_first_is_waited_for_stays(self):
+        """The reader opens the figures before the first document's meta is asked for again: the viewer starts with the
+        figures, its polls too, and says no more that a read failed."""
+        helpers_figure.viewer_docs(ps.APP, ps.APP.C.src)
+        page = self.lost_page(lambda route: route.abort())
+        self.LOSE = None
+        page.evaluate("()=>{void switchDoc('fig');}")
+        until(page, "META!==null")
+        page.wait_for_function(booted(0), timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate("[DOC, META.doc]"), ["fig", "fig"])
+        self.assertEqual(page.evaluate("[...NOTICES.values()].map(n=>n.title)"), [])
+        self.assertEqual(self.errors, [])
+
+    def test_a_refusal_is_final_and_a_gateway_without_its_server_is_not(self):
+        """A 403 is the server's answer: asked once, however long the page stays. A 502 is a proxy's word that the
+        server behind it is away, as while it restarts: asked again."""
+        for status, again in ((403, False), (502, True)):
+            with self.subTest(status):
+                page = self.lost_page(lambda route, status=status: route.fulfill(status=status, body="no"), clock=True)
+                for _ in range(3):
+                    page.clock.run_for(5000)
+                    page.wait_for_timeout(200)  # the answer's way back, by the test's own time
+                self.assertEqual(self.asked > 1, again, "asked %d times" % self.asked)
+                self.assertIsNone(page.evaluate("META"))
+                self.assertEqual(self.errors, [])

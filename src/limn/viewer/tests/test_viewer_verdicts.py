@@ -12622,6 +12622,7 @@ class ChipFontWait(VerdictBase):
         page = self.on("fig")
         page.evaluate("setScale(POINT_PX*2,false); ZOOMED=true")
         settle(page)
+        page.evaluate("()=>{armNotice=()=>{};}")  # the chip's 6 s: a busy machine spends them before the save's end
         self.press_page(page, 2, "보류")
         self.assertEqual(page.evaluate(CHIP_AT), [True, False, False])
         w = page.evaluate(
