@@ -788,8 +788,9 @@ class PairService:
         """pairs.json as read_links reads it now, its last parse reused while an lstat of the file gives the same
         device, inode, size, modification time (ns), mode and change time (ns): a poll then costs a stat, not a read.
         The pin store replaces the file whole (a new inode), so a write is never missed; a change of mode alone moves
-        the mode and the change time, so a file that can no longer be opened is read again at once. A file that cannot be stat'ed is read each time (missing, unreadable), and so is one that
-        could not be opened: a change of mode alone keeps all four, so a failed read is never kept."""
+        the mode and the change time, so a file that can no longer be opened is read again at once. A file that cannot
+        be stat'ed is read each time, and so is one that was there and could not be opened: a failed read is never
+        kept."""
         path = self._links_file()
         try:
             st = os.lstat(path)
