@@ -386,33 +386,39 @@ function offPut(rec: QueuedPin) {
 }
 /** Take a record back out of the queue unless its write was tried: its pin is then on the server or may be. Looked up
  * and dropped in one transaction, so it is never dropped while its write goes out. Answers 'taken'; 'sent' when its
- * write was tried; or 'gone' when the queue does not hold it and this visit did not send it: it was discarded or taken
- * back in the list, or another tab of this browser dealt with it. */
-async function offTakeBack(id: number): Promise<'taken' | 'sent' | 'gone'> {
-  let found: 'taken' | 'sent' | 'gone' = OFF.sent.has(id) ? 'sent' : 'gone';
-  await offQueue('readwrite', (store) => {
+ * write was tried; 'gone' when the queue does not hold it and this visit did not send it: it was discarded or taken
+ * back in the list, or another tab of this browser dealt with it; or 'refused' when the browser did not let the queue
+ * be read or changed, which leaves the record in it. */
+async function offTakeBack(id: number): Promise<'taken' | 'sent' | 'gone' | 'refused'> {
+  const answer: { found: 'taken' | 'sent' | 'gone' | 'refused' } = { found: OFF.sent.has(id) ? 'sent' : 'refused' };
+  const done = await offQueue('readwrite', (store) => {
     const request = store.openCursor(id);
     request.addEventListener('success', () => {
+      if (!request.result && answer.found === 'refused') answer.found = 'gone';
       const record: unknown = request.result?.value;
       if (!request.result || !isRecord(record)) return;
       if (record.sent) {
-        found = 'sent';
+        answer.found = 'sent';
         return;
       }
-      found = 'taken';
+      answer.found = 'taken';
       request.result.delete();
     });
     return request;
   });
-  return found;
+  // A drop whose transaction did not commit is rolled back (offIn): the record is still in the queue.
+  return answer.found === 'taken' && done === null ? 'refused' : answer.found;
 }
-// Drops a record from the queue.
-function offDel(id: number) {
-  return offQueue('readwrite', (store) => store.delete(id));
+/** Drop a record from the queue. Answers whether it is out of it: false when the browser refused the write. */
+function offDel(id: number): Promise<boolean> {
+  return offQueue('readwrite', (store) => store.delete(id)).then((done) => done !== null);
 }
-// Reads the queue and lets the status line say how many wait and how many of those lost their place.
+/** Read the queue and let the status line say how many wait and how many of those lost their place. A queue that
+ * cannot be read says nothing about what waits: the count and the rows stay as they were read last. */
 async function offlineSync() {
-  const all = await offAll();
+  const records = await offRecords();
+  if (!records) return;
+  const all = records.filter(isQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -1622,9 +1628,11 @@ async function offlineQueueSave(
         await offlineSync();
         if (found !== 'taken')
           lineNote(
-            found === 'sent'
-              ? '이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요'
-              : '쌓인 핀 목록에 이미 없어 되돌리지 못했습니다',
+            {
+              sent: '이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요',
+              gone: '쌓인 핀 목록에 이미 없어 되돌리지 못했습니다',
+              refused: '되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다',
+            }[found],
             NOTICE_KIND.WARN,
             null,
             { life: NOTICE_LIFE.CLICK },

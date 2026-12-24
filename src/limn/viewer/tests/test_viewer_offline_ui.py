@@ -527,6 +527,40 @@ class QueuedPinsScreen(BrowserBase):
         self.assertNotIn("이미 보낸 핀", said)
         self.assertIn("쌓인 핀 목록에 이미 없어 되돌리지 못했습니다", said)
 
+    # Every operation on the queue fails from here on, as a phone's browser that lost its storage process while the tab
+    # was in the background refuses them, until the page is reloaded.
+    REFUSE = """OFF.db.transaction=()=>{throw new DOMException('Connection to Indexed Database server lost','UnknownError')}"""
+
+    def test_the_undo_of_a_kept_pin_the_store_refuses_does_not_say_the_pin_is_gone(self):
+        """[되돌리기] is pressed when the browser refuses the queue. The pin is still kept and goes out later, so the line
+        says that it could not be taken back and why, not that the list no longer holds it, and the list still shows it."""
+        page = self.view(clock=clock_now(), **DESKTOP)
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()")
+        clock_still(page)
+        self.assertTrue(self.keep(page, "남은 핀"))
+        page.evaluate("()=>{%s}" % self.REFUSE)
+        page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
+        until(page, "!LINE.some(n=>n.undo)")
+        said = page.evaluate("LINE.map(n=>[n.title,n.desc])")
+        self.assertIn(["되돌리지 못했습니다", "이 브라우저가 오프라인 보관을 막고 있습니다"], said)
+        self.assertFalse([title for title, _ in said if "이미 없어" in title])
+        self.assertEqual((page.evaluate("OFF.n"), page.locator("#queue-rows .qrow").count()), (1, 1))
+
+    def test_a_record_the_store_refuses_to_drop_is_not_said_to_be_dropped(self):
+        """[버리기] and [다시 찍기] when the browser refuses the queue: the record is still there and will be sent. Neither
+        stands an undo for a drop that did not happen, and the note is not also put in the composer, where it would make
+        a second pin."""
+        page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "못 버린 핀"}])
+        page.evaluate("()=>{%s}" % self.REFUSE)
+        for act, title in (("drop", "버리지 못했습니다"), ("redo", "다시 찍지 못했습니다")):
+            page.click("#queue-rows [data-q=%s]" % act)
+            until(page, "LINE.some(n=>n.title==='%s'&&n.desc.includes('보관을 막고 있습니다'))" % title)
+            self.assertEqual(page.locator("#queue-rows>[data-undo]").count(), 0)
+            self.assertEqual(page.locator("#queue-rows .qrow").count(), 1)
+            self.assertEqual(page.input_value("#note"), "")
+            page.evaluate("LINE.slice().forEach(n=>noticeClose(n.n))")
+
     def test_a_record_put_back_after_the_connection_returned_is_sent(self):
         """A kept pin is discarded while cut off, and its row's [되돌리기] is pressed once the connection is back. The
         send that the reconnection started found an empty queue, so the undo itself sends the pin. The page's clock stands

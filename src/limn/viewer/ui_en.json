@@ -1935,6 +1935,8 @@
  "자리를 다시 끌어 고르세요": "Drag to choose its place again",
  "메모가 이미 바뀌어 되돌리지 않았습니다": "The note has changed since, so it was not taken back",
  "되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다": "Could not undo — this browser is blocking offline storage",
+ "버리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다": "Not discarded — this browser is blocking offline storage",
+ "다시 찍지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다": "Could not pin again — this browser is blocking offline storage",
  "이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요": "Could not undo — the pin was already sent. Discard or delete it in the list",
  "쌓인 핀 목록에 이미 없어 되돌리지 못했습니다": "Could not undo — the pin is no longer among the kept pins",
  "다른 문서로 옮겨 되돌리지 않았습니다 — 그 문서에서 메모를 지우세요": "Not taken back: you are on another document now — clear the note on that document",

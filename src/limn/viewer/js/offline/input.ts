@@ -39,12 +39,16 @@ function offUiGo(rec: QueuedPin) {
     mark.classList.add('flash');
   }
 }
-// [버리기]: the record goes now and is never sent. Its undo row stands in its place (offUiUndoRow) and puts the record
+// [버리기]: the record goes now and is never sent - unless the browser refuses the queue: then it stays, and the line
+// says so. Its undo row stands in its place (offUiUndoRow) and puts the record
 // back as it was - its key is its id, so it takes its place in the order again.
 async function offUiDrop(rec: QueuedPin, button: HTMLElement) {
   if (offUiBusy()) return;
   const had = document.activeElement === button;
-  await offDel(rec.id);
+  if (!(await offDel(rec.id))) {
+    offUiRefused('버리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
+    return;
+  }
   offUiUndoStart(rec, false, '');
   await offlineSync();
   announce(translate('쌓인 핀을 버렸습니다'));
@@ -53,7 +57,8 @@ async function offUiDrop(rec: QueuedPin, button: HTMLElement) {
 // [다시 찍기]: the record leaves the queue and its note, @-tags, kind and assignee go into the composer, where they
 // wait for the next drag (or join the selection already open). A note already being written is not overwritten: the
 // person saves or discards it first. Another document's record switches to that document first - its draft is that
-// document's. A record that may already be a pin on the server (sent, no answer) is not taken back.
+// document's. A record that may already be a pin on the server (sent, no answer) is not taken back, and one
+// the browser does not let go stays in the queue alone: its note in the composer too would make a second pin.
 async function offUiRedo(rec: QueuedPin, button: HTMLElement) {
   if (offUiBusy()) return;
   const docName = rec.doc || DEFAULT_DOC,
@@ -88,7 +93,10 @@ async function offUiRedo(rec: QueuedPin, button: HTMLElement) {
     });
     return;
   }
-  await offDel(rec.id);
+  if (!(await offDel(rec.id))) {
+    offUiRefused('다시 찍지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
+    return;
+  }
   note.value = text;
   note._mentions = (rec.mentions || []).length ? new Set(rec.mentions) : null;
   setKind(rec.kind_req === REQUEST_KIND.QUESTION ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX);
@@ -107,6 +115,10 @@ async function offUiRedo(rec: QueuedPin, button: HTMLElement) {
   // The page it was on, beside the panel.
   if (LAYOUT === LAYOUT_MODE.WIDE && typeof rec.page === 'number' && Number.isInteger(rec.page) && !isMarkdownDoc())
     arrivePage(rec.page);
+}
+/** Say that the browser refused a change of the queue: the record is still in it and goes out with the next send. */
+function offUiRefused(text: string) {
+  lineNote(text, NOTICE_KIND.ERR, null, {});
 }
 // While the queue is being sent a record may be on its way: it is neither dropped nor taken back until that is over.
 function offUiBusy() {
@@ -199,7 +211,7 @@ async function offUiUndo(id: number) {
   OFFUI.undos.delete(id);
   await offlineSync();
   if (!ok) {
-    lineNote('되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다', NOTICE_KIND.ERR, null, {});
+    offUiRefused('되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
     return;
   }
   if (isInRow) {

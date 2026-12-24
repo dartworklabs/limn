@@ -43951,33 +43951,39 @@ function offPut(rec) {
 }
 /** Take a record back out of the queue unless its write was tried: its pin is then on the server or may be. Looked up
  * and dropped in one transaction, so it is never dropped while its write goes out. Answers 'taken'; 'sent' when its
- * write was tried; or 'gone' when the queue does not hold it and this visit did not send it: it was discarded or taken
- * back in the list, or another tab of this browser dealt with it. */
+ * write was tried; 'gone' when the queue does not hold it and this visit did not send it: it was discarded or taken
+ * back in the list, or another tab of this browser dealt with it; or 'refused' when the browser did not let the queue
+ * be read or changed, which leaves the record in it. */
 async function offTakeBack(id) {
-  let found = OFF.sent.has(id) ? 'sent' : 'gone';
-  await offQueue('readwrite', (store) => {
+  const answer = { found: OFF.sent.has(id) ? 'sent' : 'refused' };
+  const done = await offQueue('readwrite', (store) => {
     const request = store.openCursor(id);
     request.addEventListener('success', () => {
+      if (!request.result && answer.found === 'refused') answer.found = 'gone';
       const record = request.result?.value;
       if (!request.result || !isRecord(record)) return;
       if (record.sent) {
-        found = 'sent';
+        answer.found = 'sent';
         return;
       }
-      found = 'taken';
+      answer.found = 'taken';
       request.result.delete();
     });
     return request;
   });
-  return found;
+  // A drop whose transaction did not commit is rolled back (offIn): the record is still in the queue.
+  return answer.found === 'taken' && done === null ? 'refused' : answer.found;
 }
-// Drops a record from the queue.
+/** Drop a record from the queue. Answers whether it is out of it: false when the browser refused the write. */
 function offDel(id) {
-  return offQueue('readwrite', (store) => store.delete(id));
+  return offQueue('readwrite', (store) => store.delete(id)).then((done) => done !== null);
 }
-// Reads the queue and lets the status line say how many wait and how many of those lost their place.
+/** Read the queue and let the status line say how many wait and how many of those lost their place. A queue that
+ * cannot be read says nothing about what waits: the count and the rows stay as they were read last. */
 async function offlineSync() {
-  const all = await offAll();
+  const records = await offRecords();
+  if (!records) return;
+  const all = records.filter(isQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -45140,9 +45146,11 @@ async function offlineQueueSave(
         await offlineSync();
         if (found !== 'taken')
           lineNote(
-            found === 'sent'
-              ? '이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요'
-              : '쌓인 핀 목록에 이미 없어 되돌리지 못했습니다',
+            {
+              sent: '이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요',
+              gone: '쌓인 핀 목록에 이미 없어 되돌리지 못했습니다',
+              refused: '되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다',
+            }[found],
             NOTICE_KIND.WARN,
             null,
             { life: NOTICE_LIFE.CLICK },
@@ -45624,12 +45632,16 @@ function offUiGo(rec) {
     mark.classList.add('flash');
   }
 }
-// [버리기]: the record goes now and is never sent. Its undo row stands in its place (offUiUndoRow) and puts the record
+// [버리기]: the record goes now and is never sent - unless the browser refuses the queue: then it stays, and the line
+// says so. Its undo row stands in its place (offUiUndoRow) and puts the record
 // back as it was - its key is its id, so it takes its place in the order again.
 async function offUiDrop(rec, button) {
   if (offUiBusy()) return;
   const had = document.activeElement === button;
-  await offDel(rec.id);
+  if (!(await offDel(rec.id))) {
+    offUiRefused('버리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
+    return;
+  }
   offUiUndoStart(rec, false, '');
   await offlineSync();
   announce(translate('쌓인 핀을 버렸습니다'));
@@ -45638,7 +45650,8 @@ async function offUiDrop(rec, button) {
 // [다시 찍기]: the record leaves the queue and its note, @-tags, kind and assignee go into the composer, where they
 // wait for the next drag (or join the selection already open). A note already being written is not overwritten: the
 // person saves or discards it first. Another document's record switches to that document first - its draft is that
-// document's. A record that may already be a pin on the server (sent, no answer) is not taken back.
+// document's. A record that may already be a pin on the server (sent, no answer) is not taken back, and one
+// the browser does not let go stays in the queue alone: its note in the composer too would make a second pin.
 async function offUiRedo(rec, button) {
   if (offUiBusy()) return;
   const docName = rec.doc || DEFAULT_DOC,
@@ -45673,7 +45686,10 @@ async function offUiRedo(rec, button) {
     });
     return;
   }
-  await offDel(rec.id);
+  if (!(await offDel(rec.id))) {
+    offUiRefused('다시 찍지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
+    return;
+  }
   note.value = text;
   note._mentions = (rec.mentions || []).length ? new Set(rec.mentions) : null;
   setKind(rec.kind_req === REQUEST_KIND.QUESTION ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX);
@@ -45692,6 +45708,10 @@ async function offUiRedo(rec, button) {
   // The page it was on, beside the panel.
   if (LAYOUT === LAYOUT_MODE.WIDE && typeof rec.page === 'number' && Number.isInteger(rec.page) && !isMarkdownDoc())
     arrivePage(rec.page);
+}
+/** Say that the browser refused a change of the queue: the record is still in it and goes out with the next send. */
+function offUiRefused(text) {
+  lineNote(text, NOTICE_KIND.ERR, null, {});
 }
 // While the queue is being sent a record may be on its way: it is neither dropped nor taken back until that is over.
 function offUiBusy() {
@@ -45784,7 +45804,7 @@ async function offUiUndo(id) {
   OFFUI.undos.delete(id);
   await offlineSync();
   if (!ok) {
-    lineNote('되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다', NOTICE_KIND.ERR, null, {});
+    offUiRefused('되돌리지 못했습니다 — 이 브라우저가 오프라인 보관을 막고 있습니다');
     return;
   }
   if (isInRow) {
