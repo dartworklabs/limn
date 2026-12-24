@@ -90,6 +90,18 @@ function searchToPage() {
   pdfArea.addEventListener('blur', () => pdfArea.removeAttribute('tabindex'), { once: true });
   pdfArea.focus({ preventScroll: true });
 }
+// The pin whose number badge has the focus - on a page's mark or in a Markdown document's gutter - or null. A redraw makes
+// the badges anew, and the focus goes back to that pin's new one (badgeRefocus).
+function badgeFocus(): string | null {
+  const focused = focusedElement();
+  return (focused && focused.matches('[data-act="mark-jump"]') && focused.dataset.id) || null;
+}
+// Gives the focus that fell with a redrawn badge back to pin id's new one, without a scroll. Nothing when the pin has
+// none any more, or when the focus is somewhere again.
+function badgeRefocus(id: string | null) {
+  if (!id || (document.activeElement && document.activeElement !== document.body)) return;
+  findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement)?.focus({ preventScroll: true });
+}
 function focusFell() {
   const focused = document.activeElement;
   return !focused || focused === document.body || $('#composer').contains(focused) || $('#sel-pop').contains(focused);
@@ -140,6 +152,8 @@ export {
   focusedElement,
   isDisabled,
   searchToPage,
+  badgeFocus,
+  badgeRefocus,
   focusFell,
   focusHold,
   TABBABLE,

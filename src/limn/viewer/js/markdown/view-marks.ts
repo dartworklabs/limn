@@ -8,7 +8,7 @@ import { lineMarks } from './state-seams.ts';
 import { pdoc, isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { REPICK, COMPOSE, DOC, PINS, REVIEW_ALL, SWITCHSEQ, findAnyPin } from '../app/state.ts';
 import { levelOf } from '../documents/rules.ts';
-import { $$, $ } from '../platform/dom.ts';
+import { $$, $, badgeFocus, badgeRefocus } from '../platform/dom.ts';
 import { setSpotSelectionVisible, MARKDOWN_VIEW } from './state.ts';
 import { lineLeafFinder, lineLeaves, isColumnShown, isChosenSeen, readSpot } from './view-reading.ts';
 import { pinState, lineRange } from '../app/rules-pins.ts';
@@ -99,7 +99,8 @@ function pinPassage(pin: Pin, leaves: HTMLElement[]) {
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
-  const focused = noticeFocus(); // on a save's undo: it leaves the page with its badge, and the focus with it
+  const focused = noticeFocus(), // on a save's undo: it leaves the page with its badge, and the focus with it
+    focusedBadge = badgeFocus();
   column.querySelectorAll('.md-badges').forEach((element: Element) => element.remove());
   column.querySelectorAll('.md-pin').forEach((element: Element) => element.classList.remove('md-pin', 'rv', 'st'));
   const pins = PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC))
@@ -175,6 +176,7 @@ function drawPinMarks() {
   paintPassages('limn-md-open', open);
   paintPassages('limn-md-review', review, 1);
   drawChips(focused); // the badges are new elements: a save's undo goes back on its own, whatever redrew them
+  badgeRefocus(focusedBadge);
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
