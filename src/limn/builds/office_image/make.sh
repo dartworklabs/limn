@@ -5,7 +5,8 @@
 #   hwp    document.hwp -> tree/*.json (the layout), layout.json (the pages' sections), document.pdf
 #          One page is drawn at a time, a few together: a page whose drawing is that of an earlier build, kept in
 #          have/<digest>.pdf, is taken from there. pages/ holds every page of this build under its digest.
-#   word   clean.docx and marked.docx -> document.pdf and marked.xml (the marked pages' text with its colours)
+#   word   clean.docx and marked.docx -> document.pdf, clean.xml (the text of its pages with its places) and marked.xml
+#          (that of the marked pages, with its colours)
 #
 # A folder fonts/ beside the document is searched for fonts first.
 set -eu
@@ -103,7 +104,9 @@ word)
         echo "LibreOffice made no PDF"
         exit 1
     fi
-    limited pdftohtml -xml -i -q -noroundcoord -stdout marked.pdf > marked.xml
+    for copy in clean marked; do
+        limited pdftohtml -xml -i -q -noroundcoord -stdout "$copy.pdf" > "$copy.xml"
+    done
     mv clean.pdf document.pdf
     ;;
 esac

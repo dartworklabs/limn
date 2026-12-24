@@ -144,7 +144,8 @@ class _Drawing:
         """The pages of the marked copy and the map of their text. The page count of the clean copy is checked against
         it when its pages are drawn (compile_mapped)."""
         pages, pieces = coloured_pieces(self._output("marked.xml"))
-        return pages, map_word(self._name, paragraphs, pieces)
+        _, shown = coloured_pieces(self._output("clean.xml"))
+        return pages, map_word(self._name, paragraphs, pieces, [piece.printed for piece in shown])
 
     def _kept(self) -> Path:
         """The folder of the last build's page PDFs. It is bound to the tools and the fonts, which a page's digest

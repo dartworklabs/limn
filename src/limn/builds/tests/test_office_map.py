@@ -375,11 +375,13 @@ def word(texts, *pages, fonts=(1, 2, 3)):
     return drawn_word([Paragraph(text, Place(0, n)) for n, text in enumerate(texts)], *pages, fonts=fonts)
 
 
-def drawn_word(paragraphs, *pages, fonts=(1, 2, 3)):
-    """The map of a Word document with these paragraphs as they were read, printed as these pages."""
+def drawn_word(paragraphs, *pages, fonts=(1, 2, 3), shown=None):
+    """The map of a Word document with these paragraphs as they were read, printed as these pages. People see the pages
+    `shown`, or the same ones when it is None."""
     count, pieces = coloured_pieces(printed_xml(*pages, fonts=fonts))
     assert count == len(pages)
-    return map_word("a.docx", paragraphs, pieces)
+    _, seen = coloured_pieces(printed_xml(*(pages if shown is None else shown), fonts=fonts))
+    return map_word("a.docx", paragraphs, pieces, [found.printed for found in seen])
 
 
 def test_a_colour_names_the_paragraph_on_every_page():
@@ -477,6 +479,62 @@ def test_a_bound_control_belongs_to_its_paragraph_by_the_colour_alone():
     lines = [piece("새로운 값", n, top=100 + 40 * n) for n in range(6)]
     result = drawn_word(paragraphs, lines, fonts=range(1, 7))
     assert (placed(result), result.missed) == ([(1, 1), (1, 3), (1, 5)], 3)
+
+
+def plain(*texts, fields=()):
+    """Paragraphs of the body with these texts; those whose numbers are in fields hold a field."""
+    return [Paragraph(text, Place(0, n), n + 1 in fields) for n, text in enumerate(texts)]
+
+
+def test_a_line_that_people_see_at_another_place_gets_no_mark():
+    """The marked copy broke the second paragraph into fewer lines, so all behind it lies higher there. What lies where
+    people see it keeps its mark."""
+    marked = [piece("첫 줄", 0), piece("둘째 줄이 길다", 1, top=120), piece("셋째 줄", 2, top=140)]
+    seen = [piece("첫 줄", 0), piece("둘째 줄이", 1, top=120), piece("길다", 1, top=140), piece("셋째 줄", 2, top=160)]
+    result = drawn_word(plain("첫 줄", "둘째 줄이 길다", "셋째 줄"), marked, shown=[seen])
+    assert (placed(result), result.missed) == ([(1, 1)], 2)
+
+
+def test_a_number_beside_a_line_that_moved_gets_no_mark():
+    """The row that people see there has the same number, and it is another paragraph's."""
+    rows = [("서울", "5"), ("부산", "5"), ("대구", "5")]
+    marked = [
+        piece(text, 2 * n + at, top=100 + 20 * n, left=80 + 300 * at)
+        for n, row in enumerate(rows)
+        for at, text in enumerate(row)
+    ]
+    seen = [
+        piece(text, 0, top=120 + 20 * n, left=80 + 300 * at)
+        for n, row in enumerate(rows)
+        for at, text in enumerate(row)
+    ]
+    texts = [text for row in rows for text in row]
+    fonts = range(1, 7)
+    assert drawn_word(plain(*texts), marked, fonts=fonts).missed == 0
+    result = drawn_word(plain(*texts), marked, fonts=fonts, shown=[seen])
+    assert (placed(result), result.missed) == ([], 6)
+
+
+def test_a_line_cut_into_other_pieces_is_at_the_same_place():
+    """The author's colours cut a line where the marked copy has one colour, and bold letters make a piece higher."""
+    marked = [piece("하나 <b>둘</b> 셋", 0, top=98, width=300, height=22), piece("넷", 1, top=130)]
+    seen = [
+        piece("하나", 0),
+        piece("<b>둘</b>", 1, left=180, top=98, height=22),
+        piece("셋 ", 0, left=280),
+        piece("넷", 2, top=130),
+    ]
+    result = drawn_word(plain("하나 둘 셋", "넷"), marked, shown=[seen])
+    assert (placed(result), result.missed) == ([(1, 1), (1, 2)], 0)
+
+
+def test_a_field_that_the_two_copies_print_differently_keeps_its_mark_and_that_of_its_line():
+    """The clock went on between the two copies, and the name of the file is another."""
+    paragraphs = plain("인쇄: 1시 1분 1초", "표의 칸", fields=(1,))
+    marked = [piece("인쇄: 9시 5분 8초", 0), piece("표의 칸", 1, left=400)]
+    seen = [piece("인쇄: 9시 5분 7초", 0), piece("표의 칸", 1, left=400)]
+    result = drawn_word(paragraphs, marked, shown=[seen])
+    assert (placed(result), result.missed) == ([(1, 1), (1, 2)], 0)
 
 
 def test_markup_and_entities_in_the_text_are_read():

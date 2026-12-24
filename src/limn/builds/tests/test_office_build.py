@@ -70,7 +70,7 @@ MARKED = (
     b'<fontspec id="0" size="10" family="x" color="#%06x"/>'
     b'<text top="100" left="80" width="100" height="20" font="0">\xeb\x91\x98</text></page>'
 ) % colour_of(2)
-WORD_FILES = {"document.pdf": b"%PDF-1.7 clean", "marked.xml": MARKED}
+WORD_FILES = {"document.pdf": b"%PDF-1.7 clean", "clean.xml": MARKED, "marked.xml": MARKED}
 
 
 @pytest.fixture
@@ -125,6 +125,18 @@ def test_a_word_document_is_drawn_twice_and_its_clean_copy_is_shown(draw, tmp_pa
     given = tools.seen[0]
     assert given["clean.docx"] == raw
     assert given["marked.docx"] != raw
+
+
+def test_a_word_document_whose_copies_print_its_lines_at_other_places_is_not_published(draw):
+    """People see the clean copy, so what the marked one says of a line that lies elsewhere would be a wrong pin."""
+    head, line, tail = MARKED.partition(b"<text")[0], MARKED[MARKED.index(b"<text") : -7], b"</page>"
+    marked = head + b"".join(line.replace(b'top="100"', b'top="%d"' % (100 + 20 * n)) for n in range(6)) + tail
+    moved = head + b"".join(line.replace(b'top="100"', b'top="%d"' % (300 + 20 * n)) for n in range(6)) + tail
+    raw = docx("하나", "둘")
+    made = draw(Tools({**WORD_FILES, "clean.xml": marked, "marked.xml": marked}), raw, "a.docx", "word").made
+    assert len(marks(made)) == 6
+    made = draw(Tools({**WORD_FILES, "clean.xml": moved, "marked.xml": marked}), raw, "a.docx", "word").made
+    assert made == CompilerFailed(service.MISFIT % (6, 6))
 
 
 def test_fonts_beside_the_document_go_along_and_count_as_read(draw):

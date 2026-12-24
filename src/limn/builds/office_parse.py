@@ -1,17 +1,18 @@
 """What rhwp and LibreOffice say about a printed document, turned into the line map of its paragraphs.
 
 rhwp gives the layout of a HWP document: each printed line with the place of its paragraph. A Word document is printed
-twice, once with every paragraph in a colour of its own, and pdftohtml reads the colours back. Either way a line is
-kept only when its text is found in the paragraph it names, so a disagreement of two programs becomes a line without
-a paragraph and never a pin on the wrong one. Only where a field or a bound content control writes some of a Word
-paragraph's text does the colour decide alone: LibreOffice works a date or a page number out again, and prints the
-document's title as it is now.
+twice, once with every paragraph in a colour of its own, and pdftohtml reads the colours back; a line that the two
+copies do not print at the same height is not trusted. Either way a line is kept only when its text is found in the
+paragraph it names, so a disagreement of two programs becomes a line without a paragraph and never a pin on the wrong
+one. Only where a field or a bound content control writes some of a Word paragraph's text does the colour decide alone:
+LibreOffice works a date or a page number out again, and prints the document's title as it is now.
 """
 
 import html
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple, TypeAlias
@@ -25,6 +26,7 @@ from limn.platform.values import is_finite_num, is_int
 LABEL_MAX = 12  # the characters of a number or bullet the program printed before the paragraph's own text
 MISSES_FREE = 5  # lines without a paragraph that no document is refused for
 MISSES_SHARE = 0.05
+BANDS = 400  # in the height of a page: two of them are less than a line of small print, also on Word's largest page
 TREE_DEPTH = 256
 
 Rect: TypeAlias = tuple[float, float, float, float]
@@ -405,18 +407,45 @@ def _as_read(text: str) -> str:
     return text[::-1] if any(unicodedata.bidirectional(letter) in ("R", "AL") for letter in text) else text
 
 
-def map_word(name: str, paragraphs: Sequence[Paragraph], pieces: Iterable[ColouredPiece]) -> MapResult:
-    """The line map of the Word file `name` from the pieces of its marked copy. A piece without a paragraph belongs to a
-    header, a footer, a chart or a list's number and counts as nothing."""
+def _height(printed: Printed) -> tuple[int, int]:
+    """The page of a piece and the band of it that the middle of the piece lies in."""
+    return printed.page, int((printed.rect[1] + printed.rect[3] / 2) * BANDS)
+
+
+def _moved(pieces: Iterable[Printed], shown: Iterable[Printed]) -> set[tuple[int, int]]:
+    """The heights at which one of these pieces has a letter more than what is shown there. Letters are counted by the
+    line and not by the piece, because a line is cut into other pieces where its colours are others. A neighbouring
+    band counts as well: bold letters in a piece move its middle a little."""
+    letters: dict[tuple[int, int], Counter[str]] = {}
+    for printed in shown:
+        letters.setdefault(_height(printed), Counter()).update(key_of(printed.text).solid)
+    moved: set[tuple[int, int]] = set()
+    for printed in pieces:
+        page, band = _height(printed)
+        near = [letters[page, at] for at in (band - 1, band, band + 1) if (page, at) in letters]
+        said = Counter(key_of(printed.text).solid)
+        if any(count > sum(line[letter] for line in near) for letter, count in said.items()):
+            moved.add((page, band))
+    return moved
+
+
+def map_word(
+    name: str, paragraphs: Sequence[Paragraph], pieces: Iterable[ColouredPiece], shown: Iterable[Printed]
+) -> MapResult:
+    """The line map of the Word file `name` from the pieces of its marked copy and those of the pages people see. A
+    piece without a paragraph belongs to a header, a footer, a chart or a list's number and counts as nothing. A line
+    that people see at another place than the marked copy has it counts as one without a paragraph."""
+    numbered = [(printed, number) for printed, number in pieces if 1 <= number <= len(paragraphs)]
+    # what a field prints can differ between the copies, such as the time or the name of the file
+    moved = _moved((printed for printed, number in numbered if not paragraphs[number - 1].worked_out), shown)
     keys: dict[int, Key] = {}
     marks: list[Mark] = []
     found = missed = 0
-    for printed, number in pieces:
-        if not 1 <= number <= len(paragraphs):
-            continue
+    for printed, number in numbered:
         if number not in keys:
             keys[number] = key_of(paragraphs[number - 1].text)
-        if not paragraphs[number - 1].worked_out and not belongs(key_of(printed.text), keys[number]):
+        fits = paragraphs[number - 1].worked_out or belongs(key_of(printed.text), keys[number])
+        if not fits or _height(printed) in moved:
             missed += 1
             continue
         found += 1
