@@ -10012,9 +10012,8 @@ function announceNewPins(pins) {
             : typeof pin.lo === 'number'
               ? 'L' + pin.lo
               : '',
-          note: String(pin.note || '')
-            .split('\n')[0]
-            .slice(0, 40),
+          // cut in code points: half an emoji shows as a broken letter
+          note: [...String(pin.note || '').split('\n')[0]].slice(0, 40).join(''),
         })),
       },
       newPinsView,
@@ -23059,15 +23058,16 @@ function drawPinMarks() {
     badge.textContent = String(pin.id);
     badge.setAttribute('aria-label', translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }));
     const note = String(pin.note || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+        .replace(/\s+/g, ' ')
+        .trim(),
+      letters = [...note]; // cut in code points, never inside an emoji
     badge.dataset.tip =
       '#' +
       pin.id +
       ' · ' +
       lineRange(range.lo, range.hi) +
       ' · ' +
-      (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
+      (note ? (letters.length > 60 ? letters.slice(0, 60).join('') + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
   }
   paintPassages('limn-md-open', open);
@@ -30660,7 +30660,7 @@ function bannerCompare() {
       });
   const what = isRegionPick
     ? candidate.quote
-      ? String(candidate.quote).slice(0, 40)
+      ? [...String(candidate.quote)].slice(0, 40).join('')
       : translate('글자 없는 영역')
     : rung && rung.label
       ? levelLabel(rung.label)
@@ -36912,13 +36912,14 @@ function marks() {
     const est = isEstimated(pin) && !hasMark(pin),
       lost = pin.stale || isElementLost(pin);
     const note = String(pin.note || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+        .replace(/\s+/g, ' ')
+        .trim(),
+      letters = [...note]; // cut in code points, never inside an emoji
     const tip =
       '#' +
       pin.id +
       ' · ' +
-      (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
+      (note ? (letters.length > 60 ? letters.slice(0, 60).join('') + '…' : note) : translate('(메모 없음)')) +
       (sentence
         ? ' · ' + translate('문맥으로 추정한 문장')
         : rangeOnly
@@ -37788,11 +37789,11 @@ function pickNotifications(events, me, cursor) {
   });
   return Array.from(by.values()).sort((earlier, later) => earlier.seq - later.seq);
 }
+/** The title and the body a notification of an event shows: which pin, who did what, and the first line of its excerpt,
+ * cut at 80 characters (code points, so never inside an emoji). */
 function notifyText(event) {
   const name = who(event.by) || translate('누군가'),
-    excerpt = String(event.excerpt || '')
-      .split('\n')[0]
-      .slice(0, 80),
+    excerpt = [...String(event.excerpt || '').split('\n')[0]].slice(0, 80).join(''),
     values = { name: name, text: excerpt };
   const body =
     {
@@ -43472,12 +43473,13 @@ function offUiPlace(rec) {
     ? translateTemplate('{page}쪽', { page: rec.page })
     : '';
 }
-// A one-line excerpt of text: its white space folded, cut at limit characters with an ellipsis. Pure.
+// A one-line excerpt of text: its white space folded, cut at limit characters (code points) with an ellipsis. Pure.
 function offUiClip(text, limit) {
   const folded = String(text == null ? '' : text)
     .replace(/\s+/g, ' ')
     .trim();
-  return folded.length > limit ? folded.slice(0, limit - 1) + '…' : folded;
+  const letters = [...folded];
+  return letters.length > limit ? letters.slice(0, limit - 1).join('') + '…' : folded;
 }
 
 /** Draws the queue anew from every queued record.
@@ -44960,7 +44962,9 @@ async function offlineQuote(page, rect) {
 // drag's is; PDF.js gives each item where its baseline starts, measured from the bottom, and how wide and tall it is.
 // An item counts when its run crosses the box and the middle of its line is inside it. Judged by where the item
 // starts alone, a line that begins at the margin and runs through the box would be left out - which is most lines, so
-// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis). Pure.
+// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis),
+// counted in code points as it counts them: a letter of two UTF-16 units, as a formula's italics are, is never cut in
+// half - the server refuses a body that holds half of one. Pure.
 // items are PDF.js text content items (types/pdfjs.d.ts PdfTextItem); one that is not an object with a list of numbers
 // for its transform - a marked content item has none - is passed over.
 function quoteIn(
@@ -44979,7 +44983,8 @@ function quoteIn(
     if (x + width >= rect.x0 && x <= rect.x1 && middle >= rect.y0 && middle <= rect.y1) out.push(item.str);
   });
   const quote = out.join(' ').replace(/\s+/g, ' ').trim();
-  return quote.length > 160 ? quote.slice(0, 159) + '…' : quote;
+  const letters = [...quote];
+  return letters.length > 160 ? letters.slice(0, 159).join('') + '…' : quote;
 }
 // A drag whose pick could not be sent: the box stays and the composer opens on a selection with no lines - the same
 // shape a view-only PDF's region selection has (isRegion), so the range ladder, the source snippet, a suggested edit

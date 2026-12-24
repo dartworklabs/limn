@@ -1053,6 +1053,23 @@ class UpdateFlows(BrowserBase):
         self.assertEqual(self.line(a), [t for t in self.line(a) if "바뀌었습니다" not in t])
         self.assertEqual(a.evaluate(tinted), 0)
 
+    def test_a_new_pins_note_is_not_cut_inside_an_emoji(self):
+        """Bob's note has an emoji across each place where its start is cut: the message on the status line (40) and the
+        badge's description (60). Both show the whole emoji, not a broken half (read here as the screen
+        draws it: toWellFormed)."""
+        page = self.view()
+        until(page, "PINS_APPLIED_SEQ>0")
+        start = "가" * 39 + "😀"
+        note = start + "나" * 18 + "😀끝끝"
+        add_pin({"file": str(self.md), "lo": 3, "hi": 3, "note": note}, actor(BOB), doc=self.nt)
+        self.poll(page)
+        until(page, "LINE.some(n=>n.group==='new:nt')")
+        said = page.evaluate("LINE.map(n=>(n.title+' — '+n.desc).toWellFormed())")
+        self.assertTrue([line for line in said if line.endswith(" · " + start)], said)
+        until(page, "!!document.querySelector('.md-badge')")
+        tip = page.evaluate("document.querySelector('.md-badge').dataset.tip.toWellFormed()")
+        self.assertTrue(tip.endswith(" · " + note[:-1] + "…"), tip)
+
     def test_a_coauthors_new_pin_and_an_agent_closing_pins_one_by_one_are_one_message_each(self):
         """Bob's new pin on this document: '새 핀 #N — Bob Park · L3 · …' with [보기]. The agent closing three of Alice's
         pins poll by poll: one message that grows to '핀 3개가 검토 대기로 넘어왔습니다 — #a, #b, #c · 로컬/에이전트'."""

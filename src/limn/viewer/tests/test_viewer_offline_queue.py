@@ -1118,6 +1118,16 @@ class OfflineQuote(unittest.TestCase):
         self.assertEqual(len(got), 160)
         self.assertTrue(got.endswith("…"))
 
+    def test_a_long_quote_is_not_cut_inside_a_character(self):
+        """A PDF's math italics are characters of two UTF-16 units. Cut between the two, the quote ends in half a letter,
+        and the server refuses the kept pin that carries it: its body is not text."""
+        got = self._run(
+            "const many=[]; for(let i=0;i<30;i++)many.push(item('𝑥'.repeat(9),72,200,400,10));"
+            "const quote=quoteIn(many,800,{x0:100,y0:196,x1:300,y1:212});"
+            "console.log(JSON.stringify([quote.isWellFormed(),[...quote].length,quote.endsWith('𝑥…')]));"
+        )
+        self.assertEqual(got, [True, 160, True])
+
 
 MD_REC = """
 function mdrec(id,lo,text){return {id:id,v:1,label:'inst',doc:'notes',build:'',page:undefined,rect:null,frac:undefined,pt:null,

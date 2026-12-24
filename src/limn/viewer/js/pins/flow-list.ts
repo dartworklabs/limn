@@ -726,13 +726,14 @@ function marks() {
     const est = isEstimated(pin) && !hasMark(pin),
       lost = pin.stale || isElementLost(pin);
     const note = String(pin.note || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+        .replace(/\s+/g, ' ')
+        .trim(),
+      letters = [...note]; // cut in code points, never inside an emoji
     const tip =
       '#' +
       pin.id +
       ' · ' +
-      (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
+      (note ? (letters.length > 60 ? letters.slice(0, 60).join('') + '…' : note) : translate('(메모 없음)')) +
       (sentence
         ? ' · ' + translate('문맥으로 추정한 문장')
         : rangeOnly

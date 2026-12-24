@@ -1433,7 +1433,9 @@ async function offlineQuote(page: number, rect: { x0: number; y0: number; x1: nu
 // drag's is; PDF.js gives each item where its baseline starts, measured from the bottom, and how wide and tall it is.
 // An item counts when its run crosses the box and the middle of its line is inside it. Judged by where the item
 // starts alone, a line that begins at the margin and runs through the box would be left out - which is most lines, so
-// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis). Pure.
+// the quote would come back empty. Cut at 160 characters the way the server cuts its own (159 and an ellipsis),
+// counted in code points as it counts them: a letter of two UTF-16 units, as a formula's italics are, is never cut in
+// half - the server refuses a body that holds half of one. Pure.
 // items are PDF.js text content items (types/pdfjs.d.ts PdfTextItem); one that is not an object with a list of numbers
 // for its transform - a marked content item has none - is passed over.
 function quoteIn(
@@ -1452,7 +1454,8 @@ function quoteIn(
     if (x + width >= rect.x0 && x <= rect.x1 && middle >= rect.y0 && middle <= rect.y1) out.push(item.str);
   });
   const quote = out.join(' ').replace(/\s+/g, ' ').trim();
-  return quote.length > 160 ? quote.slice(0, 159) + '…' : quote;
+  const letters = [...quote];
+  return letters.length > 160 ? letters.slice(0, 159).join('') + '…' : quote;
 }
 // A drag whose pick could not be sent: the box stays and the composer opens on a selection with no lines - the same
 // shape a view-only PDF's region selection has (isRegion), so the range ladder, the source snippet, a suggested edit

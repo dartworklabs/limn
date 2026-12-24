@@ -116,12 +116,13 @@ function offUiPlace(rec: QueuedPin | null): string {
     ? translateTemplate('{page}쪽', { page: rec.page })
     : '';
 }
-// A one-line excerpt of text: its white space folded, cut at limit characters with an ellipsis. Pure.
+// A one-line excerpt of text: its white space folded, cut at limit characters (code points) with an ellipsis. Pure.
 function offUiClip(text: unknown, limit: number): string {
   const folded = String(text == null ? '' : text)
     .replace(/\s+/g, ' ')
     .trim();
-  return folded.length > limit ? folded.slice(0, limit - 1) + '…' : folded;
+  const letters = [...folded];
+  return letters.length > limit ? letters.slice(0, limit - 1).join('') + '…' : folded;
 }
 
 /** Draws the queue anew from every queued record.

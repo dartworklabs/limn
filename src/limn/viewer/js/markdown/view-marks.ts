@@ -160,15 +160,16 @@ function drawPinMarks() {
     badge.textContent = String(pin.id);
     badge.setAttribute('aria-label', translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }));
     const note = String(pin.note || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+        .replace(/\s+/g, ' ')
+        .trim(),
+      letters = [...note]; // cut in code points, never inside an emoji
     badge.dataset.tip =
       '#' +
       pin.id +
       ' · ' +
       lineRange(range.lo, range.hi) +
       ' · ' +
-      (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
+      (note ? (letters.length > 60 ? letters.slice(0, 60).join('') + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
   }
   paintPassages('limn-md-open', open);

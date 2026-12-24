@@ -93,11 +93,11 @@ function pickNotifications(events: PinEvent[] | null | undefined, me: Me | null 
   });
   return Array.from(by.values()).sort((earlier, later) => earlier.seq - later.seq);
 }
+/** The title and the body a notification of an event shows: which pin, who did what, and the first line of its excerpt,
+ * cut at 80 characters (code points, so never inside an emoji). */
 function notifyText(event: SaidEvent) {
   const name = who(event.by) || translate('누군가'),
-    excerpt = String(event.excerpt || '')
-      .split('\n')[0]
-      .slice(0, 80),
+    excerpt = [...String(event.excerpt || '').split('\n')[0]].slice(0, 80).join(''),
     values = { name: name, text: excerpt };
   const body =
     {

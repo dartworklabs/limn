@@ -5912,6 +5912,14 @@ class FrontendNotify(unittest.TestCase):
         self.assertEqual(out[3], {"title": "핀 #5 · DEMO-B", "body": "Bob Park님이 불렀습니다: "})
         self.assertEqual(out[4], {"title": "핀 #6 · 본문", "body": "검토 대기: 답했다"})
 
+    def test_a_notification_does_not_cut_its_excerpt_inside_an_emoji(self):
+        """An emoji is two UTF-16 units. One that lies across the excerpt's end is shown whole, not as a broken half."""
+        js = self.harness("""
+            const S={login:'s@example.com',name:'Bob Park'};
+            console.log(JSON.stringify(notifyText({type:'replied',pin:5,by:S,excerpt:'가'.repeat(79)+'😀나'}).body.toWellFormed()));
+            """)
+        self.assertEqual(json.loads(run_node(js)), "Bob Park님 답글: " + "가" * 79 + "😀")
+
     def test_cursor_prevents_refire_across_reloads_and_tabs(self):
         js = self.harness(r"""
             const S={login:'s@example.com',name:'S'};

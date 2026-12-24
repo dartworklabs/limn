@@ -85,13 +85,14 @@ class QueueRowsLogic(unittest.TestCase):
 
     def test_a_held_record_always_says_why_and_a_place_reads_as_a_page_or_lines(self):
         """A held record with an empty reason says the reason held records have; a waiting one says none. A place is
-        '3쪽', a line pin's 'intro.md 12–14줄' or '12줄', and nothing when the record says neither."""
+        '3쪽', a line pin's 'intro.md 12–14줄' or '12줄', and nothing when the record says neither. An excerpt is cut at its
+        limit with an ellipsis, never inside an emoji."""
         got = self.run_js(
             """
             console.log(JSON.stringify([offUiWhy({held:true,why:''}),offUiWhy({held:true,why:'  '}),offUiWhy({held:true,why:'빌드 없음'}),
               offUiWhy({held:false,why:'x'}),offUiPlace({page:3}),offUiPlace({page:null,lines:{file:'notes/intro.md',lo:12,hi:14}}),
               offUiPlace({page:null,lines:{file:'a.md',lo:12,hi:12}}),offUiPlace({page:0}),offUiPlace({}),
-              offUiClip('  a\\n b  ',10),offUiClip('x'.repeat(30),10).length]));
+              offUiClip('  a\\n b  ',10),offUiClip('x'.repeat(30),10).length,offUiClip('x'.repeat(8)+'😀😀😀',10).toWellFormed()]));
             """,
             "offUiWhy",
             "offUiPlace",
@@ -111,6 +112,7 @@ class QueueRowsLogic(unittest.TestCase):
                 "",
                 "a b",
                 10,
+                "xxxxxxxx😀…",
             ],
         )
 
