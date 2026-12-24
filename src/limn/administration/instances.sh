@@ -439,15 +439,21 @@ own_port_lines() { # ports from instance configs → "<port> limn@<name>"
     done
     return 0
 }
+# generate_ledger — the lines LEDGER_GEN prints for the unit files and for every config that instances reads: also those of
+# the source dir, which hold a reservation before they are linked. A linked config is seen twice and its lines given once.
+# Fails when the generator does.
+generate_ledger() {
+    local units=$LEDGER_UNITS_DIR configs=("$CONFIG_DIR") tmp="" rc=0
+    [[ "$SOURCE_DIR" == "$CONFIG_DIR" || ! -d "$SOURCE_DIR" ]] || configs+=("$SOURCE_DIR")
+    if [[ ! -d "$units" ]]; then tmp=$(mktemp -d) && units=$tmp; fi
+    "$LEDGER_GEN" "$units" "${configs[@]}" | awk '!/^[0-9]/ || !seen[$0]++' || rc=$?
+    [[ -z "$tmp" ]] || rmdir "$tmp"
+    return "$rc"
+}
 ledger_lines() {
     {
         if [[ -n "$LEDGER_GEN" ]]; then
-            local extra=("$CONFIG_DIR")
-            [[ "$SOURCE_DIR" != "$CONFIG_DIR" && -d "$SOURCE_DIR" ]] && extra+=("$SOURCE_DIR")
-            local units=$LEDGER_UNITS_DIR tmp=""
-            if [[ ! -d "$units" ]]; then tmp=$(mktemp -d) && units=$tmp; fi
-            "$LEDGER_GEN" "$units" "${extra[@]}"
-            [[ -n "$tmp" ]] && rmdir "$tmp"
+            generate_ledger
         elif [[ -f "$LEDGER" ]]; then
             grep -vE '^[[:space:]]*(#|$)' "$LEDGER"
         fi
@@ -460,7 +466,7 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
     mkdir -p "$(dirname "$LEDGER")" || return 1
     local t
     t=$(mktemp "$(dirname "$LEDGER")/.limn-ledger.XXXXXX") || return 1
-    if "$LEDGER_GEN" "$LEDGER_UNITS_DIR" "$CONFIG_DIR" > "$t"; then
+    if generate_ledger > "$t"; then
         mv -f "$t" "$LEDGER"
     else
         rm -f "$t"

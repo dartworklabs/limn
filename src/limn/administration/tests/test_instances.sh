@@ -731,8 +731,13 @@ printf '18105 other-serve.service\n'
 for d in "${@:2}"; do for f in "$d"/*.env; do [[ -e "$f" ]] && sed -nE "s/^(TS_)?PORT=([0-9]+)$/\\2 limn@$(basename "$f" .env)/p" "$f"; done; done
 GEN
 chmod +x "$T/gen.sh"
+# A config that is only in the source dir (this machine has not started it yet) reserves its ports as well.
+printf 'PORT=19121\n' > "$T/src/paper-h.env"
 LIMN_LEDGER_GEN="$T/gen.sh" "$PV" add paper-g --manuscript "$ms" --port 19120 --ts-port 19020 --no-start > /dev/null 2>&1
 chk "with LIMN_LEDGER_GEN, add regenerates the ledger" "grep -qx '19120 limn@paper-g' '$LIMN_LEDGER' && grep -qx '18105 other-serve.service' '$LIMN_LEDGER'"
+chk "...from the configs of the source dir too, each port once" \
+    "[[ \$(grep -cx '19121 limn@paper-h' '$LIMN_LEDGER') == 1 && \$(grep -cx '19120 limn@paper-g' '$LIMN_LEDGER') == 1 ]]"
+rm "$T/src/paper-h.env"
 LIMN_LEDGER_GEN="$T/gen.sh" "$PV" remove paper-g > "$T/rm.out" 2>&1 || cat "$T/rm.out"
 chk "remove regenerates it without the instance" "! grep -q 'limn@paper-g' '$LIMN_LEDGER'"
 
