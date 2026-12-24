@@ -96,3 +96,38 @@ class PageData(LongPdf):
         page.keyboard.press("Escape")
         page.locator(".ref-preview").wait_for(state="detached")
         self.assertEqual(page.evaluate(KEPT), {"kept": [1], "drawn": [1]})
+
+
+# Records in window.__gaps the ms from the start of the zoom step before it to every page.render(), and zooms
+# once a page is being drawn: one step in each of 12 frames, from the first drawing after the jump to page 9. Resolves
+# after the last step.
+ZOOM_WHILE_DRAWING = """async () => {
+  const proto = Object.getPrototypeOf(await VECTOR_PDF.doc.getPage(1)), render = proto.render;
+  window.__gaps = [];
+  let stepped = 0, steps = 0, ended;
+  const over = new Promise(done => {ended = done;});
+  const step = () => {stepped = performance.now(); zoomTo(PAGE_SCALE * 1.03);
+    if (++steps < 12) requestAnimationFrame(step); else ended();};
+  proto.render = function (...args) {
+    if (stepped) window.__gaps.push(performance.now() - stepped);
+    else {stepped = performance.now(); queueMicrotask(step);}
+    return render.apply(this, args);};
+  $('#left').scrollTop = document.getElementById('p9').offsetTop;
+  await over;}"""
+
+
+class ZoomWhileDrawing(LongPdf):
+    """A zoom that meets a page being drawn (docs/handbook/viewer.md §벡터 렌더링 '다시 그리기')."""
+
+    def test_no_page_is_drawn_until_the_zoom_has_rested(self):
+        """Every step of a pinch or a wheel zoom changes the size of every page, so a page drawn between two steps is
+        thrown away: the drawing the zoom met is dropped, the next begins 150ms after a step, and the page ends drawn at
+        the size the zoom left it."""
+        page = self.view()
+        page.wait_for_function(PDF_READY)
+        page.evaluate(ZOOM_WHILE_DRAWING)
+        page.wait_for_function(
+            "() => document.querySelector('#p9 > canvas.vb')?.width === Math.round($('#p9').clientWidth * devicePixelRatio)"
+        )
+        gaps = page.evaluate("window.__gaps")
+        self.assertGreaterEqual(min(gaps), 149)  # a timer may fire within the clock's rounding of its time

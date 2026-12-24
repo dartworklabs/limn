@@ -15077,6 +15077,7 @@ function cancelVectorDraw() {
 function observeVectorPages() {
   if (VECTOR_PDF.io) VECTOR_PDF.io.disconnect();
   releaseAllVectorPages();
+  heldUntil = 0; // new pages have no canvas to show stretched
   VECTOR_PDF.near.clear();
   if (!window.IntersectionObserver) return;
   const io = new IntersectionObserver(
@@ -15096,16 +15097,31 @@ function observeVectorPages() {
   setVectorObserver(io);
   $$('.pg').forEach((pageElement) => io.observe(pageElement));
 }
+const ZOOM_REST = 150; // ms without a change of size before the pages are drawn at the new one
+// The performance.now() before which no page is drawn (invalidateVectorDraws); 0 when nothing holds drawing back.
+let heldUntil = 0;
+// Draws what is missing after ms, or once the size has rested (ZOOM_REST) if that is later; replaces the timer set
+// before it.
 function scheduleVectorDraw(ms) {
   clearTimeout(VECTOR_PDF.timer);
-  setVectorTimer(setTimeout(pumpDrawJobs, ms || 0));
+  setVectorTimer(
+    setTimeout(
+      () => {
+        heldUntil = 0;
+        void pumpDrawJobs();
+      },
+      Math.max(ms, heldUntil - performance.now()),
+    ),
+  );
 }
-// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn shortly after.
-// Meanwhile, the old canvas is shown stretched.
+// Zoom, window size or DPR changed: whatever was being drawn (at the old size) is discarded and redrawn once the size
+// has rested. Meanwhile, the old canvas is shown stretched. A pump at work stops too: it would start the next page at
+// a size the zoom's next step discards, once every frame of a pinch.
 function invalidateVectorDraws() {
   if (!VECTOR_PDF.doc) return;
   cancelVectorDraw();
-  scheduleVectorDraw(150);
+  heldUntil = performance.now() + ZOOM_REST;
+  scheduleVectorDraw(ZOOM_REST);
 }
 // Backing pixels per CSS pixel: the device pixel ratio times the browser's pinch scale.
 function backingScale() {
@@ -15211,12 +15227,13 @@ function nextDrawJob() {
   }
   return null;
 }
-// Runs the draw jobs one after another until none is left; one pump at a time.
+// Runs the draw jobs one after another until none is left or a zoom holds drawing back (heldUntil: its timer starts the
+// next pump); one pump at a time.
 async function pumpDrawJobs() {
   if (VECTOR_PDF.pumping || !VECTOR_PDF.doc) return;
   setVectorPumping(true);
   try {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 400 && !heldUntil; i++) {
       const job = nextDrawJob();
       if (!job) break;
       await runDrawJob(job);
@@ -15241,7 +15258,8 @@ async function runDrawJob(job) {
     if (gen === VECTOR_PDF.gen) failVector('쪽을 읽지 못했습니다', error);
     return;
   }
-  if (gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement)) return;
+  if (heldUntil || gen !== VECTOR_PDF.gen || !VECTOR_PDF.near.has(pageNumber) || !document.contains(pageElement))
+    return;
   const target = pageBackingTarget(pageElement);
   if (!target) return;
   pageDrawState(pageNumber).page = page;
