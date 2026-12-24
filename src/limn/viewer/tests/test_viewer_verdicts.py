@@ -6190,7 +6190,7 @@ class Cancel(VerdictBase):
         page.evaluate("()=>{API_WAIT.SAVE=300;}")
         self.held_drop = []
         page.locator(CANCEL % 1).click()
-        page.wait_for_function("()=>OPEN_ALL.length===1")
+        until(page, lambda: self.held_drop)  # the 채택 is off the list since, but maybe for less than a frame's time
         page.wait_for_function("()=>OPEN_ALL.length===2")
         self.assertEqual(page.evaluate(LINE, 1)["pin"], str(b))
 
@@ -12595,9 +12595,12 @@ class ChipFontWait(VerdictBase):
         )
         self.press_page(page, 2, "보류")
         self.assertEqual(page.evaluate(CHIP_AT), [True, False, False])
+        # by a rule: a width on the line itself lasts until a redraw, a poll's too, writes its own again (sizePageLines)
+        add_test_style(page, 'body.test-narrow #doc .pv[data-page="2"]{width:var(--test-w)!important}')
         w = page.evaluate(
-            """()=>{window.__fs='loading'; const l=document.querySelector('#doc .pv[data-page="2"]');
-              for(let w=400;w>=40;w-=10){l.style.width=w+'px'; fitPageLines([l]); if(l.classList.contains('pv-chip-wait'))return w;} return 0;}"""
+            """()=>{window.__fs='loading'; const l=document.querySelector('#doc .pv[data-page="2"]'); document.body.classList.add('test-narrow');
+              for(let w=400;w>=40;w-=10){l.parentElement.style.setProperty('--test-w',w+'px'); fitPageLines([l]);
+                if(l.classList.contains('pv-chip-wait'))return w;} return 0;}"""
         )
         self.assertGreater(w, 0)
         self.assertEqual(page.evaluate(CHIP_AT), [True, True, False])  # no room, fonts loading: waits unseen
@@ -12606,7 +12609,7 @@ class ChipFontWait(VerdictBase):
     def test_a_chip_with_no_room_waits_for_the_fonts_and_is_placed_when_they_load(self):
         page = self.saved_then_squeezed()
         page.evaluate(
-            "()=>{window.__fs='loaded'; document.fonts.dispatchEvent(new Event('loading'));}"
+            "()=>{document.body.classList.remove('test-narrow'); window.__fs='loaded'; document.fonts.dispatchEvent(new Event('loading'));}"
         )  # sizePageLines: the line's width again
         settle(page)
         self.assertEqual(page.evaluate(CHIP_AT), [True, False, False])

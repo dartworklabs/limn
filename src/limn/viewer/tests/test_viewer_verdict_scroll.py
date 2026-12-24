@@ -238,7 +238,11 @@ class ManyLinesWhileThePdfScrolls(SixtyFigurePages):
         self.assertEqual(page.evaluate(HEIGHTS), [], "lines that stand at another height than they are drawn at")
         self.skipped(page, n)
         before = page.evaluate("s => document.querySelector(s).getBoundingClientRect().height", line)
-        page.evaluate("s => {const l = document.querySelector(s); l.style.width = '300px'; fitPageLines([l]);}", line)
+        # by a rule: a width on the line itself lasts until a redraw, a poll's too, writes its own again (sizePageLines)
+        add_test_style(page, "body.test-narrow %s{width:300px!important}" % line)
+        page.evaluate(
+            "s => {document.body.classList.add('test-narrow'); fitPageLines([document.querySelector(s)]);}", line
+        )
         settle(page)
         self.skipped(page, n)
         got = page.evaluate(
@@ -253,7 +257,7 @@ class ManyLinesWhileThePdfScrolls(SixtyFigurePages):
             page.evaluate("s => getComputedStyle(document.querySelector(s)).contentVisibility", line), "visible"
         )
         page.evaluate("document.activeElement.blur()")
-        page.evaluate("sizePageLines()")
+        page.evaluate("()=>{document.body.classList.remove('test-narrow'); sizePageLines();}")
         page.evaluate("s => document.querySelector(s).parentElement.scrollIntoView({block: 'center'})", line)
         settle(page)
         self.assertTrue(page.evaluate(DRAWN, n), "the line scrolled to is skipped")
