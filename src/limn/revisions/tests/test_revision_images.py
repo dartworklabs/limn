@@ -282,17 +282,23 @@ class RevisionImages(AccessBase):
         self.assertEqual(self.read("revision-source", chart)[1]["new"]["lines"][-1], "Kept.")
 
     def test_merged_picture_branches_share_one_look_for_their_text(self):
-        """Where a text comes from is asked of the whole history below a commit. Branches merged one after another have
-        the same text, so it is asked once, not once a branch: the time limit of a request is for every picture."""
+        """Where a text comes from is asked of the whole history below a commit. Branches with the same text ask it once
+        together, not once each: the time limit of a request is for every picture. So it is for branches that start
+        before the last one was merged, and for branches of more than one commit."""
+        start = self.first
         for n in range(4):
-            self.git("checkout", "-qb", "chart%d" % n)
-            self.pic.write_bytes(A if n % 2 == 0 else B)
-            self.commit("chart %d" % n)
+            self.git("checkout", "-qb", "chart%d" % n, start)
+            for picture in (A, B, A):
+                self.pic.write_bytes(picture + b"<!-- %d -->" % n)
+                self.commit("chart %d" % n)
             self.git("checkout", "-q", "main")
-            self.git("merge", "-q", "--no-ff", "-m", "merge %d" % n, "chart%d" % n)
+            start = self.git("rev-parse", "HEAD")
+            self.git("merge", "-q", "--no-ff", "-X", "theirs", "-m", "merge %d" % n, "chart%d" % n)
         with mock.patch.object(ImageReads, "_text_of", autospec=True, side_effect=ImageReads._text_of) as asked:
-            body = self.read("revisions")[1]
-        self.assertEqual(len([row for row in body["revisions"] if row.get("images_only")]), 9)
+            body = self.read("revisions", extra="&limit=50")[1]
+        pictures = [row["subject"] for row in body["revisions"] if row.get("images_only")]
+        expected = ["chart %d" % n for n in range(4)] * 3 + ["merge %d" % n for n in range(4)] + ["chart only"]
+        self.assertEqual(sorted(pictures), sorted(expected))
         self.assertNotIn("images_limited", body)
         self.assertEqual(asked.call_count, 1)
 
