@@ -334,13 +334,13 @@ def origin_ok(origin: str, host: str | None, public_hosts: Sequence[HostEntry]) 
     - Host is *.ts.net: Origin must match that host's name and port (a missing port falls back to the scheme default).
     - Host is a --public-host name: Origin must be https://<that name> on the configured port (443 if none was given).
     A request with no Origin (curl/agent/same-origin GET) never reaches this function."""
-    u = urlparse(origin.strip())
-    if u.scheme not in ("http", "https") or not u.hostname:
-        return False  # includes a 'null' origin (sandboxed iframe/file://)
     try:
+        u = urlparse(origin.strip())
         oport = u.port
     except ValueError:
-        return False
+        return False  # not a URL (unpaired brackets, a port out of range): no origin this server has
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False  # includes a 'null' origin (sandboxed iframe/file://)
     name = u.hostname.lower().rstrip(".")
     hname, hport = split_host(host or "")
     dflt = DEFAULT_PORT[u.scheme]

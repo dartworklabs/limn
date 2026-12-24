@@ -84,6 +84,12 @@ class RequestBoundary(Base):
                     )
                     self.assert_rejected(head.encode(), reason, 401 if name == "Authorization" else 400)
 
+    def test_an_origin_that_is_no_url_is_a_foreign_origin(self):
+        """An Origin whose brackets do not pair or hold no address is refused as bad_origin, never a 500."""
+        for origin in ("http://[", "http://[::1", "http://[localhost]", "http://]"):
+            with self.subTest(origin=origin):
+                self.assert_rejected(req("POST", "/api/clear", headers={"Origin": origin}), "bad_origin", 403)
+
     def test_configured_proxy_identity_headers_are_singletons(self):
         """Custom trusted-proxy user/name/email names receive the same ambiguity guard."""
         set_config(
