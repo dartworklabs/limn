@@ -337,10 +337,13 @@ function drawNavigationView() {
   roveSegment($('#ns-view')); // the group's one Tab stop is the view now chosen (platform/segments.ts)
 }
 // A document's kept view (VIEW_BY, saveView): a Markdown or text document's reading line (line, off), or a PDF's top
-// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in.
+// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in. lines
+// is the source the reading line is counted in (ReadingPlace.lines), so that a document edited while the reader was
+// elsewhere opens at the same text; sessionStorage keeps the number alone (saveViews).
 interface KeptLineView {
   line: number;
   off: number;
+  lines?: readonly string[];
   lay: string | null;
   page?: undefined;
   frac?: undefined;
@@ -367,7 +370,7 @@ function saveView() {
   if (!DOC || !META) return;
   if (isMarkdownDoc()) {
     const anchor = markdownSurface().reading().shown === DOC ? markdownSurface().readingAnchor() : null;
-    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lay: LAYOUT });
+    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lines: anchor.lines, lay: LAYOUT });
     saveViews();
     return;
   } // its reading line
@@ -400,7 +403,8 @@ function forgetView(doc: string) {
 function saveViews() {
   if (multiDoc()) {
     try {
-      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries())));
+      const numbersAlone = (field: string, value: unknown) => (field === 'lines' ? undefined : value);
+      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
     } catch (error) {}
   }
 }
@@ -469,7 +473,8 @@ function applyViewWidth(view: KeptView | undefined) {
 function restoreView(view: KeptView | undefined) {
   if (!view) return;
   if (isMarkdownDoc()) {
-    markdownSurface().reading().want = typeof view.line === 'number' ? { line: view.line, off: +view.off || 0 } : null;
+    markdownSurface().reading().want =
+      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, lines: view.lines } : null;
     return;
   } // once it is drawn (showDocumentNode)
   if (typeof view.page === 'number') restoreAnchor({ page: view.page, frac: view.frac });

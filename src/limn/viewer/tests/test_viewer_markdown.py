@@ -2456,6 +2456,10 @@ class ReadingPlaceOnRedraw(MarkdownBase):
 
     FENCE = 81
     MD_TEXT = "".join("문단 %d\n\n" % n for n in range(40)) + "```\ncode\n```\n\n" + "뒤 문단\n\n" * 60
+    TOP_TEXT = (  # the text of the first line that shows at the top of the document area
+        "(()=>{const t=$('#left').getBoundingClientRect().top+1;"
+        "return [...document.querySelectorAll('#md [data-line]')].find(e=>e.getBoundingClientRect().bottom>t).textContent.trim();})()"
+    )
 
     def edit(self, page, text, mark):
         """Write text to the source, and wait until the document that holds mark is drawn from it."""
@@ -2479,10 +2483,6 @@ class ReadingPlaceOnRedraw(MarkdownBase):
         """Lines added above the reading place, then taken out again, change the number of every line below them. The
         paragraph at the top stays the one that was there; the place is not the line number, which now names other text.
         The same while the changes view hides the document."""
-        top = (
-            "(()=>{const t=$('#left').getBoundingClientRect().top+1;"
-            "return [...document.querySelectorAll('#md [data-line]')].find(e=>e.getBoundingClientRect().bottom>t).textContent.trim();})()"
-        )
         longer = "새 글\n\n" * 10 + self.MD_TEXT
         for hidden in (False, True):
             with self.subTest(hidden=hidden):
@@ -2490,7 +2490,7 @@ class ReadingPlaceOnRedraw(MarkdownBase):
                 page = self.open_md()
                 page.evaluate("$('#left').scrollTop+=$(\"#md [data-line='61']\").getBoundingClientRect().top-100")
                 settle(page)
-                read = page.evaluate(top)
+                read = page.evaluate(self.TOP_TEXT)
                 self.assertRegex(read, r"^문단 (2|3)\d$")
                 for text, count in ((longer, 10), (self.MD_TEXT, 0)):
                     if hidden:
@@ -2505,7 +2505,23 @@ class ReadingPlaceOnRedraw(MarkdownBase):
                     if hidden:
                         page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
                     settle(page)
-                    self.assertEqual(page.evaluate(top), read)
+                    self.assertEqual(page.evaluate(self.TOP_TEXT), read)
+
+    def test_a_document_edited_while_another_is_open_returns_to_the_same_text(self):
+        """Lines are added above the reading place while the reader is in another document. On the way back the document
+        opens at the paragraph it was left at, whatever line that is now."""
+        page = self.open_md()
+        page.evaluate("$('#left').scrollTop+=$(\"#md [data-line='61']\").getBoundingClientRect().top-100")
+        settle(page)
+        read = page.evaluate(self.TOP_TEXT)
+        self.assertRegex(read, r"^문단 (2|3)\d$")
+        page.evaluate("switchDoc('ms')")
+        until(page, "DOC==='ms'")
+        self.write("새 글\n\n" * 10 + self.MD_TEXT)
+        page.evaluate("switchDoc('nt')")
+        until(page, DRAWN + "&&document.querySelector('#md').textContent.includes('새 글')")
+        settle(page)
+        self.assertEqual(page.evaluate(self.TOP_TEXT), read)
 
     def test_a_document_left_at_its_top_opens_at_its_top(self):
         """A document left far down opens there again; left at its very top, it opens at the top, after a switch to another
