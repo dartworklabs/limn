@@ -348,6 +348,27 @@ class DiffFollow(unittest.TestCase):
         beta's image line, which occurs once, so lines inserted above carry it."""
         self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 13, 13), (38, 38))
 
+    def test_a_cell_that_reads_as_its_neighbours_follows_between_two_lines_that_stay(self):
+        """In a Word or HWP document each cell is a line, and a row of a form reads 0, 0, 0. Nothing between the names
+        of two rows changed, so each cell is the one it was, at the end of the document as well."""
+        row = ["0"] * 7
+        prev = ["Before the table.", "Heating", *row, "Cooling", *row]
+        for now in (["New.", *prev], ["Before the table.", "New.", *prev[1:]]):
+            got = [position.follow_by_diff(prev, now, n, n) for n in range(2, len(prev) + 1)]
+            self.assertEqual(got, [(n + 1, n + 1) for n in range(2, len(prev) + 1)])
+        self.assertEqual(position.follow_by_diff(prev, [*prev, "New."], 6, 6), (6, 6))
+        now = ["New first line.", *prev[1:]]
+        self.assertEqual(position.follow_by_diff(prev, now, 5, 7), (5, 7))
+
+    def test_a_cell_that_reads_as_its_neighbours_is_lost_when_their_number_changes(self):
+        """One 0 of the row is gone, or one more is there, and nothing says which: a cell in the middle is lost."""
+        prev = ["Before the table.", "Heating", *["0"] * 7, "Cooling", "After."]
+        for number in (6, 8):
+            now = ["Before the table.", "Heating", *["0"] * number, "Cooling", "After."]
+            self.assertIsNone(position.follow_by_diff(prev, now, 6, 6))
+            self.assertIsNone(position.follow_by_diff(prev[:9], now[: number + 2], 6, 6))
+            self.assertIsNone(position.follow_by_diff(prev[2:], now[2:], 4, 4))
+
     def test_a_moved_block_is_found_where_it_arrived(self):
         """The middle paragraph cut and pasted after the closing paragraph: found where it arrived."""
         now = DOC[:9] + DOC[11:] + [MIDDLE]
