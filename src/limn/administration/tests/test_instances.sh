@@ -665,6 +665,17 @@ printf 'x\n' > "$T/user-units/limn@.service.foreign"
 cp "$T/user-units/limn@.service.foreign" "$R"
 chk "a unit file limn did not write is not overwritten" "! '$PV' start unit-t --no-serve >/dev/null 2>&1 && [[ \$(cat '$R') == x ]]"
 rm -f "$R" "$T/user-units/limn@.service.foreign"
+# A disk that is full, here a file size limit, must not leave an emptied unit: it has no marker, so every later command would
+# take it for a file limn did not write.
+"$PV" start unit-t --no-serve > /dev/null 2>&1
+cp "$R" "$T/unit.before"
+out=$(trap '' XFSZ; ulimit -f 0; LIMN_UNIT_PATH="/opt/other/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve 2>&1)
+rc=$?
+chk "a unit that cannot be written ends the command and keeps the old one" \
+    "[[ $rc -eq 1 ]] && grep -qF 'could not write the unit: $R' <<< \"\$out\" && cmp -s '$R' '$T/unit.before'"
+chk "...with nothing left beside it, and the next start writes it" \
+    "[[ -z \"\$(find '$T/user-units' -name 'limn@.service.*')\" ]] && LIMN_UNIT_PATH=/opt/other/bin:/usr/bin:/bin '$PV' start unit-t --no-serve > /dev/null 2>&1 && grep -qx 'Environment=PATH=/opt/other/bin:/usr/bin:/bin' '$R'"
+rm -f "$R" "$T/unit.before"
 # The unit's PATH outlives a shell that finds another pdflatex: `limn update` over a non-login SSH shell sees the
 # distribution's TeX, and taking that PATH switched rebuilds to a TeX without the journal classes.
 mkdir -p "$T/texlive/bin" "$T/distro/bin"
