@@ -53,8 +53,8 @@ function withDocQuery(u,k){return u+(u.indexOf('?')<0?'?':'&')+'doc='+encodeURIC
 function offAll(){return Promise.resolve(QUEUE.slice());}
 function offRecords(){return Promise.resolve(QUEUE.slice());}
 function offDel(id){QUEUE=QUEUE.filter(function(r){return r.id!==id;}); return Promise.resolve(true);}
-function offHas(id){return Promise.resolve(QUEUE.some(function(r){return r.id===id;}));}
-function offPut(rec){QUEUE=QUEUE.map(function(r){return r.id===rec.id?rec:r;}); return Promise.resolve(true);}
+function offMark(rec){const queued=QUEUE.some(function(r){return r.id===rec.id;});
+  QUEUE=QUEUE.map(function(r){return r.id===rec.id?rec:r;}); return Promise.resolve(queued);}
 function offlineSync(){OFF.n=QUEUE.length; OFF.held=QUEUE.filter(function(r){return r.held;}).length; return Promise.resolve();}
 function drawStatus(){}
 function viewerBlocked(){return false;}

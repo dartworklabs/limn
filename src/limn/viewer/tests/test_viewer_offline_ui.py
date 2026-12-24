@@ -17,7 +17,7 @@ import shutil
 import unittest
 
 from helpers import extract_js_fn, run_node
-from helpers_browser import BrowserBase, Finger, settle
+from helpers_browser import BrowserBase, Finger, settle, until
 
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
@@ -456,6 +456,20 @@ class QueuedPinsScreen(BrowserBase):
         self.assertIn("서버에 이미 있을 수 있습니다", page.evaluate("LINE.map(n=>n.title).join('|')"))
         page.click("#queue-rows [data-q=drop]")
         page.wait_for_function("OFF.n===0")
+
+    def test_a_record_dropped_while_its_place_is_asked_for_stays_dropped(self):
+        """Another tab of this browser drops the record ([버리기]) while this one asks where its box lies. The refusal
+        that comes back does not put the record there again as a held pin."""
+        page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "버린 핀"}])
+        asked = []
+        page.route("**/api/pick", lambda route: asked.append(route))
+        page.evaluate("void offlineFlush()")
+        until(page, lambda: page.evaluate("OFF.flushing") and asked)
+        page.evaluate("async()=>{const [rec]=await offAll(); await offDel(rec.id);}")
+        asked[0].fulfill(json={"error": "위치를 찾지 못했습니다"})
+        page.wait_for_function("!OFF.flushing")
+        settle(page)
+        self.assertEqual(page.evaluate(QUEUE), [])
 
     def test_redo_undo_takes_the_note_back_out(self):
         page = self.view([{"page": 1, "frac": [0.2, 0.2, 0.5, 0.05], "note": "되돌릴 메모"}])

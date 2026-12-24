@@ -43438,11 +43438,23 @@ async function offWroteKeep(rest) {
   if (kept.length !== ids.length)
     await offIn(OFF_STATE, 'readwrite', (store) => store.put({ key: OFF_WROTE, ids: kept }));
 }
-/** Whether this record is still queued - another tab of this browser may have written and dropped it. */
-function offHas(id) {
-  return offQueue('readonly', (store) => store.getKey(id)).then((key) => key !== null && key !== undefined);
+/** Write a record the send has changed back, only while it is still queued: undone here, or written and dropped by
+ * another tab of this browser while its request was out, it must not come back. Looked up and written in one
+ * transaction. Answers whether it was still queued. */
+async function offMark(rec) {
+  let queued = false;
+  await offQueue('readwrite', (store) => {
+    const request = store.openCursor(rec.id);
+    request.addEventListener('success', () => {
+      if (!request.result) return;
+      queued = true;
+      request.result.update(rec);
+    });
+    return request;
+  });
+  return queued;
 }
-// Writes a record back into the queue, under its own key.
+// Writes a record into the queue under its own key, also one that has left it (a dropped record's undo).
 function offPut(rec) {
   return offQueue('readwrite', (store) => store.put(rec));
 }
@@ -44841,9 +44853,8 @@ async function offlineFlush() {
           continue;
         }
         // Only an explicit idem_unknown allows another placement and a fresh send.
-        if (!(await offHas(rec.id))) continue;
         rec.sent = false;
-        await offPut(rec);
+        if (!(await offMark(rec))) continue;
       }
       // Every record is placed afresh. A drag is asked of pick, on the build it was drawn on; the lines of a Markdown
       // or text document are looked for in its source as it reads now. The lines a pick once answered are never
@@ -44860,8 +44871,7 @@ async function offlineFlush() {
         if (!place) {
           rec.held = true;
           rec.why = translate('그사이 그 줄들의 글이 바뀌었습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
       } else {
@@ -44869,8 +44879,7 @@ async function offlineFlush() {
         if (!box) {
           rec.held = true;
           rec.why = translate('위치를 찾지 못했습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         const pickRequest = {
@@ -44897,8 +44906,7 @@ async function offlineFlush() {
         if (!picked || typeof picked !== 'object' || isRefusal(picked)) {
           rec.held = true;
           rec.why = errText(picked) || translate('위치를 찾지 못했습니다');
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         place = picked;
@@ -44913,10 +44921,9 @@ async function offlineFlush() {
       // to the looking below, and an attempt marked here with no boundary would let any older look-alike answer for it,
       // as a pin written here but not recorded would let a twin's pin do.
       if (keyed) {
-        if (!(await offHas(rec.id))) continue;
         rec.sent = true;
         rec.top = topPinId();
-        await offPut(rec);
+        if (!(await offMark(rec))) continue;
         try {
           const { data } = await api('POST /api/pin', {
             body: offlineBody(rec, place),
@@ -44939,8 +44946,7 @@ async function offlineFlush() {
             rec.sent = false;
             rec.held = true;
             rec.why = errText(refused.data) || 'HTTP ' + status;
-            await offPut(rec);
-            held++;
+            if (await offMark(rec)) held++;
           } else failed++;
         }
         continue;
@@ -44959,9 +44965,6 @@ async function offlineFlush() {
           continue;
         }
       }
-      // Another tab of this browser shares the queue and may have written this one while the pick was out: a record
-      // that is no longer there has been dealt with, and writing it again would make the pin twice.
-      if (!(await offHas(rec.id))) continue;
       // The attempt is recorded before it is made: a tab closed mid-request never reaches the lines below, and the
       // record has to stay matchable or its pin is written twice. The mark comes off again only for an answer that
       // says the request was turned away before anything was written - a refusal of the request itself (4xx: a field
@@ -44969,9 +44972,11 @@ async function offlineFlush() {
       // answer at all, a 5xx the server returned after its write went through, a gateway's 502 or 504 over a request
       // that did reach it. Those keep the mark and are looked for in the list instead.
       rec.sent = true;
-      rec.top = topPinId();
       // The pins that existed before this write, as savePin notes for its own.
-      await offPut(rec);
+      rec.top = topPinId();
+      // Another tab of this browser shares the queue and may have written this one while the pick was out: a record
+      // that is no longer there has been dealt with, and writing it again would make the pin twice.
+      if (!(await offMark(rec))) continue;
       try {
         const { data } = await api('POST /api/pin', {
           body: offlineBody(rec, place),
@@ -44995,8 +45000,7 @@ async function offlineFlush() {
           rec.sent = false;
           rec.held = true;
           rec.why = errText(refused.data) || 'HTTP ' + status;
-          await offPut(rec);
-          held++;
+          if (await offMark(rec)) held++;
           continue;
         }
         await loadPins();
