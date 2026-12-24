@@ -76,16 +76,19 @@ function inkOf(canvas: HTMLCanvasElement, width: number, height: number): InkGri
 }
 
 /** Find what a link means on its page, or null where the page has no such caption or number. `canvas` shows the whole
- * page and `point` is the link's destination on it. */
+ * page, `point` is the link's destination on it, and `row` the row that names the object where that is known. */
 function findObject(
   text: SearchPage,
   canvas: HTMLCanvasElement,
   meant: MeantObject,
   point: { x: number | null; y: number } | null,
+  row: number | null,
 ): FoundObject | null {
   const { rows, places } = pageRows(text);
   const targets = targetsOn(rows, text.w);
-  const target = destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
+  const target =
+    targets.find((known) => known.row === row) ??
+    destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
   if (!target) return null;
   const { size, turn } = rows[target.row];
   const found = { kind: target.kind, name: objectName(target), size };
@@ -196,8 +199,8 @@ function widened({ left, top, right, bottom }: Area, by: number, page: { width: 
 }
 
 /** Show an object alone in the card `panel` by its link. A figure opens whole; a table or an equation that would be too
- * small to read opens at a size that can be read. An equation's blank stretch is cut out where the card is narrow. False
- * where the object cannot be cut out. */
+ * small to read opens at a size that can be read. An equation's blank stretch is cut out where the card is narrow. `held`
+ * is told that the reader took the card in hand. False where the object cannot be cut out. */
 function drawObjectCard(
   panel: HTMLElement,
   source: HTMLElement,
@@ -207,6 +210,7 @@ function drawObjectCard(
   object: FoundObject,
   page: { width: number; height: number },
   draw: PageDrawer,
+  held: () => void,
 ) {
   if (!object.area) return false;
   const { size, kind, marked } = object;
@@ -216,7 +220,7 @@ function drawObjectCard(
   const picture = cutPicture(part, { area, marked, blank: isNarrow ? object.blank : null, size }, draw);
   if (!picture) return false;
   panel.classList.add('ref-object');
-  drawCard(panel, source, head, caption, picture, { widest: OBJECT_WIDTH, whole: kind === 'figure' });
+  drawCard(panel, source, head, caption, picture, { widest: OBJECT_WIDTH, whole: kind === 'figure', held });
   return true;
 }
 

@@ -172,6 +172,46 @@ class PrintedReferences(PrintedPages):
         page.locator(".ref-preview.ref-object canvas").wait_for()
         self.assertEqual(page.locator(".ref-head span").inner_text(), "표 1 · 3쪽")
 
+    def test_a_sentence_at_a_pages_top_takes_no_reference_from_the_caption(self):
+        """A sentence that opens a page with "Table 1." looks like a caption. The form of the document's other captions
+        tells them apart, for the words alone and for the PDF's own link to the table."""
+        sentence = [
+            (72, 740, [("F1", "Table 1. We then compare the two models on the days of the year")]),
+            *body(722, 4),
+        ]
+        titled = [
+            *body(740, 2),
+            (280, 676, [("F1", "TABLE 1")]),
+            (210, 658, [("F1", "Errors of the two models")]),
+            *TABLE[3:],
+        ]
+        other = [(x, y, [("F1", "TABLE 2")] if parts == [("F1", "TABLE 1")] else parts) for x, y, parts in titled]
+        pages = (CITING, FIGURE, titled, sentence, other)
+        for links, name in ((None, "표 1 미리보기"), ({1: [("404 696 447 712", 3, 72, 690)]}, "참조 미리보기")):
+            with self.subTest(name):
+                page = self.open(pages=pages, drawings={**FRAME, 5: FRAME[3]}, links=links)
+                page.get_by_role("button", name=name).click()
+                page.locator(".ref-preview.ref-object canvas").wait_for()
+                self.assertEqual(page.locator(".ref-head span").inner_text(), "표 1 · 3쪽")
+
+    def test_a_link_is_led_elsewhere_only_against_a_page_that_shows_another_object(self):
+        """LaTeX can give two equations one destination: the number under the link then finds its own. A line that may
+        be a sentence does not turn a link away from a page whose caption could not be read."""
+        sentence = [
+            (72, 740, [("F1", "Table 1. We then compare the two models on the days of the year")]),
+            *body(722, 4),
+        ]
+        number = ("120 596 180 612", 3, 72, 700)
+        for pages, link, title in (
+            ((CITING, FIGURE, TABLE), number, "식 (1) · 2쪽"),
+            ((CITING, FIGURE, sentence), ("404 696 447 712", 2, 72, 700), "참조 미리보기 · 2쪽"),
+        ):
+            with self.subTest(title):
+                page = self.open(pages=pages, links={1: [link]})
+                page.get_by_role("button", name="참조 미리보기").click()
+                page.locator(".ref-preview canvas").wait_for()
+                self.assertEqual(page.locator(".ref-head span").inner_text(), title)
+
     def test_on_a_phone_the_letters_of_an_object_can_be_read(self):
         """A table wider than the card scrolls inside it; its letters are at least 11px tall."""
         wide = [

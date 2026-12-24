@@ -1,4 +1,4 @@
-"""A reference's card in the reader's hands (docs/handbook/viewer.md §PDF 참조 미리보기, 카드 옮기기와 크기).
+"""A reference's card in the reader's hands (docs/handbook/viewer.md §PDF 참조 미리보기, 카드의 크기와 자리).
 
 A card by a link shows one figure, table, equation or cited entry. Pulling its corner makes the picture larger or smaller
 with the card, its title bar moves it, and two fingers or Ctrl+wheel zoom the picture under them. The manuscript behind
@@ -37,14 +37,17 @@ BEHIND = "() => [PAGE_SCALE, document.querySelector('#left').scrollTop, !!COMPOS
 class CardInHand(PrintedPages):
     """Moving, sizing and zooming the card of a figure, a table and an equation."""
 
-    def card(self, name, dev=DESKTOP, *, table=WIDE):
-        """The page and the open card of the reference with this name; the card has come to rest."""
+    def card(self, name, dev=DESKTOP, *, table=WIDE, press=True):
+        """The page and the open card of the reference with this name; the card has come to rest. Without a press the
+        mouse only rests on the reference."""
         page = self.open(dev, pages=(CITING, FIGURE, table), drawings={2: FRAME[2], 3: WIDE_RULES})
         link = page.get_by_role("button", name=name).first
         if dev.get("has_touch"):
             link.tap()
-        else:
+        elif press:
             link.click()
+        else:
+            link.hover()
         panel = page.locator(".ref-preview.ref-card")
         panel.locator("canvas").wait_for()
         settle(page)
@@ -216,3 +219,56 @@ class CardInHand(PrintedPages):
         larger = panel.evaluate(CARD)["picture"]["width"]
         self.assertAlmostEqual(larger / opened["picture"]["width"], 1.2, delta=0.02)  # a notch zooms as a page does
         self.assertEqual(page.evaluate(BEHIND), behind)
+
+    def test_a_card_that_shrinks_stays_under_the_pointer_and_open(self):
+        """The card moves after the pointer it would shrink away from. The next turn of the wheel would zoom the
+        manuscript otherwise, and a card opened by a resting mouse would close."""
+        page, panel = self.card("그림 1 미리보기", press=False)
+        behind = page.evaluate(BEHIND)
+        opened = panel.evaluate(CARD)
+        x = opened["window"]["x"] + opened["window"]["width"] - 4
+        y = opened["window"]["y"] + opened["window"]["height"] - 4
+        page.mouse.move(x, y)
+        page.keyboard.down("Control")
+        for _ in range(4):
+            page.mouse.wheel(0, 100)
+            settle(page)
+        page.keyboard.up("Control")
+        page.wait_for_timeout(500)  # longer than a card waits for the pointer to come back
+        self.assertEqual(panel.count(), 1)
+        got = panel.evaluate(CARD)
+        self.assertLess(got["picture"]["width"], 0.7 * opened["picture"]["width"])
+        card = got["card"]
+        self.assertTrue(card["x"] < x < card["x"] + card["width"] and card["y"] < y < card["y"] + card["height"], got)
+        self.assertEqual(page.evaluate(BEHIND), behind)
+
+    def test_ctrl_and_the_wheel_over_the_title_bar_zoom_the_picture_too(self):
+        """The title bar and the edge belong to the card: the manuscript under them keeps its scale."""
+        page, panel = self.card("그림 1 미리보기")
+        behind = page.evaluate(BEHIND)
+        opened = panel.evaluate(CARD)
+        page.mouse.move(opened["card"]["x"] + 30, opened["card"]["y"] + 12)
+        page.keyboard.down("Control")
+        page.mouse.wheel(0, -100)
+        page.keyboard.up("Control")
+        settle(page)
+        self.assertAlmostEqual(
+            panel.evaluate(CARD)["picture"]["width"] / opened["picture"]["width"],
+            1.2,
+            delta=0.02,
+        )
+        self.assertEqual(page.evaluate(BEHIND), behind)
+
+    def test_the_focus_stays_on_the_card_when_its_button_goes(self):
+        """The whole picture can be read, so [전체 보기] has nothing left to do and leaves; the keyboard stays there."""
+        page, panel = self.card("표 1 미리보기")
+        head = panel.locator(".ref-head")
+        head.focus()
+        for _ in range(20):
+            page.keyboard.press("Shift+ArrowDown")
+        page.get_by_role("button", name="전체 보기").focus()
+        page.keyboard.press("Enter")
+        page.get_by_role("button", name="전체 보기").wait_for(state="hidden")
+        self.assertTrue(head.evaluate("e => e === document.activeElement"))
+        page.keyboard.press("Escape")
+        panel.wait_for(state="detached")

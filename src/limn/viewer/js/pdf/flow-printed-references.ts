@@ -213,9 +213,18 @@ function printedLinks(doc: PdfDocument, number: number): Readonly<PrintedPage> {
   return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
 }
 
-/** The one caption or number in the document that a reference's words name, or null: none, several, or not read yet. */
-function printedTarget(doc: PdfDocument, kind: ObjectKind, labels: readonly string[]) {
-  return chooseTarget(INDEXES.get(doc)?.named ?? new Map<string, PrintedTarget | null>(), kind, labels);
+/**
+ * The caption or number in the document that a link's words name, where the PDF leads the link to another object: null
+ * where page `number`, which it leads to, has that name itself, and where nothing in the document has it alone. A name
+ * that a sentence could open with, too, is believed only against a page that shows another object of the kind.
+ */
+function printedElsewhere(doc: PdfDocument, kind: ObjectKind, labels: readonly string[], number: number) {
+  const index = INDEXES.get(doc);
+  if (!index?.links) return null;
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
+  if (alike.some(({ label }) => labels.includes(label))) return null;
+  const target = chooseTarget(index.named, kind, labels);
+  return target && (target.sure || alike.length) ? target : null;
 }
 
 /** The reference printed under a point of a page, given in page fractions, or null. */
@@ -234,5 +243,5 @@ function watchReaderActivity() {
     window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
 }
 
-export { indexReferences, mentionAt, pageRows, printedLinks, printedTarget, watchReaderActivity };
+export { indexReferences, mentionAt, pageRows, printedElsewhere, printedLinks, watchReaderActivity };
 export type { PrintedTarget };

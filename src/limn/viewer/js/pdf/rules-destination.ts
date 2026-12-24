@@ -16,9 +16,9 @@ function destinationKind(name: string | undefined): ObjectKind | null {
 
 /**
  * The target on its page that a link means, or null. `labels` is what the link's own text names and settles it: a page
- * without that label is no answer. Without them the first target of the kind at or below the destination in its column
- * is meant, since a destination stands at the top of its float. `point` is in points from the page's top left, and its x
- * is null where the destination gives none. Pure.
+ * without that label is no answer. Where two lines open with it, or without labels, the first target at or below the
+ * destination in its column is meant, since a destination stands at the top of its float. `point` is in points from the
+ * page's top left, and its x is null where the destination gives none. Pure.
  */
 function destinationTarget(
   rows: readonly PageRow[],
@@ -28,14 +28,17 @@ function destinationTarget(
   point: { x: number | null; y: number } | null,
   width: number,
 ): PageTarget | null {
-  if (labels) return chooseTarget(nameTargets(targets), kind, labels);
-  if (!point) return null;
+  const only = labels && chooseTarget(nameTargets(targets), kind, labels);
+  if (only || !point) return only;
+  const label = labels?.find((wanted) => targets.some((target) => target.kind === kind && target.label === wanted));
+  if (labels && label === undefined) return null;
   const columns = pageColumns(rows, width);
   const { x, y } = point;
   const below = targets
     .filter((target) => {
       const row = rows[target.row];
-      if (target.kind !== kind || row.turn !== 0 || row.base < y - 0.3 * row.size) return false;
+      if (target.kind !== kind || (label !== undefined && target.label !== label)) return false;
+      if (row.turn !== 0 || row.base < y - 0.3 * row.size) return false;
       const column = columnOf(columns, row.left, row.right);
       return x === null || !column || (x >= column.left - 2 * row.size && x <= column.right + row.size);
     })

@@ -14656,12 +14656,35 @@ const KIND_WORDS =
 // 별표 (an annex of a Korean regulation) ends in the word for a table and is another thing.
 const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
 const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
-const NEXT = new RegExp('(?<open>\\()?(?<number>' + NUMBER + ')', 'uy');
+const NEXT = new RegExp('(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
 // A part of a figure: 3a, 3(a), 3 (a), 3-a and 3(가).
 const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
-// A Korean number followed by one of these counts things: 표 2개, 그림 3 장.
-const COUNTED =
-  /[ \n\u0002]?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|가지|페이지|번째|월|일|년|차)(?:[은는이가을를의에로와과도만씩]|(?![\p{L}\p{N}]))/uy;
+const COUNTED_END = '(?:[은는이가을를의에로와과도만씩]|(?![\\p{L}\\p{N}]))';
+// A Korean number followed by one of these counts things: 표 2개, 그림 3 장. Some do so only without a space: 표 3 회의
+// goes on with another word.
+const COUNTED = new RegExp(
+  '(?:' +
+    SPACE +
+    '?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|명|가지|페이지|번째|월|일|년|차)|회|배|번|차원|단계|시간|분|초|살|권|곳|문항|종류)' +
+    COUNTED_END,
+  'uy',
+);
+// A number followed by one of these is an amount: 표 3 kg, the table 4 times.
+const AMOUNT = new RegExp(
+  SPACE +
+    '?(?:(?:[kmcg]?(?:hz|pa|wh)|kg|mg|km|cm|mm|ml|kw|mw|db|ppm)(?![\\p{L}\\p{N}])|[℃°])|' +
+    SPACE +
+    '(?:times|percent|people)(?![a-z])',
+  'uy',
+);
+// Behind the last number of a list these say what it counts: Tables 1 and 30 participants.
+const LIST_COUNTED = new RegExp(
+  SPACE +
+    '(?:others?|more|further|additional|participants|patients|subjects|samples|cases|years|days|hours|minutes|seconds)(?![a-z])',
+  'uy',
+);
+// The equation 2 + 2 is a sum.
+const SUM = /[ \n\u0002]?[+×*÷=]/uy;
 const PARTICLE =
   '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
 // What may follow the last number of an unbracketed Korean list, so that "표 1, 3월" does not name table 3.
@@ -14679,10 +14702,51 @@ const KOREAN_JOIN = new RegExp(
   '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
   'uy',
 );
-// Another document's figure: Supplementary Fig. 1, [3]의 그림 2, Fig. 2 of [5].
-const ELSEWHERE_BEFORE =
-  /(?:supplementa(?:ry|l)|supporting|extended data|online|[\])]의|et al\.?의|등의)[ \n\u0002]?$/u;
-const ELSEWHERE_AFTER = /[ \n\u0002](?:of|in|from)[ \n\u0002](?:\[|ref(?:s|erences?)?(?![a-z]))/uy;
+// Another document's figure: Supplementary Fig. 1, [3]의 그림 2, [3] 그림 2, Smith (2019) Fig. 2.
+const ELSEWHERE_BEFORE = new RegExp(
+  '(?:(?<!\\p{L})(?:supp(?:l|lement(?:ary|al)?)?\\.?|supporting|extended data|online|보충)' +
+    '(?: ?(?:information|materials?|data|자료))?|[\\])]의|et al\\.?의|등의|\\[\\d[\\d, -]*\\]|\\((?:19|20)\\d\\d[a-z]?\\))' +
+    SPACE +
+    '?$',
+  'u',
+);
+// A citation that the name stands in: [12, Fig. 1], [KL+20, Table 2] and (Kim et al., 2019, Fig. 1). Behind a semicolon
+// something else begins.
+const CITED_BEFORE = /(?:\[(?:\d|[\p{L}+]+\d\d(?!\d))[^[\];]*|\([^();]*\p{L}\.?,? ?(?:19|20)\d\d(?!\d)[^();]*)$/u;
+// A figure 8 is a shape, not the eighth figure.
+const ARTICLE_BEFORE = /(?<!\p{L})(?:an?|per|each|every)[ \n\u0002]$/u;
+const CONTEXT = 80; // letters before a name that are looked at for these
+// Fig. 2 of [5], Figure 1 of the Supplementary Material, Fig. 2 of their paper.
+const ELSEWHERE_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    '(?:\\[|(?:the' +
+    SPACE +
+    '|our' +
+    SPACE +
+    ')?(?:refs?|references?|supplement(?:ary|al)?|supporting|extended data|online|their)(?![a-z]))',
+  'uy',
+);
+// Fig. 3 of Smith (2019), Fig. 3 in Kim et al. 2019, Fig. 3 from Smith and Kim [5]: read in the text as printed.
+const AUTHOR = "\\p{Lu}[\\p{L}'’-]*";
+const AUTHORS_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    AUTHOR +
+    '(?:(?:,|,?' +
+    SPACE +
+    '(?:and|&))?' +
+    SPACE +
+    AUTHOR +
+    '){0,4}(?:,?' +
+    SPACE +
+    'et al|,?' +
+    SPACE +
+    '?(?:\\(?(?:19|20)\\d\\d|\\[\\d))',
+  'uy',
+);
 
 /** A sticky pattern's match exactly at a place of the text, or null. */
 function matchAt(pattern, text, place) {
@@ -14717,21 +14781,25 @@ function mentionsIn(text, printed = text) {
     if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
     // 방정식 and 수식 name a numbered equation only with its bracket: 수식 2 may as well count them.
     if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
-    if (ELSEWHERE_BEFORE.test(text.slice(Math.max(0, word.index - 20), word.index))) continue;
+    const before = text.slice(Math.max(0, word.index - CONTEXT), word.index);
+    if (ELSEWHERE_BEFORE.test(before) || CITED_BEFORE.test(before)) continue;
     const korean = /\p{Script=Hangul}/u.test(word[0]);
     const plural = !korean && /s\.?$/.test(word[0]);
+    if (!korean && ARTICLE_BEFORE.test(before)) continue;
     const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
-    if (!read || matchAt(ELSEWHERE_AFTER, text, read.to)) continue;
+    if (!read || matchAt(AMOUNT, text, read.to) || (kind === 'equation' && !open && matchAt(SUM, text, read.to)))
+      continue;
+    const named = [];
     const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
     if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
       // Figs. 3-5 names two figures and those between them.
       const start = FIRST.lastIndex - number.length;
       const end = start + range[1].length;
-      found.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
+      named.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
       const last = end + range[2].length;
-      found.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
+      named.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
     } else {
-      found.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
+      named.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
     }
     let place = read.to;
     while (plural || korean || (kind === 'equation' && open)) {
@@ -14739,12 +14807,17 @@ function mentionsIn(text, printed = text) {
       if (!join) break;
       const start = place + join[0].length;
       const next = matchAt(NEXT, text, start);
-      if (!next?.groups || !!next.groups.open !== !!open) break;
-      const more = readNumber(text, NEXT.lastIndex, next.groups.number.length, !!open, korean);
+      if (!next?.groups || !!next.groups.open !== !!open || !!next.groups.roman !== !!roman) break;
+      const digits = next.groups.number || next.groups.roman;
+      if (roman && !isCapital(printed, NEXT.lastIndex - digits.length)) break;
+      const more = readNumber(text, NEXT.lastIndex, digits.length, !!open, korean);
       if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
-      found.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
+      if (matchAt(AMOUNT, text, more.to) || matchAt(LIST_COUNTED, text, more.to)) break;
+      named.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
       place = more.to;
     }
+    // Figs. 1 and 2 of [5]: what stands behind the last number tells whose they all are.
+    if (!matchAt(ELSEWHERE_AFTER, text, place) && !matchAt(AUTHORS_AFTER, printed, place)) found.push(...named);
     WORD.lastIndex = place;
   }
   return found;
@@ -14755,7 +14828,9 @@ function mentionsIn(text, printed = text) {
 function readNumber(text, end, length, open, korean) {
   const label = labelOf(text.slice(end - length, end));
   let to = end;
-  const part = matchAt(PART, text, to);
+  const after = matchAt(PART, text, to);
+  // Tables I-V is a range of Roman numbers, not the part v of table I.
+  const part = after?.groups?.letter && /[ivxlc]/.test(after.groups.letter) && !/\d/.test(label) ? null : after;
   const letter = part?.groups?.letter ?? part?.groups?.inside;
   if (part && !(open && part.groups?.inside)) to += part[0].length;
   if (open) {
@@ -14774,8 +14849,9 @@ function readNumber(text, end, length, open, korean) {
  * the direction it runs in on the screen, in degrees: 0 for upright text. `text` is folded, `printed` is not. */
 /** A column of body text. */
 /** What stands at a caption or an equation's number: the row it starts on, its label and the number as printed. `sure`
- * tells a form only a caption has from a line that a title alone makes a caption. `end` is where the number ends in the
- * row's text. */
+ * tells a form only a caption has from one that a sentence can open with, too: a title or a full stop behind the number.
+ * `form` is how the name is printed, its word and the marks round its number, which a document's captions have in
+ * common. `end` is where the number ends in the row's text. */
 
 const OPENING = '<[(【〈《「『{';
 const CLOSING = '>])】〉》」』}';
@@ -14956,7 +15032,8 @@ function captionAt(rows, index) {
   };
   let rest = text.slice(end);
   if (/^[-.]?\d/.test(rest)) return null;
-  let sure = false;
+  let sure = false,
+    form = (open ?? '') + printed.slice(found.index, end - digits.length).trim();
   if (open) {
     const close = CLOSING[OPENING.indexOf(open)];
     const closed = /^ ?(.)/u.exec(rest);
@@ -14969,7 +15046,8 @@ function captionAt(rows, index) {
     const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
     if (mark) {
       rest = rest.slice(mark[0].length);
-      sure = true;
+      form += mark[0].trim();
+      sure = mark[0] !== '.';
     } else {
       if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
       // A title starts with a capital, a digit or a bracket. "Table 2 shows" is a sentence.
@@ -14981,7 +15059,7 @@ function captionAt(rows, index) {
   // "fig.1" alone is a word in a drawing or a file's name. A caption's own word is printed with a capital.
   if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
     return null;
-  return { ...target, sure };
+  return { ...target, sure, form };
 }
 
 /** Whether a label alone on its row can be a caption: nothing stands beside it, or its title does, a little apart. */
@@ -15024,7 +15102,7 @@ function equationAt(rows, index, columns) {
   const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
   const end = start + found.groups.label.length;
   const printed = labelOf(row.printed.slice(start, end));
-  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, end };
+  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
 }
 
 /** The captions and equation numbers of a page, in the order of its rows. A line of a list of tables or figures is none.
@@ -15038,8 +15116,7 @@ function targetsOn(rows, pageWidth) {
     (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch), //
   );
   // Of two with one name on a page, the one punctuated unlike the page's other captions is a sentence at a page's top.
-  const mark = (target) => rows[target.row].text.charAt(target.end);
-  const alike = (target) => kept.filter((other) => mark(other) === mark(target)).length;
+  const alike = (target) => kept.filter((other) => other.form === target.form).length;
   const own = kept.filter((target) =>
     kept.every(
       (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target), //
@@ -15049,19 +15126,33 @@ function targetsOn(rows, pageWidth) {
   return [...own, ...equations].sort((one, other) => one.row - other.row);
 }
 
-/** The targets by kind and label, for chooseTarget: under each label the only sure one, or the only one there is. Null
- * stands where more than one fits. Pure. */
+/** The caption among those with one name that the name stands for, or null where nothing tells them apart. A sentence at
+ * a page's top can open like a caption, so the form that most captions have is the right one. A surer form decides
+ * between two as frequent, and nothing is chosen against it. */
+function likeliest(targets, uses) {
+  if (targets.length === 1) return targets[0];
+  const count = (target) => uses.get(target.kind + target.form) ?? 0;
+  const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
+  const usual = targets.filter((target) => count(target) === most),
+    sure = targets.filter((target) => target.sure);
+  const fitting = sure.length ? usual.filter((target) => target.sure) : usual;
+  return fitting.length === 1 ? fitting[0] : null;
+}
+
+/** The targets by kind and label, for chooseTarget: under each label the one it stands for, or null where more than one
+ * fits. Pure. */
 function nameTargets(targets) {
-  const named = new Map();
-  const add = (target) => {
-    const name = target.kind + ' ' + target.label;
-    named.set(name, named.has(name) ? null : target);
-  };
-  const sure = targets.filter((target) => target.sure);
-  sure.forEach(add);
-  const known = new Set(named.keys());
-  for (const target of targets) if (!target.sure && !known.has(target.kind + ' ' + target.label)) add(target);
-  return named;
+  const uses = new Map(),
+    groups = new Map();
+  for (const target of targets) {
+    const form = target.kind + target.form,
+      name = target.kind + ' ' + target.label;
+    uses.set(form, (uses.get(form) ?? 0) + 1);
+    const group = groups.get(name);
+    if (group) group.push(target);
+    else groups.set(name, [target]);
+  }
+  return new Map([...groups].map(([name, group]) => [name, likeliest(group, uses)]));
 }
 
 /** The target that the first of the labels with any stands for, or null. Pure. */
@@ -15256,9 +15347,18 @@ function printedLinks(doc, number) {
   return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
 }
 
-/** The one caption or number in the document that a reference's words name, or null: none, several, or not read yet. */
-function printedTarget(doc, kind, labels) {
-  return chooseTarget(INDEXES.get(doc)?.named ?? new Map(), kind, labels);
+/**
+ * The caption or number in the document that a link's words name, where the PDF leads the link to another object: null
+ * where page `number`, which it leads to, has that name itself, and where nothing in the document has it alone. A name
+ * that a sentence could open with, too, is believed only against a page that shows another object of the kind.
+ */
+function printedElsewhere(doc, kind, labels, number) {
+  const index = INDEXES.get(doc);
+  if (!index?.links) return null;
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
+  if (alike.some(({ label }) => labels.includes(label))) return null;
+  const target = chooseTarget(index.named, kind, labels);
+  return target && (target.sure || alike.length) ? target : null;
 }
 
 /** The reference printed under a point of a page, given in page fractions, or null. */
@@ -15292,9 +15392,9 @@ function destinationKind(name) {
 
 /**
  * The target on its page that a link means, or null. `labels` is what the link's own text names and settles it: a page
- * without that label is no answer. Without them the first target of the kind at or below the destination in its column
- * is meant, since a destination stands at the top of its float. `point` is in points from the page's top left, and its x
- * is null where the destination gives none. Pure.
+ * without that label is no answer. Where two lines open with it, or without labels, the first target at or below the
+ * destination in its column is meant, since a destination stands at the top of its float. `point` is in points from the
+ * page's top left, and its x is null where the destination gives none. Pure.
  */
 function destinationTarget(
   rows,
@@ -15304,14 +15404,17 @@ function destinationTarget(
   point,
   width,
 ) {
-  if (labels) return chooseTarget(nameTargets(targets), kind, labels);
-  if (!point) return null;
+  const only = labels && chooseTarget(nameTargets(targets), kind, labels);
+  if (only || !point) return only;
+  const label = labels?.find((wanted) => targets.some((target) => target.kind === kind && target.label === wanted));
+  if (labels && label === undefined) return null;
   const columns = pageColumns(rows, width);
   const { x, y } = point;
   const below = targets
     .filter((target) => {
       const row = rows[target.row];
-      if (target.kind !== kind || row.turn !== 0 || row.base < y - 0.3 * row.size) return false;
+      if (target.kind !== kind || (label !== undefined && target.label !== label)) return false;
+      if (row.turn !== 0 || row.base < y - 0.3 * row.size) return false;
       const column = columnOf(columns, row.left, row.right);
       return x === null || !column || (x >= column.left - 2 * row.size && x <= column.right + row.size);
     })
@@ -15341,9 +15444,10 @@ function wheelFactor(deltaY, mode) {
 
 /** What a zoom to so many times the scale it began at does, with the gesture's middle at a point of the screen. */
 
-/** Hear zoom gestures over `area`. `grab` is called as one begins at a point of the screen. The browser's own zoom,
- * which would enlarge the whole viewer, does not take part. */
-function watchCardZoom(area, grab) {
+/** Hear zoom gestures: two fingers on the picture's window `area`, the wheel and a trackpad anywhere on the card
+ * `panel`. `grab` is called as one begins at a point of the screen. The browser's own zoom, which would enlarge the whole
+ * viewer, does not take part. */
+function watchCardZoom(panel, area, grab) {
   let pinch = null,
     gesture = null;
   const fingersOn = (event) =>
@@ -15380,7 +15484,7 @@ function watchCardZoom(area, grab) {
   area.addEventListener('touchcancel', () => {
     pinch = null;
   });
-  area.addEventListener(
+  panel.addEventListener(
     'wheel',
     (event) => {
       if (!event.ctrlKey && !event.metaKey) return;
@@ -15390,7 +15494,7 @@ function watchCardZoom(area, grab) {
     },
     { passive: false },
   );
-  area.addEventListener(
+  panel.addEventListener(
     'gesturestart',
     (event) => {
       event.preventDefault();
@@ -15398,7 +15502,7 @@ function watchCardZoom(area, grab) {
     },
     { passive: false },
   );
-  area.addEventListener(
+  panel.addEventListener(
     'gesturechange',
     (event) => {
       event.preventDefault();
@@ -15704,7 +15808,7 @@ function bindReferenceFrame(
 /** What a card shows: a paper of its own, its size in points, the size of its type, and how it is drawn again at a
  * density in canvas pixels to a point. */
 /** The widest a card opens, in px, and whether a picture whose type is then too small to read is shown whole at first,
- * or at a size that can be read and scrolling. */
+ * or at a size that can be read and scrolling. `held` is told that the reader moved, sized or zoomed the card. */
 
 const CARD_TEXT = 14, // px: the type size a card opens at, the interface's own reading size, where the picture fits
   CARD_LEAST = 11, // px: type drawn smaller is hard to read
@@ -15735,7 +15839,7 @@ function drawCard(
   head,
   caption,
   picture,
-  { widest, whole: startsWhole },
+  { widest, whole: startsWhole, held },
 ) {
   const { paper, type } = picture;
   const crop = cardCrop(caption);
@@ -15783,7 +15887,9 @@ function drawCard(
     if (besideY) crop.style.height = Math.min(most.height, height + besideY) + 'px';
     if (besideX && width + besideX > most.width) crop.style.overflowX = 'auto';
     if (besideY && height + besideY > most.height) crop.style.overflowY = 'auto';
-    zoom.hidden = isLegible && !cut.across && !cut.down;
+    const hides = isLegible && !cut.across && !cut.down;
+    if (hides && document.activeElement === zoom) head.focus({ preventScroll: true }); // not lost with the button
+    zoom.hidden = hides;
     zoom.setAttribute('aria-label', isCut() ? translate('전체 보기') : translate('확대'));
     setHtml(zoom, html`${lucideIcon(isCut() ? 'move-horizontal' : 'plus')}`);
     if (isPlaced) standAt(panel, { left, top, width: panel.offsetWidth, height: panel.offsetHeight });
@@ -15811,22 +15917,24 @@ function drawCard(
   });
   head.querySelector('span')?.after(zoom);
   show(view, opening, 0, 0);
+  const take = () => {
+    isPlaced = true;
+    held();
+  };
   bindFrameHandles(panel, head, {
-    moved: () => {
-      isPlaced = true;
-    },
+    moved: take,
     grab: () => {
       const start = view,
         { x, y } = corner(),
         from = panel.getBoundingClientRect(),
         most = wholeRoom();
       return (byX, byY) => {
-        isPlaced = true;
+        take();
         show(pulledView(picture, start, byX, byY, most, range), most, x, y, from);
       };
     },
   });
-  watchCardZoom(crop, (fromX, fromY) => {
+  watchCardZoom(panel, crop, (fromX, fromY) => {
     const start = view,
       { x, y } = corner(),
       from = panel.getBoundingClientRect(),
@@ -15836,8 +15944,13 @@ function drawCard(
     const heldX = x + (fromX - left) / start.scale,
       heldY = y + (fromY - top) / start.scale;
     return (factor, atX, atY) => {
-      isPlaced = true;
+      take();
       show(zoomedView(picture, start, factor, most, range), most, 0, 0, from);
+      // A card that shrinks away from under the pointer would leave the next turn of the wheel to the manuscript.
+      const { left: cardLeft, top: cardTop, right, bottom, width, height } = panel.getBoundingClientRect();
+      const byX = Math.max(0, atX + CARD_PAD - right),
+        byY = Math.max(0, atY + CARD_PAD - bottom);
+      if (byX || byY) standAt(panel, { left: cardLeft + byX, top: cardTop + byY, width, height });
       const now = crop.getBoundingClientRect();
       crop.scrollLeft = heldX * view.scale - (atX - now.left);
       crop.scrollTop = heldY * view.scale - (atY - now.top);
@@ -16604,16 +16717,19 @@ function inkOf(canvas, width, height) {
 }
 
 /** Find what a link means on its page, or null where the page has no such caption or number. `canvas` shows the whole
- * page and `point` is the link's destination on it. */
+ * page, `point` is the link's destination on it, and `row` the row that names the object where that is known. */
 function findObject(
   text,
   canvas,
   meant,
   point,
+  row,
 ) {
   const { rows, places } = pageRows(text);
   const targets = targetsOn(rows, text.w);
-  const target = destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
+  const target =
+    targets.find((known) => known.row === row) ??
+    destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
   if (!target) return null;
   const { size, turn } = rows[target.row];
   const found = { kind: target.kind, name: objectName(target), size };
@@ -16724,8 +16840,8 @@ function widened({ left, top, right, bottom }, by, page) {
 }
 
 /** Show an object alone in the card `panel` by its link. A figure opens whole; a table or an equation that would be too
- * small to read opens at a size that can be read. An equation's blank stretch is cut out where the card is narrow. False
- * where the object cannot be cut out. */
+ * small to read opens at a size that can be read. An equation's blank stretch is cut out where the card is narrow. `held`
+ * is told that the reader took the card in hand. False where the object cannot be cut out. */
 function drawObjectCard(
   panel,
   source,
@@ -16735,6 +16851,7 @@ function drawObjectCard(
   object,
   page,
   draw,
+  held,
 ) {
   if (!object.area) return false;
   const { size, kind, marked } = object;
@@ -16744,7 +16861,7 @@ function drawObjectCard(
   const picture = cutPicture(part, { area, marked, blank: isNarrow ? object.blank : null, size }, draw);
   if (!picture) return false;
   panel.classList.add('ref-object');
-  drawCard(panel, source, head, caption, picture, { widest: OBJECT_WIDTH, whole: kind === 'figure' });
+  drawCard(panel, source, head, caption, picture, { widest: OBJECT_WIDTH, whole: kind === 'figure', held });
   return true;
 }
 
@@ -16804,6 +16921,11 @@ function cardTitle({ link }, caption) {
   return cardHead(caption, showPage, () => dismissReference(true));
 }
 
+/** Keep a preview that the reader has taken in hand: the pointer's leaving closes it no more. */
+function holdReference(current) {
+  current.fixed = true;
+}
+
 const CITATION_WIDTH = 560; // px: an entry set wider than this opens smaller, never cropped
 /** A cited entry needs its own lines, not the page round them: cut the drawn page to the entry and stand the card by the
  * link. Hovering a number then leaves the paragraph being read in view. False where the entry cannot be cut out. */
@@ -16836,25 +16958,28 @@ function drawCitationCard(
   if (!(area.right > area.left && area.bottom > area.top)) return false;
   const picture = cutPicture(part, { area, marked: [], blank: null, size }, draw);
   if (!picture) return false;
-  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, { widest: CITATION_WIDTH, whole: true });
+  const opening = { widest: CITATION_WIDTH, whole: true, held: () => holdReference(current) };
+  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, opening);
   return true;
 }
 
-/** The page a link leads to and the point there in PDF units, or null for a destination that names none. LaTeX can give
- * two objects one destination, an appendix's equation (A.1) that of equation (1): the words under the link then name
- * the page, where the document has only one object of that name. */
-async function referencePlace({ doc, destination, ...link }, meant) {
-  const target = link.target ?? (meant?.labels ? printedTarget(doc, meant.kind, meant.labels) : null);
-  if (target) return { number: target.page, x: null, y: null, exact: false };
+/** The page a link leads to and the point there in PDF units, or null for a destination that names none. `row` is the
+ * page's row that names the object, where the whole document tells it. LaTeX can give two objects one destination, an
+ * appendix's equation (A.1) that of equation (1): the words under the link then name the page. */
+async function referencePlace({ doc, destination, target }, meant) {
+  const printed = ({ page, row }) => ({ number: page, x: null, y: null, exact: false, row });
+  if (target) return printed(target);
   const found = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
   if (!found || found[0] == null) return null;
   const index = typeof found[0] === 'number' ? found[0] : await doc.getPageIndex(found[0]);
   if (!Number.isInteger(index) || index < 0 || index >= doc.numPages) return null;
+  const elsewhere = meant?.labels ? printedElsewhere(doc, meant.kind, meant.labels, index + 1) : null;
+  if (elsewhere) return printed(elsewhere);
   const kind = found[1]?.name;
   const x = kind === 'XYZ' ? found[2] : null,
     y = kind === 'FitH' || kind === 'FitBH' ? found[2] : kind === 'FitR' ? found[5] : found[3];
   const number = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-  return { number: index + 1, x: number(x), y: number(y), exact: kind === 'XYZ' };
+  return { number: index + 1, x: number(x), y: number(y), exact: kind === 'XYZ', row: null };
 }
 
 /** The figure, table or equation a link means: by its target, by its destination's name or by the words printed under
@@ -16989,7 +17114,7 @@ async function drawReference(current) {
   const text = meant || (point && mayCite(name)) ? await readTextPage(doc, place.number, true).catch(() => null) : null;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
   const spot = y === null ? null : { x: x === null ? null : atX * view.width, y: atY * view.height };
-  const object = meant && text ? findObject(text, canvas, meant, spot) : null;
+  const object = meant && text ? findObject(text, canvas, meant, spot, place.row) : null;
   if (object) {
     const caption = object.name + ' · ' + title;
     label.textContent = caption;
@@ -16998,7 +17123,9 @@ async function drawReference(current) {
     body.setAttribute('aria-label', caption);
     if (
       !current.whole &&
-      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain)
+      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain, () =>
+        holdReference(current),
+      )
     ) {
       canvas.width = canvas.height = 0;
       focusReference(current);
@@ -17068,7 +17195,7 @@ function showReference(link, fixed, whole = false) {
   panel.addEventListener('pointerenter', () => clearTimeout(leave));
   panel.addEventListener('pointerleave', leaveReference);
   panel.addEventListener('pointerdown', () => {
-    if (preview) preview.fixed = true;
+    if (preview) holdReference(preview);
   });
   const current = { link, panel, fixed, whole };
   preview = current;

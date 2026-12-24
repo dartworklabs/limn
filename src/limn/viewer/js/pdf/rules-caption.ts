@@ -18,14 +18,16 @@ interface Column {
   right: number;
 }
 /** What stands at a caption or an equation's number: the row it starts on, its label and the number as printed. `sure`
- * tells a form only a caption has from a line that a title alone makes a caption. `end` is where the number ends in the
- * row's text. */
+ * tells a form only a caption has from one that a sentence can open with, too: a title or a full stop behind the number.
+ * `form` is how the name is printed, its word and the marks round its number, which a document's captions have in
+ * common. `end` is where the number ends in the row's text. */
 interface PageTarget {
   row: number;
   kind: ObjectKind;
   label: string;
   printed: string;
   sure: boolean;
+  form: string;
   end: number;
 }
 
@@ -208,7 +210,8 @@ function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
   };
   let rest = text.slice(end);
   if (/^[-.]?\d/.test(rest)) return null;
-  let sure = false;
+  let sure = false,
+    form = (open ?? '') + printed.slice(found.index, end - digits.length).trim();
   if (open) {
     const close = CLOSING[OPENING.indexOf(open)];
     const closed = /^ ?(.)/u.exec(rest);
@@ -221,7 +224,8 @@ function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
     const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
     if (mark) {
       rest = rest.slice(mark[0].length);
-      sure = true;
+      form += mark[0].trim();
+      sure = mark[0] !== '.';
     } else {
       if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
       // A title starts with a capital, a digit or a bracket. "Table 2 shows" is a sentence.
@@ -233,7 +237,7 @@ function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
   // "fig.1" alone is a word in a drawing or a file's name. A caption's own word is printed with a capital.
   if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
     return null;
-  return { ...target, sure };
+  return { ...target, sure, form };
 }
 
 /** Whether a label alone on its row can be a caption: nothing stands beside it, or its title does, a little apart. */
@@ -276,7 +280,7 @@ function equationAt(rows: readonly PageRow[], index: number, columns: readonly C
   const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
   const end = start + found.groups.label.length;
   const printed = labelOf(row.printed.slice(start, end));
-  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, end };
+  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
 }
 
 /** The captions and equation numbers of a page, in the order of its rows. A line of a list of tables or figures is none.
@@ -290,8 +294,7 @@ function targetsOn(rows: readonly PageRow[], pageWidth: number): PageTarget[] {
     (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch), //
   );
   // Of two with one name on a page, the one punctuated unlike the page's other captions is a sentence at a page's top.
-  const mark = (target: PageTarget) => rows[target.row].text.charAt(target.end);
-  const alike = (target: PageTarget) => kept.filter((other) => mark(other) === mark(target)).length;
+  const alike = (target: PageTarget) => kept.filter((other) => other.form === target.form).length;
   const own = kept.filter((target) =>
     kept.every(
       (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target), //
@@ -301,19 +304,33 @@ function targetsOn(rows: readonly PageRow[], pageWidth: number): PageTarget[] {
   return [...own, ...equations].sort((one, other) => one.row - other.row);
 }
 
-/** The targets by kind and label, for chooseTarget: under each label the only sure one, or the only one there is. Null
- * stands where more than one fits. Pure. */
+/** The caption among those with one name that the name stands for, or null where nothing tells them apart. A sentence at
+ * a page's top can open like a caption, so the form that most captions have is the right one. A surer form decides
+ * between two as frequent, and nothing is chosen against it. */
+function likeliest<Target extends PageTarget>(targets: readonly Target[], uses: ReadonlyMap<string, number>) {
+  if (targets.length === 1) return targets[0];
+  const count = (target: Target) => uses.get(target.kind + target.form) ?? 0;
+  const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
+  const usual = targets.filter((target) => count(target) === most),
+    sure = targets.filter((target) => target.sure);
+  const fitting = sure.length ? usual.filter((target) => target.sure) : usual;
+  return fitting.length === 1 ? fitting[0] : null;
+}
+
+/** The targets by kind and label, for chooseTarget: under each label the one it stands for, or null where more than one
+ * fits. Pure. */
 function nameTargets<Target extends PageTarget>(targets: readonly Target[]) {
-  const named = new Map<string, Target | null>();
-  const add = (target: Target) => {
-    const name = target.kind + ' ' + target.label;
-    named.set(name, named.has(name) ? null : target);
-  };
-  const sure = targets.filter((target) => target.sure);
-  sure.forEach(add);
-  const known = new Set(named.keys());
-  for (const target of targets) if (!target.sure && !known.has(target.kind + ' ' + target.label)) add(target);
-  return named;
+  const uses = new Map<string, number>(),
+    groups = new Map<string, Target[]>();
+  for (const target of targets) {
+    const form = target.kind + target.form,
+      name = target.kind + ' ' + target.label;
+    uses.set(form, (uses.get(form) ?? 0) + 1);
+    const group = groups.get(name);
+    if (group) group.push(target);
+    else groups.set(name, [target]);
+  }
+  return new Map([...groups].map(([name, group]) => [name, likeliest(group, uses)]));
 }
 
 /** The target that the first of the labels with any stands for, or null. Pure. */

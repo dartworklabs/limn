@@ -22,12 +22,35 @@ const KIND_WORDS =
 // 별표 (an annex of a Korean regulation) ends in the word for a table and is another thing.
 const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
 const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
-const NEXT = new RegExp('(?<open>\\()?(?<number>' + NUMBER + ')', 'uy');
+const NEXT = new RegExp('(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
 // A part of a figure: 3a, 3(a), 3 (a), 3-a and 3(가).
 const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
-// A Korean number followed by one of these counts things: 표 2개, 그림 3 장.
-const COUNTED =
-  /[ \n\u0002]?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|가지|페이지|번째|월|일|년|차)(?:[은는이가을를의에로와과도만씩]|(?![\p{L}\p{N}]))/uy;
+const COUNTED_END = '(?:[은는이가을를의에로와과도만씩]|(?![\\p{L}\\p{N}]))';
+// A Korean number followed by one of these counts things: 표 2개, 그림 3 장. Some do so only without a space: 표 3 회의
+// goes on with another word.
+const COUNTED = new RegExp(
+  '(?:' +
+    SPACE +
+    '?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|명|가지|페이지|번째|월|일|년|차)|회|배|번|차원|단계|시간|분|초|살|권|곳|문항|종류)' +
+    COUNTED_END,
+  'uy',
+);
+// A number followed by one of these is an amount: 표 3 kg, the table 4 times.
+const AMOUNT = new RegExp(
+  SPACE +
+    '?(?:(?:[kmcg]?(?:hz|pa|wh)|kg|mg|km|cm|mm|ml|kw|mw|db|ppm)(?![\\p{L}\\p{N}])|[℃°])|' +
+    SPACE +
+    '(?:times|percent|people)(?![a-z])',
+  'uy',
+);
+// Behind the last number of a list these say what it counts: Tables 1 and 30 participants.
+const LIST_COUNTED = new RegExp(
+  SPACE +
+    '(?:others?|more|further|additional|participants|patients|subjects|samples|cases|years|days|hours|minutes|seconds)(?![a-z])',
+  'uy',
+);
+// The equation 2 + 2 is a sum.
+const SUM = /[ \n\u0002]?[+×*÷=]/uy;
 const PARTICLE =
   '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
 // What may follow the last number of an unbracketed Korean list, so that "표 1, 3월" does not name table 3.
@@ -45,10 +68,51 @@ const KOREAN_JOIN = new RegExp(
   '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
   'uy',
 );
-// Another document's figure: Supplementary Fig. 1, [3]의 그림 2, Fig. 2 of [5].
-const ELSEWHERE_BEFORE =
-  /(?:supplementa(?:ry|l)|supporting|extended data|online|[\])]의|et al\.?의|등의)[ \n\u0002]?$/u;
-const ELSEWHERE_AFTER = /[ \n\u0002](?:of|in|from)[ \n\u0002](?:\[|ref(?:s|erences?)?(?![a-z]))/uy;
+// Another document's figure: Supplementary Fig. 1, [3]의 그림 2, [3] 그림 2, Smith (2019) Fig. 2.
+const ELSEWHERE_BEFORE = new RegExp(
+  '(?:(?<!\\p{L})(?:supp(?:l|lement(?:ary|al)?)?\\.?|supporting|extended data|online|보충)' +
+    '(?: ?(?:information|materials?|data|자료))?|[\\])]의|et al\\.?의|등의|\\[\\d[\\d, -]*\\]|\\((?:19|20)\\d\\d[a-z]?\\))' +
+    SPACE +
+    '?$',
+  'u',
+);
+// A citation that the name stands in: [12, Fig. 1], [KL+20, Table 2] and (Kim et al., 2019, Fig. 1). Behind a semicolon
+// something else begins.
+const CITED_BEFORE = /(?:\[(?:\d|[\p{L}+]+\d\d(?!\d))[^[\];]*|\([^();]*\p{L}\.?,? ?(?:19|20)\d\d(?!\d)[^();]*)$/u;
+// A figure 8 is a shape, not the eighth figure.
+const ARTICLE_BEFORE = /(?<!\p{L})(?:an?|per|each|every)[ \n\u0002]$/u;
+const CONTEXT = 80; // letters before a name that are looked at for these
+// Fig. 2 of [5], Figure 1 of the Supplementary Material, Fig. 2 of their paper.
+const ELSEWHERE_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    '(?:\\[|(?:the' +
+    SPACE +
+    '|our' +
+    SPACE +
+    ')?(?:refs?|references?|supplement(?:ary|al)?|supporting|extended data|online|their)(?![a-z]))',
+  'uy',
+);
+// Fig. 3 of Smith (2019), Fig. 3 in Kim et al. 2019, Fig. 3 from Smith and Kim [5]: read in the text as printed.
+const AUTHOR = "\\p{Lu}[\\p{L}'’-]*";
+const AUTHORS_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    AUTHOR +
+    '(?:(?:,|,?' +
+    SPACE +
+    '(?:and|&))?' +
+    SPACE +
+    AUTHOR +
+    '){0,4}(?:,?' +
+    SPACE +
+    'et al|,?' +
+    SPACE +
+    '?(?:\\(?(?:19|20)\\d\\d|\\[\\d))',
+  'uy',
+);
 
 /** A sticky pattern's match exactly at a place of the text, or null. */
 function matchAt(pattern: RegExp, text: string, place: number) {
@@ -83,21 +147,25 @@ function mentionsIn(text: string, printed = text): Mention[] {
     if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
     // 방정식 and 수식 name a numbered equation only with its bracket: 수식 2 may as well count them.
     if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
-    if (ELSEWHERE_BEFORE.test(text.slice(Math.max(0, word.index - 20), word.index))) continue;
+    const before = text.slice(Math.max(0, word.index - CONTEXT), word.index);
+    if (ELSEWHERE_BEFORE.test(before) || CITED_BEFORE.test(before)) continue;
     const korean = /\p{Script=Hangul}/u.test(word[0]);
     const plural = !korean && /s\.?$/.test(word[0]);
+    if (!korean && ARTICLE_BEFORE.test(before)) continue;
     const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
-    if (!read || matchAt(ELSEWHERE_AFTER, text, read.to)) continue;
+    if (!read || matchAt(AMOUNT, text, read.to) || (kind === 'equation' && !open && matchAt(SUM, text, read.to)))
+      continue;
+    const named: Mention[] = [];
     const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
     if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
       // Figs. 3-5 names two figures and those between them.
       const start = FIRST.lastIndex - number.length;
       const end = start + range[1].length;
-      found.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
+      named.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
       const last = end + range[2].length;
-      found.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
+      named.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
     } else {
-      found.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
+      named.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
     }
     let place = read.to;
     while (plural || korean || (kind === 'equation' && open)) {
@@ -105,12 +173,17 @@ function mentionsIn(text: string, printed = text): Mention[] {
       if (!join) break;
       const start = place + join[0].length;
       const next = matchAt(NEXT, text, start);
-      if (!next?.groups || !!next.groups.open !== !!open) break;
-      const more = readNumber(text, NEXT.lastIndex, next.groups.number.length, !!open, korean);
+      if (!next?.groups || !!next.groups.open !== !!open || !!next.groups.roman !== !!roman) break;
+      const digits = next.groups.number || next.groups.roman;
+      if (roman && !isCapital(printed, NEXT.lastIndex - digits.length)) break;
+      const more = readNumber(text, NEXT.lastIndex, digits.length, !!open, korean);
       if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
-      found.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
+      if (matchAt(AMOUNT, text, more.to) || matchAt(LIST_COUNTED, text, more.to)) break;
+      named.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
       place = more.to;
     }
+    // Figs. 1 and 2 of [5]: what stands behind the last number tells whose they all are.
+    if (!matchAt(ELSEWHERE_AFTER, text, place) && !matchAt(AUTHORS_AFTER, printed, place)) found.push(...named);
     WORD.lastIndex = place;
   }
   return found;
@@ -121,7 +194,9 @@ function mentionsIn(text: string, printed = text): Mention[] {
 function readNumber(text: string, end: number, length: number, open: boolean, korean: boolean) {
   const label = labelOf(text.slice(end - length, end));
   let to = end;
-  const part = matchAt(PART, text, to);
+  const after = matchAt(PART, text, to);
+  // Tables I-V is a range of Roman numbers, not the part v of table I.
+  const part = after?.groups?.letter && /[ivxlc]/.test(after.groups.letter) && !/\d/.test(label) ? null : after;
   const letter = part?.groups?.letter ?? part?.groups?.inside;
   if (part && !(open && part.groups?.inside)) to += part[0].length;
   if (open) {

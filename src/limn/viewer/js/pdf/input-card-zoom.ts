@@ -4,9 +4,10 @@ import { wheelFactor } from './rules-zoom-step.ts';
 /** What a zoom to so many times the scale it began at does, with the gesture's middle at a point of the screen. */
 type ZoomTo = (factor: number, x: number, y: number) => void;
 
-/** Hear zoom gestures over `area`. `grab` is called as one begins at a point of the screen. The browser's own zoom,
- * which would enlarge the whole viewer, does not take part. */
-function watchCardZoom(area: HTMLElement, grab: (x: number, y: number) => ZoomTo) {
+/** Hear zoom gestures: two fingers on the picture's window `area`, the wheel and a trackpad anywhere on the card
+ * `panel`. `grab` is called as one begins at a point of the screen. The browser's own zoom, which would enlarge the whole
+ * viewer, does not take part. */
+function watchCardZoom(panel: HTMLElement, area: HTMLElement, grab: (x: number, y: number) => ZoomTo) {
   let pinch: { spread: number; zoom: ZoomTo } | null = null,
     gesture: ZoomTo | null = null;
   const fingersOn = (event: TouchEvent) =>
@@ -43,7 +44,7 @@ function watchCardZoom(area: HTMLElement, grab: (x: number, y: number) => ZoomTo
   area.addEventListener('touchcancel', () => {
     pinch = null;
   });
-  area.addEventListener(
+  panel.addEventListener(
     'wheel',
     (event) => {
       if (!event.ctrlKey && !event.metaKey) return;
@@ -53,7 +54,7 @@ function watchCardZoom(area: HTMLElement, grab: (x: number, y: number) => ZoomTo
     },
     { passive: false },
   );
-  area.addEventListener(
+  panel.addEventListener(
     'gesturestart',
     (event: SafariGestureEvent) => {
       event.preventDefault();
@@ -61,7 +62,7 @@ function watchCardZoom(area: HTMLElement, grab: (x: number, y: number) => ZoomTo
     },
     { passive: false },
   );
-  area.addEventListener(
+  panel.addEventListener(
     'gesturechange',
     (event: SafariGestureEvent) => {
       event.preventDefault();

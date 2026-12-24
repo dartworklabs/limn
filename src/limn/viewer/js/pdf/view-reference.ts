@@ -7,7 +7,7 @@ import { readTextPage } from './flow.ts';
 import { viewportPoint } from './rules-geometry.ts';
 import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
-import { mentionAt, printedTarget, type PrintedTarget } from './flow-printed-references.ts';
+import { mentionAt, printedElsewhere, type PrintedTarget } from './flow-printed-references.ts';
 import { destinationKind } from './rules-destination.ts';
 import type { Area } from './rules-page-ink.ts';
 import { drawCard } from './view-reference-card.ts';
@@ -90,6 +90,11 @@ function cardTitle({ link }: Preview, caption: string) {
   return cardHead(caption, showPage, () => dismissReference(true));
 }
 
+/** Keep a preview that the reader has taken in hand: the pointer's leaving closes it no more. */
+function holdReference(current: Preview) {
+  current.fixed = true;
+}
+
 const CITATION_WIDTH = 560; // px: an entry set wider than this opens smaller, never cropped
 /** A cited entry needs its own lines, not the page round them: cut the drawn page to the entry and stand the card by the
  * link. Hovering a number then leaves the paragraph being read in view. False where the entry cannot be cut out. */
@@ -122,25 +127,28 @@ function drawCitationCard(
   if (!(area.right > area.left && area.bottom > area.top)) return false;
   const picture = cutPicture(part, { area, marked: [], blank: null, size }, draw);
   if (!picture) return false;
-  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, { widest: CITATION_WIDTH, whole: true });
+  const opening = { widest: CITATION_WIDTH, whole: true, held: () => holdReference(current) };
+  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, opening);
   return true;
 }
 
-/** The page a link leads to and the point there in PDF units, or null for a destination that names none. LaTeX can give
- * two objects one destination, an appendix's equation (A.1) that of equation (1): the words under the link then name
- * the page, where the document has only one object of that name. */
-async function referencePlace({ doc, destination, ...link }: Reference, meant: MeantObject | null) {
-  const target = link.target ?? (meant?.labels ? printedTarget(doc, meant.kind, meant.labels) : null);
-  if (target) return { number: target.page, x: null, y: null, exact: false };
+/** The page a link leads to and the point there in PDF units, or null for a destination that names none. `row` is the
+ * page's row that names the object, where the whole document tells it. LaTeX can give two objects one destination, an
+ * appendix's equation (A.1) that of equation (1): the words under the link then name the page. */
+async function referencePlace({ doc, destination, target }: Reference, meant: MeantObject | null) {
+  const printed = ({ page, row }: PrintedTarget) => ({ number: page, x: null, y: null, exact: false, row });
+  if (target) return printed(target);
   const found = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
   if (!found || found[0] == null) return null;
   const index = typeof found[0] === 'number' ? found[0] : await doc.getPageIndex(found[0]);
   if (!Number.isInteger(index) || index < 0 || index >= doc.numPages) return null;
+  const elsewhere = meant?.labels ? printedElsewhere(doc, meant.kind, meant.labels, index + 1) : null;
+  if (elsewhere) return printed(elsewhere);
   const kind = found[1]?.name;
   const x = kind === 'XYZ' ? found[2] : null,
     y = kind === 'FitH' || kind === 'FitBH' ? found[2] : kind === 'FitR' ? found[5] : found[3];
   const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-  return { number: index + 1, x: number(x), y: number(y), exact: kind === 'XYZ' };
+  return { number: index + 1, x: number(x), y: number(y), exact: kind === 'XYZ', row: null };
 }
 
 /** The figure, table or equation a link means: by its target, by its destination's name or by the words printed under
@@ -275,7 +283,7 @@ async function drawReference(current: Preview) {
   const text = meant || (point && mayCite(name)) ? await readTextPage(doc, place.number, true).catch(() => null) : null;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
   const spot = y === null ? null : { x: x === null ? null : atX * view.width, y: atY * view.height };
-  const object = meant && text ? findObject(text, canvas, meant, spot) : null;
+  const object = meant && text ? findObject(text, canvas, meant, spot, place.row) : null;
   if (object) {
     const caption = object.name + ' · ' + title;
     label.textContent = caption;
@@ -284,7 +292,9 @@ async function drawReference(current: Preview) {
     body.setAttribute('aria-label', caption);
     if (
       !current.whole &&
-      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain)
+      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain, () =>
+        holdReference(current),
+      )
     ) {
       canvas.width = canvas.height = 0;
       focusReference(current);
@@ -354,7 +364,7 @@ function showReference(link: Reference, fixed: boolean, whole = false) {
   panel.addEventListener('pointerenter', () => clearTimeout(leave));
   panel.addEventListener('pointerleave', leaveReference);
   panel.addEventListener('pointerdown', () => {
-    if (preview) preview.fixed = true;
+    if (preview) holdReference(preview);
   });
   const current = { link, panel, fixed, whole };
   preview = current;
