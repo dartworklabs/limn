@@ -32,6 +32,7 @@ from limn.runtime.startup import APP_NAME, app_version
 from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
 from limn.web.app import Document, Json, Principal, WebApplication
+from limn.web.compression import accepts_gzip, gzip_body
 from limn.web.errors import HTTPError, InputRejected, error_page_html, page_lang
 from limn.web.reply import Reply, etag_matches, json_reply as _json_reply
 from limn.web.routes import GetRequest, GetRoute, OtherPostRequest, PathPolicy, PinActionRequest, PostDocRequest
@@ -129,18 +130,23 @@ class Handler(BaseHTTPRequestHandler):
         etag: str | None = None,
         disposition: str | None = None,
         csp: str | None = None,
+        compress: bool = False,
     ) -> None:
         """Send one complete response: status, Content-Type/Length, Cache-Control (no-store unless given; page images
         cache privately for 10 minutes - they are manuscript pages, like the PDFs), the ETag when given, nosniff,
         WWW-Authenticate on 401, Connection: close on every error, and the anti-framing pair end_headers adds - with
         csp, an HTML page's own policy (limn.web.csp.page_policy), as its Content-Security-Policy. A 200
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
-        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304."""
+        Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. With
+        compress, a client that takes gzip gets the body packed (limn.web.compression) under Content-Encoding, and
+        every form of the answer says Vary: Accept-Encoding."""
         self._page_policy = csp
         if etag is not None and code == 200 and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", cache or "no-store")
+            if compress:
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             return
@@ -148,8 +154,15 @@ class Handler(BaseHTTPRequestHandler):
             # The connection is closed after an error. The request may not have been read to completion, and
             # if the leftover bytes get read as the next request, they'd bypass --allow and author attribution (request smuggling).
             self.close_connection = True
+        packed = compress and accepts_gzip(self.headers.get_all("Accept-Encoding") or ())
+        if packed:
+            body = gzip_body(body)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
+        if compress:
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         if cache is None or code >= 400:
             cache = "private, max-age=600" if ctype == "image/png" and code < 400 else "no-store"
