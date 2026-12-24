@@ -1925,15 +1925,16 @@ class ManyPins(MarkdownBase):
 
 
 class Zoom(MarkdownBase):
-    """No pages to scale: two fingers and a trackpad gesture are the browser's on a Markdown document, the viewer's own zoom
-    on a PDF document."""
+    """No pages to scale: two fingers, which land one after the other, and a trackpad gesture are the browser's on a
+    Markdown document, the viewer's own zoom on a PDF document."""
 
     PROBE = (
         "(()=>{const L=document.getElementById('left'),r=L.getBoundingClientRect(),"
         "t=i=>new Touch({identifier:i,target:L,clientX:r.left+60+i*80,clientY:r.top+120}),"
+        "one=new TouchEvent('touchstart',{touches:[t(0)],targetTouches:[t(0)],changedTouches:[t(0)],cancelable:true,bubbles:true}),"
         "ts=new TouchEvent('touchstart',{touches:[t(0),t(1)],targetTouches:[t(0),t(1)],changedTouches:[t(1)],cancelable:true,bubbles:true}),"
         "g=new Event('gesturestart',{cancelable:true,bubbles:true}),ch=new Event('gesturechange',{cancelable:true,bubbles:true});"
-        "L.dispatchEvent(ts); L.dispatchEvent(new TouchEvent('touchend',{touches:[],targetTouches:[],changedTouches:[t(0),t(1)],cancelable:true,bubbles:true}));"
+        "L.dispatchEvent(one); L.dispatchEvent(ts); L.dispatchEvent(new TouchEvent('touchend',{touches:[],targetTouches:[],changedTouches:[t(0),t(1)],cancelable:true,bubbles:true}));"
         "L.dispatchEvent(g); L.dispatchEvent(ch); L.dispatchEvent(new Event('gestureend',{cancelable:true,bubbles:true}));"
         "return [ts.defaultPrevented,g.defaultPrevented,ch.defaultPrevented,getComputedStyle(L).touchAction];})()"
     )
