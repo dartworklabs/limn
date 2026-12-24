@@ -9,12 +9,15 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from .update_artifacts_parse import matches_version
 from .update_signal_parse import Busy, Idle, InvalidSignal, Recent, StaleSignal, parse_signal
+from .update_systemd_service import systemctl
 
 _MAX_VERSION_BYTES = 512
+_RESTART_SECONDS = 120  # how long systemd may take to stop one instance and start it again
 _FIELDS = ("Id", "LoadState", "ActiveState", "SubState", "MainPID", "StatusText", "FragmentPath")
 
 
@@ -32,22 +35,6 @@ def activity_seconds() -> int:
     return int(time.monotonic())
 
 
-def _systemctl(*args: str, timeout: int = 15) -> str:
-    """Use this user's manager only and never propagate unit output to the updater's journal."""
-    try:
-        return subprocess.run(
-            ["systemctl", "--user", *args],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-            timeout=timeout,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        raise RuntimeError(f"systemctl --user {args[0]} failed") from None
-
-
 def _unit(name: str) -> str:
     """Accept only instance names allowed by instances.sh, including for persisted recovery targets."""
     if name == "serve" or not re.fullmatch("[a-z0-9][a-z0-9-]{0,241}", name):
@@ -57,7 +44,7 @@ def _unit(name: str) -> str:
 
 def _names() -> list[str]:
     """Include failed and transitioning units, even if their configuration has gone missing."""
-    output = _systemctl("list-units", "--all", "--plain", "--full", "--no-legend", "--no-pager", "limn@*.service")
+    output = systemctl("list-units", "--all", "--plain", "--full", "--no-legend", "--no-pager", "limn@*.service")
     names: set[str] = set()
     for line in output.splitlines():
         words = line.split(maxsplit=1)
@@ -74,7 +61,7 @@ def _show(name: str) -> dict[str, str]:
     """Read one complete snapshot, rejecting ambiguous output or an alias to a different unit."""
     unit = _unit(name)
     result: dict[str, str] = {}
-    for line in _systemctl("show", "--all", "--no-pager", "--property=" + ",".join(_FIELDS), unit).splitlines():
+    for line in systemctl("show", "--all", "--no-pager", "--property=" + ",".join(_FIELDS), unit).splitlines():
         key, sep, value = line.partition("=")
         if not sep or key in result or key not in _FIELDS:
             raise RuntimeError(f"{name}: malformed systemd status")
@@ -169,6 +156,15 @@ def idle_fleet(version: str, window: ManualWindow | None = None) -> dict[str, in
     return _snapshot(version, window)
 
 
+def _restarted(name: str, previous_pid: int) -> bool:
+    """Whether the unit runs a process other than previous_pid, once systemd is between two states no more: a restart
+    whose answer was lost was taken after all. False after _RESTART_SECONDS of waiting for that, too."""
+    deadline = time.monotonic() + _RESTART_SECONDS
+    while (props := _show(name))["ActiveState"] in ("activating", "deactivating") and time.monotonic() < deadline:
+        time.sleep(1)
+    return props["ActiveState"] == "active" and int(props["MainPID"]) not in (0, previous_pid)
+
+
 def _ready(name: str, pid: int, version: str, binary: Path) -> bool:
     """Ask the installed manager to authenticate locally, discarding all output including diagnostics."""
     try:
@@ -237,8 +233,10 @@ def restart_fleet(
                 _managed(name, props["FragmentPath"])
             elif _idle_pid(name, props, None, window) != before[name]:
                 raise RuntimeError(f"{name}: process changed during installation")
-            _systemctl("restart" if recovery else "try-restart", unit, timeout=120)
-            _certify(name, version, int(props["MainPID"]), binary)
+            pid = int(props["MainPID"])
+            verb = "restart" if recovery else "try-restart"
+            systemctl(verb, unit, timeout=_RESTART_SECONDS, landed=partial(_restarted, name, pid))
+            _certify(name, version, pid, binary)
         except RuntimeError as error:
             if not recovery:
                 raise RuntimeError(f"restart of {name} failed: {error}") from None

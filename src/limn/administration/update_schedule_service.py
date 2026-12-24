@@ -14,7 +14,8 @@ from .update_artifacts_service import latest_version, verify_installed
 from .update_fleet_service import FleetDeferred, idle_fleet, preflight_fleet
 from .update_journal_parse import read_pending, version_key
 from .update_journal_store import account_lock, owned, private_dir, read, state_dir, user_units, write
-from .update_transaction_service import Tools, recover, reload_units, run_update
+from .update_systemd_service import reload_units
+from .update_transaction_service import Tools, recover, run_update
 
 SERVICE = "limn-auto-update.service"
 TIMER = "limn-auto-update.timer"

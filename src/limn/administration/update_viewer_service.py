@@ -16,7 +16,8 @@ from .update_fleet_service import FleetDeferred, ManualWindow, running_fleet
 from .update_journal_parse import version_key
 from .update_journal_store import MAX_RECORD_BYTES, account_lock, owned, read, user_units, write
 from .update_schedule_service import MARKER, TIMER, viewer_systemctl as systemctl, viewer_unit, write_runner
-from .update_transaction_service import Approval, Tools, reload_units, run_update
+from .update_systemd_service import reload_units
+from .update_transaction_service import Approval, Tools, run_update
 from .update_viewer_parse import Grant, Proposal, parse_grants, parse_proposal, parse_result
 
 UNIT = "limn-viewer-update.service"
