@@ -2,10 +2,11 @@
 
 import contextlib
 import html
+import os
 import re
 import subprocess
 import threading
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import pairwise
@@ -37,6 +38,7 @@ from limn.pins.location.mapping import (
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report
+from limn.platform.synctex import PageShipped, pages_shipped
 from limn.platform.tool_route import run_text_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
@@ -208,26 +210,27 @@ def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
     return read
 
 
-_PdfKey: TypeAlias = tuple[Path, int, int, int, int]
+_FileKey: TypeAlias = tuple[Path, int, int, int, int]
 
 
-def _pdf_key(pdf: Path) -> _PdfKey | None:
-    """Distinguish a published PDF and replacements of a mutable legacy PDF at the same path."""
+def _file_key(file: Path) -> _FileKey | None:
+    """Distinguish a published PDF or SyncTeX file and replacements of a mutable legacy one at the same path; None when
+    there is none."""
     try:
-        st = pdf.stat()
+        st = file.stat()
     except OSError:
         return None
-    return pdf, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+    return file, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
 @dataclass
 class PageGeometryCache:
     """One run's last 16 PDF versions; an entry of None records a successful report with no turned pages."""
 
-    _entries: dict[_PdfKey, PageGeometry | None] = field(default_factory=dict)
+    _entries: dict[_FileKey, PageGeometry | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def _keep(self, key: _PdfKey, report: bytes) -> PageGeometry | None:
+    def _keep(self, key: _FileKey, report: bytes) -> PageGeometry | None:
         """Keep only parsed geometry, never the full report. Called under the cache lock."""
         geometry = _reported_geometry(key[0], report)
         self._entries[key] = geometry
@@ -237,14 +240,14 @@ class PageGeometryCache:
 
     def remember(self, pdf: Path, report: bytes) -> None:
         """Seed from the renderer's own pdfinfo call after its staged PDF acquires the published path."""
-        key = _pdf_key(pdf)
+        key = _file_key(pdf)
         if key is not None:
             with self._lock:
                 self._keep(key, report)
 
     def read(self, pdf: Path) -> PageGeometry | None:
         """Read all pages once after a restart, eviction or legacy file change. Tool failures can be retried."""
-        key = _pdf_key(pdf)
+        key = _file_key(pdf)
         if key is None:
             return None
         with self._lock:
@@ -254,7 +257,7 @@ class PageGeometryCache:
                 report = page_report(pdf, 10)
             except (OSError, subprocess.TimeoutExpired):
                 return None
-            if report.returncode != 0 or _pdf_key(pdf) != key:
+            if report.returncode != 0 or _file_key(pdf) != key:
                 return None
             return self._keep(key, report.stdout)
 
@@ -391,6 +394,24 @@ def build_copy_name(build: Path, src: Path, file: Path) -> str:
         return str(build / file.resolve().relative_to(src.resolve()))
     except (ValueError, OSError, RuntimeError):
         return str(file)
+
+
+@lru_cache(maxsize=16)
+def _shipped(key: _FileKey) -> tuple[PageShipped, ...]:
+    """The line TeX was reading as each page left it (pages_shipped), read once per version of a SyncTeX file."""
+    return pages_shipped(key[0])
+
+
+def _pages_left(pdf: Path, spelled: Iterable[str]) -> dict[int, PageShipped]:
+    """The pages of `pdf` that left while TeX was reading the file its build knows by the names `spelled`, by number.
+
+    Read from the .synctex.gz beside the PDF, which the build published with it. Empty when there is none, and for a
+    name of the file that differs from every one of `spelled` in more than dots and slashes."""
+    key = _file_key(pdf.with_suffix(".synctex.gz"))
+    if key is None:
+        return {}
+    own = {os.path.normpath(name) for name in spelled}
+    return {left.page: left for left in _shipped(key) if os.path.normpath(left.name) in own}
 
 
 def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, float] | None:
@@ -535,6 +556,12 @@ def boxes_for_range(
     text above is chosen in the lines the build read, as the range's own are, so the answer stays a function of the
     range in those lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
 
+    A line that answers a page which had left before TeX read it does not print there, and that page's boxes are taken out
+    of its answer (_pages_left). TeX tags what it makes as a page leaves - the sheet, the head and the foot, in LuaTeX a
+    kern inside each printed line - with the line it is reading then, and that is often the first line of the text the
+    next page starts with: `synctex view` answers that line with the foot of the page before it, or with the whole of
+    that page. Without a SyncTeX file beside the PDF every answer is kept.
+
     A line with no text once its comment is stripped is skipped, which is correctness and not thrift: `synctex view`
     answers a blank line through its ancestor search, and measured on a two-column 10 pt A4 document a blank line
     answered 17 boxes which were the printed lines of the paragraph *before* it (another answered 44, the page and
@@ -565,6 +592,12 @@ def boxes_for_range(
     if line_count * len(aliases) > FORWARD_EXTRA_ATTEMPTS:
         aliases = ()
     read = synctex_view if view is None else view
+    left = _pages_left(pdf, (tex, *names))
+
+    def gone(page: int, line: int) -> bool:
+        """Whether `page` had left before any text of `line` could be set on it."""
+        at = left.get(page)
+        return at is not None and (line > at.line or (line == at.line and not at.holds_line))
 
     def occurrences(line: int) -> list[Box]:
         """The full canonical result, plus each distinct box contributed by affordable alias queries."""
@@ -576,8 +609,15 @@ def boxes_for_range(
             distinct.update(dict.fromkeys(read(pdf, alias, line)))
         return list(distinct)
 
-    first = occurrences(asked[0])
-    rest = [row for line in asked[1:] for row in occurrences(line)]
+    answers = [occurrences(line) for line in asked]
+    # A line that has no box is answered with the next line's (an \appendix over its first \section): it stands there.
+    stands = list(asked)
+    for k in range(len(asked) - 2, -1, -1):
+        if answers[k] == answers[k + 1]:
+            stands[k] = stands[k + 1]
+    printed = [[row for row in rows if not gone(row[0], line)] for line, rows in zip(stands, answers, strict=True)]
+    first = printed[0]
+    rest = [row for rows in printed[1:] for row in rows]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
     turned = {p: rendered_turn(geometry, p, size) for p, size in sizes.items()} if geometry is not None else {}
@@ -777,11 +817,11 @@ def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
 
 @dataclass
 class PageWordsCache:
-    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry. A point of
+    """The words of one run's last 16 pages read, each page of each PDF version (_file_key) its own entry. A point of
     GET /api/pair-place is traced at up to nine probe points of one page, and each probe that prints nothing reads the
     page's words: without the cache, nine starts of pdftotext on the whole page (#612)."""
 
-    _entries: dict[tuple[_PdfKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
+    _entries: dict[tuple[_FileKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def read(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
@@ -789,7 +829,7 @@ class PageWordsCache:
         out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
         and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
         lock, so another page is not kept waiting; two threads reading one page at once both run it."""
-        key = _pdf_key(pdf)
+        key = _file_key(pdf)
         if key is not None:
             with self._lock:
                 kept = self._entries.get((key, page))
@@ -806,7 +846,7 @@ class PageWordsCache:
             PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
             for m in WORD_BOX_RE.finditer(run.stdout)
         )
-        if key is not None and run.returncode == 0 and _pdf_key(pdf) == key:
+        if key is not None and run.returncode == 0 and _file_key(pdf) == key:
             with self._lock:
                 self._entries[key, page] = words
                 if len(self._entries) > 16:

@@ -2,6 +2,7 @@
 selects a file by holds through a symlinked checkout, a page of no size is answered with no boxes, and a range that
 opens and closes one environment is answered without asking its own \\begin and \\end lines."""
 
+import gzip
 import os
 import subprocess
 from pathlib import Path
@@ -817,3 +818,53 @@ def test_the_cache_keeps_the_last_sixteen_pages(monkeypatch, tmp_path):
     cache.read(pdf, 17)
     cache.read(pdf, 1)
     assert started == [*range(1, 18), 1]
+
+
+# ---------------------------------------------------------------- Pages that left before the range was read
+
+FOUR_LINES = ["Text before.", "First of the range.", "Second of the range.", "Text after."]
+PAGE_NUMBER = (1, 300.0, 690.0, 20.0, 10.0)
+
+
+def left_at(folder, line, body=""):
+    """A PDF path in `folder` whose SyncTeX file says page 1 left as TeX read `line` of main.tex; `body` stands in the
+    page's body beside a printed line of line 1. Nothing but the SyncTeX file is written."""
+    records = (
+        "SyncTeX Version:1\nInput:1:/copy/./main.tex\nContent:\n{1\n[1,%d:0,0:9,9,0\n[1,%d:1,1:8,7,0\n"
+        "(1,1:1,2:8,1,0\n)\n%s]\n(1,%d:1,8:8,1,0\n)\n]\n}1\n" % (line, line, body, line)
+    )
+    (folder / "main.synctex.gz").write_bytes(gzip.compress(records.encode()))
+    return folder / "main.pdf"
+
+
+def pages_of(pdf, lo, hi, tex="/copy/main.tex", names=()):
+    """The pages the mark of lines lo..hi of FOUR_LINES has pieces on."""
+    pieces = source.boxes_for_range(pdf, tex, None, FOUR_LINES, lo, hi, A4, BOX_LIMIT, names=names)
+    return [page for page, _ in pieces]
+
+
+def test_a_page_that_left_before_a_line_was_read_is_no_place_of_that_line(monkeypatch, tmp_path):
+    """The first line of a paragraph is the line TeX reads as the page before leaves, and SyncTeX answers it with that
+    page's foot: the mark keeps to the page the paragraph prints on, also when the build knows the file by another
+    spelling. Without a SyncTeX file there is nothing to tell by, and the answer stands as the tool gives it."""
+    viewing(monkeypatch, {2: [PAGE_NUMBER, (2, 56.69, 100.0, 481.89, 11.5)], 3: [(2, 56.69, 116.0, 481.89, 11.5)]})
+    assert pages_of(left_at(tmp_path, 2), 2, 3) == [2]
+    assert pages_of(tmp_path / "main.pdf", 2, 3, tex="/elsewhere/main.tex", names=("/copy//main.tex",)) == [2]
+    assert pages_of(tmp_path / "other.pdf", 2, 3) == [1, 2]
+
+
+def test_a_line_keeps_the_pages_that_may_hold_its_text(monkeypatch, tmp_path):
+    """A page that left later in the file, one that left in another file, and one that holds a box made at the very line
+    it left at: the line may print there, so nothing is taken from its answer."""
+    viewing(monkeypatch, {2: [PAGE_NUMBER, (2, 56.69, 100.0, 481.89, 11.5)], 3: [(2, 56.69, 116.0, 481.89, 11.5)]})
+    assert pages_of(left_at(tmp_path, 4), 2, 3) == [1, 2]
+    assert pages_of(left_at(tmp_path, 1), 2, 3, tex="/copy/part.tex") == [1, 2]
+    assert pages_of(left_at(tmp_path, 2, body="(1,2:1,3:8,1,0\n)\n"), 2, 3) == [1, 2]
+
+
+def test_a_line_answered_with_the_next_lines_boxes_stands_where_that_line_does(monkeypatch, tmp_path):
+    """A line with no box, an \\appendix over its first \\section, is answered with the next line's: when the page left
+    at that next line, its foot is not the first line's either."""
+    rows = [PAGE_NUMBER, (2, 56.69, 100.0, 481.89, 11.5)]
+    viewing(monkeypatch, {2: rows, 3: rows})
+    assert pages_of(left_at(tmp_path, 3), 2, 3) == [2]
