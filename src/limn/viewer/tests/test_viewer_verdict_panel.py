@@ -2147,9 +2147,9 @@ class TakeBackOut(PanelBase):
         page.evaluate("searchToPage()")
         self.held_drop = []
         page.keyboard.press("1")
-        page.wait_for_function("()=>CANCEL_OUT.size===1")
-        page.wait_for_function("()=>CANCEL_OUT.size===0")
-        self.assertTrue(page.evaluate("()=>LINE.some(n=>n.title.startsWith('판정 취소의 답이 늦습니다'))"))
+        # Its bound is 150 ms, less than a frame of a busy machine: that the take-back was out is read from what it says after.
+        page.wait_for_function("()=>LINE.some(n=>n.title.startsWith('판정 취소의 답이 늦습니다'))")
+        self.assertEqual(page.evaluate("()=>CANCEL_OUT.size"), 0)
         self.assertIsNotNone(page.evaluate(FOCUS))
         page.locator(LINE_ACT % (2, "pv-reason-open")).first.focus()
         page.keyboard.press("Enter")
