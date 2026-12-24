@@ -361,6 +361,7 @@ async function saveEdit() {
       else {
         const pin = data.pin;
         card.base_rev = pin.rev;
+        card.pinEl = pin.el || null;
         card.orig = cardBaseline(pin, hints);
         card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
       }
