@@ -2398,6 +2398,26 @@ class ScopeReviewRegressions(AccessBase):
         self.assertTrue(all(d.exists() for d in whole))
         self.assertEqual(sum(d.exists() for d in scoped), revisions.REVISION_SCOPED_KEEP)
 
+    def test_a_new_pin_comparison_leaves_every_whole_commit_one(self):
+        """The six whole-commit comparisons a reader made are all still there after one of a pin's part is built, and
+        the pin's own are six with the new one."""
+        pid = self.add(lo=5, hi=5, note="A")
+        self.write(self.DOC.replace("Line 3 of", "Line THREE of").replace("Line 28 of", "Line 28x of"))
+        commit = self.commit("fix A and something else")
+        root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
+        whole = [root / ("%064x" % i) for i in range(revisions.REVISION_CACHE_KEEP)]
+        scoped = [root / ("%064x" % (100 + i)) for i in range(revisions.REVISION_SCOPED_KEEP)]
+        for d in whole + scoped:
+            d.mkdir()
+            if d in scoped:
+                (d / revisions.SCOPED_MARK).write_text("")
+        with mock.patch.object(revision_execution, "revision_compile", return_value=revisions.StepFailed("timeout")):
+            code, started = self.call("POST", "/api/revision-build", {"commit": commit, "pin": pid})
+            self.assertEqual((code, started["scope"]), (202, "pin"), started)
+            join_revision_workers(self)
+        self.assertEqual([d.exists() for d in whole], [True] * len(whole))
+        self.assertEqual(sum((d / revisions.SCOPED_MARK).exists() for d in root.iterdir()), len(scoped))
+
     def test_a_synthetic_tree_that_cannot_be_written_is_a_scope_failure(self):
         """m5: an OSError while writing the synthetic tree is the ScopeUnwritable refusal, reported as scope_failed
         (deterministic, answered from the cache) - not a generic build_failed with a traceback."""
