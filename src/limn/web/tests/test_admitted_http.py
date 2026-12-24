@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import select
 import socket
 import struct
 import sys
@@ -479,6 +480,73 @@ def test_a_refused_request_that_was_read_whole_frees_its_connection_at_once(http
     assert not run.errors
 
 
+def patient_for(monkeypatch, seconds, rate):
+    """Make the server's transport wait `seconds` where it waits 30, and serve clients of `rate` bytes per second."""
+
+    class Patience(composition.Handler):
+        """The server's transport with the test's limits."""
+
+        timeout = seconds
+        slowest_rate = rate
+
+    monkeypatch.setattr(composition, "Handler", Patience)
+
+
+@pytest.mark.parametrize("part", ["request line", "headers", "body"])
+def test_a_request_that_trickles_in_is_given_up(http_app, monkeypatch, part):
+    """A client that sends a byte before each wait of the socket runs out does not keep its connection for as long as
+    it likes: a request line, a header block and a body each have a time limit as a whole. The connection closes
+    without an answer, and its capacity comes back."""
+    patient_for(monkeypatch, 1, 1 << 16)
+    whole = req("GET", "/api/version", b" " * 80, {**ALICE, "X-Filler": "x" * 80})
+    at = {"request line": 0, "headers": whole.index(b"X-Filler"), "body": len(whole) - 80}[part]
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        client.sendall(whole[:at])
+        rest = [whole[i : i + 1] for i in range(at, len(whole))]
+        while rest and not select.select([client], [], [], 0.2)[0]:
+            client.sendall(rest.pop(0))
+        assert rest, "The server read a request that took as long as its client liked"
+        assert_transport_closed(client)
+        assert recovered_request(address)[0] == 200
+    assert not run.errors
+
+
+def test_the_wait_for_the_next_request_does_not_count_against_it(http_app, monkeypatch):
+    """A kept connection may be idle for the socket's time limit; the request that then begins has a limit of its own,
+    although both together last longer than one."""
+    patient_for(monkeypatch, 3, 1 << 16)
+    asked = req("GET", "/api/version", headers=ALICE)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        assert response(client, asked)[0] == 200
+        time.sleep(1.8)
+        client.sendall(asked[:20])
+        time.sleep(1.8)
+        assert response(client, asked[20:])[0] == 200
+    assert not run.errors
+
+
+def test_a_slow_body_that_keeps_up_is_read_whole(http_app, monkeypatch):
+    """A body has the time the slowest rate served gives its size, beyond the socket's time limit."""
+    patient_for(monkeypatch, 2, 20)
+    whole = req("GET", "/api/version", b" " * 80, ALICE)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        client.sendall(whole[:-80])
+        for i in range(0, 80, 8):
+            time.sleep(0.3)
+            client.sendall(whole[-80:][i : i + 8])
+        assert response(client, b"")[0] == 200
+    assert not run.errors
+
+
 @pytest.mark.parametrize("host", ["invalid.example", "localhost"])
 def test_incomplete_unadmitted_gets_do_not_block_admitted_meta(http_app, monkeypatch, host):
     """Four peers stalled before admission cannot consume the legitimate reader's computation capacity."""
@@ -669,7 +737,7 @@ def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatc
         """The server's transport with a one-second limit and a small send buffer, so the client paces the send."""
 
         timeout = 1
-        send_rate = rate
+        slowest_rate = rate
 
         def setup(self):
             """Shrink the kernel's part before the first answer."""

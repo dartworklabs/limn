@@ -17,7 +17,6 @@ import io
 import re
 import socket
 import threading
-import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext, suppress
@@ -35,6 +34,7 @@ from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
 from limn.web.app import Document, Json, Principal, WebApplication
 from limn.web.errors import HTTPError, InputRejected, error_page_html, page_lang
+from limn.web.pace import Pace
 from limn.web.reply import Reply, etag_matches, json_reply as _json_reply
 from limn.web.routes import GetRequest, GetRoute, OtherPostRequest, PathPolicy, PinActionRequest, PostDocRequest
 
@@ -42,7 +42,7 @@ READ_SLOTS = threading.BoundedSemaphore(4)
 # The most GET answers held in memory at once in the process: bodies made (or being computed) and not yet sent.
 # An answer's whole body is in memory from the route's return until the last byte leaves (a listing of 1,000 pins is
 # about 3 MB, /viewer.js about 2 MB, a PDF its file size), and a client may take its bytes as slowly as
-# Handler.send_rate allows. Sending happens outside READ_SLOTS, so without this bound the number of bodies held would
+# Handler.slowest_rate allows. Sending happens outside READ_SLOTS, so without this bound the number of bodies held would
 # follow the number of connections, which nothing bounds by default (--max-connections is optional). 32 is eight times
 # the computation slots: far above what the viewer's own traffic holds at once (a browser keeps at most six connections
 # to one origin, and a send on a healthy connection lasts milliseconds), and it caps the bodies held at 32 however
@@ -139,10 +139,10 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time, and so is one whose client stops taking its answer (SEND_BYTES).
     timeout = 30
-    # The slowest client served, in bytes per second: an answer of n bytes has timeout + n / send_rate seconds to leave.
-    # A client that keeps taking a little would otherwise hold its answer slot without end. At 64 KiB/s a 20 MB PDF has
-    # about five and a half minutes.
-    send_rate: ClassVar[int] = 1 << 16
+    # The slowest client served, in bytes per second: a body or an answer of n bytes has timeout + n / slowest_rate
+    # seconds to arrive or to leave, a request's line and headers have timeout (limn.web.pace). At 64 KiB/s a 20 MB PDF
+    # has about five and a half minutes.
+    slowest_rate: ClassVar[int] = 1 << 16
 
     connection: socket.socket
     rfile: io.BufferedIOBase
@@ -158,8 +158,24 @@ class Handler(BaseHTTPRequestHandler):
     # whether an answer's headers have been sent for this request (reset per request)
     _answered: bool = False
 
+    def __init__(self, request: socket.socket, client_address: object, server: BaseServer) -> None:
+        """Serve the connection to its end, as the base class does, with its client's time limits."""
+        self._pace: Pace = Pace(request, self.timeout or 0, self.slowest_rate)
+        super().__init__(request, client_address, server)
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's parameter name
         """No access log: requests carry identities and pin text, and the server prints what it needs itself."""
+
+    def setup(self) -> None:
+        """Open the connection's streams, the input within the client's time limits."""
+        super().setup()
+        self.rfile.close()
+        self.rfile = self._pace.reader()
+
+    def handle_one_request(self) -> None:
+        """Wait for the connection's next request and serve it; one that does not come in time ends the connection."""
+        self._pace.await_request()
+        super().handle_one_request()
 
     def handle(self) -> None:
         """Serve the connection's requests until it closes. A client that resets the socket between requests or inside
@@ -215,8 +231,8 @@ class Handler(BaseHTTPRequestHandler):
         csp, an HTML page's own policy (limn.web.csp.page_policy), as its Content-Security-Policy. A 200
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
         Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. The body goes
-        out SEND_BYTES at a time. A client that does not take one within `timeout` (TimeoutError), or not
-        all of them within `timeout` and the time send_rate gives the body's size, is cut off."""
+        out SEND_BYTES at a time. A client that does not take one within `timeout`, or not all of them within
+        `timeout` and the time slowest_rate gives the body's size, is cut off (TimeoutError)."""
         self._page_policy = csp
         if etag is not None and code == 200 and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
@@ -244,23 +260,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("WWW-Authenticate", 'Bearer realm="limn"')
         if self.close_connection:
             self.send_header("Connection", "close")
-        deadline = time.monotonic() + (self.timeout or 0) + len(body) / self.send_rate
+        self._pace.begin(len(body))
         self.end_headers()
-        rest = memoryview(body)
-        while rest and self._time_left(deadline):
-            self.wfile.write(rest[:SEND_BYTES])
-            rest = rest[SEND_BYTES:]
-        if rest:
-            self.close_connection = True
-        self.connection.settimeout(self.timeout)
-
-    def _time_left(self, deadline: float) -> bool:
-        """Whether deadline (time.monotonic) is still ahead; if so the next socket call lasts until then at the longest,
-        and never longer than `timeout`."""
-        left = deadline - time.monotonic()
-        if left > 0:
-            self.connection.settimeout(min(self.timeout or left, left))
-        return left > 0
+        for start in range(0, len(body), SEND_BYTES):
+            with self._pace.step():
+                self.wfile.write(memoryview(body)[start : start + SEND_BYTES])
 
     def end_headers(self) -> None:
         """Close the header block of every response - _send's and the base class's own error pages (a malformed
@@ -321,6 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise HTTPError(413, "요청 본문이 너무 큽니다(1 MiB 이하).", reason="body_too_large")
         n = int(digits)
+        self._pace.begin(n)
         raw = self.rfile.read(n) if n else b""
         if len(raw) != n:  # a truncated request - never acted on (including /api/clear)
             self.close_connection = True
@@ -336,10 +341,10 @@ class Handler(BaseHTTPRequestHandler):
 
         Closing a socket that holds unread bytes resets it, and a client that sends its whole body before it reads
         would then see a broken connection instead of the refusal it was sent."""
-        deadline = time.monotonic() + (self.timeout or 0)
+        self._pace.begin(0)
         with suppress(OSError):
             self.connection.shutdown(socket.SHUT_WR)
-            while self._time_left(deadline) and self.rfile.read1(1 << 16):
+            while self.rfile.read1(1 << 16):
                 pass
 
     def _check_singleton_headers(self, settings: AccessOptions) -> None:
