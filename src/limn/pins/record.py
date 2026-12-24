@@ -75,7 +75,9 @@ def fits_record(
     (limn.pins.suggestion.is_suggest_record). All strings, including unknown nested keys and values, must encode
     as UTF-8, and no value may lie more than MAX_NESTING levels down, so the accepted row can be served and rewritten.
     Never raises and never changes r."""
-    if not isinstance(r, dict) or not is_int(r.get("id")) or not _servable(r):
+    if not _servable(r):
+        return False
+    if not isinstance(r, dict) or not is_int(r.get("id")):
         return False
     if r.get("doc") is not None and not (isinstance(r["doc"], str) and is_doc_key(r["doc"])):
         return False
@@ -159,15 +161,25 @@ def _servable(value: object) -> bool:
                     item.encode("utf-8")
                 except UnicodeEncodeError:
                     return False
-            elif isinstance(item, dict):
+            elif _is_object(item):
                 inner.extend(item)
                 inner.extend(item.values())
-            elif isinstance(item, list):
+            elif _is_list(item):
                 inner.extend(item)
         if not inner:
             return True
         level = inner
     return False
+
+
+def _is_object(v: object) -> TypeGuard[dict[str, object]]:
+    """A JSON object as json.loads gives it."""
+    return isinstance(v, dict)
+
+
+def _is_list(v: object) -> TypeGuard[list[object]]:
+    """A JSON array as json.loads gives it."""
+    return isinstance(v, list)
 
 
 def _is_str_list(v: object) -> TypeGuard[list[str]]:

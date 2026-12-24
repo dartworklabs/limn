@@ -39,7 +39,7 @@ import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generic, TypeAlias, TypeVar
@@ -228,14 +228,13 @@ def top_id(ids: Iterable[int | None]) -> int:
 
 
 @contextlib.contextmanager
-def file_named(path: Path) -> Iterator[None]:
-    """Let an OSError of the block out with path as its file when it names none: the system names the file of a failed
-    open, but not of a failed read, and whoever repairs the state folder needs to know which file it was."""
+def file_named(path: Path) -> Generator[None, None, None]:
+    """Let an OSError of the block, which reads path alone, out with path as its file: the system names the file of a
+    failed open, but not of a failed read, and whoever repairs the state folder needs to know which file it was."""
     try:
         yield
     except OSError as error:
-        if error.filename is None:
-            error.filename = str(path)
+        error.filename = str(path)
         raise
 
 

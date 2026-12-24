@@ -377,8 +377,7 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
         """Adds actor a to out as described above (seen: its people.json last_seen, if any)."""
         if not isinstance(a, dict) or not isinstance(a.get("login"), str) or not a["login"] or is_agent(a):
             return
-        name = unicodedata.normalize("NFC", a.get("name") or a["login"])
-        cur = out.setdefault(a["login"], {"login": a["login"], "name": name})
+        cur = out.setdefault(a["login"], {"login": a["login"], "name": a.get("name") or a["login"]})
         if a.get("pic") and not cur.get("pic"):
             cur["pic"] = a["pic"]
         if seen:
@@ -388,6 +387,9 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
         add(x, x.get("last_seen"))
     for actor in actors:
         add(actor)
+    for person in out.values():
+        if isinstance(person["name"], str):
+            person["name"] = unicodedata.normalize("NFC", person["name"])
     return out
 
 
