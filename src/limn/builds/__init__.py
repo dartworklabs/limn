@@ -12,7 +12,11 @@ if TYPE_CHECKING:
         SelectionUnavailable as SelectionUnavailable,
     )
     from .queries import document_build_queries as document_build_queries, pin_build_queries as pin_build_queries
-    from .tex_container_service import TexContainers as TexContainers, start_tex as start_tex
+    from .tex_container_service import (
+        TexContainers as TexContainers,
+        container_tex as container_tex,
+        start_tex as start_tex,
+    )
 
 __all__ = [
     "ElementFact",
@@ -23,6 +27,7 @@ __all__ = [
     "PageFolderCache",
     "TexContainers",
     "assemble_builds",
+    "container_tex",
     "document_build_queries",
     "pin_build_queries",
     "start_tex",
@@ -37,6 +42,7 @@ _EXPORTS = {
     "PageFolderCache": ("artifacts", "PageFolderCache"),
     "TexContainers": ("tex_container_service", "TexContainers"),
     "assemble_builds": ("application", "assemble_builds"),
+    "container_tex": ("tex_container_service", "container_tex"),
     "document_build_queries": ("queries", "document_build_queries"),
     "pin_build_queries": ("queries", "pin_build_queries"),
     "start_tex": ("tex_container_service", "start_tex"),

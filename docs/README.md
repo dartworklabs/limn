@@ -250,6 +250,7 @@ To open your own Markdown or text file without TeX, see [review other documents]
 
 | What you see | What to do |
 | --- | --- |
+| You don't know what is wrong or how to open a manuscript | Run `limn doctor` in its folder. It says what is missing, whether the manuscript is open already, and which command to run next. |
 | `limn: command not found` after installing | Run `uv tool update-shell`, then open a new terminal. |
 | Limn can't find the file named by `--main` | Check that `--manuscript` points to the folder containing the file and give `--main` just its filename. For a nested `.tex` file, [use `--doc`](../README.md#review-other-documents). |
 | The rebuild fails or the previous PDF stays on screen | Read the error panel. On desktop, **Build error · View again** reopens it. Fix the error in the manuscript or install the missing tool, then choose **Rebuild PDF**. |
