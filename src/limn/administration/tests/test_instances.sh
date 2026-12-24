@@ -562,6 +562,13 @@ printf '{}\n' > "$ms/figs/out/figures.json"
 chk "rejects a figure map suffix in another case (.LIMNMAP.JSON is neither a map nor text)" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=그림:figs/out/Figures.LIMNMAP.JSON' --no-start >/dev/null 2>&1"
 chk "rejects a figure map that does not exist" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=그림:figs/out/none.limnmap.json' --no-start >/dev/null 2>&1"
 chk "the '::' form still rejects a view-only PDF" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=제출본:submission::submission_ready/manuscript.pdf' --no-start >/dev/null 2>&1"
+printf 'x = 1\n' > "$ms/a;b.py"
+for d in 'x=A;B:main.tex' 'x=코드:a;b.py'; do
+    dout=$("$PV" add docs-x --manuscript "$ms" --doc "$d" --no-start 2>&1)
+    drc=$?
+    chk "--doc refuses $d (';' separates the documents of DOCS)" \
+        "[[ $drc -eq 1 ]] && grep -qF \"cannot contain ';'\" <<< \"\$dout\""
+done
 chk "a rejected --doc add leaves no config behind" "[[ ! -e '$T/src/docs-x.env' ]]"
 
 docs13=()
@@ -634,6 +641,8 @@ chk "the MAIN line disappears" "! grep -q '^MAIN=' '$env_single'"
 chk "without a restart, only a hint is printed" "grep -q 'a restart is required' <<< \"\$out\" && ! grep -q 'restart limn@single-1' '$STUB_LOG'"
 dl=$("$PV" doc list single-1 2>&1)
 chk "doc list shows both documents" "grep -qE '^main[[:space:]]' <<< \"\$dl\" && grep -qE '^rr[[:space:]]' <<< \"\$dl\" && grep -q 'submission/review_response/review_response.tex' <<< \"\$dl\""
+chk "doc add refuses a name with ';' and leaves a config that can still be read" \
+    "! '$PV' doc add single-1 --doc 'x=A;B:readme.md' >/dev/null 2>&1 && '$PV' doc list single-1 >/dev/null 2>&1"
 chk "doc add is rejected when it collides with an existing key" "! '$PV' doc add single-1 --doc 'rr=중복:main.tex' >/dev/null 2>&1"
 
 : > "$STUB_LOG"

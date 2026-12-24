@@ -19,6 +19,8 @@ valid_doc_key() { # [a-z0-9-]{1,24}
 # doc_parse_kv <spec> — on success fills the DOC_KEY/DOC_NAME/DOC_PATH globals. On failure, die.
 doc_parse_kv() {
     local spec=$1 rest
+    # The DOCS line is split on ';', so with one in a name or a path nothing could read the config again.
+    [[ "$spec" != *';'* ]] || die "--doc: the display name and the path cannot contain ';' (the DOCS separator): $spec"
     [[ "$spec" == *=* ]] || die "--doc must be in the form <key>=<display name>:<path>: $spec"
     DOC_KEY=${spec%%=*}
     rest=${spec#*=}
