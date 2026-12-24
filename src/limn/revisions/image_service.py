@@ -125,14 +125,12 @@ class ImageReads:
         self.limited |= refs.limited
         return refs
 
-    def recent(
-        self, repo: Path, head: str, log_format: str, pathspec: Sequence[str], listed: Set[str]
-    ) -> list[tuple[str, bool]]:
-        """Each of the RECENT newest commits of head as its log header and whether it is a picture change of the
-        document: it leaves the text of its first parent as it was, changes a picture that text refers to, and the
-        commit the text is of (_text_of) is one of listed, the ids of the text history of pathspec. Reading a picture
-        change shows its text, so one that a merge left out of the history brings none. One bounded raw log; a
-        candidate's unchanged Markdown blob is read only once per content id."""
+    def recent(self, repo: Path, head: str, pathspec: Sequence[str], listed: Set[str]) -> list[tuple[str, bool]]:
+        """The id of each of the RECENT newest commits of head and whether it is a picture change of the document: it
+        leaves the text of its first parent as it was, changes a picture that text refers to, and the commit the text
+        is of (_text_of) is one of listed, the ids of the text history of pathspec. Reading a picture change shows its
+        text, so one that a merge left out of the history brings none. One bounded raw log, which reads no message and
+        no author; a candidate's unchanged Markdown blob is read only once per content id."""
         main = self.doc.registered_main.relative_to(repo).as_posix()
         args = [
             "log",
@@ -147,26 +145,31 @@ class ImageReads:
             "--no-textconv",
             "--no-notes",
             "--no-decorate",
-            log_format,
+            "--no-show-signature",
+            "--encoding=UTF-8",  # what git prints is turned into the set encoding whole, the ids too
+            "--format=%H %P",
             head,
             "--",
         ]
         raw = self._git(repo, args, 4 * 1024 * 1024)
+        read: list[tuple[str, str, set[str] | None]] = []  # id, first parent or "", pictures if the text is unchanged
         try:
-            read = [(header, *header.split("\x1f", 2)[:2], changed) for header, changed in _changes(raw or b"", main)]
+            for header, changed in _changes(raw or b"", main):
+                sha, _, parents = header.partition(" ")
+                read.append((sha, parents.split(" ")[0], changed))
         except ValueError:
             self.limited = True
             return []
         # A commit that leaves the document as in its first parent has the text of that parent, and the text is of the
         # same commit. So every line of such commits is asked about once, where it ends, however many branches join it.
-        unchanged = {sha: (parents.split() or [""])[0] for _, sha, parents, changed in read if changed is not None}
+        unchanged = {sha: first for sha, first, changed in read if changed is not None}
         known: dict[str, set[str]] = {}
         paths: dict[str, set[str]] = {}
         texts: dict[str, str] = {}
         rows: list[tuple[str, bool]] = []
-        for header, sha, _, changed in read:
+        for sha, _, changed in read:
             included = False
-            if changed and re.fullmatch("[0-9a-f]{40}", sha):
+            if changed:
                 end = sha
                 while unchanged.get(end):
                     end = unchanged[end]
@@ -176,7 +179,7 @@ class ImageReads:
                     if end not in texts:
                         texts[end] = self._text_of(repo, end, pathspec)
                     included = texts[end] in listed
-            rows.append((header, included))
+            rows.append((sha, included))
         return rows
 
     def _text_of(self, repo: Path, sha: str, pathspec: Sequence[str]) -> str:

@@ -99,6 +99,17 @@ class RevisionImages(AccessBase):
         self.assertEqual(self.image(self.unrelated)[0], 404)
         self.assertEqual(self.image(self.first, doc="ms")[0], 404)
 
+    def test_the_picture_changes_do_not_depend_on_what_the_repository_makes_git_log_print(self):
+        """A repository set to print signatures or another encoding lists the same picture changes as before."""
+        _, before = self.read("revisions")
+        self.assertIn(True, [row.get("images_only") for row in before["revisions"]])
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "i18n.logOutputEncoding", "UTF-16")
+        self.other.write_bytes(B)
+        self.commit("another document again")  # the list is read again when HEAD moves
+        _, after = self.read("revisions")
+        self.assertEqual(after["revisions"], before["revisions"])
+
     def test_historical_bytes_survive_overwrite_deletion_and_cache_revalidation(self):
         """Recompute the selected ref in Git even when today's file has changed or vanished."""
         self.pic.write_bytes(b"<svg>current</svg>")
@@ -301,6 +312,20 @@ class RevisionImages(AccessBase):
         self.assertEqual(sorted(pictures), sorted(expected))
         self.assertNotIn("images_limited", body)
         self.assertEqual(asked.call_count, 1)
+
+    def test_a_message_past_every_bound_takes_no_picture_change_away(self):
+        """Which commits changed a picture is read without a word of theirs. A message longer than all that is read of
+        them - of a commit listed, or of one that has nothing to do with the document - leaves the list as it is, and
+        the row of the one listed has its subject cut as any other."""
+        message = self.src.parent / "message"
+        message.write_text("\u200b" * 1_500_000, encoding="utf-8")
+        ids = [row["id"] for row in self.read("revisions")[1]["revisions"]]
+        for picture in (self.pic, self.other):
+            picture.write_bytes(A if picture == self.pic else B)
+            self.git("commit", "-qa", "-F", str(message))
+        body = self.read("revisions")[1]
+        self.assertEqual([row["id"] for row in body["revisions"]], [self.git("rev-parse", "HEAD^"), *ids])
+        self.assertEqual((body["revisions"][0]["subject"], "images_limited" in body), ("\u200b" * 180, False))
 
     def test_distinct_path_limit_keeps_repeated_occurrences_and_reports_truncation(self):
         """At most 64 unique paths qualify even when some are absent, and duplicates still have distinct ordinals."""
