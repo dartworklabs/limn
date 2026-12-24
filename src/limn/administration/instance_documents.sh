@@ -747,6 +747,7 @@ cmd_doc_remove() {
     if [[ -n "$why" ]]; then
         [[ "$restart" == 0 ]] || die "not restarted, because the server could not start again: $why"
         warn "the server cannot start again until this is fixed: $why"
+        return 0 # and no advice to restart it: that would only stop the one that runs
     fi
     doc_restart_or_hint "$n" "$restart"
 }

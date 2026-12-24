@@ -871,6 +871,7 @@ out=$("$PV" doc remove single-1 g1 2>&1)
 rc=$?
 chk "doc remove works while another document's file is missing, and names that file" \
     "[[ $rc -eq 0 ]] && ! grep -q 'g1=' '$env_single' && grep -q 'warning: .*gone2.txt' <<< \"\$out\""
+chk "...and does not advise a restart, after which no server would run" "! grep -qE 'restart|limn st(op|art)' <<< \"\$out\""
 : > "$STUB_LOG"
 out=$("$PV" doc remove single-1 g2 --restart 2>&1)
 rc=$?
