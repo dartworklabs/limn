@@ -465,6 +465,18 @@ class RangePicker(PickerBase):
         page.get_by_role("button", name="다시 시도").first.click()
         page.wait_for_function("document.querySelectorAll('#revision-commits .rc-row').length===42", timeout=5000)
 
+    def test_older_commits_asked_for_by_key_keep_the_keyboard_in_the_list(self):
+        """Enter on [이전 커밋 더 보기] leaves the focus on it while there is more, then on the first commit it brought."""
+        self.commit_more(64)
+        page = self.changes(self.open(0))
+        focused = "[document.activeElement.id, document.activeElement.dataset.commit || '']"
+        page.locator("#revision-more").press("Enter")
+        page.wait_for_function("document.querySelectorAll('#revision-commits .rc-row').length===60")
+        self.assertEqual(page.evaluate(focused), ["revision-more", ""])
+        page.keyboard.press("Enter")
+        page.wait_for_function("document.querySelectorAll('#revision-commits .rc-row').length===72")
+        self.assertEqual(page.evaluate(focused), ["", self.commits[-61]])
+
     def test_a_record_the_history_no_longer_has_says_so(self):
         """A last-seen commit the server cannot find (rewritten history): the segment says so and cannot be pressed,
         the newest commit opens alone, and leaving then records the newest."""
