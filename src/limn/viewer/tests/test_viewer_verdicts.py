@@ -6918,7 +6918,9 @@ class ReasonDrafts(VerdictBase):
         pid = self.keyed(page, "12월 값이 튐")
         page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
         drop = "**/api/pins/%d/drop" % pid
-        page.route(drop, lambda route: route.fulfill(status=500, content_type="application/json", body='{"error": "x"}'))
+        page.route(
+            drop, lambda route: route.fulfill(status=500, content_type="application/json", body='{"error": "x"}')
+        )
         page.locator('.pin[data-id="%d"] [data-act="drop"]' % pid).click()
         page.wait_for_function("()=>NOTICES.size&&[...NOTICES.values()].some(n=>n.place==='banner')")
         page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id)", arg=pid)
@@ -9286,6 +9288,7 @@ class RcRound4(VerdictBase):
         line = page.locator('#doc .pv[data-page="1"]')
         self.assertTrue(line.locator(".pv-undo").is_visible())
         page.mouse.move(5, 5)
+        page.evaluate(NoticeFocus.END)
         until(page, "!LINE.some(n=>n.title.startsWith('판정 #%d 보류 취소'))" % two)
         settle(page)
         self.assertEqual(line.locator(".pv-undo").count(), 0)
@@ -9302,6 +9305,7 @@ class RcRound4(VerdictBase):
         until(page, "OPEN_ALL.length===0")
         settle(page)
         self.assertEqual(page.evaluate(FOCUS_AT), [1, "pv-undo"])
+        page.evaluate(NoticeFocus.END)
         until(page, "!document.querySelector('#doc .pv[data-page=\"1\"] .pv-undo')")
         settle(page)
         self.assertEqual(page.evaluate("document.activeElement.id"), "left")

@@ -17,7 +17,7 @@ import shutil
 import unittest
 
 from helpers import extract_js_fn, run_node
-from helpers_browser import BrowserBase, Finger, settle, until
+from helpers_browser import BrowserBase, Finger, clock_now, clock_still, settle, until
 
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
@@ -485,59 +485,63 @@ class QueuedPinsScreen(BrowserBase):
 
     def test_a_kept_pin_offers_its_undo_on_the_status_line(self):
         """Right after a pin is kept the status line's list holds its [되돌리기], behind the count of kept pins, and a
-        press takes the record back out of the queue."""
-        page = self.view()
+        press takes the record back out of the queue. The page's clock stands still, so the offer's six seconds do not
+        run out before the press on a slow machine."""
+        page = self.view(clock=clock_now(), **DESKTOP)
         page.context.set_offline(True)
         page.wait_for_function("offlineNow()")
+        clock_still(page)
         self.assertTrue(self.keep(page, "되돌릴 핀"))
         page.click("[data-act=status-more]:visible")
         page.click("#status-list [data-act=notice-act]", timeout=8000)
-        page.wait_for_function("OFF.n===0")
+        until(page, "OFF.n===0")
         self.assertEqual(page.evaluate(QUEUE), [])
 
     def test_the_undo_of_a_kept_pin_that_was_sent_says_it_was_not_undone(self):
         """The connection was back, so the kept pin went out at once and is on the server when [되돌리기] is pressed. The
-        line says the pin was not taken back instead of closing as if it had been."""
-        page = self.view()
+        line says the pin was not taken back instead of closing as if it had been. The page's clock stands still, so the
+        offer is still there however long the send takes."""
+        page = self.view(clock=clock_now(), **DESKTOP)
+        clock_still(page)
         self.assertTrue(self.keep(page, "이미 보낸 핀"))
-        page.wait_for_function("OFF.n===0&&!OFF.flushing")
-        settle(page)
+        until(page, "OFF.n===0&&!OFF.flushing")
         page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
-        page.wait_for_function("!LINE.some(n=>n.undo)")
+        until(page, "!LINE.some(n=>n.undo)")
         self.assertIn("이미 보낸 핀이라 되돌리지 못했습니다", page.evaluate("LINE.map(n=>n.title).join('|')"))
         self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["이미 보낸 핀"])
 
     def test_the_undo_of_a_kept_pin_already_discarded_does_not_say_it_was_sent(self):
         """The person keeps a pin while cut off, discards it in the list and then presses the status line's [되돌리기],
-        which still stands. Nothing was ever sent: the line says the pin is no longer in the list, not that it is on the
-        server to be deleted there."""
-        page = self.view()
+        which still stands (the page's clock does not move). Nothing was ever sent: the line says the pin is no longer in
+        the list, not that it is on the server to be deleted there."""
+        page = self.view(clock=clock_now(), **DESKTOP)
         page.context.set_offline(True)
         page.wait_for_function("offlineNow()")
+        clock_still(page)
         self.assertTrue(self.keep(page, "버린 핀"))
         page.click("#queue-rows [data-q=drop]")
-        page.wait_for_function("OFF.n===0")
+        until(page, "OFF.n===0")
         page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
-        page.wait_for_function("!LINE.some(n=>n.undo)")
+        until(page, "!LINE.some(n=>n.undo)")
         said = page.evaluate("LINE.map(n=>n.title).join('|')")
         self.assertNotIn("이미 보낸 핀", said)
         self.assertIn("쌓인 핀 목록에 이미 없어 되돌리지 못했습니다", said)
 
     def test_a_record_put_back_after_the_connection_returned_is_sent(self):
         """A kept pin is discarded while cut off, and its row's [되돌리기] is pressed once the connection is back. The
-        send that the reconnection started found an empty queue, so the undo itself sends the pin."""
-        page = self.view()
+        send that the reconnection started found an empty queue, so the undo itself sends the pin. The page's clock stands
+        still from the discard on, so the row's offer lasts until the press."""
+        page = self.view(clock=clock_now(), **DESKTOP)
         page.context.set_offline(True)
         page.wait_for_function("offlineNow()")
+        clock_still(page)
         self.assertTrue(self.keep(page, "되살린 핀"))
         page.click("#queue-rows [data-q=drop]")
-        page.wait_for_function("OFF.n===0")
+        until(page, "OFF.n===0")
         page.context.set_offline(False)
-        page.wait_for_function("!offlineNow()&&!OFF.flushing")
-        settle(page)
+        until(page, "!offlineNow()&&!OFF.flushing")
         page.click("#queue-rows [data-q=undo]")
-        page.wait_for_function("!document.querySelector('#queue-rows>[data-undo]')&&!OFF.flushing")
-        settle(page)
+        until(page, "!document.querySelector('#queue-rows>[data-undo]')&&!OFF.flushing")
         self.assertEqual(page.evaluate(QUEUE), [])
         self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["되살린 핀"])
 
