@@ -451,27 +451,37 @@ class PinStore(PinReader):
         read: tuple[list[Pin], list[int]] = self.read_jsonl(path, self.parse)
         return read[0]
 
+    def _recorded_id(self) -> int | None:
+        """The last id handed out as pins.seq records it; None when the file is missing, cannot be read or holds no
+        number."""
+        try:
+            return int(self.files.seq.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def _largest_id(self) -> int:
+        """The largest id among the readable live, archived (pins_*.jsonl.bak) and dropped records, 0 for none: what
+        is left to say which ids were handed out when pins.seq does not."""
+        archives = self.files.state.glob("pins_*.jsonl.bak")
+        return max(self._max_id_in(path) for path in (self.files.pins_jsonl, self.files.dropped, *archives))
+
     def init_seq(self) -> None:
-        """If pins.seq is missing, fills it once, under the lock, with the largest id across the live, archived
-        (pins_*.jsonl.bak) and dropped records - a one-time migration for a state directory older than pins.seq."""
+        """Writes the largest id on disk (_largest_id) into a pins.seq that is missing or holds no number, under the
+        lock; a pins.seq that holds one is kept."""
         require_writer()
         with self.lock:
-            if self.files.seq.exists():
-                return
-            m = self._max_id_in(self.files.pins_jsonl)
-            for p in list(self.files.state.glob("pins_*.jsonl.bak")) + [self.files.dropped]:
-                m = max(m, self._max_id_in(p))
-            atomic_write(self.files.seq, str(m))
+            if self._recorded_id() is None:
+                atomic_write(self.files.seq, str(self._largest_id()))
 
     def next_id(self, pins: Sequence[Pin]) -> int:
-        """Hands out the next pin id and records it in pins.seq: one more than both pins.seq and every id in pins
-        (an unreadable pins.seq counts as 0). An id is never reused - "#2" in a chat message must never end up
-        pointing at a different pin. Called inside a transaction, which holds the lock."""
+        """Hands out the next pin id and records it in pins.seq: one more than both the last id handed out (pins.seq,
+        or the largest id on disk when it holds no number) and every id in pins. An id is never reused - "#2" in a
+        chat message must never end up pointing at a different pin, and a live pin with a trashed pin's id makes that
+        Trash entry a shadow, which the next cleanup deletes. Called inside a transaction, which holds the lock."""
         require_writer()
-        try:
-            last = int(self.files.seq.read_text().strip() or 0)
-        except (OSError, ValueError):
-            last = 0
+        last = self._recorded_id()
+        if last is None:
+            last = self._largest_id()
         nid = max(last, top_id(pin.core.id for pin in pins)) + 1
         atomic_write(self.files.seq, str(nid))
         return nid

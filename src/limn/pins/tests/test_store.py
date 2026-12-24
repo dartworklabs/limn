@@ -379,10 +379,35 @@ class IdTest(StoreBase):
         self.assertEqual(self.store.next_id([parse_pin({"id": 20})]), 21)
         self.assertEqual(self.store.files.seq.read_text(), "21")
 
-    def test_unreadable_seq_counts_as_zero(self):
-        """A garbled pins.seq falls back to the rows' largest id."""
+    def test_unreadable_seq_falls_back_to_the_rows(self):
+        """A garbled pins.seq in a folder with no other records falls back to the rows' largest id."""
         self.store.files.seq.write_text("x")
         self.assertEqual(self.store.next_id([parse_pin({"id": 4})]), 5)
+
+    def test_an_unreadable_seq_never_hands_out_the_id_of_a_dropped_or_archived_pin(self):
+        """A pins.seq that holds no number (empty after a full disk, garbled) or is gone while the server runs says
+        nothing about the ids handed out, so the next id is past the Trash and the archives too: a live pin with a
+        trashed pin's id hides that Trash entry, and the next cleanup deletes it."""
+        self.put('{"id": 2}\n')
+        for text in ("", "\n", "x", None):
+            for path, last in ((self.store.files.dropped, 7), (self.state / "pins_260101_000000.jsonl.bak", 9)):
+                with self.subTest(seq=text, file=path.name):
+                    if text is None:
+                        self.store.files.seq.unlink()
+                    else:
+                        self.store.files.seq.write_text(text)
+                    path.write_text('{"id": %d}\n' % last)
+                    self.assertEqual(self.store.next_id(self.store.read_pins()[0]), last + 1)
+                    path.unlink()
+
+    def test_init_seq_replaces_a_seq_that_holds_no_number(self):
+        """Startup repairs an empty or garbled pins.seq as it fills a missing one."""
+        self.store.files.dropped.write_text('{"id": 5}\n')
+        for text in ("", "x"):
+            with self.subTest(seq=text):
+                self.store.files.seq.write_text(text)
+                self.store.init_seq()
+                self.assertEqual(self.store.files.seq.read_text(), "5")
 
     def test_init_seq_takes_the_max_over_live_archived_and_dropped(self):
         """A state directory without pins.seq gets it once from the largest id anywhere; an existing one is kept."""
