@@ -1048,11 +1048,28 @@ class DiffFollow(unittest.TestCase):
         self.assertGreater(len(longer), old)
         self.assertEqual(position.follow_by_diff(prev, now, 4, 3 + old), (4, 3 + len(longer)))
 
-    def test_a_paragraph_replaced_by_others_is_lost(self):
-        """Two paragraphs on something else stand where the pinned one stood, holding nothing of its text or one
-        sentence of four: neither is the paragraph."""
+    def test_a_paragraph_cut_short_or_written_out_is_followed(self):
+        """A paragraph of four sentences is cut to one and a word of its own, and one sentence is written out to four: the
+        shorter text stands in the longer, so it is the same paragraph."""
+        cut = PARAGRAPH[0].replace("closely", "tightly")
+        for old, new in ((" ".join(PARAGRAPH), cut), (cut, " ".join(PARAGRAPH))):
+            with self.subTest(old=old):
+                prev = [*FILLER[:2], old, *FILLER[2:4]]
+                self.assertEqual(position.follow_by_diff(prev, [*FILLER[:2], new, *FILLER[2:4]], 3, 3), (3, 3))
+
+    def test_a_few_words_left_of_a_long_paragraph_do_not_take_the_pin(self):
+        """A heading of words of the paragraph, less than a fifth of it, or a sentence that shares two words of three
+        with it stands in its place: neither is the paragraph cut short."""
         prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
-        for first in ("Solar panels produce electricity.", PARAGRAPH[3]):
+        for new in ("Heating demand measured", "Heating demand measured in Oslo rose during every summer month."):
+            with self.subTest(new=new):
+                self.assertIsNone(position.follow_by_diff(prev, [*FILLER[:2], new, *FILLER[2:4]], 3, 3))
+
+    def test_a_paragraph_replaced_by_others_is_lost(self):
+        """Two paragraphs on something else stand where the pinned one stood, holding nothing of its text or a few
+        words of it: neither is the paragraph."""
+        prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
+        for first in ("Solar panels produce electricity.", "Retrofitted windows cut infiltration."):
             with self.subTest(first=first):
                 now = [*FILLER[:2], first, "Wind drives the turbines offshore.", *FILLER[2:4]]
                 self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
