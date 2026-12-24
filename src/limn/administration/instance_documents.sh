@@ -102,17 +102,26 @@ physical_file() {
     return 1
 }
 
-# awaiting_path <path> — the path of a file that does not exist yet, as Python's Path.resolve() gives it: its deepest
-# existing folder by `pwd -P`, then the rest of the path as given. Printed; fails when that folder cannot be entered.
+# awaiting_path <path> — the path of a file that need not exist yet, as Python's Path.resolve() gives it: links followed as far
+# as there are folders, `.` and `..` taken out also after a folder that is missing. Printed; fails when a folder on the way
+# cannot be entered.
 awaiting_path() {
-    local dir=$1 rest=""
-    while [[ ! -d "$dir" ]]; do
-        rest="/$(basename "$dir")$rest"
-        dir=$(dirname "$dir")
+    local dir="" rest=$1/ part # the root is an empty dir
+    [[ "$1" == /* ]] || dir=$(pwd -P)
+    while [[ -n "$rest" ]]; do
+        part=${rest%%/*}
+        rest=${rest#*/}
+        case "$part" in
+            "" | .) ;;
+            ..) dir=${dir%/*} ;;
+            *)
+                dir="$dir/$part"
+                [[ ! -d "$dir" ]] || dir=$(cd "$dir" && pwd -P) || return 1
+                [[ "$dir" != / ]] || dir=""
+                ;;
+        esac
     done
-    dir=$(cd "$dir" && pwd -P) || return 1
-    [[ "$dir" != / ]] || dir=""
-    printf '%s%s' "$dir" "$rest"
+    printf '%s' "${dir:-/}"
 }
 
 # dot_part <absolute manuscript path> <absolute path> — the first part of path below the manuscript whose name starts

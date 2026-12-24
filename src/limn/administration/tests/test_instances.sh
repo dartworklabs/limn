@@ -334,7 +334,7 @@ chk "rejects when the state dir collides" "! '$PV' add paper-c --manuscript '$ms
 mkdir -p "$T/st/deep"
 ln -s "$T/st" "$T/st-link"
 "$PV" add st-t --manuscript "$ms" --state-dir "$T/st" --port 19150 --ts-port 19050 --no-start > /dev/null 2>&1
-for dir in "$T/st" "$T/st/" "$T/st/deep/.." "$T/st-link"; do
+for dir in "$T/st" "$T/st/" "$T/st/deep/.." "$T/st-link" "$T/none/../st" "$T/none/../st-link" "$T/st/none/a/../../."; do
     out=$("$PV" add st-u --manuscript "$ms" --state-dir "$dir" --port 19151 --ts-port 19051 --no-start 2>&1)
     rc=$?
     chk "another instance's state dir is refused, written as ${dir#"$T/"}" "[[ $rc -eq 1 ]] && grep -q \"state dir collides with 'st-t'\" <<< \"\$out\""
