@@ -23,7 +23,7 @@ from limn.administration import serve_documents as startup_documents
 import helpers_js
 from helpers import add_pin, extract_js_fn, ps, run_node
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, press_marks_key, settle
 
 A = actor(ALICE)
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -125,11 +125,9 @@ class MarksHide(BrowserBase):
         """Whether each mark is drawn, by pin."""
         return {m["pin"]: m["shown"] for m in page.evaluate(MARKS)}
 
-    def tap(self, page, ms=40):
-        """Press the marks key and let go after ms."""
-        page.keyboard.down("h")
-        page.wait_for_timeout(ms)
-        page.keyboard.up("h")
+    def tap(self, page):
+        """A short press of the marks key, settled."""
+        press_marks_key(page)
         settle(page)
 
     def test_h_takes_the_marks_off_and_h_again_brings_them_back(self):
@@ -336,7 +334,7 @@ class MarksHideMarkdown(BrowserBase):
         read = """() => {const l = document.querySelector('#md .md-pin'), b = document.querySelector('#md .md-badges');
           return [getComputedStyle(l).backgroundColor !== 'rgba(0, 0, 0, 0)', getComputedStyle(b).visibility === 'visible'];}"""
         self.assertEqual(page.evaluate(read), [True, True])
-        page.keyboard.press("h")
+        press_marks_key(page)
         settle(page)
         self.assertEqual(page.evaluate(read), [False, False])
         page.locator("#md [data-line='5']").first.click()
@@ -347,6 +345,6 @@ class MarksHideMarkdown(BrowserBase):
             )
         )
         page.keyboard.press("Escape")
-        page.keyboard.press("h")
+        press_marks_key(page)
         settle(page)
         self.assertEqual(page.evaluate(read), [True, True])

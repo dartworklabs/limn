@@ -24,6 +24,7 @@ from limn.administration.targets import cli_audit
 
 from helpers import DEFAULT_ACCESS, ps, req, set_config, split_resp
 from helpers_access import ALICE, BOB, CAROL, AccessBase, talk_to
+from helpers_folder_names import another_name
 
 SECRET = "url = https://alice:hunter2@example.com/repo.git"
 
@@ -136,6 +137,22 @@ class StateFolderInManuscript(AccessBase):
                 self.refused(code, d, "file_outside_manuscript", (route, name))
             code, _ = self.call("GET", "%s?file=main.tex&lo=1&hi=2" % route, headers=BOB)
             self.assertEqual(code, 200, route)
+
+    def test_no_route_reads_a_state_file_under_another_name_of_the_folder(self):
+        """Where the disk opens the state folder under a second name, that name is refused as the first is: reading,
+        pinning and closing answer what they answer for limn-state, and quote nothing."""
+        with another_name(ps.APP.C.state, "LIMN-State") as other:
+            for name in ("LIMN-State/people.json", "LIMN-State/tokens.json", str(other / "audit.jsonl")):
+                self.assertTrue((self.src / name).is_file(), name)
+                for route in ("/api/snippet", "/api/overlaps"):
+                    code, d = self.call("GET", "%s?file=%s&lo=1&hi=2" % (route, quote(name)), headers=BOB)
+                    self.refused(code, d, "file_outside_manuscript", (route, name))
+                code, d = self.call("POST", "/api/pin", {"file": name, "lo": 1, "hi": 1, "page": 1, "note": "n"}, ALICE)
+                self.refused(code, d, "file_outside_manuscript", name)
+                change = {"changes": [{"file": name, "lo": 1, "hi": 1}]}
+                code, d = self.call("POST", "/api/pins/%d/close" % self.pid, change)
+                self.refused(code, d, "change_outside_manuscript", name)
+        self.assertEqual([p.core.id for p in ps.APP.snapshot_pins()], [self.pid])
 
     def test_a_new_pin_or_an_edit_cannot_name_a_state_file(self):
         """POST /api/pin and an edit's loc answer 400 file_outside_manuscript; no pin is added and Alice's pin keeps

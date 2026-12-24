@@ -162,8 +162,8 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
     """Write the build root of commit (spec.source) into the new folder dest from git objects - regular files only,
     within the file-count and size limits - and check that spec.main is there. The step failure otherwise. A file under
     a dot-named part of the build root (DotNamedRow) is left out before any blob is read: it is no document's history,
-    so neither side of a comparison - nor the latexdiff and latexmk runs over them - ever holds its text. Dot-named parts
-    are judged from the manuscript root: a build root or main file with one there (spec.tree_source, spec.main) is
+    so neither side of a comparison - nor the latexdiff and latexmk runs over them - ever holds its text; so is a file of
+    the state folder (spec.left_out), whatever its row is. Dot-named parts are judged from the manuscript root: a build root or main file with one there (spec.tree_source, spec.main) is
     refused (unsafe_snapshot) before git is asked anything, as no file of it is the manuscript.
 
     A build root past the size limits has the REVISION_NAMED_FILES that nothing names stand as blank files, and is refused
@@ -186,7 +186,7 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
         return StepFailed("snapshot_read")
     entries: list[TreeFile] = []
     for row in tree.split(b"\0"):
-        if not row:
+        if not row or spec.left_out.hold(row.partition(b"\t")[2].decode("utf-8", "surrogateescape")):
             continue
         entry = parse_ls_tree_row(row, prefix)
         if isinstance(entry, DotNamedRow):

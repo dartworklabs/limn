@@ -53,9 +53,9 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write
+from limn.platform.files import PATH_MAX_CHARS, atomic_write, dot_named, in_state_folder, state_in_source
 from limn.platform.values import is_finite_num, is_int, is_num
-from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
+from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock, RunPaths
 
 PAGES_DIR_RE = re.compile(r"pages(-\d{14}(-\d+)?)?")
 # Directories excluded from the build copy (rsync). The manuscript fingerprint and src_mtime use the same
@@ -102,6 +102,11 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def main(self) -> Path:
         """The main .tex for LaTeX, or the PDF file for view-only."""
+
+    @property
+    def paths(self) -> RunPaths:
+        """The instance's run paths, its state folder among them."""
+        ...
 
     @property
     def dir(self) -> Path:
@@ -374,8 +379,8 @@ def build_pdf(D: BuildDoc, name: object) -> Path | None:
 
 def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
     """rel - the PDF path a figure map names, POSIX separators - resolved from the folder start, when it lies strictly
-    inside base (already resolved) and no part below base starts with '.', the manuscript tree's rule for dot names
-    (limn.platform.files.tree_part). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
+    inside base (already resolved) and no part below base is dot-named, the manuscript tree's rule for dot names
+    (limn.platform.files.dot_named). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
     the folder base itself, or a path that cannot be resolved. Symlinks are resolved, so a link that leads out of base
     is outside. The file need not exist; only metadata is read."""
     if not rel or len(rel) > PATH_MAX_CHARS or rel.startswith("/") or "\\" in rel or "\x00" in rel:
@@ -385,7 +390,7 @@ def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
         below = real.relative_to(base)
     except (ValueError, OSError, RuntimeError):
         return None
-    if not below.parts or any(part.startswith(".") for part in below.parts):
+    if not below.parts or any(map(dot_named, below.parts)):
         return None
     return real
 
@@ -397,12 +402,15 @@ def figure_pdf(doc: BuildDoc, figure_map: FigureMap) -> Path | None:
 
 def figure_pdf_named(doc: BuildDoc, name: str) -> Path | None:
     """The PDF a map names by name (FigureMap.pdf), resolved from the folder holding doc's map (doc.main) and kept only
-    when it lies inside doc.src (_inside_folder), or None. The file need not exist."""
+    when it lies inside doc.src (_inside_folder) and not in the instance's state folder, as every file of the manuscript
+    tree (limn.platform.files.in_state_folder), or None. The file need not exist."""
     try:
         base = doc.src.resolve()
+        in_state = in_state_folder(base, doc.paths.state.resolve())
     except (OSError, RuntimeError):
         return None
-    return _inside_folder(base, doc.main.parent, name)
+    placed = _inside_folder(base, doc.main.parent, name)
+    return None if placed is None or in_state(placed) else placed
 
 
 def load_build_map(doc: BuildDoc, build: str) -> FigureMap | MapRejected | None:
@@ -832,16 +840,6 @@ def last_build_failed(D: BuildStateHolder) -> bool:
 
 
 # ---------------------------------------------------------------- Source and build history
-
-
-def state_in_source(src: Path, state: Path) -> tuple[str, ...] | None:
-    """The parts of the state folder below the folder src, both with symlinks resolved, when --state-dir puts it
-    strictly inside src; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk)."""
-    try:
-        parts = state.resolve().relative_to(src.resolve()).parts
-    except (ValueError, OSError, RuntimeError):
-        return None
-    return parts or None
 
 
 def _empty_builds() -> dict[str, Any]:
@@ -1341,7 +1339,7 @@ def iter_sources(
                 if _excluded_dir(e.name):
                     continue
                 parts = rel_parts + (e.name,)
-                if state_in_root is not None and parts == state_in_root:
+                if parts in state_in_root:
                     continue
                 yield from walk(Path(e.path), parts)
             elif e.is_file(follow_symlinks=False):
