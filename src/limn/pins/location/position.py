@@ -331,9 +331,9 @@ def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
 @final
 class Previous:
     """A file's lines as its pins were last matched on them (the run's copy, limn.pins.location.copies_store) and
-    their line diff to now, the file as read now (line_diff). The diff, and the lines and the whole text a suggested
-    edit is looked for in (_applied), are counted at the first pin that asks and shared by the others: one re-sync
-    compares the same two versions for every pin on the file."""
+    their line diff to now, the file as read now (line_diff). The diff, and the whole texts a suggested edit is
+    looked for in (_applied), are counted at the first pin that asks and shared by the others: one re-sync compares the
+    same two versions for every pin on the file."""
 
     def __init__(self, lines: Sequence[str], now: Sequence[str]) -> None:
         """The copy lines, to be diffed against now when a pin first asks."""
@@ -349,14 +349,9 @@ class Previous:
         return self._diff
 
     @cached_property
-    def nlines(self) -> Sequence[str]:
-        """The copy's lines, norm()-ed."""
-        return [norm(line) for line in self.lines]
-
-    @cached_property
     def passage(self) -> str:
         """The copy's norm()-ed lines joined with one space each, as _reflowed reads them."""
-        return " ".join(self.nlines)
+        return " ".join(norm(line) for line in self.lines)
 
     @cached_property
     def passage_now(self) -> str:
@@ -1170,22 +1165,27 @@ def _applied(text: str, nlines: Sequence[str], span: LineSpan, prev: Previous) -
 
     The author wrote these lines to stand in the place of the pin's, so where they stand whole is the pin's place
     however few words they share with the lines they replaced. That holds only of a text that this edit put in: it must
-    stand at one place now and at none in prev, as it is or wrapped anew (_reflowed) - it may be a part of the pin's own
-    lines - and the place must be the pin's, between the lines the diff paired above and below the range. An empty text
-    deletes the lines and leaves nothing to follow."""
+    stand at one place now, as it is or wrapped anew (_reflowed), and prev must not say it anywhere, not in the middle of
+    a line nor over other lines - it may be a part of the pin's own, which parting or filling them leaves on lines of its
+    own. The place must be the pin's, between the lines the diff paired above and below the range, and no line of the
+    range may stand on beside it (LineDiff.kept): then the text was written next to the pin's lines, not for them. What
+    is not told here the diff judges. An empty text deletes the lines and leaves nothing to follow."""
     block = [norm(line) for line in text.split("\n")]
     joined = " ".join(block)
-    if not any(block) or joined not in prev.passage_now:
-        return None
-    if joined in prev.passage and (_standing(block, prev.nlines) or _reflowed(block, prev.nlines)):
+    if not any(block) or joined not in prev.passage_now or joined in prev.passage:
         return None
     place = _standing(block, nlines) or _reflowed(block, nlines)
     if place is None or place == "ambiguous":
         return None
+    first, last = place[0] - 1, place[1] - 1
     pairs = prev.diff.pairs
-    past_above = any(pair is not None and pair >= place[0] - 1 for pair in pairs[: span.lo - 1])
-    past_below = any(pair is not None and pair < place[1] for pair in pairs[span.hi :])
-    return None if past_above or past_below else place
+    past_above = any(pair is not None and pair >= first for pair in pairs[: span.lo - 1])
+    past_below = any(pair is not None and pair <= last for pair in pairs[span.hi :])
+    beside = any(
+        prev.diff.kept(i) and (pair := pairs[i]) is not None and not first <= pair <= last
+        for i in range(span.lo - 1, span.hi)
+    )
+    return None if past_above or past_below or beside else place
 
 
 def _standing(block: Sequence[str], nlines: Sequence[str]) -> tuple[int, int] | Literal["ambiguous"] | None:
