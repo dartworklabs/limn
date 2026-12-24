@@ -499,7 +499,8 @@ class PinStore(PinReader):
     def maintain(self, days: int, now: float) -> None:
         """Prepare current pins, Markdown and retained Trash before any replacement; leave unchanged bytes alone.
 
-        Original damaged bytes are included as backups in the same prepared replacement set.
+        Original damaged bytes are included as backups in the same prepared replacement set, committed first; then
+        pins.jsonl, pins.md and the Trash, so a crash between two replacements leaves nothing lost.
         Manuscript read failures propagate before preparation, preserving this entire state-file batch for retry.
         """
         require_writer()
@@ -514,17 +515,19 @@ class PinStore(PinReader):
                 stamp = r"(?m)^갱신: \d{4}-\d{2}-\d{2} \d{2}:\d{2}"
                 if re.sub(stamp, "갱신:", old) == re.sub(stamp, "갱신:", md):
                     md = old
-            replacements: dict[Path, str | bytes] = {self.files.pins_md: md}
-            if synced:
-                replacements[self.files.pins_jsonl] = dump_jsonl(pin.record for pin in pins)
-            if len(keep) != len(entries):
-                replacements[self.files.dropped] = dump_jsonl(entry.record for entry in keep)
+            # In the order they are committed: a pass cut off between two of them must have lost nothing.
+            replacements: dict[Path, str | bytes] = {}
             if synced and bad:
                 backup = self.unique_path("pins.jsonl.corrupt-" + time.strftime("%Y%m%d-%H%M%S"), ".bak")
                 replacements[backup] = self.files.pins_jsonl.read_bytes()
             if len(keep) != len(entries) and trash_bad:
                 backup = self.unique_path("pins.dropped.jsonl.corrupt-" + time.strftime("%Y%m%d-%H%M%S"), ".bak")
                 replacements[backup] = self.files.dropped.read_bytes()
+            if synced:
+                replacements[self.files.pins_jsonl] = dump_jsonl(pin.record for pin in pins)
+            replacements[self.files.pins_md] = md
+            if len(keep) != len(entries):
+                replacements[self.files.dropped] = dump_jsonl(entry.record for entry in keep)
             replacements = {
                 path: text
                 for path, text in replacements.items()

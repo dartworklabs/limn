@@ -356,6 +356,33 @@ class MaintainTest(StoreBase):
         self.assertEqual(self.read()[0], [{"id": 1, "synced": True}])
         self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), "")
 
+    def test_a_crash_between_two_replacements_never_loses_the_bytes_of_a_damaged_line(self):
+        """The pass may be cut off after any one of its file replacements, with no rollback. At each of them the
+        original bytes of a damaged pins.jsonl and of a damaged Trash are still there, under their own name or as a
+        .corrupt backup, and pins.md is never newer than pins.jsonl."""
+        live, trash = b'{"id": 1}\n{cut off\n', b'{"id": 9}\n{"id": 1}\n{cut off too\n'
+        self.store.files.pins_jsonl.write_bytes(live)
+        self.store.files.dropped.write_bytes(trash)
+        self.store.files.pins_md.write_text("old")
+        self.sync_result = True
+        moments = []
+        real = os.replace
+
+        def replaced(source, target):
+            """Replaces the file, then notes what a crash right after it would leave in the state folder."""
+            real(source, target)
+            if Path(target).parent == self.state:
+                moments.append({p.name: p.read_bytes() for p in self.state.iterdir() if p.is_file()})
+
+        with mock.patch("os.replace", replaced):
+            self.store.maintain(30, time.time())
+        self.assertGreaterEqual(len(moments), 5)
+        for left in moments:
+            self.assertIn(live, [data for name, data in left.items() if name.startswith("pins.jsonl")])
+            self.assertIn(trash, [data for name, data in left.items() if name.startswith("pins.dropped.jsonl")])
+            if left["pins.md"] != b"old":
+                self.assertNotEqual(left["pins.jsonl"], live)
+
 
 class LockTest(StoreBase):
     """One re-entrant lock orders every change; nested use under it works and excludes other threads."""
