@@ -48,12 +48,14 @@ from limn.administration.serve_documents import (
     RunDocuments,
     TooManyDocs,
 )
+from limn.platform import files
 from limn.runtime import args, config, startup
 from limn.runtime.documents import DOCS_MAX, TEXT_SUFFIXES, RunPaths
 from limn.runtime.startup import AccessOptions, StartupRefused
 from limn.security.access import LOOPBACK_AGENT_DEPRECATION
 
 from helpers import DEFAULT_ACCESS, MINI_PDF, TEX as FIXTURE_TEX, ps, run_config
+from helpers_folder_names import another_name
 
 SRC = Path(__file__).resolve().parents[4] / "src" / "limn"
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
@@ -496,6 +498,23 @@ class StatePlacement(unittest.TestCase):
         )
         for word in ("people.json", "tokens.json", ".gitignore", "--state-dir"):
             self.assertIn(word, line)
+
+    def test_a_folder_given_under_another_name_is_placed_where_it_stands(self):
+        """--state-dir below another name of the manuscript folder is inside it, not yet created or not; one that holds
+        a served document under another name is refused."""
+        with another_name(self.ms, "MS") as other:
+            for state in (other / "limn-state", other / "sub"):
+                got = startup.state_placement(state, self.ms, self.served)
+                self.assertEqual(got, startup.StateInManuscript(state, self.ms))
+            got = startup.state_placement(other / "sub", self.ms, [self.ms / "sub" / "r.tex"])
+            self.assertIsInstance(got, StartupRefused)
+
+    def test_a_folder_the_system_does_not_answer_for_is_placed_by_its_name(self):
+        """The system refuses to say which folder stands there: below the manuscript by name still warns."""
+        with mock.patch.object(files, "_standing_at", side_effect=PermissionError(13, "denied")):
+            got = startup.state_placement(self.ms / "limn-state", self.ms, self.served)
+            self.assertEqual(got, startup.StateInManuscript(self.ms / "limn-state", self.ms))
+            self.assertIsNone(startup.state_placement(self.ms.with_name("st"), self.ms, self.served))
 
     def test_a_state_folder_holding_a_served_document_is_refused(self):
         """The manuscript folder itself, or a sub-folder holding a --doc's main file, would leave that document no
