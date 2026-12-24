@@ -266,7 +266,7 @@ class PinReader:
         texts = [text for _, text, _ in numbered]
         values = [fresh(t)[0] for t in texts] if kept is None else kept.values(texts, fresh)
         out: list[Parsed] = []
-        bad = []
+        bad: list[int] = []
         for (i, _, intact), parsed in zip(numbered, values, strict=True):
             if isinstance(parsed, Broken):
                 bad.append(i)
