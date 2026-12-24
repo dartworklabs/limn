@@ -306,6 +306,7 @@ async function dropPin(
       id,
       what: (options && options.what) || '삭제',
       where: (options && options.where) || NOTICE_HOST.LIST,
+      wait: API_WAIT.SAVE, // the pin is off the lists for as long as the answer is awaited
       retry:
         again ||
         (() => {
@@ -313,6 +314,7 @@ async function dropPin(
         }),
     });
     ok = true;
+    if (id !== null) DELETING.set(id, null); // deleted: only a list applied from here on can bring it back
   } catch (error) {
     lost = !isApiError(error);
     // It goes back to its place as the newest list has it. One that a list has closed or deleted stays off.
@@ -328,14 +330,17 @@ async function dropPin(
     }
   }
   await loadPins();
+  const relisted = id !== null && !!DELETING.get(id);
   if (id !== null) DELETING.delete(id); // a list asked for before the answer may have come until now
+  // A list still had it although it was deleted: somebody restored it since, or that list was an old one.
+  if (ok && relisted) await loadPins();
   // An answer lost on the way back: the list says whether the pin went. If it did the drop is done - its failure and
   // its [다시 시도] (which would find nothing to drop) go, and it is said as done.
   if (!ok && lost && !findAnyPin(id) && DROPPED.some((dropped) => dropped.id === id)) {
     ok = true;
     sourceOk(source);
   }
-  if (ok) {
+  if (ok && !(relisted && findAnyPin(id))) {
     markMine(id);
     if (undoSave) quietNote(translateTemplate('핀 #{id} 저장을 되돌렸습니다', { id }));
     else if (options && options.say) options.say();
