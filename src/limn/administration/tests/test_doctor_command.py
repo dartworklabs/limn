@@ -711,7 +711,8 @@ def test_docker_stands_in_for_the_tools_of_a_hangul_or_word_document(account, na
     assert to_make.command("limn para") == ["limn", "para", "setup"]
     assert "main=%s:%s" % (name, name) in to_make.command("limn add")
 
-    account.program("docker", "echo sha256:1")
+    # The TeX image alone draws no such document.
+    account.program("docker", 'case "$*" in version*|*limn-office:*) echo sha256:1 ;; *) exit 1 ;; esac')
     made = account.doctor()
     assert "Nothing to install" in made.section("Tools")
     assert "limn para" not in made.text
