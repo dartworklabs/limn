@@ -8,6 +8,9 @@ Run: uv run pytest -q src/limn/security/tests/test_audit.py
 """
 
 import ast
+import contextlib
+import errno
+import io
 import json
 import os
 import pwd
@@ -19,6 +22,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from limn.collaboration.events import EVENTS_KEEP
 from limn.security import access, audit
@@ -50,16 +54,22 @@ class ModuleBoundary(unittest.TestCase):
         self.assertFalse(names & {"C", "now_str", "who", "LOCAL_ACTOR", "PIN_LOCK"})
 
 
-# A process whose files may not grow past argv[2] bytes (what a full disk looks like: a short write, then an error)
-# appends one entry with details {"n": 2} to the state folder argv[1].
-FULL_DISK_APPEND = """
-import resource, sys
-from pathlib import Path
-from limn.security import audit
-resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[2]), resource.RLIM_INFINITY))
-entry = audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 2}, 2.0)
-sys.exit(0 if audit.append_audit(Path(sys.argv[1]), entry) else 3)
-"""
+@contextlib.contextmanager
+def room_for(size: int):
+    """A disk that takes `size` more bytes of what the audit module writes: a short write, then the error of a full disk.
+    A file size limit of the process would do the same on Linux, but macOS does not hold an appending write to it."""
+    left, real = [size], os.write
+
+    def write(fd: int, data: memoryview) -> int:
+        """Write what still fits; nothing fitting is the error."""
+        if not left[0]:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        written = real(fd, data[: left[0]])
+        left[0] -= written
+        return written
+
+    with mock.patch.object(audit.os, "write", write):
+        yield
 
 
 class Append(unittest.TestCase):
@@ -75,16 +85,12 @@ class Append(unittest.TestCase):
             last = audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 3}, 3.0)
             self.assertTrue(audit.append_audit(state, first))
             whole = log.stat().st_size
-            r = subprocess.run(
-                [sys.executable, "-c", FULL_DISK_APPEND, tmp, str(whole + 20)],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env=dict(os.environ, PYTHONPATH=str(SRC)),
-                check=False,
-            )
-            self.assertEqual(r.returncode, 3, r.stderr)
-            self.assertIn("failed to write", r.stderr)
+            said = io.StringIO()
+            with room_for(20), contextlib.redirect_stderr(said):
+                self.assertFalse(
+                    audit.append_audit(state, audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 2}, 2.0))
+                )
+            self.assertIn("failed to write", said.getvalue())
             torn = log.read_bytes()
             self.assertEqual(len(torn), whole + 20)
             self.assertTrue(audit.append_audit(state, last))
