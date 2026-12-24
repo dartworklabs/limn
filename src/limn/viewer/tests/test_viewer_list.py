@@ -62,7 +62,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("endpointUrl"),
                 """
                 let DOC='main',DEFAULT_DOC='main',OPEN_ALL=[],REVIEW_ALL=[],DONE_ALL=[],PINS=[],DONE=[],DROPPED=[];
-                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(); const EDITOR={current:null,saving:false};
+                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(),DELETING=new Map(); const EDITOR={current:null,saving:false};
                 const SECTION_SEEN={open:null,review:null,done:null},calls=[],reads=[],said=[];
                 let firstTrash;
                 function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
@@ -108,7 +108,7 @@ class PinListLoading(unittest.TestCase):
                 extract_js_fn("endpointUrl"),
                 """
                 let DOC='main',DEFAULT_DOC='main',OPEN_ALL=[],REVIEW_ALL=[],DONE_ALL=[],PINS=[],DONE=[],DROPPED=[];
-                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(); const EDITOR={current:null,saving:false};
+                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(),DELETING=new Map(); const EDITOR={current:null,saving:false};
                 const SECTION_SEEN={open:null,review:null,done:null},calls=[];
                 let firstPins,pinReads=0,trashReads=0,peopleReads=0;
                 function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
@@ -152,7 +152,7 @@ class PinListLoading(unittest.TestCase):
     # it (answer(i, id): read i, in the order asked, gets one pin) or fails it (fail(i)); the Trash answers at once.
     PINS_HARNESS = """
         let DOC='main',SWITCHSEQ=0,DEFAULT_DOC='main',OPEN_ALL=[],REVIEW_ALL=[],DONE_ALL=[],PINS=[],DONE=[],DROPPED=[];
-        let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(); const EDITOR={current:null,saving:false};
+        let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(),DELETING=new Map(); const EDITOR={current:null,saving:false};
         const MENTION_ONLY=false,SECTION_SEEN={open:null,review:null,done:null},SECTION_OPEN={done:false},OPEN_CARDS=new Set(),drawn=[],pending=[];
         let jumps=0,cachedTrash;
         let trashData={dropped:[]};
@@ -319,7 +319,7 @@ class PinListLoading(unittest.TestCase):
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 """
                 let DOC='main',SWITCHSEQ=0,DEFAULT_DOC='main',OPEN_ALL=[{id:0}],REVIEW_ALL=[],DONE_ALL=[],PINS=OPEN_ALL,DONE=[],DROPPED=[];
-                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(); const EDITOR={current:null,saving:false};
+                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(),DELETING=new Map(); const EDITOR={current:null,saving:false};
                 let LAST_PINS_REVISION='old',LAST_SRC_MTIME='old-src',POLL_FAILS=0; const BUILD={lastSeq:0,timer:null};
                 const SECTION_SEEN={open:new Set(),review:new Set(),done:new Set()},drawn=[];
                 const document={hidden:false};
@@ -372,7 +372,7 @@ class PinListLoading(unittest.TestCase):
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 """
                 let DOC='main',SWITCHSEQ=0,DEFAULT_DOC='main',OPEN_ALL=[{id:1}],REVIEW_ALL=[],DONE_ALL=[],PINS=OPEN_ALL,DONE=[],DROPPED=[{id:9}];
-                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(); const EDITOR={current:null,saving:false};
+                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(),DELETING=new Map(); const EDITOR={current:null,saving:false};
                 let LAST_PINS_REVISION='old',LAST_SRC_MTIME='old-src',POLL_FAILS=0; const BUILD={lastSeq:0,timer:null};
                 const SECTION_SEEN={open:new Set(),review:new Set(),done:new Set()},drawn=[];
                 const document={hidden:false};let pinReads=0,trashReads=0;
@@ -436,7 +436,7 @@ class PinListLoading(unittest.TestCase):
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 """
                 let DOC=null,SWITCHSEQ=0,META=null,DEFAULT_DOC='main',OPEN_ALL=[],REVIEW_ALL=[],DONE_ALL=[],PINS=[],DONE=[],DROPPED=[];
-                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(); const EDITOR={current:null,saving:false};
+                let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,SERVER_ACTIVE_PIN_IDS=null; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(),DELETING=new Map(); const EDITOR={current:null,saving:false};
                 let LAST_PINS_REVISION=null,LAST_SRC_MTIME=null,POLL_FAILS=0; const BUILD={lastSeq:null,timer:null};
                 const META_BY=new Map(),VIEW_BY=new Map(),DOC_SEQ=new Map();
                 const SECTION_SEEN={open:null,review:null,done:null},COARSE_POINTER_QUERY={matches:false};

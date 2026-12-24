@@ -32257,6 +32257,9 @@ const CONFIRMING = new Set();
 // The pins whose [확인] waits for its undo, by id: off the review list meanwhile, but a page verdict line still counts
 // them (verdict/flow-line.ts).
 const CONFIRMING_PIN = new Map();
+// The pins whose [삭제] is out, by id: kept out of every pin snapshot meanwhile (dropPin, pins/flow-actions.ts). The
+// value: the pin as the newest snapshot read since has it, or null where that one has it no more.
+const DELETING = new Map();
 // The pins whose [영구 삭제] is out, by id: the Trash leaves them out meanwhile (purgePin, pins/flow-actions.ts).
 const PURGING = new Set();
 // This tab's own close/drop/reopen/restore already said so where it happened, so the next loadPins()'s notePinChanges
@@ -36490,7 +36493,10 @@ async function loadPins() {
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
-    lists = derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING);
+    // A pin whose [삭제] is out is off the lists already: a snapshot from before the server heard of it does not bring it
+    // back for a moment, on its card or as its page's verdict.
+    const listed = rows.filter((pin) => !DELETING.has(pin.id));
+    lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
     return false;
   }
@@ -36499,6 +36505,7 @@ async function loadPins() {
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
   SERVER_ACTIVE_PIN_IDS = serverIds;
+  for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);
   LIST_READERS.forEach((read) => read());
   return true;
@@ -37616,11 +37623,11 @@ async function dropPin(
   options,
 ) {
   const was = OPEN_ALL,
-    applied = PINS_APPLIED_SEQ,
     cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = was.find((pin) => pin.id === id) || null;
   let ok = false,
     lost = false;
+  if (id !== null) DELETING.set(id, record);
   setOpenAll(OPEN_ALL.filter((pin) => pin.id !== id));
   setPins(PINS.filter((pin) => pin.id !== id));
   if (EDITOR.current && EDITOR.current.id === id) setEditorCurrent(null);
@@ -37643,19 +37650,20 @@ async function dropPin(
     ok = true;
   } catch (error) {
     lost = !isApiError(error);
-    if (PINS_APPLIED_SEQ === applied) {
-      const old = was.find((pin) => pin.id === id);
-      if (old && !OPEN_ALL.some((pin) => pin.id === id)) {
-        const next = was.slice(was.indexOf(old) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
-        const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
-        setOpenAll([...OPEN_ALL.slice(0, at), old, ...OPEN_ALL.slice(at)]);
-        setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
-        drawPins();
-        marks();
-      }
+    // It goes back to its place as the newest list has it. One that a list has closed or deleted stays off.
+    const latest = id !== null && DELETING.get(id);
+    if (id !== null) DELETING.delete(id);
+    if (record && latest && pinState(latest) === PIN_STATE.OPEN) {
+      const next = was.slice(was.indexOf(record) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
+      const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
+      setOpenAll([...OPEN_ALL.slice(0, at), latest, ...OPEN_ALL.slice(at)]);
+      setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
+      drawPins();
+      marks();
     }
   }
   await loadPins();
+  if (id !== null) DELETING.delete(id); // a list asked for before the answer may have come until now
   // An answer lost on the way back: the list says whether the pin went. If it did the drop is done - its failure and
   // its [다시 시도] (which would find nothing to drop) go, and it is said as done.
   if (!ok && lost && !findAnyPin(id) && DROPPED.some((dropped) => dropped.id === id)) {
