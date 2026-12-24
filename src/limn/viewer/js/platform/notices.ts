@@ -93,9 +93,11 @@ function focusAfterNotice(): NoticeFocus {
 interface NoticeComposer {
   /** The save button's label for the banner now standing. */
   saveButtonLabel(): Html;
+  /** A failed save (Notice.save) was put on the status line or went: shows it where the note is written. */
+  drawSaveFailure(): void;
 }
 let NOTICE_COMPOSER: NoticeComposer | null = null;
-// Registers the composer's save button; js/main.ts calls it once.
+// Registers the composer's save button and note; js/main.ts calls it once.
 function setNoticeComposer(composer: NoticeComposer) {
   NOTICE_COMPOSER = composer;
 }
@@ -296,6 +298,7 @@ function lineNote(message: string, kind: string, act?: NoticeAct | null, options
   lineCap();
   if (notice.dot) document.body.classList.add('dot-' + notice.dot);
   noticeStatusLine().draw();
+  if (notice.save) noticeComposer().drawSaveFailure();
   armNotice(notice);
   if (notice.alert) announce(noticeText(notice), true);
   else if (noticeStatusLine().top() !== notice.n && !notice.quiet) announce(noticeText(notice));
@@ -599,6 +602,7 @@ function endNotice(notice: Notice, acted: boolean, seen?: boolean) {
     syncSaveButton();
     tipFollow();
   } // what was under it moved up
+  if (notice.save) noticeComposer().drawSaveFailure();
   if (notice.onEnd) {
     const ended = notice.onEnd;
     notice.onEnd = null;

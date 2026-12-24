@@ -15,14 +15,15 @@ an edit made since - with or without a new render - does not put the answer on w
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
 
 from limn.pins.element import ElementImpl, PinElement
+from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import carry_range, paired_lines, snippet
 from limn.pins.needs import ElementChoice, FigureElement, FigureMapUnavailable
-from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines, tree_part
+from limn.platform.files import ManuscriptFile, file_in_tree, tree_part
 from limn.runtime.documents import Doc
 
 # Why a drag on a figure is answered with the region body instead of lines; location.http.PICK_WARNINGS words each.
@@ -63,7 +64,8 @@ class PickedElement:
     (the element's label or ""), the element as a pin records it, the stored open pins the default rung overlaps, the
     page directory it was traced in, whether the pages are being redrawn now, and the name the map gives each element of
     the element's path (FigureElement.names: label, else part, else ""), how much of the element the drag covers (fill) and
-    whether another candidate rivals the choice (rival, ElementChoice.rival)."""
+    whether another candidate rivals the choice (rival, ElementChoice.rival). src_mtime is the script's mtime when its
+    lines were read: the version every rung's lines are numbered in."""
 
     file: Path
     n_lines: int
@@ -80,6 +82,7 @@ class PickedElement:
     path_names: tuple[str, ...] = ()
     fill: float = 0.0
     rival: bool = False
+    src_mtime: float = field(kw_only=True)
 
 
 def drag_frac(box: tuple[float, float, float, float], size: tuple[float, float]) -> tuple[float, float, float, float]:
@@ -176,9 +179,9 @@ def element_rungs(pick: ElementChoice, lines: Sequence[str], built: Sequence[str
     return tuple(out) if out and out[0].el.id == chosen.id else ()
 
 
-def read_source(D: Doc, rel: str, root: Path, state: Path) -> tuple[ManuscriptFile, list[str]] | None:
-    """The checked source file a map names (rel, relative to the document's folder D.src) and its lines read now, or
-    None: not a regular file inside the manuscript tree (limn.platform.files.file_in_tree), not inside D.src once
+def read_source(D: Doc, rel: str, root: Path, state: Path) -> tuple[ManuscriptFile, list[str], float] | None:
+    """The checked source file a map names (rel, relative to the document's folder D.src), its lines and the mtime they
+    were read at, from one read now, or None: not a regular file inside the manuscript tree (limn.platform.files.file_in_tree), not inside D.src once
     symlinks are resolved (tree_part, which also keeps the state folder and dot-named parts out), or no readable UTF-8
     lines.
 
@@ -190,8 +193,8 @@ def read_source(D: Doc, rel: str, root: Path, state: Path) -> tuple[ManuscriptFi
     found = file_in_tree(str(D.src / rel), root, state)
     if not isinstance(found, ManuscriptFile) or tree_part(found.path, D.src, state) is None:
         return None
-    lines = tex_lines(found)
-    return (found, lines) if lines else None
+    lines, mtime = found.snapshot()
+    return (found, lines, mtime) if lines else None
 
 
 def pick_figure(
@@ -207,6 +210,7 @@ def pick_figure(
     overlaps: Callable[[str, int, int], list[dict[str, Any]]],
     redrawing: bool,
     built_lines: Callable[[Path], Sequence[str] | None],
+    counted: SyncedCopies,
 ) -> PickedElement | FigureFallback:
     """A drag on figure document D's page page_no (box in points, size the page's, frac the viewer's as sent) traced
     through selection, the build owner's answer for that drag on the map of the page directory pdir it was made on:
@@ -215,7 +219,8 @@ def pick_figure(
     names no code that stands in its file now (element_without_source, with that element). overlaps gives the stored
     open pins the default rung overlaps; redrawing says the pages are being redrawn; built_lines answers the script as
     that build kept it (BuildOnScreen.built_lines), from which each rung's lines are carried to the script as it is
-    now (lines_now). Reads the chosen element's source file once; never the PDF.
+    now (lines_now). Reads the chosen element's source file once; never the PDF. The lines that read gave are kept in
+    counted under their mtime, so a save of the answered numbers can follow them.
 
     The two answers are told apart by isinstance against this slice's own FigureMapUnavailable
     (limn.pins.needs), which holds for any value with a `reason` member - so an element choice must never have one."""
@@ -227,7 +232,8 @@ def pick_figure(
     rungs = element_rungs(pick, source[1], built_lines(source[0].path)) if source is not None else ()
     if source is None or not rungs:
         return FigureFallback("element_without_source", pin_element(chosen), chosen.names)
-    found, lines = source
+    found, lines, mtime = source
+    counted.put(str(found), mtime, lines)
     first = rungs[0]
     return PickedElement(
         file=found.path,
@@ -245,4 +251,5 @@ def pick_figure(
         path_names=chosen.names,
         fill=pick.fill,
         rival=pick.rival,
+        src_mtime=mtime,
     )

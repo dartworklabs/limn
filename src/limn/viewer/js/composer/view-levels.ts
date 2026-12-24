@@ -45,6 +45,15 @@ type LineOwner = RangeOwner & { file: string; lo: number; hi: number };
 function onLines(owner: RangeOwner): owner is LineOwner {
   return typeof owner.file === 'string' && typeof owner.lo === 'number' && typeof owner.hi === 'number';
 }
+// Whether answer's lines are of the version the owner's line numbers were counted in (src_mtime). A selection stays in
+// the version it was picked in, whatever the manuscript has become: its numbers name other text in any other version,
+// so nothing an answer about another one says - text, rungs, places - is shown for them, and the save sends the
+// version along for the server to follow the text. An owner that names no version (an edit card, whose lines are the
+// stored pin's) takes every answer. Pure.
+function sameVersion(owner: RangeOwner, answer: SnippetAnswer): boolean {
+  const counted = 'src_mtime' in owner ? owner.src_mtime : undefined;
+  return counted === undefined || counted === answer.src_mtime;
+}
 // A Markdown document's rungs (markdown/view-levels.ts markdownLevels, ADR-0025 D3): a block is md:<its kind> (the rung's
 // env), a section md:section, and several blocks whole (level blocks) are lines - a pin's scope is one of the server's
 // (wireScope), and blocks is none of them.
@@ -275,10 +284,13 @@ const RANGE_BOXES = new WeakMap<LineOwner, Map<string, MarkPiece[]>>();
 // tab is hidden). followRange therefore draws nothing and sends nothing while a note applies: the box keeps its last
 // good shape, and when the pages do become that build the answer already held for it is simply found.
 //
-// Only an answer about a build this page had not shown when it asked is noted. A range nothing has answered about is
-// not in here, nor one whose held answer the pages have moved past - whether they moved after the answer came or
-// while it was coming - because there it is the build now shown that has not answered, and asking is how its pieces
-// arrive (answeredElsewhere, takeRangeBoxes).
+// An answer read from another version of the file than the owner's lines were counted in (sameVersion) is noted too:
+// it says nothing about them, and the next one would not either.
+//
+// Beyond that, only an answer about a build this page had not shown when it asked is noted. A range nothing has
+// answered about is not in here, nor one whose held answer the pages have moved past - whether they moved after the
+// answer came or while it was coming - because there it is the build now shown that has not answered, and asking is how
+// its pieces arrive (answeredElsewhere, takeRangeBoxes).
 const RANGE_ELSEWHERE = new WeakMap<LineOwner, Set<string>>();
 // What build and lines an answer is held under. Pure.
 function rangeKey(build: string, first: number, last: number) {
@@ -448,6 +460,11 @@ function refetchSnip(owner: LineOwner, after: () => void) {
         what: '원문 읽기',
       });
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
+        // the manuscript changed since the pick: asked again before the pages move, this would be answered the same
+        if (!sameVersion(owner, data)) {
+          noteElsewhere(owner, data, shownBuild());
+          return;
+        }
         owner.snippet = data.snippet;
         if (composing) takeRangeBoxes(owner, data, asked, shownBuild());
         after();
@@ -533,6 +550,7 @@ export {
   refetchSnip,
   scopeLabel,
   revealSegment,
+  sameVersion,
   setCap,
   snipText,
   viaTag,

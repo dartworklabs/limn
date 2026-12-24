@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import subprocess
+import unittest.mock
 from pathlib import Path
 
 import pytest
@@ -16,8 +17,11 @@ import pytest
 from limn.builds import office_build_service as service, typst_parse
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, Produced
 from limn.builds.office_container_service import NoOfficeTools, OnHost
+from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
 from limn.platform.docx_colours import colour_of
+from limn.runtime.documents import Doc
 
+from helpers import Base, minimal_pdf, needs_tex, ps, req, split_resp
 from helpers_office import docx, hwp
 
 
@@ -299,3 +303,41 @@ def test_a_link_a_tool_left_is_not_followed(draw, tmp_path, monkeypatch):
             return done
 
     assert isinstance(draw(Linking(hwp_files(layout((0, "하나")))), hwp(["하나"])).made, CompilerFailed)
+
+
+class Restarts(Base):
+    """The server started again over the pages it published for a HWP document, drawn by tools that leave one page."""
+
+    def start(self, folder):
+        """Register folder/a.hwp under the key `rp` and start with --no-build; the build's result and the PDF shown."""
+        root = self.src / folder
+        doc = Doc("rp", "보고서", "hwp", root, root / "a.hwp", paths=ps.APP.C.paths)
+        ps.APP.set_docs([doc])
+        self.addCleanup(ps.APP.set_docs, None)
+        tools = Tools(hwp_files(layout((0, "하나")), pdf=minimal_pdf(folder)))
+        with unittest.mock.patch.object(service, "find_tools", lambda kind: tools):
+            result = ps.APP.build_requests.init_doc(doc, no_build=True, wait=True)
+        code, _, pdf = split_resp(self.talk(req("GET", "/pdf?doc=rp")))
+        return result, pdf if code == 200 else None
+
+    @needs_tex("pdftoppm", "pdfinfo")
+    def test_a_restart_keeps_the_pages_of_the_same_file_and_of_no_other(self):
+        """Nothing changed: nothing is drawn. An edit is drawn at startup. A file caught half-written keeps the last
+        pages, and the same half in another folder is another document, whose reader never sees them."""
+        for folder in ("first", "other"):
+            (self.src / folder).mkdir()
+            (self.src / folder / "a.hwp").write_bytes(hwp(["하나"]))
+        result, pdf = self.start("first")
+        self.assertIsInstance(result, BuildOk)
+        self.assertEqual(pdf, minimal_pdf("first"))
+        self.assertIsInstance(self.start("first")[0], BuildSkipped)
+        (self.src / "first" / "a.hwp").write_bytes(hwp(["하나", "둘"]))
+        self.assertIsInstance(self.start("first")[0], BuildOk)
+        for folder in ("first", "other"):
+            (self.src / folder / "a.hwp").write_bytes(hwp(["하나"])[:700])
+        result, pdf = self.start("first")
+        self.assertIsInstance(result, BuildFailed)
+        self.assertEqual(pdf, minimal_pdf("first"))
+        result, pdf = self.start("other")
+        self.assertIsInstance(result, BuildFailed)
+        self.assertIsNone(pdf)

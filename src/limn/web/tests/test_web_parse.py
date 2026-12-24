@@ -34,7 +34,9 @@ from limn.platform.files import BadPath, ManuscriptFile, NotAFile, OutsideTree, 
 from limn.revisions import input as revision_input
 from limn.security.access import LOCAL_ACTOR
 from limn.web import parse
+from limn.web.answers import accepted
 from limn.web.errors import InputRejected
+from limn.web.request_input import query_values
 
 from helpers import Base, jreq, ps, split_resp
 from helpers_authority import post_authority
@@ -69,6 +71,10 @@ class Facts:
     def lines(self, path: ManuscriptFile) -> list:
         """Read through the real checked sink; missing or non-UTF-8 sources give no lines."""
         return tex_lines(path)
+
+    def snapshot(self, path: ManuscriptFile) -> tuple[list, float]:
+        """Read lines and mtime through the real checked handle."""
+        return path.snapshot()
 
     def page_count(self, build: str | None) -> int:
         """Pages of build (the one on screen for None or a gone build)."""
@@ -410,6 +416,11 @@ class Fields(unittest.TestCase):
         self.assertEqual(revision_input.parse_revision_query({"commit": [sha], "pin": ["12"]}), (sha, 12, None))
         self.assertEqual(revision_input.parse_revision_query({"commit": ["abc"], "pin": ["12"]}), bad_commit)
         self.assertEqual(revision_input.parse_revision_query({}), bad_commit)
+        self.assertEqual(revision_input.parse_diff_query({"pin": ["12"]}), revision_input.PinDiffQuery(12))
+        self.assertEqual(revision_input.parse_diff_query({"commit": [sha], "pin": ["12"]}), (sha, 12, None))
+        for sent in ("commit=&pin=12", "pin=12&base="):  # as the HTTP layer reads it, an empty value names its key
+            self.assertEqual(revision_input.parse_diff_query(accepted(query_values(sent))), bad_commit)
+        self.assertEqual(revision_input.parse_diff_query({}), bad_commit)
         self.assertEqual(
             revision_input.parse_revision_query({"pin": ["0"]}),
             InputRejected("pin 은 핀 번호(양의 정수)여야 합니다.", "bad_pin"),

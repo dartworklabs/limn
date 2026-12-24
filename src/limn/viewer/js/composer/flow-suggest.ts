@@ -30,7 +30,7 @@ import { DOC_KIND, LAYOUT_BAND, PIN_STATE, SUGGEST_OFF, SUGGEST_STATE } from '..
 import { pinState } from '../app/rules-pins.ts';
 import { docInfo, withDocQuery, isRegion, pdoc, isViewer } from '../documents/state.ts';
 import { composerVerdict } from './state-seams.ts';
-import { onLines } from './view-levels.ts';
+import { onLines, sameVersion } from './view-levels.ts';
 import type { RangeOwner } from './view-levels.ts';
 
 // the most lines a suggestion may replace (limn.pins.editing.values.SUGGEST_LINES_MAX, the snippet's cap)
@@ -80,6 +80,11 @@ function suggestOff(
 /** The lines an owner is, as a draft records them: 'file:lo-hi'. Pure. */
 function suggestKey(owner: { file?: string | null; lo?: number; hi?: number }): string {
   return String(owner.file) + ':' + owner.lo + '-' + owner.hi;
+}
+/** What a read of an owner's lines asks for: the lines and the version of the file they were counted in, so that the
+ * same numbers picked again on a changed manuscript are read again. Pure. */
+function suggestReadKey(owner: RangeOwner): string {
+  return suggestKey(owner) + ('src_mtime' in owner && owner.src_mtime !== undefined ? '@' + owner.src_mtime : '');
 }
 /** Whether the owner's lines are not the ones the draft's base was read from. Pure. */
 function suggestMoved(draft: SuggestDraft, owner: { file?: string | null; lo?: number; hi?: number } | null): boolean {
@@ -253,9 +258,10 @@ function suggestBadge(pin: Pin, closed: boolean): Html | null {
 // Reads the lines owner.lo..owner.hi of owner.file exactly (GET /api/snippet?…&text=1) into the draft as its base - and
 // as its text too when `fill` - then redraws its owner. Only while owns() (the selection or the edit card is still on
 // screen), the owner still has those lines and, for a fill, the text was not typed meanwhile: otherwise the next draw
-// decides again. A failure keeps the draft and says why on its line (fail), with [원문 다시 읽기]. An owner off lines (a
-// region) has no source to read and is left as it is; none comes here, as such an owner carries no suggestion
-// (suggestOff).
+// decides again. Lines read from another version of the file than the owner's are counted in (sameVersion) are a
+// failure too: they are not the text that was picked. A failure keeps the draft and says why on its line (fail), with
+// [원문 다시 읽기]. An owner off lines (a region) has no source to read and is left as it is; none comes here, as such an
+// owner carries no suggestion (suggestOff).
 async function suggestRead(
   draft: SuggestDraft,
   owner: RangeOwner,
@@ -264,7 +270,7 @@ async function suggestRead(
   redraw: () => void,
 ) {
   if (!onLines(owner)) return;
-  const key = suggestKey(owner),
+  const key = suggestReadKey(owner),
     was = draft.text;
   if (draft.reading === key) return;
   draft.reading = key;
@@ -283,6 +289,8 @@ async function suggestRead(
       silent: true,
     });
     if (status === 400) fail = errText(data);
+    else if (data && !isRefusal(data) && !sameVersion(owner, data))
+      fail = translate('고른 뒤 원고가 바뀌었습니다. 자리를 다시 골라 주세요');
     else if (data && !isRefusal(data) && typeof data.text === 'string') text = data.text;
     else fail = translate('80줄이 넘는 범위는 원문을 받지 못합니다');
   } catch (error) {
@@ -291,7 +299,7 @@ async function suggestRead(
   if (draft.reading !== key) return; // a newer read took over
   draft.reading = '';
   if (!owns()) return;
-  if (suggestKey(owner) !== key || (fill && draft.text !== was)) {
+  if (suggestReadKey(owner) !== key || (fill && draft.text !== was)) {
     redraw();
     return;
   }
@@ -319,7 +327,7 @@ function suggestFollow(
   redraw: () => void,
 ) {
   if (!draft.on || off || draft.reading) return;
-  if (draft.fail && draft.fail.key === suggestKey(owner)) return;
+  if (draft.fail && draft.fail.key === suggestReadKey(owner)) return;
   if (draft.base == null || (suggestMoved(draft, owner) && !suggestEdited(draft)))
     suggestRead(draft, owner, true, owns, redraw);
 }

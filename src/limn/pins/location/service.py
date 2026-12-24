@@ -45,7 +45,9 @@ class PinLocationService:
         on_screen: PageOnScreen | None = None,
     ) -> dict[str, object]:
         """Render a source range and optionally its range ladder: the source ladder, or the raw rung alone when the
-        document's ladder comes from an element map - and, with text, its exact lines (range.snippet_api).
+        document's ladder comes from an element map - and, with text, its exact lines (range.snippet_api). The lines
+        read for the answer are kept under their mtime (PickContext.counted), so a save of these numbers can follow
+        them.
 
         With a page to measure against (on_screen - the caller decides whether this answer's rungs may carry marks,
         limn.pins.location.http.snippet), every rung also carries where its lines print on that build's PDF, and the
@@ -68,6 +70,8 @@ class PinLocationService:
         old layout is the one failure that rule exists to prevent. A pick does not fall here: it holds SyncTeX's own
         answer for that build and that drag, so the build's numbers are known even without a record."""
         ctx = self.context()
+        if rng.src_mtime is not None:
+            ctx.counted.put(str(rng.file), rng.src_mtime, rng.lines)
         boxes = no_boxes
         if on_screen is not None:
             publication = ctx.builds.publication(doc, on_screen.build, ctx.state)

@@ -11,10 +11,11 @@ import contextlib
 import json
 import os
 import unittest
+import urllib.parse
 
 from limn.runtime.documents import PARAGRAPH_KINDS, Doc
 
-from helpers import Base, jreq, ps, split_resp
+from helpers import Base, jreq, ps, req, split_resp
 from helpers_office import Para, Table, docx, hwp, hwpx
 
 TEXTS = ("제목", "% 백분율로 시작하는 문단", "고칠 문단", "끝")
@@ -69,6 +70,30 @@ class ParagraphPins(Base):
                 self.assertEqual(self.placed(pin), (7, 7, False))
                 self.write(*TEXTS)
                 self.assertEqual(self.placed(pin), (3, 3, False))
+
+    def test_a_pin_saved_after_an_edit_goes_to_the_paragraph_that_was_picked(self):
+        """The document is saved between the pick and the pin: the pin is on the picked paragraph where it is now, and
+        when that paragraph is gone nothing is saved."""
+        for name in MAKERS:
+            with self.subTest(name=name):
+                self.serve(name, *TEXTS)
+                body = {"doc": "rp", "file": str(self.file), "lo": 3, "hi": 3, "page": 1, "note": "고쳐 줘"}
+                body["src_mtime"] = self.shown(3)
+                self.write("앞", "그다음", *TEXTS)
+                code, made = self.post("/api/pin", **body)
+                self.assertEqual((code, made.get("moved")), (200, {"lo": 5, "hi": 5}), made)
+                self.assertEqual(self.pin(made["id"])["anchor"]["head"], TEXTS[2])
+                body |= {"lo": 5, "hi": 5, "src_mtime": self.shown(5)}
+                self.write(*(text for text in TEXTS if text != TEXTS[2]))
+                code, refused = self.post("/api/pin", **body)
+                self.assertEqual((code, refused.get("reason")), (409, "source_changed"), refused)
+
+    def shown(self, paragraph):
+        """The version of the document in which GET /api/snippet shows this paragraph."""
+        path = "/api/snippet?doc=rp&file=%s&lo=%d&hi=%d" % (urllib.parse.quote(str(self.file)), paragraph, paragraph)
+        code, _, out = split_resp(self.talk(req("GET", path)))
+        self.assertEqual(code, 200, out)
+        return json.loads(out)["src_mtime"]
 
     def test_a_paragraph_that_begins_with_a_percent_sign_is_no_comment(self):
         """LaTeX's comment rule does not reach these documents: such a paragraph anchors its pin like any other."""

@@ -66,11 +66,12 @@ def parse_pick(d: Json, facts: DocumentFacts) -> PickRequest | PickBuildGone | I
 
 def parse_source_range(q: Query, facts: DocumentFacts) -> SourceRange | InputRejected:
     """?file=&lo=&hi= of GET /api/snippet and /api/overlaps: a file in the tree (source_file), whose lines are read
-    before lo and hi are parsed as integers (int() of the text) and checked against them."""
+    before lo and hi are parsed as integers (int() of the text) and checked against them. The range carries the mtime
+    of that same read."""
     f = source_file(query_first(q, "file", ""), facts.root, facts.state)
     if isinstance(f, InputRejected):
         return f
-    lines = facts.lines(f)
+    lines, mtime = facts.snapshot(f)
     try:
         lo = int(query_first(q, "lo", "") or "")
         hi = int(query_first(q, "hi", "") or "")
@@ -78,7 +79,7 @@ def parse_source_range(q: Query, facts: DocumentFacts) -> SourceRange | InputRej
         return InputRejected("lo·hi 는 정수여야 합니다.", "not_integer")
     if not 1 <= lo <= hi <= len(lines):
         return InputRejected("줄 범위가 파일(%d줄) 밖입니다: L%d-L%d" % (len(lines), lo, hi), "range_outside_file")
-    return SourceRange(f.path, lines, lo, hi)
+    return SourceRange(f.path, lines, lo, hi, mtime)
 
 
 def parse_snippet(q: Query, facts: DocumentFacts) -> SourceRange | InputRejected:

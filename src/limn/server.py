@@ -140,6 +140,7 @@ def new_runtime(viewer: ServedViewer) -> RunResources:
         PinLines(),
         PageFolderCache(),
         SyncedCopies(),
+        SyncedCopies(versions=SyncedCopies.COUNTED_VERSIONS),
     )
 
 
@@ -371,6 +372,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         now=lambda: time.time(),
         builds=builds.documents,
         pair_of=pins.pairs,
+        keep_counted=lambda path, mtime, lines: resources().counted_copies.put(path, mtime, lines),
     )
     revisions = assemble_revisions(
         timeout=lambda: settings().timeout,

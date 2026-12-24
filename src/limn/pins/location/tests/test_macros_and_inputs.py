@@ -12,6 +12,7 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_macros_and_inputs.py
 """
 
 import dataclasses
+import os
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
@@ -924,6 +925,26 @@ class PlacedElsewhere(Base):
         the file SyncTeX names most for does not hold and gives no warning for, is answered with the table."""
         got = self.picked("2020 63.85 19.48", lambda x, _y: ("main.tex", 6) if x < 110 else ("results.tex", 10))
         self.assertEqual(self.place(got), ("results.tex", 4, 11))
+
+    def test_an_answer_in_another_file_names_the_version_of_that_file(self):
+        """src_mtime is the mtime of the file the answer is in, and the lines the run keeps under it are that file's:
+        for a table found by the points of its own file, and for a name kept in a macro file SyncTeX names nothing of."""
+        versions = {"main.tex": 1_000_000.5, "results.tex": 2_000_000.5, "macros.tex": 3_000_000.5}
+        named = "\\documentclass{article}\n\\input{macros}\n\\begin{document}\n\n\\plantname\n\n\\input{results}\n\\end{document}\n"
+        (self.src / "macros.tex").write_text(MacroFile.MACROS, encoding="utf-8")
+        for main, text, edit, name in (
+            (MAIN, self.ROW, self.split_points, "results.tex"),
+            (named, "Heron Marsh Plant", lambda _x, _y: ("main.tex", 5), "macros.tex"),
+        ):
+            with self.subTest(name=name):
+                self.main.write_text(main, encoding="utf-8")
+                for file, mtime in versions.items():
+                    os.utime(self.src / file, (mtime, mtime))
+                context = ps.APP.location_service.context()
+                got = self.picked(text, edit, context=context)
+                self.assertEqual((self.place(got)[0], got.src_mtime), (name, versions[name]))
+                kept = context.counted.get(str(self.src / name), versions[name])
+                self.assertEqual(list(kept or ()), (self.src / name).read_text(encoding="utf-8").splitlines())
 
     def test_a_table_none_of_whose_points_are_in_its_file_is_found_by_the_words_beside_it(self):
         """With X columns alone every point of the table names main.tex:6. The caption above it is in results.tex."""

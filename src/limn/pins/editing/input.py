@@ -49,6 +49,7 @@ ADD_FIELDS = (
     "quote",
     "pdf_build",
     "el",
+    "src_mtime",
 )
 REGION_FIELDS = ("page", "frac", "note", "quote", "pdf_build", "el")
 REGION_EDIT_REFUSAL = "줄이 없는 영역 핀에는 줄 범위가 없습니다 — 메모(note)와 영역(loc: page, frac)만 고칩니다."
@@ -88,7 +89,7 @@ def parse_add(d: Json, known: Collection[str], facts: DocumentFacts) -> AddReque
         if isinstance(line, InputRejected):
             return line
         paged = not facts.renders_in_browser
-        place = LinePlace(line.to_record(), _named(named, paged), pages=paged)
+        place = LinePlace(line.to_record(), _named(named, paged), pages=paged, counted_in=line.counted_in)
     note = parse_note(d.get("note"))
     if isinstance(note, InputRejected):
         return note
@@ -272,6 +273,7 @@ def parse_edit_place(
         replace(line, pdf_build=_placed_build(loc, line.pdf_build, facts, paged)).to_record(),
         _named(loc, paged),
         pages=paged,
+        counted_in=line.counted_in,
     )
 
 

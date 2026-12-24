@@ -7,9 +7,10 @@ from limn.web.reply import Reply, json_reply
 from limn.web.routes import GetRequest
 
 
-def get(request: GetRequest, service: DocumentViews, tags: AssetTags) -> Reply | None:
-    """Answer viewer meta, document list, outline labels, the source of the selected document or an image of its
-    manuscript tree (tags: the run's content tags of the images it sent); None lets another GET route match."""
+def get(request: GetRequest, service: DocumentViews, tags: AssetTags, keep: http.KeepCounted) -> Reply | None:
+    """Answer viewer meta, document list, outline labels, the source of the selected document (keep: what takes the
+    lines it answered) or an image of its manuscript tree (tags: the run's content tags of the images it sent); None
+    lets another GET route match."""
     path = request.path
     if path == "/api/meta":
         return json_reply(
@@ -26,7 +27,7 @@ def get(request: GetRequest, service: DocumentViews, tags: AssetTags) -> Reply |
     if path == "/api/outline-labels":
         return json_reply(http.outline(service, request.doc))
     if path == "/api/source":
-        return json_reply(http.source(request.doc))
+        return json_reply(http.source(request.doc, keep))
     if path == "/api/asset":
         return http.asset(request.doc, request.query, tags, request.if_none_match)
     return None

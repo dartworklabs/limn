@@ -1,5 +1,6 @@
 """Read source identity from publication history and the optional forward SyncTeX input table."""
 
+import hashlib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
@@ -19,9 +20,67 @@ def publication_matches(history: Mapping[str, object], current: str, fingerprint
 
     Exclude seeded entries, whose fingerprint can be inferred from the checkout at startup rather than the build.
     """
+    return _published_hash(history, current) == fingerprint
+
+
+def _published_hash(history: Mapping[str, object], current: str) -> object:
+    """The src_hash the build of folder current recorded, or None without one or when startup only inferred it."""
     by = history.get("by")
     entry = by.get(current) if is_object(by) else None
-    return is_object(entry) and not entry.get("seeded") and entry.get("src_hash") == fingerprint
+    return entry.get("src_hash") if is_object(entry) and not entry.get("seeded") else None
+
+
+REGISTRATION_DIGITS = 16
+
+
+def bind_registration(registration: bytes, digest: str) -> str:
+    """digest, 32 hex digits, with its first half replaced by the registration's: 32 digits that still differ whenever
+    either differs, and whose first half alone says which registration they were made for (names_registration)."""
+    return hashlib.sha256(registration).hexdigest()[:REGISTRATION_DIGITS] + digest[REGISTRATION_DIGITS:]
+
+
+def names_registration(value: object, registration: bytes) -> bool:
+    """Whether value was bound to this registration (bind_registration), whatever its second half says.
+
+    False means another registration or a digest from before the binding; the value cannot tell which."""
+    return (
+        isinstance(value, str)
+        and len(value) == 2 * REGISTRATION_DIGITS
+        and value == bind_registration(registration, value)
+    )
+
+
+def content_entries(history: Mapping[str, object]) -> dict[str, dict[str, object]]:
+    """The history's builds by name, each src_hash cut to the digits that binding leaves alone: builds of the same
+    content compare equal whichever registration they are bound to, and beside one from before the binding."""
+    by = history.get("by")
+    found: dict[str, dict[str, object]] = {}
+    for name, entry in (by if is_object(by) else {}).items():
+        if is_object(entry):
+            digest = entry.get("src_hash")
+            found[name] = {**entry, "src_hash": digest[REGISTRATION_DIGITS:] if isinstance(digest, str) else None}
+    return found
+
+
+def published_for(history: Mapping[str, object], current: str, registration: bytes) -> bool:
+    """Whether the build that published folder current recorded this registration, whatever the source holds now."""
+    return names_registration(_published_hash(history, current), registration)
+
+
+def restated_builds(history: Mapping[str, object], name: str, fingerprint: str) -> list[dict[str, object]]:
+    """The history's builds with fingerprint in build `name`, which was proved to be made from it: an entry startup only
+    guessed at becomes a recorded one. Builds that hold the digest it replaces get it too, so builds of one manuscript
+    still compare equal."""
+    builds = history.get("builds")
+    entries = [entry for entry in builds if is_object(entry)] if is_list(builds) else []
+    replaced = {entry.get("src_hash") for entry in entries if entry.get("build") == name} - {None}
+    found: list[dict[str, object]] = []
+    for entry in entries:
+        if entry.get("build") == name:
+            found.append({key: value for key, value in entry.items() if key != "seeded"} | {"src_hash": fingerprint})
+        else:
+            found.append({**entry, "src_hash": fingerprint} if entry.get("src_hash") in replaced else entry)
+    return found
 
 
 def is_list(value: object) -> TypeGuard[list[object]]:

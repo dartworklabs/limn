@@ -440,6 +440,83 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                 self.assertFalse(page.evaluate(dotted))
                 page.context.close()
 
+    def refused_by(self, page, status, body):
+        """The next save from the popover refused with status and body, and its answer shown. Returns what was read out as
+        an alert meanwhile."""
+        page.evaluate("""() => {window.READ = []; const live = document.querySelector('#sr-alert');
+          new MutationObserver(() => {if (live.textContent.trim()) window.READ.push(live.textContent.trim());})
+            .observe(live, {childList: true, characterData: true, subtree: true});}""")
+        page.route("**/api/pin", lambda route: route.fulfill(status=status, json=body), times=1)
+        page.locator("#sel-pop [data-act=pop-save]").click()
+        page.wait_for_function("!COMPOSE.saving", timeout=8000)
+        settle(page)
+        return page.evaluate("window.READ")
+
+    def test_a_save_whose_text_is_gone_says_under_the_note_to_pick_again(self):
+        """The manuscript changed and the picked text is gone: what to do and why stand between the note and its buttons, on
+        a phone too, where the status line is a dot. It is read out once. The next pick has done it, so the words go and
+        the note goes on."""
+        gone = {
+            "error": "원고가 바뀌어 고른 글을 찾지 못했습니다 — 자리를 다시 골라 주세요",
+            "reason": "source_changed",
+        }
+        for name, device in (("desktop", DESK), ("mid", MOUSE_MID), ("phone", PHONE)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+                page.fill("#sel-pop textarea", "이어 쓸 메모")
+                self.assertFalse(page.is_visible("#sel-pop .sp-err"))
+                read = self.refused_by(page, 409, gone)
+                self.assertEqual(
+                    page.evaluate("[...document.querySelectorAll('#sel-pop .sp-err>*')].map(e=>e.innerText)"),
+                    ["자리를 다시 골라 주세요", "원고가 바뀌어 고른 글을 찾지 못했습니다"],
+                )
+                self.assertEqual(len(read), 1, read)
+                self.assertIn("자리를 다시 골라 주세요", read[0])
+                pop, field, said, save = (
+                    page.locator(s).bounding_box()
+                    for s in ("#sel-pop", "#sel-pop textarea", "#sel-pop .sp-err", "#sel-pop [data-act=pop-save]")
+                )
+                self.assertGreaterEqual(said["y"], field["y"] + field["height"])
+                self.assertGreaterEqual(save["y"], said["y"] + said["height"])
+                self.assertLessEqual(pop["y"] + pop["height"], device["viewport"]["height"])
+                before = page.evaluate("COMPOSE.box.style.top")
+                self.drag_on(page, 0.3, 0.02, 0.6, 0.05)  # above the first box: the popover stands under it
+                self.assertNotEqual(page.evaluate("COMPOSE.box.style.top"), before)
+                self.assertFalse(page.is_visible("#sel-pop .sp-err"))
+                self.assertEqual(page.input_value("#sel-pop textarea"), "이어 쓸 메모")
+                page.context.close()
+
+    def test_another_refusal_stays_under_the_note_until_a_save_goes_through(self):
+        """A reason another pick does not answer is still true after one, so it stands under the note there too. The save
+        that goes through ends it, and the next selection's popover starts without it."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        page.keyboard.type("메모")
+        self.refused_by(page, 403, {"error": "저장할 수 없습니다", "reason": "forbidden"})
+        self.assertEqual(page.inner_text("#sel-pop .sp-err b"), "핀 저장 실패")
+        self.assertEqual(page.inner_text("#sel-pop .sp-err span"), "저장할 수 없습니다")
+        before = page.evaluate("COMPOSE.box.style.top")
+        self.drag_on(page, 0.3, 0.02, 0.6, 0.05)  # above the first box: the popover stands under it
+        self.assertNotEqual(page.evaluate("COMPOSE.box.style.top"), before)
+        self.assertEqual(page.inner_text("#sel-pop .sp-err span"), "저장할 수 없습니다")
+        page.click("#sel-pop [data-act=pop-save]")
+        page.wait_for_function(NO_SELECTION, timeout=8000)
+        settle(page)
+        self.drag_on(page, 0.3, 0.3, 0.6, 0.34)
+        self.assertFalse(page.is_visible("#sel-pop .sp-err"))
+
+    def test_in_a_low_window_the_popover_scrolls_to_why_the_save_failed(self):
+        """The popover is cut to a window too low for it and scrolls inside itself: the reason is what it shows."""
+        page = self.open(0, viewport={"width": 1000, "height": 260})
+        self.drag_on(page, 0.3, 0.02, 0.6, 0.03)
+        page.keyboard.type("메모")
+        self.refused_by(page, 403, {"error": "저장할 수 없습니다", "reason": "forbidden"})
+        pop, said = (page.locator(s).bounding_box() for s in ("#sel-pop", "#sel-pop .sp-err"))
+        self.assertGreater(page.evaluate("(p=>p.scrollHeight-p.clientHeight)(document.querySelector('#sel-pop'))"), 0)
+        self.assertGreaterEqual(said["y"], pop["y"])
+        self.assertLessEqual(said["y"] + said["height"], pop["y"] + pop["height"])
+
     def test_another_pins_save_does_not_take_a_failed_saves_reason_away(self):
         """A pin queued while cut off goes through by the same request the note was refused by, once while the server is
         asked whether the refused pin came of it and once after: the note is still there, and so is its reason."""
@@ -493,6 +570,8 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                     page.wait_for_function("!COMPOSE.saving", timeout=8000)
                     settle(page)
                     self.assertIn(reason, page.locator(said).inner_text(), step)
+                    if surface == "popover":
+                        self.assertIn(reason, page.locator("#sel-pop .sp-err").inner_text(), step)
                     said_as = page.evaluate(newest)
                     if before and before[0] == reason:
                         self.assertEqual(said_as, before[1], step)
