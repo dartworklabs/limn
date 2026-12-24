@@ -4,7 +4,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { findElement } from '../platform/dom.ts';
 import { errText, translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { api, isRefusal } from '../platform/api.ts';
-import { bannerNote, quietNote } from '../platform/notices.ts';
+import { bannerNote, lineNote, quietNote } from '../platform/notices.ts';
 import { viaDoc } from '../documents/flow-switch.ts';
 import { kindFor, wireScope } from '../composer/view-levels.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
@@ -20,7 +20,7 @@ import {
 import { assigneeOf, isQuestion } from './view-card-parts.ts';
 import { drawPins, jumpPin, loadPins } from './flow-list.ts';
 import { mentionHints, mentionPreview } from '../composer/input-mentions.ts';
-import { NOTICE_HOST, NOTICE_KIND } from '../platform/tables.ts';
+import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { REQUEST_KIND, PIN_STATE } from '../app/rules-tables.ts';
 import { verdictOf } from '../app/rules-pins.ts';
 import { peopleName } from '../app/state-people.ts';
@@ -248,7 +248,8 @@ function cancelEdit() {
 }
 // Saves the open edit card (POST /api/pins/<id>/edit with `base_rev`): only what changed is sent - the note and its
 // hints, the kind, the assignee, the suggested edit (suggestForEdit: set, replaced, or null to remove it) and, when the
-// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card. On 409
+// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card; when all that
+// changed is a suggested edit the closed pin does not take, the status line says it was not saved. On 409
 // suggest_base_changed nothing was saved: the card keeps its draft, shows the lines' current text against it and the
 // banner offers [지금 원문으로 맞추기]. On 409 for a closed pin (error===done), the card retains its note against the
 // latest stored range and a warning banner says only the note can still be changed; on any other 409 (a rival edit) the
@@ -305,6 +306,13 @@ async function saveEdit() {
   const suggestion = suggestForEdit(card.sg, suggestOff(card, editDocKind(card)));
   if (suggestion !== undefined && !card.noteOnly) body.suggest = suggestion;
   if (Object.keys(body).length === 1) {
+    if (suggestion !== undefined)
+      lineNote(
+        translateTemplate('핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다', { id: card.id }),
+        NOTICE_KIND.WARN,
+        null,
+        { literal: true, life: NOTICE_LIFE.CLICK },
+      );
     cancelEdit();
     return;
   }

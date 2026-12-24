@@ -1246,6 +1246,7 @@
  "핀 #{id} 은 다시 닫혔습니다 — 새 결과를 보고 확인하세요": "Pin #{id} was closed again — look at the new result, then confirm",
  "핀 #{id} 은 이미 완료로 닫혔습니다 — 확인할 것이 없습니다": "Pin #{id} was already closed as done — nothing to confirm",
  "핀 #{id} 은 이미 닫혀 범위를 바꿀 수 없습니다 — 메모만 고칠 수 있습니다": "Pin #{id} is already closed, so its range can't change — only the note can be edited",
+ "핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다": "Pin #{id} is already closed, so its suggested edit was not saved",
  "핀 #{id} 의 새 위치를 PDF에서 드래그하세요 · Esc 취소": "Drag pin #{id}'s new location in the PDF · Esc to cancel",
  "핀 #{id} 이 없습니다": "Pin #{id} doesn't exist",
  "핀 #{id} 저장됨 · pins.md 갱신": "Pin #{id} saved · pins.md updated",

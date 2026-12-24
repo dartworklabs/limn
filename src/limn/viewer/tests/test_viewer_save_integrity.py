@@ -557,6 +557,23 @@ class SaveIntegrity(BrowserBase):
         self.assertEqual((pin["note"], pin["done"], "suggest" in pin), ("My note", True, False))
         self.assertIsNone(page.evaluate("EDITOR.current"))
 
+    def test_a_suggestion_alone_on_a_closed_pin_is_not_dropped_without_a_word(self):
+        """Only the suggested edit was changed and the pin was closed meanwhile: the first save is refused, and the next
+        one has nothing it may send. The card closes and one line says the suggestion was not saved."""
+        page = self.open_edit()
+        page.locator('.edit [data-act="sg-toggle"]').click()
+        page.wait_for_function("EDITOR.current.sg.base!==null", timeout=8000)
+        page.locator(".e-sg-text").fill("Suggested words")
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Done'}})", self.pid)
+        self.press_save(page)
+        self.press_save(page)
+        self.assertIsNone(page.evaluate("EDITOR.current"))
+        self.assertNotIn("suggest", find_record(ps.APP.snapshot_pins(), self.pid))
+        self.assertIn(
+            "핀 #%d 은 이미 닫혀 제안 수정을 저장하지 않았습니다" % self.pid,
+            page.evaluate("LINE.map(n=>n.title).join('|')"),
+        )
+
     def test_edit_resaves_later_mention_choice_when_the_note_text_is_unchanged(self):
         """An ambiguous autocomplete choice made during save remains dirty even when its visible text is identical. The
         second choice replaced the text that held the first tag, so its hint went with it (docs/handbook/viewer.md §담당:

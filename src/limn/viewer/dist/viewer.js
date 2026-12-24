@@ -50602,7 +50602,8 @@ function cancelEdit() {
 }
 // Saves the open edit card (POST /api/pins/<id>/edit with `base_rev`): only what changed is sent - the note and its
 // hints, the kind, the assignee, the suggested edit (suggestForEdit: set, replaced, or null to remove it) and, when the
-// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card. On 409
+// lines or the ladder rung moved, lo/hi with scope and kind. Nothing changed just closes the card; when all that
+// changed is a suggested edit the closed pin does not take, the status line says it was not saved. On 409
 // suggest_base_changed nothing was saved: the card keeps its draft, shows the lines' current text against it and the
 // banner offers [지금 원문으로 맞추기]. On 409 for a closed pin (error===done), the card retains its note against the
 // latest stored range and a warning banner says only the note can still be changed; on any other 409 (a rival edit) the
@@ -50648,6 +50649,13 @@ async function saveEdit() {
   const suggestion = suggestForEdit(card.sg, suggestOff(card, editDocKind(card)));
   if (suggestion !== undefined && !card.noteOnly) body.suggest = suggestion;
   if (Object.keys(body).length === 1) {
+    if (suggestion !== undefined)
+      lineNote(
+        translateTemplate('핀 #{id} 은 이미 닫혀 제안 수정을 저장하지 않았습니다', { id: card.id }),
+        NOTICE_KIND.WARN,
+        null,
+        { literal: true, life: NOTICE_LIFE.CLICK },
+      );
     cancelEdit();
     return;
   }
