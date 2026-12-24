@@ -768,13 +768,12 @@ def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") 
     cmd = ["log", "-%d" % count, "--topo-order", "--no-show-signature", "--encoding=UTF-8", "-z"]
     for log_format in (_LOG_FORMAT, _LOG_FORMAT_NO_TEXTS):
         match git_exec([*cmd, log_format, head, "--", *paths], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX):
-            case (0, data, _):
+            case (code, data, _):
                 rows = map(parse_log_row, data.decode("utf-8", "replace").split("\0"))
-                return [row for row in rows if row is not None]
-            case StepFailed("size"):
-                continue
-            case _:
-                return None
+                return [row for row in rows if row is not None] if code == 0 else None
+            case StepFailed(kind):
+                if kind != "size":
+                    return None
     return None
 
 
