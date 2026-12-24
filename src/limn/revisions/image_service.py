@@ -141,6 +141,8 @@ class ImageReads:
             "--no-textconv",
             "--no-notes",
             "--no-decorate",
+            "--no-show-signature",
+            "--encoding=UTF-8",
             log_format,
             head,
             "--",
