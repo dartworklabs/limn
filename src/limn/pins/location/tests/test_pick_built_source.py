@@ -50,6 +50,26 @@ a = b
 \end{equation}
 \end{document}
 """
+# A list whose first item is one printed line and whose second is many: the points of a box over both miss the first.
+SHORT_THEN_LONG = "\n".join(
+    (
+        "\\documentclass{article}",
+        "\\begin{document}",
+        "Some text before the list.",
+        "\\begin{itemize}",
+        "\\item Unheated rooms stay shut.",
+        "\\item The second pump runs through the winter and feeds the floor of every room in turn,",
+        *[
+            "while the warm water of loop %d returns to the tank and the meter reads what it gave," % k
+            for k in range(12)
+        ],
+        "and stops in spring.",
+        "\\end{itemize}",
+        "Some text after the list.",
+        "\\end{document}",
+        "",
+    )
+)
 # Environments whose last paragraph or item ends in a printed line of one word, after others that the word is not in.
 ONE_WORD_BEFORE_END = r"""\documentclass{article}
 \newtheorem{lemma}{Lemma}
@@ -444,6 +464,27 @@ class RealBuild(Base):
                     answer = pick({"page": 1, **box, "pdf_build": build.name})
                     self.assertNotIn("error", answer)
                     self.assertEqual((self.raw_lines(answer), answer["warn"]), ([word], ""))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_box_over_two_items_holds_the_short_one_its_points_miss(self):
+        """A box from the one printed line of an item to the end of the long item below it: every point SyncTeX is asked
+        at is on the long one, and only the word the box begins on names the short one. The answer holds both, also when
+        the file was edited since the build; a box around the long item alone is answered with that."""
+        self.D = ps.APP.docs[0]
+        self.main.write_text(SHORT_THEN_LONG, encoding="utf-8")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        build = limn_build.cur_pages(self.D)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        short, long, end = (next(w for w in printed if w.text == text) for text in ("Unheated", "second", "spring."))
+        right = max(w.right for w in printed if short.top <= w.top <= end.top)
+        for added in (0, 1):
+            self.main.write_text("% added\n" * added + SHORT_THEN_LONG, encoding="utf-8")
+            for first, lines in ((short, (5, 19)), (long, (6, 19))):
+                with self.subTest(first=first.text, added=added):
+                    box = {"x0": short.left - 1, "y0": first.top + 1, "x1": right + 1, "y1": end.bottom + 1}
+                    answer = pick({"page": 1, **box, "pdf_build": build.name})
+                    self.assertNotIn("error", answer)
+                    self.assertEqual((answer["lo"] - added, answer["hi"] - added), lines)
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_the_one_word_before_an_end_line_is_answered_with_its_paragraph(self):

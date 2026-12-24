@@ -92,6 +92,21 @@ class SynctexRange(unittest.TestCase):
         """A box whose sample points all miss has no SyncTeX candidate to compare with text matching."""
         self.assertIsNone(mapping.synctex_range([]))
 
+    def test_a_range_reaches_the_lines_named_near_it(self):
+        """The lines named for what a box prints join its range from either side while each stands within LINE_GAP lines
+        of the last. A line farther off is another place of the page and stays out, and so do those beyond it."""
+        near, far = mapping.LINE_GAP, mapping.LINE_GAP + 1
+        for named, reached in (
+            ((), (100, 110)),
+            ((103, 110), (100, 110)),
+            ((98, 112), (98, 112)),
+            ((100 - near, 110 + near), (100 - near, 110 + near)),
+            ((100 - far, 110 + far), (100, 110)),
+            ((95, 95 - near, 95 - near - far), (95 - near, 110)),
+        ):
+            with self.subTest(named=named):
+                self.assertEqual(mapping.reaching(100, 110, named), reached)
+
 
 class AnchorMatching(unittest.TestCase):
     """anchor_holds and anchor_stands match an anchor line by one rule (partial_key), and read offsets by

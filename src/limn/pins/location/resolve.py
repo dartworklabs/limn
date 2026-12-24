@@ -38,6 +38,7 @@ from limn.pins.location.mapping import (
     printed_words,
     prints_no_word,
     prints_nothing,
+    reaching,
     reads_files,
     snippet,
     stands_beside,
@@ -379,6 +380,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     if sy and len(ranged) > 1 and leaves_paragraph(ranged.values()):
         held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
         named = source.named_lines(pdf, page, answers, sy[0], dict(enumerate(numbered, 1)), held, (sy[1], sy[2]))
+        sy = (sy[0], *reaching(sy[1], sy[2], named))
     lines, mtime = found.snapshot()
     if not lines:
         return SourceUnreadable(found.path)

@@ -69,7 +69,11 @@ def strip_comment(line: str) -> str:
 # ---------------------------------------------------------------- Reverse mapping: picking lines
 
 
-def densest(values: list[int], gap: int = 30) -> list[int]:
+# Lines of a file farther apart than this, as SyncTeX names them for one box, are two places of it (densest, reaching).
+LINE_GAP = 30
+
+
+def densest(values: list[int], gap: int = LINE_GAP) -> list[int]:
     """Breaks at large gaps and keeps only the densest cluster.
 
     synctex returns the node *closest* to the query coordinate, so even a point inside the selection
@@ -100,6 +104,18 @@ def synctex_range(hits: Sequence[tuple[str, int]]) -> tuple[str, int, int] | Non
     )
     lines = densest(sorted(line for file, line in hits if file == best))
     return best, lines[0], lines[-1]
+
+
+def reaching(lo: int, hi: int, named: Collection[int]) -> tuple[int, int]:
+    """The range lo..hi of a drag's points (synctex_range) with the lines named for what the box prints that stand near
+    it, within LINE_GAP of it or of one another. The points of a box can miss the one row of a paragraph or an item at
+    its edge, which a word there names (source.named_lines). A line farther off is another place of the page - the
+    other column, a footnote - and one range cannot hold both."""
+    for line in sorted((k for k in named if k < lo), reverse=True):
+        lo = line if lo - line <= LINE_GAP else lo
+    for line in sorted(k for k in named if k > hi):
+        hi = line if line - hi <= LINE_GAP else hi
+    return lo, hi
 
 
 @dataclass(frozen=True)

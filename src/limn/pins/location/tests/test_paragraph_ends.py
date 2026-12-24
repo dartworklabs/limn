@@ -2849,15 +2849,15 @@ class RealDisplays(unittest.TestCase):
         assert sy is not None
         text = source.region_text(self.pdf, page, *box, self.page_words)
         held = source.held_words(self.page_words.read(self.pdf, page), *box)
-        numbered = dict(enumerate(self.lines, 1))
+        named = source.named_lines(self.pdf, page, answers, sy[0], dict(enumerate(self.lines, 1)), held, (sy[1], sy[2]))
         key = ("d", 1, 1)
         t = mapping.trace_range(
             self.cache.weights(text, self.lines, key),
             self.lines,
-            (sy[1], sy[2]),
+            mapping.reaching(sy[1], sy[2], named),
             (*ENVS, "gather"),
             mapping.printed_words(text, self.cache.spellings(text, self.lines, key)),
-            named=source.named_lines(self.pdf, page, answers, sy[0], numbered, held, (sy[1], sy[2])),
+            named=named,
         )
         assert t is not None
         return t
