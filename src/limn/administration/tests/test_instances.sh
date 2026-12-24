@@ -790,6 +790,10 @@ out=$(trap '' XFSZ; ulimit -f 0; LIMN_UNIT_PATH="/opt/other/bin:/usr/bin:/bin" "
 rc=$?
 chk "a unit that cannot be written ends the command and keeps the old one" \
     "[[ $rc -eq 1 ]] && grep -qF 'could not write the unit: $R' <<< \"\$out\" && cmp -s '$R' '$T/unit.before'"
+out=$(trap '' XFSZ; ulimit -f 0; LIMN_UNIT_PATH="/opt/other/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve 2>&1)
+rc=$?
+chk "...nor does a disk without any room, which is not taken for a Python that is too old" \
+    "[[ $rc -eq 1 ]] && grep -qE 'could not write the unit: |cannot write a temporary file' <<< \"\$out\" && ! grep -q LIMN_PYTHON <<< \"\$out\" && cmp -s '$R' '$T/unit.before'"
 chk "...with nothing left beside it, and the next start writes it" \
     "[[ -z \"\$(find '$T/user-units' -name 'limn@.service.*')\" ]] && LIMN_UNIT_PATH=/opt/other/bin:/usr/bin:/bin '$PV' start unit-t --no-serve > /dev/null 2>&1 && grep -qx 'Environment=PATH=/opt/other/bin:/usr/bin:/bin' '$R'"
 rm -f "$R" "$T/unit.before"

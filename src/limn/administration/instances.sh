@@ -173,9 +173,15 @@ find_python() {
         "$PY_MIN_MAJOR" "$PY_MIN_MINOR" "${first:-no python3 or python3.1x there}" "$PY_FIX" >&2
     return 1
 }
-PYTHON=$(find_python 2> /dev/null) || PYTHON=""
+PYTHON=""
 PYTHON_WHY="" # why there is none - main() stops with it, except for help
-[[ -n "$PYTHON" ]] || PYTHON_WHY=$(find_python 2>&1 > /dev/null)
+# Bash before 5.1 (macOS has 3.2) hands a <<< over in a temporary file. Without room for one, read gets nothing: every Python
+# would look too old here, and later a config would look empty.
+if { read -r _ <<< x; } 2> /dev/null; then
+    PYTHON=$(find_python 2> /dev/null) || PYTHON_WHY=$(find_python 2>&1 > /dev/null)
+else
+    PYTHON_WHY="the shell cannot write a temporary file — is the disk full?"
+fi
 _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The folder holding the limn package (src/ in a checkout, site-packages when installed), for the Python helpers.
 _PKG_ROOT="$(cd "$_HERE/../.." && pwd)"
