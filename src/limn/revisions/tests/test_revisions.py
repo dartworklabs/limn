@@ -1137,6 +1137,27 @@ class ManuscriptRevisions(Base):
                 self.assertIn("newword", text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_import_that_only_tex_reads_still_finds_its_folder(self):
+        """A file latexdiff does not expand is read by TeX as it stands in the snapshot. An \\import in it names the
+        folder the author wrote, so the comparison builds and the unchanged file is no unmarked change."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{import}\n\\newcommand\\parts{parts}\n\\begin{document}\n"
+            "The %s here.\n\n\\input{\\parts/one}\n\\end{document}\n"
+        )
+        self.commit_files(
+            {
+                "main.tex": (doc % "oldword").encode(),
+                "parts/one.tex": b"\\import{deep/}{two}\n",
+                "deep/two.tex": b"Deepest.\n",
+            }
+        )
+        built, job = self.build_comparison(self.commit_files({"main.tex": (doc % "newword").encode()}))
+        self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "Deepest"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_the_warnings_name_the_changes_that_have_no_mark(self):
         """latexdiff takes a table as one piece and does not compare the macros of the preamble: the PDF has the new cell
         and the macro's new text, the old ones are nowhere and no mark is drawn. The warnings say so of both."""

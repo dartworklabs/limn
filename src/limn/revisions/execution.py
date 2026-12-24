@@ -59,7 +59,8 @@ INPUT_BEFORE_INPUT = re.compile(
     rb"(?=[^%\n]*?\\(?:in(?:put|clude)|(?:sub)?" + IMPORTS + rb")\{)"
 )
 # The folder of an \import, which stands below the main file's. latexdiff looks for it below the folder it runs in, which
-# is the new side's for both sides.
+# is the new side's for both sides. Older versions (1.3.1) know \import but not its other name \inputfrom.
+IMPORT_ALIAS = re.compile(rb"\\(sub)?inputfrom(?=[ \t]*\{)")
 IMPORT_FOLDER = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\" + IMPORTS + rb"\{)(?=(?:[^{}\\#\n/][^{}\\#\n]*)?\})")
 # The address of a link, in which TeX prints a percent sign and latexdiff starts a comment; and what stands for the sign
 # while latexdiff reads.
@@ -427,7 +428,7 @@ def revision_compile(
         if failed is not None:
             return failed
         for side in ("old", "new"):
-            spell_snapshot_inputs(work / side, "/work/%s/%s/" % (side, spec.main.parent.as_posix()))
+            spell_snapshot_inputs(work / side)
         written = snapshot_names(work / "new")
         text_commands = revision_text_commands(work, spec.main, text_commands_of)
         built = _diff_and_build(spec, work, jobdir, timeout, text_commands, "")
@@ -475,39 +476,51 @@ def unmarked_changes(work: Path, folder: Path, written: set[str]) -> list[str]:
     )
 
 
-def spell_inputs(data: bytes, folder: bytes) -> bytes:
+def spell_inputs(data: bytes) -> bytes:
     """A TeX source whose \\input commands latexdiff --flatten can expand: a name without braces or in quotes stands in
-    braces, each command that reads a file ends its line when another one follows, and an \\import names its folder from
-    folder, the main file's on this side. TeX reads the same files either way; the words of a listing that shows such a
-    command change their look."""
+    braces, and each command that reads a file ends its line when another one follows. TeX reads the same files either
+    way; the words of a listing that shows such a command change their look."""
     data = INPUT_QUOTED.sub(lambda m: b"\\input{%b}" % (m[1] or m[2]), data)
     data = INPUT_BARE.sub(lambda m: b"\\input{%b}" % m[1] if m[1] else b"\\input", data)
-    data = INPUT_BEFORE_INPUT.sub(rb"\1\n", data)
-    return IMPORT_FOLDER.sub(lambda m: m[1] + folder, data)
+    return INPUT_BEFORE_INPUT.sub(rb"\1\n", data)
 
 
-def spell_snapshot_inputs(side: Path, folder: str) -> None:
-    """Write spell_inputs of every .tex file of a written snapshot over the file. folder is the main file's in the sandbox."""
+def spell_snapshot_inputs(side: Path) -> None:
+    """Write spell_inputs of every .tex file of a written snapshot over the file."""
     for path in side.rglob("*"):
         if path.suffix.lower() == ".tex" and path.is_file():
             data = path.read_bytes()
-            spelled = spell_inputs(data, os.fsencode(folder))
+            spelled = spell_inputs(data)
             if spelled != data:
                 path.write_bytes(spelled)
 
 
-def hide_link_percents(work: Path) -> dict[Path, bytes]:
-    """Write LINK_PERCENT for each bare percent sign in a link's address (LINK_ADDRESS) in the sources of both snapshots,
-    so that latexdiff compares what follows it on the line. Returns the files it changed with their bytes from before,
-    for the caller to write back: TeX reads some of them itself."""
+def spell_for_latexdiff(data: bytes, folder: bytes) -> bytes:
+    """A TeX source as only latexdiff may read it: an \\import names its folder from folder, the main file's on this
+    side, and LINK_PERCENT stands for each bare percent sign in a link's address, so that the rest of the line is
+    compared. TeX would not open that folder (openin_any=p) and would print that word: see spelled_back."""
+    data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
+    return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
+
+
+def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
+    """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX."""
+    for folder in folders:
+        diff = diff.replace(b"{" + folder, b"{")
+    return diff.replace(LINK_PERCENT, b"%")
+
+
+def spell_snapshot_for_latexdiff(side: Path, folder: bytes) -> dict[Path, bytes]:
+    """Write spell_for_latexdiff of every source of a written snapshot over the file. Returns the files it changed with
+    their bytes from before, for the caller to write back: TeX reads some of them itself."""
     before: dict[Path, bytes] = {}
-    for path in work.rglob("*"):
+    for path in side.rglob("*"):
         if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
             data = path.read_bytes()
-            hidden = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
-            if hidden != data:
+            spelled = spell_for_latexdiff(data, folder)
+            if spelled != data:
                 before[path] = data
-                path.write_bytes(hidden)
+                path.write_bytes(spelled)
     return before
 
 
@@ -575,14 +588,16 @@ def _diff_and_build(
     cmd = revision_sandbox(work, spec.main.parent, "latexdiff", args)
     if isinstance(cmd, StepFailed):
         return cmd
-    before = hide_link_percents(work)
+    folders = [os.fsencode("/work/%s/%s/" % (side, spec.main.parent.as_posix())) for side in ("old", "new")]
+    before = spell_snapshot_for_latexdiff(work / "old", folders[0])
+    before |= spell_snapshot_for_latexdiff(work / "new", folders[1])
     ran = core.revision_exec(cmd, work, 60)
     for path, data in before.items():
         path.write_bytes(data)
     if isinstance(ran, StepFailed):
         return ran
     rc, diff, err = ran
-    diff = diff.replace(LINK_PERCENT, b"%")
+    diff = spelled_back(diff, folders)
     log = err.decode("utf-8", errors="replace")
     keep = 8000 - len(log_note)
     if rc != 0 or b"\\begin{document}" not in diff or text_lost(log):
