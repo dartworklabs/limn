@@ -69,12 +69,13 @@ def mention_hits(
     text = str(text or "")
     if "@" not in text or not people:
         return []
-    low, toks, hint_set = text.lower(), mention_tokens(people), set(hints or ())
+    toks, hint_set = mention_tokens(people), set(hints or ())
     found = []
     for i, ch in enumerate(text):
         if ch != "@" or (i > 0 and (text[i - 1].isalnum() or text[i - 1] in "._-")):
             continue
-        rest = low[i + 1 :]
+        # Cut first: a letter can lower-case to two, which would shift every index after it.
+        rest = text[i + 1 :].lower()
         for tok, logins in toks:
             if not rest.startswith(tok):
                 continue

@@ -28534,11 +28534,10 @@ function mentionResolve(
     order = [...hints],
     hinted = new Set(order);
   const hit = [],
-    bad = [],
-    low = text.toLowerCase();
+    bad = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@' || mentionAfterWord(text, i)) continue;
-    const rest = low.slice(i + 1);
+    const rest = text.slice(i + 1).toLowerCase(); // cut first: a letter can lower-case to two
     let got = null;
     for (const token of tokens) {
       if (!rest.startsWith(token.t)) continue;

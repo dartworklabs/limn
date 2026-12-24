@@ -11,6 +11,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from hypothesis import example, given, strategies as st
+
 from limn.pins import mentions
 from limn.pins.mentions import (
     NOTE_MENTION_COOLDOWN_S,
@@ -96,6 +98,13 @@ class Resolve(unittest.TestCase):
         """mention_hits counts every occurrence; resolve_mentions keeps first-seen order without repeats."""
         self.assertEqual(mention_hits("@Bob Park @Alice Kim @Bob Park", PEOPLE), [B, A, B])
         self.assertEqual(resolve_mentions("@Bob Park @Alice Kim @Bob Park", PEOPLE), [B, A])
+
+    @given(st.text(st.characters(codec="utf-8", exclude_characters="@")))
+    @example("İstanbul")
+    def test_text_before_a_tag_never_hides_it(self, before):
+        """Whatever a note says before a space and '@Alice Kim', the tag names Alice - also after a letter whose lower
+        case is longer than itself (Turkish 'İ' becomes two characters), which must not shift where the tag is read."""
+        self.assertEqual(resolve_mentions(before + " @Alice Kim", PEOPLE), [A])
 
     def test_no_people_or_no_at_sign_resolves_nothing(self):
         """Without candidates or without '@' there is nothing to resolve."""

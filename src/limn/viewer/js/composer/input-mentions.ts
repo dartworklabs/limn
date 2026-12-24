@@ -224,11 +224,10 @@ function mentionResolve(
     order = [...hints],
     hinted = new Set(order);
   const hit: string[] = [],
-    bad: string[] = [],
-    low = text.toLowerCase();
+    bad: string[] = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@' || mentionAfterWord(text, i)) continue;
-    const rest = low.slice(i + 1);
+    const rest = text.slice(i + 1).toLowerCase(); // cut first: a letter can lower-case to two
     let got: string[] | null = null;
     for (const token of tokens) {
       if (!rest.startsWith(token.t)) continue;
