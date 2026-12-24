@@ -1,0 +1,211 @@
+"""The decisions of `limn doctor`: which document is meant, which folder it needs, and what comes next."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from limn.administration.doctor_rules import (
+    choose,
+    latex_references,
+    next_step,
+    place,
+    tools_for,
+    typst_references,
+)
+from limn.administration.doctor_values import (
+    Address,
+    AlreadyOpen,
+    BrowserText,
+    Candidate,
+    ClaimedElsewhere,
+    ContainerToMake,
+    FigureMap,
+    GiveWiderFolder,
+    InstallFirst,
+    InstanceName,
+    Kind,
+    Latex,
+    MainBelow,
+    MainFile,
+    OneDocument,
+    OpenElsewhere,
+    OpenIt,
+    ReadsTooFarUp,
+    RunningByHand,
+    RunningInstance,
+    Serving,
+    SeveralDocuments,
+    SingleDoc,
+    SourceText,
+    StoppedInstance,
+    Tool,
+    Tools,
+    ToolsInContainer,
+    ToolsMissing,
+    ToolsReady,
+    TurnOn,
+    Typst,
+    ViewOnlyPdf,
+)
+
+HOME = Path("/home/alice")
+REPO = HOME / "work" / "paper"
+POPPLER = (Tool("pdfinfo"), Tool("pdftoppm"), Tool("pdftotext"))
+TEX = (Tool("latexmk"), Tool("synctex"), *POPPLER)
+
+
+@dataclass(frozen=True)
+class Docker:
+    """A Docker as the entry point describes it."""
+
+    answers: bool
+    image_present: bool
+
+
+NO_DOCKER = Docker(answers=False, image_present=False)
+
+
+def latex(name: str) -> Candidate:
+    """A LaTeX main of this name in the repository."""
+    return Candidate(REPO / name, Latex())
+
+
+def test_a_single_candidate_is_the_document() -> None:
+    """One file that can be opened needs no question."""
+    assert choose((latex("paper.tex"),)) == OneDocument(latex("paper.tex"))
+
+
+def test_the_file_named_main_is_chosen_and_the_others_are_kept() -> None:
+    """main.tex beside an old response letter is the manuscript; the letter is still named to the person."""
+    letter, main = latex("response_old.tex"), latex("main.tex")
+    assert choose((letter, main)) == OneDocument(main, others=(letter,))
+
+
+def test_two_files_named_main_are_a_question() -> None:
+    """paper/main.tex and response/main.tex: a guess would open the wrong one half of the time."""
+    both = (latex("paper/main.tex"), latex("response/main.tex"))
+    assert choose(both) == SeveralDocuments(both)
+
+
+def test_several_files_without_a_main_are_a_question() -> None:
+    """No name says which one is the manuscript."""
+    both = (latex("a.tex"), latex("b.tex"))
+    assert choose(both) == SeveralDocuments(both)
+
+
+def test_latex_references_are_its_inputs_and_its_paths_above() -> None:
+    """The files LaTeX reads as source, and every path that leaves the folder, whatever command names it."""
+    text = SourceText(
+        r"\input{sections/intro} \include{appendix.tex} \subfile{ sections/end }"
+        r"\import{parts/}{methods} \input{../shared/macros}"
+        r"\graphicspath{{../figs/}{img/}} \includegraphics[width=1cm]{../../plots/a.pdf}"
+        r"\bibliography{refs,../common/refs} \includegraphics{sections/../local.pdf}"
+    )
+    found = latex_references(text)
+    assert found.sources == (
+        "sections/intro",
+        "appendix.tex",
+        "sections/end",
+        "../shared/macros",
+        "parts/methods",
+    )
+    assert found.climbing == ("../shared/macros", "../figs/", "../../plots/a.pdf", "../common/refs")
+
+
+def test_typst_references_are_its_imports_and_its_paths_above() -> None:
+    """Typst names files in strings; a package import is not a file."""
+    text = SourceText(
+        '#import "@preview/cetz:0.3.0"\n#import "lib/x.typ": f\n#include "../b.typ"\n#image("../f/a.png")'
+    )
+    found = typst_references(text)
+    assert found.sources == ("lib/x.typ", "../b.typ")
+    assert found.climbing == ("../b.typ", "../f/a.png")
+
+
+def test_a_main_that_stays_in_its_folder_is_served_from_it() -> None:
+    """The narrowest folder that builds the document."""
+    main = latex("tex/main.tex")
+    assert place(main, (), REPO, HOME) == MainFile(REPO / "tex" / "main.tex")
+
+
+def test_a_main_that_reads_above_is_served_from_the_folder_that_holds_both() -> None:
+    """tex/main.tex with ../figs needs the repository folder, or its build has no figures."""
+    main = latex("tex/main.tex")
+    assert place(main, (REPO / "figs" / "a.pdf",), REPO, HOME) == MainBelow(REPO, REPO / "tex" / "main.tex")
+
+
+@pytest.mark.parametrize(
+    ("repository", "read"),
+    [(REPO, HOME / "work" / "other" / "a.pdf"), (None, HOME / "a.pdf"), (None, Path("/data/a.pdf"))],
+)
+def test_no_folder_wider_than_the_repository_or_as_wide_as_home_is_taken_in(
+    repository: Path | None, read: Path
+) -> None:
+    """Limn copies the folder for each build and pins may point at any file in it, so a home folder never is one."""
+    main = latex("main.tex")
+    assert place(main, (read,), repository, HOME) == ReadsTooFarUp(main.file, _above(main.file, read))
+
+
+def _above(file: Path, read: Path) -> Path:
+    """The folder that holds both."""
+    return next(folder for folder in file.parents if read.is_relative_to(folder))
+
+
+@pytest.mark.parametrize("kind", [ViewOnlyPdf(), FigureMap(), BrowserText()])
+def test_a_document_without_a_main_is_named_as_a_document(kind: Kind) -> None:
+    """--main builds what it names, so a PDF or a Markdown file goes to --doc."""
+    assert place(Candidate(REPO / "a.x", kind), (), REPO, HOME) == SingleDoc(REPO / "a.x")
+
+
+@pytest.mark.parametrize(
+    ("kind", "installed", "docker", "expected"),
+    [
+        (Latex(), TEX, NO_DOCKER, ToolsReady(TEX)),
+        (Latex(), POPPLER, NO_DOCKER, ToolsMissing((Tool("latexmk"), Tool("synctex")))),
+        (Latex(), (), Docker(answers=True, image_present=False), ContainerToMake()),
+        (Latex(), POPPLER, Docker(answers=True, image_present=True), ToolsInContainer()),
+        # latexmk is here, so Limn does not turn to the container: what is missing has to be installed.
+        (Latex(), (Tool("latexmk"), *POPPLER), Docker(True, True), ToolsMissing((Tool("synctex"),))),
+        (Typst(), POPPLER, Docker(True, True), ToolsMissing((Tool("limn-typst"),))),
+        (Typst(), (Tool("limn-typst"), *POPPLER), NO_DOCKER, ToolsReady((Tool("limn-typst"), *POPPLER))),
+        (ViewOnlyPdf(), (), Docker(True, True), ToolsMissing(POPPLER)),
+        (FigureMap(), POPPLER, NO_DOCKER, ToolsReady(POPPLER)),
+        (BrowserText(), (), NO_DOCKER, ToolsReady(())),
+    ],
+)
+def test_the_tools_are_those_of_the_kind(
+    kind: Kind, installed: tuple[Tool, ...], docker: Docker, expected: Tools
+) -> None:
+    """Nobody is told to install TeX to read a PDF, and Docker stands in for TeX only where the server does so."""
+    assert tools_for(kind, frozenset(installed), docker) == expected
+
+
+RUNNING = RunningInstance(InstanceName("paper"), Address("http://127.0.0.1:18310/"), None, None, token_saved=False)
+STOPPED = StoppedInstance(InstanceName("old"))
+BY_HAND = RunningByHand(Address("http://127.0.0.1:18300/"), None)
+CLAIM = ClaimedElsewhere(Address("https://lab.example.ts.net:18210"))
+HERE = MainFile(REPO / "main.tex")
+READY = ToolsReady(TEX)
+
+
+@pytest.mark.parametrize(
+    ("serving", "tools", "where", "expected"),
+    [
+        ((), READY, HERE, OpenIt(HERE)),
+        ((), ContainerToMake(), HERE, OpenIt(HERE)),
+        ((), ToolsMissing(TEX), HERE, InstallFirst(TEX)),
+        ((), ToolsMissing(TEX), ReadsTooFarUp(REPO, HOME), GiveWiderFolder(ReadsTooFarUp(REPO, HOME))),
+        ((CLAIM,), READY, HERE, OpenElsewhere(CLAIM)),
+        ((CLAIM, STOPPED), READY, HERE, OpenElsewhere(CLAIM)),  # `limn start` refuses a claimed document
+        ((STOPPED,), ToolsMissing(TEX), HERE, TurnOn(STOPPED)),
+        ((STOPPED, RUNNING, BY_HAND), READY, HERE, AlreadyOpen((RUNNING, BY_HAND))),
+        # What runs, runs: a tool that is gone since is no reason to send the person away.
+        ((RUNNING,), ToolsMissing(TEX), HERE, AlreadyOpen((RUNNING,))),
+    ],
+)
+def test_the_next_step_never_starts_a_second_server(
+    serving: tuple[Serving, ...], tools: Tools, where: MainFile | ReadsTooFarUp, expected: object
+) -> None:
+    """What is open is given first, then another's address, then what is set up; only then is a new server started."""
+    assert next_step(serving, tools, where) == expected

@@ -1,0 +1,152 @@
+"""The decisions of `limn doctor` (docs/handbook/instances.md §열기 전 확인): which file is the document, which folder it
+needs, which tools, and the one thing to do next."""
+
+import re
+from collections.abc import Collection, Sequence
+from pathlib import Path
+
+from limn.administration.doctor_values import (
+    AlreadyOpen,
+    BrowserText,
+    Candidate,
+    ClaimedElsewhere,
+    ContainerToMake,
+    DockerTex,
+    FigureMap,
+    GiveWiderFolder,
+    InstallFirst,
+    Kind,
+    Latex,
+    MainBelow,
+    MainFile,
+    NextStep,
+    OneDocument,
+    OpenElsewhere,
+    OpenIt,
+    PathText,
+    Place,
+    ReadsTooFarUp,
+    References,
+    RunningByHand,
+    RunningInstance,
+    Serving,
+    SeveralDocuments,
+    SingleDoc,
+    SourceText,
+    StoppedInstance,
+    Tool,
+    Tools,
+    ToolsInContainer,
+    ToolsMissing,
+    ToolsReady,
+    TurnOn,
+    Typst,
+    ViewOnlyPdf,
+)
+
+LATEXMK = Tool("latexmk")
+POPPLER = (Tool("pdfinfo"), Tool("pdftoppm"), Tool("pdftotext"))
+
+LATEX_INPUT_RE = re.compile(r"\\(?:input|include|subfile)\s*\{(?P<path>[^{}]+)\}")
+LATEX_IMPORT_RE = re.compile(r"\\(?:sub)?import\*?\s*\{(?P<folder>[^{}]*)\}\s*\{(?P<path>[^{}]+)\}")
+# A path is an argument, or one of several between commas.
+LATEX_CLIMB_RE = re.compile(r"[{,]\s*\"?(?P<path>(?:\./)*\.\./[^{},\"]*)")
+TYPST_INPUT_RE = re.compile(r"\b(?:import|include)\s+\"(?P<path>[^\"@][^\"]*)\"")
+TYPST_CLIMB_RE = re.compile(r"\"(?P<path>(?:\./)*\.\./[^\"]*)\"")
+
+
+def choose(candidates: Sequence[Candidate]) -> OneDocument | SeveralDocuments:
+    """The document among one or more candidates: the only one, or the only one named `main`. Any other name would be a
+    guess, and a person asked about the wrong document finds out late."""
+    named = [candidate for candidate in candidates if candidate.file.stem.lower() == "main"]
+    chosen = candidates if len(candidates) == 1 else named
+    if len(chosen) != 1:
+        return SeveralDocuments(tuple(candidates))
+    return OneDocument(chosen[0], tuple(other for other in candidates if other != chosen[0]))
+
+
+def _found(pattern: re.Pattern[str], text: SourceText) -> tuple[PathText, ...]:
+    """The paths a pattern finds, in order."""
+    return tuple(PathText(match["path"].strip()) for match in pattern.finditer(text))
+
+
+def latex_references(text: SourceText) -> References:
+    """The paths a LaTeX source without its comments names. All of them count from the main file's folder."""
+    imports = tuple(
+        PathText("%s/%s" % (match["folder"].strip().rstrip("/"), match["path"].strip()))
+        for match in LATEX_IMPORT_RE.finditer(text)
+    )
+    return References((*_found(LATEX_INPUT_RE, text), *imports), _found(LATEX_CLIMB_RE, text))
+
+
+def typst_references(text: SourceText) -> References:
+    """The paths a Typst source names. Each counts from the folder of the file that names it."""
+    return References(_found(TYPST_INPUT_RE, text), _found(TYPST_CLIMB_RE, text))
+
+
+def place(document: Candidate, reads: Sequence[Path], repository: Path | None, home: Path) -> Place:
+    """How the command line names `document`, which reads the files `reads` outside its folder.
+
+    The manuscript folder is what Limn copies for a build and what pins may point into, so it is the narrowest that
+    holds everything, and never wider than the repository. Outside a repository it is never the home folder or one
+    above it."""
+    file = document.file
+    match document.kind:
+        case ViewOnlyPdf() | FigureMap() | BrowserText():
+            return SingleDoc(file)
+        case Latex() | Typst():
+            root = next(folder for folder in file.parents if all(read.is_relative_to(folder) for read in reads))
+            if root == file.parent:
+                return MainFile(file)
+            fits = root.is_relative_to(repository) if repository is not None else not home.is_relative_to(root)
+            return MainBelow(root, file) if fits else ReadsTooFarUp(file, root)
+
+
+def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerTex) -> Tools:
+    """Whether this machine has what the kind of document needs. The container stands in for TeX as it does when the
+    server starts (limn.builds.tex_rules): only where latexmk is not installed."""
+    match kind:
+        case Latex():
+            needed = (LATEXMK, Tool("synctex"), *POPPLER)
+        case Typst():
+            needed = (Tool("limn-typst"), *POPPLER)
+        case ViewOnlyPdf() | FigureMap():
+            needed = POPPLER
+        case BrowserText():
+            needed = ()
+    missing = tuple(tool for tool in needed if tool not in installed)
+    if not missing:
+        return ToolsReady(needed)
+    if LATEXMK in missing and docker.answers:
+        return ToolsInContainer() if docker.image_present else ContainerToMake()
+    return ToolsMissing(missing)
+
+
+def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextStep:
+    """The one thing to do: give an address that runs, go where another serves the document (`limn start` would refuse
+    it here), turn on what is set up, and only then start a server, for which the folder and the tools have to be
+    there."""
+    running: list[RunningInstance | RunningByHand] = []
+    stopped: list[StoppedInstance] = []
+    claims: list[ClaimedElsewhere] = []
+    for one in serving:
+        match one:
+            case RunningInstance() | RunningByHand():
+                running.append(one)
+            case StoppedInstance():
+                stopped.append(one)
+            case ClaimedElsewhere():
+                claims.append(one)
+    if running:
+        return AlreadyOpen(tuple(running))
+    if claims:
+        return OpenElsewhere(claims[0])
+    if stopped:
+        return TurnOn(stopped[0])
+    match where, tools:
+        case ReadsTooFarUp(), _:
+            return GiveWiderFolder(where)
+        case ((MainFile() | MainBelow() | SingleDoc()), ToolsMissing(missing)):
+            return InstallFirst(missing)
+        case ((MainFile() | MainBelow() | SingleDoc()), (ToolsReady() | ToolsInContainer() | ContainerToMake())):
+            return OpenIt(where)

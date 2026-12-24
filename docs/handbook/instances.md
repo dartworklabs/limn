@@ -26,12 +26,13 @@
 
 ## 명령
 
-`limn`은 `serve`·`demo`·`wait`·`skill`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
+`limn`은 `serve`·`demo`·`doctor`·`wait`·`skill`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
 
 모든 명령과 하위 명령은 `-h`나 `--help`를 주면 사용법을 내고 0으로 끝난다. 이때는 아무것도 바꾸지 않고, bash·systemd·인스턴스가 없어도 된다. 글은 [`administration/command_help_parse.py`](../../src/limn/administration/command_help_parse.py)에 있다. 명령을 더할 때 이 글도 함께 더한다. [`test_command_help.py`](../../src/limn/administration/tests/test_command_help.py)가 실제 분기에서 명령 이름을 읽어 빠진 도움말을 잡는다.
 
 | 명령 | 하는 일 |
 | --- | --- |
+| `limn doctor [<폴더\|파일>]` | 그 폴더나 파일을 어떻게 열지 말한다(읽기 전용). 어떤 문서인지, 이미 열려 있는지, 무엇이 없는지, 다음에 칠 명령이 무엇인지 나온다. 아래 '열기 전 확인' 절 |
 | `limn add <이름> --manuscript <dir> [...]` | 포트 배정, 설정 작성, 유닛 enable·start, `tailscale serve`, AGENTS.md 조각 출력까지 한 번에 한다. 옵션은 아래 '새 원고 추가' 절 |
 | `limn start <이름> [--no-serve] [--ignore-claims]` | 설정이 이미 있는 인스턴스를 켠다(재부팅 뒤, 새 머신, 전환). 유닛이 꺼져 있는데 로컬 포트가 LISTEN 중이면 멈춘다. 다른 계정이 그 로컬 포트를 쓰면 유닛을 끄고 멈춘다(아래 '포트' 절). 다른 인스턴스가 맡은 문서가 있으면 유닛을 켜기 전에 멈춘다(아래 '문서 담당 선언' 절) |
 | `limn stop <이름>` | 유닛만 끄고 비활성화한다. 설정·포트·serve 항목은 남는다 |
@@ -98,6 +99,34 @@
 | `LOCAL_USER` | `--local-user` | `AUTH=local`에서 소유자의 로그인(기본 `$USER`) |
 
 `limn run`은 서버를 띄우기 전에 이 값들을 검사한다. 서버가 거부할 값이면 유닛이 같은 오류로 재시작을 되풀이하는 대신 분명한 오류로 멈춘다.
+
+## 열기 전 확인 (`limn doctor`)
+
+`limn doctor`는 원고를 처음 여는 사람과 그 일을 맡은 에이전트의 첫 명령이다. 폴더나 파일 하나를 받아(없으면 현재 폴더) 확인할 수 있는 것을 확인하고, 다음에 할 일을 그대로 칠 수 있는 명령으로 `Next`에 적는다.
+
+읽기만 한다. 파일을 쓰지 않고, 서버를 띄우지 않고, 아무것도 설치하지 않는다. 토큰도 보내지 않는다. 그래서 토큰을 요구하는 서버가 손으로 띄운 것이면 그 문서가 열려 있는지 알아내지 못한다.
+
+| 확인하는 것 | 방법 |
+| --- | --- |
+| 문서 | 폴더 맨 위에서 `\documentclass`가 있는 `.tex`, `.typ` 순으로 찾고, 없으면 하위 폴더에서 찾는다. 그래도 없으면 그림의 요소 지도, PDF, Markdown 순이다. 후보가 여럿이면 `main`이라는 이름이 하나뿐일 때만 그것을 고르고 나머지도 함께 보인다. 아니면 목록을 보이고 사람이 고르게 한다. 절 파일을 주면 그 파일을 읽는 메인을 위쪽 폴더에서 찾는다 |
+| 원고 폴더 | 메인의 폴더다. 원고가 `../`로 위 폴더의 파일을 읽으면 그 파일까지 담는 폴더로 넓힌다. 저장소 뿌리보다 위로는 넓히지 않고, 저장소가 아니면 홈 폴더로 넓히지 않는다. 빌드마다 그 폴더를 복사하기 때문이다 |
+| 이미 열려 있는지 | 이 계정의 인스턴스 설정, 손으로 띄운 이 계정의 서버(루프백 18300–18400), 저장소의 `.limn/claims.json`을 본다. 하나라도 있으면 새 서버를 권하지 않는다. 핀이 둘로 갈라지기 때문이다 |
+| 도구 | 그 문서 종류가 쓰는 것만 본다. TeX이 없고 Docker가 답하면 컨테이너로 여는 길을 알린다([build-sync.md](build-sync.md) §컨테이너의 TeX) |
+| 다른 기기 | `tailscale`이 연결됐는지, systemd 사용자 서비스가 있는지 본다 |
+| 에이전트 | 이 계정에 스킬이 설치됐는지, 켜진 인스턴스의 토큰 파일이 있는지 본다 |
+
+| 종료 코드 | 뜻 |
+| --- | --- |
+| 0 | 열려 있거나, `Next`의 명령을 치면 열린다 |
+| 1 | 없는 것이 있거나 사람이 골라야 한다. 없는 경로를 준 때도 이것이다 |
+| 2 | 인자가 틀렸다 |
+
+- **폰으로 여는 명령은 자기 계정만 들어오게 한다.** `limn add`의 기본값은 테일넷에 있는 누구나 읽고 쓰는 것이다. 무엇을 여는지 생각하지 않고 붙여 넣는 명령이 그러면 안 되므로 `--members-only --allow <tailscale에 로그인한 계정>`을 붙이고, 다른 사람을 들이는 명령을 함께 보인다.
+- **이름은 이 계정이 쓴 적 없는 것으로 정한다.** `limn remove`는 상태 폴더를 남긴다. 같은 이름을 다시 쓰면 옛 핀과 멤버가 돌아온다.
+- **손으로 띄운 서버의 핀은 이어진다.** 같은 원고 폴더에서 `limn serve`로 남긴 핀이 있으면 `limn add` 명령에 그 상태 폴더를 `--state-dir`로 넣는다.
+- **systemd가 없는 기기(macOS)** 에서는 `limn add` 대신 `limn serve`와 `tailscale serve`를 짝지어 보인다.
+
+판정은 [`administration/doctor_rules.py`](../../src/limn/administration/doctor_rules.py), 확인은 [`doctor_scan_service.py`](../../src/limn/administration/doctor_scan_service.py)(파일)와 [`doctor_service.py`](../../src/limn/administration/doctor_service.py)(기기와 서버), 글은 [`doctor_command_service.py`](../../src/limn/administration/doctor_command_service.py)에 있다. 명령이나 옵션의 형식을 바꾸면 이 글이 내는 명령도 함께 바꾼다. [`test_doctor_command.py`](../../src/limn/administration/tests/test_doctor_command.py)가 출력된 명령을 실제로 실행해 확인한다.
 
 ## 새 원고 추가
 

@@ -122,6 +122,10 @@ The updater checks each running version without an agent token.
 
 ## Run one server
 
+Not sure which file is the main one, or what is missing? In the manuscript folder, run `limn doctor`. It changes
+nothing. It finds the document, checks the tools and whether the document is open already, and prints the command to
+run next. For one file, run `limn doctor paper.pdf`.
+
 Open a terminal in an existing manuscript folder. Here `.` means that folder.
 Replace `main.tex` with the name of your top-level LaTeX file.
 

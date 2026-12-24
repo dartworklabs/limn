@@ -75,6 +75,8 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
     },
     "limn.cli": {
         "cmd_auto_update",
+        "cmd_doctor",
+        "container_tex",
         "command_help",
         "manual_update_lock",
         "CliError",
