@@ -432,18 +432,23 @@ class ToolsEndWithTheServer(unittest.TestCase):
         self.addCleanup(lambda: process_gone(tool, 0.1) or os.kill(tool, signal.SIGKILL))
         return program, tool
 
-    def test_the_tool_of_a_startup_build_ends_with_the_server(self):
-        """However the server is told to stop - and it stops as it always did: by the signal, or by Ctrl+C's error."""
+    def startup_tools_end(self, before: str) -> None:
+        """Assert that the tool of a startup build ends with a server that ran `before` first, however the server is told
+        to stop - and that it stops as it always did: by the signal, or by Ctrl+C's error."""
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = str(free.getsockname()[1])
         args = ["--manuscript", str(self.folder / "ms"), "--state-dir", str(self.folder / "state"), "--port", port]
         for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             with self.subTest(name.name):
-                server, tool = self.tool_of("from limn.server import main; main()", *args)
+                server, tool = self.tool_of(before + "from limn.server import main; main()", *args)
                 server.send_signal(name)
                 self.assertEqual(server.wait(20), -name)
                 self.assertTrue(process_gone(tool), "the tool outlived the server")
+
+    def test_the_tool_of_a_startup_build_ends_with_the_server(self):
+        """The startup build runs in the main thread, which is the one that answers the signal."""
+        self.startup_tools_end("")
 
     def test_the_tool_of_a_build_in_the_background_ends_with_the_server(self):
         """A build someone asked for runs in a thread that ends with the program, wherever it is."""
@@ -456,6 +461,54 @@ class ToolsEndWithTheServer(unittest.TestCase):
         server.stdin.close()
         self.assertEqual(server.wait(20), 0)
         self.assertTrue(process_gone(tool), "the tool outlived the server")
+
+    # A Popen that returns a second after the tool started, as it does on a machine that is short of processors.
+    SLOW_START = (
+        "import subprocess, time\n"
+        "class Slow(subprocess.Popen):\n"
+        "    def __init__(self, cmd, **options):\n"
+        "        super().__init__(cmd, **options)\n"
+        "        time.sleep(1 if cmd[0] == 'latexmk' else 0)\n"
+        "subprocess.Popen = Slow\n"
+    )
+
+    def test_a_tool_that_is_just_starting_ends_with_the_server(self):
+        """The signal can come when the tool runs and the server has not yet heard from Popen that it does."""
+        self.startup_tools_end(self.SLOW_START)
+
+    def test_a_tool_that_is_just_starting_in_the_background_ends_with_the_server(self):
+        """So can the end of the program, which does not wait for the thread that starts the tool."""
+        server, tool = self.tool_of(
+            self.SLOW_START + "import sys, threading\nfrom pathlib import Path\n"
+            "from limn.builds.engine import run_logged\n"
+            "build = threading.Thread(target=run_logged, args=(['latexmk'], Path(sys.argv[1]), 60), daemon=True)\n"
+            "build.start(); sys.stdin.read()",
+            str(self.folder),
+        )
+        server.stdin.close()
+        self.assertEqual(server.wait(20), 0)
+        self.assertTrue(process_gone(tool), "the tool outlived the server")
+
+    def test_no_tool_starts_once_the_server_ends(self):
+        """A build that gets to its tool while the program is on its way out does not leave one behind."""
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import atexit, sys, threading, time\nfrom pathlib import Path\nending = threading.Event()\n"
+                "atexit.register(lambda: (ending.set(), time.sleep(1)))\n"  # runs after what limn registers below
+                "from limn.builds.engine import run_logged\n"
+                "def build():\n    ending.wait(); run_logged(['latexmk'], Path(sys.argv[1]), 60)\n"
+                "threading.Thread(target=build, daemon=True).start()",
+                str(self.folder),
+            ],
+            env=self.env,
+            timeout=30,
+            check=True,
+        )
+        if self.pid.exists():
+            os.kill(int(self.pid.read_text()), signal.SIGKILL)
+            self.fail("a tool started after the server had ended the others")
 
 
 class TwoDocumentsAtOnce(unittest.TestCase):

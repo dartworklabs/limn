@@ -183,23 +183,24 @@ def run_logged(
     None, combined output, timed out); of a long output the two ends are kept (_Output). A program that is not there
     answers None and a sentence; any other failure to start it (no permission, not an executable format) raises
     OSError."""
+    output = _Output()
     try:
-        p = subprocess.Popen(
-            cmd,
-            cwd=str(cwd),
-            stdin=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=True,
-            env=env,
-        )
+        with ends_with_limn(
+            lambda: subprocess.Popen(
+                cmd,
+                cwd=str(cwd),
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+                env=env,
+            )
+        ) as p:
+            ended = output.read(p, timeout)
     except FileNotFoundError:
         return None, "%s 를 찾지 못했습니다." % cmd[0], False
-    output = _Output()
-    with ends_with_limn(p):
-        ended = output.read(p, timeout)
     if ended:
         if p.stdout is not None:
             p.stdout.close()
