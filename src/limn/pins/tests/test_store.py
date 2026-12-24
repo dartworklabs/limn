@@ -10,12 +10,16 @@ Run: uv run pytest -q src/limn/pins/tests/test_store.py
 """
 
 import ast
+import errno
+import io
 import json
 import os
+import re
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
 from functools import partial
 from pathlib import Path
 from unittest import mock
@@ -516,6 +520,63 @@ class IdTest(StoreBase):
         self.store.maintain(30, time.time())
         self.assertEqual([p.core.id for p in self.store.read_pins()[0]], [2, 6, 7, 8])
         self.assertEqual(records(self.store.read_dropped()[0]), [{"id": 5}])
+
+    def id_files(self):
+        """The files that say which ids were handed out: pins.seq, and the ones read when it holds no number."""
+        archive = self.state / "pins_260101_000000.jsonl.bak"
+        return self.store.files.seq, self.store.files.pins_jsonl, self.store.files.dropped, archive
+
+    def test_no_id_is_handed_out_while_the_last_one_cannot_be_read(self):
+        """A pins.seq that is there but cannot be read, or without one a pin file that cannot be read, leaves the last
+        id unknown - only that file may remember a purged pin - so a save fails, names the file and writes nothing."""
+        for path in self.id_files():
+            with self.subTest(file=path.name):
+                path.symlink_to(path.name)  # a loop: there, and every read fails, also for root
+                before = {p.name: p.lstat().st_ino for p in self.state.iterdir()}
+                with self.assertRaisesRegex(OSError, re.escape(path.name)):
+                    self.store.next_id([parse_pin({"id": 4})])
+                with self.assertRaises(OSError):
+                    self.store.transact(lambda pins: (pins.append(parse_pin({"id": self.store.next_id(pins)})), True))
+                self.assertEqual({p.name: p.lstat().st_ino for p in self.state.iterdir()}, before)
+                path.unlink()
+
+    def test_startup_leaves_pins_seq_alone_while_the_last_id_cannot_be_read(self):
+        """Startup goes on with one warning that names the file it could not read, and replaces nothing: a number
+        taken from the other files could be one that was handed out before."""
+        for path in self.id_files():
+            with self.subTest(file=path.name):
+                self.store.files.seq.write_text("3")
+                path.unlink(missing_ok=True)
+                path.symlink_to(path.name)
+                before = {p.name: p.lstat().st_ino for p in self.state.iterdir()}
+                with redirect_stderr(io.StringIO()) as output:
+                    self.store.init_seq()
+                self.assertRegex(output.getvalue(), r"\Awarning: [^\n]*%s[^\n]*\n\Z" % re.escape(str(path)))
+                self.assertEqual({p.name: p.lstat().st_ino for p in self.state.iterdir()}, before)
+                path.unlink()
+
+    @unittest.skipUnless(Path("/proc/self/mem").exists(), "needs a file that opens and fails at its first read")
+    def test_a_read_that_fails_after_the_open_names_the_file_too(self):
+        """The system names no file in the error of a failed read (a bad disk); the warning and the refused save do."""
+        for path in (self.store.files.seq, self.store.files.dropped):
+            with self.subTest(file=path.name):
+                path.symlink_to("/proc/self/mem")
+                with redirect_stderr(io.StringIO()) as output:
+                    self.store.init_seq()
+                self.assertIn(str(path), output.getvalue())
+                with self.assertRaisesRegex(OSError, re.escape(str(path))) as refused:
+                    self.store.next_id([])
+                self.assertEqual(refused.exception.errno, errno.EIO)
+                path.unlink()
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists a folder whatever its mode")
+    def test_a_state_folder_that_cannot_be_listed_hides_no_archive(self):
+        """Without the folder's listing the archives are unseen, not absent: no id is handed out from what is left."""
+        (self.state / "pins_260101_000000.jsonl.bak").write_text('{"id": 9}\n')
+        self.state.chmod(0o300)
+        self.addCleanup(self.state.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            self.store.next_id([parse_pin({"id": 4})])
 
     def test_init_seq_takes_the_max_over_live_archived_and_dropped(self):
         """A state directory without pins.seq gets it from the largest id anywhere; a higher number is never lowered."""

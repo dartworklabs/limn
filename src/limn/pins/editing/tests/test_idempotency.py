@@ -302,6 +302,25 @@ class Trash(IdemBase):
         self.assertEqual([(r["id"], r["idem"]) for r in self.stored()], [(pid + 1, KEY)])
         self.assertEqual(self.post(self.body(idem=KEY), BOB)[1], {"id": pid + 1, "replay": True})
 
+    def test_a_save_that_cannot_learn_the_last_id_is_a_500_that_leaves_nothing_behind(self):
+        """While pins.seq is there but cannot be read, only it knows that #1 was used and purged: the save answers 500
+        internal, naming the file to those who may read an exception, and changes no state file. Once the file reads
+        again the same send makes the pin, with a number that was never used."""
+        pid = self.post(self.body(), BOB)[1]["id"]
+        self.call("POST", "/api/pins/%d/drop" % pid, None, BOB)
+        self.assertEqual(self.call("POST", "/api/pins/%d/purge" % pid, None, ALICE)[0], 200)
+        seq = ps.APP.C.seq
+        kept = seq.rename(seq.with_name("kept"))
+        seq.symlink_to(seq.name)  # a loop: there, and every read fails, also for root
+        before = self.files()
+        code, d = self.post(self.body(idem=KEY), ALICE)
+        self.assertEqual((code, d["reason"]), (500, "internal"))
+        self.assertIn("pins.seq", d["error"])
+        self.assertTrue(seq.is_symlink())
+        self.assertEqual(self.files(), before)
+        kept.replace(seq)
+        self.assertEqual(self.post(self.body(idem=KEY), ALICE)[1], {"id": pid + 1})
+
     def test_an_expired_trash_entry_holds_no_key(self):
         """An entry past its 30 days is as good as purged (restore answers 404 for it): the key makes a new pin."""
         old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 31 * 86400))

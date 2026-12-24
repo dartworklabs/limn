@@ -31,12 +31,14 @@ files (sync), the pins.md renderer (render) and, for a keeping reader, the run's
 lock and holds no state of its own, so a store or reader value is cheap to make per call.
 """
 
+import contextlib
 import json
 import re
 import shutil
+import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generic, TypeAlias, TypeVar
@@ -214,6 +216,18 @@ def top_id(ids: Iterable[int | None]) -> int:
     """The largest pin id among ids, 0 for none. A pin the record parse let through always has an integer id; a
     missing one (a pin built in code without one) counts for nothing."""
     return max((pid for pid in ids if pid is not None), default=0)
+
+
+@contextlib.contextmanager
+def file_named(path: Path) -> Iterator[None]:
+    """Let an OSError of the block out with path as its file when it names none: the system names the file of a failed
+    open, but not of a failed read, and whoever repairs the state folder needs to know which file it was."""
+    try:
+        yield
+    except OSError as error:
+        if error.filename is None:
+            error.filename = str(path)
+        raise
 
 
 @dataclass(frozen=True)
@@ -463,9 +477,10 @@ class PinStore(PinReader):
         changed()
 
     def _max_id_in(self, path: Path) -> int:
-        """The largest id among path's readable records, 0 for none. Read with the live-pin parse: an archive holds
-        live records, and a Trash entry passes the same check."""
-        return top_id(pin.core.id for pin in self._pins_in(path))
+        """The largest id among path's readable records, 0 for none or a missing file. Read with the live-pin parse: an
+        archive holds live records, and a Trash entry passes the same check. An OSError names the file (file_named)."""
+        with file_named(path):
+            return top_id(pin.core.id for pin in self._pins_in(path))
 
     def _pins_in(self, path: Path) -> list[Pin]:
         """The readable records of path parsed as live pins (read_jsonl with the live-pin parse)."""
@@ -473,26 +488,35 @@ class PinStore(PinReader):
         return read[0]
 
     def _recorded_id(self) -> int | None:
-        """The last id handed out as pins.seq records it; None when the file is missing, cannot be read or holds no
-        number."""
+        """The last id handed out as pins.seq records it; None when the file is missing or holds no number. Any other
+        failure to read it propagates as an OSError that names the file: the number is there, but unknown."""
         try:
-            return int(self.files.seq.read_text())
-        except (OSError, ValueError):
+            with file_named(self.files.seq):
+                return int(self.files.seq.read_text())
+        except (FileNotFoundError, ValueError):
             return None
 
     def _largest_id(self) -> int:
         """The largest id on disk: among the readable live, archived (pins_*.jsonl.bak) and dropped records, 0 for
-        none."""
-        archives = self.files.state.glob("pins_*.jsonl.bak")
+        none. An OSError other than a missing file propagates and names the file, or the folder that cannot be listed:
+        a file that cannot be read may hold the largest id."""
+        archives = [path for path in self.files.state.iterdir() if path.match("pins_*.jsonl.bak")]
         return max(self._max_id_in(path) for path in (self.files.pins_jsonl, self.files.dropped, *archives))
 
     def init_seq(self) -> None:
         """Raises pins.seq to the largest id on disk (_largest_id), under the lock, when it is missing, holds no number
         or holds a lower one; a number that is not lower is kept. Run at startup, so that next_id can trust the
-        number without reading the Trash and the archives for every new pin."""
+        number without reading the Trash and the archives for every new pin.
+
+        When one of those files cannot be read the last id is unknown: pins.seq stays as it is, one warning on stderr
+        names the file, and startup goes on."""
         require_writer()
         with self.lock:
-            recorded, largest = self._recorded_id(), self._largest_id()
+            try:
+                recorded, largest = self._recorded_id(), self._largest_id()
+            except OSError as error:
+                print("warning: pins.seq was not checked at startup: %s" % error, file=sys.stderr, flush=True)
+                return
             if recorded is None or recorded < largest:
                 atomic_write(self.files.seq, str(largest))
 
@@ -500,7 +524,9 @@ class PinStore(PinReader):
         """Hands out the next pin id and records it in pins.seq: one more than both the last id handed out (pins.seq,
         or the largest id on disk when it holds no number) and every id in pins. An id is never reused - "#2" in a
         chat message must never end up pointing at a different pin, and a live pin with a trashed pin's id makes that
-        Trash entry a shadow, which the next cleanup deletes. Called inside a transaction, which holds the lock."""
+        Trash entry a shadow, which the next cleanup deletes. So when the last id cannot be read (_recorded_id,
+        _largest_id) the OSError propagates before anything is written. Called inside a transaction, which holds the
+        lock and writes nothing when this raises."""
         require_writer()
         last = self._recorded_id()
         if last is None:

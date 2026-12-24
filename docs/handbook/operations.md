@@ -262,7 +262,7 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 버전을 바꿀 때 상태 디렉토리는 그대로 둔다. `--doc` 없이 시작한 단일 문서 서버는 `pages.cur`·`pins.seq`가 없는 상태 폴더(`pages/`, `pins.jsonl`, `built_at.txt`, `head.txt`만 있는 배치)도 `--no-build`로 재빌드 없이 읽는다. 기동 때 다음 일이 일어난다.
 
 1. `pages.cur`(내용 `pages`)를 만든다.
-2. `pins.seq`가 없거나 숫자를 담고 있지 않거나 디스크에 남은 최대 id보다 작으면 그 최대 id로 맞춘다([domain.md](domain.md) §저장소 안전성).
+2. `pins.seq`가 없거나 숫자를 담고 있지 않거나 디스크에 남은 최대 id보다 작으면 그 최대 id로 맞춘다. `pins.seq`나 핀 파일을 읽지 못하면 그대로 두고 그 파일을 밝힌 경고 한 줄을 남긴다([domain.md](domain.md) §저장소 안전성).
 3. `<state_dir>/pins.md`를 다시 그린다.
 
 `pages/`는 다음 재빌드가 `pages-<build_id>/`로 교체한다. 교체된 뒤에는 직전 1개로 남았다가 그다음 재빌드에서 지워진다.
