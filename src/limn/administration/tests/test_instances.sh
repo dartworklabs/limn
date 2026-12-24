@@ -232,6 +232,13 @@ chk "rejects a main .tex that doesn't exist" "! '$PV' add ok1 --manuscript '$ms'
 chk "rejects a label containing \$ (so the config file can't become code)" "! '$PV' add ok1 --manuscript '$ms' --label 'a\$(id)' --no-start >/dev/null 2>&1"
 chk "rejects an accent that isn't #rrggbb" "! '$PV' add ok1 --manuscript '$ms' --accent red --no-start >/dev/null 2>&1"
 chk "rejects a --ui-lang other than ko|en" "! '$PV' add ok1 --manuscript '$ms' --ui-lang fr --no-start >/dev/null 2>&1"
+for args in "--port abc" "--ts-port abc" "--port 80" "--ts-port 65536" "--port 048010" "--ts-port 18446744073709570000"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$("$PV" add ok1 --manuscript "$ms" $args --no-start 2>&1)
+    rc=$?
+    chk "rejects $args, says why, and nothing else" \
+        "[[ $rc -eq 1 && \"\$out\" == 'limn: ${args% *} must be a port number from 1024 to 65535: ${args#* }' ]]"
+done
 chk "a rejected add leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
 
 echo "── 1b. an option at the end of the command without its value ──"

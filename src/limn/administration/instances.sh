@@ -230,7 +230,8 @@ need_name() {
     [[ -n "${1:-}" ]] || die "a name is required"
     valid_name "$1" || die "name must match [a-z0-9-]+ (must start with a letter/digit, 'serve' is reserved): '$1'"
 }
-valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (($1 >= 1024 && $1 <= 65535)); }
+# No leading zero (bash reads 02000 as 1024, the server as 2000) and at most five digits (a longer number wraps around in (( ))).
+valid_port() { [[ "$1" =~ ^[1-9][0-9]{3,4}$ ]] && (($1 >= 1024 && $1 <= 65535)); }
 
 # ── config file ──
 # The format is a subset of a systemd EnvironmentFile: one `KEY=VALUE` line, values are bare or
