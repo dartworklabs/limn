@@ -42,7 +42,7 @@ var OFF_STATE='state',OFF_WROTE='wrote',OFF_WROTE_MAX=500,STATE=new Map();
 function offIn(store,mode,fn){const s={put:function(v){STATE.set(v.key,v); return {};},
   get:function(k){return {result:STATE.get(k)};},delete:function(k){STATE.delete(k); return {};}};
   const rq=fn(s); return Promise.resolve(rq&&'result' in rq?rq.result:null);}
-var OFF={n:0,held:0,flushing:false,prep:false,db:null};
+var OFF={n:0,held:0,flushing:false,sent:new Set(),prep:false,db:null};
 var QUEUE=[],PICKS=[],PINS_SENT=[],PINS_OK=[],NOTES=[],LOADS=0,OPEN_ALL=[],REVIEW_ALL=[],DONE_ALL=[];
 var NOTICE_KIND={OK:'ok',WARN:'warn',ERR:'err',INFO:'info'},NOTICE_LIFE={TIMER:'timer',CLICK:'click'},NOTICE_PLACE={LINE:'line'};
 var SOURCE={};   // the source of each document as the server would read it now: {<doc>: [lines]}
