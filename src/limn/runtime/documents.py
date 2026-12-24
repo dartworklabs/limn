@@ -493,7 +493,7 @@ class Doc:
     @property
     def numbers_paragraphs(self) -> bool:
         """A HWP or Word document: its line numbers are paragraph numbers, and only limn para edits the original
-        (docs/adr/0089-office-documents.md)."""
+        (docs/adr/0090-office-documents.md)."""
         return self.kind in ("hwp", "word")
 
     @property

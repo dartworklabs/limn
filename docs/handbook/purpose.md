@@ -1,6 +1,6 @@
 # 목적과 범위
 
-Limn은 LaTeX·Typst 원고, HWP·Word 문서, 벡터 그래픽을 PDF로 띄우고 Markdown 문서와 텍스트 문서(일반 텍스트·소스 코드)는 원문에서 바로 그려, 그 위에 핀을 찍는 리뷰 도구다. 사람이 브라우저에서 PDF나 그린 문서 위에 핀(메모)을 찍으면, 에이전트(또는 다른 사람)가 그 핀을 보고 원고나 그림의 해당 자리를 고치고 핀을 닫는다. 범위를 LaTeX 원고와 벡터 그래픽으로 둔 결정은 [ADR-0011](../adr/0011-figure-documents.md) D1이고, 여기에 Markdown 문서를 더한 결정은 [ADR-0025](../adr/0025-html-document-surface.md) D1, 텍스트 문서를 더한 결정은 [ADR-0029](../adr/0029-text-documents.md) D1·D2, HWP·Word 문서를 더한 결정은 [ADR-0089](../adr/0089-office-documents.md)이다.
+Limn은 LaTeX·Typst 원고, HWP·Word 문서, 벡터 그래픽을 PDF로 띄우고 Markdown 문서와 텍스트 문서(일반 텍스트·소스 코드)는 원문에서 바로 그려, 그 위에 핀을 찍는 리뷰 도구다. 사람이 브라우저에서 PDF나 그린 문서 위에 핀(메모)을 찍으면, 에이전트(또는 다른 사람)가 그 핀을 보고 원고나 그림의 해당 자리를 고치고 핀을 닫는다. 범위를 LaTeX 원고와 벡터 그래픽으로 둔 결정은 [ADR-0011](../adr/0011-figure-documents.md) D1이고, 여기에 Markdown 문서를 더한 결정은 [ADR-0025](../adr/0025-html-document-surface.md) D1, 텍스트 문서를 더한 결정은 [ADR-0029](../adr/0029-text-documents.md) D1·D2, HWP·Word 문서를 더한 결정은 [ADR-0090](../adr/0090-office-documents.md)이다.
 
 ## 줄이는 비용
 

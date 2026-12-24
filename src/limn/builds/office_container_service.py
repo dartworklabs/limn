@@ -1,5 +1,5 @@
 """The tools for HWP and Word documents: found on this machine, or run in a container of Limn's own image
-(docs/handbook/build-sync.md §HWP·Word 문서, docs/adr/0089-office-documents.md).
+(docs/handbook/build-sync.md §HWP·Word 문서, docs/adr/0090-office-documents.md).
 
 Each document is drawn by one container that lives as long as the drawing and sees one folder: the build's temporary
 folder with the copy of the document. It has no network and no capability, as the TeX containers.

@@ -4,7 +4,7 @@ Work through the four parts in order: install, check the port and the document c
 
 ## 1. Install (once)
 
-`uv tool install git+https://github.com/dartworklabs/limn@v0.5.2`, then check with `limn version`.
+`uv tool install git+https://github.com/dartworklabs/limn@v0.5.3`, then check with `limn version`.
 
 - On Linux, run `limn auto-update status` as the service owner to check the schedule. Only enable hourly updates with `limn auto-update enable` when the owner requests them. This affects all managed instances sharing that account's installation. Use `limn auto-update check` to inspect a candidate without installing it.
 - If a proxy shares a port number, first run `limn update --ref v0.4.82` once. The readiness check reads only the running version and needs no agent token.
