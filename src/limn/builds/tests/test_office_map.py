@@ -577,6 +577,33 @@ def test_a_line_that_runs_from_right_to_left_belongs_to_its_paragraph():
     assert (placed(result), result.missed) == ([(1, 1), (1, 1), (1, 1), (2, 2)], 0)
 
 
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        (
+            "\u0642\u0627\u0644 \u0644\u0650\u0623\u064e\u0646\u064e\u0651",
+            "\u0642\u0627\u0644 \u064e\u0623\u0650\u0644\u0651\u064e\u0646",
+        ),
+        (
+            "\u0627\u0644\u0633\u064e\u0651\u0644\u064e\u0627\u0645\u064f",
+            "\u0627\u0644\u0651\u064e\u0633\u0627\u064e\u0644\u064f\u0645",
+        ),
+        (
+            "\u0627\u0644\u0633\u064e\u0651\u0644\u064e\u0627\u0645\u064f \u0639\u064e\u0644\u064e\u064a\u0652\u0643\u064f\u0645\u0652"
+            " \u0648\u064e\u0627\u0644\u0625\u0650\u0633\u0652\u0644\u064e\u0627\u0645\u064f",
+            "\u0627\u0644\u0633\u0651\u064e\u064e \u0644\u064e\u0627\u0645\u064f \u0639\u064e\u0644\u064e\u064a\u0652\u0643\u064f\u0645\u0652"
+            " \u0648\u064e\u0627\u0650\u0625\u0644\u0650\u0633\u0652 \u0644\u064e\u0627\u0645\u064f",
+        ),
+    ],
+    ids=["he said because", "peace", "a greeting, by LibreOffice 7.3"],
+)
+def test_an_arabic_line_with_vowel_signs_belongs_to_its_paragraph(text, read):
+    """A sign between the two letters of a ligature hides neither of them. The lines are as LibreOffice printed them,
+    in the order they are read."""
+    result = word([text], [piece(read[::-1], 0)])
+    assert (placed(result), result.missed) == ([(1, 1)], 0)
+
+
 def test_output_without_pages_is_an_error():
     """An empty answer is not a document without text."""
     for raw in (
