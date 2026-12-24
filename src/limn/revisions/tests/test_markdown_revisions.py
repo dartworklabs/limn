@@ -93,6 +93,35 @@ class MarkdownHistory(AccessBase):
             self.commit("before%safter" % mark, ".")
         self.assertEqual(self.subjects("nt")[:3], ["before\x85after", "before\u2029after", "before\u2028after"])
 
+    def test_the_rows_are_the_commits_git_lists_whatever_their_texts_hold(self):
+        """A row is one commit: a carriage return in a subject or an author's name neither ends nor starts one. The ids
+        of the answer are those git lists for the file, and each text is as written."""
+        self.git("config", "user.name", "Alice\rKim")
+        self.md.write_text("carriage return\n", encoding="utf-8")
+        self.commit("before\rafter\r\x1fmore", ".")
+        code, body = self.call("GET", "/api/revisions?doc=nt")
+        self.assertEqual(code, 200, body)
+        self.assertEqual([r["id"] for r in body["revisions"]], self.git("rev-list", "HEAD", "--", "plan.md").split())
+        newest = body["revisions"][0]
+        self.assertEqual((newest["subject"], newest["author"]), ("before\rafter\r\x1fmore", "Alice\rKim"))
+
+    def test_a_commit_whose_texts_are_not_utf_8_is_listed(self):
+        """A commit in an old encoding git cannot turn into UTF-8 does not close the history: its bytes that are not
+        UTF-8 are replaced, and the rows around it are as they were."""
+        self.git("config", "i18n.commitEncoding", "unknown-8bit")  # git keeps the bytes it is given under such a name
+        self.md.write_text("old encoding\n", encoding="utf-8")
+        self.commit("r\udce9sum\udce9", ".")
+        self.assertEqual(self.subjects("nt"), ["r\ufffdsum\ufffd", "mixed edit", "markdown edit", "initial"])
+
+    def test_the_rows_do_not_depend_on_what_the_repository_makes_git_log_print(self):
+        """A repository set to print signatures or another encoding lists the same rows."""
+        expected = self.subjects("nt")
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "i18n.logOutputEncoding", "UTF-16")
+        self.md.write_text("another\n", encoding="utf-8")
+        self.commit("검토", ".")
+        self.assertEqual(self.subjects("nt"), ["검토", *expected])
+
     def test_the_source_diff_of_a_markdown_commit_and_no_other_documents_commit(self):
         """The Markdown commit's diff names plan.md and its new lines and nothing of main.tex; each document's commit is
         not read through the other document (404 commit_not_recent)."""

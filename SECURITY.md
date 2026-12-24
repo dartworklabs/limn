@@ -58,6 +58,8 @@ What the server does defend against:
   its own `file_rel` (a record without one is not placed, and the change view falls back to inferring the pin's
   blocks or to the whole commit). So a folder replaced by a symlink after startup — to a dot-named folder, another
   folder or another repository — does not change which files they are.
+  A request names a commit of the document's own history. Each row of that list is what git printed for one commit, so
+  nothing written in a commit's message or author adds a row to it.
 - Images a Markdown document shows: `GET /api/asset?doc=&path=` serves an image of the manuscript tree and nothing
   else ([ADR-0030](docs/adr/0030-markdown-tree-images-and-document-links.md), Korean). It takes only a normalized
   path relative to `--manuscript` with an image suffix (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`): a leading `/`, a

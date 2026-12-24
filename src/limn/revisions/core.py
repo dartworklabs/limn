@@ -79,6 +79,7 @@ REVISION_RECENT = 12  # rows of GET /api/revisions without paging; a pin's close
 REVISION_MERGES_TRIED = 12
 REVISION_HISTORY_MAX = 500  # the history window: the commits a request may name (issue #188, ADR-0014)
 REVISION_PAGE_MAX = 50  # rows of one page of GET /api/revisions?limit=
+HISTORY_ROWS_MAX = 16 * 1024 * 1024  # bytes of `git log` read for the rows of one history window
 RANGE_FILES_MAX = 2 * 1024 * 1024  # bytes of `git diff --numstat -z` read for a range's file list
 MERGE_SUBJECTS_MAX = 4 * 1024 * 1024  # bytes of `git log` read for the subjects of the newest merges
 FOLDER_FILES_MAX = 2 * 1024 * 1024  # bytes of `git ls-tree` read for one side of a comparison, as for its snapshot
@@ -731,9 +732,9 @@ _LOG_FORMAT = "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%cs%x1f%s"
 
 
 def parse_log_row(line: str) -> Json | None:
-    """One line of `git log` in _LOG_FORMAT as a history row {id, date, subject, author, time, parents}, or None when
-    it does not parse (the id or a parent is not a full SHA-1). The subject is cut to 180 characters and the author's
-    name to 120. Pure."""
+    """What `git log` prints for one commit in _LOG_FORMAT as a history row {id, date, subject, author, time, parents},
+    or None when it does not parse (the id or a parent is not a full SHA-1). The subject is cut to 180 characters and
+    the author's name to 120. Pure."""
     parts = line.split("\x1f", 5)
     if len(parts) != 6 or not REVISION_ID_RE.fullmatch(parts[0]):
         return None
@@ -753,15 +754,15 @@ def parse_log_row(line: str) -> Json | None:
 def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
     """The count most recent commits of the pathspec paths in repo as history rows (parse_log_row), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
-    None when git fails. One `git log` call, its output split at LF: a subject or a name may hold U+2028 or another line
-    end of str.splitlines(). Rows that do not parse are left out - among them one cut by a lone CR in its author's
-    name, which reading git's output as text turns into LF."""
-    rc, out, _ = git(
-        ["-C", str(repo), "log", "-%d" % count, "--topo-order", _LOG_FORMAT, head, "--"] + list(paths), repo
-    )
-    if rc != 0:
+    None when git fails or prints more than HISTORY_ROWS_MAX bytes. A row is made only of what git printed for one
+    commit: read as bytes and split at NUL, the one byte a commit cannot hold, so no text of a commit starts a row,
+    whatever line ends are in it. The texts are asked for in UTF-8 and a byte that is not is replaced, whatever the
+    repository's own settings of git log. Rows that do not parse are left out."""
+    cmd = ["log", "-%d" % count, "--topo-order", "--no-show-signature", "--encoding=UTF-8", "-z", _LOG_FORMAT]
+    log = _read_git([*cmd, head, "--", *paths], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX)
+    if log is None:
         return None
-    return [row for row in map(parse_log_row, out.split("\n")) if row is not None]
+    return [row for row in map(parse_log_row, log.decode("utf-8", "replace").split("\0")) if row is not None]
 
 
 def revision_window(
