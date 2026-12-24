@@ -96,9 +96,22 @@ function wheelFactor(deltaY: number, mode: number) {
   ];
   const fingerDistance = (first: Touch, second: Touch) =>
     Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
+  // The identifiers of the fingers whose last landing was on the PDF area. It is noted as they land: the element under
+  // a resting finger may leave the page meanwhile (the marks are drawn again under one on a pin's badge), and the finger
+  // is on the PDF as before. A finger that lifted may stay in here until its identifier lands again, wherever that is.
+  const landedOnPdf = new Set<number>();
+  window.addEventListener(
+    'touchstart',
+    (event: TouchEvent) => {
+      for (const finger of event.changedTouches)
+        if (finger.target instanceof Node && pdfArea.contains(finger.target)) landedOnPdf.add(finger.identifier);
+        else landedOnPdf.delete(finger.identifier);
+    },
+    { capture: true, passive: true },
+  );
   // The fingers that landed on the PDF area and are still down.
   const pdfFingers = (event: TouchEvent) =>
-    Array.from(event.touches).filter((finger) => finger.target instanceof Node && pdfArea.contains(finger.target));
+    Array.from(event.touches).filter((finger) => landedOnPdf.has(finger.identifier));
   let pinchFrame = 0,
     last: { d: number; m: number[] } | null = null;
   // A pinch by these two fingers starts from the spread and the scale of now.

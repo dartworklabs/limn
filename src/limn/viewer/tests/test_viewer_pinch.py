@@ -11,6 +11,8 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_pinch.py
 
 from limn.viewer.tests.test_viewer_search import PHONES, SearchBase
 
+from helpers import add_pin
+from helpers_access import ALICE_ACTOR
 from helpers_browser import settle
 
 # A tablet whose panel lies over the document, and a phone.
@@ -79,6 +81,32 @@ class PinchFingers(SearchBase):
         touch("touchEnd", third)
         self.assertAlmostEqual(page.evaluate(WIDTH) / width, 1.5, delta=0.02)
         touch("touchMove", *pair(80))
+        self.assertAlmostEqual(page.evaluate(WIDTH) / width, 2.0, delta=0.03)
+        touch("touchEnd")
+        settle(page)
+
+    def test_a_finger_on_a_badge_pinches_on_after_the_marks_are_drawn_again(self):
+        """A finger rests on a pin's number badge while the pin list is read again, which draws the marks anew and takes
+        the badge it touched away. It is on the page as before: with a second finger it pinches, and a redraw in the
+        middle of the pinch does not end it."""
+        record = {"file": str(self.main), "page": 1, "lo": 4, "hi": 5, "note": "pinned", "frac": [0.3, 0.3, 0.4, 0.05]}
+        add_pin(record, ALICE_ACTOR)
+        page = self.view(PHONE)
+        page.locator(".mark button.mark-jump").wait_for()
+        settle(page)
+        badge = page.locator(".mark button.mark-jump").bounding_box()
+        x, y = badge["x"] + badge["width"] / 2, badge["y"] + badge["height"] / 2
+        redraw = """() => {const badge = document.querySelector('.mark button.mark-jump'); marks();
+          return badge.isConnected;}"""
+        width = page.evaluate(WIDTH)
+        touch = self.fingers(page)
+        touch("touchStart", [1, x, y])
+        self.assertFalse(page.evaluate(redraw))
+        touch("touchStart", [1, x, y], [2, x + 80, y])
+        touch("touchMove", [1, x, y], [2, x + 120, y])
+        self.assertAlmostEqual(page.evaluate(WIDTH) / width, 1.5, delta=0.02)
+        page.evaluate(redraw)
+        touch("touchMove", [1, x, y], [2, x + 160, y])
         self.assertAlmostEqual(page.evaluate(WIDTH) / width, 2.0, delta=0.03)
         touch("touchEnd")
         settle(page)
