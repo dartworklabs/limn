@@ -488,6 +488,8 @@ latexdiff --flatten --math-markup=off
 latexmk -norc -pdf -no-shell-escape -interaction=nonstopmode -halt-on-error
 ```
 
+latexdiff에는 두 스냅샷의 `.tex`·`.bbl` 파일을 UTF-8로 읽으라고 알린다. ASCII 밖의 글자가 있고 그 파일이 모두 UTF-8이 아니면 `latin1`로 알린다. Latin-1에서는 모든 바이트가 글자이고 그대로 다시 쓰이므로, cp1252 같은 다른 8비트 인코딩의 원고도 프리앰블이 선언한 대로 TeX가 읽는다. 두 인코딩이 섞인 원고는 비교하지 못한다(`diff_failed`).
+
 latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`\footnote` 등)의 마지막 인자 안에서만 낱말 단위로 강조한다. 그 밖의 인자를 받는 명령은 통째로 한 토큰이다. 인자가 바뀌면 옛 호출은 주석으로 빠지고 새 호출은 아무것도 그리지 않는 표시 사이에 들어간다. 그래서 답변서처럼 글 대부분이 원고가 정의한 `\response{…}` 같은 명령 안에 있으면, 그대로는 평문 문단 밖에 강조가 없다. 이를 막으려고 새 판 메인 `.tex` 프리앰블에서 그런 명령을 골라 `--append-textcmd`로 넘긴다(`revisions/macros.py`). latexdiff가 새 판의 프리앰블을 쓰므로 새 판의 정의만 본다. 이름 목록은 작업 폴더의 `textcmd.txt`(두 스냅숏 밖)에 적어 넘긴다.
 
 - 고르는 정의는 프리앰블(최대 1 MiB, 주석 제외)의 `\newcommand`·`\renewcommand`·`\providecommand` 가운데 인자가 있는 것이다.

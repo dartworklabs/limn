@@ -1080,6 +1080,22 @@ class ManuscriptRevisions(Base):
                 self.assertIn("newword", text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_manuscript_in_an_eight_bit_encoding_is_compared(self):
+        """latexdiff reads UTF-8 unless told otherwise, and stops at the first accented letter of a Latin-1 file. The
+        comparison of such a manuscript, its chapter in a file of its own, builds with its accents."""
+        main = (
+            "\\documentclass{article}\n\\usepackage[latin1]{inputenc}\n\\usepackage[T1]{fontenc}\n"
+            "\\begin{document}\n\\input{one}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé oldword déjà vu.\n".encode("latin-1")})
+        text = self.comparison_text(
+            self.commit_files({"one.tex": "Le résumé newword déjà très vu.\n".encode("latin-1")})
+        )
+        for word in ("résumé", "oldword", "newword", "déjà", "très"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_file_tex_wrote_or_nobody_changed_is_no_unmarked_change(self):
         """TeX also reads files the commit does not hold, which it wrote itself in this build, and files both sides hold
         alike. Neither is a change of the manuscript, so the comparison has no warning but its standing note."""

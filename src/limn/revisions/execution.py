@@ -451,6 +451,26 @@ def spell_snapshot_inputs(side: Path) -> None:
                 path.write_bytes(spelled)
 
 
+def source_encoding(work: Path) -> str:
+    """What to tell latexdiff the two snapshots are written in: utf8, or latin1 when they hold letters outside ASCII and
+    none of them as UTF-8. Every byte is a letter in Latin-1 and is written back as it was, so this serves any 8-bit
+    encoding (cp1252, latin9); TeX reads the one the preamble declares. Files of both kinds stay utf8, as latin1 could
+    set a mark inside a UTF-8 letter."""
+    found = "utf8"
+    for path in work.rglob("*"):
+        if path.suffix.lower() in (".tex", ".bbl") and path.is_file():
+            data = path.read_bytes()
+            if data.isascii():
+                continue
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError:
+                found = "latin1"
+            else:
+                return "utf8"
+    return found
+
+
 def text_lost(log: str) -> bool:
     """Whether latexdiff --flatten, which goes on without a file it does not find, may have left out text that TeX will not
     miss. Not for an \\input of the new side: the comparison still has the command, and TeX either finds the file in its
@@ -479,7 +499,7 @@ def _diff_and_build(
     main = spec.main.as_posix()
     head_label = spec.head[:8] + ("+scoped" if spec.scope else "")
     args = [
-        "--encoding=utf8",
+        "--encoding=" + source_encoding(work),
         "--flatten",
         "--math-markup=off",
         "--add-to-config",
