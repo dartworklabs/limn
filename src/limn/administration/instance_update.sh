@@ -8,7 +8,8 @@
 #
 # Exit status (also in `limn update --help`, command_help_parse.py, and docs/handbook/instances.md §업데이트와 되돌리기):
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
-#   1  an error before any restart: bad arguments, no remote tag, the install failed, the unit file could not be written
+#   1  an error before any restart: bad arguments, another update is running, no remote tag, the install failed, the unit file
+#      could not be written
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3

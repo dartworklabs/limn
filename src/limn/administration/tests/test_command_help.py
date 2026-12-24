@@ -129,6 +129,12 @@ def test_help_after_other_arguments_wins_over_running_the_command(tmp_path, comm
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize(("command", "fact"), [("remove", "token file"), ("update", "another update is running")])
+def test_help_names_what_the_command_leaves_or_refuses(tmp_path, command, fact):
+    """The kept token still works, and an update that ends with 1 because of another one has not failed."""
+    assert fact in " ".join(limn(tmp_path, command, "--help").stdout.split())
+
+
 @pytest.mark.parametrize("command", COMMANDS, ids=" ".join)
 def test_help_needs_neither_bash_nor_systemd(tmp_path, command):
     """The usage of an instance command prints on a machine whose PATH holds no program at all."""
