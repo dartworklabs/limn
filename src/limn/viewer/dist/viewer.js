@@ -55110,18 +55110,59 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
-/** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; answers whether the meta
- * was read. Unread, META is as it was. */
-async function openFirstDocument() {
+// What the message of a first read that failed is keyed by, whichever document it was for.
+const FIRST_META_SOURCE = 'first-meta';
+/** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; throws what api()
+ * throws. `again` is what the [다시 시도] on the message of a read without an answer runs. */
+async function readFirstMeta(again) {
   setDoc(initialDoc());
-  try {
-    setMeta(
-      (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
-    );
-    return true;
-  } catch (error) {
-    return false;
+  const answer = await api('GET /api/meta', {
+    query: withDocQuery(''),
+    what: '화면 정보 읽기',
+    where: NOTICE_HOST.LINE,
+    source: FIRST_META_SOURCE,
+    retry: again,
+  });
+  return answer.data;
+}
+// How long a first read without an answer waits to be sent again: the light poll's pace, which only a started viewer has.
+const FIRST_META_AGAIN_MS = 5000;
+/** Reads the first document's meta into META, again until the server answers, and answers whether that gave one: false
+ * is a refusal (4xx), which would only be repeated. No answer, or a 5xx - a proxy's word that the server behind it is
+ * away -, is asked again: after FIRST_META_AGAIN_MS, or at once when the reader presses [다시 시도], the browser says
+ * that the network is back, or the tab is looked at again. Until then the page has no document and none of its polls,
+ * so nothing else would bring it back. The message stays, said once (lineNote), until an answer comes. A document the
+ * reader opened meanwhile (switchDoc) stays: the viewer starts with that one. */
+async function openFirstDocument() {
+  let again = () => {};
+  while (!META) {
+    try {
+      const meta = await readFirstMeta(() => again());
+      if (!META) setMeta(meta);
+      break;
+    } catch (error) {
+      if (isApiError(error) && error.status < 500) return false;
+    }
+    await new Promise((resolve) => {
+      const heard = new AbortController(),
+        timer = setTimeout(() => again(), FIRST_META_AGAIN_MS);
+      again = () => {
+        clearTimeout(timer);
+        heard.abort();
+        resolve();
+      };
+      window.addEventListener('online', () => again(), { signal: heard.signal });
+      document.addEventListener(
+        'visibilitychange',
+        () => {
+          if (!document.hidden) again();
+        },
+        { signal: heard.signal },
+      );
+    });
   }
+  sourceOk(FIRST_META_SOURCE);
+  return true;
 }
 // Starts the viewer: language, theme and layout, the document list and meta, pages, pins, this tab's kept draft, the
 // first-visit hint (touch or mouse), polling and notifications, then a pin link from the hash (#doc=&pin=) if there was
@@ -55144,7 +55185,11 @@ async function boot() {
   // The document answered and the list did not: the list is asked once more. Without it the page is one of a single
   // document until it is reloaded - no tabs, no link to another document, and the first document for an address that
   // names another. Where that one cannot be read, the document already here stays.
-  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc) await openFirstDocument();
+  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc) {
+    try {
+      setMeta(await readFirstMeta());
+    } catch (error) {}
+  }
   const first = knownMeta();
   if (first.doc) setDoc(first.doc);
   META_BY.set(DOC, first);
