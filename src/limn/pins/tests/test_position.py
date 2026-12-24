@@ -1040,7 +1040,9 @@ class DiffFollow(unittest.TestCase):
         one arrived, and the pin still spans the paragraph from its first line to its last."""
         words = " ".join(PARAGRAPH).split()
         prev = [*FILLER[:2], "", *textwrap.wrap(" ".join(words), 60), "", *FILLER[2:4]]
-        longer = textwrap.wrap(" ".join([*words[:12], *["in", "every", "household", "that", "answered"], *words[12:]]), 60)
+        longer = textwrap.wrap(
+            " ".join([*words[:12], *["in", "every", "household", "that", "answered"], *words[12:]]), 60
+        )
         now = [*FILLER[:2], "", *longer, "", *FILLER[2:4]]
         old = len(prev) - 6
         self.assertGreater(len(longer), old)
