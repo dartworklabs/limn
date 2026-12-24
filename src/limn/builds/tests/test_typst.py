@@ -1,6 +1,7 @@
 """The offline Typst boundary, publication lifecycle and HTTP pin contract."""
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -139,6 +140,16 @@ class Typst(Base):
         (self.src / "other" / "data.json").write_text("{}")
         dest = self.src.parent / "copy"
         scan = engine._typst_snapshot(self.doc, self.src / "other", dest)
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"})
+        self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
+        """A figure unpacked from an archive with EUC-KR names is one no Typst source can name. The helper stops on such a
+        name, so it is left out and the document still builds."""
+        with open(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png", "wb") as figure:
+            figure.write(b"png")
+        dest = self.src.parent / "copy"
+        scan = engine._typst_snapshot(self.doc, ps.APP.C.state, dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
 
