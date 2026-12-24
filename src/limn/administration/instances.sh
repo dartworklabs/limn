@@ -527,11 +527,12 @@ serve_state() {
         printf 'unknown, tailscale does not answer'
     fi
 }
-# ts_other_account_to <local port> [<seconds>] — the uid of another account for which an entry leads to that local port, or
-# nothing, also when tailscale takes longer than <seconds> to answer.
-ts_other_account_to() {
-    ts_map "${2:-}" | awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'
-}
+# other_account_to <local port> — the uid of another account for which an entry of the ts_map on stdin leads to that local
+# port, whatever its tailnet port, or nothing.
+other_account_to() { awk -v to="http://127.0.0.1:$1" -v me="$(id -u)" '$2 == to && $4 != "-" && $4 != me { print $4; exit }'; }
+# ts_other_account_to <local port> [<seconds>] — other_account_to of what tailscale serves now, nothing also when it takes longer
+# than <seconds> to answer.
+ts_other_account_to() { ts_map "${2:-}" | other_account_to "$1"; }
 
 listening() { # is anything LISTENing on any address (also catches binds to only the tailnet IP)
     if command -v ss > /dev/null 2>&1; then
@@ -1181,14 +1182,15 @@ SETUP
 # serve_on <name> <tailnet port> <local port> — leaves an identical existing entry as-is. Stops if it belongs to someone else,
 # or when tailscale does not say whether it does.
 serve_on() {
-    local ts=$2 lp=$3 map cur owner line note="" want="http://127.0.0.1:$3"
+    local ts=$2 lp=$3 map cur other line note="" want="http://127.0.0.1:$3"
     command -v tailscale > /dev/null 2>&1 || die "tailscale is not installed — use --no-serve to run local-only"
     # tailscale serve replaces what the port leads to, so limn asks for one only once it knows that nothing is there.
     map=$(ts_map) || die "tailscale does not say what it serves (tailscale serve status), so tailnet :$ts, which may be somebody else's, is left as it is — once it answers, limn start opens it"
-    read -r _ cur _ owner <<< "$(awk -v p="$ts" '$1 == p { print; exit }' <<< "$map")"
+    # Seen here first when tailscale did not answer refuse_taken_port.
+    other=$(other_account_to "$lp" <<< "$map")
+    [[ -z "$other" ]] || refuse_address_of "$other" "$1" "$lp"
+    cur=$(awk -v p="$ts" '$1 == p { print $2; exit }' <<< "$map")
     if [[ "$cur" == "$want" ]]; then
-        # Seen here first when tailscale did not answer refuse_taken_port.
-        [[ "$owner" == - || "$owner" == "$(id -u)" ]] || refuse_address_of "$owner" "$1" "$lp"
         note=" (already set)"
         # This is only a hint, so a tailscaled that does not answer must not hold up the start.
         ! no_certificates "$TS_QUERY_S" \

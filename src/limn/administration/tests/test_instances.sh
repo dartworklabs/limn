@@ -2422,6 +2422,14 @@ chmod +x "$T/late/tailscale"
 PATH="$T/late:$PATH" tn start tn-a
 chk "...also when tailscale says so only once start is about to open the address" \
     "[[ $rc -ne 0 && \$(wc -l < '$T/late/asked') -eq 3 && \$(unit_calls) == 'enable start disable --now ' ]] && has 'uid $other' < '$T/tn.out' && ! has 'already set' < '$T/tn.out'"
+echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+publish "$other" 18098
+: > "$T/late/asked"
+PATH="$T/late:$PATH" tn start tn-a
+chk "...and when that account's address is at another tailnet port: this instance gets none of its own" \
+    "[[ $rc -ne 0 && \$(unit_calls) == 'enable start disable --now ' && \$(served) == 'nothing unmarked' ]] && has 'uid $other' < '$T/tn.out'"
+echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+publish "$other"
 tn remove tn-a
 chk "...and remove leaves it alone, also for the operator" \
     "[[ $rc -eq 0 && \$(served) == 'http://127.0.0.1:$tn_lp $other' ]] && has 'leaving it alone' < '$T/tn.out' && ! grep -qE '^sudo|serve --' '$STUB_LOG'"
