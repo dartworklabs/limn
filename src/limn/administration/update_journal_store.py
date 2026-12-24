@@ -90,10 +90,8 @@ class UpdateInProgress(RuntimeError):
 
 
 @contextmanager
-def account_lock(state: Path) -> Generator[int, None, None]:
-    """Lock the stable state directory across tool replacement and manual exec."""
-    private_dir(state)
-    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def _exclusive(fd: int) -> Generator[int, None, None]:
+    """Hold the open file or folder locked, and close it at the end. UpdateInProgress when another updater holds it."""
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -105,8 +103,16 @@ def account_lock(state: Path) -> Generator[int, None, None]:
 
 
 @contextmanager
-def manual_update_lock() -> Generator[None, None, None]:
-    """Keep a manual CLI exec exclusive with this user's timer without changing unconfigured installs."""
+def account_lock(state: Path) -> Generator[int, None, None]:
+    """Lock the stable state directory across tool replacement and manual exec."""
+    private_dir(state)
+    with _exclusive(os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)) as fd:
+        yield fd
+
+
+@contextmanager
+def _account_lock_if_enabled() -> Generator[None, None, None]:
+    """The account lock of an account that has set up automatic updates; the others get no update folder for it."""
     state = state_dir()
     if not state.exists():
         yield
@@ -114,5 +120,23 @@ def manual_update_lock() -> Generator[None, None, None]:
     with account_lock(state) as fd:
         if owned(state / "pending.json"):
             raise RuntimeError("automatic recovery pending; inspect limn auto-update status")
+        os.set_inheritable(fd, True)
+        yield
+
+
+@contextmanager
+def manual_update_lock() -> Generator[None, None, None]:
+    """Keep a manual CLI exec exclusive with this account's other manual updates and with its timer. Two manual updates
+    go on side by side only where the config folder cannot take a lock file: without that folder no instance is restarted."""
+    # Not at the top: the recovery archive holds the update_* modules only, and never runs a manual update.
+    from .instance_config_store import config_dir
+
+    try:
+        file = os.open(config_dir() / ".update-lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    except OSError:
+        with _account_lock_if_enabled():
+            yield
+        return
+    with _exclusive(file) as fd, _account_lock_if_enabled():
         os.set_inheritable(fd, True)
         yield

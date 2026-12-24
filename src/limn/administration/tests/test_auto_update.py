@@ -292,6 +292,19 @@ def test_manual_update_respects_timer_lock_and_interrupted_swap(fake_account):
         pytest.fail("manual update during recovery")
 
 
+def test_two_manual_updates_exclude_each_other_without_the_timer(fake_account, monkeypatch, tmp_path):
+    """One would restart servers while the other replaces their package. No update folder is made for that."""
+    from limn.administration.update_journal_store import UpdateInProgress, manual_update_lock
+
+    state, _, _ = fake_account
+    monkeypatch.delenv("LIMN_CONFIG_DIR", raising=False)
+    (tmp_path / "config" / "limn").mkdir(parents=True)
+    with manual_update_lock(), pytest.raises(UpdateInProgress), manual_update_lock():
+        pytest.fail("second manual update during the first")
+    with manual_update_lock():
+        assert not state.exists()
+
+
 def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, monkeypatch):
     state, tools, log = fake_account
     attempts = []
