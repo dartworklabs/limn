@@ -16,7 +16,7 @@ from limn.platform.values import is_int
 
 CloseId = NewType("CloseId", int)
 
-# What a reopen forgets: the last close and any review or confirmation of it.
+# What belongs to one close, with any review or confirmation of it: a reopen forgets it, and a close starts without it.
 CLOSE_FIELDS = ("close_reply", "close_ref", "changes", "changes_at", "review", "confirmed_by", "confirmed_at")
 
 
@@ -197,11 +197,14 @@ def evolve_close(pin: OpenPin, event: PinClosed) -> ReviewPin | DonePin:
     """Apply a close only to an open pin; a second application is a caller defect.
 
     Records done_at, closed_by, reply/ref/changes when given, review when chosen, an ev=close thread entry, clears
-    the claim, and bumps rev. changes_at equals done_at, tying the changes to this close.
+    the claim, and bumps rev. changes_at equals done_at, tying the changes to this close. What an earlier close left on
+    the open record (CLOSE_FIELDS) goes: this close says nothing it was not told.
     """
     if not isinstance(pin, OpenPin):
         raise ValueError("a close event can only be applied to an open pin")
     record = dict(pin.record)
+    for key in CLOSE_FIELDS + CLAIM_FIELDS:
+        record.pop(key, None)
     record["done"] = True
     record["done_at"] = event.at
     record["closed_by"] = signature(event.by)
@@ -218,12 +221,8 @@ def evolve_close(pin: OpenPin, event: PinClosed) -> ReviewPin | DonePin:
         pin.core.thread,
         thread_message(pin.core.thread, author(event.by), event.at, event.reply or "", ev="close", ref=event.ref),
     )
-    for key in CLAIM_FIELDS:
-        record.pop(key, None)
     record["rev"] = rev_after(pin.core.rev)
-    if record.get("review") is True:  # parse_pin()'s rule, done now true
-        return ReviewPin.from_record(record)
-    return DonePin.from_record(record)
+    return ReviewPin.from_record(record) if event.review else DonePin.from_record(record)
 
 
 @dataclass(frozen=True)
