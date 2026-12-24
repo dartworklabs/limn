@@ -1,4 +1,4 @@
-import { patchPath } from '../revisions/rules-diff.ts';
+import { patchPath } from '../platform/git-patch.ts';
 // A candidate names one recorded edit. Only a verified, complete replacement gets a group checkbox.
 type ReviewEdit = { before: string; after: string; separate: boolean };
 

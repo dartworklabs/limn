@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { historyBase, trackPatch, projectSelection } from '../../src/limn/viewer/js/pins/rules-history.ts';
 import { recordedReviewEdit } from '../../src/limn/viewer/js/pins/rules-review-groups.ts';
-import { patchPath } from '../../src/limn/viewer/js/revisions/rules-diff.ts';
+import { patchPath } from '../../src/limn/viewer/js/platform/git-patch.ts';
 
 const pin = { file: '/project/paper.tex', rel_path: 'paper.tex', lo: 12, hi: 15 };
 const header = 'diff --git a/paper.tex b/paper.tex\n--- a/paper.tex\n+++ b/paper.tex\n';

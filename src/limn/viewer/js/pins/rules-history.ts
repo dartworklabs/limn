@@ -1,4 +1,4 @@
-import { patchPath } from '../revisions/rules-diff.ts';
+import { patchPath } from '../platform/git-patch.ts';
 // A commit is a starting point for reading, never a new binding for the editor.
 function historyBase(pin: Pin, rows: RevisionRow[]) {
   const changes = pin.changes?.filter(

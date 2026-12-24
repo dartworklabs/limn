@@ -3,9 +3,9 @@
 // break between two places of a file.
 import { html, type Html } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
+import { unquotedPath } from '../platform/git-patch.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { commonSubsequence } from './view-rendered-compare.ts';
-import { unquotedPath } from './rules-diff.ts';
 
 /** A stretch of a line's text, [from, to). */
 type Stretch = [number, number];
