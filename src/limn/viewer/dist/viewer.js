@@ -11902,13 +11902,15 @@ window.addEventListener('hashchange', followHash);
 // before the pane opened, or a side document that is none of the instance's, would leave the address without the one
 // shown. A link to a pin is left to the pins' own listener, which opens the pin's document itself
 // (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before that listener
-// reads it.
+// reads it. An address that names no document of the instance, or only one for the side pane, names the ones on screen
+// again.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
   if (hashPin()) return;
-  if (doc && doc === DOC) setHash(DOC);
-  else if (doc && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc !== DOC && docInfo(doc)) {
+    if (!switchPending(doc)) switchDoc(doc, { keepMode: true });
+  } else if ((doc || hashSide()) && DOC && docInfo(DOC)) setHash(DOC);
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -52901,7 +52903,8 @@ function mainSpotNow() {
 // [⇄]: the two panes trade documents, each at the spot the other had. Two documents: the main pane switches to the
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
 // the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
-// view the main pane kept for the side's document too (unless a view was kept for it since); a document chosen in the
+// view the main pane kept for the side's document too (unless a view was kept for it since). A side document still being
+// read has no spot of its own yet, and goes over at the one kept for it (sideSpot). A document chosen in the
 // pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. The
 // pane takes its document as the main pane draws its own, not when switchDoc ends: that waits for the latest meta of a
 // document whose kept one it has drawn. One document in both panes: the two spots trade.
@@ -52909,7 +52912,7 @@ async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
     side = SPLIT.doc,
-    sideHere = currentSideSpot(),
+    sideHere = currentSideSpot() || sideSpot(side),
     mainHere = mainSpotNow();
   if (side === main) {
     swapSpots(sideHere, mainHere);
