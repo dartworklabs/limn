@@ -138,6 +138,21 @@ class MarkdownHistory(AccessBase):
         with mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
             self.assertEqual(self.subjects("nt"), ["after", "가" * 180, *expected])
 
+    def test_a_message_git_does_not_cut_costs_the_texts_and_no_row(self):
+        """git measures a text by its width: one without any, or with bytes that are not UTF-8, comes out whole. When
+        such a message passes all that is read of the history, every commit still has its row and its time, and the
+        texts are left out."""
+        for message in ("\u200b" * 4000, "\udce9" * 12000):
+            self.git("config", "i18n.commitEncoding", "unknown-8bit")  # git keeps the bytes it is given
+            self.md.write_text("%d\n" % len(message), encoding="utf-8")
+            self.commit(message, ".")
+            with self.subTest(length=len(message)), mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+                code, body = self.call("GET", "/api/revisions?doc=nt")
+                self.assertEqual(code, 200, body)
+                listed = self.git("log", "--format=%H %cI", "--", "plan.md").splitlines()
+                self.assertEqual(["%(id)s %(time)s" % row for row in body["revisions"]], listed)
+                self.assertEqual({(row["subject"], row["author"]) for row in body["revisions"]}, {("", "")})
+
     def test_the_source_diff_of_a_markdown_commit_and_no_other_documents_commit(self):
         """The Markdown commit's diff names plan.md and its new lines and nothing of main.tex; each document's commit is
         not read through the other document (404 commit_not_recent)."""

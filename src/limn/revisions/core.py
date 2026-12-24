@@ -729,9 +729,12 @@ class HistoryPage(NamedTuple):
 
 
 # The author's name and the subject are padded with spaces to 300 and 400 columns, and a longer one is cut there by git
-# itself: no commit's message, however long, uses up what is read of all rows. A character takes two columns at most, so
-# the cut lies behind the characters a row keeps (parse_log_row).
+# itself, so that a long message does not use up what is read of all rows. A character takes two columns at most, so the
+# cut lies behind the characters a row keeps (parse_log_row). git does not cut a text whose characters have no width or
+# whose bytes are not UTF-8; _LOG_FORMAT_NO_TEXTS, with the same fields and both texts empty, is for a history that
+# passes the bound for that reason.
 _LOG_FORMAT = "--format=%H%x1f%P%x1f%<(300,trunc)%an%x1f%cI%x1f%cs%x1f%<(400,trunc)%s"
+_LOG_FORMAT_NO_TEXTS = "--format=%H%x1f%P%x1f%x1f%cI%x1f%cs%x1f"
 
 
 def parse_log_row(line: str) -> Json | None:
@@ -757,15 +760,22 @@ def parse_log_row(line: str) -> Json | None:
 def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
     """The count most recent commits of the pathspec paths in repo as history rows (parse_log_row), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
-    None when git fails or prints more than HISTORY_ROWS_MAX bytes. A row is made only of what git printed for one
-    commit: read as bytes and split at NUL, the one byte a commit cannot hold, so no text of a commit starts a row,
-    whatever line ends are in it. The texts are asked for in UTF-8 and a byte that is not is replaced, whatever the
-    repository's own settings of git log. Rows that do not parse are left out."""
-    cmd = ["log", "-%d" % count, "--topo-order", "--no-show-signature", "--encoding=UTF-8", "-z", _LOG_FORMAT]
-    log = _read_git([*cmd, head, "--", *paths], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX)
-    if log is None:
-        return None
-    return [row for row in map(parse_log_row, log.decode("utf-8", "replace").split("\0")) if row is not None]
+    None when git fails. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one
+    byte a commit cannot hold, so no text of a commit starts a row, whatever line ends are in it. The texts are asked
+    for in UTF-8 and a byte that is not is replaced, whatever the repository's own settings of git log. When git prints
+    more than HISTORY_ROWS_MAX bytes, the rows are read again without subject and author: which commits the history has
+    does not depend on what is written in one of them. Rows that do not parse are left out."""
+    cmd = ["log", "-%d" % count, "--topo-order", "--no-show-signature", "--encoding=UTF-8", "-z"]
+    for log_format in (_LOG_FORMAT, _LOG_FORMAT_NO_TEXTS):
+        match git_exec([*cmd, log_format, head, "--", *paths], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX):
+            case (0, data, _):
+                rows = map(parse_log_row, data.decode("utf-8", "replace").split("\0"))
+                return [row for row in rows if row is not None]
+            case StepFailed("size"):
+                continue
+            case _:
+                return None
+    return None
 
 
 def revision_window(
