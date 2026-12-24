@@ -12146,8 +12146,9 @@ function popoverFreeArea() {
 // per item with text the item's index i and where its text starts in the unfolded piece (from), the last character of
 // its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece, and where it
 // stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up being +, size: font
-// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one - or null for text that
-// is skewed, mirrored or of mixed directions. Blank pieces are left out. Pure.
+// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one and an italic made by
+// slanting an upright font as its upright line (SLANT_MAX) - or null for text that is skewed further, mirrored or of
+// mixed directions. Blank pieces are left out. Pure.
 function searchLines(items) {
   const rows = [];
   let row = [];
@@ -12155,25 +12156,19 @@ function searchLines(items) {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
     const runScale = Math.hypot(matrix[0], matrix[1]),
-      upScale = Math.hypot(matrix[2], matrix[3]),
-      ok =
-        runScale > 0 &&
-        upScale > 0 &&
-        matrix[0] * matrix[3] - matrix[1] * matrix[2] > 0 &&
-        Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= 1e-3 * runScale * upScale;
-    // The line's direction and its up.
+      size = searchHeight(matrix),
+      ok = size > 0 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= SLANT_MAX * runScale * size;
+    // The line's direction; its up is a quarter turn from it.
     const runX = ok ? matrix[0] / runScale : 1,
-      runY = ok ? matrix[1] / runScale : 0,
-      upX = ok ? matrix[2] / upScale : 0,
-      upY = ok ? matrix[3] / upScale : 1;
+      runY = ok ? matrix[1] / runScale : 0;
     row.push({
       i: index,
       it: item,
       ok,
       x: matrix[4] * runX + matrix[5] * runY,
       w: Number(item.width) || 0,
-      y: matrix[4] * upX + matrix[5] * upY,
-      size: upScale,
+      y: matrix[5] * runX - matrix[4] * runY,
+      size,
       ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
     });
     if (item.hasEOL) {
@@ -12252,6 +12247,16 @@ function searchLines(items) {
     lines.push(...mine);
   });
   return lines;
+}
+// How far along its line, in heights, the top of a slanted letter may stand from its foot. A font without an italic is
+// slanted by a fifth to a third (Word and LibreOffice do it to every Hangul font); text skewed by more than half is a
+// drawing.
+const SLANT_MAX = 0.5;
+/** The font size of a text item's matrix: its height square to its line, however far its letters are slanted. 0 for a
+ * matrix without a direction, negative for mirrored text. Pure. */
+function searchHeight(matrix) {
+  const runScale = Math.hypot(matrix[0], matrix[1]);
+  return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
 }
 // How a line meets the next one in a page's flow (searchFlow), as the mark put between them. A query crosses a line's
 // end only between two consecutive lines of one wrapped paragraph, as TeX breaks a paragraph into lines; a false hit -
@@ -12545,7 +12550,8 @@ function searchWidth(room, full, min) {
 // viewportHeight viewport whose transform is viewportTransform: along the item's direction by the measured share of its
 // width (measure(text, family) in any unit - the item's own width scales it, as PDF.js's text layer does), across it
 // from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none, or gives an ascent that is not
-// above its descent: LibreOffice may write 0 for both). A turned item gives the bounding box of its turned run. Pure.
+// above its descent: LibreOffice may write 0 for both). A turned item gives the bounding box of its turned run, a slanted
+// one the box its letters would have upright. Pure.
 function searchBox(
   item,
   style,
@@ -12567,7 +12573,9 @@ function searchBox(
     viewportTransform[1] * matrix[4] + viewportTransform[3] * matrix[5] + viewportTransform[5],
   ];
   const run = Math.hypot(transformed[0], transformed[1]) || 1,
-    up = Math.hypot(transformed[2], transformed[3]) || 1,
+    slant = (transformed[0] * transformed[2] + transformed[1] * transformed[3]) / (run * run),
+    upright = [transformed[2] - slant * transformed[0], transformed[3] - slant * transformed[1]],
+    up = Math.hypot(upright[0], upright[1]) || 1,
     itemWidth = item.width * Math.hypot(viewportTransform[0], viewportTransform[1]),
     all = measure(item.str, family) || 1;
   const flat = style.ascent !== undefined && style.descent !== undefined && style.ascent <= style.descent,
@@ -12586,8 +12594,8 @@ function searchBox(
     (itemWidth * measure(item.str.slice(0, end), family)) / all,
   ])
     for (const across of [ascent * up, descent * up]) {
-      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * transformed[2]) / up);
-      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * transformed[3]) / up);
+      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * upright[0]) / up);
+      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * upright[1]) / up);
     }
   const x0 = Math.min(...cornersX),
     y0 = Math.min(...cornersY);
@@ -12617,7 +12625,7 @@ function searchKey(
 // upright (ok), where it starts along the line (x), how wide it is, where it stands across the line (y), its font size
 // and the line's angle in whole degrees.
 // One piece of a line (searchLines): its folded text, the map back to its own text, the items it holds, its last
-// character, whether its line is in one piece, and its geometry (null for text that is skewed or mirrored).
+// character, whether its line is in one piece, and its geometry (null for text skewed past a slant, or mirrored).
 // A page's text as one flow (searchFlow): the flow and, for each line, where it starts, how many characters the trim cuts
 // off its head and its trimmed length.
 // A page of the document as searchRead keeps it once read.
@@ -13798,6 +13806,11 @@ async function readGlyphPage(
 
 // The widest first-line or list indent in em, as searchJoin's.
 const PARAGRAPH_INDENT = 2.5;
+// The widest line pitch that joins two lines, in em, on a page set closer than that; and the widest a page's own usual
+// pitch may be. Word's double spacing is 2.3em in Times and 2.9em in a Hangul font.
+const PITCH_JOIN = 2.25;
+const PITCH_MAX = 3;
+const widestPitches = new WeakMap();
 const passagePages = new WeakMap();
 
 // Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
@@ -13971,7 +13984,7 @@ function textSize(page, { index }) {
   const letters = new Map();
   for (const part of page.lines[index].parts) {
     const item = page.items[part.i],
-      size = Math.hypot(item.transform[2], item.transform[3]);
+      size = searchHeight(item.transform);
     letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
   }
   return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
@@ -13982,13 +13995,33 @@ function sameSize(page, one, other) {
   return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
 }
 
+// The widest line pitch, in em, that still joins two lines of a page: a page whose usual pitch is wider, a double-spaced
+// one, joins at its own. The usual pitch is the median of its consecutive lines', the lower of two.
+function widestPitch(page) {
+  const cached = widestPitches.get(page);
+  if (cached) return cached;
+  const lines = passageLines(page);
+  const pitches = lines.flatMap((line, index) => {
+    const next = lines[index + 1];
+    if (!line || !next) return [];
+    const pitch = (next.centre - line.centre) / Math.max(line.fontSize, next.fontSize);
+    return pitch >= 0.65 && pitch <= PITCH_MAX ? [pitch] : [];
+  });
+  pitches.sort((one, other) => one - other);
+  const widest = Math.max(PITCH_JOIN, (pitches[(pitches.length - 1) >> 1] ?? 0) * 1.1);
+  widestPitches.set(page, widest);
+  return widest;
+}
+
 // PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
 // For a directed drag require comparable type and a single line pitch.
-function onePitch(previous, next) {
+function onePitch(page, previous, next) {
   const pitch = next.centre - previous.centre,
     fontSize = Math.max(previous.fontSize, next.fontSize);
   return (
-    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 && pitch >= fontSize * 0.65 && pitch <= fontSize * 2.25
+    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 &&
+    pitch >= fontSize * 0.65 &&
+    pitch <= fontSize * widestPitch(page)
   );
 }
 
@@ -14001,7 +14034,7 @@ function alignedRows(page, previous, next) {
   if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
   return (
-    onePitch(previous, next) &&
+    onePitch(page, previous, next) &&
     [0, 0.5, 1].some(
       (alignment) =>
         (Math.abs(x + alignment * span - (left + alignment * width)) * page.w) / page.h <=
@@ -14015,7 +14048,9 @@ function alignedRows(page, previous, next) {
 function indentedRows(page, previous, next) {
   const following =
     previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
-  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+  return (
+    following && onePitch(page, previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next)
+  );
 }
 
 function neighbouringRows(page, previous, next) {
