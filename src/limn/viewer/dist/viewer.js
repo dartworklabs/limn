@@ -6119,9 +6119,12 @@ function tailnetSection(view) {
  * could be let in; or, when the owner pressed [화면 관리로 전환] or [접근 관리 끄기], that direction's comparison. An
  * instance still running on --allow draws its members to read and nothing that changes them, since every such press
  * would be refused (409 not_managed): the band's switch is its one action. After a write whose read-back failed, no
- * list is drawn at all: it would be the world before the write. */
+ * list is drawn at all: it would be the world before the write. [다시 시도] reads it again. */
 function screenBody(view) {
-  if (STALE) return html`${errorLine(NOTE)}${errorLine(STALE)}${resultBlock()}`;
+  if (STALE)
+    return html`${errorLine(NOTE)}${errorLine(STALE)}
+      <div><button class="btn-sm btn-secondary" data-act="access-again">${translate('다시 시도')}</button></div>
+      ${resultBlock()}`;
   if (!view.managed && TRANSITION_OPEN && view.transition)
     return transitionColumns(view.transition, view.unmanaged_admits_everyone);
   if (view.managed && OFF_OPEN && view.off_preview) return offColumns(view, view.off_preview);
@@ -6478,6 +6481,9 @@ function accessAction(act, control, press) {
       return true;
     case 'access-close':
       $('#access').close();
+      return true;
+    case 'access-again':
+      void loadAccess();
       return true;
     case 'access-role':
       if (strayPress(press)) return true;

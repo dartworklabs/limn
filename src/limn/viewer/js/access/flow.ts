@@ -326,6 +326,9 @@ function accessAction(act: string | undefined, control: HTMLElement, press: Mous
     case 'access-close':
       $('#access').close();
       return true;
+    case 'access-again':
+      void loadAccess();
+      return true;
     case 'access-role':
       if (strayPress(press)) return true;
       sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));

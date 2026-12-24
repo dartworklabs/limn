@@ -809,6 +809,23 @@ class AccessRefusals(AccessScreenBase):
         self.assertEqual(self.count(page, self.row(EDITOR["login"])), 0)
         self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
 
+    def test_the_lists_that_could_not_be_read_can_be_asked_for_again(self):
+        """With no list to show the screen says why and offers [다시 시도], so nobody has to know that closing and opening
+        the dialog reads again. Pressed while the server is still away it stays, with the focus; then it draws the lists."""
+        page = self.open_screen()
+        self.fail_reads = True
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        again = '#access-body [data-act="access-again"]'
+        page.wait_for_selector(again)
+        with page.expect_event("requestfailed", lambda request: request.url.endswith("/api/access")):
+            page.click(again)
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.dataset.act"), "access-again")
+        self.fail_reads = False
+        page.click(again)
+        page.wait_for_selector("#access-body .acc-sec")
+        self.assertEqual(self.count(page, again + ", #access-body .acc-err"), 0)
+
     def test_a_reopened_dialog_says_why_there_is_no_list_until_it_is_read(self):
         """The lists are off the screen since a read failed. Opened again, the dialog keeps saying so until its own read
         answers, instead of standing empty."""
