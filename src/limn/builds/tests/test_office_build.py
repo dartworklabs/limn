@@ -16,7 +16,7 @@ import pytest
 
 from limn.builds import office_build_service as service, typst_parse
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, Produced
-from limn.builds.office_container_service import NoOfficeTools, OnHost
+from limn.builds.office_container_service import InContainer, NoOfficeTools, OnHost
 from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
 from limn.platform.docx_colours import colour_of
 from limn.runtime.documents import Doc
@@ -73,12 +73,24 @@ MARKED = (
 WORD_FILES = {"document.pdf": b"%PDF-1.7 clean", "clean.xml": MARKED, "marked.xml": MARKED}
 
 
+NO_IMAGE = NoOfficeTools("이미지가 없습니다")
+
+
+def host_failed(why):
+    """The failure of the tools on PATH, on a machine without the image: why, and what may help."""
+    return CompilerFailed("%s\n%s" % (why, service.TRY_IMAGE))
+
+
+class Image(Tools, InContainer):
+    """The tools of the image, which leave the files given to them."""
+
+
 @pytest.fixture
 def draw(tmp_path, monkeypatch):
     """Draw a document with the given tools as one build does; each call is a build of its own in the same home."""
 
-    def run(tools, raw, name="a.hwp", kind="hwp", fonts=None):
-        """The CompilerRun of the document `raw`."""
+    def run(tools, raw, name="a.hwp", kind="hwp", fonts=None, image=NO_IMAGE):
+        """The CompilerRun of the document `raw`, on a machine with these tools and this image."""
         number = len(list(tmp_path.glob("build*")))
         out = tmp_path / ("build%d" % number)
         copy = out / "src" / name
@@ -90,6 +102,7 @@ def draw(tmp_path, monkeypatch):
         home = tmp_path / "home"
         home.mkdir(exist_ok=True)
         monkeypatch.setattr(service, "find_tools", lambda asked: tools if asked == kind else None)
+        monkeypatch.setattr(service, "image_tools", lambda: image)
         return service.draw_office(kind, name, home, out, out / "src", 60)
 
     return run
@@ -136,7 +149,7 @@ def test_a_word_document_whose_copies_print_its_lines_at_other_places_is_not_pub
     made = draw(Tools({**WORD_FILES, "clean.xml": marked, "marked.xml": marked}), raw, "a.docx", "word").made
     assert len(marks(made)) == 6
     made = draw(Tools({**WORD_FILES, "clean.xml": moved, "marked.xml": marked}), raw, "a.docx", "word").made
-    assert made == CompilerFailed(service.MISFIT % (6, 6))
+    assert made == host_failed(service.MISFIT % (6, 6))
 
 
 def test_fonts_beside_the_document_go_along_and_count_as_read(draw):
@@ -181,7 +194,7 @@ def test_only_the_last_builds_pages_are_kept(draw, tmp_path):
     [
         ((None, "…", True), CompilerLate()),
         ((124, "…", False), CompilerLate()),  # the script's own limit
-        ((1, "rhwp: 오류", False), CompilerFailed("exit 1")),
+        ((1, "rhwp: 오류", False), host_failed("exit 1")),
     ],
 )
 def test_a_run_that_fails_or_takes_too_long_says_so_and_keeps_its_output(draw, answer, made):
@@ -201,21 +214,47 @@ def test_a_file_the_tools_did_not_leave_fails_the_build(draw, missing):
 def test_a_pdf_that_is_none_fails_the_build(draw):
     """An error page of a tool is not published as the document."""
     made = draw(Tools(hwp_files(layout((0, "하나")), pdf=b"error")), hwp(["하나"])).made
-    assert made == CompilerFailed("no PDF, or one that is too large")
+    assert made == host_failed("no PDF, or one that is too large")
 
 
 def test_pages_and_layouts_that_do_not_agree_fail_the_build(draw):
     """The layouts are matched with the pages by order alone, so a missing one would shift all after it."""
     files = hwp_files(layout((0, "하나")), layout((0, "하나")))
     del files["tree/0000.json"]
-    assert draw(Tools(files), hwp(["하나"])).made == CompilerFailed("rhwp gave 2 pages and 1 layouts")
+    assert draw(Tools(files), hwp(["하나"])).made == host_failed("rhwp gave 2 pages and 1 layouts")
 
 
 def test_a_document_whose_lines_mostly_have_no_paragraph_is_not_published(draw):
     """Pins on a document the two programs read differently would land wrong: the build says why instead."""
     lines = [(0, "다른 글 %d" % n) for n in range(6)]
     made = draw(Tools(hwp_files(layout((0, "하나"), *lines))), hwp(["하나"])).made
+    assert made == host_failed(service.MISFIT % (7, 6))
+    made = draw(Image(hwp_files(layout((0, "하나"), *lines))), hwp(["하나"])).made
     assert made == CompilerFailed(service.MISFIT % (7, 6))
+
+
+def test_what_the_machines_own_tools_cannot_draw_is_drawn_with_the_image(draw, tmp_path):
+    """An older LibreOffice lays some documents out so that their lines are not found, and Limn's image does not. Its
+    drawing takes the first one's place, in the time that is left, and nothing of the first is taken along."""
+    lines = [(0, "다른 글 %d" % n) for n in range(6)]
+    misfit = {**hwp_files(layout((0, "하나"), *lines)), "tree/0001.json": b"{}"}
+    for first in (Tools(misfit), Tools(hwp_files(layout(*lines))), Tools({}, (1, "실패", False)), Tools({})):
+        image = Image(hwp_files(layout((0, "하나")), pdf=b"%PDF-1.7 image"), (0, "이미지로 그렸다", False))
+        ran = draw(first, hwp(["하나"]), image=image)
+        assert marks(ran.made) == [("a.hwp", 1, 1)]
+        assert ran.log == "이미지로 그렸다"
+        assert sorted(tmp_path.glob("build*/document.pdf"))[-1].read_bytes() == b"%PDF-1.7 image"
+        assert [len(first.runs), len(image.runs)] == [1, 1]
+        assert 0 < image.runs[0][2] <= 70
+        assert {name for name in image.seen[0] if not name.startswith("have/")} == {"document.hwp"}
+
+
+def test_the_image_is_not_asked_when_the_first_drawing_is_good_or_late(draw):
+    """A document that is drawn needs no second drawing, and one that took all the time has none left for it."""
+    image = Image(hwp_files(layout((0, "하나"))))
+    assert isinstance(draw(Tools(hwp_files(layout((0, "하나")))), hwp(["하나"]), image=image).made, Produced)
+    assert draw(Tools({}, (None, "", True)), hwp(["하나"]), image=image).made == CompilerLate()
+    assert image.runs == []
 
 
 @pytest.mark.parametrize(

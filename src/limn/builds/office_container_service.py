@@ -129,7 +129,16 @@ OfficeTools: TypeAlias = OnHost | InContainer | NoOfficeTools
 
 def find_tools(kind: OfficeKind) -> OfficeTools:
     """The tools for one document as the machine is now. Docker is asked only when PATH lacks one of them."""
-    found = host_has(kind)
+    return _tools(host_has(kind))
+
+
+def image_tools() -> OfficeTools:
+    """The tools of Limn's image, for a document that those on PATH could not draw."""
+    return _tools(False)
+
+
+def _tools(found: bool) -> OfficeTools:
+    """What choose_office_tools says for a machine on whose PATH the tools are, or are not, `found`."""
     docker = None if found else docker_here()
     image = image_name()
     image_id = docker.image_id(image) if docker is not None else None

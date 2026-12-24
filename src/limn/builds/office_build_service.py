@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shutil
+import time
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
@@ -11,11 +12,13 @@ from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, 
 from limn.builds.office_container_service import (
     FOLDER,
     SCRIPT,
+    SETUP,
     InContainer,
     NoOfficeTools,
     OfficeKind,
     OnHost,
     find_tools,
+    image_tools,
 )
 from limn.builds.office_parse import MapResult, coloured_pieces, encode_map, map_hwp, map_word, page_sections
 from limn.builds.typst_parse import MAP_LIMIT
@@ -30,20 +33,50 @@ PAGES_LIMIT = 20_000
 FONTS = "fonts"  # the folder beside the document whose fonts are used first
 KEPT_PAGES = "drawn"  # in the document's state folder: the PDF of each page of the last build, under its digest
 MISFIT = "본문에서 문단을 찾지 못한 글줄이 너무 많습니다(%d줄 중 %d줄). 이 문서는 아직 지원하지 않습니다."
+TRY_IMAGE = "Docker를 켜고 터미널에서 `%s`을 한 번 실행하면 Limn의 이미지로 다시 그려 봅니다." % SETUP
 
 
 def draw_office(kind: OfficeKind, name: str, home: Path, out: Path, root: Path, seconds: int) -> CompilerRun:
     """Draw the document `name` of the snapshot in root with the tools the machine has now, and map its paragraphs
     (limn.builds.engine.MapCompiler): document.pdf is left in out. home is the document's state folder, which keeps the
-    drawn pages for the next time."""
+    drawn pages for the next time. What the tools on PATH cannot draw, or draw so that its paragraphs are not found, is
+    drawn again with Limn's image when it is there, within the same time limit: LibreOffice's versions differ."""
+    until = time.monotonic() + seconds
     try:
-        match find_tools(kind):
-            case NoOfficeTools(advice=advice):
-                return CompilerRun("", CompilerFailed(advice))
-            case (OnHost() | InContainer()) as tools:
-                return _Drawing(kind, name, home, tools, out, root / name, seconds).run()
+        raw = (root / name).read_bytes()
+        paragraphs = read_paragraphs(name, raw)
+        tools = find_tools(kind)
     except (OSError, ValueError, RecursionError) as error:  # ValueError: Unreadable among others
         return CompilerRun("", CompilerFailed(str(error)))
+
+    def draw(chosen: OnHost | InContainer, limit: int) -> CompilerRun:
+        """Draw the document with one set of tools."""
+        try:
+            return _Drawing(kind, name, home, chosen, out, root / name, raw, paragraphs, limit).run()
+        except (OSError, ValueError, RecursionError) as error:
+            return CompilerRun("", CompilerFailed(str(error)))
+
+    match tools:
+        case NoOfficeTools(advice=advice):
+            return CompilerRun("", CompilerFailed(advice))
+        case InContainer():
+            return draw(tools, seconds)
+        case OnHost():
+            drawn = draw(tools, seconds)
+    match drawn.made:
+        case Produced() | CompilerLate():
+            return drawn
+        case CompilerFailed(why=why):
+            image, left = image_tools(), int(until - time.monotonic())
+    match image:
+        case InContainer() if left > 0:
+            shutil.rmtree(out / "work", ignore_errors=True)
+            (out / "document.pdf").unlink(missing_ok=True)
+            return draw(image, left)
+        case InContainer():
+            return drawn
+        case OnHost() | NoOfficeTools():
+            return CompilerRun(drawn.log, CompilerFailed("%s\n%s" % (why, TRY_IMAGE)))
 
 
 def page_order(name: str) -> tuple[int, str]:
@@ -68,22 +101,26 @@ class _Drawing:
         tools: OnHost | InContainer,
         out: Path,
         copy: Path,
+        raw: bytes,
+        paragraphs: Sequence[Paragraph],
         seconds: int,
     ) -> None:
-        """Draw the file `copy`, whose name in the document is `name`; see draw_office for the rest."""
+        """Draw the file `copy`, which holds `raw` and `paragraphs` and whose name in the document is `name`; see
+        draw_office for the rest."""
         self._kind: OfficeKind = kind
         self._name: str = name
         self._home: Path = home
         self._tools: OnHost | InContainer = tools
         self._out: Path = out
         self._copy: Path = copy
+        self._raw: bytes = raw
+        self._paragraphs: Sequence[Paragraph] = paragraphs
         self._work: Path = out / "work"
         self._seconds: int = seconds
 
     def run(self) -> CompilerRun:
         """Draw it: the log, and what is published."""
-        raw = self._copy.read_bytes()
-        paragraphs = read_paragraphs(self._name, raw)
+        paragraphs = self._paragraphs
         texts = [paragraph.text for paragraph in paragraphs]
         self._work.mkdir()
         reads = frozenset({self._name})
@@ -96,7 +133,7 @@ class _Drawing:
             self._take_pages()
         else:
             shutil.copyfile(self._copy, self._work / "clean.docx")
-            (self._work / "marked.docx").write_bytes(marked_copy(raw))
+            (self._work / "marked.docx").write_bytes(marked_copy(self._raw))
         status, log, late = self._tools.run(
             SCRIPT, [self._kind, FOLDER, str(self._seconds)], self._work, self._seconds + 10
         )
