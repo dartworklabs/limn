@@ -6,7 +6,7 @@ import { refitFilteredSheet } from '../documents/flow-switch.ts';
 import { drawPos } from '../documents/view-tabs.ts';
 import { $, SCROLL_KEYS, eventElement, findAll } from '../platform/dom.ts';
 import { LAYOUT_BAND } from '../app/rules-tables.ts';
-import { isMarkdownDoc, docInfo } from '../documents/state.ts';
+import { isMarkdownDoc, noPdfYet, docInfo } from '../documents/state.ts';
 import { readingSpot } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
@@ -75,6 +75,17 @@ function outlineForget() {
 // Whether OUTLINE_ENTRIES were read for the build on screen.
 function outlineOnScreen() {
   return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
+}
+// Ends the note that the PDF's outline is being read (written as a document comes on screen, documents/flow-switch.ts
+// showDoc) when nothing will read it: there is no PDF yet, or it could not be opened or drawn. An outline that was read,
+// or the one an earlier build left standing, stays.
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
 }
 // The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
 // after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
@@ -880,6 +891,7 @@ export {
   markOutline,
   outlineForget,
   outlineOnScreen,
+  outlineUnread,
   pickOutline,
   renderOutline,
   setOutlineBuild,

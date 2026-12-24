@@ -4,7 +4,7 @@
 // knows the paragraph again, and the markup is in the way of that. readableHead shows the words instead: escaped
 // characters as themselves, ties and spacing commands as spaces, a reference as its label key (`fig:arch`, an
 // equation's `(eq:loss)`), a citation as its keys in brackets (`[smith2020]`), a command around words as those words,
-// a link as its words, and a command that prints nothing the reader would recognise the paragraph by (\label, \begin,
+// a link or coloured words as the words, and a command that prints nothing the reader would recognise the paragraph by (\label, \begin,
 // \includegraphics, a command with no argument) dropped. The head is cut at a character count, so its end may cut a
 // command short: what is left of one is dropped, and the words of a group left open are kept. Pairs are LaTeX
 // documents only (docs/handbook/operations.md --pair), so the head is always LaTeX.
@@ -18,6 +18,7 @@ const CITATION_COMMAND = /^(?:[Cc]ite\w*|[Pp]arencite|[Tt]extcite|[Aa]utocite|[F
 // paragraph is known by.
 const DROPPED_COMMANDS = new Set([
   'label',
+  'color',
   'begin',
   'end',
   'includegraphics',
@@ -28,8 +29,9 @@ const DROPPED_COMMANDS = new Set([
   'bibliography',
   'bibliographystyle',
 ]);
-// Commands whose first argument is dropped and whose words after it are kept: a link's address before its words.
-const ADDRESS_COMMANDS = new Set(['href']);
+// Commands whose first argument is dropped and whose words after it are kept: a link's address or a colour's name
+// before its words.
+const SECOND_KEPT_COMMANDS = new Set(['href', 'textcolor', 'colorbox']);
 // Commands outside the tables above that take optional arguments ([...]) before their braced one: sectioning, a
 // caption, an item's label, a footnote's mark. No other command takes any, so a bracket after one is the paragraph's
 // own (`$x \in [0,1)$`, `\noindent [a, b] is`).
@@ -193,7 +195,7 @@ function headWords(text: string): string {
       args = headArguments(
         text,
         after,
-        reference || DROPPED_COMMANDS.has(bare) || ADDRESS_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
+        reference || DROPPED_COMMANDS.has(bare) || SECOND_KEPT_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
       );
     if (!args) break; // cut short inside an optional argument: nothing of the command is shown
     if (reference) {
@@ -228,12 +230,12 @@ function headWords(text: string): string {
       index = tail;
       continue;
     }
-    if (ADDRESS_COMMANDS.has(bare)) {
+    if (SECOND_KEPT_COMMANDS.has(bare)) {
       if (args.group < 0) {
         index = args.end;
         continue;
       }
-      // The address goes; the words' group after it starts where it opens, past any white space between the two.
+      // The first argument goes; the words' group after it starts where it opens, past any white space between the two.
       const end = headGroupEnd(text, args.group, '{', '}');
       if (end < 0) break;
       const words = headSkipSpace(text, end);

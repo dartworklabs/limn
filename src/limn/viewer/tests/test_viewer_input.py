@@ -796,6 +796,59 @@ class DesktopPanelCollapse(ViewerBase):
                 self.assertFalse(page.evaluate("SIDE_OPEN"))
                 self.assertEqual(page.evaluate(PROBE)["prefs"]["side"], 400)
 
+    def test_the_page_is_fitted_again_when_the_wide_panel_opens_and_folds(self):
+        """A page fitted beside a folded panel fits beside the open one too, whichever control opened it, and nothing
+        scrolls sideways; folded again it takes its width back, and the reader stays on the same spot throughout. A
+        zoom the reader chose is left as it is."""
+        fit = (
+            "()=>{const l=document.querySelector('#left'),s=readingSpot(); return {over:l.scrollWidth-l.clientWidth,"
+            "page:Math.round(document.querySelector('#p1').getBoundingClientRect().width),at:s.page+s.frac};}"
+        )
+        for how in ("button", "handle", "key"):
+            with self.subTest(how=how):
+                page = self.view(LAP, prefs={"sideClosed": True})
+                page.evaluate("()=>{const l=document.querySelector('#left'); l.scrollTop=l.scrollHeight*0.4;}")
+                settle(page)
+                seen = [page.evaluate(fit)]
+                for open_ in (True, False):
+                    if how == "button":
+                        page.click("#nav-side")
+                    elif how == "key":
+                        page.keyboard.press("Control+\\")
+                    else:
+                        box = page.locator("#grip").bounding_box()
+                        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + 40)
+                    page.wait_for_function("o=>SIDE_OPEN===o&&!SIDE_SLIDE", arg=open_)
+                    settle(page)
+                    seen.append(page.evaluate(fit))
+                self.assertEqual([state["over"] for state in seen], [0, 0, 0])
+                self.assertLess(seen[1]["page"], seen[0]["page"])
+                self.assertEqual(seen[2]["page"], seen[0]["page"])
+                for state in seen[1:]:
+                    self.assertAlmostEqual(state["at"], seen[0]["at"], delta=0.12)
+        page = self.view(LAP, prefs={"sideClosed": True, "w": 700})
+        page.click("#nav-side")
+        page.wait_for_function("SIDE_OPEN&&!SIDE_SLIDE")
+        settle(page)
+        self.assertEqual(page.evaluate(fit)["page"], 700)
+
+    def test_a_held_key_turns_the_panel_once(self):
+        """Ctrl+\\ held down, or Enter on the handle, is one press: the keyboard's repeats do not open and fold the
+        panel in turn."""
+        for key, handle in (("Control+\\", None), ("Enter", "#grip")):
+            with self.subTest(key=key):
+                page = self.view(LAP)
+                self.assertTrue(page.evaluate("SIDE_OPEN"))
+                if handle:
+                    page.focus(handle)
+                held = key.split("+")
+                for part in [*held, held[-1], held[-1], held[-1]]:  # a key that is down already repeats
+                    page.keyboard.down(part)
+                for part in reversed(held):
+                    page.keyboard.up(part)
+                settle(page)
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+
     def test_drag_below_half_the_minimum_collapses_and_the_rail_reopens_to_the_saved_width(self):
         """The three zones while dragging, the collapsed wide layout, and a single click on the rail."""
         for dev in (DESK, LAP):
@@ -5510,6 +5563,42 @@ class BarAndSheets(ViewerBase):
         self.assertEqual(page.evaluate("document.querySelector('#status .st-bar i').style.width"), "33%")
         gated.release_all()
         page.wait_for_function("SHOWN_BUILD.cur===null&&document.querySelector('#status').hidden", timeout=20000)
+
+    def test_the_bar_follows_the_build_while_a_message_stands_first(self):
+        """An error message is the line's first item, and one item more waits behind it before, during and after the build:
+        the bar comes with the build, fills with the pages drawn, and goes when the build ends. On the desktop, where
+        the build itself is no item of the line, a message that came during the build keeps no bar after it."""
+        for device in (BAR_PHONES[0], {"viewport": {"width": 1440, "height": 900}}):
+            with self.subTest(width=device["viewport"]["width"]):
+                self.fake_build = None
+                page = self.view(device, init=NO_PNG_CHIP)
+                page.evaluate("lineNote('핀을 저장하지 못했습니다', 'err'), $('#meta-stale').hidden = false")
+                settle(page)
+                self.assertIsNone(page.evaluate(STATUS_LINE)["bar"])
+                self.fake_build = {"state": "running", "phase": "latex", "elapsed_s": 20, "seq": 0}
+                page.evaluate("pollBuild()")
+                page.wait_for_function("SHOWN_BUILD.cur !== null")
+                self.assertEqual(page.evaluate(STATUS_LINE)["bar"], {"role": "progressbar", "now": None})
+                self.fake_build = dict(self.fake_build, phase="render", progress={"done": 12, "total": 25})
+                page.wait_for_function("SHOWN_BUILD.cur.phase === 'render'")
+                self.assertEqual(page.evaluate(STATUS_LINE)["bar"], {"role": "progressbar", "now": "48"})
+                self.fake_build = None
+                page.wait_for_function("SHOWN_BUILD.cur === null")
+                page.evaluate("$('#meta-stale').hidden = false")
+                settle(page)
+                self.assertIsNone(page.evaluate(STATUS_LINE)["bar"])
+
+    def test_the_kept_pins_turn_to_a_warning_when_one_of_them_needs_a_look(self):
+        """Two pins wait to be sent, and one of them is then held back: the line's mark changes with its words."""
+        page = self.view(BAR_PHONES[0], init=NO_PNG_CHIP)
+        page.evaluate("""() => {window.__held = 0;
+          setOfflineQueue({...offlineQueue(), queued: () => 2, held: () => window.__held}); drawStatus();}""")
+        mark = "document.querySelector('#status .st-ic svg').classList.contains('ic-triangle-alert')"
+        self.assertEqual(page.evaluate(STATUS_LINE)["text"], "오프라인 핀 2개 · 연결되면 반영합니다")
+        self.assertFalse(page.evaluate(mark))
+        page.evaluate("window.__held = 1; drawStatus();")
+        self.assertEqual(page.evaluate(STATUS_LINE)["text"], "오프라인 핀 2개 · 1개는 확인이 필요합니다")
+        self.assertTrue(page.evaluate(mark))
 
     def test_without_a_progress_field_the_render_keeps_the_seconds_and_a_bar_that_does_not_know_its_end(self):
         """An older server's build answer has no progress field: its page render reads as before this field - the phase

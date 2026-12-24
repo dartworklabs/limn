@@ -3,7 +3,7 @@
 // ←/→ (↑/↓ when the panes stand one under the other) by a step, Home/End to the bounds, and back to half on a double
 // press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
 // nothing on it picks or pins.
-import { $, namesButtons, releaseLost } from '../platform/dom.ts';
+import { $, namesButtons, releaseLost, withModifier } from '../platform/dom.ts';
 import { endPress, hideTip } from '../platform/tooltip.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT } from './state.ts';
@@ -92,6 +92,7 @@ function listenToSplitGrip() {
   });
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
+    if (withModifier(event)) return;
     const row = SPLIT.orient === SPLIT_ORIENT.ROW,
       less = row ? 'ArrowRight' : 'ArrowDown',
       more = row ? 'ArrowLeft' : 'ArrowUp',

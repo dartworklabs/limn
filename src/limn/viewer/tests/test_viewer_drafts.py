@@ -174,10 +174,15 @@ class DraftsOfTwoDocuments(TwoDocuments):
 class WritingWhileADocumentOpens(TwoDocuments):
     """The document on screen stays in use until the next one's answer comes; what is written in it meanwhile is kept."""
 
-    def leave(self, page):
-        """Switch to the reply and hold its answer; returns the held requests."""
+    def hold(self, page):
+        """Hold every answer about the reply from now on; returns the held requests."""
         held = []
         page.route("**/api/meta?doc=rr*", lambda route: held.append(route))
+        return held
+
+    def leave(self, page):
+        """Switch to the reply and hold its answer; returns the held requests."""
+        held = self.hold(page)
         page.evaluate("() => {window.switched = switchDoc('rr');}")
         page.wait_for_function("switchPending('rr')")
         return held
@@ -240,6 +245,36 @@ class WritingWhileADocumentOpens(TwoDocuments):
                 self.go(page, "ms")
                 self.assertEqual(page.evaluate(SCREEN)[:2], ["", False])
                 self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                page.context.close()
+
+    def test_choosing_the_document_on_screen_ends_the_wait(self):
+        """A person who chooses another document and, as it does not come, the one on screen again - by its number, or on
+        a phone in the navigation sheet - stays there: the note comes back at once, and the late answer neither changes
+        the document nor the address."""
+        for name, device in (("desktop", DESK), ("phone", PHONE)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                self.write(page, "두고 가려던 메모")
+
+                def choose(doc, page=page, phone=name == "phone"):
+                    """Choose doc by its number, or on a phone by its row in the navigation sheet."""
+                    if phone:
+                        page.evaluate("openNavigationSheet()")
+                        page.click("#ns-docs-list [data-act=doc][data-doc=%s]" % doc)
+                    else:
+                        page.locator("#left").focus()
+                        page.keyboard.press("Alt+%d" % (1 + page.evaluate("DOCS.map(d => d.key)").index(doc)))
+
+                held = self.hold(page)
+                choose("rr")
+                page.wait_for_function("switchPending('rr')")
+                choose("ms")
+                self.assertEqual(page.evaluate(SCREEN)[:2], ["두고 가려던 메모", True])
+                with page.expect_response("**/api/meta?doc=rr*"):
+                    self.arrive(page, held)
+                settle(page)
+                self.assertEqual(page.evaluate("[DOC, hashDoc(), META.doc]"), ["ms", "ms", "ms"])
+                self.assertEqual(page.evaluate(SCREEN)[:2], ["두고 가려던 메모", True])
                 page.context.close()
 
     def test_the_note_left_with_the_switch_keeps_its_selection(self):

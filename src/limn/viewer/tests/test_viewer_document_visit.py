@@ -4,7 +4,8 @@
 ``NewestBuildStays`` runs the viewer in Chromium while a build of the open document finishes: an answer made before the
 build and delivered after it, and one that never comes or is cut off, must not leave the pages of the build before - or
 none - on screen
-(docs/handbook/viewer.md §여러 문서 전환, docs/handbook/build-sync.md §끝난 빌드 세기).
+(docs/handbook/viewer.md §여러 문서 전환, docs/handbook/build-sync.md §끝난 빌드 세기). ``NeverBuilt`` opens a document
+that has no build at all and reads what the screen says of its PDF, ``LostPdf`` one whose PDF does not come.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_document_visit.py
 """
@@ -21,6 +22,8 @@ from helpers_browser import BrowserBase, settle, until
 from helpers_figure import BUILD1, BUILD2, viewer_build
 
 DOCUMENT_SEAMS = "documents/state-seams.ts"
+# What the outline panel says in place of a list.
+OUTLINE_SAYS = "document.querySelector('#outline-items').textContent"
 
 
 class DocumentVisitActions(unittest.TestCase):
@@ -430,3 +433,78 @@ class OtherDocumentsFailures(BuiltDocuments):
         self.to(page, "sup")
         settle(page)
         self.assertEqual(self.failures(page), [])
+
+
+class NeverBuilt(BuiltDocuments):
+    """A third LaTeX document (new) whose first and only build failed: it has no page, and no PDF of an earlier build."""
+
+    def setUp(self):
+        """Add new to the two documents: no build on screen, one finished build counted, failed."""
+        super().setUp()
+        (self.main.parent / "new.tex").write_text(self.main.read_text(encoding="utf-8"), encoding="utf-8")
+        docs = startup_documents.make_docs(
+            ["ms=본문:main.tex", "sup=부록:sup.tex", "new=새 글:new.tex"], self.main.parent, ps.APP.C.paths
+        )
+        assert isinstance(docs, list), docs
+        ps.APP.set_docs(docs)
+        self.count(docs[0], 4)
+        self.count(docs[1], 4)
+        self.count(docs[2], 1, "fail")
+
+    def opened(self, lang="ko", **device):
+        """The viewer gone from ms to new, with new's build state read and drawn."""
+        page = self.open(0, lang=lang, **device)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.to(page, "new")
+        until(page, "SHOWN_BUILD.error!==null&&BUILD.inflight===null")
+        settle(page)
+        self.assertEqual(page.evaluate("[META.pages.length,document.querySelectorAll('#doc .pg').length]"), [0, 0])
+        return page
+
+    def test_a_failed_first_build_says_that_there_is_no_pdf_yet(self):
+        """The error panel's title and the phone's status line name an earlier PDF only where one is on screen: with no
+        build before the failed one they say that there is none, in both languages."""
+        phone = {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True}
+        for lang, title, line in (
+            ("ko", "빌드 실패 — 아직 PDF가 없습니다", "빌드 실패 · 아직 PDF가 없습니다"),
+            ("en", "Build failed — there is no PDF yet", "Build failed · no PDF yet"),
+        ):
+            with self.subTest(lang=lang):
+                self.assertEqual(
+                    self.opened(lang).evaluate("document.querySelector('#build-err b').textContent"), title
+                )
+                self.assertIn(line, self.opened(lang, **phone).evaluate("document.querySelector('#status').innerText"))
+
+    def test_a_document_without_a_pdf_asks_for_none_and_says_so_in_its_outline(self):
+        """No request goes out for new's PDF, so nothing says that its pages are shown as images, and the outline says
+        that there is no PDF instead of being read for ever. Back on ms, which has pages, its PDF is asked for again."""
+        asked = []
+        page = self.open(0)
+        page.on("request", lambda request: "/pdf?" in request.url and asked.append(request.url.split("doc=")[-1]))
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.to(page, "new")
+        settle(page)
+        self.assertEqual(page.evaluate(OUTLINE_SAYS), "아직 PDF가 없습니다.")
+        self.assertEqual((asked, page.evaluate("document.querySelector('#vec-chip').hidden")), ([], True))
+        self.to(page, "sup")
+        settle(page)
+        self.assertEqual(asked, ["sup"])
+
+
+class LostPdf(BuiltDocuments):
+    """The pages of a document are on screen, but its PDF cannot be had from the server."""
+
+    def test_an_outline_that_will_not_be_read_says_so(self):
+        """The server fails to send sup's PDF, or PDF.js itself: the outline, which said it was being read, says that it
+        could not be, both on the first document and after a switch."""
+        for lost in ("**/pdf?*", "**/vendor/pdfjs/pdf.min.mjs*"):
+            with self.subTest(lost=lost):
+                page = self.open(0)
+                page.route(lost, lambda route: route.fulfill(status=500, body="no"))
+                page.reload()
+                page.wait_for_function("typeof META!=='undefined'&&META&&DOC==='ms'")
+                settle(page)
+                self.assertEqual(page.evaluate(OUTLINE_SAYS), "이 PDF의 목차를 읽지 못했습니다.")
+                self.to(page, "sup")
+                settle(page)
+                self.assertEqual(page.evaluate(OUTLINE_SAYS), "이 PDF의 목차를 읽지 못했습니다.")

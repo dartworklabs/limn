@@ -48,7 +48,7 @@ HEAD_TABLES = (
     "EQUATION_REFERENCE",
     "CITATION_COMMAND",
     "DROPPED_COMMANDS",
-    "ADDRESS_COMMANDS",
+    "SECOND_KEPT_COMMANDS",
     "OPTION_COMMANDS",
     "PRINTED_COMMANDS",
     "ESCAPED_SYMBOLS",
@@ -377,6 +377,10 @@ READABLE_HEADS = [
     ("A\\\\[2pt][0,1) is half-open", "A [0,1) is half-open"),
     ("\\begin{itemize} \\item First \\includegraphics[width=3cm]{a.pdf}", "First"),
     ("see \\href{https://example.com/a}{the site}", "see the site"),
+    # The words of a colour stay and its name goes, as an argument or as a declaration, with its model.
+    ("the \\textcolor{red}{revised words} and \\textcolor[rgb]{1,0,0}{more} here", "the revised words and more here"),
+    ("{\\color{blue}New text} on \\colorbox {yellow} {marked words}", "New text on marked words"),
+    ("\\textcolor{red}{cut sho", "cut sho"),
     # White space between a command and its arguments is skipped, as TeX does (the head joins lines with spaces); the
     # space after a command with no argument stays.
     ("by \\citep [see] {a,b} next", "by [a, b] next"),
