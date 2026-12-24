@@ -11,36 +11,52 @@ import { setOutlineSelected, markOutline } from '../pdf/view-outline.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 
 let HEADING_JUMP: { el: HTMLElement; doc: string | null } | null = null;
-// The elements that carry lines, in document order (line spans and blocks). As they stand in the column (standing) their
-// tops never decrease in that order - a block precedes what it holds and stands no lower - so the one at a height is
-// found by halving (lineElementAt), never by measuring them all.
+// The elements that carry lines, in document order (line spans and blocks). Where a reader sees them (shownTop) their tops
+// never decrease in that order - a block precedes what it holds and stands no lower - so the one at a height is found by
+// halving (lineElementAt), never by measuring them all.
 function lineElements() {
   const column = $('#md');
   return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
 }
-// The element whose place in the column a line element has: for a line of a code block that scrolls inside itself that
-// block, else the element. The lines such a block does not show measure as if they ran on below it, over what follows.
-function standing(element: HTMLElement) {
+// The code block that a line element stands in when that block scrolls inside itself, else null.
+function scrollingBlock(element: HTMLElement) {
   const pre = element.dataset.line ? findClosest(element, 'pre', HTMLElement) : null;
-  if (!pre || pre.scrollHeight <= pre.clientHeight) return element;
-  return findClosest(pre, '[data-lo]', HTMLElement) || element;
+  return pre && pre.scrollHeight > pre.clientHeight ? pre : null;
 }
-// The last of elements whose top is at or above y (viewport px), or null before the first. A line of a code block that
-// scrolls inside itself gives the block (standing). O(log n) measures.
+// The element whose place in the column a line element has, for a place to come back to: for a line of a code block that
+// scrolls inside itself that block, which a new drawing shows from its first line again, else the element.
+function standing(element: HTMLElement) {
+  const pre = scrollingBlock(element);
+  return (pre && findClosest(pre, '[data-lo]', HTMLElement)) || element;
+}
+// Where a line element's top is seen (viewport px): a line that a scrolling code block does not show measures as if the
+// lines ran on over what stands around it, and counts at the edge of the block behind which it is.
+function shownTop(element: HTMLElement) {
+  const top = element.getBoundingClientRect().top,
+    box = scrollingBlock(element)?.getBoundingClientRect();
+  return box ? Math.min(Math.max(top, box.top), box.bottom) : top;
+}
+// The last of elements whose top is seen at or above y (viewport px), or null before the first. O(log n) measures.
 function lineElementAt(elements: HTMLElement[], y: number) {
   let low = 0,
     high = elements.length - 1,
     at = -1;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (standing(elements[middle]).getBoundingClientRect().top <= y) {
+    if (shownTop(elements[middle]) <= y) {
       at = middle;
       low = middle + 1;
     } else high = middle - 1;
   }
-  return at < 0 ? null : standing(elements[at]);
+  return at < 0 ? null : elements[at];
 }
-// The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
+// The element to come back to when y (viewport px) is at the document area's top: the one there (lineElementAt), for a
+// line of a scrolling code block that block (standing).
+function placeElementAt(elements: HTMLElement[], y: number) {
+  const element = lineElementAt(elements, y);
+  return element && standing(element);
+}
+// The reading spot: the line span or block at the pane's top (placeElementAt), its first line and the px of it above
 // that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,
 // nothing can be measured: the line of the spot kept for the way back. null: there is none.
 function readingAnchor(): ReadingPlace | null {
@@ -48,7 +64,7 @@ function readingAnchor(): ReadingPlace | null {
   if (!$('#md')) return null;
   const elements = lineElements(),
     top = pane.getBoundingClientRect().top,
-    element = pane.scrollTop > 0 ? lineElementAt(elements, top) : null;
+    element = pane.scrollTop > 0 ? placeElementAt(elements, top) : null;
   if (!elements.length || !isColumnShown()) {
     const spot = MARKDOWN_VIEW.spot;
     return spot && spot.doc === DOC ? { line: spot.line, off: 0, key: spot.key, lines: spot.lines } : null;
@@ -86,7 +102,7 @@ function restoreReadingAnchor(anchor: ReadingPlace | null) {
 // the spot is read while the width stands - on each scroll's frame and after each draw (readSpot) - and put back once
 // the width has moved (keepReadingSpot): from relayout, and from the column's ResizeObserver, which runs after the
 // layout and before the paint. A scroll the reflow itself makes (an offset cut back to the new height) reads only after
-// the spot is back. Reads the spot now: the line element at the document area's top (lineElementAt) and how far down it
+// the spot is back. Reads the spot now: the line element at the document area's top (placeElementAt) and how far down it
 // the top is (frac, 0-1, and past: the px below the element's end when the top falls in the room after it - the rest of
 // a line's leading, a block's margin, which no reflow changes; el null at the very top), the column's width and the
 // pane's scroll offset (top), and whether the chosen lines (.md-sel) are on screen. A read at a width that is not the
@@ -108,7 +124,7 @@ function readSpot(force?: boolean) {
   if (!isColumnLaidOut(width)) return;
   if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
   const top = pane.getBoundingClientRect().top,
-    element = pane.scrollTop > 0 ? lineElementAt(lineElements(), top) : null,
+    element = pane.scrollTop > 0 ? placeElementAt(lineElements(), top) : null,
     rect = element && element.getBoundingClientRect(),
     into = rect ? top - rect.top : 0;
   setReadingSpot({
