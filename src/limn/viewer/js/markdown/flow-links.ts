@@ -17,18 +17,21 @@ let PENDING_HEADING: { doc: string; id: string; seq: number } | null = null;
 // started still waits for that document (a double click, switchPending), it adds no second entry and starts no second
 // switch: it only names the heading to go to.
 function goToDocLink(link: HTMLElement) {
-  const docKey = String(link.dataset.doc || ''),
-    id = String(link.dataset.anchor || ''),
-    entry = docInfo(docKey);
+  const docKey = String(link.dataset.doc || '');
+  if (docInfo(docKey) && !BACK && docKey !== DOC && !switchPending(docKey))
+    window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
+  openLinked(docKey, String(link.dataset.anchor || ''));
+}
+// Shows the linked document at its heading. [다시 시도] of an opening that failed comes back here: the link's history
+// entry is there already.
+function openLinked(docKey: string, id: string) {
+  const entry = docInfo(docKey);
   if (!entry) return;
   if (docKey === DOC) {
     if (id) goToSlug(id);
     return;
   }
-  if (!switchPending(docKey)) {
-    if (!BACK) window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
-    void switchDoc(docKey);
-  }
+  if (!switchPending(docKey)) void switchDoc(docKey, { retry: () => openLinked(docKey, id) });
   PENDING_HEADING = rendersInBrowser(entry.kind)
     ? { doc: docKey, id: showsSourceLines(entry.kind) ? '' : id, seq: SWITCHSEQ }
     : null;

@@ -487,12 +487,20 @@ function restoreView(view: KeptView | undefined) {
 // went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
 // draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw and the
 // destination's draft, while this switch is still the newest: the place asked for (a pin's [보기], the translation
-// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box.
+// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box. retry is what [다시 시도]
+// does: the same switch with its arrival, unless the caller goes on after the switch itself - it then gives its whole
+// press, or the retry would open the document and forget what it was opened for.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc: string | undefined,
-  { keepMode = false, arrive }: { keepMode?: boolean; arrive?: () => void } = {},
+  {
+    keepMode = false,
+    arrive,
+    retry = () => {
+      void switchDoc(doc, { keepMode, arrive });
+    },
+  }: { keepMode?: boolean; arrive?: () => void; retry?: () => void } = {},
 ): Promise<boolean> {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
@@ -521,9 +529,7 @@ async function switchDoc(
           query: withDocQuery('', doc),
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
-          retry: () => {
-            switchDoc(doc, { keepMode });
-          },
+          retry,
         })
       ).data;
     } catch (error) {
@@ -654,7 +660,7 @@ function viaDoc(id: number, then: (id: number) => void) {
   const pin = OPEN_ALL.find((x) => x.id === id);
   if (!pin || pdoc(pin) === DOC || !docInfo(pdoc(pin))) return false;
   const doc = pdoc(pin),
-    opening = switchDoc(doc),
+    opening = switchDoc(doc, { retry: () => then(id) }),
     visit = SWITCHSEQ;
   opening.then(() => {
     if (DOC === doc && visit === SWITCHSEQ) then(id);

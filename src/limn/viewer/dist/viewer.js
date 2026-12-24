@@ -11613,12 +11613,20 @@ function restoreView(view) {
 // went, so the late answer neither opens its document nor puts its hash on that entry, and the document left keeps its
 // draft. While it waits, SWITCH_TO names it (switchPending). arrive, when given, runs right after the first draw and the
 // destination's draft, while this switch is still the newest: the place asked for (a pin's [보기], the translation
-// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box.
+// pair's place, documents/flow-pair.ts) is where the reader ends up, not the kept draft's box. retry is what [다시 시도]
+// does: the same switch with its arrival, unless the caller goes on after the switch itself - it then gives its whole
+// press, or the retry would open the document and forget what it was opened for.
 /** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
  * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc,
-  { keepMode = false, arrive } = {},
+  {
+    keepMode = false,
+    arrive,
+    retry = () => {
+      void switchDoc(doc, { keepMode, arrive });
+    },
+  } = {},
 ) {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
@@ -11647,9 +11655,7 @@ async function switchDoc(
           query: withDocQuery('', doc),
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
-          retry: () => {
-            switchDoc(doc, { keepMode });
-          },
+          retry,
         })
       ).data;
     } catch (error) {
@@ -11780,7 +11786,7 @@ function viaDoc(id, then) {
   const pin = OPEN_ALL.find((x) => x.id === id);
   if (!pin || pdoc(pin) === DOC || !docInfo(pdoc(pin))) return false;
   const doc = pdoc(pin),
-    opening = switchDoc(doc),
+    opening = switchDoc(doc, { retry: () => then(id) }),
     visit = SWITCHSEQ;
   opening.then(() => {
     if (DOC === doc && visit === SWITCHSEQ) then(id);
@@ -26449,7 +26455,7 @@ async function showChange(id) {
     back = DOC,
     fromManuscript = !document.body.classList.contains('revision-open');
   if (docKey !== DOC && docInfo(docKey)) {
-    const opening = switchDoc(docKey),
+    const opening = switchDoc(docKey, { retry: () => void showChange(id) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== docKey || visit !== SWITCHSEQ) return;
@@ -26739,6 +26745,7 @@ async function switchDocByTab(doc) {
     touches = PAIR_TOUCHES,
     switching = switchDoc(ask.arriving, {
       keepMode: true,
+      retry: () => void switchDocByTab(doc),
       arrive: () => {
         asked = { ...visitNow(), touches };
         if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
@@ -36954,7 +36961,7 @@ function jumpPin(id) {
     }
     if (reviewed) {
       const docKey = pdoc(reviewed),
-        opening = switchDoc(docKey),
+        opening = switchDoc(docKey, { retry: () => jumpPin(id) }),
         visit = SWITCHSEQ;
       opening.then(() => {
         if (DOC === docKey && visit === SWITCHSEQ) jumpPin(id);
@@ -37920,7 +37927,7 @@ function takeLinkHash() {
 async function openPinFromLink(doc, pin, restore) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
-    const opening = switchDoc(doc),
+    const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== doc || visit !== SWITCHSEQ) return;
@@ -41298,18 +41305,21 @@ let PENDING_HEADING = null;
 // started still waits for that document (a double click, switchPending), it adds no second entry and starts no second
 // switch: it only names the heading to go to.
 function goToDocLink(link) {
-  const docKey = String(link.dataset.doc || ''),
-    id = String(link.dataset.anchor || ''),
-    entry = docInfo(docKey);
+  const docKey = String(link.dataset.doc || '');
+  if (docInfo(docKey) && !BACK && docKey !== DOC && !switchPending(docKey))
+    window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
+  openLinked(docKey, String(link.dataset.anchor || ''));
+}
+// Shows the linked document at its heading. [다시 시도] of an opening that failed comes back here: the link's history
+// entry is there already.
+function openLinked(docKey, id) {
+  const entry = docInfo(docKey);
   if (!entry) return;
   if (docKey === DOC) {
     if (id) goToSlug(id);
     return;
   }
-  if (!switchPending(docKey)) {
-    if (!BACK) window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
-    void switchDoc(docKey);
-  }
+  if (!switchPending(docKey)) void switchDoc(docKey, { retry: () => openLinked(docKey, id) });
   PENDING_HEADING = rendersInBrowser(entry.kind)
     ? { doc: docKey, id: showsSourceLines(entry.kind) ? '' : id, seq: SWITCHSEQ }
     : null;
@@ -45352,7 +45362,12 @@ async function offUiRedo(rec, button) {
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
     if (!docInfo(docName)) return;
-    await switchDoc(docName);
+    await switchDoc(docName, {
+      retry: () => {
+        const still = offUiRec(rec.id); // it may have been sent since
+        if (still) void offUiRedo(still, button);
+      },
+    });
     if ((DOC || DEFAULT_DOC) !== docName) return;
   }
   const note = $('#note'),
@@ -50774,7 +50789,7 @@ async function startRepick() {
   if (!EDITOR.current) return;
   if (EDITOR.current.doc && EDITOR.current.doc !== DOC) {
     const editing = EDITOR.current,
-      opening = switchDoc(editing.doc),
+      opening = switchDoc(editing.doc, { retry: () => void startRepick() }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== editing.doc || EDITOR.current !== editing || visit !== SWITCHSEQ) return;

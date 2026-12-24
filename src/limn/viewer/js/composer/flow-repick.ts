@@ -107,7 +107,7 @@ async function startRepick() {
   if (!EDITOR.current) return;
   if (EDITOR.current.doc && EDITOR.current.doc !== DOC) {
     const editing = EDITOR.current,
-      opening = switchDoc(editing.doc),
+      opening = switchDoc(editing.doc, { retry: () => void startRepick() }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== editing.doc || EDITOR.current !== editing || visit !== SWITCHSEQ) return;
