@@ -647,6 +647,16 @@ STUB_UV_RC=1 "$PV" update --ref v9.9.8 --no-restart > /dev/null 2> "$T/upd.err"
 chk "a failed install stops with an error" "[[ \$? -ne 0 ]] || grep -q . '$T/upd.err'"
 chk "update never touches state dirs" "[[ \$(cat '$T/data/paper-a/pins.jsonl' 2>/dev/null || echo keep) == keep ]]"
 
+rm -f "$LIMN_USER_UNIT_DIR/limn@.service"
+# systemd does not read the unit again: a restart would go on with the old one, and the next update writes no unit.
+mkdir -p "$T/noreload"
+printf '#!/bin/sh\ncase " $* " in *" daemon-reload "*) echo "Failed to reload daemon: Connection timed out" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$T/bin/systemctl" > "$T/noreload/systemctl"
+chmod +x "$T/noreload/systemctl"
+out=$(PATH="$T/noreload:$PATH" "$PV" update --ref v9.9.9 --no-restart 2>&1)
+chk "update says what to run when systemd does not take in the new unit" \
+    "grep -q 'warning: .*systemctl --user daemon-reload' <<< \"\$out\""
+
 echo "── 6b. update: the exit status says whether the instances came back ──"
 # Three instances that were running before the update. run_upd runs `update --ref v9.9.9` with KEY=value stub settings and the
 # curl stub first on PATH: STUB_ACTIVE (units that were active), STUB_RESTART_FAIL, STUB_DIES_ON_RESTART, STUB_HTTP_<port>

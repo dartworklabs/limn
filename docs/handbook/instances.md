@@ -309,7 +309,7 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 ## 유닛 템플릿
 
-유닛 파일은 패키지 안 템플릿 [`src/limn/administration/systemd/limn@.service`](../../src/limn/administration/systemd/limn@.service)를 채워 만든다. `limn add`, `limn start`, `limn update`가 `~/.config/systemd/user/limn@.service`(`LIMN_USER_UNIT_DIR`)에 쓴다. 심링크가 아니라 사본이다. uv가 도구를 다시 설치하면 패키지 경로가 바뀔 수 있기 때문이다.
+유닛 파일은 패키지 안 템플릿 [`src/limn/administration/systemd/limn@.service`](../../src/limn/administration/systemd/limn@.service)를 채워 만든다. `limn add`, `limn start`, `limn update`가 `~/.config/systemd/user/limn@.service`(`LIMN_USER_UNIT_DIR`)에 쓴다. 심링크가 아니라 사본이다. uv가 도구를 다시 설치하면 패키지 경로가 바뀔 수 있기 때문이다. 파일을 쓴 뒤 systemd가 새 유닛을 읽지 못하면(`daemon-reload` 실패) 직접 돌릴 `systemctl --user daemon-reload`를 경고로 알린다. 파일이 이미 맞으면 다음 명령은 다시 읽게 하지 않기 때문이다.
 
 채우는 자리는 셋이다.
 

@@ -897,7 +897,11 @@ ensure_unit() {
     fi
     save_conf "$dst" "$want" || die "could not write the unit: $dst"
     say "installed unit template: $dst"
-    sysu daemon-reload
+    # Said, because no later command does it again: the file is right by then.
+    sysu daemon-reload || {
+        warn "systemd has not read the new unit, so servers start with the old one until you run: systemctl --user daemon-reload"
+        return 1
+    }
 }
 
 ensure_conf_link() { # if only the repo source exists, link it into home
