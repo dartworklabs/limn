@@ -39,6 +39,7 @@ from limn.pins.location.mapping import (
     strip_comment,
 )
 from limn.pins.model import LineSpan, OpenPin, Pin
+from limn.pins.suggestion import suggestion_of
 from limn.pins.thread import rev_after
 from limn.platform.values import is_finite_num
 
@@ -1146,6 +1147,47 @@ def no_weights(_quote: str) -> TokenWeights:
     return ()
 
 
+def _applied(
+    text: str, lines: Sequence[str], nlines: Sequence[str], span: LineSpan, prev: Previous | None
+) -> tuple[int, int] | None:
+    """Where the suggested text of a pin at span stands in lines (nlines norm()-ed) once the edit was made as it was
+    suggested, as a 1-based range; None when it does not say.
+
+    The author wrote these lines to stand in the place of the pin's, so where they stand whole is the pin's place
+    however few words they share with the lines they replaced. They must stand at one place of lines, as they are or
+    wrapped anew (_reflowed), and be no text the file held before. With the lines the pin was last matched on (prev),
+    that is read off them, and the place must be the pin's: between the lines the diff paired above and below the
+    range. Without them, the text must say enough to name a place (REFLOW_MIN_WORDS). An empty text deletes the
+    lines and leaves nothing to follow."""
+    block = [norm(line) for line in text.split("\n")]
+    if not any(block):
+        return None
+    if prev is None and len(_words(text)) < REFLOW_MIN_WORDS:
+        return None
+    place = _standing(block, nlines) or _reflowed(block, nlines)
+    if place is None or place == "ambiguous" or prev is None:
+        return None if place == "ambiguous" else place
+    if _standing(block, [norm(line) for line in prev.lines]) is not None:
+        return None
+    pairs = prev.diff.pairs
+    past_above = any(pair is not None and pair >= place[0] - 1 for pair in pairs[: span.lo - 1])
+    past_below = any(pair is not None and pair < place[1] for pair in pairs[span.hi :])
+    return None if past_above or past_below else place
+
+
+def _standing(block: Sequence[str], nlines: Sequence[str]) -> tuple[int, int] | Literal["ambiguous"] | None:
+    """The 1-based range of nlines where the block (norm()-ed lines) stands whole, line by line; None when nowhere,
+    "ambiguous" when at several places or when telling would take over SETTLE_CELLS comparisons."""
+    size = len(block)
+    starts = [start for start in range(len(nlines) - size + 1) if nlines[start] == block[0]]
+    if len(starts) * size > SETTLE_CELLS:
+        return "ambiguous"
+    places = [start for start in starts if all(nlines[start + i] == line for i, line in enumerate(block))]
+    if len(places) > 1:
+        return "ambiguous"
+    return (places[0] + 1, places[0] + size) if places else None
+
+
 def resync(
     pin: OpenPin,
     span: LineSpan,
@@ -1167,6 +1209,8 @@ def resync(
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
     - When the file is not newer than synced_at the pin is left alone - unless path is another file than the stored
       one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo.
+    - Otherwise a pin whose own suggested edit now stands in the file as it was suggested is where that text is
+      (_applied), and its anchor is taken from there.
     - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them, diffed
       against lines (Previous) - is followed (follow_by_diff) if the pin is not lost, the record is not moved and its
       anchor stands in prev at lo..hi; the anchor is then taken again from the lines it follows to. Without such a
@@ -1191,8 +1235,15 @@ def resync(
         return None
     out = dict(pin.record)
     stale = bool(pin.core.stale)
-    if prev is not None and not moved and not stale and anchor_stands(anchor, span.lo, span.hi, prev.lines):
-        carried = follow_by_diff(prev.lines, lines, span.lo, span.hi, prev.diff, nlines=nlines)
+    copy = prev if not moved and not stale and prev is not None else None
+    if copy is not None and not anchor_stands(anchor, span.lo, span.hi, copy.lines):
+        copy = None
+    suggested = suggestion_of(pin.record.get("suggest"))
+    applied = None if suggested is None else _applied(suggested.text, lines, nlines, span, copy)
+    if applied is not None:
+        found = Found(applied[0], applied[1], True)
+    elif copy is not None:
+        carried = follow_by_diff(copy.lines, lines, span.lo, span.hi, copy.diff, nlines=nlines)
         found = None if carried is None else Found(carried[0], carried[1], True)
     else:
         quote = _text(pin.record.get("quote"))

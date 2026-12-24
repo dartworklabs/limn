@@ -37,6 +37,7 @@ PURE_IMPORTS = {
     "limn.pins.location.mapping",
     "limn.pins.thread",
     "limn.pins.model",
+    "limn.pins.suggestion",
     "limn.platform.values",
 }
 
@@ -1390,6 +1391,86 @@ class ResyncPaths(unittest.TestCase):
         self.assertEqual((new["lo"], new["hi"]), (2, 4))
         self.assertEqual(new["anchor"]["head_off"], 1)
         self.assertEqual(new["anchor"]["tail"], "Beta sentence of the pin, reworded slightly.")
+
+
+# A document of one line a paragraph, and an edit of its third line that keeps none of the line's words.
+PARAGRAPHS = [
+    "The opening paragraph names the building and its site.",
+    "",
+    "Savings were quite big overall.",
+    "",
+    "The closing paragraph thanks the operators.",
+]
+REWRITTEN = "Annual electricity use fell by eighteen percent against the metered baseline."
+
+
+class SuggestionApplied(unittest.TestCase):
+    """resync of a pin whose own suggested edit was put in as it stands: its text is where the pin's lines are."""
+
+    def after(self, now, text=REWRITTEN, prev=PARAGRAPHS, **extra):
+        """(lo, hi, sync) of the pin on the third line of PARAGRAPHS that suggests text, once the file reads now."""
+        record = {"id": 1, "file": "/ms/main.tex", "lo": 3, "hi": 3, "anchor": anchor_of(PARAGRAPHS, 3, 3)}
+        record.update(synced_at=100.0, rev=2, suggest={"base": PARAGRAPHS[2], "text": text}, **extra)
+        new = resync_record(record, now, [norm(line) for line in now], 200.0, "/ms/main.tex", prev)
+        return new["lo"], new["hi"], new["sync"]
+
+    def test_a_suggestion_put_in_as_it_stands_keeps_its_pin(self):
+        """The line is replaced by the suggested one, which shares no word with it, below a line that came in the
+        same save; the pin goes with it whether or not a copy of the version before is held."""
+        now = ["A new title", ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(now), (5, 5, "moved +2"))
+        self.assertEqual(self.after(now, prev=None), (5, 5, "moved +2"))
+
+    def test_a_suggestion_of_several_lines_is_taken_whole(self):
+        """The suggested edit parts the paragraph in two with a blank line between: the pin takes all three lines."""
+        lines = [REWRITTEN, "", "Peak demand did not change."]
+        now = PARAGRAPHS[:2] + lines + PARAGRAPHS[3:]
+        self.assertEqual(self.after(now, "\n".join(lines)), (3, 5, "moved +0"))
+
+    def test_a_suggestion_wrapped_anew_keeps_its_pin(self):
+        """The suggested line is put in broken over two lines, as an editor that fills paragraphs leaves it."""
+        first, second = REWRITTEN[:30], REWRITTEN[31:]
+        now = PARAGRAPHS[:2] + [first, second] + PARAGRAPHS[3:]
+        self.assertEqual(" ".join([first, second]), REWRITTEN)
+        self.assertEqual(self.after(now)[:2], (3, 4))
+
+    def test_another_edit_than_the_suggested_one_is_judged_as_before(self):
+        """The line is replaced by other words than the suggested ones: nothing says they are the pin's."""
+        now = PARAGRAPHS[:2] + ["Nobody measured anything during that winter."] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(now), (3, 3, "lost"))
+
+    def test_text_that_stands_twice_or_stood_before_does_not_take_the_pin(self):
+        """The suggested line stands at two places now, or stood elsewhere before the edit deleted the pinned one."""
+        twice = [REWRITTEN, ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(twice)[2], "lost")
+        before = PARAGRAPHS + ["", REWRITTEN]
+        self.assertEqual(self.after(before[:2] + before[4:], prev=before)[2], "lost")
+
+    def test_text_put_in_past_another_paragraph_does_not_take_the_pin(self):
+        """The suggested line was written behind the closing paragraph and the pinned one is gone: the text is not
+        where the pin's lines were."""
+        now = PARAGRAPHS[:2] + PARAGRAPHS[4:] + ["", REWRITTEN]
+        self.assertEqual(self.after(now)[2], "lost")
+
+    def test_a_suggestion_to_delete_leaves_nothing_to_follow(self):
+        """An empty suggestion deletes the lines: once they are gone the pin is lost, not on a blank line."""
+        self.assertEqual(self.after(PARAGRAPHS[:2] + PARAGRAPHS[3:], "")[2], "lost")
+
+    def test_looking_for_a_long_suggestion_is_bounded(self):
+        """A suggestion of thousands of equal lines in a file of as many is not compared line by line at each of
+        them: the pin is judged as if it had none, and at once."""
+        filler = ["x"] * 60_000
+        started = time.perf_counter()
+        now = PARAGRAPHS[:2] + PARAGRAPHS[3:] + filler
+        new = self.after(now, "x\n" * 7_000 + "y", prev=PARAGRAPHS + filler)
+        self.assertEqual(new[2], "lost")
+        self.assertLess(time.perf_counter() - started, 5)
+
+    def test_a_short_text_is_not_looked_for_without_a_copy(self):
+        """Without the version before, a suggested line of one word names no place: it may have stood there."""
+        now = PARAGRAPHS[:2] + ["}"] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(now, "}", prev=None)[2], "lost")
+        self.assertEqual(self.after(now, "}"), (3, 3, "ok"))
 
 
 class SelectionRelation(unittest.TestCase):
