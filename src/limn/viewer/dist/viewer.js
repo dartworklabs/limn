@@ -23864,12 +23864,14 @@ async function buildApart(
 
 // A file's part of a source diff: its path and its patch text.
 
-/** Read the new-side line ranges of patch hunks, including the anchor of a deletion. */
-function hunkRanges(text) {
+/** Read the line ranges of patch hunks on one side, the new one unless told: a hunk without a line there gives its
+ * anchor, the line it stands after. */
+function hunkRanges(text, side = 'new') {
   const out = [];
-  for (const match of String(text || '').matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
-    const start = +match[1],
-      count = match[2] === undefined ? 1 : +match[2];
+  for (const match of String(text || '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const [from, size] = side === 'old' ? [match[1], match[2]] : [match[3], match[4]],
+      start = +from,
+      count = size === undefined ? 1 : +size;
     out.push([start, start + Math.max(count, 1) - 1]);
   }
   return out;
@@ -23943,6 +23945,11 @@ function isDrawnFromMarkdown() {
 // One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
 // added (ins, b only), changed in place (mod), or moved (from where it was, to where it is now); a and b index the old
 // and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
+// The lines of its side's source a drawn block came from; 0 when the block does not say.
+function sourceLines(block) {
+  const lo = +(block.dataset.lo || block.dataset.rLo || 0);
+  return { lo, hi: +(block.dataset.hi || block.dataset.rHi || lo) };
+}
 // Whether element is a block another unit stands for: a list, a nested paragraph or code, a quote, a table - a tight
 // list item's own text leaves these out.
 function isNestedBlock(element) {
@@ -24018,8 +24025,6 @@ function compareUnits(root) {
         .filter((image) => isOwnPart(unit, image))
         .map((image) => (image.getAttribute('alt') || '').replace(/\s+/g, ' ').trim())
         .join('\u0001');
-    const firstLine = +(unit.dataset.lo || unit.dataset.rLo || 0),
-      lastLine = +(unit.dataset.hi || unit.dataset.rHi || firstLine);
     out.push({
       el: unit,
       tag,
@@ -24031,8 +24036,7 @@ function compareUnits(root) {
       box,
       grp: groupBoxes,
       alts,
-      lo: firstLine,
-      hi: lastLine,
+      ...sourceLines(unit),
     });
   }
   return out;
@@ -25257,7 +25261,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
   fitWideFormulas(view);
   prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
-  const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
+  const at = ringPinBlocks(pinTarget, scope, newUnits, answer, view);
   sayCompareStatus(answer, counts, missingOld || missingNew);
   if (!RENDERED_COMPARE.stops.length && !missingOld && !missingNew)
     frame.insertBefore(
@@ -25345,17 +25349,20 @@ function restateCompareStatus() {
   if (RENDERED_COMPARE.said && RENDERED_COMPARE.key === revisionKey())
     sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c, RENDERED_COMPARE.said.incomplete);
 }
-// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks on the new side - those whose lines meet
-// the pin's own changes (the server's hunks of the pin, scope) or else its lines - ringed in the review colour, the
-// changed ones first. The compare is the whole commit's (ADR-0031 D6: it has no pin-only side), so when the pin owns
-// part of it the line says so and points at [소스 diff], which shows the pin's hunks alone. Returns the change group to
-// open at (-1: none), and leaves on the pin the line the guide says (pinTarget.mdcMsg).
-/** @param side the new side GET /api/revision-source gave */
+// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks - those of the new side whose lines meet the
+// pin's own changes (the server's hunks of the pin, scope) or else its lines, and those the changes took out, which
+// only the old side has - ringed in the review colour, the changed ones first. The compare is the whole commit's
+// (ADR-0031 D6: it has no pin-only side), so when the pin owns part of it the line says so and points at [소스 diff],
+// which shows the pin's hunks alone. Returns the change group to open at (-1: none), and leaves on the pin the line the
+// guide says (pinTarget.mdcMsg).
+/** @param sides what GET /api/revision-source gave
+ * @param column the two sides laid in one (layColumn) */
 function ringPinBlocks(
   pinTarget,
   scope,
   newUnits,
-  side,
+  sides,
+  column,
 ) {
   const target = REVISION_VIEW.target;
   if (target && !pinTarget)
@@ -25365,23 +25372,26 @@ function ringPinBlocks(
   // now. A hunk counts git's lines (LF only); the blocks count the screen's (the side's lines): gitToScreenRange turns
   // one into the other
   const firstLine = pinTarget.lo || 0,
-    map = side && side.git_line_starts,
-    lineCount = side && side.lines ? side.lines.length : 0,
-    hunks = (diff) => hunkRanges(diff).map((range) => gitToScreenRange(map, lineCount, range));
+    hunks = (diff, which) => {
+      const side = sides[which];
+      return hunkRanges(diff, which).map((range) =>
+        gitToScreenRange(side && side.git_line_starts, side && side.lines ? side.lines.length : 0, range),
+      );
+    },
+    within = (block, ranges) =>
+      !!block.lo && ranges.some(([first, last]) => block.hi >= first && block.lo <= last);
   const part = !!scope && scope.mode === SCOPE_MODE.PIN,
-    ranges = part
-      ? hunks(scope.diff)
-      : scope && scope.hunks !== undefined && scope.hunks > 0
-        ? hunks(scope.whole)
-        : [[firstLine, pinTarget.hi || firstLine]];
-  const meets = newUnits.filter(
-    (unit) => unit.lo && ranges.some(([first, last]) => unit.hi >= first && unit.lo <= last) && unit.el.isConnected,
-  );
-  const changed = meets.filter((unit) => unit.el.dataset.mdc);
+    diff = part ? scope.diff : scope && scope.hunks !== undefined && scope.hunks > 0 ? scope.whole : null,
+    ranges = diff === null ? [[firstLine, pinTarget.hi || firstLine]] : hunks(diff, 'new'),
+    takenOut = diff === null ? [] : hunks(diff, 'old');
+  const meets = newUnits.filter((unit) => within(unit, ranges) && unit.el.isConnected).map((unit) => unit.el),
+    changed = meets
+      .filter((block) => block.dataset.mdc)
+      .concat(findAll(column, '[data-mdc="del"]', HTMLElement).filter((block) => within(sourceLines(block), takenOut)));
   const shown = changed.length ? changed : meets;
-  shown.forEach((unit) => {
-    unit.el.classList.add('mdc-pin');
-    unit.el.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
+  shown.forEach((block) => {
+    block.classList.add('mdc-pin');
+    block.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
   });
   pinTarget.mdcMsg =
     (changed.length
@@ -25396,10 +25406,7 @@ function ringPinBlocks(
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 청색 테두리로 표시했습니다')
         : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
-  const first = shown[0];
-  if (!first) return -1;
-  const index = RENDERED_COMPARE.stops.findIndex((group) => group.includes(first.el));
-  return index;
+  return RENDERED_COMPARE.stops.findIndex((group) => group.some((block) => shown.includes(block)));
 }
 
 /** The file names in the text of a Git patch, read back from how Git writes them. */

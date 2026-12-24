@@ -373,6 +373,19 @@ class PinBlocks(CompareBase):
         until(page, "REVISION_VIEW.format===DIFF_FORMAT.SOURCE", 5)
         self.assertNotIn("그린 비교는", page.evaluate("document.getElementById('revision-pin').textContent"))
 
+    def test_a_pin_whose_change_took_a_paragraph_out_leads_to_that_paragraph(self):
+        """The new version has no block at the pin's change: the one struck through is it. The commit also rewrites the
+        last line, so the pin owns a part of it. The guide counts the paragraph and the navigator stands at it."""
+        gone = next(ln for ln in TERMS.splitlines() if ln.startswith("**"))
+        text = self.md.read_text(encoding="utf-8")
+        self.md.write_text(text.replace(gone + "\n\n", "").replace("줄어든다", "작아진다"), encoding="utf-8")
+        commit = self.commit("terms out")
+        heading = self.md.read_text(encoding="utf-8").splitlines().index("## 부록: 용어") + 1
+        page = self.pin_rendered(self.pin_on(heading, heading + 1, commit))
+        self.assertEqual(self.ringed_rows(page), [["del", gone.replace("**", "")]])
+        until(page, "RENDERED_COMPARE.at===0", 5)
+        self.assertIn("핀 #1 자리의 바뀐 블록 1곳", page.evaluate("document.getElementById('revision-pin').textContent"))
+
 
 class Layout(CompareBase):
     """One column on every band, never wider than the screen."""
