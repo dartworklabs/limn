@@ -50515,8 +50515,9 @@ function cancelEdit() {
 // suggest_base_changed nothing was saved: the card keeps its draft, shows the lines' current text against it and the
 // banner offers [지금 원문으로 맞추기]. On 409 for a closed pin (error===done), the card retains its note against the
 // latest stored range and a warning banner says only the note can still be changed; on any other 409 (a rival edit) the
-// card adopts the stored pin's rev, range, scope, file and element, and a banner says so. A saved edit is silent (the
-// card shows it; read out only). Always reloads the pins. A viewer role and a save already under way send nothing.
+// card adopts the stored pin's rev, range, scope, file and element, and a banner says so. A note the rival edit changed
+// is kept beside the card's (theirs) and never written over unasked. A saved edit is silent (the card shows it; read out
+// only). Always reloads the pins. A viewer role and a save already under way send nothing.
 /**
  * Submit one edit revision, including hint-only changes; later input keeps the card open against the successful
  * response's baseline.
@@ -50582,6 +50583,22 @@ async function saveEdit() {
         editSuggestRefused(card, data);
         return;
       }
+      const pin = data.pin,
+        theirs = String(pin.note || ''),
+        rival = theirs !== card.orig.note;
+      if (editorOwns(card)) {
+        if (rival || card.theirs != null) card.theirs = theirs;
+        if (rival) card.overwrite = false;
+      }
+      // What a next save compares the card's note with: the stored note, or, when this save had no new one, the note the
+      // card was opened with - else that untouched note would go out as an edit, over theirs.
+      const noted =
+        body.note === undefined
+          ? { note: card.orig.note, mentions: card.orig.mentions }
+          : {
+              note: theirs,
+              mentions: (pin.mentions || []).filter((login) => theirs.includes('@' + peopleName(login))),
+            };
       if (isRefusal(data) && data.error === PIN_STATE.DONE) {
         bannerNote(
           NOTICE_HOST.LIST,
@@ -50589,7 +50606,6 @@ async function saveEdit() {
           NOTICE_KIND.WARN,
         );
         if (editorOwns(card)) {
-          const pin = data.pin;
           card.base_rev = pin.rev;
           card.lo = pin.lo;
           card.hi = pin.hi;
@@ -50600,10 +50616,7 @@ async function saveEdit() {
             lo: pin.lo,
             hi: pin.hi,
             scope: pin.scope || null,
-            note: pin.note || '',
-            mentions: (pin.mentions || []).filter((login) =>
-              (pin.note || '').includes('@' + peopleName(login)),
-            ),
+            ...noted,
             kind_req: isQuestion(pin) ? REQUEST_KIND.QUESTION : REQUEST_KIND.FIX,
             assignee: assigneeOf(pin),
           };
@@ -50612,14 +50625,7 @@ async function saveEdit() {
         await loadPins();
         return;
       }
-      const pin = data.pin,
-        theirs = String(pin.note || ''),
-        changed = theirs !== card.orig.note && body.note !== undefined;
-      if (changed && editorOwns(card)) {
-        card.theirs = theirs;
-        card.overwrite = false;
-      }
-      if (changed) editTheirs(card);
+      if (rival && body.note !== undefined) editTheirs(card);
       else
         bannerNote(
           NOTICE_HOST.LIST,
@@ -50641,8 +50647,7 @@ async function saveEdit() {
           lo: pin.lo,
           hi: pin.hi,
           scope: pin.scope || null,
-          note: pin.note || '',
-          mentions: (pin.mentions || []).filter((login) => (pin.note || '').includes('@' + peopleName(login))),
+          ...noted,
           kind_req: card.orig.kind_req,
           assignee: assigneeOf(pin),
         };
@@ -50652,7 +50657,7 @@ async function saveEdit() {
       return;
     }
     if (editorOwns(card)) {
-      card.theirs = null;
+      if (body.note !== undefined) card.theirs = null; // else a rival note is still unseen
       card.overwrite = false;
       if (editFields(card) === fields) setEditorCurrent(null);
       else {
