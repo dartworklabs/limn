@@ -1019,14 +1019,20 @@ class Compile(Compiling):
         self.assertFalse((build.cur_pages(self.D) / "main.fls").exists())
 
     def exact_copy(self, after_copy=lambda: None, before_copy=lambda: None):
-        """Patch the build's copy step to run before_copy right before the real copy and after_copy right after it. A
-        context manager."""
+        """Patch the build's copy step to run before_copy right before the real copy and after_copy right after it. The
+        copy keeps every mtime whole, also where the machine's rsync cuts them to seconds (macOS). A context manager."""
         real = build_engine.copy_manuscript
 
         def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
             """The real copy between the two calls."""
             before_copy()
             real(src, dest, state, keep)
+            for copied in dest.rglob("*"):
+                name = copied.relative_to(dest)
+                original = src / name
+                if original.is_file() and not copied.is_symlink() and name.as_posix() not in keep:
+                    exact = original.stat().st_mtime_ns
+                    os.utime(copied, ns=(exact, exact))
             after_copy()
 
         return mock.patch.object(build_engine, "copy_manuscript", copy)

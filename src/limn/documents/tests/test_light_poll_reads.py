@@ -518,6 +518,10 @@ class WatchedPoll(Fixture):
         time for the staleness, that read would see the watch's newer value - here the edit lands right before any
         second read of the summary."""
         baseline = self.ms.main.stat().st_mtime
+        for path in self.src.rglob(
+            "*"
+        ):  # no file is newer than the build, not even by the moment it took to write them
+            os.utime(path, (baseline, baseline))
         history(self.ms, B1, baseline)
         self.watch(100)
         looks = []

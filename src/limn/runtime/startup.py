@@ -366,15 +366,15 @@ def drop_unfinished_writes(state: Path, folders: Sequence[Path]) -> None:
     The caller holds the state folder (.serve.lock) and has started no thread, so the only other writers are
     `limn member` and `limn token`. They write under the people and tokens locks: what was listed before both locks
     are held and is still there after is nobody's. Nothing to remove takes no lock. Says on stderr how many it
-    removed; what cannot be listed, locked or removed is a warning there, never a refused start, and keeps nothing else
-    from being removed."""
+    removed; what cannot be listed, locked or removed is a warning there that names it, never a refused start, and keeps
+    nothing else from being removed."""
     left: list[Path] = []
-    failed: list[OSError] = []
+    failed: list[tuple[Path, OSError]] = []  # the error of a folder's removal may name only the entry inside it
     for folder in dict.fromkeys(folders):
         try:
             left += unfinished_writes(folder)
         except OSError as error:
-            failed.append(error)
+            failed.append((folder, error))
     removed = 0
     if left:
         try:
@@ -389,13 +389,13 @@ def drop_unfinished_writes(state: Path, folders: Sequence[Path]) -> None:
                     except FileNotFoundError:
                         pass  # the command that wrote it has put it in place
                     except OSError as error:
-                        failed.append(error)
+                        failed.append((path, error))
         except OSError as error:
-            failed.append(error)
+            failed.append((state, error))
     if removed:
         print("state: removed %d unfinished write(s) of a killed run from %s" % (removed, state), file=sys.stderr)
-    for error in failed:
-        print("warning: could not remove what a killed run left in %s: %s" % (state, error), file=sys.stderr)
+    for path, error in failed:
+        print("warning: could not remove what a killed run left at %s: %s" % (path, error), file=sys.stderr)
 
 
 def tighten_state_perms(people_file: Path) -> None:

@@ -272,7 +272,7 @@ class MissingStateFolder(SandboxTest):
 
     def test_a_list_says_that_the_folder_is_not_there(self):
         """There is nothing to list, which is no failure, and the answer says why."""
-        folder = self.box.root / "never" / "started"
+        folder = self.box.root.resolve() / "never" / "started"
         for command, answer in (("token", "no tokens in"), ("member", "no members in")):
             with self.subTest(command):
                 r = self.limn(command, "list", "--state-dir", str(folder))

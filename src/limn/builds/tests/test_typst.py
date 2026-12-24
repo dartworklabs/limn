@@ -1,5 +1,6 @@
 """The offline Typst boundary, publication lifecycle and HTTP pin contract."""
 
+import errno
 import json
 import os
 import shutil
@@ -21,6 +22,19 @@ from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
 from helpers import Base, jreq, pick, ps, req, set_config, split_resp
+
+
+def stray_file(path: bytes) -> bool:
+    """Write a small file at `path`; False when the file system refuses the name, as the one of macOS does for bytes
+    that are not UTF-8."""
+    try:
+        with open(path, "wb") as stray:
+            stray.write(b"x")
+    except OSError as error:
+        if error.errno == errno.EILSEQ:
+            return False
+        raise
+    return True
 
 
 @given(st.binary(min_size=16, max_size=16), st.sampled_from(["ok", "fail", "ok_errors", None]))
@@ -172,8 +186,8 @@ class Typst(Base):
     def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
         """A figure unpacked from an archive with EUC-KR names is one no Typst source can name. The helper stops on such a
         name, so it is left out and the document still builds."""
-        with open(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png", "wb") as figure:
-            figure.write(b"png")
+        if not stray_file(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png"):
+            self.skipTest("this file system refuses a name that is not UTF-8")
         dest = self.src.parent / "copy"
         scan = engine._typst_snapshot(self.doc, ps.APP.C.state, dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
@@ -186,9 +200,9 @@ class Typst(Base):
         watched = engine.typst_signature(self.doc, ps.APP.C.state)
         folder = os.fsencode(self.src)
         os.mkdir(folder + b"/a\\b")
-        for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ"):
-            with open(folder + name, "wb") as stray:
-                stray.write(b"x")
+        made = [name for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ") if stray_file(folder + name)]
+        self.assertEqual(made[-2:], [b"/a\\c.png", b"/a\\b/d.typ"])  # the first is a name some file systems refuse
+        for name in made:
             os.utime(folder + name, (saved + 3600, saved + 3600))
         self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
         self.assertEqual(engine.typst_signature(self.doc, ps.APP.C.state), watched)
