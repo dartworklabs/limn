@@ -5,6 +5,7 @@ stands where it did. So a mistake here, or a file no editor wrote, ends in a ref
 """
 
 import zlib
+from dataclasses import replace
 from pathlib import PurePath
 
 from limn.paragraph_edit.edit_values import (
@@ -91,14 +92,14 @@ def _expected(before: list[Paragraph], edit: Edit) -> tuple[list[Paragraph], int
     at = before[index].place
     match edit:
         case SetWording(text=text):
-            return [*before[:index], Paragraph(text, at), *before[index + 1 :]], index
+            return [*before[:index], replace(before[index], text=text), *before[index + 1 :]], index
         case DeleteParagraph():
-            return [Paragraph(p.text, _shifted(p.place, at, -1)) for n, p in enumerate(before) if n != index], index
+            return [replace(p, place=_shifted(p.place, at, -1)) for n, p in enumerate(before) if n != index], index
         case InsertParagraph(text=text):
             index += 1
             while index < len(before) and _stands_in(before[index].place, at):
                 index += 1
-            moved = [Paragraph(p.text, _shifted(p.place, at, 1)) for p in before]
+            moved = [replace(p, place=_shifted(p.place, at, 1)) for p in before]
             return [*moved[:index], Paragraph(text, _numbered(at, _last(at) + 1)), *moved[index:]], index
 
 
