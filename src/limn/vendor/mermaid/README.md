@@ -29,7 +29,7 @@ build:check scripts also run these steps. [SHA256SUMS](SHA256SUMS) records the h
 
 | File | Bytes |
 | --- | ---: |
-| worker.mjs | 785,834 |
+| worker.mjs | 785,837 |
 | LICENSE | 1,089 |
 | THIRD_PARTY_NOTICES | 2,994 |
 | esbuild.LICENSE | 1,069 |

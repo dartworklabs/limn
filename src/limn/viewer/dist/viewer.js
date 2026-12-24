@@ -21032,9 +21032,14 @@ function appendLabel(parent, text) {
   return true;
 }
 
-/** The words of one label. The drawing keeps each of its lines in an element of its own. */
+/** The words of one label. A piece of it with a place of its own (x) starts a line, which parts it from the words before;
+ * one without goes on in the same line, as a bold or slanted part of a word does. */
 function labelWords(label) {
-  return Array.from(label.childNodes, (line) => line.textContent).join(' ');
+  return Array.from(label.childNodes, (piece) =>
+    piece instanceof Element && piece.hasAttribute('x') ? ' ' + piece.textContent : piece.textContent,
+  )
+    .join('')
+    .trim();
 }
 
 /** Read only the worker's tags and double-quoted attributes. Even a detached XML parser in
@@ -21079,6 +21084,9 @@ function diagramSvg(raw) {
     }
   }
   if (stack.length || !drawing?.querySelector('rect,line,circle,ellipse,polygon,polyline,path,text')) return null;
+  // A title or description (accTitle, accDescr) comes as it was written, with the tag that ends a label's line.
+  for (const said of drawing.querySelectorAll('title,desc'))
+    said.textContent = (said.textContent || '').replace(/<br[ \t]*\/?>/gi, ' ');
   const description =
     drawing.querySelector('title')?.textContent || Array.from(drawing.querySelectorAll('text'), labelWords).join(' · ');
   drawing.setAttribute('aria-label', description || 'Mermaid');
