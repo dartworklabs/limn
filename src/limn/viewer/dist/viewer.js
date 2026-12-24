@@ -12460,8 +12460,8 @@ function searchWidth(room, full, min) {
 // The box of characters [start, end) of a text item on its page, as fractions [x, y, w, h] of the viewportWidth x
 // viewportHeight viewport whose transform is viewportTransform: along the item's direction by the measured share of its
 // width (measure(text, family) in any unit - the item's own width scales it, as PDF.js's text layer does), across it
-// from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none). A turned item gives the
-// bounding box of its turned run. Pure.
+// from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none, or gives an ascent that is not
+// above its descent: LibreOffice may write 0 for both). A turned item gives the bounding box of its turned run. Pure.
 function searchBox(
   item,
   style,
@@ -12486,13 +12486,15 @@ function searchBox(
     up = Math.hypot(transformed[2], transformed[3]) || 1,
     itemWidth = item.width * Math.hypot(viewportTransform[0], viewportTransform[1]),
     all = measure(item.str, family) || 1;
+  const flat = style.ascent !== undefined && style.descent !== undefined && style.ascent <= style.descent,
+    { ascent: high, descent: low } = flat ? {} : style;
   const ascent =
-      typeof style.ascent === 'number' && Number.isFinite(style.ascent)
-        ? style.ascent
-        : typeof style.descent === 'number' && Number.isFinite(style.descent)
-          ? 1 + style.descent
+      typeof high === 'number' && Number.isFinite(high)
+        ? high
+        : typeof low === 'number' && Number.isFinite(low)
+          ? 1 + low
           : 0.8,
-    descent = typeof style.descent === 'number' && Number.isFinite(style.descent) ? style.descent : -0.2;
+    descent = typeof low === 'number' && Number.isFinite(low) ? low : -0.2;
   const cornersX = [],
     cornersY = [];
   for (const along of [

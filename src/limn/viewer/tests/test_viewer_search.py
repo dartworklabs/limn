@@ -723,7 +723,8 @@ class SearchLogic(unittest.TestCase):
             "const turned={str:'abcdefghij',width:100,transform:[0,12,-12,0,72,700]};"
             "const r=b=>b.map(v=>Math.round(v*1e4)/1e4);"
             "console.log(JSON.stringify([r(searchBox(up,st,vt,612,792,2,5,m)),r(searchBox(turned,st,vt,612,792,2,5,m)),"
-            "r(searchBox(up,{},vt,612,792,0,10,m)),r(searchBox(up,{ascent:NaN,descent:NaN},vt,612,792,0,10,m))]));"
+            "r(searchBox(up,{},vt,612,792,0,10,m)),r(searchBox(up,{ascent:NaN,descent:NaN},vt,612,792,0,10,m)),"
+            "r(searchBox(up,{ascent:0,descent:0},vt,612,792,0,10,m))]));"
         )
         got = node_json(self, js)
         self.assertEqual(
@@ -735,6 +736,7 @@ class SearchLogic(unittest.TestCase):
         self.assertEqual(got[2][0], round(72 / 612, 4))  # no font metrics: the whole item, with a default ascent
         self.assertEqual(got[2][2], round(100 / 612, 4))
         self.assertEqual(got[2], got[3])  # PDF.js may return non-finite metrics for embedded fonts.
+        self.assertEqual(got[2], got[4])  # LibreOffice may write 0 for both: a font of no height gives no box to see.
 
 
 # ---------------------------------------------------------------- real two-column manuscripts, under node
