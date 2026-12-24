@@ -136,6 +136,24 @@ class FocusStaysOnThePdfMark(BrowserBase):
         page.evaluate("()=>{PINS.splice(0, 1); marks();}")
         self.assertEqual(page.evaluate(FOCUS)[0], "BODY")
 
+    def test_the_focus_stays_when_the_pages_are_laid_out_anew(self):
+        """A build with another number of pages makes every page box anew: the focus is on the same pin's new number, or
+        on its undo."""
+        pid = self.pin(1)
+        page = self.open(1, **DESKTOP)
+        page.evaluate(
+            "id=>undoNote(NOTICE_PLACE.CHIP, `핀 #${id} 저장`, {label: '되돌리기', fn: () => {}},"
+            " {pin: id, label: `핀 #${id}`})",
+            pid,
+        )
+        page.wait_for_selector(".mark .nt-chip [data-act=notice-act]", timeout=5000)
+        for control in ("mark-jump", "notice-act"):
+            with self.subTest(control=control):
+                page.focus(".mark [data-act=%s]" % control)
+                page.evaluate("()=>{document.querySelector('.mark').dataset.old='1'; buildDoc();}")
+                self.assertEqual(page.locator(".mark[data-old]").count(), 0)
+                self.assertEqual(page.evaluate(FOCUS), [control, str(pid)])
+
     def test_the_focus_stays_on_the_undo(self):
         """[되돌리기] of a save keeps the focus through a redraw, and Enter then takes the pin back."""
         pid = self.pin(1)
@@ -190,6 +208,15 @@ class LinkInAnOpenTab(MarkdownBase):
                     )
                     self.assertGreater(top, 0)
                     self.assertLess(top, device["viewport"]["height"] / 2)
+
+    def test_a_link_that_also_names_a_side_document_reaches_its_pin(self):
+        """#doc=nt&side=ms&pin=<n>: the side pane opens on its document, and the pin's card opens as well."""
+        pid = self.save_via_api(fixture_line("첫째 항목"), fixture_line("첫째 항목"))
+        page = self.open_md(1, **DESKTOP)
+        page.evaluate("p=>{location.hash='#doc=nt&side=ms&pin='+p}", pid)
+        page.wait_for_function("p=>OPEN_CARDS.has(p)", arg=pid, timeout=8000)
+        settle(page)
+        self.assertEqual(page.evaluate("[SPLIT.open, SPLIT.doc, location.hash]"), [True, "ms", "#doc=nt&side=ms"])
 
     def test_a_link_to_a_document_alone_still_opens_it(self):
         """An address with no pin, and one whose pin is 0, open the document as before."""

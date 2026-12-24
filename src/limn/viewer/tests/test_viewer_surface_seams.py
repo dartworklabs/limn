@@ -70,6 +70,8 @@ class DrawingThePages(unittest.TestCase):
     function setHtml(){} function html(){return '';} function pageWidth(){return 600;} function pageSrc(){return '';}
     function pageWidthVars(){LOG.push(['widthVars']);} function observeVectorPages(){LOG.push(['observe']);}
     function drawZoom(){LOG.push(['drawZoom']);}
+    function noticeFocus(){return null;} function noticeRefocus(){} function badgeFocus(){return null;}
+    function badgeRefocus(){}
     """
 
     def test_a_pdf_document_is_drawn_between_the_reason_fields_hold_and_return(self):

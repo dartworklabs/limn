@@ -14,7 +14,7 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs, selectSection } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { announce, groupNote, quietNote } from '../platform/notices.ts';
-import { hashDoc, hashPin } from '../documents/view-tabs.ts';
+import { docHash, hashDoc, hashPin, hashSide } from '../documents/view-tabs.ts';
 import { switchDoc } from '../documents/flow-switch.ts';
 import { syncHiddenNotifyTimer } from '../documents/flow-polling.ts';
 import { setSide } from '../layout/flow.ts';
@@ -375,7 +375,7 @@ function takeLinkHash() {
     window.history.replaceState(
       window.history.state,
       '',
-      window.location.pathname + window.location.search + (link.doc ? '#doc=' + link.doc : ''),
+      window.location.pathname + window.location.search + (link.doc ? docHash(link.doc, hashSide()) : ''),
     );
   return link;
 }

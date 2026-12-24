@@ -7370,8 +7370,10 @@ function setHash(doc) {
     side = shown === undefined ? hashSide() : shown;
   writeHash(docHash(doc, side && docInfo(side) ? side : null));
 }
-// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.
+// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does. An address that
+// still names a pin is left to the listener that takes the pin out of it (hashPin).
 function setSideHash(side) {
+  if (hashPin()) return;
   writeHash(docHash(DOC, side));
 }
 function writeHash(hash) {
@@ -15528,9 +15530,12 @@ function buildDoc() {
   pageMarkdown().drawn().shown = '';
   // A draw of the Markdown surface still on its way stops here.
   document.body.classList.remove('md-surface');
-  // A focus in the reason popover comes back with the pages (restoreReasonFocus).
+  // A focus on a page - in the reason popover, on a save's undo, on a pin's number - goes with the boxes and comes back
+  // with the new ones.
   const doc = $('#doc'),
-    focus = pageVerdicts().holdReasonFocus();
+    focus = pageVerdicts().holdReasonFocus(),
+    focusedNotice = noticeFocus(),
+    focusedBadge = badgeFocus();
   doc.replaceChildren();
   setComposeBox(null);
   knownMeta().pages.forEach((page, index) => {
@@ -15553,6 +15558,8 @@ function buildDoc() {
   });
   pageWidthVars();
   pageMarks().draw();
+  noticeRefocus(focusedNotice);
+  badgeRefocus(focusedBadge);
   observeVectorPages();
   drawZoom();
   pageVerdicts().restoreReasonFocus(focus);
@@ -37756,7 +37763,7 @@ function takeLinkHash() {
     window.history.replaceState(
       window.history.state,
       '',
-      window.location.pathname + window.location.search + (link.doc ? '#doc=' + link.doc : ''),
+      window.location.pathname + window.location.search + (link.doc ? docHash(link.doc, hashSide()) : ''),
     );
   return link;
 }

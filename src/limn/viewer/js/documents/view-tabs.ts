@@ -51,8 +51,10 @@ function setHash(doc: string | null) {
     side = shown === undefined ? hashSide() : shown;
   writeHash(docHash(doc, side && docInfo(side) ? side : null));
 }
-// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.
+// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does. An address that
+// still names a pin is left to the listener that takes the pin out of it (hashPin).
 function setSideHash(side: string | null) {
+  if (hashPin()) return;
   writeHash(docHash(DOC, side));
 }
 function writeHash(hash: string) {
