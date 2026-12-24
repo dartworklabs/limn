@@ -5932,6 +5932,10 @@ POP = """n=>{const l=document.querySelector('#doc .pv[data-page="'+n+'"]'), p=l&
 # The reason drafts this tab keeps (sessionStorage), by '<doc>:<pin id>': their text.
 DRAFTS = """()=>{const o={}; for(let i=0;i<sessionStorage.length;i++){const k=sessionStorage.key(i); if(!k.startsWith('limnReason:'))continue;
   const d=JSON.parse(sessionStorage.getItem(k)).d||{}; Object.keys(d).forEach(x=>{o[x]=d[x].text;});} return o;}"""
+# The way to page n's reason on its line, which reads '초안 있음' while a draft waits there; and whether the status line has
+# said that a verdict was taken back elsewhere.
+REASON_OPEN = '#doc .pv[data-page="%d"] [data-act="pv-reason-open"]'
+TAKEN_BACK = "()=>LINE.some(n=>n.title.includes('다른 곳에서 거둬졌습니다'))"
 KEY_MARKS = "n=>document.querySelectorAll('#doc .pv[data-page=\"'+n+'\"] button[data-kn]').length"
 
 
@@ -6859,6 +6863,73 @@ class ReasonDrafts(VerdictBase):
                 two = self.press_page(page, 1, "보류")
                 self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % two: "12월 값이 튐"})
                 page.context.close()
+
+    def test_a_reason_folded_before_the_list_shows_its_verdict_stays_with_the_verdict(self):
+        """1, and while the list is still read again after that save Enter, a reason and [접기]. The list on screen does not
+        have the verdict yet, but nobody took it back: the draft stays the verdict's, nothing is said, and the line marks it
+        once the list is in."""
+        page = self.on("fig")
+        self.held_list = []
+        page.keyboard.press("1")
+        page.wait_for_function("SAVED_LINES.size===1")
+        (pid,) = self.pins()
+        page.keyboard.press("Enter")
+        page.wait_for_selector('#doc .pv[data-page="1"] .pv-pop .pv-reason')
+        page.keyboard.type("12월 값이 튐")
+        page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % pid: "12월 값이 튐"})
+        for read in self.take_held_list(page):
+            self.forward(read)
+        page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id)", arg=pid)
+        settle(page)
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % pid: "12월 값이 튐"})
+        self.assertEqual(page.locator(REASON_OPEN % 1).text_content(), "초안 있음")
+        self.assertFalse(page.evaluate(TAKEN_BACK))
+
+    def test_deleting_ones_own_verdict_from_its_card_keeps_its_reason_for_the_undo(self):
+        """A reason folded away, or still in its open popover, and the verdict deleted with its card's [지우기]: the person did
+        it, so nothing says it was taken back elsewhere, and the draft waits for the row's [되돌리기], which brings the
+        verdict back with it. The page's clock stands while the row's six seconds are looked at."""
+        for folded in (True, False):
+            with self.subTest(folded=folded):
+                self.tearDown()
+                self.setUp()
+                page = self.on("fig", clock=clock_now())
+                pid = self.keyed(page, "12월 값이 튐")
+                if folded:
+                    page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
+                clock_still(page)
+                page.locator('.pin[data-id="%d"] [data-act="drop"]' % pid).click()
+                undo = page.locator("#pins [data-act=notice-act]").filter(has_text="되돌리기")
+                undo.wait_for()
+                self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % pid: "12월 값이 튐"})
+                self.assertFalse(page.evaluate(TAKEN_BACK))
+                undo.click()
+                page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id)", arg=pid)
+                page.clock.resume()
+                settle(page)
+                self.assertEqual(page.locator(REASON_OPEN % 1).text_content(), "초안 있음")
+                page.context.close()
+
+    def test_a_refused_deletion_of_ones_own_verdict_leaves_its_folded_reason_on_it(self):
+        """As above, but the server answers the deletion with 500: the verdict lives on, and so does its draft on its line.
+        Bob deleting it afterwards is news: the draft becomes the page's, said once."""
+        page = self.on("fig")
+        pid = self.keyed(page, "12월 값이 튐")
+        page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
+        drop = "**/api/pins/%d/drop" % pid
+        page.route(drop, lambda route: route.fulfill(status=500, content_type="application/json", body='{"error": "x"}'))
+        page.locator('.pin[data-id="%d"] [data-act="drop"]' % pid).click()
+        page.wait_for_function("()=>NOTICES.size&&[...NOTICES.values()].some(n=>n.place==='banner')")
+        page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id)", arg=pid)
+        settle(page)
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % pid: "12월 값이 튐"})
+        self.assertEqual(page.locator(REASON_OPEN % 1).text_content(), "초안 있음")
+        self.assertFalse(page.evaluate(TAKEN_BACK))
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {}, BOB)[0], 200)
+        self.reload(page)
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:p1": "12월 값이 튐"})
+        self.assertTrue(page.evaluate(TAKEN_BACK))
 
 
 # Each word's aria-pressed on page n's line, in file order.

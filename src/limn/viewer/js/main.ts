@@ -220,7 +220,7 @@ import './offline/input.ts';
 import { READING_LINE_PAGE } from './verdict/state-lines.ts';
 import { stickSoon, setVerdictLineRenderer } from './verdict/state-line-renderer.ts';
 import { watchVerdictFold } from './verdict/input-typing-fold.ts';
-import { cancelLineVerdict, undoFromLine, verdictUndo } from './verdict/flow-cancel.ts';
+import { cancelLineVerdict, undoFromLine, verdictUndo, withdrawPin } from './verdict/flow-cancel.ts';
 import { verdictPress } from './verdict/flow-save.ts';
 import { watchVerdictFonts } from './verdict/view-line-fit.ts';
 import { sizePageLines } from './verdict/view-line-fit.ts';
@@ -1112,8 +1112,9 @@ document.addEventListener('click', (event) => {
       if (id !== null) closePin(id);
       break;
     case 'drop': {
+      if (id === null) break;
       const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      dropPin(id, false);
+      withdrawPin(id, false);
       if (neighbour !== null) focusCard(neighbour);
       break;
     } // by keyboard the focus goes to the card beside

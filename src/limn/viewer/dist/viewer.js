@@ -38561,10 +38561,11 @@ let LAST_LINE_SAVE = 0;
 
 let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter 이유 쓰기'
 
-// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
-// may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
-// withdrawal or a restore, whoever's and from wherever, takes the pin out again. The value: the lists were seen without
-// the pin (forgetRestoredPins).
+// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again, the card's
+// [지우기]: withdrawPin) while a reason for them may still be on its way: its failure, or its finding the pin gone, is no
+// news to them - nothing is said, and a draft kept for one waits for its undo. A failed withdrawal or a restore,
+// whoever's and from wherever, takes the pin out again. The value: the lists were seen without the pin
+// (forgetRestoredPins).
 const WITHDRAWN_PINS = new Map();
 
 function isReasonOpenOn(page) {
@@ -38614,8 +38615,10 @@ function setReasonSession(value) {
 const DRAFT_PAGES = new Map();
 
 // Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
+// Its page is remembered only once the lists have shown its pin: right after its save they do not have it yet, which is
+// no taking back (keepLostDrafts).
 function keepDraft(session, folded) {
-  if (session.id) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
+  if (session.id && session.listed) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
   putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
     mode: session.mode,
     folded: !!folded,
@@ -47830,6 +47833,21 @@ function reviveReason(id) {
   verdictLineRenderer().drawPageVerdicts();
 }
 
+// This person sends pin id to the Trash (dropPin, with its arguments and answer): a verdict among them was not taken back
+// elsewhere, so nothing says so and its reason draft waits for the undo (WITHDRAWN_PINS) - until the deletion fails,
+// when the verdict is as it was. A [다시 시도] without its own `again` comes the same way.
+async function withdrawPin(
+  id,
+  undoSave,
+  again = () => withdrawPin(id, undoSave),
+  options,
+) {
+  WITHDRAWN_PINS.set(id, false);
+  const ok = await dropPin(id, undoSave, again, options);
+  if (!ok) WITHDRAWN_PINS.delete(id);
+  return ok;
+}
+
 // The undo of a verdict pin's save (D10): the pin goes again - a withdrawn request - and the composer does not come
 // back. When an agent claimed or closed it meanwhile it still goes, and the status line says its run may have started -
 // one sentence with no ' — ', so the folded line shows all of it. A reason draft typed for it is not written to the
@@ -47849,9 +47867,7 @@ function verdictUndo(id) {
         tried: session.tried,
         from: session.via,
       });
-    WITHDRAWN_PINS.set(id, false);
-    const ok = await dropPin(id, true, undo);
-    if (!ok) WITHDRAWN_PINS.delete(id);
+    const ok = await withdrawPin(id, true, undo);
     if (ok && REASON_SESSION && REASON_SESSION.id === id) {
       setReasonSession(null);
       drawPageVerdicts();
@@ -47990,7 +48006,6 @@ async function cancelVerdictPin(id, page, had, byKey) {
     if (hasUnsavedReason(kept))
       putDraft(kept.doc, id, kept.text, kept.base, kept.rev, { mode: kept.mode, tried: kept.tried, from: kept.via });
   }
-  WITHDRAWN_PINS.set(id, false);
   // The take-back is said on the status line with its [되돌리기], which the line itself also offers for as long
   // (LINE_UNDO_OFFERS): the status line is far away by Tab.
   const say = () => {
@@ -48047,15 +48062,12 @@ async function cancelVerdictPin(id, page, had, byKey) {
     });
   }, CANCEL_ANSWER_WAIT);
   try {
-    ok = await dropPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
+    ok = await withdrawPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
   } finally {
     clearTimeout(wait);
     if (CANCEL_OUT.get(out) === id) CANCEL_OUT.delete(out);
   }
-  if (!ok) {
-    WITHDRAWN_PINS.delete(id);
-    bringBackReason(id, page, kept ? kept.doc : doc, kept);
-  }
+  if (!ok) bringBackReason(id, page, kept ? kept.doc : doc, kept);
   // A keyboard press stays on its own page: the line's [되돌리기], else its line (never the PDF area, from which Tab
   // would go to the first page's line). A digit key's take-back takes the focus there from wherever it was - the
   // outline, a card - as a key save does, unless the person moved it meanwhile: left in the outline, Enter would press
@@ -53605,8 +53617,9 @@ document.addEventListener('click', (event) => {
       if (id !== null) closePin(id);
       break;
     case 'drop': {
+      if (id === null) break;
       const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      dropPin(id, false);
+      withdrawPin(id, false);
       if (neighbour !== null) focusCard(neighbour);
       break;
     } // by keyboard the focus goes to the card beside

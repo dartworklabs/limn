@@ -20,6 +20,21 @@ import { pageTargetOf, pageTargetShort, pageVerdictPins, canCancelVerdict } from
 import { isReasonField } from './view-reason-field.ts';
 import { focusLine } from './view-reason.ts';
 
+// This person sends pin id to the Trash (dropPin, with its arguments and answer): a verdict among them was not taken back
+// elsewhere, so nothing says so and its reason draft waits for the undo (WITHDRAWN_PINS) - until the deletion fails,
+// when the verdict is as it was. A [다시 시도] without its own `again` comes the same way.
+async function withdrawPin(
+  id: number,
+  undoSave: boolean,
+  again: () => unknown = () => withdrawPin(id, undoSave),
+  options?: Parameters<typeof dropPin>[3],
+): Promise<boolean> {
+  WITHDRAWN_PINS.set(id, false);
+  const ok = await dropPin(id, undoSave, again, options);
+  if (!ok) WITHDRAWN_PINS.delete(id);
+  return ok;
+}
+
 // The undo of a verdict pin's save (D10): the pin goes again - a withdrawn request - and the composer does not come
 // back. When an agent claimed or closed it meanwhile it still goes, and the status line says its run may have started -
 // one sentence with no ' — ', so the folded line shows all of it. A reason draft typed for it is not written to the
@@ -39,9 +54,7 @@ function verdictUndo(id: number): () => Promise<boolean> {
         tried: session.tried,
         from: session.via,
       });
-    WITHDRAWN_PINS.set(id, false);
-    const ok = await dropPin(id, true, undo);
-    if (!ok) WITHDRAWN_PINS.delete(id);
+    const ok = await withdrawPin(id, true, undo);
     if (ok && REASON_SESSION && REASON_SESSION.id === id) {
       setReasonSession(null);
       drawPageVerdicts();
@@ -180,7 +193,6 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     if (hasUnsavedReason(kept))
       putDraft(kept.doc, id, kept.text, kept.base, kept.rev, { mode: kept.mode, tried: kept.tried, from: kept.via });
   }
-  WITHDRAWN_PINS.set(id, false);
   // The take-back is said on the status line with its [되돌리기], which the line itself also offers for as long
   // (LINE_UNDO_OFFERS): the status line is far away by Tab.
   const say = () => {
@@ -237,15 +249,12 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     });
   }, CANCEL_ANSWER_WAIT);
   try {
-    ok = await dropPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
+    ok = await withdrawPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
   } finally {
     clearTimeout(wait);
     if (CANCEL_OUT.get(out) === id) CANCEL_OUT.delete(out);
   }
-  if (!ok) {
-    WITHDRAWN_PINS.delete(id);
-    bringBackReason(id, page, kept ? kept.doc : doc, kept);
-  }
+  if (!ok) bringBackReason(id, page, kept ? kept.doc : doc, kept);
   // A keyboard press stays on its own page: the line's [되돌리기], else its line (never the PDF area, from which Tab
   // would go to the first page's line). A digit key's take-back takes the focus there from wherever it was - the
   // outline, a card - as a key save does, unless the person moved it meanwhile: left in the outline, Enter would press
@@ -269,4 +278,4 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
   if (ok && claimed) lineNote('처리 중이던 판정이라 이미 실행됐을 수 있습니다', NOTICE_KIND.WARN);
 }
 
-export { CANCEL_HOLD_MS, cancelLineVerdict, cancelVerdictPin, undoFromLine, verdictUndo };
+export { CANCEL_HOLD_MS, cancelLineVerdict, cancelVerdictPin, undoFromLine, verdictUndo, withdrawPin };

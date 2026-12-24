@@ -73,10 +73,11 @@ let LAST_LINE_SAVE = 0;
 
 let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter 이유 쓰기'
 
-// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
-// may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
-// withdrawal or a restore, whoever's and from wherever, takes the pin out again. The value: the lists were seen without
-// the pin (forgetRestoredPins).
+// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again, the card's
+// [지우기]: withdrawPin) while a reason for them may still be on its way: its failure, or its finding the pin gone, is no
+// news to them - nothing is said, and a draft kept for one waits for its undo. A failed withdrawal or a restore,
+// whoever's and from wherever, takes the pin out again. The value: the lists were seen without the pin
+// (forgetRestoredPins).
 const WITHDRAWN_PINS: Map<number, boolean> = new Map();
 
 function isReasonOpenOn(page: number) {
@@ -126,8 +127,10 @@ function setReasonSession<Value extends typeof REASON_SESSION>(value: Value): Va
 const DRAFT_PAGES: Map<string, number> = new Map();
 
 // Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
+// Its page is remembered only once the lists have shown its pin: right after its save they do not have it yet, which is
+// no taking back (keepLostDrafts).
 function keepDraft(session: ReasonSession, folded?: boolean) {
-  if (session.id) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
+  if (session.id && session.listed) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
   putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
     mode: session.mode,
     folded: !!folded,
