@@ -8,7 +8,9 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +23,7 @@ from limn.administration.update_journal_store import state_dir
 
 OLD, NEW, NOW = "0.4.79", "0.4.80", 2000
 LOST = "Failed to reload daemon: Transport endpoint is not connected"
+LOST_255 = "Reload daemon failed: Transport endpoint is not connected"  # the reload's words since systemd 255
 
 # Each call is written to calls. The file fail-<verb> holds a message for each call of that verb that is to fail, an empty
 # line for one that works. The calls after them work. "after:" before a message: the restart is done, its answer lost.
@@ -67,7 +70,7 @@ case "$message" in after:* | during:*) echo "${message#*:}" >&2; exit 1 ;; esac
 
 @pytest.fixture
 def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An account with two idle instances on OLD, NEW published and no wait between two calls to systemd."""
+    """An account with two idle instances on OLD and NEW published. No pause is really waited for (pauses)."""
     for key in [key for key in os.environ if key.startswith("LIMN_")]:
         monkeypatch.delenv(key)
     for key, value in {
@@ -109,8 +112,22 @@ def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(swap, "install", lambda _tools, _wheel, version: (tmp_path / "version").write_text(version))
     monkeypatch.setattr(fleet, "_ready", lambda *_args: True)
     monkeypatch.setattr(fleet, "activity_seconds", lambda: NOW)
-    monkeypatch.setattr(systemd, "RETRY_SECONDS", (0, 0, 0))
+    monkeypatch.setattr(fleet, "time", SimpleNamespace(sleep=lambda _seconds: None, monotonic=time.monotonic))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The seconds the updater would have waited before its further attempts, in order, instead of the waits."""
+    waited: list[int] = []
+
+    def sleep(seconds: int) -> None:
+        """Write the pause down."""
+        if seconds:
+            waited.append(seconds)
+
+    monkeypatch.setattr(systemd, "time", SimpleNamespace(sleep=sleep))
+    return waited
 
 
 def update(account: Path) -> None:
@@ -123,21 +140,25 @@ def calls(account: Path, verb: str) -> int:
     return (account / "calls").read_text().split().count(verb)
 
 
-@pytest.mark.parametrize("verb", ["list-units", "show", "daemon-reload", "try-restart"])
-def test_an_update_goes_on_when_systemd_drops_a_connection(account: Path, verb: str) -> None:
+@pytest.mark.parametrize(
+    ("verb", "lost"),
+    [("list-units", LOST), ("show", LOST), ("daemon-reload", LOST), ("daemon-reload", LOST_255), ("try-restart", LOST)],
+)
+def test_an_update_goes_on_when_systemd_drops_a_connection(account: Path, verb: str, lost: str) -> None:
     """One lost connection, at whichever call, neither rolls the update back nor locks the updater."""
-    (account / f"fail-{verb}").write_text(LOST + "\n")
+    (account / f"fail-{verb}").write_text(lost + "\n")
     update(account)
     assert (state_dir() / "last").read_text() == f"updated {OLD} to {NEW}"
     assert not (state_dir() / "pending.json").exists()
     assert not (state_dir() / "blocked").exists()
 
 
-def test_a_rollback_goes_on_when_systemd_drops_a_connection(account: Path) -> None:
+@pytest.mark.parametrize("lost", [LOST, LOST_255])
+def test_a_rollback_goes_on_when_systemd_drops_a_connection(account: Path, lost: str) -> None:
     """The new release cannot be started, and systemd drops a connection of the rollback as well: the old release is back
     and the next release is still taken, instead of an updater that waits for a person."""
     (account / "fail-try-restart").write_text("Job for limn@paper.service failed.\n")
-    (account / "fail-daemon-reload").write_text("\n" + LOST + "\n")
+    (account / "fail-daemon-reload").write_text("\n" + lost + "\n")
     with pytest.raises(RuntimeError, match=f"rolled back to {OLD}"):
         update(account)
     assert not (state_dir() / "pending.json").exists()
@@ -145,18 +166,27 @@ def test_a_rollback_goes_on_when_systemd_drops_a_connection(account: Path) -> No
 
 
 # The release's own manager asks for a reload once before the updater does.
-@pytest.mark.parametrize(("verb", "last"), [("daemon-reload", 5), ("try-restart", 4)])
-def test_an_outage_is_outwaited_to_the_fourth_attempt_and_no_further(account: Path, verb: str, last: int) -> None:
-    """The fourth attempt of a call is its last. An outage that ends before it does not stop the update."""
-    (account / f"fail-{verb}").write_text((LOST + "\n") * (last - 1))
+OUTAGES = [("daemon-reload", LOST, 5), ("daemon-reload", LOST_255, 5), ("try-restart", LOST, 4)]
+
+
+@pytest.mark.parametrize(("verb", "lost", "last"), OUTAGES)
+def test_an_outage_is_outwaited_to_the_fourth_attempt_and_no_further(
+    account: Path, pauses: list[int], verb: str, lost: str, last: int
+) -> None:
+    """The fourth attempt of a call is its last, 42 seconds after the first. An outage that ends before it does not stop
+    the update."""
+    (account / f"fail-{verb}").write_text((lost + "\n") * (last - 1))
     update(account)
     assert (state_dir() / "last").read_text() == f"updated {OLD} to {NEW}"
+    assert pauses == [2, 10, 30]
 
 
-@pytest.mark.parametrize(("verb", "last"), [("daemon-reload", 5), ("try-restart", 4)])
-def test_an_outage_past_the_fourth_attempt_rolls_the_update_back(account: Path, verb: str, last: int) -> None:
+@pytest.mark.parametrize(("verb", "lost", "last"), OUTAGES)
+def test_an_outage_past_the_fourth_attempt_rolls_the_update_back(
+    account: Path, verb: str, lost: str, last: int
+) -> None:
     """An outage that outlasts the attempts is reported with its cause, and the old release is back."""
-    (account / f"fail-{verb}").write_text((LOST + "\n") * last)
+    (account / f"fail-{verb}").write_text((lost + "\n") * last)
     with pytest.raises(RuntimeError, match=f"{verb} failed 4 times .Transport endpoint is not connected."):
         update(account)
     assert not (state_dir() / "pending.json").exists()
@@ -180,6 +210,16 @@ def test_a_refusal_is_not_asked_again(account: Path, answer: str) -> None:
     assert calls(account, "list-units") == 1
 
 
+@pytest.mark.parametrize("verb", ["list-units", "show"])
+def test_a_lost_connection_is_told_at_once_to_the_settings_dialog(account: Path, pauses: list[int], verb: str) -> None:
+    """The dialog waits 30 seconds for its answer, less than the pauses: it gets the failure and not a silence."""
+    (account / f"fail-{verb}").write_text(LOST + "\n")
+    with pytest.raises(RuntimeError, match=f"^systemctl --user {verb} failed .Transport endpoint is not connected.$"):
+        fleet.running_fleet()
+    assert pauses == []
+    assert fleet.running_fleet() == {"paper": 101, "review": 201}
+
+
 @pytest.mark.parametrize("lost", ["after:", "during:"])
 def test_a_restart_that_was_taken_is_not_asked_for_twice(account: Path, lost: str) -> None:
     """systemd restarted the server and only its answer was lost: the one restart counts, also while the unit is still
@@ -201,7 +241,6 @@ def test_a_call_that_hangs_is_asked_again_but_a_restart_is_not(monkeypatch: pyte
         asked.append(command[2])
         raise subprocess.TimeoutExpired(command, timeout)
 
-    monkeypatch.setattr(systemd, "RETRY_SECONDS", (0, 0, 0))
     monkeypatch.setattr(systemd.subprocess, "run", hangs)
     with pytest.raises(RuntimeError, match=r"show failed 4 times \(no answer in 15 s\)"):
         systemd.systemctl("show")

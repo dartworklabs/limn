@@ -42,9 +42,10 @@ def _unit(name: str) -> str:
     return f"limn@{name}.service"
 
 
-def _names() -> list[str]:
+def _names(once: bool = False) -> list[str]:
     """Include failed and transitioning units, even if their configuration has gone missing."""
-    output = systemctl("list-units", "--all", "--plain", "--full", "--no-legend", "--no-pager", "limn@*.service")
+    listing = ("list-units", "--all", "--plain", "--full", "--no-legend", "--no-pager", "limn@*.service")
+    output = systemctl(*listing, once=once)
     names: set[str] = set()
     for line in output.splitlines():
         words = line.split(maxsplit=1)
@@ -57,11 +58,12 @@ def _names() -> list[str]:
     return sorted(names)
 
 
-def _show(name: str) -> dict[str, str]:
+def _show(name: str, once: bool = False) -> dict[str, str]:
     """Read one complete snapshot, rejecting ambiguous output or an alias to a different unit."""
     unit = _unit(name)
     result: dict[str, str] = {}
-    for line in systemctl("show", "--all", "--no-pager", "--property=" + ",".join(_FIELDS), unit).splitlines():
+    output = systemctl("show", "--all", "--no-pager", "--property=" + ",".join(_FIELDS), unit, once=once)
+    for line in output.splitlines():
         key, sep, value = line.partition("=")
         if not sep or key in result or key not in _FIELDS:
             raise RuntimeError(f"{name}: malformed systemd status")
@@ -138,8 +140,8 @@ def _idle_pid(name: str, props: dict[str, str], version: str | None, window: Man
 def _snapshot(version: str | None, window: ManualWindow | None = None, *, preview: bool = False) -> dict[str, int]:
     """Only a confirmed stopped instance can be left out of the shared installation check."""
     result: dict[str, int] = {}
-    for name in _names():
-        props = _show(name)
+    for name in _names(once=preview):
+        props = _show(name, once=preview)
         if (props["ActiveState"], props["SubState"], props["MainPID"]) == ("inactive", "dead", "0"):
             continue
         result[name] = _running(name, props) if preview else _idle_pid(name, props, version, window)
@@ -147,7 +149,8 @@ def _snapshot(version: str | None, window: ManualWindow | None = None, *, previe
 
 
 def running_fleet() -> dict[str, int]:
-    """Count the processes requiring consent, even if some are currently busy."""
+    """Count the processes requiring consent, even if some are currently busy. The settings dialog waits for this, so a
+    connection that systemd drops is told at once and not asked for again."""
     return _snapshot(None, preview=True)
 
 

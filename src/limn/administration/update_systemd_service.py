@@ -24,16 +24,19 @@ _DROPPED = (
 
 
 def dropped_connection(stderr: bytes) -> str:
-    """The cause, one of _DROPPED, when a failed systemctl says in its own words ("Failed to reload daemon: <cause>")
-    that the connection to the manager was lost; "" when it says anything else."""
+    """The cause, one of _DROPPED, when a failed systemctl says in its own words that the connection to the manager was
+    lost; "" when it says anything else. Its words are "Failed to <do something>: <cause>", but for a reload, which is
+    "Reload daemon failed: <cause>" since systemd 255."""
     for line in stderr.decode("utf-8", "replace").splitlines():
         said, _, cause = line.strip().rpartition(": ")
-        if said.startswith("Failed to ") and cause in _DROPPED:
+        if (said.startswith("Failed to ") or said == "Reload daemon failed") and cause in _DROPPED:
             return cause
     return ""
 
 
-def systemctl(*args: str, timeout: int = 15, tell: bool = False, landed: Callable[[], bool] | None = None) -> str:
+def systemctl(
+    *args: str, timeout: int = 15, tell: bool = False, once: bool = False, landed: Callable[[], bool] | None = None
+) -> str:
     """The output of `systemctl --user <args>`, run by this user's manager only. RuntimeError when it fails, naming the
     verb and never quoting the output: a unit's text stays out of the updater's journal. tell passes systemctl's error
     text on to this process's own, for a call that names no unit.
@@ -41,10 +44,13 @@ def systemctl(*args: str, timeout: int = 15, tell: bool = False, landed: Callabl
     A call whose connection was dropped is made again after each of RETRY_SECONDS, and so is one that took longer than
     timeout. landed is given for a call that must not be made twice, a restart: the manager may have taken it and only
     the answer was lost. It is asked before every further attempt, and True ends the call as done. Such a call is not
-    made again after a timeout, which says the restart itself is slow."""
+    made again after a timeout, which says the restart itself is slow.
+
+    once is for a caller that somebody waits for: the first failure is final."""
     verb = args[0]
     cause = ""
-    for attempt, pause in enumerate((0, *RETRY_SECONDS)):
+    pauses = (0,) if once else (0, *RETRY_SECONDS)
+    for attempt, pause in enumerate(pauses):
         time.sleep(pause)
         if attempt and landed is not None and landed():
             return ""
@@ -72,7 +78,7 @@ def systemctl(*args: str, timeout: int = 15, tell: bool = False, landed: Callabl
         cause = dropped_connection(done.stderr)
         if not cause:
             raise RuntimeError(f"systemctl --user {verb} failed")
-    raise RuntimeError(f"systemctl --user {verb} failed {len(RETRY_SECONDS) + 1} times ({cause})")
+    raise RuntimeError(f"systemctl --user {verb} failed{'' if once else f' {len(pauses)} times'} ({cause})")
 
 
 def reload_units() -> None:
