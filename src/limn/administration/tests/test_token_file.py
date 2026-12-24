@@ -267,6 +267,35 @@ class SaveTokenFile(SandboxTest):
         self.assertNotIn(self.box.token_file.read_text(encoding="utf-8").strip(), r.stdout)
 
 
+class MissingStateFolder(SandboxTest):
+    """An instance that was never started, or whose drive is not mounted, has no state folder."""
+
+    def test_a_list_says_that_the_folder_is_not_there(self):
+        """There is nothing to list, which is no failure, and the answer says why."""
+        folder = self.box.root.resolve() / "never" / "started"
+        for command, answer in (("token", "no tokens in"), ("member", "no members in")):
+            with self.subTest(command):
+                r = self.limn(command, "list", "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn(f"{answer} {folder} - that folder is not there", r.stdout)
+                self.assertFalse(folder.exists())
+
+    def test_nothing_is_said_to_be_gone_without_naming_the_missing_folder(self):
+        """A token or a person that comes back with the drive must not be taken for one that was never there."""
+        folder = self.box.root / "drive" / "state"
+        for command in (
+            ("token", "revoke", "ci"),
+            ("member", "remove", "alice@example.com"),
+            ("member", "role", "alice@example.com", "viewer"),
+        ):
+            with self.subTest(command):
+                r = self.limn(*command, "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stdout), (1, ""))
+                self.assertIn("that folder is not there", r.stderr)
+                self.assertNotIn("Errno", r.stderr)
+                self.assertFalse(folder.exists())
+
+
 class SaveTokenFileReview(SandboxTest):
     """Review findings on --save (PR #26): the repository check, symlinks, and failures that must not leave a live token
     nobody holds or a stray copy of it."""

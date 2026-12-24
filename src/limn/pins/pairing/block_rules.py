@@ -237,7 +237,9 @@ def overlapping(blocks: Sequence[Block], span: Span) -> tuple[BlockIndex, ...]:
     return tuple(
         BlockIndex(i)
         for i, b in enumerate(blocks)
-        if b.file == span.file
+        if b.lo <= span.hi
+        and span.lo <= b.hi
+        and b.file == span.file
         and any(_is_text(b.lines[n - b.lo]) for n in range(max(b.lo, span.lo), min(b.hi, span.hi) + 1))
     )
 

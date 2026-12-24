@@ -531,8 +531,8 @@ def _side(bundle: Bundle, side: Side) -> tuple[BlockIndex, ...]:
 
 def _hits(alignment: Alignment, leaving: Side, blocks: Sequence[BlockIndex]) -> list[int]:
     """The positions of the bundles that hold one of blocks on the leaving side, in order."""
-    wanted = set(blocks)
-    return [k for k, bundle in enumerate(alignment.bundles) if wanted.intersection(_side(bundle, leaving))]
+    held_in = alignment.held_in[leaving]
+    return sorted({held_in[block] for block in blocks if block in held_in})
 
 
 def _precision(found: Sequence[Bundle]) -> tuple[Level, PlaceHow]:

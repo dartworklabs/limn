@@ -46,6 +46,12 @@ def pair_values(a: argparse.Namespace) -> list[str]:
     return [v for v in raw if type(v) is str] if _is_list(raw) else []
 
 
+def asked_port(a: argparse.Namespace) -> int | None:
+    """The --port of a parsed command line, or None when the server is to find a free one (not given, or 0)."""
+    raw: object = getattr(a, "port", None)
+    return raw if type(raw) is int and raw else None
+
+
 def tex_mode(a: argparse.Namespace) -> Literal["auto", "host", "docker"]:
     """The --tex value of a parsed command line; auto when the namespace has none."""
     raw: object = getattr(a, "tex", None)

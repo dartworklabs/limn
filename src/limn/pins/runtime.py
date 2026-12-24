@@ -500,7 +500,7 @@ class PinCommands:
         return locate_overlaps_for_range(file, lo, hi, self.snapshot_pins(), self.pin_locator())
 
     def init_seq(self) -> None:
-        """If pins.seq is missing, fill it once from the max id across the current, archived, and dropped records (PinStore.init_seq)."""
+        """Raise pins.seq to the largest id on disk when it records none or a lower one (PinStore.init_seq)."""
         self.pin_store().init_seq()
 
     def _person_name(self, login: str, pins: Sequence[Pin]) -> str:
@@ -667,7 +667,6 @@ class PinCommands:
             stamp=lambda r: self.stamp_location(r, self.C.src, self.C.state),
             thread_max=THREAD_MAX,
             trash_days=TRASH_DAYS,
-            trash_checked=self.RT.trash_checked,
             builds=self.build_view,
             watches_files=self.watches_files,
             refresh_files=self.refresh_files,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Literal, NewType, TypeAlias
 
 from limn.platform.text import FreeText
@@ -23,6 +24,7 @@ EnvName = NewType("EnvName", str)
 Token = NewType("Token", str)  # "<kind>:<value>", kinds L R C G M X N W
 CommitId = NewType("CommitId", str)  # full object name
 Count = NewType("Count", int)
+BundlePlace = NewType("BundlePlace", int)  # position in an alignment's bundles
 LineKind = Literal["blank", "comment", "heading", "item", "text"]
 BlockKind = Literal["heading", "env", "item", "para"]
 Level = Literal["block", "group", "section"]
@@ -137,6 +139,16 @@ class Alignment:
     bundles: tuple[Bundle, ...]
     partial: bool
     moved: Count = Count(0)
+
+    @cached_property
+    def held_in(self) -> Mapping[Side, Mapping[BlockIndex, BundlePlace]]:
+        """Where in bundles the bundle that holds each block is, by side: read once for an alignment, as the lag list
+        asks for the places of every bundle it lists."""
+        placed = [(BundlePlace(at), bundle) for at, bundle in enumerate(self.bundles)]
+        return {
+            "source": {i: at for at, bundle in placed for i in bundle.source},
+            "translation": {j: at for at, bundle in placed for j in bundle.translation},
+        }
 
 
 @dataclass(frozen=True)

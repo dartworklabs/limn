@@ -11,9 +11,12 @@ from limn.pins.location.mapping import (
     anchor_stands,
     built_range,
     built_ranges,
+    expand_block,
     line_boxes,
     merge_boxes,
     range_pad,
+    strip_comment,
+    trace_range,
 )
 
 PAGE_W, PAGE_H = 595.28, 841.89
@@ -287,3 +290,33 @@ def test_typst_mark_joins_wrapped_rows_and_keeps_columns_in_page_order():
     rows.append((1, (0.6, 0.1, 0.3, 0.02)))
     assert typst_mark(rows) == ((1, (0.6, 0.1, 0.3, 0.02)), (1, (0.1, 0.2, 0.3, 0.35)))
     assert not typst_mark([(i + 1, rows[0][1]) for i in range(BOX_LIMIT + 1)])
+
+
+def test_an_end_in_a_comment_does_not_close_the_table_around_a_drag():
+    """A \\end{table} or a \\begin{table} noted in a comment above or below the dragged row ends and opens nothing: the
+    drag is still answered with its table."""
+    for note in (r"% \end{table}", r"Pump & 3 \\ % \end{table}", r"% \begin{table}"):
+        for at in (2, 3):
+            lines = [r"\begin{table}", r"\begin{tabular}{ll}", r"Valve & 4 \\", r"\end{tabular}", r"\end{table}"]
+            lines.insert(at, note)
+            row = lines.index(r"Valve & 4 \\") + 1
+            assert expand_block([*lines, "", "Text."], row, row, ("table",)) == (1, 6, "float"), (note, at)
+
+
+def test_a_comment_after_a_row_end_is_no_text_of_the_row():
+    """\\\\ ends a table's row, so the % after it starts a comment: only a % after an odd number of backslashes is
+    printed. An \\\\end noted there ends no table, so a drag on the row below is answered with the table around it."""
+    for line, code in (
+        (r"Pump & 3 \\% the heated floor", r"Pump & 3 \\"),
+        (r"Pump & 3 \\[2pt] % old", r"Pump & 3 \\[2pt] "),
+        (r"heated by 3\% of it", r"heated by 3\% of it"),
+        (r"heated \\\% of it % note", r"heated \\\% of it "),
+        (r"% \\% all of it", ""),
+        ("no comment", "no comment"),
+    ):
+        assert strip_comment(line) == code, line
+    table = (r"\begin{table}", r"\begin{tabular}{ll}", r"Pump & 3 \\% \end{table}", r"Valve & 4 \\")
+    lines = [*table, r"\end{tabular}", r"\end{table}", "", *["Another line of text."] * 8]
+    traced = trace_range([("valve", 0.25)], lines, (4, 4), ("table",))
+    assert traced is not None
+    assert (traced.default_level[:3], traced.lo, traced.hi) == ("env", 1, 6)

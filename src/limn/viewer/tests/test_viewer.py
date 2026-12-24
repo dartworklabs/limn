@@ -5468,6 +5468,20 @@ class FrontendMentions(unittest.TestCase):
         self.assertNotIn("mention", out[2])  # letters right after a name make it a different word
         self.assertIn('class="mention me"', out[3])  # case-insensitive (same as the server)
 
+    def test_a_tag_written_decomposed_is_found_and_shown_as_written(self):
+        """A name typed or pasted with its letters decomposed (NFD, as macOS gives file names) finds its person in the
+        @-list, shows as the tag it is without changing the text, and is not called unknown while it is typed."""
+        out = self.run_js(
+            extract_js_fn("mentionBadSettled")
+            + r"""
+            PEOPLE.push({login:'sj@example.com',name:'김서준'});
+            const nfd='김서준'.normalize('NFD'), typed='@'+'홍길'.normalize('NFD');
+            console.log(JSON.stringify([mentionMatches('김서'.normalize('NFD'),PEOPLE,null).map(p=>p.login),
+              String(fmtText('@'+nfd+' 확인',['sj@example.com'])).includes('>@'+nfd+'</span> 확인'),
+              mentionBadSettled(mentionScan(typed).bad,typed,{start:0,q:typed.slice(1)})]));"""
+        )
+        self.assertEqual(out, [["sj@example.com"], True, []])
+
     def test_highlight_skips_an_at_that_follows_any_letter(self):
         """fmtText() wraps only the '@name' the server resolves: an '@' right after a letter of any script ('é', '김',
         an astral '𠀀' written as two UTF-16 units) continues a word, as in resolve_mentions(). It used to check only
@@ -6331,7 +6345,8 @@ class SectionStrip(unittest.TestCase):
     """Exercise the section strip anchor and scroll fraction calculations."""
 
     def run_js(self, body):
-        out = run_node(extract_js_fn("outlineIndexAt") + "\n" + extract_js_fn("destinationFraction") + "\n" + body)
+        names = ("outlineIndexAt", "viewportPoint", "destinationTop", "destinationLeft", "destinationFraction")
+        out = run_node("\n".join([*map(extract_js_fn, names), body]))
         if out is None:
             self.skipTest("node is not installed")
         return json.loads(out)
@@ -6470,8 +6485,9 @@ class SectionStrip(unittest.TestCase):
 
     def test_dest_top_to_fraction(self):
         js = (
-            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],792),destinationFraction([{},{name:'XYZ'},72,396,0],792),"
-            "destinationFraction([{},{name:'Fit'}],792),destinationFraction([{},{name:'XYZ'},0,null,0],792),destinationFraction([{},{name:'XYZ'},0,900,0],792)]))"
+            "const V={width:612,height:792,transform:[1,0,0,-1,0,792]};"
+            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],V),destinationFraction([{},{name:'XYZ'},72,396,0],V),"
+            "destinationFraction([{},{name:'Fit'}],V),destinationFraction([{},{name:'XYZ'},0,null,0],V),destinationFraction([{},{name:'XYZ'},0,900,0],V)]))"
         )
         self.assertEqual(self.run_js(js), [0, 0.5, 0, 0, 0])
 

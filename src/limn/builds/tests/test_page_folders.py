@@ -17,7 +17,15 @@ import unittest
 from pathlib import Path
 
 from limn.builds import artifacts
-from limn.builds.artifacts import FolderPages, PageFolderCache, count_folder_pages, page_list, read_folder_pages
+from limn.builds.artifacts import (
+    FolderPages,
+    PageFolderCache,
+    count_folder_pages,
+    has_images_at,
+    page_list,
+    read_folder_pages,
+)
+from limn.builds.png import Ppm, png_from_ppm
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import fs_calls
@@ -135,6 +143,23 @@ class ReadingAFolder(Fixture):
         pages = read_folder_pages(publish(self.ms, B1, [(300, 150)]))
         self.assertEqual(pages.rows(150), [{"name": "page-1.png", "pt_w": 144.0, "pt_h": 72.0}])
         self.assertEqual(pages.rows(300), [{"name": "page-1.png", "pt_w": 72.0, "pt_h": 36.0}])
+
+    def test_rows_of_images_that_name_their_dpi_are_sized_at_it(self):
+        """A run with another --dpi than the one that drew the images still answers the page's own points."""
+        for drawn in (1, 72, 100, 150, 151, 299, 300, 1200):
+            with self.subTest(drawn=drawn):
+                folder = Path(self.tmp.name) / str(drawn)
+                folder.mkdir()
+                (folder / "page-1.png").write_bytes(png_from_ppm(Ppm(4, 2, memoryview(bytes(24))), drawn))
+                rows = [{"name": "page-1.png", "pt_w": 4 * 72.0 / drawn, "pt_h": 2 * 72.0 / drawn}]
+                self.assertEqual(read_folder_pages(folder).rows(150), rows)
+                self.assertTrue(has_images_at(folder, drawn))
+                self.assertFalse(has_images_at(folder, drawn + 1))
+
+    def test_images_that_name_no_dpi_pass_for_any(self):
+        """Nothing says they are to be drawn again; no images at all are."""
+        self.assertTrue(has_images_at(publish(self.ms, B1, [(300, 150)]), 100))
+        self.assertFalse(has_images_at(self.ms.dir / "none", 100))
 
     def test_rows_are_new_each_call(self):
         """A caller that writes into the rows it was given (BuildQueries.page_facts does) changes no later answer."""

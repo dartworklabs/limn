@@ -204,6 +204,8 @@ class BuildRequests:
         A manuscript, PDF or figure cannot inherit a different registration's pages under the same key. Its own pages
         stay on screen while it builds and when that build fails. A LaTeX document whose rc files or tools changed, or a
         Typst one whose text did, is built with no_build too (engine.OutdatedPages).
+        So is any document whose cropped pages an older Limn drew whole (engine.shows_whole_papers): what was recorded
+        of them is forgotten, and this start's build, import or command draws them once more.
         A document with an element map first has what a build command's run cut short by the server stopping left rejected
         (figure.reject_interrupted_run, under its build lock when that is free; with no command configured now, its mark
         is dropped too). One with a build command then runs that command (and imports what it leaves) when
@@ -221,10 +223,15 @@ class BuildRequests:
             )
         build.seed_builds(doc, self.settings().state)
         engine.restate_publication(doc, shown)
+        redraw = (doc.builds_from_source or doc.watches_files) and engine.shows_whole_papers(doc, self.config())
+        if redraw and not doc.has_element_map:
+            engine.forget_drawing(doc)
         # a lock held now is a build of doc already running, which rewrites the mark itself
         if doc.has_element_map and doc.lock.acquire(blocking=False):
             try:
                 figure.reject_interrupted_run(doc, self.figure_looks, rerun=doc.runs_build_command)
+                if redraw:
+                    figure.forget_import(doc)
             finally:
                 doc.lock.release()
         if doc.runs_build_command and run.command_due_at_startup(
@@ -234,7 +241,7 @@ class BuildRequests:
         if doc.has_element_map:
             ready = self.watch_read(doc, first=True)
             return BuildSkipped() if ready is None else self.import_figure(doc, ready, wait)
-        if not run.needs_build(doc, no_build and shown != engine.OutdatedPages(), self.settings().dpi):
+        if not run.needs_build(doc, no_build and not redraw and shown != engine.OutdatedPages(), self.settings().dpi):
             return BuildSkipped()
         return self.build_all(doc) if wait else self.build_async(doc)
 

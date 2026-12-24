@@ -3,6 +3,8 @@ line in one block at most, blank and comment lines in none."""
 
 import random
 import re
+import time
+from dataclasses import replace
 
 from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, blocks_of, overlapping
 from limn.pins.pairing.model import (
@@ -286,6 +288,34 @@ def test_no_line_is_in_two_blocks():
             assert block.lines == tuple(source_lines[block.lo - 1 : block.hi])
         for before, after in zip(blocks, blocks[1:], strict=False):
             assert before.hi < after.lo
+
+
+def test_the_blocks_of_a_range_are_the_ones_with_a_text_line_in_it():
+    """For random bodies and any range, also one past the end: a block counts when one of the range's lines is a text
+    line of it, and a block of another file never does."""
+    rng = random.Random(11)
+    for _ in range(200):
+        lines = generated(rng)
+        blocks = split("\n".join(lines))
+        lo = rng.randint(1, len(lines) + 2)
+        hi = lo + rng.randint(0, 6)
+        text = {n for n, line in enumerate(lines, 1) if line and not line.startswith("%")}
+        expected = [i for i, b in enumerate(blocks) if text & {*range(lo, hi + 1)} & {*range(b.lo, b.hi + 1)}]
+        other = tuple(replace(b, file=FileRel("other.tex")) for b in blocks)
+        assert list(overlapping(blocks, Span(FILE, LineNo(lo), LineNo(hi)))) == expected
+        assert overlapping(other + blocks, Span(FILE, LineNo(lo), LineNo(hi))) == tuple(
+            i + len(other) for i in expected
+        )
+
+
+def test_many_ranges_in_a_long_document_are_looked_up_in_time():
+    """300 pins in a file of 20,000 paragraphs: only the blocks a range reaches are read, not a line test set up for
+    each of them."""
+    blocks = split("text\n\n" * 20_000)
+    started = time.process_time()  # a busy machine lengthens the wait, not the work
+    found = [overlapping(blocks, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
+    assert time.process_time() - started < 1.5
+    assert found[1] == (67, 68)
 
 
 def test_a_range_over_only_blank_or_comment_lines_overlaps_no_block():

@@ -124,7 +124,7 @@ class PickBoxes(Base):
         body = location_http.pick_answer(got)
         self.assertEqual((body["lo"], body["hi"], body["default_level"]), (8, 9, "para"))
         self.assertEqual(self.default_entry(body)["boxes"], ONE_PIECE)
-        self.assertEqual(self.calls, [(self.built_tex(), 8), (self.built_tex(), 9)])
+        self.assertEqual(sorted(self.calls), [(self.built_tex(), 8), (self.built_tex(), 9)])
 
     def test_forward_uses_the_literals_from_the_publication(self):
         """Different published aliases yield the two lines. An unrelated input cannot contribute."""
@@ -184,7 +184,7 @@ class PickBoxes(Base):
             self.calls.clear()
             ask = pick_resolve.range_boxes(self.D, self.main, lines, lines, pdf, PAGES, names)
             self.assertEqual(ask.pieces(1, 40), expected)
-        self.assertEqual(self.calls, original_calls)
+        self.assertEqual(sorted(self.calls), sorted(original_calls))
 
     def test_a_pick_has_no_boxes_when_the_forward_pass_is_silent(self):
         """A build whose .synctex.gz is gone or holds nothing for those lines: the key is absent, never an empty
@@ -231,7 +231,7 @@ class PickBoxes(Base):
             got = self.picked(8, 9)
         body = location_http.pick_answer(got)
         self.assertEqual(self.default_entry(body)["boxes"], ONE_PIECE)
-        self.assertEqual(self.calls, [(self.built_tex(), 8), (self.built_tex(), 9)])
+        self.assertEqual(sorted(self.calls), [(self.built_tex(), 8), (self.built_tex(), 9)])
 
     def test_the_forward_pass_skips_blank_and_comment_only_lines_of_the_range(self):
         """The default level is a figure environment of six lines. Its own \\begin and \\end lines are not asked (the
@@ -243,7 +243,7 @@ class PickBoxes(Base):
             got = self.picked(5, 5)
         body = location_http.pick_answer(got)
         self.assertEqual((body["lo"], body["hi"], body["default_level"]), (4, 9, "env"))
-        self.assertEqual(self.calls, [(self.built_tex(), line) for line in (5, 8)])
+        self.assertEqual(sorted(self.calls), [(self.built_tex(), line) for line in (5, 8)])
 
     def test_a_range_over_the_line_cap_asks_for_nothing(self):
         """41 lines asked cost about half a second of `synctex view` on a 35-page document, and the pick sits on
@@ -308,4 +308,4 @@ class PickOutsideTheBuildRoot(Base):
             got = pick_resolve.pick(D, request, ps.APP.location_service.context())
         self.assertIsInstance(got, pick_resolve.Picked)
         self.assertEqual(got.file, shared)
-        self.assertEqual(calls, [(str(shared), 8), (str(shared), 9)])
+        self.assertEqual(sorted(calls), [(str(shared), 8), (str(shared), 9)])

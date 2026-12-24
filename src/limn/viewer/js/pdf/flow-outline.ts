@@ -11,6 +11,7 @@ import {
   applyPdfOutline,
   destinationFraction,
   destinationLeft,
+  destinationTop,
   mergeOutlineLabels,
   type OutlineEntry,
 } from './view-outline.ts';
@@ -48,14 +49,15 @@ async function loadOutline(doc: PdfDocument, gen: number) {
         if (!Array.isArray(destination) || destination[0] == null) return null;
         const page =
           typeof destination[0] === 'number' ? destination[0] + 1 : (await doc.getPageIndex(destination[0])) + 1;
-        const pageHeight = META && META.pages && META.pages[page - 1] ? +META.pages[page - 1].pt_h : 0;
         if (!(Number.isInteger(page) && page >= 1 && page <= doc.numPages)) return null;
+        // A page that cannot be read still has its entry, which leads to its top.
+        const shown = destinationTop(destination) === null ? null : await doc.getPage(page).catch(() => null);
         return {
           title: item.title || translate('제목 없음'),
           page,
           depth: 0,
           up: -1,
-          frac: destinationFraction(destination, pageHeight),
+          frac: destinationFraction(destination, shown && shown.getViewport({ scale: 1 })),
           x: destinationLeft(destination),
         };
       } catch (error) {

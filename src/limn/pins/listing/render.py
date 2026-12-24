@@ -25,7 +25,7 @@ from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPl
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.pins.verdict import verdict_of, whole_page_target
-from limn.platform.values import is_int, is_num
+from limn.platform.values import is_finite_num, is_int
 from limn.security.guidance import token_file_curl
 from limn.security.values import PERSON_SOURCES, IdentitySource, Role
 
@@ -156,11 +156,12 @@ def ceil5(minutes: float) -> int:
 
 def claim_md(r: Record, now: float) -> str:
     """The in-progress marker for pins.md's number column - "처리 중(이름, 약 15분)". The remaining estimate is rounded up to 5-minute
-    steps, or "예상 초과" if exceeded; a legacy claim made without an estimate shows just the name. The lock auto-expiry time is never
-    used (it was misread as the estimated completion time). now is epoch seconds."""
+    steps, or "예상 초과" if exceeded; a legacy claim made without an estimate shows just the name, and so does one whose stored
+    estimate is no finite time (a hand-edited Infinity, which the store keeps): one pin never fails the sheet. The lock auto-expiry
+    time is never used (it was misread as the estimated completion time). now is epoch seconds."""
     name = md_cell((r.get("claimed_by") or {}).get("name") or "?")
     eta = r.get("eta_ts")
-    if not is_num(eta):
+    if not is_finite_num(eta):
         return "처리 중(%s)" % name
     left = (float(eta) - now) / 60.0
     return "처리 중(%s, %s)" % (name, "약 %d분" % ceil5(left) if left > 0 else "예상 초과")

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar
 
 from limn.sync.rules import (
+    MAIN_TRACKING,
     Building,
     Built,
     DocProgress,
@@ -33,6 +34,7 @@ from limn.sync.rules import (
     PullRefusal,
     PullSkipped,
     after_pull,
+    concerns_builds,
     deferred,
     disabled,
     fetch_failure,
@@ -111,29 +113,31 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> fetch (error:fetch_failed|fetch_timeout) -> check the
-    upstream (skipped:no_upstream) -> with main_only, check branch main tracking */main (skipped:not_main) -> check for
-    a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged,
-    error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
-    track, ignored or not. A git call that times out or cannot start reads as that step failing. git runs with list
-    arguments (no shell); nothing from a request reaches them."""
+    upstream (skipped:no_upstream) -> with main_only, check that main is checked out and tracks a remote's main
+    (skipped:not_main) -> check for a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge
+    (error:merge_timeout, skipped:diverged, error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
+    track, ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull
+    that moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
+    failing. git runs with list arguments (no shell); nothing from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
         return PullSkipped("not_git", None)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
-    rc, _, _ = git(["-C", root, "fetch", "--quiet"], root)
+    rc, _, _ = git(["-C", root, "fetch", "--quiet", "--no-recurse-submodules"], root)
     failed = fetch_failure(rc, head)
     if failed is not None:
         return failed
-    rc, upstream, _ = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
+    rc, _, _ = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
     if rc != 0:
         return PullSkipped("no_upstream", head)
     if main_only:
-        rc, branch, _ = git(["-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"], root)
-        if not tracks_main(rc, branch, upstream):
+        rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
+        if not tracks_main(rc, tracking):
             return PullSkipped("not_main", head)
-    rc, porcelain, _ = git(["-C", root, "status", "--porcelain", "--untracked-files=no"], root)
+    status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]
+    rc, porcelain, _ = git(["-C", root, *status], root)
     if rc != 0:
         return PullFailed("status_failed", head)
     if is_dirty(porcelain):
@@ -183,43 +187,49 @@ def within(git: Git, deadline: float, ticks: Clock) -> Git:
 
 
 class PullShare:
-    """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull with when it ran
-    (the clock's seconds). Owned by the composition root; held_checkout and SyncWatch.once share it."""
+    """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull while it is fresh
+    enough to stand for a new one. Its age is measured on the system's clock, which goes on while the computer sleeps;
+    time.monotonic stands still then, and a pull from before the sleep would pass for a new one. Owned by the
+    composition root; held_checkout and SyncWatch.once share it."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Clock = time.time) -> None:
         """No pull yet: the next shared pull runs."""
         self.lock = threading.Lock()
+        self.clock: Clock = clock
         self.at = 0.0
         self.last: PullOutcome | None = None
 
-    def remember(self, outcome: PullOutcome, at: float) -> None:
+    def remember(self, outcome: PullOutcome) -> None:
         """Record a pull that just ran; the caller holds the lock."""
-        self.at, self.last = at, outcome
+        self.at, self.last = self.clock(), outcome
+
+    def fresh(self) -> PullOutcome | None:
+        """The last pull when it is less than PULL_SHARE_S old, else None. A pull that seems to come from the future
+        (the clock was set back) has no known age and is not fresh. The caller holds the lock."""
+        return self.last if 0 <= self.clock() - self.at < PULL_SHARE_S else None
 
 
 @contextlib.contextmanager
-def held_checkout(
-    share: PullShare, several: bool, run: Callable[[], PullOutcome], clock: Clock, window: float = PULL_SHARE_S
-) -> Generator[Json]:
+def held_checkout(share: PullShare, several: bool, run: Callable[[], PullOutcome]) -> Generator[Json]:
     """A build's pull, as its `pull` record, and the stretch in which the build reads HEAD and copies the checkout.
 
     One document (several False) pulls on every build, unshared, and holds nothing: its pulls only ever run under its own
-    build lock (its builds, the watch's rounds). With several documents the pull runs under the share's lock, and a pull
-    another document's build made within `window` seconds is reused with shared=True instead of pulling again - so two
-    documents rebuilding at once never collide on git fetch/merge (.git/index.lock). The lock stays held until the
-    caller leaves the block: no other document's pull moves the checkout while this build reads its HEAD and copies it
+    build lock (its builds, the watch's rounds). With several documents the pull runs under the share's lock, and one
+    that is still fresh (PullShare.fresh) is reused with shared=True instead of pulling again - so two documents
+    rebuilding at once never collide on git fetch/merge (.git/index.lock). The lock stays held until the caller leaves
+    the block: no other document's pull moves the checkout while this build reads its HEAD and copies it
     (docs/handbook/build-sync.md §여러 문서에서의 pull). Callers take it after their own build lock; nothing that holds
     the share's lock waits for a build lock."""
     if not several:
         yield pull_record(run())
         return
     with share.lock:
-        last = share.last
-        if last is not None and clock() - share.at < window:
+        last = share.fresh()
+        if last is not None:
             yield dict(pull_record(last), shared=True)
             return
         outcome = run()
-        share.remember(outcome, clock())
+        share.remember(outcome)
         yield pull_record(outcome)
 
 
@@ -320,7 +330,6 @@ class SyncWatch:
         share: PullShare,
         start_build: Callable[[Doc], object],
         stamp: Stamp,
-        clock: Clock,
         built_head: Callable[[Doc], str],
         deadline: float | None = None,
         ticks: Clock = time.monotonic,
@@ -340,8 +349,9 @@ class SyncWatch:
 
         A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock
         of every such document is held during the pull, so a fast-forward never lands while a build is mid-copy or a
-        figure command reads the checkout. The pull is shared-recorded (PullShare) like a build's. Returns the round's status; "updating" when
-        builds were started.
+        figure command reads the checkout. The pull is shared-recorded (PullShare) like a build's, unless its refusal
+        is the round's own - a rule of the watch, a close's budget that ran out (rules.concerns_builds). Returns the
+        round's status; "updating" when builds were started.
 
         deadline (a ticks() reading; None for the watch) makes the round wait for those build locks and for the pull
         lock until then instead of deferring at once: a close's refresh must see the pull another round is making end,
@@ -372,7 +382,8 @@ class SyncWatch:
             held.append(lock)
         try:
             outcome = run()
-            share.remember(outcome, clock())
+            if concerns_builds(outcome, in_budget=deadline is not None):
+                share.remember(outcome)
         finally:
             for lock in reversed(held):
                 lock.release()

@@ -30,7 +30,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar, TypeAlias
@@ -71,6 +71,7 @@ from limn.pins import (
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
 from limn.platform.git import git as _git
+from limn.platform.process import end_running
 from limn.platform.readiness import start_readiness
 from limn.platform.tailnet import read_directory as read_tailnet_directory
 from limn.revisions import (
@@ -81,7 +82,7 @@ from limn.revisions import (
 )
 from limn.runtime import documents as runtime_documents, startup
 from limn.runtime.activity import RequestActivity, StatusReporter
-from limn.runtime.args import doc_build_values, pair_values, serve_parser, tex_image, tex_mode
+from limn.runtime.args import asked_port, doc_build_values, pair_values, serve_parser, tex_image, tex_mode
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.paths import SERVE_LOCK_FILE
@@ -175,7 +176,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
     document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
     file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
-    (refused when it holds a served document, warned about on stderr when it lies inside the manuscript, and created
+    (refused when it holds a served document or cannot be made, warned about on stderr when it lies inside the manuscript, and created
     here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
     the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
     settings, the port, access lists, the label and accent. The rules are limn.runtime.startup's and
@@ -194,13 +195,16 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
         return StartupRefused(claims.refusal, claims.status)
     for line in claims.notes:
         print(line)
-    state = startup.state_dir(a.state_dir, src, Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")))
+    state = startup.state_dir(a.state_dir, src, startup.data_home(os.environ))
     placed = startup.state_placement(state, src, [file for _key, file in served])
     if isinstance(placed, StartupRefused):
         return placed
     if isinstance(placed, startup.StateInManuscript):
         print(placed.warning(), file=sys.stderr)
-    state.mkdir(parents=True, exist_ok=True)
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return startup.state_refusal(state, error)
     match run_doc_builds(doc_build_values(a), picked.docs, src, state):
         case StartupRefused() as refused:
             return refused
@@ -211,7 +215,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
             return refused
         case tuple() as pairs:
             pass
-    port = a.port or startup.free_port()
+    port = asked_port(a) or startup.free_port()
     if isinstance(port, StartupRefused):
         return port
     repo = startup.git_remote_url(src)
@@ -351,7 +355,6 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             built_head=builds.published_head,
             refresh_now=builds.commands.refresh_now,
             git=_git,
-            clock=time.time,
             build_timeout=settings().timeout,
         )
     )
@@ -476,7 +479,8 @@ def single_document(config: RunConfig) -> Doc:
 
 
 def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) -> StartupRefused | None:
-    """Initialize pin files, builds and watches before rendering markdown and tightening state permissions. The
+    """Initialize pin files, builds and watches before rendering markdown and tightening state permissions. What a
+    killed run left half written goes first, while this run has no other thread (startup.drop_unfinished_writes). The
     watches are the file-document watch (with --doc), the manuscript watch, the remote watch (with --git-pull) and the
     pin upkeep. The pin records' folders written through another path to the manuscript are translated right after
     the pin sequence, before the first thread starts and long before the server listens
@@ -487,6 +491,7 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     # Before any build can start: the locks each document's writers hold fence the state folder when the run stops
     # (RuntimeResources.stop), even when a later step of this startup fails.
     environment.RT.write_fences.extend(fence for doc in environment.docs for fence in doc.write_fences())
+    startup.drop_unfinished_writes(environment.C.state, [environment.C.state, *(doc.dir for doc in environment.docs)])
     app.pins.startup.initialize_sequence()
     app.pins.startup.learn_record_folders()
     for doc in environment.docs:
@@ -540,6 +545,26 @@ def listen(app: WebApplication) -> Server | StartupRefused:
         return startup.listen_refusal(config.access.bind, config.port, error)
 
 
+def listen_on_free_port(app: ServerAssembly) -> Server | StartupRefused:
+    """Listen for a run without --port. Its port was free when the run began (configure_run), but another server may
+    have opened it during the first build: then take the next free one, and draw pins.md again first, whose addresses
+    would send an agent to that server. With no free port left the refusal is the one of the last port tried;
+    listening that fails for another reason is refused at once."""
+    result = listen(app.web)
+    match result:
+        case startup.PortTaken():
+            match startup.free_port(app.environment.C.port + 1):
+                case int() as port:
+                    app.environment.C = replace(app.environment.C, port=port)
+                    app.pins.startup.maintain()
+                    return listen_on_free_port(app)
+                case StartupRefused():
+                    pass
+        case StartupRefused() | Server():
+            pass
+    return result
+
+
 @dataclass(frozen=True)
 class StartedServer:
     """One listening socket and the application whose runtime must stop when that socket closes."""
@@ -554,10 +579,14 @@ def hold_state(state: Path) -> FolderHold | StartupRefused:
     start when another run holds it: two servers writing one folder each rewrite pins.jsonl from what they read and
     lose the other's pins (docs/handbook/operations.md §상태 파일 배치). The refusal's status is 1, so a service manager
     restarts into it - a restart whose old process is still ending gets the folder on a later try. Makes the folder
-    when it is not there."""
-    state.mkdir(parents=True, exist_ok=True)
+    when it is not there; one that cannot be made or written refuses too."""
     lock = state / SERVE_LOCK_FILE
-    match hold_exclusively(lock):
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        held = hold_exclusively(lock)
+    except OSError as error:
+        return startup.state_refusal(state, error)
+    match held:
         case FolderHold() as hold:
             return hold
         case HeldElsewhere():
@@ -571,13 +600,14 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
     the capability assembly with its resources and served viewer, the LaTeX tools (--tex, limn.builds.start_tex),
-    the store and builds, the summary, then the listening server. Only a run with a systemd notification address publishes activity from that listener.
+    the store and builds, the listening server, then the summary, which names the port it listens on. Only a run with a systemd notification address publishes activity from that listener.
     A refusal or failure after creating the application stops any watch threads it began."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
         return access_opts
-    if a.port:
-        refused = startup.probe_port(access_opts.bind, a.port)
+    port = asked_port(a)
+    if port is not None:
+        refused = startup.probe_port(access_opts.bind, port)
         if refused is not None:
             return refused
     run = configure_run(a, access_opts)
@@ -612,11 +642,11 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
         if prepared is not None:
             app.environment.RT.stop()
             return prepared
-        report(app, run.docs)
-        result = listen(app.web)
+        result = listen(app.web) if port is not None else listen_on_free_port(app)
         if isinstance(result, StartupRefused):
             app.environment.RT.stop()
             return result
+        report(app, run.docs)
         if address := os.environ.get("NOTIFY_SOCKET"):
             result.report_activity = StatusReporter(
                 address,
@@ -639,6 +669,13 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
 def _terminate(_signum: int, _frame: object) -> None:
     """Let a managed stop unwind through normal listener and runtime cleanup."""
     raise SystemExit(0)
+
+
+def _end_tools(signum: int, _frame: object) -> None:
+    """End the tools of running builds, which the signal does not reach, and then this process as the signal does."""
+    end_running()
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
 
 
 def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
@@ -675,10 +712,10 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
             if cleanup_errors:
                 if serving_error is None:
                     for error in cleanup_errors[1:]:
-                        print(f"warning: server cleanup failed: {error}", file=sys.stderr)
+                        print(f"warning: server cleanup failed: {str(error) or type(error).__name__}", file=sys.stderr)
                     raise cleanup_errors[0]
                 for error in cleanup_errors:
-                    print(f"warning: server cleanup failed: {error}", file=sys.stderr)
+                    print(f"warning: server cleanup failed: {str(error) or type(error).__name__}", file=sys.stderr)
         finally:
             if isinstance(serving_error, FatalConnectionStart):
                 raise serving_error from serving_error.original
@@ -686,7 +723,11 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
 
 def main() -> None:
     """`limn serve`: parse the command line of this process, serve until stopped, and once the server listens bring the
-    agent skills installed for this account to its version."""
+    agent skills installed for this account to its version. SIGTERM and a closed terminal end the tools of a running
+    build as well, unless the caller had the signal ignored (nohup)."""
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(name) is signal.SIG_DFL:
+            signal.signal(name, _end_tools)
     serve(build_arg_parser().parse_args(), lambda _port: refresh_installed_skills())
 
 

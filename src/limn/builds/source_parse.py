@@ -30,6 +30,12 @@ def _published_hash(history: Mapping[str, object], current: str) -> object:
     return entry.get("src_hash") if is_object(entry) and not entry.get("seeded") else None
 
 
+def build_names(history: Mapping[str, object]) -> list[str]:
+    """The names of the history's builds, in the order they were made."""
+    by = history.get("by")
+    return list(by) if is_object(by) else []
+
+
 REGISTRATION_DIGITS = 16
 
 

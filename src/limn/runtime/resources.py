@@ -10,7 +10,7 @@ from limn.platform.effects import require_writer
 from limn.platform.files import FolderHold
 from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
-from limn.security.access_store import AccessFile, UnusableWarning
+from limn.security.access_store import AccessFile
 
 Viewer = TypeVar("Viewer", covariant=True)
 Scope = TypeVar("Scope", covariant=True)
@@ -63,12 +63,20 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     people_seen: people.SeenMemo = field(default_factory=dict)
     people_warning: people.UnreadableWarning = field(default_factory=people.UnreadableWarning)
     events_cache: dict[Any, Any] = field(default_factory=dict)
-    trash_checked: list[float] = field(default_factory=lambda: [0.0])
-    tokens_cache: access.FileCache[list[dict[str, Any]]] = field(default_factory=access.FileCache)
+    tokens_cache: access.FileCache[list[dict[str, Any]] | access.TokensUnreadable] = field(
+        default_factory=access.FileCache
+    )
     roles_cache: access.FileCache[access.PeopleRoles] = field(default_factory=access.FileCache)
     access_cache: access.FileCache[AccessFile] = field(default_factory=access.FileCache)
     tailnet_cache: DirectoryCache = field(default_factory=DirectoryCache)
-    access_warning: UnusableWarning = field(default_factory=UnusableWarning)
+    tokens_warning: access.BreakageWarning = field(
+        default_factory=lambda: access.BreakageWarning(access.NO_TOKENS_ACCEPTED)
+    )
+    access_warning: access.BreakageWarning = field(
+        default_factory=lambda: access.BreakageWarning(
+            "every person a header identifies is refused (access_unreadable) until it is fixed or removed"
+        )
+    )
     loopback_warning: access.WarnOnce = field(
         default_factory=lambda: access.WarnOnce(access.LOOPBACK_AGENT_DEPRECATION)
     )
