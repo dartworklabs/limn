@@ -211,7 +211,7 @@ function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
   let rest = text.slice(end);
   if (/^[-.]?\d/.test(rest)) return null;
   let sure = false,
-    form = (open ?? '') + printed.slice(found.index, end - digits.length).trim();
+    form = (open ?? '') + printed.slice(found.index, end - digits.length);
   if (open) {
     const close = CLOSING[OPENING.indexOf(open)];
     const closed = /^ ?(.)/u.exec(rest);
@@ -224,7 +224,7 @@ function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
     const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
     if (mark) {
       rest = rest.slice(mark[0].length);
-      form += mark[0].trim();
+      form += mark[0];
       sure = mark[0] !== '.';
     } else {
       if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
@@ -237,7 +237,7 @@ function captionAt(rows: readonly PageRow[], index: number): PageTarget | null {
   // "fig.1" alone is a word in a drawing or a file's name. A caption's own word is printed with a capital.
   if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
     return null;
-  return { ...target, sure, form };
+  return { ...target, sure, form: form.replace(/ /g, '') }; // 그 림 and 그림 are one
 }
 
 /** Whether a label alone on its row can be a caption: nothing stands beside it, or its title does, a little apart. */

@@ -362,8 +362,9 @@ class ReadingInTheBackground(PrintedPages):
         page.wait_for_timeout(600)
         self.assertEqual(page.evaluate("__text.asked"), [])
         page.evaluate(
-            """() => {window.__busy = setInterval(() => document.querySelector('#left').dispatchEvent(new Event('scroll')), 50);
-              VECTOR_PDF.pumping = false;}"""
+            """() => {const scroll = () => document.querySelector('#left').dispatchEvent(new Event('scroll'));
+              scroll(); // before the drawing ends: a slow machine would find a moment of rest before the first tick
+              window.__busy = setInterval(scroll, 50); VECTOR_PDF.pumping = false;}"""
         )
         page.wait_for_timeout(600)
         self.assertEqual(page.evaluate("__text.asked"), [])
