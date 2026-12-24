@@ -26,7 +26,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -798,8 +798,21 @@ class BrowserBase(ChromiumTestCase):
                 "pdf_build": cur_pages(ps.APP.docs[0]).name,
             }
             d.update(self.PICK)
+            if d["lo"] is not None:
+                d["src_mtime"] = self.counted_in(rq)
             return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(d))
         return self.forward(route)
+
+    def counted_in(self, rq):
+        """The version of the manuscript a computed answer's lines are counted in (src_mtime), as a real pick names it. It
+        comes from the handler's own answer about a line of the file, so that the server has given numbers for it."""
+        doc = json.loads(rq.post_data or "{}").get("doc")
+        query = urlencode({"file": str(self.main), "lo": 1, "hi": 1, **({"doc": doc} if doc else {})})
+        code, _, out = self.talk(
+            ("GET /api/snippet?%s HTTP/1.1\r\nHost: 127.0.0.1:18999\r\n\r\n" % query).encode("latin-1")
+        )
+        assert code == 200, out
+        return json.loads(out)["src_mtime"]
 
     def forward(self, route):
         """Send one viewer.test request to the in-process handler as WHO (tailnet headers, and a same-origin Origin on a

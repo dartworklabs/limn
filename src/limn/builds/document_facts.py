@@ -81,6 +81,11 @@ class DocumentFacts:
         """The file's lines (limn.platform.files.tex_lines: [] when unreadable)."""
         return tex_lines(path)
 
+    def snapshot(self, path: ManuscriptFile) -> tuple[list[str], float]:
+        """The file's lines and the mtime they were read at (limn.platform.files.ManuscriptFile.snapshot: ([], 0.0)
+        when unreadable)."""
+        return path.snapshot()
+
     def page_count(self, name: str | None) -> int:
         """Pages of build `name` of D, or of the build on screen when name is None or gone (limn.builds.artifacts.pages_dir_for).
         A slimmed held build counts the pages it recorded (limn.builds.artifacts.page_sizes)."""

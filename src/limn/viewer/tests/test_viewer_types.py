@@ -621,6 +621,23 @@ class DeclaredEndpointAnswers(AccessBase):
         self.answer("PinPurged", "POST", "/api/pins/%d/purge" % pid, {}, headers=ALICE)
         self.answer("PinDropped", "POST", "/api/pins/99999/drop", {})
 
+    def moved_flows(self):
+        """A new pin and a re-placed one whose lines were counted before the manuscript changed, and the refusals of a
+        place whose text the change took out."""
+        text = self.main.read_text(encoding="utf-8")
+        snippet = "/api/snippet?doc=ms&file=%s&lo=8&hi=8" % self.main
+        counted = self.answer("SnippetAnswer", "GET", snippet)["src_mtime"]
+        place = {"file": str(self.main), "lo": 8, "hi": 8, "page": 1, "src_mtime": counted}
+        self.main.write_text("% added above\n" + text, encoding="utf-8")
+        pid = self.answer("PinSaved", "POST", "/api/pin", {**place, "note": "n"})["id"]
+        edit = "/api/pins/%d/edit" % pid
+        rev = self.answer("PinAnswer", "GET", "/api/pins/%d" % pid)["pin"]["rev"]
+        rev = self.answer("PinChanged", "POST", edit, {"loc": place, "base_rev": rev})["pin"]["rev"]
+        unknown = {**place, "src_mtime": counted - 1000}
+        self.answer("SaveConflict", "POST", "/api/pin", {**unknown, "note": "n"}, 409)
+        self.answer("PinConflict", "POST", edit, {"loc": unknown, "base_rev": rev}, 409)
+        self.main.write_text(text, encoding="utf-8")
+
     def document_flows(self):
         """The source, snippet, outline, hold, rebuild, version and pick answers, with the refusals expected of them."""
         self.answer("SourceAnswer", "GET", "/api/source?doc=nt")
@@ -767,6 +784,7 @@ class DeclaredEndpointAnswers(AccessBase):
     def run_flows(self):
         """Every flow above, in order."""
         self.pin_flows()
+        self.moved_flows()
         self.document_flows()
         self.revision_flows()
         self.update_flows()

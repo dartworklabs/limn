@@ -611,12 +611,12 @@ class PageLine(VerdictBase):
         """pageVerdictBody: a rung whose element is its own path's root, else a region whose element is, else - the pick
         chose an element inside the figure, a region answer or a ladder without the root - a region over the whole page
         naming that element's figure; an answer naming no element gives nothing, so nothing is saved; a PDF's region is
-        kept as it is."""
+        kept as it is. Lines go with the version of the script they were counted in."""
         page = self.on("ms")
         out = page.evaluate("""()=>{const root={id:'B2',path:['B2'],frac:[0,0,1,1]},panel={id:'B2/p',path:['B2','B2/p'],frac:[0,0,.5,1]};
-          const line={file:'f',name:'s.py',page:1,lo:3,hi:9,raw_lo:3,raw_hi:9,via:'map',score:1,frac:[0,0,1,1],quote:'',pdf_build:'b'};
+          const line={file:'f',name:'s.py',page:1,lo:3,hi:9,raw_lo:3,raw_hi:9,via:'map',score:1,frac:[0,0,1,1],quote:'',pdf_build:'b',src_mtime:7.5};
           const rung=pageVerdictBody({...line,el:panel,levels:[{level:'el:1',lo:4,hi:6,el:panel},{level:'fig',lo:1,hi:40,el:root}]},'figure');
-          return [rung&&[rung.lo,rung.hi,rung.scope,rung.kind,rung.el.id], !!pageVerdictBody({kind:'region',page:1,frac:[0,0,1,1],el:root},'figure'),
+          return [rung&&[rung.lo,rung.hi,rung.scope,rung.kind,rung.el.id,rung.src_mtime], !!pageVerdictBody({kind:'region',page:1,frac:[0,0,1,1],el:root},'figure'),
             pageVerdictBody({kind:'region',page:1,frac:[0,0,1,1],quote:'q',pdf_build:'b',el:panel},'figure'),
             pageVerdictBody({...line,el:panel,levels:[{level:'el:1',lo:4,hi:6,el:panel}]},'figure'),
             pageVerdictBody({kind:'region',page:1,frac:[0,0,1,1],quote:'',pdf_build:'b'},'figure'),
@@ -631,7 +631,7 @@ class PageLine(VerdictBase):
         self.assertEqual(
             out,
             [
-                [1, 40, "fig", "figure", "B2"],
+                [1, 40, "fig", "figure", "B2", 7.5],
                 True,
                 whole,
                 whole,
@@ -3368,7 +3368,8 @@ class FigureTarget(VerdictBase):
 
     def test_the_composers_verdict_on_an_element_is_the_figures(self):
         """The July cell picked with a note, 채택 in the composer: the pin is about the figure - el.path ['B2'] - with the
-        note, and page 1's line shows it. The row's lead names the figure ('· Deployment calendar 전체')."""
+        note, and page 1's line shows it. The row's lead names the figure ('· Deployment calendar 전체'). The save carries the
+        version of the script the pick counted its lines in."""
         page = self.on("fig")
         page.evaluate(
             "p=>{LAST_POINTER='mouse'; pick({doc:'fig',page:1,pdf_build:META.pages_build,x0:p[0]*META.pages[0].pt_w,y0:p[1]*META.pages[0].pt_h,"
@@ -3383,7 +3384,11 @@ class FigureTarget(VerdictBase):
             "판정 바로 저장 · Deployment calendar 전체",
         )
         page.fill("#note", "the July cell is off")
-        page.locator('#c-verdict-row button[data-key="채택"]').click()
+        counted = page.evaluate("COMPOSE.current.src_mtime")
+        self.assertIsNotNone(counted)
+        with page.expect_request(lambda request: urlparse(request.url).path == "/api/pin") as save:
+            page.locator('#c-verdict-row button[data-key="채택"]').click()
+        self.assertEqual(save.value.post_data_json.get("src_mtime"), counted)
         page.wait_for_function("OPEN_ALL.length>=1")
         settle(page)
         (pin,) = self.pins().values()

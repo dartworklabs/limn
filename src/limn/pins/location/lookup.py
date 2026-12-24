@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, Protocol, TypeAlias, final
 from limn.pins.location import position
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
-from limn.pins.location.position import EstContext, Previous, resync
+from limn.pins.location.position import EstContext, Previous, follow_by_diff, line_diff, resync
 from limn.pins.location.source import TokenCache
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
@@ -27,6 +27,7 @@ from limn.platform.files import (
     OutsideTree,
     TreeBounds,
     file_within,
+    in_state_folder,
     part_within,
     tree_bounds,
 )
@@ -43,6 +44,47 @@ NO_RECORDED_FOLDERS: RecordedFolders = MappingProxyType({})
 # The most distinct folders recorded_folders resolves at startup. A manuscript's records name a few folders; the
 # bound keeps a pins file with thousands of made-up folders from holding startup on the file system.
 RECORDED_FOLDERS_MAX = 512
+
+# ---------------------------------------------------------------- Lines counted in an earlier version of a file
+
+
+def followed_from(counted: Sequence[str], now: Sequence[str]) -> Callable[[LineSpan], LineSpan | None]:
+    """How a range counted in counted, the lines a file had in one version, goes to now, the lines it has: by the line
+    diff a stored pin is followed by (limn.pins.location.position.follow_by_diff), counted once for all ranges asked.
+
+    The diff pairs lines one by one, so an edit beside the range can cost it a blank edge or give it a neighbour's
+    copy of one. An answer that does not read as the range did is therefore held against the file: when the range's
+    lines still stand whole, they are the answer if they stood once before and stand once now, and there is no answer
+    if a copy of them could be meant. When they stand whole nowhere, the edit was inside the range and the diff's
+    answer is the range as edited."""
+    diff = line_diff(counted, now)
+
+    def follow(span: LineSpan) -> LineSpan | None:
+        """The lines of now that hold span's text, or None when the diff cannot vouch for any."""
+        found = follow_by_diff(counted, now, span.lo, span.hi, diff)
+        if found is None:
+            return None
+        text = list(counted[span.lo - 1 : span.hi])
+        if list(now[found[0] - 1 : found[1]]) != text:
+            standing = _places_of(text, now)
+            if len(standing) > 1 or (standing and len(_places_of(text, counted)) > 1):
+                return None
+            if standing:
+                found = (standing[0], standing[0] + len(text) - 1)
+        return LineSpan(span.file, *found)
+
+    return follow
+
+
+def _places_of(text: Sequence[str], lines: Sequence[str]) -> list[int]:
+    """The 1-based lines of the first two places in lines where text, at least one line, stands whole: two are enough
+    to know that a copy could be meant. Read as one string each, so a long range of like lines costs one search and
+    not a comparison at every place; a line holds no LF."""
+    held, wanted = ("\n" + "\n".join(part) + "\n" for part in (lines, text))
+    first = held.find(wanted)
+    second = held.find(wanted, first + 1) if first >= 0 else -1
+    return [held.count("\n", 0, at) + 1 for at in (first, second) if at >= 0]
+
 
 # ---------------------------------------------------------------- Where a pin's file is now (ADR-0006)
 
@@ -260,8 +302,8 @@ def recorded_place(
       change outside its record's root), for one with a dot-named part below root and for one in the state folder
       `state` (the tree rule, limn.platform.files.tree_part, judged on the path's own parts).
 
-    Nothing here asks the manuscript tree anything (only `state` is resolved): the changes view's pin scope reads its
-    files from Git (limn.revisions.core.revision_pin_scope), never from this path, so a folder replaced by a symlink
+    The manuscript tree is asked nothing about the file (only `state` is resolved, and a path below a state folder in
+    the tree is told by whether that folder stands on its way): the changes view's pin scope reads its files from Git (limn.revisions.core.revision_pin_scope), never from this path, so a folder replaced by a symlink
     after startup moves neither the pin nor its recorded ranges to another file, and a path is placed even when its
     file is gone, as the commit the pin was closed on still names it. folders is the startup's answer, never asked
     again. The tail guesses of locate_file, which read the tree as it is now, place a pin everywhere else (its
@@ -347,13 +389,12 @@ def _recorded_rel(stored: Path, record: Mapping[str, Any], root: Path) -> Path |
 
 
 def _in_state(path: Path, root: Path, state: Path) -> bool:
-    """Does path lie in the state folder `state` held inside root (the tree rule's state part, state resolved)? True
-    when state cannot be resolved, so that nothing is placed then."""
+    """Does path, below root, lie in the state folder `state` held inside root (the tree rule's state part, state
+    resolved)? True when state cannot be resolved or placed, so that nothing is placed then."""
     try:
-        held = state.resolve()
+        return in_state_folder(root, state.resolve())(path)
     except (OSError, RuntimeError):
         return True
-    return held.is_relative_to(root) and path.is_relative_to(held)
 
 
 def _below(path: Path, folder: Path) -> Path | None:

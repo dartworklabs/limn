@@ -12,6 +12,7 @@ import {
   beginMarkdownDraw,
   setShownDocument,
   forgetSourceStamp,
+  recordDrawnSource,
   recordOversizeSource,
   recordMarkdownSource,
   clearMarkdownHeadings,
@@ -194,6 +195,7 @@ function showDocumentNode(node: HTMLElement) {
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(); // on a save's undo: it goes with the column, and comes back to the new badge
   $('#doc').replaceChildren(node);
+  recordDrawnSource();
   preparePictures(node);
   prepareDiagrams(node);
   setShownDocument(DOC);

@@ -277,6 +277,7 @@ class PinCommands:
                 self.build_view,
                 self.geometry,
                 self.page_words,
+                self.RT.counted_copies,
             )
         )
 
@@ -672,6 +673,7 @@ class PinCommands:
             refresh_files=self.refresh_files,
             verdict_keys=self.verdict_keys,
             has_pages=self.has_pages,
+            counted=self.RT.counted_copies,
         )
 
     def render_pins_md(self, pins: Sequence[Pin]) -> None:

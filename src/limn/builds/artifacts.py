@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol, TypeAlias, TypeGuard, TypeVar
 
-from limn.builds import built_source, typst_parse
+from limn.builds import built_source, source_parse, typst_parse
 from limn.builds.completion import render_progress
 from limn.builds.contracts import MarkPieces
 from limn.builds.figure_map import MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
@@ -53,7 +53,7 @@ from limn.builds.values import (
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
 from limn.platform.effects import require_writer
-from limn.platform.files import PATH_MAX_CHARS, atomic_write
+from limn.platform.files import PATH_MAX_CHARS, atomic_write, dot_named, state_in_tree
 from limn.platform.values import is_finite_num, is_int, is_num
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
 
@@ -374,8 +374,8 @@ def build_pdf(D: BuildDoc, name: object) -> Path | None:
 
 def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
     """rel - the PDF path a figure map names, POSIX separators - resolved from the folder start, when it lies strictly
-    inside base (already resolved) and no part below base starts with '.', the manuscript tree's rule for dot names
-    (limn.platform.files.tree_part). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
+    inside base (already resolved) and no part below base is dot-named, the manuscript tree's rule for dot names
+    (limn.platform.files.dot_named). None for an empty, absolute or over-long path, one holding a backslash or a NUL,
     the folder base itself, or a path that cannot be resolved. Symlinks are resolved, so a link that leads out of base
     is outside. The file need not exist; only metadata is read."""
     if not rel or len(rel) > PATH_MAX_CHARS or rel.startswith("/") or "\\" in rel or "\x00" in rel:
@@ -385,7 +385,7 @@ def _inside_folder(base: Path, start: Path, rel: str) -> Path | None:
         below = real.relative_to(base)
     except (ValueError, OSError, RuntimeError):
         return None
-    if not below.parts or any(part.startswith(".") for part in below.parts):
+    if not below.parts or any(map(dot_named, below.parts)):
         return None
     return real
 
@@ -836,11 +836,18 @@ def last_build_failed(D: BuildStateHolder) -> bool:
 
 def state_in_source(src: Path, state: Path) -> tuple[str, ...] | None:
     """The parts of the state folder below the folder src, both with symlinks resolved, when --state-dir puts it
-    strictly inside src; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk)."""
+    strictly inside src, named as src's folders list them - the names a walk or a copy of src meets, however the
+    option spelled them; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk). When
+    the system does not say what stands there, the spelling decides."""
     try:
-        parts = state.resolve().relative_to(src.resolve()).parts
-    except (ValueError, OSError, RuntimeError):
+        base, held = src.resolve(), state.resolve()
+    except (OSError, RuntimeError):
         return None
+    try:
+        inside = state_in_tree(base, held)
+        parts = () if inside is None else inside.listed_parts()
+    except OSError:
+        parts = held.relative_to(base).parts if held.is_relative_to(base) else ()
     return parts or None
 
 
@@ -1035,6 +1042,16 @@ def confirm_build(D: BuildDoc, name: str, src_mtime: float) -> None:
             return
         ent["src_mtime"] = src_mtime
         _write_builds(D, h)
+
+
+def restate_fingerprint(D: BuildDoc, name: str, fingerprint: str) -> None:
+    """Build `name` was proved to be made from this fingerprint (engine.RegisteredPages.restated): record it there and
+    in its equals (source_parse.restated_builds). A history that cannot be read or written is left as it is."""
+    with D.builds_lock:
+        h = _history_for_write(D)
+        if h is None:
+            return
+        _write_builds(D, dict(h, builds=source_parse.restated_builds(h, name, fingerprint)))
 
 
 def _restored_last(last: object, seq: int) -> Json | None:
@@ -1356,7 +1373,7 @@ def doc_fingerprint(D: BuildDoc, state_dir: Path) -> str:
         with open(D.main, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
-        return h.hexdigest()[:32]
+        return source_parse.bind_registration(registration(D), h.hexdigest()[:32])
     return source_fingerprint(D, D.src, state_dir, build_inputs(D))
 
 
@@ -1414,17 +1431,33 @@ def scan_sources(
     return out
 
 
+def registration(D: BuildDoc) -> bytes:
+    """The registered build root and main file as given, for source_parse.bind_registration: what a publication is
+    bound to, so a restart can tell the same document from another one put under its key."""
+    return os.fsencode(D.src) + b"\0" + os.fsencode(D.main)
+
+
 def fingerprint_of(scan: Mapping[str, ScannedSource], *, typst: BuildDoc | None = None) -> str:
     """Manuscript fingerprint - a hash of (relative path, content digest) in the order scan lists them. mtime is not
     included: a file whose content is unchanged but timestamp changed (e.g. via git checkout) should not change the
     layout. Typst records the main alongside all included files, with no separate recipe. Bind its fingerprint to
     the registered root and entry point so a former include cannot stand in for the main on restart."""
-    h = hashlib.sha256()
-    if typst is not None:
-        h.update(b"\0typst\0" + os.fsencode(typst.src) + b"\0" + os.fsencode(typst.main) + b"\0")
+    digest = _scan_digest(scan)
+    return digest if typst is None else source_parse.bind_registration(registration(typst), digest)
+
+
+def _scan_digest(scan: Mapping[str, ScannedSource], prefix: bytes = b"") -> str:
+    """32 hex digits over prefix and scan's (relative path, content digest) pairs, in the order it lists them."""
+    h = hashlib.sha256(prefix)
     for rel, f in scan.items():
         h.update(rel.encode("utf-8", "surrogateescape") + b"\0" + f.digest)
     return h.hexdigest()[:32]
+
+
+def mixed_typst_fingerprint(D: BuildDoc, scan: Mapping[str, ScannedSource]) -> str:
+    """The fingerprint of Typst document D's scanned manuscript as Limn 0.4.84 to 0.5.1 recorded it: the registration
+    hashed into the content, so it can only be matched whole."""
+    return _scan_digest(scan, b"\0typst\0" + registration(D) + b"\0")
 
 
 def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:
