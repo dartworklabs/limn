@@ -325,6 +325,18 @@ class RangeSourceDiff(RangeRepo):
             ],
         )
 
+    def test_a_file_with_a_hangul_name_is_named_in_the_diff(self):
+        """The patch of a commit and of a range names a file outside ASCII as it is named, so the viewer can head the
+        file's lines with it and find a pin's file among them."""
+        (self.src / "본문.tex").write_text("Body one.\n", encoding="utf-8")
+        before = self.commit("hangul", "add the body", "Alice Kim")
+        (self.src / "본문.tex").write_text("Body two.\n", encoding="utf-8")
+        after = self.commit("hangul edit", "edit the body", "Alice Kim")
+        for query in ("commit=" + after, "commit=%s&base=%s" % (after, before)):
+            code, body = self.call("GET", "/api/revision-diff?" + query)
+            self.assertEqual(code, 200, body)
+            self.assertIn("diff --git a/ms/본문.tex b/ms/본문.tex\n", body["diff"], query)
+
     def test_base_may_be_the_first_parent_of_a_listed_commit(self):
         """'From this commit' sends the commit's first parent as base, even when that parent is not itself in the
         manuscript history (notes only touched other/): the range then includes the commit."""
