@@ -5,26 +5,25 @@ piece says which paragraph it came from (limn.builds.office_parse.coloured_piece
 """
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import TypeAlias
 
 from limn.platform.docx_colours import NO_PARAGRAPH, colour_of
-from limn.platform.docx_text import margin_parts, read_margin, read_parts
+from limn.platform.docx_text import WORD, margin_parts, read_margin, read_parts
 from limn.platform.paragraph_parts import Meter
 from limn.platform.xml_paragraphs import Run, XmlParagraph
-from limn.platform.zip_parts import Package
+from limn.platform.zip_parts import Package, past, walk
 
-# The start and end tags whose runs LibreOffice prints in a colour of its own choice: runs that were inserted or moved
-# while changes were tracked take their author's, a link takes its style's when more text in that style touches it, and
-# some versions print a content control in black. An empty element of these names marks something else.
-_WRAPPER = re.compile(
-    rb"""</(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink|sdt|sdtContent)\s*>"""
-    rb"""|<(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink|sdt|sdtContent)(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*>"""
-)
-# The tags round what a content control says of itself, which has no meaning outside of one.
-_CONTROL = re.compile(
-    rb"""(?P<end></(?:[^\s/>:]+:)?sdt(?:End)?Pr\s*>)"""
-    rb"""|<(?:[^\s/>:]+:)?sdt(?:End)?Pr(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*(?P<empty>/)?>"""
-)
+Change: TypeAlias = tuple[int, int, bytes]  # the bytes from start to end of the part give way to these
+
+# The elements whose runs LibreOffice prints in a colour of its own choice: runs that were inserted or moved while changes
+# were tracked take their author's, a link takes its style's when more text in that style touches it, and some versions
+# print a content control in black. An empty element of these names marks something else.
+_WRAPPERS = ("ins", "moveTo", "hyperlink")
+_CONTROL = ("sdt", "sdtContent")
+_SETTINGS = ("sdtPr", "sdtEndPr")  # what a content control says of itself, which has no meaning outside of one
+_GOING = (*_WRAPPERS, *_CONTROL, *_SETTINGS)
 # The name of the field that makes a link, where a field's instruction starts. Under a name LibreOffice does not know,
 # the field prints the text Word left in it.
 _LINK_FIELD = re.compile(
@@ -52,38 +51,81 @@ def marked_copy(raw: bytes) -> bytes:
     return package.rewritten(changed)
 
 
-def _control_settings(part: bytes) -> Iterator[tuple[int, int]]:
-    """The spans of what the content controls say of themselves. Read tag by tag, since a comment can hold any number of
-    start tags without an end."""
-    start: int | None = None
-    for tag in _CONTROL.finditer(part):
-        if tag["end"] is None and tag["empty"] is None:
-            start = tag.start() if start is None else start
-        elif start is not None and tag["end"] is not None:
-            yield start, tag.end()
-            start = None
-        elif start is None and tag["empty"] is not None:
-            yield tag.span()
+@dataclass
+class _Control:
+    """A content control that is open in a walk: the changes that take its tags away, and whether it is bound."""
+
+    changes: list[Change] = field(default_factory=list)
+    bound: bool = False
+
+
+class _Wrappers:
+    """Collects from a walk the changes that make tracked insertions, links and content controls ordinary text.
+
+    A control bound to a value the file keeps elsewhere (`dataBinding`), such as the document's title, stays a control:
+    LibreOffice prints that value in it, which can take more or fewer lines than the text that stands there, and would
+    put every line behind it at another place than on the page people see."""
+
+    def __init__(self, part: bytes) -> None:
+        """Begin the walk of part."""
+        self.changes: list[Change] = []
+        self._part: bytes = part
+        self._starts: list[int] = []  # of the open elements that may go
+        self._controls: list[_Control] = []
+
+    def opened(self, space: str, name: str, _prefix: str, _values: Mapping[str, str], at: int) -> None:
+        """Note the start of an element that may go."""
+        if name == "dataBinding" and self._controls:
+            self._controls[-1].bound = True
+        if space not in WORD or name not in _GOING:
+            return
+        self._starts.append(at)
+        if name == "sdt":
+            self._controls.append(_Control())
+
+    def closed(self, space: str, name: str, at: int) -> None:
+        """Note what goes with an element that ends."""
+        if space not in WORD or name not in _GOING:
+            return
+        start = self._starts.pop()
+        if name in _SETTINGS:
+            gone = [(start, past(self._part, at), b"")]
+        elif start == at:
+            gone = []
+        else:
+            gone = [(start, past(self._part, start), b""), (at, past(self._part, at), b"")]
+        if name in _WRAPPERS or not self._controls:
+            self.changes += gone
+            return
+        self._controls[-1].changes += gone
+        if name == "sdt" and not (control := self._controls.pop()).bound:
+            self.changes += control.changes
+
+    def characters(self, _text: str, _at: int) -> None:
+        """Text stays."""
 
 
 def _coloured(part: bytes, coloured: Iterable[tuple[XmlParagraph, int]]) -> bytes:
     """The part with the runs of each paragraph in its colour, and tracked insertions, links and content controls as
     ordinary text."""
-    changes: list[tuple[int, int, bytes]] = [(*found.span(), b"") for found in _WRAPPER.finditer(part)]
-    changes += [(*span, b"") for span in _control_settings(part)]
+    wrappers = _Wrappers(part)
+    walk(part, wrappers)
+    changes = wrappers.changes
     changes += [(*found.span("name"), b"LIMNPLAIN") for found in _LINK_FIELD.finditer(part)]
     for paragraph, colour in coloured:
         changes += [_colour(run, colour) for run in paragraph.runs]
     out: list[bytes] = []
     at = 0
     for start, end, text in sorted(changes):
+        if start < at:
+            continue  # inside of something that went as a whole
         out += (part[at:start], text)
         at = end
     out.append(part[at:])
     return b"".join(out)
 
 
-def _colour(run: Run, value: int) -> tuple[int, int, bytes]:
+def _colour(run: Run, value: int) -> Change:
     """The one change that colours a run: the bytes it replaces and what stands there after."""
     name = run.prefix + ":" if run.prefix else ""
     colour = '<%scolor %sval="%06X"/>' % (name, name, value)

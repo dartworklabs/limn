@@ -36,6 +36,13 @@ HWP_LINES = [
     "첫 문단", "", "표 앞 굵게", "가", "나", "나2", "다", "안쪽", "", "주석", "각주 글", "상자", "상자 하나", "상자 둘", "끝 문단",
 ]  # fmt: skip
 
+# Content controls round `{}`: one that prints a value kept elsewhere in the file, and one that prints what is in it
+BOUND = (
+    "<w:sdt><w:sdtPr><w:alias w:val='제목'/><w:dataBinding w:xpath='/a' w:storeItemID='b'/><w:text/></w:sdtPr>"
+    "<w:sdtContent>{}</w:sdtContent></w:sdt>"
+)
+PLAIN = "<w:sdt><w:sdtPr><w:comboBox><w:listItem w:value='a'/></w:comboBox></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"
+
 
 def write(name: str, outline: list) -> bytes:
     """The outline as a file of the kind `name` says."""
@@ -397,6 +404,47 @@ class TestMarkedCopy:
             main = archive.read("word/document.xml").decode()
         assert "sdt" not in main and "listItem" not in main
         assert [main.count('w:val="%06X"' % colour_of(number)) for number in (1, 2)] == [1, 1]
+
+    @pytest.mark.parametrize(
+        ("body", "lines", "stays"),
+        [
+            ("<w:p>%s{run}</w:p>" % BOUND.format("{run}"), ["가가"], 1),
+            (BOUND.format("<w:p>{run}</w:p><w:p>{run}</w:p>") + "<w:p>{run}</w:p>", ["가", "가", "가"], 1),
+            (BOUND.format("<w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>") + "<w:p/>", ["가", ""], 1),
+            (PLAIN.format("<w:p>%s</w:p><w:p>{run}</w:p>" % BOUND.format("{run}")), ["가", "가"], 1),
+            (BOUND.format("<w:p>%s</w:p>" % PLAIN.format("{run}")), ["가"], 1),
+            ("<w:p>%s</w:p>" % PLAIN.format(BOUND.format(PLAIN.format("{run}")) + BOUND.format("{run}")), ["가가"], 2),
+        ],
+        ids=["in a paragraph", "round paragraphs", "round a table", "in another", "round another", "between others"],
+    )
+    def test_a_control_bound_to_a_value_kept_elsewhere_stays_and_no_other(
+        self, body: str, lines: list[str], stays: int
+    ) -> None:
+        """LibreOffice prints the value, a title of three lines say, and not the text in the control. Without the
+        control the copy would print that text, and every line behind it would lie at another place than people see."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        body = body.format(run="<w:r><w:t>가</w:t></w:r>")
+        copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
+        assert paragraph_lines("a.docx", copy) == lines
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = archive.read("word/document.xml").decode()
+        assert main.count("<w:dataBinding ") == stays == main.count("<w:sdt>") == main.count("</w:sdtContent>")
+        assert "listItem" not in main
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<!-- <w:sdtPr> --><w:p>%s</w:p>" % PLAIN,
+            "<w:p><w:r><w:t><![CDATA[<w:sdt><w:sdtPr>]]></w:t></w:r>%s</w:p>" % "<w:sdt><w:sdtPr></w:sdtPr></w:sdt>",
+            "<w:p><w:sdt><w:sdtPr><w:rPr><w:ins w:id='1' w:author='A'></w:ins></w:rPr></w:sdtPr></w:sdt>{}</w:p>",
+        ],
+        ids=["a comment", "the text itself", "a mark in the settings"],
+    )
+    def test_only_the_tags_of_a_control_go_and_not_what_reads_like_them(self, body: str) -> None:
+        """The copy stays XML with the text of the document, so LibreOffice opens it."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        raw = replaced(docx("x"), "word/document.xml", start, body.format("<w:r><w:t>가</w:t></w:r>").encode())
+        assert paragraph_lines("a.docx", marked_copy(raw)) == paragraph_lines("a.docx", raw)
 
     def test_settings_of_controls_without_an_end_are_read_in_one_pass(self) -> None:
         """A comment may hold them by the thousand in a file of a few hundred bytes, and the server waits meanwhile."""

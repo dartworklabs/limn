@@ -455,6 +455,30 @@ def test_a_line_with_a_field_in_its_paragraph_belongs_to_it_by_the_colour_alone(
     assert (placed(result), result.missed) == ([(1, n) for n in range(1, 6)], 1)
 
 
+def test_a_bound_control_belongs_to_its_paragraph_by_the_colour_alone():
+    """LibreOffice prints the document's title as it is now where Word left the one it last knew. That goes for the
+    paragraphs the control stands in or holds, and not for the one a box with such a control hangs on."""
+    run, bound = (
+        "<w:r><w:t>%s</w:t></w:r>",
+        "<w:sdt><w:sdtPr><w:dataBinding/></w:sdtPr><w:sdtContent>%s</w:sdtContent></w:sdt>",
+    )
+    box = "<w:r><w:drawing><w:txbxContent>%s</w:txbxContent></w:drawing></w:r>" % (
+        bound % "<w:p>%s</w:p>" % (run % "옛 값")
+    )
+    inner = "<w:sdt><w:sdtContent>%s</w:sdtContent></w:sdt>" % (run % "옛 값")
+    body = [run % "제목: " + bound % (run % "옛 값"), run % "상자" + box, run % "본문"]
+    main = (
+        "".join("<w:p>%s</w:p>" % p for p in body) + bound % ("<w:p>%s</w:p>" % inner) + "<w:p>%s</w:p>" % (run % "끝")
+    )
+    names = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    raw = docx("x", extra={"word/document.xml": "<w:document %s><w:body>%s</w:body></w:document>" % (names, main)})
+    paragraphs = read_paragraphs("a.docx", raw)
+    assert [p.text for p in paragraphs] == ["제목: 옛 값", "상자", "옛 값", "본문", "옛 값", "끝"]
+    lines = [piece("새로운 값", n, top=100 + 40 * n) for n in range(6)]
+    result = drawn_word(paragraphs, lines, fonts=range(1, 7))
+    assert (placed(result), result.missed) == ([(1, 1), (1, 3), (1, 5)], 3)
+
+
 def test_markup_and_entities_in_the_text_are_read():
     """pdftohtml escapes the text and wraps bold and links in tags."""
     _, pieces = coloured_pieces(printed_xml([piece('<a href="x"><b>A &amp; B</b></a> &lt;c&gt;', 0), piece(" ", 0)]))

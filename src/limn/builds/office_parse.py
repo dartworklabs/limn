@@ -3,8 +3,9 @@
 rhwp gives the layout of a HWP document: each printed line with the place of its paragraph. A Word document is printed
 twice, once with every paragraph in a colour of its own, and pdftohtml reads the colours back. Either way a line is
 kept only when its text is found in the paragraph it names, so a disagreement of two programs becomes a line without
-a paragraph and never a pin on the wrong one. Only where a field wrote some of a Word paragraph's text does the colour
-decide alone: LibreOffice works a date or a page number out again.
+a paragraph and never a pin on the wrong one. Only where a field or a bound content control writes some of a Word
+paragraph's text does the colour decide alone: LibreOffice works a date or a page number out again, and prints the
+document's title as it is now.
 """
 
 import html

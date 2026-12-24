@@ -85,7 +85,8 @@ class Place:
 @dataclass(frozen=True)
 class Paragraph:
     """One paragraph: its text on one line, and its place. worked_out says that a field of a Word document wrote some of
-    the text, which a program that prints the document may write differently."""
+    the text, or that a content control prints a value kept elsewhere in its place: a program that prints the document
+    may write it differently."""
 
     text: str
     place: Place

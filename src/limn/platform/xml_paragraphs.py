@@ -75,7 +75,7 @@ class XmlParagraph:
     properties: tuple[int, int] | None = None  # the bytes of Word's paragraph properties element
     breaks_section: bool = False  # Word keeps a section's page settings in its last paragraph
     open_end: bool = False  # a field or a tracked change goes on behind it
-    worked_out: bool = False  # a field of a Word document wrote some of its text
+    worked_out: bool = False  # a field or a bound content control of a Word document writes some of its text
 
     @property
     def text(self) -> str:

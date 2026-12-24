@@ -301,6 +301,51 @@ def test_every_paragraph_of_a_real_word_document_is_found_where_it_is_printed(dr
 
 
 @needs_docker
+def test_text_behind_controls_that_print_the_title_is_found_where_it_is_printed(drawn):
+    """The file keeps a short text in the controls and a title of many lines elsewhere, as a form filled in by a program
+    does. LibreOffice prints the title: in a paragraph, round one, round a table, in another control and in the header."""
+    package_ns = "http://schemas.openxmlformats.org/package/2006"
+    prefixes = "xmlns:c='%s/metadata/core-properties' xmlns:d='http://purl.org/dc/elements/1.1/'" % package_ns
+    bound = (
+        '<w:sdt><w:sdtPr><w:dataBinding w:prefixMappings="%s" w:xpath="/c:coreProperties[1]/d:title[1]"'
+        ' w:storeItemID="{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"/><w:text/></w:sdtPr>' % prefixes
+    ) + "<w:sdtContent>%s</w:sdtContent></w:sdt>"
+    run, para = "<w:r><w:t>%s</w:t></w:r>", "<w:p>%s</w:p>"
+    plain, table = "<w:sdt><w:sdtContent>%s</w:sdtContent></w:sdt>", "<w:tbl><w:tr><w:tc>%s</w:tc></w:tr></w:tbl>"
+    kept = [run % ("담긴 글 %d" % n) for n in range(4)]
+    body = [
+        para % (bound % kept[0]),
+        bound % (para % kept[1]),
+        bound % (table % (para % kept[2])),
+        plain % (para % (bound % (plain % kept[3]))),
+        *(para % (run % line) for line in LINES),
+    ]
+    names = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    office_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    head = '<w:sectPr><w:headerReference xmlns:r="%s" w:type="default" r:id="r9"/></w:sectPr>' % office_ns
+    relations = '<Relationships xmlns="%s/relationships">%%s</Relationships>' % package_ns
+    relation = '<Relationship Id="%s" Type="%s" Target="%s"/>'
+    parts: dict[str, str | bytes] = {
+        "word/document.xml": "<w:document %s><w:body>%s</w:body></w:document>" % (names, "".join(body) + head),
+        "word/header1.xml": "<w:hdr %s>%s</w:hdr>" % (names, para % (bound % (run % "머리"))),
+        "word/_rels/document.xml.rels": relations % (relation % ("r9", office_ns + "/header", "header1.xml")),
+        "docProps/core.xml": '<c:coreProperties xmlns:c="%s/metadata/core-properties" xmlns:d="http://purl.org/dc/'
+        'elements/1.1/"><d:title>%s</d:title></c:coreProperties>' % (package_ns, "문서 제목의 긴 말 " * 20),
+        "_rels/.rels": relations
+        % (
+            relation % ("r1", office_ns + "/officeDocument", "word/document.xml")
+            + relation % ("r2", package_ns + "/relationships/metadata/core-properties", "docProps/core.xml")
+        ),
+    }
+    ran, out = drawn("word", "a.docx", docx("x", extra=parts))
+    found = mapped(ran, "a.docx")
+    seen = printed(out, [*LINES, "담긴 글"])
+    assert seen.pop("담긴 글") == set(), "LibreOffice printed the text in the controls and not the title"
+    assert {text: found[text] for text in LINES} == seen
+    assert all(found["담긴 글 %d" % n] for n in range(4))
+
+
+@needs_docker
 def test_a_link_beside_text_in_its_style_is_printed_in_the_colour_of_its_paragraph(docker_reached, tmp_path):
     """Word leaves the full stop behind a link in the link's style. Every way to write a link is found all the same."""
     look = '<w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>'

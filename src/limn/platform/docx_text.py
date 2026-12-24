@@ -132,6 +132,7 @@ class _Part:
         self._skipped: int = 0  # open elements whose content is not read
         self._locked: int = 0  # open elements whose text is read but not edited
         self._fields: int = 0  # complex fields open here; one can run over many paragraphs
+        self._bound: list[bool] = []  # for each open content control, whether it or one round it is bound
         self._words: list[str] | None = None
         self._arriving: Meter = Meter()  # stops text that is too long before it is put together
         self._text_tag: int = 0
@@ -156,6 +157,12 @@ class _Part:
             self._locked += 1
         if own == "p":
             self._paragraph(prefix, at)
+        elif own == "sdt":
+            self._bound.append(self._in_bound())
+        elif own == "dataBinding" and self._bound:
+            self._bound[-1] = True
+            if self._open and self._open[-1].row is self._rows[-1]:
+                self._open[-1].worked_out = True
         elif own in ("tbl", "tr", "tc", "txbxContent", "footnote", "endnote"):
             self._holder(own)
         elif self._open:
@@ -192,10 +199,15 @@ class _Part:
         row = self._rows[-1]
         paragraph = XmlParagraph(self._name, row, row.count, at, past(self._part, at), prefix, section=self._section)
         row.count += 1
-        paragraph.worked_out = self._fields > 0
+        paragraph.worked_out = self._fields > 0 or self._in_bound()
         self._meter.add_paragraph(len(self._rows) - 1)
         self.paragraphs.append(paragraph)
         self._open.append(paragraph)
+
+    def _in_bound(self) -> bool:
+        """Whether what stands here is the text of a content control that is bound to a value kept elsewhere in the
+        file, such as the document's title: LibreOffice prints that value in its place."""
+        return bool(self._bound) and self._bound[-1]
 
     def _guarded(self) -> bool:
         """Whether text here belongs to a field or a tracked change."""
@@ -235,6 +247,8 @@ class _Part:
             return
         if own in LOCKED:
             self._locked -= 1
+        elif own == "sdt":
+            self._bound.pop()
         elif own == "p":
             paragraph = self._open.pop()
             paragraph.close, paragraph.end = at, past(self._part, at)
