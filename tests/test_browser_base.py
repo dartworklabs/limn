@@ -53,6 +53,9 @@ class SettleSaysWhatIsLeft(BrowserBase):
             settle(page, timeout=600)
         said = json.loads(str(caught.exception).split(" ms: ", 1)[1])
         self.assertGreaterEqual(said["frames"], 1)  # how many a busy machine draws is not this test's to say
-        self.assertEqual(said["left"], {"timers": 0, "fetches": 1, "fonts": False, "pdfjs": False, "moving": []})
+        self.assertEqual(
+            said["left"],
+            {"timers": 0, "asked_frames": 0, "fetches": 1, "fonts": False, "pdfjs": False, "moving": []},
+        )
         held[0].abort()
         settle(page)

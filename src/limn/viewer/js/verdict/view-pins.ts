@@ -259,6 +259,11 @@ function verdictStateWord(pin: Pin) {
   if (state === PIN_STATE.DONE) return translate('처리됨');
   return claimActive(pin) ? translate('처리 중') : translate('처리 대기');
 }
+// Whether that state is '처리 대기': nobody has taken the verdict up yet. A line short of room leaves it out (ROW_STEPS,
+// verdict/view-line-fit.ts).
+function isVerdictWaiting(pin: Pin) {
+  return pinState(pin) === PIN_STATE.OPEN && !CONFIRMING.has(pin.id) && !claimActive(pin);
+}
 
 // A figure's short name: its map title ('[후보] PL26 · …') while page `page` still shows it, else its id. For the
 // composer's lead, the floating line and the status line's undo, which say which figure a verdict is for before and
@@ -327,6 +332,7 @@ export {
   pageVerdictPins,
   verdictOldMarker,
   verdictStateWord,
+  isVerdictWaiting,
   figureShort,
   pageTargetShort,
   pageLineName,

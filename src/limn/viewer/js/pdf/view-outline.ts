@@ -7,10 +7,10 @@ import { drawPos } from '../documents/view-tabs.ts';
 import { $, eventElement, findAll } from '../platform/dom.ts';
 import { LAYOUT_BAND } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo } from '../documents/state.ts';
-import { topAnchor } from '../layout/flow.ts';
+import { readingSpot } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
-import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop, readingDepth } from './view-page-jump.ts';
+import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop } from './view-page-jump.ts';
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
 // Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
 type OutlineEntry = {
@@ -621,10 +621,9 @@ function updateSectionStrip() {
     pageMarkdown().updateStrip();
     return;
   }
-  const pdfArea = $('#left'),
-    anchor = topAnchor(readingDepth(pdfArea)),
-    page = anchor ? anchor.page : 1,
-    frac = anchor ? anchor.frac : 0;
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
   const pin = OUTLINE_PINNED;
   if (pin && pin.page === page) {
     pin.reached = true;
@@ -649,6 +648,11 @@ function updateSectionStrip() {
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);
   drawPos();
+}
+// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
+// view hides them.
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
 }
 // The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
 // its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
@@ -820,7 +824,7 @@ $('#left').addEventListener(
   'scroll',
   () => {
     if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+    updateSectionStripSoon();
   },
   { passive: true },
 );
@@ -886,4 +890,5 @@ export {
   setOutlineEntries,
   setOutlineSelected,
   updateSectionStrip,
+  updateSectionStripSoon,
 };

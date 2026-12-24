@@ -13,9 +13,11 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_verdicts.py
 
 import json
 import time
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from limn.pins.location import source as pick_source
 
@@ -49,6 +51,7 @@ from helpers_browser import (
     settle,
     undo_edit,
     until,
+    wait_out_double_press,
     watch_idle,
 )
 from helpers_csp import add_test_style
@@ -182,7 +185,9 @@ class VerdictBase(BrowserBase):
         return {p["id"]: p for p in self.call("GET", "/api/pins?all=1")[1]}
 
     def on(self, doc, n_open=0, **device):
-        """The viewer showing document doc, settled."""
+        """The viewer showing document doc, settled (a phone in Firefox without is_mobile, a mode it does not have)."""
+        if self.BROWSER_ENGINE == "firefox":
+            device.pop("is_mobile", None)
         page = self.open(n_open, **device)
         if doc != "ms":
             page.evaluate("k=>switchDoc(k)", doc)
@@ -214,6 +219,14 @@ class VerdictBase(BrowserBase):
         settle(page)
         (new,) = set(self.pins()) - before
         return new
+
+    def run_until_saved(self, page, n):
+        """Runs the page's stopped clock (clock_still) on, 10 ms at a time, until no save is out and n verdicts are open: from here
+        the test stands within 10 ms of the save's end by the page's time, however slow the machine is."""
+        give_up = time.monotonic() + 20
+        while not page.evaluate("n=>SAVING_LINES.size===0&&OPEN_ALL.length===n", n):
+            self.assertLess(time.monotonic(), give_up, "the press was not saved")
+            page.clock.run_for(10)
 
     def reload(self, page):
         """The list read again (an agent's change elsewhere)."""
@@ -903,18 +916,18 @@ class ReviewFixes(VerdictBase):
     def test_on_a_phone_each_line_decides_its_own_rows(self):
         """390x844: a line too narrow for a verdict's state beside its words is stacked whatever it shows - '판정 없음' too - so
         a press that brings a longer state never stacks it under the finger (RC review: a phone's line went 44 -> 131px and its
-        words moved). The decision stays per line (P2-7 of the 0.4.33 review: one long line stacked every page's): the desktop
-        keeps a long state on one row on its wide page."""
+        words moved). A stacked line's words fill the row over its state. The decision stays per line (P2-7 of the 0.4.33
+        review: one long line stacked every page's): the desktop keeps a long state on one row on its wide page."""
         rows = """()=>[...document.querySelectorAll('#doc .pv')].map(l=>{const t=l.querySelector('.pv-t').getBoundingClientRect(),
           b=l.querySelector('.vd-btns').getBoundingClientRect(),L=l.getBoundingClientRect();
-          return {below: b.top>=t.bottom-1, start: Math.abs(b.left-L.left)<=1, stack: l.classList.contains('pv-stack'), h: L.height};})"""
+          return {over: b.bottom<=t.top+1, start: Math.abs(b.left-L.left)<=1, stack: l.classList.contains('pv-stack'), h: L.height};})"""
         page = self.on("fig", viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         before = page.evaluate(rows)
-        self.assertEqual([(r["below"], r["stack"]) for r in before], [(True, True)] * 2)
+        self.assertEqual([(r["over"], r["stack"]) for r in before], [(True, True)] * 2)
         self.press_page(page, 2, "보류")
         got = page.evaluate(rows)
         self.assertEqual(
-            {k: got[1][k] for k in ("below", "start", "stack")}, {"below": True, "start": True, "stack": True}
+            {k: got[1][k] for k in ("over", "start", "stack")}, {"over": True, "start": True, "stack": True}
         )
         self.assertFalse(page.evaluate("document.querySelector('#doc').classList.contains('pv-stack')"))
         page = self.on("fig", n_open=1)
@@ -924,7 +937,7 @@ class ReviewFixes(VerdictBase):
         page.evaluate("()=>{REASON_SESSION=null; drawPageVerdicts();}")  # no reason popover: the row alone
         settle(page)
         one = page.evaluate(rows)[0]
-        self.assertEqual((one["below"], one["stack"]), (False, False))
+        self.assertEqual((one["over"], one["stack"]), (False, False))
         self.assertLessEqual(one["h"], 40)
 
     def test_two_verdicts_about_one_page_target_show_no_overlap_badge(self):
@@ -2211,8 +2224,9 @@ class FloatingLine(VerdictBase):
 
     def test_only_the_reading_pages_line_floats_and_names_its_figure(self):
         """Page 1 under the reading line and page 2's top already in view: page 2's line stays in its place (below the
-        area) - only page 1's line is the reading one, naming '1쪽 · Deployment calendar'. With page 2 under the reading
-        line its line floats, names '2쪽 · Review flow' and carries the keys; page 1's goes back to its place, unnamed."""
+        area) - only page 1's line is the reading one, naming '1쪽 · Deployment calendar'; page 2's says its page alone. With
+        page 2 under the reading line its line floats, names '2쪽 · Review flow' and carries the keys; page 1's goes back to
+        its place, its page alone on it."""
         page = self.on("fig")
         self.tall(page)
         page.evaluate(
@@ -2225,7 +2239,7 @@ class FloatingLine(VerdictBase):
             keys: [...l.querySelectorAll('button[data-kn]')].length};}"""
         two = page.evaluate(FLOAT, 2)
         self.assertLess(two["page"]["top"], two["area"]["bottom"] - 100)  # page 2's top is in view
-        self.assertEqual(page.evaluate(state, 2), {"reading": False, "stuck": False, "name": None, "keys": 0})
+        self.assertEqual(page.evaluate(state, 2), {"reading": False, "stuck": False, "name": "2쪽", "keys": 0})
         self.assertGreater(two["line"]["top"], two["area"]["bottom"])  # its line in its place, under page 2
         self.assertEqual(
             page.evaluate(state, 1), {"reading": True, "stuck": False, "name": "1쪽 · Deployment calendar", "keys": 3}
@@ -2234,7 +2248,7 @@ class FloatingLine(VerdictBase):
         self.assertEqual(
             page.evaluate(state, 2), {"reading": True, "stuck": True, "name": "2쪽 · Review flow", "keys": 3}
         )
-        self.assertEqual(page.evaluate(state, 1), {"reading": False, "stuck": False, "name": None, "keys": 0})
+        self.assertEqual(page.evaluate(state, 1), {"reading": False, "stuck": False, "name": "1쪽", "keys": 0})
 
     def test_focusing_a_floating_word_does_not_scroll(self):
         """A floating line's button taking the focus (Tab, or focus() as here) leaves the PDF area where it was and the
@@ -2502,6 +2516,1622 @@ class LineLayout(VerdictBase):
         page.keyboard.press("Escape")
         settle(page)
         self.assertIsNotNone(page.get_attribute(btn, "data-tip"))
+
+
+# Page n's line between its own page and the next, in px: the word group's frame from its page's bottom edge (own) and
+# from the next page's top edge (next), the least room any other part of the line shows to the next page (rest), whether
+# the line is stacked, and whether its words are the first of its parts (first).
+BETWEEN = """n => {const l = document.querySelector('#doc .pv[data-page="' + n + '"]'), R = e => e.getBoundingClientRect(),
+  own = R(document.getElementById('p' + n)).bottom, next = R(document.getElementById('p' + (n + 1))).top, w = R(l.querySelector(':scope>.vd-btns'));
+  const parts = [...l.querySelectorAll(':scope>.pv-fig>*,:scope>.pv-t>*')].filter(e => e.getClientRects().length).map(R).filter(r => r.width);
+  return {own: w.top - own, next: next - w.bottom, rest: next - Math.max(...parts.map(r => r.bottom)), stack: l.classList.contains('pv-stack'),
+    first: parts.every(r => r.top >= w.bottom - 1)};}"""
+# The controls of page n's line in the order Tab takes them and in the order they are seen (rows down, then across), each
+# as its word or its action.
+TAB_AND_EYE = """n => {const l = document.querySelector('#doc .pv[data-page="' + n + '"]'), R = e => e.getBoundingClientRect(), mid = e => (R(e).top + R(e).bottom) / 2;
+  const tab = [...l.querySelectorAll('button,[tabindex="0"]')].filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden' && !e.closest('.nt-chip,.pv-pop'));
+  const eye = [...tab].sort((a, b) => Math.abs(mid(a) - mid(b)) > 12 ? mid(a) - mid(b) : R(a).left - R(b).left), name = e => e.dataset.key || e.dataset.act;
+  return [tab.map(name), eye.map(name)];}"""
+# What is wrong with the rows of page n's state as drawn: a dot with nothing before it or nothing after it on its row, and more
+# than 20px of nothing between two parts of a row.
+STATE_FLAWS = """n => {const t = document.querySelector('#doc .pv[data-page="' + n + '"]>.pv-t'), R = e => e.getBoundingClientRect(), mid = e => (R(e).top + R(e).bottom) / 2, out = [];
+  const seen = e => e.getClientRects().length > 0 && R(e).width > 0 && getComputedStyle(e).visibility === 'visible';
+  const parts = [...t.children].flatMap(e => getComputedStyle(e).display === 'contents' ? [...e.children] : [e]).filter(seen);
+  parts.forEach((e, i) => {const beside = o => o && Math.abs(mid(o) - mid(e)) < 12 ? o : null, before = beside(parts[i - 1]), after = beside(parts[i + 1]), own = e.matches('.pv-sep');
+    if ((own || [...e.children].some(c => c.matches('.pv-sep') && seen(c))) && (!before || own && !after)) out.push('a loose dot beside ' + (before || after || e).className);
+    if (after && R(after).left - R(e).right > 20) out.push(Math.round(R(after).left - R(e).right) + 'px of nothing after ' + e.className);});
+  return out;}"""
+# How a part of page 2's line shows over a phone's sheet bar, on another screen over the PDF area's own end: 'whole', 'cut' (in
+# itself or at the line's end), 'under the bar' or 'not drawn'.
+OVER_THE_BAR = """s => {const l = document.querySelector('#doc .pv[data-page="2"]'), e = l.querySelector(s), area = document.querySelector('#left'), R = x => x.getBoundingClientRect();
+  if (!e || !e.getClientRects().length || getComputedStyle(e).visibility === 'hidden') return 'not drawn';
+  const bar = document.body.classList.contains('band-phone') ? R(document.getElementById('right')).top : R(area).top + area.clientHeight;
+  return R(e).bottom > bar + 0.5 ? 'under the bar' : e.scrollWidth > e.clientWidth + 1 || R(e).right > R(l).right + 0.5 ? 'cut' : 'whole';}"""
+# What of page 2's line the save chip on it lies over: its state's parts, its words and its figure's identifier, by class; [] too
+# where the line has no chip.
+CHIP_COVERS = """() => {const l = document.querySelector('#doc .pv[data-page="2"]'), chip = l.querySelector(':scope>.nt-chip'), R = x => x.getBoundingClientRect(); if (!chip) return [];
+  const c = R(chip), seen = e => e.getClientRects().length > 0 && R(e).width > 0 && getComputedStyle(e).visibility === 'visible';
+  return [...l.querySelectorAll('.pv-t *,.vd-b,.pv-fig-id')].filter(seen).filter(e => R(e).left < c.right - 0.5 && R(e).right > c.left + 0.5 && R(e).top < c.bottom - 6 && R(e).bottom > c.top + 6)
+    .map(e => e.className);}"""
+# The pages zoomed toward one and a half times the PDF area's height (as far as the zoom goes), page 1 the reading page.
+ZOOM_TALL = """()=>{const L = document.querySelector('#left'); setScale(1.5 * L.clientHeight / META.pages[0].pt_h, false); ZOOMED = true; L.scrollTop = 1;}"""
+# Sets page 1's line to w px ('' for its page's own width) and fits it, as a zoom or a narrower window does; whether it stacks.
+LINE_WIDTH = """w => {const l = document.querySelector('#doc .pv[data-page="1"]'); l.style.width = w ? w + 'px' : ''; if (!w) sizePageLines(); else fitPageLines([l]);
+  return l.classList.contains('pv-stack');}"""
+
+
+class LineBelongsToItsPage(VerdictBase):
+    """A line's words read as their own page's: they stand by the page they decide, far from the next one, in one order for
+    the eye and for Tab. On a phone they stood 95px under their figure and 16px over the next, and read as the next
+    figure's (the owner, 2026-12-24)."""
+
+    SCREENS = {
+        "desktop": {},
+        "phone": {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True},
+        "small phone": {"viewport": {"width": 320, "height": 720}, "is_mobile": True, "has_touch": True},
+        "tablet": {"viewport": {"width": 768, "height": 1024}, "is_mobile": True, "has_touch": True},
+        "folded open": {"viewport": {"width": 673, "height": 841}, "is_mobile": True, "has_touch": True},
+    }
+
+    def test_the_words_stand_by_their_own_page_and_well_away_from_the_next(self):
+        """Every screen: the words' frame is within 12px of the page they decide and at least three times as far from the
+        next page, and nothing of the line comes as near to the next page as the words are to their own. A stacked line
+        starts with its words."""
+        for name, device in self.SCREENS.items():
+            with self.subTest(screen=name):
+                page = self.on("fig", **device)
+                got = page.evaluate(BETWEEN, 1)
+                self.assertEqual(got["stack"], "phone" in name, got)
+                self.assertGreaterEqual(got["own"], 0, got)
+                self.assertLessEqual(got["own"], 12.5, got)
+                self.assertGreaterEqual(got["next"], 3 * got["own"], got)
+                self.assertGreater(got["rest"], 2 * got["own"], got)
+                if got["stack"]:
+                    self.assertTrue(got["first"], got)
+
+    def test_tab_takes_a_lines_controls_in_the_order_they_are_seen(self):
+        """A row says its state and then its words, a stacked line its words and then its state: Tab follows either, also
+        after the line went from one to the other and back."""
+        page = self.on("fig")
+        self.press_page(page, 1, "보류")
+        page.evaluate(END_CHIPS)
+        settle(page)
+        for width, stacked in (("", False), (360, True), ("", False)):
+            with self.subTest(width=width or "its page's"):
+                self.assertEqual(page.evaluate(LINE_WIDTH, width), stacked)
+                tab, eye = page.evaluate(TAB_AND_EYE, 1)
+                self.assertEqual(tab, eye)
+                self.assertEqual(tab[0], "채택" if stacked else "pin-ref")
+                page.locator('#doc .pv[data-page="1"] ' + ('[data-key="채택"]' if stacked else ".pv-ref")).focus()
+                pressed = [page.evaluate("document.activeElement.dataset.key||document.activeElement.dataset.act")]
+                for _ in tab[1:]:
+                    page.keyboard.press("Tab")
+                    pressed.append(
+                        page.evaluate("document.activeElement.dataset.key||document.activeElement.dataset.act")
+                    )
+                self.assertEqual(pressed, eye)
+
+    def test_a_control_keeps_the_focus_as_its_line_stacks_and_unstacks(self):
+        """A word or [판정 취소] with the focus while its line turns from a row into rows and back stays the focused element
+        and is never left on the way: a focus that goes and comes closes what listens to it (a popover, a phone's folded
+        name)."""
+        page = self.on("fig")
+        self.press_page(page, 1, "보류")
+        page.evaluate(END_CHIPS)
+        settle(page)
+        for sel in ('[data-key="채택"]', ".pv-cancel"):
+            with self.subTest(control=sel):
+                page.locator('#doc .pv[data-page="1"] ' + sel).focus()
+                page.evaluate(
+                    "()=>{window.__left=0; window.__had=document.activeElement; __had.addEventListener('blur',()=>{__left++;});}"
+                )
+                for width, stacked in ((360, True), ("", False)):
+                    self.assertEqual(page.evaluate(LINE_WIDTH, width), stacked)
+                    self.assertEqual(page.evaluate("[document.activeElement===__had,__left]"), [True, 0])
+
+    def test_a_press_moves_no_word_of_a_line_in_its_place(self):
+        """320 x 720: a word pressed, then another. The second verdict's state brings the earlier one's link, which wraps to a
+        second row there; the words, over the state, stay under the finger (they went 60px down with that row)."""
+        page = self.on("fig", **self.SCREENS["small phone"])
+        at = """()=>{const p=document.getElementById('p1').getBoundingClientRect(),l=document.querySelector('#doc .pv[data-page="1"]');
+          return [Math.round(l.querySelector('.pv-t').getBoundingClientRect().height),[...l.querySelectorAll('.vd-b')].map(b=>Math.round((b.getBoundingClientRect().top-p.bottom)*10)/10)];}"""
+        rows, before = page.evaluate(at)
+        for key in ("보류", "채택"):
+            self.press_page(page, 1, key)
+            with self.subTest(pressed=key):
+                self.assertEqual(page.evaluate(at)[1], before)
+        self.assertGreater(page.evaluate(at)[0], rows)  # the state did wrap
+
+    def floating_on_a_small_phone(self, n_open=0, lang="ko", clock=None):
+        """320 x 720, the pages zoomed as far as they go and page 2 in the middle of the area: its line floats over it. clock:
+        the page's time, as BrowserBase.open takes it."""
+        page = self.on("fig", n_open=n_open, lang=lang, clock=clock, **self.SCREENS["small phone"])
+        page.evaluate("setSide(false)")
+        page.evaluate(ZOOM_TALL)
+        self.float_page_2(page)
+        return page
+
+    def float_page_2(self, page):
+        """Page 2 to the middle of the area, where its line floats."""
+        page.evaluate(SCROLL, [2, "mid"])
+        settle(page)
+        self.assertTrue(page.evaluate(FLOAT, 2)["stuck"])
+
+    def rest_page_2(self, page):
+        """Page 2's end 400px down the area: its line is still the reading page's and stands in its place, whole."""
+        page.evaluate(
+            """()=>{const L=document.querySelector('#left'); L.scrollTop+=document.getElementById('p2').getBoundingClientRect().bottom-(L.getBoundingClientRect().top+400);}"""
+        )
+        settle(page)
+        self.assertEqual(page.evaluate("READING_LINE_PAGE"), 2)
+        self.assertFalse(page.evaluate(FLOAT, 2)["stuck"])
+
+    def a_long_word(self, long="조건부로채택하는낱말입니"):
+        """The figures' words from now on: `long` - its twelve characters leave [Add reason] no room in a small phone's first
+        state row (English) - and 보류. Returns the long one."""
+        self.word_files["fig"].write_text(
+            json.dumps({**WORDS, "verdicts": [{"key": long}, {"key": "보류"}], "page": True}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return long
+
+    def fold_a_draft_on_page_2(self, page):
+        """A second reason begun on page 2's line, beside the saved one, and folded: its mark '초안 있음' wraps to the state's
+        second row."""
+        page.locator('#doc .pv[data-page="2"] .pv-note').tap()
+        page.locator('#doc .pv[data-page="2"] .pv-pop .pv-reason').fill("아직 다 쓰지 않은 이유")
+        page.locator('#doc .pv[data-page="2"] [data-act="pv-reason-fold"]').tap()
+        settle(page)
+
+    def test_a_floating_phone_line_keeps_its_words_still_over_a_state_that_wraps(self):
+        """320 x 720, page 2's line floating: a word pressed, then another, whose state shows the earlier verdict's link too, in the
+        row [판정 취소] stepped out of; then a reason saved, which sends that link to a second row. The words stay where they
+        were pressed - then, and while 삭제 waits for its second press -, since that row goes under the sheet's bar, where it
+        is neither seen nor focused. The first row, the wait's sentence with it, stands over the bar. In its place under the
+        page the line shows the link."""
+        page = self.floating_on_a_small_phone()
+        at = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'),bar=document.getElementById('right').getBoundingClientRect().top;
+          const over=s=>{const e=l.querySelector(s); return !!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&e.getBoundingClientRect().bottom<=bar;};
+          return {words:[...l.querySelectorAll('.vd-b')].map(b=>Math.round(b.getBoundingClientRect().top)),state:over('.pv-s'),
+            link:over('.pv-early'),wait:over('.pv-arm')};}"""
+        first = page.evaluate(at)["words"]
+        for key, link in (("보류", False), ("채택", True)):
+            self.press_page(page, 2, key)
+            page.evaluate(END_CHIPS)
+            settle(page)
+            with self.subTest(pressed=key):
+                got = page.evaluate(at)
+                self.assertEqual((got["words"], got["state"], got["link"]), (first, True, link), got)
+        open_reason(page, 2, tap=True)
+        page.locator('#doc .pv[data-page="2"] .pv-pop .pv-reason').fill("축 눈금을 두 시간 간격으로")
+        page.locator('#doc .pv[data-page="2"] [data-act="pv-reason-save"]').tap()
+        page.wait_for_function("()=>!document.querySelector('#doc .pv .pv-pop')")
+        settle(page)
+        got = page.evaluate(at)
+        self.assertEqual((got["words"], got["state"], got["link"]), (first, True, False), got)
+        self.assertEqual(page.locator('#doc .pv[data-page="2"] .pv-early').count(), 1)
+        page.locator(WORD % (2, "삭제")).tap()
+        got = page.evaluate(at)
+        self.assertEqual((got["words"], got["wait"]), (first, True), got)
+        page.keyboard.press("Escape")
+        settle(page)
+        self.rest_page_2(page)
+        self.assertTrue(page.evaluate(at)["link"])
+
+    def test_a_floating_phone_line_says_the_wait_and_the_undo_over_someone_elses_verdict(self):
+        """320 x 720, Korean and English, page 2's line floating with Bob's verdict of 25 minutes ago, whose name and time fill its
+        state's first row: while 삭제 waits for its second press the line says how long, whole, over the sheet's bar, and once a
+        verdict of Alice's over it is taken back its [되돌리기] stands there, where a tap brings the verdict back, beside '처리
+        대기', which is whole too - Bob's name steps out for them. Both went to a second row, under the bar. The words stay
+        where they are throughout, also in English, where that state is two rows in its place and one while the line floats."""
+        bobs = verdict_as(self, BOB, 2, "채택")
+        # a stamp has no zone: the page reads it as its own time, and here it is 25 minutes later
+        later = datetime.fromisoformat(self.pins()[bobs]["at"]).replace(tzinfo=ZoneInfo("UTC")) + timedelta(minutes=25)
+        for lang in ("ko", "en"):
+            with self.subTest(lang=lang):
+                page = self.floating_on_a_small_phone(n_open=1, lang=lang, clock=later)
+                words = page.evaluate(WORDS_AT, 2)
+                page.locator(WORD % (2, "삭제")).tap()
+                self.assertEqual(page.evaluate(OVER_THE_BAR, ".pv-arm"), "whole")
+                page.keyboard.press("Escape")
+                made = self.press_page(page, 2, "보류")
+                page.evaluate(END_CHIPS)
+                wait_out_double_press(page)
+                page.locator(WORD % (2, "보류")).tap()
+                page.wait_for_selector('#doc .pv[data-page="2"] .pv-undo', state="attached")
+                settle(page)
+                shows = [page.evaluate(OVER_THE_BAR, part) for part in (".pv-undo", ".pv-st", ".pv-au")]
+                self.assertEqual(shows, ["whole", "whole", "not drawn"])
+                kept = page.locator('#doc .pv[data-page="2"]').evaluate("l=>l.style.getPropertyValue('--pv-t-h')")
+                self.assertEqual(kept, {"ko": "44px", "en": "88px"}[lang])  # its state's rows in its place
+                self.assertEqual([y for _, y in page.evaluate(WORDS_AT, 2)], [y for _, y in words])
+                wait_out_double_press(page)
+                page.locator('#doc .pv[data-page="2"] .pv-undo').tap()
+                page.wait_for_function("()=>OPEN_ALL.length===2&&!document.querySelector('#doc .pv .pv-undo')")
+                self.assertEqual(self.pins()[made]["state"], "open")
+                self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                page.context.close()
+
+    def test_a_phones_floating_line_keeps_the_undo_beside_who_has_the_verdict_in_hand(self):
+        """740 x 360 in English and 320 x 720 in Korean, page 2's line floating with Bob's verdict, its reason and an agent of a
+        long name that has it in hand. Alice's verdict over it is taken back: [되돌리기] stands whole over the area's end, in the
+        row that says in whose hands the verdict is, and who made it, when and why step out for the two. With them in the row it went
+        to the next one, where it is not seen, or left the state 45px. On the narrow phone that name is cut in its one line, not
+        the button's word: a button may be as narrow as its press area, and that is less than '되돌리기'. The words stay where they
+        are."""
+        theirs = verdict_as(self, BOB, 2, "채택", note="the axis ticks every two hours")
+        agent = {**AGENT, "Tailscale-User-Name": "Figure Agent on the lab server"}
+        self.assertEqual(self.call("POST", "/api/pins/%d/claim" % theirs, {}, agent)[0], 200)
+        for upright in (False, True):
+            with self.subTest(upright=upright):
+                if upright:
+                    page = self.floating_on_a_small_phone(n_open=1)
+                else:
+                    page = self.on(
+                        "fig",
+                        n_open=1,
+                        lang="en",
+                        viewport={"width": 740, "height": 360},
+                        is_mobile=True,
+                        has_touch=True,
+                    )
+                    page.evaluate("setSide(true)")
+                    self.float_page_2(page)
+                words = page.evaluate(WORDS_AT, 2)
+                self.press_page(page, 2, "보류")
+                page.evaluate(END_CHIPS)
+                wait_out_double_press(page)
+                page.locator(WORD % (2, "보류")).tap()
+                page.wait_for_selector('#doc .pv[data-page="2"] .pv-undo', state="attached")
+                settle(page)
+                shows = [page.evaluate(OVER_THE_BAR, part) for part in (".pv-undo", ".pv-au", ".pv-at", ".pv-note")]
+                self.assertEqual(shows, ["whole", "not drawn", "not drawn", "not drawn"])
+                self.assertIn(page.evaluate(OVER_THE_BAR, ".pv-st"), ("cut",) if upright else ("whole", "cut"))
+                self.assertEqual(page.evaluate(WORDS_AT, 2), words)
+                page.context.close()
+
+    def test_a_low_screens_floating_line_keeps_its_buttons_whole_beside_a_long_named_agent(self):
+        """740 x 360, page 2's line floating with Alice's own verdict, which an agent of a long name has in hand. The row says
+        that her next word is being saved beside [판정 취소], and once that one is taken back [되돌리기] stands beside it. The
+        name is cut for the room, never a button's word (Korean '판정 취소' lost 10px); the words stay in their row."""
+        mine = verdict_as(self, ALICE, 2, "채택")
+        agent = {**AGENT, "Tailscale-User-Name": "Figure Agent on the lab server"}
+        self.assertEqual(self.call("POST", "/api/pins/%d/claim" % mine, {}, agent)[0], 200)
+        page = self.on("fig", n_open=1, viewport={"width": 740, "height": 360}, is_mobile=True, has_touch=True)
+        page.evaluate("setSide(true)")
+        self.float_page_2(page)
+        line, rows = '#doc .pv[data-page="2"] ', lambda: [y for _x, y in page.evaluate(WORDS_AT, 2)]
+        first = rows()
+        self.held = []
+        page.locator(WORD % (2, "보류")).tap()
+        page.wait_for_selector(line + ".pv-busy", state="attached")
+        shows = [page.evaluate(OVER_THE_BAR, part) for part in (".pv-cancel", ".pv-busy", ".pv-st")]
+        self.assertEqual((shows, rows()), (["whole", "whole", "cut"], first))
+        self.release()
+        page.wait_for_selector(line + ".pv-busy", state="detached")
+        settle(page)
+        page.evaluate(END_CHIPS)
+        wait_out_double_press(page)
+        page.locator(line + ".pv-cancel").tap()
+        page.wait_for_selector(line + ".pv-undo", state="attached")
+        settle(page)
+        shows = [page.evaluate(OVER_THE_BAR, part) for part in (".pv-cancel", ".pv-undo", ".pv-st")]
+        self.assertEqual((shows, rows()), (["whole", "whole", "cut"], first))
+
+    def test_a_font_that_comes_late_leaves_a_floating_lines_words_in_their_place(self):
+        """320 x 720, page 2's line floating with Bob's verdict, whose state takes one row. Letters of another width - a web font that
+        comes after the line was drawn, stood in for by a wider spacing and the event of a font's load - make it two rows, then
+        one again: each time the words stay where they are, and what is not shown of the state is its second row alone. The rows
+        were read again at the next scroll only: until then the words stood a row too high, or too low, and who made the verdict
+        was not shown though its row was."""
+        verdict_as(self, BOB, 2, "채택")
+        page = self.floating_on_a_small_phone(n_open=1)
+        words = page.evaluate(WORDS_AT, 2)
+        for spacing, hidden in (("4px", True), ("", False)):
+            with self.subTest(spacing=spacing or "its own"):
+                page.evaluate(
+                    """spacing=>{document.querySelector('#doc .pv[data-page="2"]').style.letterSpacing=spacing; document.fonts.dispatchEvent(new Event('loading'));}""",
+                    spacing,
+                )
+                settle(page)
+                at = page.evaluate(WORDS_AT, 2), page.locator('#doc .pv[data-page="2"] .pv-low').count() > 0
+                page.evaluate("stickReadingLine()")  # as the next scroll does
+                self.assertEqual(at, (words, hidden))
+
+    def test_a_floating_stacked_line_keeps_its_words_still_on_a_low_screen_too(self):
+        """A phone on its side (740 x 360) and a low desktop window (1100 x 500, its pages 440px wide), the panel beside the pages, in
+        English: page 2's stacked line floats at the area's end. A word pressed, then another, whose state shows the earlier
+        verdict's link too, then a reason saved: the state takes more rows, and the words stay where they were pressed (they went
+        up a row or two from under the finger). What the state says first is seen whole over the area's end - so are the sentence of
+        삭제 waiting for its second press and a take-back's [되돌리기] -, its later rows are neither seen nor focused, and in its place
+        under the page the line shows them all. On touch the pressed word's box, which says how to take the verdict back, stands over the
+        words while [판정 취소] is in a row that went under, and only then."""
+        at = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'),area=document.querySelector('#left'),end=area.getBoundingClientRect().top+area.clientHeight;
+          const seen=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden',box=e=>e.getBoundingClientRect();
+          return {words:[...l.querySelectorAll('.vd-b')].map(b=>Math.round(box(b).top)),state:box(l.querySelector('.pv-s')).bottom<=end,rows:Math.round(box(l.querySelector('.pv-t')).height),
+            past:[...l.querySelectorAll('button,.pv-ref')].filter(e=>seen(e)&&box(e).top+box(e).height/2>end).map(e=>e.className),link:seen(l.querySelector('.pv-early')||document.createElement('i'))};}"""
+        says = """s=>{const e=document.querySelector('#doc .pv[data-page="2"] '+s),area=document.querySelector('#left');
+          return !!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().bottom<=area.getBoundingClientRect().top+area.clientHeight;}"""
+        # whether [판정 취소] is seen, and the pressed word's box, called for as a press calls for it
+        cancel_and_box = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'); l.classList.add('pv-onshow');
+          return ['.pv-cancel','.pv-onhint'].map(s=>{const e=l.querySelector(s); return !!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';});}"""
+        screens = {
+            "phone on its side": ({"viewport": {"width": 740, "height": 360}, "is_mobile": True, "has_touch": True}, 0),
+            "low window": ({"viewport": {"width": 1100, "height": 500}}, 440),
+        }
+        for name, (device, width) in screens.items():
+            with self.subTest(screen=name):
+                page = self.on("fig", lang="en", **device)
+                page.evaluate("setSide(true)")
+                if width:
+                    page.evaluate("w=>{setScale(w/META.pages[1].pt_w,false); ZOOMED=true;}", width)
+                self.float_page_2(page)
+                self.assertIn("pv-stack", page.locator('#doc .pv[data-page="2"]').get_attribute("class"))
+                first, touch, boxes = page.evaluate(at), device.get("has_touch", False), []
+                for key in ("보류", "채택"):
+                    self.press_page(page, 2, key)
+                    page.evaluate(END_CHIPS)
+                    settle(page)
+                    got = page.evaluate(at)
+                    self.assertEqual((got["words"], got["state"], got["past"]), (first["words"], True, []), (key, got))
+                    boxes.append(page.evaluate(cancel_and_box))
+                open_reason(page, 2, tap=touch)
+                page.locator('#doc .pv[data-page="2"] .pv-pop .pv-reason').fill("the axis ticks every two hours")
+                page.locator('#doc .pv[data-page="2"] [data-act="pv-reason-save"]').click()
+                page.wait_for_function("()=>!document.querySelector('#doc .pv .pv-pop')")
+                settle(page)
+                got = page.evaluate(at)
+                self.assertEqual((got["words"], got["state"], got["past"]), (first["words"], True, []), got)
+                self.assertGreater(got["rows"], first["rows"])  # the state did take more rows
+                boxes.append(page.evaluate(cancel_and_box))
+                self.assertEqual(boxes, [[True, not touch], [True, not touch], [not touch, True]])
+                page.locator(WORD % (2, "삭제")).click()
+                got = page.evaluate(at)
+                self.assertEqual(
+                    (got["words"], got["past"], page.evaluate(says, ".pv-arm")), (first["words"], [], True), got
+                )
+                page.keyboard.press("Escape")
+                wait_out_double_press(page)
+                page.locator(WORD % (2, "채택")).click()
+                page.wait_for_selector('#doc .pv[data-page="2"] .pv-undo', state="attached")
+                settle(page)
+                got = page.evaluate(at)
+                self.assertEqual(
+                    (got["words"], got["past"], page.evaluate(says, ".pv-undo")), (first["words"], [], True), got
+                )
+                wait_out_double_press(page)
+                page.locator('#doc .pv[data-page="2"] .pv-undo').click()
+                page.wait_for_function("()=>OPEN_ALL.length===2&&!document.querySelector('#doc .pv .pv-undo')")
+                settle(page)
+                page.evaluate(
+                    """()=>{const box=e=>e.getBoundingClientRect(),L=document.querySelector('#left'),line=document.querySelector('#doc .pv[data-page="2"]');
+                      L.scrollTop+=box(document.getElementById('p2')).bottom-(box(L).top+L.clientHeight-box(line).height-20);}"""
+                )
+                settle(page)
+                self.assertFalse(page.evaluate(FLOAT, 2)["stuck"])
+                self.assertTrue(page.evaluate(at)["link"])
+                page.context.close()
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+
+    def test_enter_opens_the_reason_again_where_a_floating_line_holds_its_way_to_it_back(self):
+        """1100 x 700 with a keyboard, English, pages 380px wide: page 2's stacked line floats with Alice's verdict in the hands of
+        an agent with a long name, and [Add reason] is in a row of its state that went under the area's end. Enter opens the
+        reason, Esc closes it, and Enter opens it again: the verdict stays. The focus went from the field to the pressed word,
+        where the second Enter took the verdict back."""
+        mine = verdict_as(self, ALICE, 2, "채택")
+        agent = {**AGENT, "Tailscale-User-Name": "Figure Agent on the lab server"}
+        self.assertEqual(self.call("POST", "/api/pins/%d/claim" % mine, {}, agent)[0], 200)
+        page = self.on("fig", n_open=1, lang="en", viewport={"width": 1100, "height": 700})
+        page.evaluate("setSide(false)")
+        page.evaluate("w=>{setScale(w/META.pages[1].pt_w,false); ZOOMED=true;}", 380)
+        self.float_page_2(page)
+        line = page.locator('#doc .pv[data-page="2"]')
+        self.assertEqual(line.locator(".pv-add").evaluate("e=>getComputedStyle(e).visibility"), "hidden")
+        page.locator("#left").focus()
+        for _ in range(2):
+            page.keyboard.press("Enter")
+            line.locator(".pv-pop .pv-reason").wait_for()
+            page.keyboard.press("Escape")
+            page.wait_for_function("()=>!document.querySelector('#doc .pv .pv-pop')")
+            settle(page)
+        self.assertEqual(self.pins()[mine]["state"], "open")
+
+    def test_enter_after_a_key_save_opens_the_reason_a_floating_line_holds_back(self):
+        """1100 x 460 with a keyboard, pages 300px wide: 보류 on page 2's floating line has the focus as the key 1 saves the word before
+        it, of twelve characters, whose [이유 추가] is in a row of the state that went under the area's end. The focus goes to the
+        PDF area, and Enter opens the reason: left on 보류, Enter saved a second verdict."""
+        long = self.a_long_word()
+        page = self.on("fig", viewport={"width": 1100, "height": 460})
+        page.evaluate("setSide(false)")
+        page.evaluate("w=>{setScale(w/META.pages[1].pt_w,false); ZOOMED=true;}", 300)
+        self.float_page_2(page)
+        page.locator(WORD % (2, "보류")).focus()
+        page.keyboard.press("1")
+        page.wait_for_function("SAVING_LINES.size===0&&OPEN_ALL.length===1")
+        settle(page)
+        add = page.locator('#doc .pv[data-page="2"] [data-act="pv-reason-open"]')
+        self.assertEqual(add.evaluate("e=>getComputedStyle(e).visibility"), "hidden")
+        page.keyboard.press("Enter")
+        until(page, "isReasonField(document.activeElement)")
+        self.assertEqual([pin["verdict"] for pin in self.pins().values()], [long])
+
+    def test_a_line_keeps_its_form_and_its_words_while_its_reason_is_written(self):
+        """1024 x 768 by touch, page 2 read with Alice's 보류, its pages drawn 440 to 536px wide: its reason opened, the line
+        drops its figure's name for the typing (body.pv-typing) but stays the one row or the stacked line it was, its words where
+        they were across the screen, and so again once the reason is closed. Fitted without the name it no longer had, a stacked
+        line became one row: the words went 190px to the right and 55px down as the field opened, and back as it closed."""
+        verdict_as(self, ALICE, 2, "보류")
+        look = """()=>{const line=document.querySelector('#doc .pv[data-page="2"]');
+          return [line.classList.contains('pv-stack'),[...line.querySelectorAll('.vd-b')].map(b=>Math.round(b.getBoundingClientRect().left)),
+            line.querySelector('.pv-fig').getClientRects().length>0];}"""
+        for lang in ("ko", "en"):
+            page = self.on(
+                "fig", n_open=1, lang=lang, viewport={"width": 1024, "height": 768}, is_mobile=True, has_touch=True
+            )
+            forms = set()
+            for width in range(440, 537, 24):
+                with self.subTest(lang=lang, width=width):
+                    page.evaluate("w=>{setScale(w/META.pages[1].pt_w,false); ZOOMED=true;}", width)
+                    page.evaluate(SCROLL, [2, "top"])
+                    settle(page)
+                    rest = page.evaluate(look)
+                    forms.add(rest[0])
+                    open_reason(page, 2, tap=True)
+                    settle(page)
+                    written = page.evaluate(look)
+                    page.keyboard.press("Escape")
+                    settle(page)
+                    self.assertEqual((written, page.evaluate(look)), ([*rest[:2], False], rest))
+            self.assertEqual(forms, {True, False}, lang)  # the widths reach both forms
+            page.context.close()
+
+    def test_a_phone_lines_state_has_no_hole_and_no_loose_dot(self):
+        """390 x 844, page 2's line floating and then in its place, with Bob's verdict and its reason, then with Alice's over it,
+        then with a reason typed on hers: no row of its state has a hole in it, and no dot stands at the end or the start of a row
+        with nothing beyond it. The floating line held [판정 취소] back as 58px of nothing before '이전 1건', and a dot hung after
+        'Bob Park 25분 전'."""
+        verdict_as(self, BOB, 2, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+        page = self.on("fig", n_open=1, **self.SCREENS["phone"])
+        page.evaluate("setSide(false)")
+        page.evaluate(ZOOM_TALL)
+
+        def flawless(state):
+            for place in (self.float_page_2, self.rest_page_2):
+                place(page)
+                with self.subTest(state=state, place=place.__name__):
+                    self.assertEqual(page.evaluate(STATE_FLAWS, 2), [])
+
+        flawless("Bob's with a reason")
+        self.press_page(page, 2, "보류")
+        page.evaluate(END_CHIPS)
+        flawless("Alice's over an earlier one")
+        open_reason(page, 2, tap=True)
+        page.locator('#doc .pv[data-page="2"] .pv-pop .pv-reason').press_sequentially("색")
+        settle(page)
+        with self.subTest(state="a reason being typed"):
+            self.assertEqual(page.evaluate(STATE_FLAWS, 2), [])
+
+    def test_a_phone_line_that_starts_or_stops_floating_marks_its_state_anew_at_that_scroll(self):
+        """320 x 720, Korean and English, Bob's verdict in a word of seven characters and Alice's over it, then hers taken back.
+        One scroll that floats the line brings '이전 1건', and then [되돌리기] with its dot, up into the first row: they are seen
+        over the sheet's bar at once, not from the next scroll on. One scroll that puts the line in its place sends [되돌리기] to
+        a row of its own, and the dot before it hangs neither at the end of the row above nor before it."""
+        verdict_as(self, BOB, 2, self.a_long_word("조건부로채택함"))
+        for lang in ("ko", "en"):
+            with self.subTest(lang=lang):
+                page = self.floating_on_a_small_phone(n_open=1, lang=lang)
+                self.press_page(page, 2, "보류")
+                page.evaluate(END_CHIPS)
+                self.rest_page_2(page)
+                self.float_page_2(page)
+                self.assertEqual(page.evaluate(OVER_THE_BAR, ".pv-early"), "whole")
+                wait_out_double_press(page)
+                page.locator(WORD % (2, "보류")).tap()
+                page.wait_for_selector('#doc .pv[data-page="2"] .pv-undo', state="attached")
+                settle(page)  # the server's answer drawn: only the scroll moves the line from here on
+                for place in (self.rest_page_2, self.float_page_2):
+                    place(page)
+                    self.assertEqual(page.evaluate(STATE_FLAWS, 2), [], place.__name__)
+                self.assertEqual(page.evaluate(OVER_THE_BAR, ".pv-undo"), "whole")
+                page.context.close()
+
+    def test_a_phone_line_drawn_again_as_its_reason_is_typed_and_saved_keeps_its_rows_marked(self):
+        """320 x 720, Alice's verdict with a reason over Bob's. Letters typed on the reason draw the line in its place again, and
+        the dot before [판정 취소], which starts a row there, is still not seen at the end of the row above. Saved with Enter as
+        the line floats, it is drawn again while the write is out, and '이전 1건', in the row under the sheet's bar, stays out of
+        sight and of the focus order."""
+        verdict_as(self, BOB, 2, "채택")
+        verdict_as(self, ALICE, 2, "보류", note="축 눈금을 두 시간 간격으로")
+        page = self.floating_on_a_small_phone(n_open=2)
+        self.rest_page_2(page)
+        open_reason(page, 2, tap=True)
+        field = page.locator('#doc .pv[data-page="2"] .pv-pop .pv-reason')
+        field.press_sequentially(" 맞춤")
+        settle(page)
+        self.assertEqual(page.evaluate(STATE_FLAWS, 2), [])
+        self.float_page_2(page)
+        out = []
+        page.route("**/edit", lambda route: out.append(route))
+        field.press("Enter")
+        page.wait_for_function("()=>document.querySelector('#doc .pv .pv-pop-st').textContent.includes('저장 중')")
+        self.assertEqual(page.evaluate(OVER_THE_BAR, ".pv-early"), "not drawn")
+        page.unroute("**/edit")
+        for route in out:
+            self.route(route)
+        page.wait_for_function("()=>!document.querySelector('#doc .pv .pv-pop')")
+
+    def test_no_dot_of_any_state_stands_loose_as_a_line_narrows(self):
+        """A stacked line narrowed from 366px to 210px and widened again, 2px at a time, Korean and English, with Bob's verdict and
+        its reason on page 1 and Alice's reason and folded draft on page 2: wherever the state wraps, no dot stands alone at a
+        row's end or start."""
+        verdict_as(self, BOB, 1, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+        verdict_as(self, ALICE, 2, "보류", note="축 눈금을 두 시간 간격으로 바꾼 뒤 다시 보기")
+        for lang in ("ko", "en"):
+            page = self.on("fig", n_open=2, lang=lang, **self.SCREENS["phone"])
+            page.evaluate("setSide(false)")
+            self.rest_page_2(page)
+            self.fold_a_draft_on_page_2(page)
+            for n in (1, 2):
+                with self.subTest(lang=lang, page=n):
+                    flaws = page.evaluate(
+                        """([n,flawsOf])=>{const l=document.querySelector('#doc .pv[data-page="'+n+'"]'),of=eval('('+flawsOf+')'),out=[];
+                          const widths=Array.from({length:79},(_,i)=>366-2*i);
+                          for(const w of [...widths,...widths.reverse()]){l.style.width=w+'px'; fitPageLines([l]); const bad=of(n).filter(x=>x.startsWith('a loose')); if(bad.length)out.push([w,...bad]);}
+                          return out;}""",
+                        [n, STATE_FLAWS],
+                    )
+                    self.assertEqual(flaws, [])
+            page.context.close()
+
+    def test_a_save_on_a_phone_line_in_its_place_offers_its_undo_there(self):
+        """320 x 720, page 2's line in its place, its state in two rows: a save's chip stands on the line with its [되돌리기], in the
+        room after the last row, which shows there. Once the line floats that row is under the sheet's bar, and the undo is on
+        the status line, never under the bar."""
+        page = self.floating_on_a_small_phone()
+        self.rest_page_2(page)
+        for key in ("보류", "채택"):
+            self.press_page(page, 2, key)
+        chip = '#doc .pv[data-page="2"]>.nt-chip [data-act="notice-act"]'
+        self.assertTrue(page.evaluate(ON_TOP, chip))
+        self.float_page_2(page)
+        self.assertEqual(page.locator(chip).count(), 0)
+        self.assertTrue(page.evaluate("()=>LINE.some(n=>n.act&&n.act.label==='되돌리기')"))
+
+    # Where the undo of the save just made can be pressed: 'line' - its chip stands whole on page 2's line, above what covers the PDF
+    # area's end -, 'status' - the status line has it -, or what is wrong with it.
+    UNDO_AT = """()=>{const area=document.querySelector('#left'),end=area.getBoundingClientRect().top+area.clientHeight-(parseFloat(getComputedStyle(document.body).getPropertyValue('--pv-inset'))||0);
+      const chip=document.querySelector('#doc .pv[data-page="2"]>.nt-chip'),status=LINE.some(n=>n.act&&n.act.label==='되돌리기');
+      if(!chip)return status?'status':'nowhere'; const box=chip.getBoundingClientRect(),undo=chip.querySelector('[data-act="notice-act"]').getBoundingClientRect();
+      if(box.bottom>end+0.5)return 'on the line, '+Math.round(box.bottom-end)+'px past the end of what shows';
+      const hit=document.elementFromPoint(undo.left+undo.width/2,undo.top+undo.height/2); return chip.contains(hit)?'line':'covered';}"""
+
+    def test_a_save_on_a_phone_line_whose_state_grows_under_the_bar_keeps_its_undo_in_sight(self):
+        """320 x 720, page 2's line in its place, its one-row state ending 6, 12 or 20px over the sheet's bar. A second word
+        brings the earlier verdict's link in a row that goes under the bar: the save's chip stands on a row that shows, or the
+        status line has the undo - it stood on that last row, neither the confirmation nor [되돌리기] to be seen. Scrolled down
+        until its row is under the bar, a chip gives its undo to a row or a line that shows too."""
+        for over in (6, 12, 20):
+            with self.subTest(over_the_bar=over):
+                page = self.floating_on_a_small_phone()
+                self.press_page(page, 2, "보류")
+                page.evaluate(END_CHIPS)
+                self.rest_page_2(page)
+                page.evaluate(
+                    """over=>{const box=e=>e.getBoundingClientRect(); document.querySelector('#left').scrollTop+=
+                      box(document.querySelector('#doc .pv[data-page="2"]')).bottom-(box(document.getElementById('right')).top-over);}""",
+                    over,
+                )
+                settle(page)
+                self.assertFalse(page.evaluate(FLOAT, 2)["stuck"])
+                self.press_page(page, 2, "채택")
+                self.assertIn(page.evaluate(self.UNDO_AT), ("line", "status"))
+                page.context.close()
+                for made in self.pins():
+                    self.call("POST", "/api/pins/%d/drop" % made, {})
+        page = self.floating_on_a_small_phone()
+        self.rest_page_2(page)
+        for key in ("보류", "채택"):
+            self.press_page(page, 2, key)
+        self.assertEqual(page.evaluate(self.UNDO_AT), "line")
+        for _ in range(12):  # 20px at a time, until the line floats
+            page.evaluate("document.querySelector('#left').scrollTop-=20")
+            settle(page)
+            self.assertIn(page.evaluate(self.UNDO_AT), ("line", "status"))
+        self.assertTrue(page.evaluate(FLOAT, 2)["stuck"])
+
+    def test_a_save_at_the_lower_edge_of_a_window_leaves_its_undo_in_sight(self):
+        """1100 x 1100, page 2 at 440px wide: page 1 is read, and of page 2's stacked line only the words show at the
+        window's end. A word of it saves: its name, its state and the chip's rooms are under that end, so the status line says
+        the save and has the undo - nothing on the screen did."""
+        page = self.on("fig", viewport={"width": 1100, "height": 1100})
+        page.evaluate("setSide(true)")
+        page.evaluate(
+            """()=>{setScale(440/META.pages[1].pt_w,false); ZOOMED=true; const area=document.querySelector('#left'),words=document.querySelector('#doc .pv[data-page="2"]>.vd-btns');
+              area.scrollTop+=words.getBoundingClientRect().bottom-(area.getBoundingClientRect().top+area.clientHeight-4);}"""
+        )
+        settle(page)
+        shown = page.evaluate(
+            """()=>{const area=document.querySelector('#left'),end=area.getBoundingClientRect().top+area.clientHeight,line=document.querySelector('#doc .pv[data-page="2"]');
+              return [READING_LINE_PAGE,line.classList.contains('pv-stack'),...['.vd-btns','.pv-fig','.pv-t'].map(s=>line.querySelector(':scope>'+s).getBoundingClientRect().bottom<=end)];}"""
+        )
+        self.assertEqual(shown, [1, True, True, False, False])
+        self.press_page(page, 2, "보류")
+        self.assertEqual(page.evaluate(self.UNDO_AT), "status")
+
+    def test_a_focus_on_a_floating_phone_lines_later_row_moves_to_what_it_shows(self):
+        """320 x 720, a verdict with a reason over an earlier one: the earlier verdict's link has the focus on the line in its
+        place; scrolled back until the line floats, the link's row goes under the sheet's bar and the focus goes to the control
+        before it, the reason, never to nothing."""
+        verdict_as(self, ALICE, 2, "보류")
+        verdict_as(self, ALICE, 2, "채택", note="축 눈금을 두 시간 간격으로")
+        page = self.floating_on_a_small_phone(n_open=2)
+        self.rest_page_2(page)
+        page.locator('#doc .pv[data-page="2"] .pv-early').focus()
+        self.assertEqual(page.evaluate(FOCUS_AT), [2, "pv-earlier"])
+        self.float_page_2(page)
+        self.assertEqual(page.evaluate(FOCUS_AT), [2, "pv-reason-open"])
+
+    def test_an_earlier_link_stands_right_under_its_state(self):
+        """320 x 720, a line in its place: the earlier verdict's link wrapped to a row of its own stands one row (44px) under the
+        state it belongs to - it hung 60px under it, on its way to the next figure - and it and the '#N' link over it each
+        still answer a whole 44px."""
+        verdict_as(self, ALICE, 1, "보류")
+        verdict_as(self, ALICE, 1, "채택")
+        page = self.on("fig", n_open=2, **self.SCREENS["small phone"])
+        got = page.evaluate(
+            """()=>{const l=document.querySelector('#doc .pv[data-page="1"]'),mid=s=>{const r=l.querySelector(s).getBoundingClientRect(); return (r.top+r.bottom)/2;};
+              return Math.round(mid('.pv-early')-mid('.pv-s'));}"""
+        )
+        self.assertEqual(got, 44)
+        self.assertEqual(page.evaluate(MISSES_44, '#doc .pv[data-page="1"] :is(button,.pv-ref)'), [])
+
+    def test_no_dot_stands_loose_where_a_narrow_lines_state_wraps(self):
+        """390 x 844, a verdict with a reason, its line narrowed to a page's at a small zoom and widened again: where [판정 취소]
+        goes to a row under the reason, the dot between the two is seen neither at the end of the row above nor before [판정
+        취소], which starts at the line's edge. Where they share a row the dot stands between them, also after a narrower
+        line had it out."""
+        verdict_as(self, self.WHO, 1, "채택", note="축 눈금을 두 시간 간격으로 바꾼 뒤 다시 보기")
+        page = self.on("fig", n_open=1, **self.SCREENS["phone"])
+        rows = page.evaluate(
+            """()=>{const l=document.querySelector('#doc .pv[data-page="1"]'),t=l.querySelector(':scope>.pv-t'),R=e=>e.getBoundingClientRect(),mid=e=>(R(e).top+R(e).bottom)/2,out=[];
+              const widths=Array.from({length:79},(_,i)=>366-2*i); // to 210px
+              for(const w of [...widths,...widths.reverse()]){l.style.width=w+'px'; fitPageLines([l]);
+                const dot=t.querySelector(':scope>.pv-sep.pv-cn'),cancel=t.querySelector('.pv-cancel');
+                const before=[...t.querySelectorAll(':scope>*,:scope>*>*')].filter(e=>e.getClientRects().length&&e.compareDocumentPosition(dot)&Node.DOCUMENT_POSITION_FOLLOWING).pop();
+                out.push({w,wrapped:mid(cancel)-mid(before)>12,dot:dot.getClientRects().length>0&&getComputedStyle(dot).visibility==='visible',left:Math.round(R(cancel).left-R(t).left)});}
+              return out;}"""
+        )
+        self.assertEqual({row["wrapped"] for row in rows}, {True, False})  # the sweep crosses the wrap
+        self.assertEqual([row for row in rows if row["dot"] == row["wrapped"]], [])
+        self.assertEqual([row for row in rows if row["wrapped"] and row["left"] > 0], [])
+
+    def test_a_floating_phone_line_zoomed_with_its_page_stands_whole_in_its_place(self):
+        """320 x 720, Bob's verdict and its reason on page 2, read at 160px wide with its line floating; then the pages zoomed in,
+        where that state takes a row less, and scrolled until the line stands in its place, its end just over the sheet's bar. The
+        reason in its second row is seen there. The line kept the height it had at the small zoom, found no room for that and
+        went on as it floats, an empty row in the reason's place."""
+        verdict_as(self, BOB, 2, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+        page = self.on("fig", n_open=1, **self.SCREENS["small phone"])
+        page.evaluate("setSide(false)")
+        page.evaluate(
+            """()=>{setScale(160/META.pages[1].pt_w,false); ZOOMED=true; const L=document.querySelector('#left');
+              L.scrollTop+=document.getElementById('p2').getBoundingClientRect().bottom-(L.getBoundingClientRect().top+L.clientHeight-80);}"""
+        )
+        settle(page)
+        self.assertTrue(page.evaluate(FLOAT, 2)["stuck"])
+        small = page.locator('#doc .pv[data-page="2"]').bounding_box()["height"]
+        page.evaluate(
+            """()=>{setScale(800/META.pages[1].pt_w,false); const L=document.querySelector('#left'),page=document.getElementById('p2').getBoundingClientRect();
+              L.scrollTop+=page.top+page.height/2-(L.getBoundingClientRect().top+L.clientHeight/2);}"""  # page 2 read throughout
+        )
+        settle(page)
+        self.assertTrue(page.evaluate(FLOAT, 2)["stuck"])
+        self.assertGreater(small, page.locator('#doc .pv[data-page="2"]').bounding_box()["height"] + 12)
+        page.evaluate(
+            """()=>{const box=e=>e.getBoundingClientRect(),line=document.querySelector('#doc .pv[data-page="2"]');
+              document.querySelector('#left').scrollTop+=box(document.getElementById('p2')).bottom-(box(document.getElementById('right')).top-box(line).height-10);}"""
+        )
+        settle(page)
+        self.assertFalse(page.evaluate(FLOAT, 2)["stuck"])
+        self.assertIn(page.evaluate(OVER_THE_BAR, ".pv-note"), ("whole", "cut"))
+
+    def test_the_loose_dots_are_marked_to_an_end_whatever_the_stylesheet_hides(self):
+        """The rule that takes a dot at a row's start out (.pv-dot-lead) gone from the page's stylesheet: a line narrowed until its
+        state wraps is still fitted to an end, its dots read a handful of times. A dot seen where it was marked gone was read
+        again for ever, and the page froze."""
+        verdict_as(self, self.WHO, 1, "채택", note="축 눈금을 두 시간 간격으로 바꾼 뒤 다시 보기")
+        page = self.on("fig", n_open=1, **self.SCREENS["phone"])
+        got = page.evaluate(
+            """()=>{const line=document.querySelector('#doc .pv[data-page="1"]'),out={dropped:0,lead:0,reads:0};
+              for(const sheet of document.styleSheets)for(let i=sheet.cssRules.length-1;i>=0;i--)if((sheet.cssRules[i].selectorText||'').includes('.pv-dot-lead')){sheet.deleteRule(i); out.dropped++;}
+              const real=Element.prototype.getClientRects;
+              Element.prototype.getClientRects=function(){if(this.matches('.pv-sep')&&++out.reads>5000)throw new Error('the dots are read for ever'); return real.call(this);};
+              try{for(let w=366;w>=210;w-=2){line.style.width=w+'px'; fitPageLines([line]); out.lead+=line.querySelectorAll('.pv-dot-lead').length;}}
+              finally{Element.prototype.getClientRects=real;}
+              return out;}"""
+        )
+        self.assertEqual(got["dropped"], 1)
+        self.assertGreater(got["lead"], 0)  # the sweep has dots that start a row
+
+    def test_a_draft_shown_from_the_status_line_stands_over_a_phones_bar(self):
+        """320 x 720: a saved reason and a folded draft beside it on page 2; '초안 있음' wraps to the state's second row. Shown from
+        the status line ([보기]) with page 2 read and its line floating, that row under the sheet's bar, and with page 1 in view: the
+        line stands in its place whole over the bar, and the mark has the focus - never the saved reason, which opens the popover
+        too."""
+        verdict_as(self, ALICE, 2, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+        page = self.floating_on_a_small_phone(n_open=1)
+        self.rest_page_2(page)
+        self.fold_a_draft_on_page_2(page)
+        for read in (2, 1):
+            with self.subTest(page_read=read):
+                if read == 2:
+                    self.float_page_2(page)
+                    self.assertFalse(page.locator('#doc .pv[data-page="2"] .pv-draft').is_visible())
+                else:
+                    page.evaluate(SCROLL, [1, "top"])
+                    settle(page)
+                page.evaluate("showDraftLine(2)")
+                settle(page)
+                self.assertIn("pv-draft", page.evaluate("document.activeElement.className"))
+                self.assertEqual(page.evaluate(ON_TOP, '#doc .pv[data-page="2"] .pv-draft'), True)
+
+    def test_a_draft_shown_from_the_status_line_is_whole_where_its_figure_nearly_fills_the_screen(self):
+        """320 x 720, the same draft with page 2 zoomed until it and its line are 20px shorter than the PDF area, which is taller than
+        what the sheet's bar leaves of it: shown from the status line, the line's end stands over the bar with the mark in the
+        focus - not under it, with the two centred."""
+        verdict_as(self, ALICE, 2, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+        page = self.floating_on_a_small_phone(n_open=1)
+        self.rest_page_2(page)
+        self.fold_a_draft_on_page_2(page)
+        for _ in range(2):  # the wider page's line may take fewer rows: the second zoom goes by the line it has then
+            page.evaluate("""()=>{const figure=document.getElementById('p2'),line=figure.closest('.pgw').getBoundingClientRect().height-figure.getBoundingClientRect().height;
+              setScale((document.querySelector('#left').clientHeight-20-line)/META.pages[1].pt_h,false);}""")
+            settle(page)
+        page.evaluate(SCROLL, [1, "top"])
+        settle(page)
+        page.evaluate("showDraftLine(2)")
+        settle(page)
+        at = page.evaluate("""()=>{const box=e=>e.getBoundingClientRect(),line=document.querySelector('#doc .pv[data-page="2"]');
+          return {spare:document.querySelector('#left').clientHeight-box(line.closest('.pgw')).height,end:box(line).bottom,bar:box(document.getElementById('right')).top,
+            focus:document.activeElement.className};}""")
+        self.assertAlmostEqual(at["spare"], 20, delta=2)
+        self.assertLessEqual(at["end"], at["bar"] + 0.5, at)
+        self.assertIn("pv-draft", at["focus"])
+
+    def test_a_reason_closed_on_a_floating_phone_line_leaves_the_focus_where_enter_opens_it_again(self):
+        """320 x 720, English, a word of twelve characters: [Add reason] wraps to the state's second row. Its reason opened from
+        the line in its place and closed by Esc once the line floats, that row is under the sheet's bar: the focus goes to the
+        PDF area, where Enter opens the reason again - never to nothing, nor to the pressed word, whose Enter takes the verdict
+        back."""
+        long = self.a_long_word()
+        page = self.floating_on_a_small_phone(lang="en")
+        self.press_page(page, 2, long)
+        page.evaluate(END_CHIPS)
+        self.rest_page_2(page)
+        self.assertTrue(page.locator('#doc .pv[data-page="2"] .pv-add').is_visible())
+        open_reason(page, 2, tap=True)
+        self.float_page_2(page)
+        page.keyboard.press("Escape")
+        settle(page)
+        self.assertFalse(
+            page.locator('#doc .pv[data-page="2"] .pv-add').is_visible(), "[Add reason] stands in the first row"
+        )
+        self.assertEqual(page.evaluate("document.activeElement.id"), "left")
+        page.keyboard.press("Enter")
+        until(page, "isReasonField(document.activeElement)")
+        self.assertEqual([pin["state"] for pin in self.pins().values()], ["open"])
+
+    def test_a_save_on_a_floating_phone_line_puts_no_chip_under_the_bar(self):
+        """320 x 720, English, a word of twelve characters saved on the floating line: [Add reason] wraps to the state's second row,
+        under the sheet's bar. The save's chip never goes to the room on that row, where its [Undo] could not be seen: the
+        status line has the undo, as on a phone whose state takes one row."""
+        long = self.a_long_word()
+        page = self.floating_on_a_small_phone(lang="en")
+        self.press_page(page, 2, long)
+        self.assertFalse(
+            page.locator('#doc .pv[data-page="2"] .pv-add').is_visible(), "[Add reason] stands in the first row"
+        )
+        under = """()=>{const bar=document.getElementById('right').getBoundingClientRect().top;
+          return [...document.querySelectorAll('#doc .pv>.nt-chip')].filter(c=>c.getBoundingClientRect().bottom>bar).length;}"""
+        self.assertEqual(page.evaluate(under), 0)
+        self.assertTrue(page.evaluate("()=>LINE.some(n=>n.act&&n.act.label==='되돌리기')"))
+
+    def test_the_chip_of_a_save_on_a_floating_phone_line_covers_nothing_of_the_line_as_it_settles(self):
+        """390 x 844, Korean and English: 보류 saved on page 2's floating line, which holds [판정 취소] back, then the page scrolled on
+        24px at a time until the line stands in its place and [판정 취소] is there again. The save's chip never lies over a part
+        of the line: in the room [판정 취소] had left, it covered it and took its press."""
+        for lang in ("ko", "en"):
+            with self.subTest(lang=lang):
+                page = self.on("fig", lang=lang, **self.SCREENS["phone"])
+                page.evaluate("setSide(false)")
+                page.evaluate(ZOOM_TALL)
+                self.float_page_2(page)
+                self.press_page(page, 2, "보류")
+                self.assertEqual(page.evaluate(OVER_THE_BAR, ".pv-cancel"), "not drawn")
+                for _ in range(60):
+                    self.assertEqual(page.evaluate(CHIP_COVERS), [])
+                    if not page.evaluate(FLOAT, 2)["stuck"]:
+                        break
+                    page.evaluate("document.querySelector('#left').scrollTop+=24")
+                    settle(page)
+                self.assertEqual(page.evaluate(OVER_THE_BAR, ".pv-cancel"), "whole")
+                self.assertIn(page.evaluate(self.UNDO_AT), ("line", "status"))
+                page.context.close()
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+
+    def test_a_failed_save_is_said_next_to_the_words_and_moves_none_of_them(self):
+        """A save that fails, on a small phone's stacked line over a state in two rows and on a tablet's row, floating and in
+        its place under the page: the line says so next to the words, over the sheet's bar, and the words stay where they
+        were, so a second tap at the same spot saves the word. A floating line is held by its bottom, so there it stands over
+        the words - under them it lifted them by its row, and the second tap went between them and it -; in its place the line
+        is held by its top, and it stands under them."""
+        verdict_as(self, ALICE, 2, "보류")
+        verdict_as(self, ALICE, 2, "채택")
+        at = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'),R=s=>l.querySelector(s).getBoundingClientRect(),w=R('.vd-btns');
+          return {words:[w.left,w.top,w.right,w.bottom].map(Math.round),err:[R('.pv-err').top,R('.pv-err').bottom].map(Math.round),
+            bar:Math.round(document.getElementById('right').getBoundingClientRect().top)};}"""
+        for name in ("small phone", "tablet"):
+            for floats in (True, False):
+                with self.subTest(device=name, floats=floats):
+                    page = self.on("fig", n_open=2, **self.SCREENS[name])
+                    page.evaluate("setSide(false)")
+                    page.evaluate(ZOOM_TALL)
+                    self.float_page_2(page)
+                    if not floats:
+                        self.rest_page_2(page)
+                    was = page.evaluate(at)["words"]
+                    box = page.locator(WORD % (2, "보류")).bounding_box()
+                    spot = [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+                    self.fail_pin = 1
+                    page.touchscreen.tap(*spot)
+                    page.wait_for_selector('#doc .pv[data-page="2"] .pv-err:not([hidden])')
+                    settle(page)
+                    got = page.evaluate(at)
+                    self.assertEqual(got["words"], was, got)
+                    self.assertLessEqual(got["err"][1], got["bar"], got)
+                    if floats:
+                        self.assertLessEqual(got["err"][1], got["words"][1], got)
+                    else:  # right under them, before the line's name and state
+                        self.assertGreaterEqual(got["err"][0], got["words"][3], got)
+                        self.assertLessEqual(got["err"][0], got["words"][3] + 12, got)
+                    page.touchscreen.tap(*spot)
+                    page.wait_for_function("SAVING_LINES.size===0&&OPEN_ALL.length===3")
+                    made = max(self.pins())
+                    self.assertEqual(self.pins()[made]["verdict"], "보류")
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                    page.context.close()
+
+    def test_a_failed_saves_row_moves_no_word_wherever_the_line_stands(self):
+        """The row of a failed save stands under the words where the line has room for it, and over them where it floats or has
+        less than that left under it. So the words are where they would be without it at every place of the page's end - as
+        the save fails, as the pages scroll on and back with the row standing, and as it goes with the next press. In its
+        place with a few px left under it the line floated because of its own row, and its words went down by up to 18px. A
+        line in one row on touch is as tall as its buttons (44px) with the 36px words in the middle: over a second row they
+        went up 4px, as the first was then no taller than they are."""
+        tablet = {"viewport": {"width": 1024, "height": 768}, "is_mobile": True, "has_touch": True}
+        screens = (
+            ("desktop", {"viewport": {"width": 1100, "height": 500}}, False),
+            ("small phone", self.SCREENS["small phone"], True),
+            ("tablet", tablet, False),
+        )
+        at = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'),L=document.querySelector('#left'),e=l.querySelector('.pv-err:not([hidden])'),R=x=>x.getBoundingClientRect(),
+          inset=parseFloat(getComputedStyle(document.body).getPropertyValue('--pv-inset'))||0;
+          return {words:Math.round(R(l.querySelector('.vd-btns')).top*2)/2, next:Math.round(R(l).bottom*2)/2, err:e&&[R(e).top,R(e).bottom], end:R(L).top+L.clientHeight-inset};}"""
+        for name, device, stacks in screens:
+            page = self.on("fig", **device)
+            page.evaluate("setSide(false)")
+            page.evaluate(ZOOM_TALL)
+            settle(page)
+            stacked, height = page.evaluate(
+                "()=>{const l=document.querySelector('#doc .pv[data-page=\"2\"]'); return [l.classList.contains('pv-stack'),l.getBoundingClientRect().height];}"
+            )
+            self.assertEqual(stacked, stacks, name)
+            places = range(-24, 64, 4)
+
+            def stand(left, page=page, height=height):
+                """The line's place ends `left` px over the lowest a floating line's does; what `at` reads there."""
+                page.evaluate(STAND, [2, left, height])
+                settle(page)
+                return page.evaluate(at)
+
+            bare = {left: stand(left)["words"] for left in places}
+            self.assertGreater(len(set(bare.values())), 10, bare)  # the line floats, then goes with its page
+            for fails_at in (-24, 4, 12, 20, 32, 60):
+                with self.subTest(screen=name, left=fails_at):
+                    stand(fails_at)
+                    self.fail_pin = 1
+                    page.locator(WORD % (2, "보류")).dispatch_event("click")
+                    page.wait_for_selector('#doc .pv[data-page="2"] .pv-err:not([hidden])')
+                    settle(page)
+                    got = page.evaluate(at)
+                    self.assertEqual(got["words"], bare[fails_at], got)
+                    self.assertLessEqual(got["err"][1], got["end"], got)  # it is seen
+                    said = {left: stand(left) for left in (*places, *reversed(places))}
+                    self.assertEqual({left: row["words"] for left, row in said.items()}, bare)
+                    self.assertGreater(said[60]["err"][0], said[60]["words"], said[60])  # room for it: under the words
+                    self.assertLess(said[-24]["err"][1], said[-24]["words"], said[-24])
+                    stand(fails_at)
+                    page.evaluate("()=>{LINE_SAVE_ERROR.clear(); drawPageVerdicts();}")
+                    self.assertEqual(page.evaluate(at)["words"], bare[fails_at])
+            page.context.close()
+
+    def test_a_stacked_lines_name_stands_clear_of_a_state_with_no_button_in_its_first_row(self):
+        """320 x 720: Bob's verdict with a long reason over Alice's earlier one. The first row of the state holds words only and
+        the link wraps under it; the row stands as low under the line's name as one with a button, never under the name's own
+        words."""
+        verdict_as(self, ALICE, 1, "보류")
+        verdict_as(self, BOB, 1, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+        page = self.on("fig", n_open=2, **self.SCREENS["small phone"])
+        got = page.evaluate(
+            """()=>{const l=document.querySelector('#doc .pv[data-page="1"]'),R=s=>l.querySelector(s).getBoundingClientRect();
+              return {name:R('.pv-fig-id').bottom,state:R('.pv-s').top,wraps:R('.pv-early').top>=R('.pv-s').bottom};}"""
+        )
+        self.assertTrue(got["wraps"], got)
+        self.assertGreaterEqual(got["state"], got["name"], got)
+
+    def test_a_waiting_confirm_word_moves_no_page(self):
+        """320 x 720, a line in its place with a reason and an earlier verdict, its state in two rows: 삭제 waiting for its second
+        press takes the reason and the links out for its sentence, and the line keeps its height - neither its words nor the
+        next page move."""
+        verdict_as(self, ALICE, 1, "보류")
+        verdict_as(self, ALICE, 1, "채택", note="두 계통의 색을 바꾼 판으로 쓴다")
+        page = self.on("fig", n_open=2, **self.SCREENS["small phone"])
+        at = """()=>[...document.querySelectorAll('#doc .pv[data-page="1"] .vd-b')].map(b=>Math.round(b.getBoundingClientRect().top)).concat(Math.round(document.getElementById('p2').getBoundingClientRect().top))"""
+        rest = page.evaluate(at)
+        page.locator(WORD % (1, "삭제")).tap()
+        self.assertEqual(page.evaluate(at), rest)
+        self.assertTrue(page.evaluate("()=>!!document.querySelector('#doc .pv[data-page=\"1\"] .pv-arm')"))
+
+    def test_every_line_names_its_figure_and_only_the_reading_one_loudly(self):
+        """Desktop and tablet, a line in a row: the reading page's names its figure with its title, bold in the text colour, the
+        next page's by its identifier alone in the line's muted text - a line of buttons between two figures says whose it is."""
+        look = """n=>{const f=document.querySelector('#doc .pv[data-page="'+n+'"] .pv-fig-id'),c=getComputedStyle(f);
+          return [f.getClientRects().length>0&&c.visibility!=='hidden',f.closest('.pv-fig').textContent,c.fontWeight,
+            c.color===getComputedStyle(f.closest('.pv')).color];}"""
+        for name in ("desktop", "tablet"):
+            with self.subTest(screen=name):
+                page = self.on("fig", **self.SCREENS[name])
+                self.assertEqual(page.evaluate("READING_LINE_PAGE"), 1)
+                self.assertFalse(page.evaluate(BETWEEN, 1)["stack"])
+                self.assertEqual(page.evaluate(look, 1), [True, "1쪽 · Deployment calendar", "600", False])
+                self.assertEqual(page.evaluate(look, 2), [True, "2쪽", "400", True])
+
+    def test_a_page_its_line_names_wears_no_number_over_its_figure(self):
+        """A page whose line names it ('1쪽 · …') shows no number badge: in the page's corner it lay over the figure's own title.
+        The manuscript, which has no such lines, keeps its numbers."""
+        shown = "()=>[...document.querySelectorAll('#doc .pg .no')].map(e=>e.getClientRects().length>0)"
+        for name in ("desktop", "phone"):
+            with self.subTest(screen=name):
+                page = self.on("fig", **self.SCREENS[name])
+                self.assertEqual(set(page.evaluate(shown)), {False})
+                self.assertEqual(set(self.on("ms", **self.SCREENS[name]).evaluate(shown)), {True})
+
+
+# In how many rows page n's words stand, on their line or in the panel, and on how many lines the one that waits for its second
+# press says so ('삭제 확정').
+WAITING = """n => {const l = document.querySelector('#doc .pv[data-page="' + n + '"]'), label = document.createRange(), rows = rects => new Set([...rects].map(r => Math.round(r.top))).size;
+  label.selectNodeContents(l.querySelector('.vd-arm')); return [rows([...l.querySelectorAll('.vd-b')].map(b => b.getBoundingClientRect())), rows(label.getClientRects())];}"""
+# How page n's words stand on their line: in how many rows, and how many px the last reaches past the line's end.
+WORDS_ROW = """n=>{const l=document.querySelector('#doc .pv[data-page="'+n+'"]'),b=[...l.querySelectorAll('.vd-b')].map(e=>e.getBoundingClientRect());
+  return {rows:new Set(b.map(r=>Math.round(r.top))).size,past:Math.round(Math.max(...b.map(r=>r.right))-l.getBoundingClientRect().right)};}"""
+
+
+class PressesLandWhereAimed(VerdictBase):
+    """A press does what the word under the finger says: a hurried second one undoes nothing, a control stands in one place
+    whichever page is read, and the box over the words never speaks for another word than the one it explains."""
+
+    PHONE = LineBelongsToItsPage.SCREENS["phone"]
+
+    def test_a_second_press_right_after_the_save_keeps_the_verdict(self):
+        """채택 pressed twice by finger and by key, the second as soon as the save is in: the verdict stays (the second press took
+        it back, and a hurried double tap ended at '판정 없음'). The page's clock goes on only as the test runs it, so the
+        second press comes within 10 ms of the save's end however slow the machine is. Another word still saves at once,
+        and a press of the pressed word past that time takes its verdict back."""
+        for how, n, device in (("tap", 2, self.PHONE), ("key", 1, {})):
+            with self.subTest(how=how):
+                have = len(self.pins())
+                page = self.on("fig", n_open=have, clock=clock_now(), **device)
+                word = page.locator(WORD % (n, "채택"))
+                clock_still(page)
+                word.tap() if how == "tap" else page.keyboard.press("1")
+                self.run_until_saved(page, have + 1)
+                word.tap() if how == "tap" else page.keyboard.press("1")
+                self.assertEqual(page.evaluate("[OPEN_ALL.length,SAVING_LINES.size]"), [have + 1, 0])
+                self.assertEqual(page.evaluate(PRESSED, n)[0], "true")
+                page.clock.resume()
+                self.press_page(page, n, "보류")
+                wait_out_double_press(page)
+                page.locator(WORD % (n, "보류")).click()
+                page.wait_for_function("n=>OPEN_ALL.length===n", arg=have + 1)
+                self.assertEqual(page.evaluate(PRESSED, n)[0], "true")  # the earlier 채택 is the page's again
+
+    def test_the_word_just_saved_waits_eight_tenths_of_a_second(self):
+        """The key 1 saves 채택, on the page's stopped clock: 0.7 s after the save's end the same key still leaves the verdict, and
+        0.9 s after it the key takes it back - the wait is as long as [판정 취소]'s own (CANCEL_HOLD_MS), and a press past it
+        means what it says."""
+        page = self.on("fig", clock=clock_now())
+        clock_still(page)
+        page.keyboard.press("1")
+        self.run_until_saved(page, 1)
+        for more, at, pressed in ((700, "0.7 s", "true"), (200, "0.9 s", "false")):
+            page.clock.run_for(more)
+            page.keyboard.press("1")
+            with self.subTest(after=at):
+                self.assertEqual(page.evaluate(PRESSED, 1)[0], pressed)
+
+    def test_a_second_press_right_after_a_take_back_leaves_it_taken_back(self):
+        """[판정 취소] pressed by finger and by key, and pressed again on the [되돌리기] the take-back brings to that place, as soon as
+        it is there and 0.7 s later: the verdict stays taken back and the offer stays (the second press of a hurried double tap
+        brought the verdict back, as if nothing had been pressed). 0.9 s after it came, a press brings the verdict back. The
+        page's clock goes on only as the test runs it."""
+        for how, n, device in (("tap", 2, self.PHONE), ("key", 1, {})):
+            with self.subTest(how=how):
+                have = len(self.pins())
+                page = self.on("fig", n_open=have, clock=clock_now(), **device)
+                self.press_page(page, n, "채택")
+                page.evaluate(END_CHIPS)
+                settle(page)
+                cancel, undo = page.locator(CANCEL % n), page.locator('#doc .pv[data-page="%d"] .pv-undo' % n)
+                clock_still(page)
+                if how == "tap":
+                    cancel.tap()
+                else:
+                    cancel.focus()
+                    page.keyboard.press("Enter")
+                self.run_until_saved(page, have)
+                undo.wait_for()
+                for more, offers in ((0, 1), (700, 1), (200, 0)):
+                    page.clock.run_for(more)
+                    undo.tap() if how == "tap" else page.keyboard.press("Enter")
+                    self.assertEqual(page.evaluate("LINE_UNDO_OFFERS.size"), offers, more)
+                page.clock.resume()
+                page.wait_for_function("n=>OPEN_ALL.length===n", arg=have + 1)
+
+    def test_a_second_press_right_after_the_undo_leaves_the_verdict_back(self):
+        """채택 over an earlier 보류 of one's own, taken back, and the line's [되돌리기] tapped twice at one spot. A [판정 취소] comes to
+        that spot - the earlier verdict's while the request is out, then the one's brought back - and the second tap took that
+        verdict: now it waits until 0.8 s after the answer, as after a take-back. While the request is out, right after its
+        answer and 0.7 s later the tap changes nothing, and 0.9 s after it the tap does what it says. The page's clock goes
+        on only as the test runs it."""
+        there = (
+            "([x,y])=>{const b=document.elementFromPoint(x,y).closest('.pv-cancel'); return b&&Number(b.dataset.ref);}"
+        )
+        asked = []
+        for screen in ("phone", "tablet"):
+            with self.subTest(screen=screen):
+                earlier = verdict_as(self, ALICE, 1, "보류")
+                page = self.on("fig", n_open=1, clock=clock_now(), **LineBelongsToItsPage.SCREENS[screen])
+                made = self.press_page(page, 1, "채택")
+                page.evaluate(END_CHIPS)
+                settle(page)
+                clock_still(page)
+                page.locator(CANCEL % 1).tap()
+                self.run_until_saved(page, 1)
+                undo = page.locator('#doc .pv[data-page="1"] .pv-undo')
+                undo.wait_for()
+                page.clock.run_for(900)
+                box = undo.bounding_box()
+                spot = [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+                asked.clear()
+                page.route("**/restore", lambda route: asked.append(route))
+                page.touchscreen.tap(*spot)
+                while not asked:
+                    page.wait_for_timeout(20)
+                self.assertEqual(page.evaluate(there, spot), earlier)
+                page.touchscreen.tap(*spot)
+                self.assertEqual(page.evaluate("OPEN_ALL.length"), 1, "while the request is out")
+                self.route(asked[0])
+                self.run_until_saved(page, 2)
+                for more, opens in ((0, 2), (700, 2), (200, 1)):
+                    page.clock.run_for(more)
+                    self.assertEqual(page.evaluate(there, spot), made, more)
+                    page.touchscreen.tap(*spot)
+                    self.assertEqual(page.evaluate("OPEN_ALL.length"), opens, more)
+                page.clock.resume()
+                page.context.close()
+                self.call("POST", "/api/pins/%d/drop" % earlier, {})
+
+    def test_enter_right_after_a_key_took_the_verdict_back_brings_it_back(self):
+        """The key 1 on the saved 채택 takes it back, and the focus is on the [되돌리기] the line offers: Enter at once, on the page's
+        stopped clock, brings the verdict back. Only the second press of [판정 취소], which lands in its place, waits (above);
+        another key is a press of its own."""
+        page = self.on("fig", clock=clock_now())
+        self.press_page(page, 1, "채택")
+        page.evaluate(END_CHIPS)
+        wait_out_double_press(page)
+        clock_still(page)
+        page.keyboard.press("1")
+        self.run_until_saved(page, 0)
+        until(page, "document.activeElement.matches('.pv-undo')")
+        page.keyboard.press("Enter")
+        self.assertEqual(page.evaluate("LINE_UNDO_OFFERS.size"), 0)
+        page.clock.resume()
+        page.wait_for_function("OPEN_ALL.length===1")
+
+    def test_the_cancel_stands_in_one_place_whichever_page_is_read(self):
+        """390 x 844: Alice's verdict without a reason on page 1, its line under its page while page 2 is read, then - the pages
+        zoomed - while page 1 is. [이유 추가] and [판정 취소] stand at the same spots in both: held back until the page was
+        read, [이유 추가] came in where [판정 취소] had stood. On the line that is not read it opens that page's reason."""
+        verdict_as(self, ALICE, 1, "채택")
+        page = self.on("fig", n_open=1, **self.PHONE)
+        page.evaluate("setSide(false)")
+        settle(page)
+        at = """()=>['.pv-add','.pv-cancel'].map(s=>{const e=document.querySelector('#doc .pv[data-page="1"] '+s);
+          return e&&e.getClientRects().length?Math.round(e.getBoundingClientRect().left):null;})"""
+        self.assertEqual(page.evaluate("READING_LINE_PAGE"), 2)
+        unread = page.evaluate(at)
+        self.assertNotIn(None, unread)
+        page.locator('#doc .pv[data-page="1"] .pv-add').tap()
+        page.wait_for_selector('#doc .pv[data-page="1"] .pv-pop .pv-reason')
+        page.keyboard.press("Escape")
+        settle(page)
+        page.evaluate(ZOOM_TALL)
+        settle(page)
+        self.assertEqual(page.evaluate("READING_LINE_PAGE"), 1)
+        self.assertEqual(page.evaluate(at), unread)
+
+    def test_the_pressed_words_box_steps_aside(self):
+        """'지금 채택 판정 · 다시 누르면 판정 취소' over the words: shown right after the save with a mouse. While 삭제 waits for its
+        second press it goes, with the mouse over 채택 too - '다시 누르면' over '삭제 확정' read as that word's -, and is back
+        when 삭제 is let go. On touch it lies over the figure's corner, so it stays away while the line offers [판정 취소]
+        itself."""
+        box = """n=>{const h=document.querySelector('#doc .pv[data-page="'+n+'"] .pv-onhint'); return !!h&&getComputedStyle(h).display!=='none';}"""
+        page = self.on("fig")
+        self.press_page(page, 1, "채택")
+        self.assertTrue(page.evaluate(box, 1))
+        page.locator(WORD % (1, "삭제")).click()
+        self.assertFalse(page.evaluate(box, 1))
+        page.locator(WORD % (1, "채택")).hover()
+        self.assertFalse(page.evaluate(box, 1), "under the mouse")
+        page.keyboard.press("Escape")
+        self.assertTrue(page.evaluate(box, 1))
+        phone = self.on("fig", n_open=1, **self.PHONE)
+        self.press_page(phone, 2, "채택")
+        self.assertTrue(phone.locator('#doc .pv[data-page="2"] .pv-cancel').is_visible())
+        self.assertFalse(phone.evaluate(box, 2))
+
+    def test_a_press_on_someone_elses_word_says_why_it_stays_over_that_word(self):
+        """Bob's 채택 on page 1, pressed by Alice on a phone: the box over the words says it is someone else's and stays - the status
+        line that says it too is folded in the sheet's bar, far from the finger."""
+        verdict_as(self, BOB, 1, "채택")
+        page = self.on("fig", n_open=1, **self.PHONE)
+        page.locator(WORD % (1, "채택")).tap()
+        settle(page)
+        box = page.locator('#doc .pv[data-page="1"] .pv-onhint')
+        self.assertTrue(box.is_visible())
+        self.assertEqual(box.text_content(), "지금 채택 판정 · 다른 사람의 판정이라 그대로 둡니다")
+
+    def test_a_waiting_confirm_word_leaves_its_row_to_its_sentence(self):
+        """A 620px row with a reason and an earlier verdict, in Korean and English: while 삭제 waits, its line says the state and
+        how long it waits, whole; the reason and the links step out of the row (cut to slivers, they ran into the sentence).
+        They are back when the wait ends, and a focus on one of them is not lost."""
+        verdict_as(self, ALICE, 1, "보류")
+        verdict_as(self, ALICE, 1, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+        shown = """()=>{const l=document.querySelector('#doc .pv[data-page="1"]'),a=l.querySelector('.pv-arm'),v=s=>{const e=l.querySelector(s); return !!e&&e.getClientRects().length>0;};
+          return {stack:l.classList.contains('pv-stack'),whole:a?a.scrollWidth<=a.clientWidth:null,note:v('.pv-note'),early:v('.pv-early'),cancel:v('.pv-cancel')};}"""
+        for lang in ("ko", "en"):
+            with self.subTest(lang=lang):
+                page = self.on("fig", n_open=2, lang=lang)
+                page.evaluate("setScale(620/META.pages[0].pt_w,false); ZOOMED=true")
+                settle(page)
+                page.locator('#doc .pv[data-page="1"] .pv-note').focus()
+                page.keyboard.press("3")
+                got = page.evaluate(shown)
+                self.assertEqual(got, {"stack": False, "whole": True, "note": False, "early": False, "cancel": False})
+                self.assertEqual(row_overlaps(page.evaluate(ROW_PARTS, 1)), [])
+                self.assertEqual(page.evaluate(FOCUS_AT)[0], 1)
+                page.keyboard.press("Escape")
+                settle(page)
+                got = page.evaluate(shown)
+                self.assertEqual((got["note"], got["early"], got["cancel"]), (True, True, True), got)
+                page.context.close()
+
+    def test_a_waiting_confirm_word_leaves_the_verdict_and_its_sentence_alone_whatever_else_there_is(self):
+        """A desktop row with each thing a line can say beside its verdict - that it waits, a way to add a reason, [판정 취소], the
+        earlier verdicts; a save that is out; a take-back's [되돌리기]; whose it is and since when, in an agent's hands, with a
+        reason. While 삭제 waits every one of them steps out, its dot with it, and it is back after. The rule names the parts it
+        takes out one by one: a part it does not name stays beside the sentence, fails here."""
+        verdict_as(self, ALICE, 1, "보류")
+        verdict_as(self, ALICE, 1, "채택")
+        page = self.on("fig", n_open=2)
+
+        def steps_out(when, says):
+            """The row says `says`, only the verdict and the sentence once 삭제 is pressed, and `says` again after Escape."""
+            seen = []
+            for press in (None, page.locator(WORD % (1, "삭제")).click, lambda: page.keyboard.press("Escape")):
+                if press:
+                    press()
+                seen.append(row_says(page.evaluate(ROW_PARTS, 1)))
+            with self.subTest(when=when):
+                self.assertEqual(seen, [says, "s arm", says])
+
+        steps_out("one's own over an earlier one", "s · wait · add · cancel · early")
+        self.held = []
+        page.locator(WORD % (1, "보류")).click()
+        page.wait_for_function("SAVING_LINES.size===1")
+        steps_out("a save out", "s · wait · add busy · cancel")
+        self.release()
+        page.wait_for_function("SAVING_LINES.size===0&&OPEN_ALL.length===3")
+        settle(page)
+        page.locator('#doc .pv[data-page="1"] .pv-cancel').click()
+        page.wait_for_selector('#doc .pv[data-page="1"] .pv-undo')
+        settle(page)
+        steps_out("one taken back", "s · wait · cancel · undo · early")
+        bobs = verdict_as(self, BOB, 1, "채택", note="두 계통의 색을 바꾼 판")
+        self.assertEqual(self.call("POST", "/api/pins/%d/claim" % bobs, {}, AGENT)[0], 200)
+        page.evaluate("()=>LINE_UNDO_OFFERS.clear()")
+        self.reload(page)
+        steps_out("another's, in an agent's hands", "s · st · au at · note · early")
+
+    def test_a_screen_turned_while_a_confirm_word_waits_fits_the_line_to_its_new_width(self):
+        """A phone and a folded cover on their side, 삭제 pressed once, then held upright: the line stands in rows as every line
+        does there, its state and the sentence that says how long 삭제 waits whole, and the word still waits. A line keeps its
+        rows between the two presses, and that kept it in one row on a screen half as wide, both cut to a few letters. The
+        page's clock goes on only as the test runs it."""
+        at = """()=>{const l=document.querySelector('#doc .pv[data-page="1"]'),t=l.querySelector('.pv-t'),parts=[...t.children].filter(e=>e.getClientRects().length);
+          return {waits:!!ARMED_VERDICT, rows:l.classList.contains('pv-stack'), says:parts.some(e=>e.matches('.pv-arm')),
+            cut:[t,...parts].filter(e=>e.scrollWidth>e.clientWidth+1&&getComputedStyle(e).display!=='inline').map(e=>e.className)};}"""
+        for wide, tall in ((844, 390), (882, 344)):
+            with self.subTest(turned="%d x %d" % (wide, tall)):
+                page = self.on(
+                    "fig", clock=clock_now(), viewport={"width": wide, "height": tall}, is_mobile=True, has_touch=True
+                )
+                clock_still(page)
+                page.locator(WORD % (1, "삭제")).tap()
+                page.clock.run_for(50)
+                self.assertEqual(page.evaluate(at), {"waits": True, "rows": False, "says": True, "cut": []})
+                # the width is there before the event the page fits its lines at, and its frames run only on the clock
+                page.evaluate("()=>addEventListener('resize',()=>{window.__turned=innerWidth;})")
+                page.set_viewport_size({"width": tall, "height": wide})
+                until(page, "window.__turned===%d" % tall)
+                page.clock.run_for(600)
+                self.assertEqual(page.evaluate(at), {"waits": True, "rows": True, "says": True, "cut": []})
+                page.context.close()
+
+    def test_no_press_turns_a_row_into_rows_where_it_just_fits(self):
+        """768 x 1024 in Korean and 673 x 841 in English, on touch: a line as narrow as one row allows while it says '판정 없음'.
+        A verdict, two more over it, 삭제 waiting for its second press, [판정 취소] and its [되돌리기], a reason and its draft, and
+        Bob's verdict in an agent's hands leave it one row as tall as it was, with nothing of its state cut away or over another
+        part, and each word under the spot it was pressed at. The third verdict made rows of it, and the next tap at the same spot
+        met another word. What the row does not hold steps out whole, its dot with it: '처리 대기' first, so the earlier link can
+        be a target as wide as its words, then when a verdict was made and who has it, then the reason's words and that link's,
+        and last the reason's icons, beside '초안 있음', which says there is one; '처리 중' and the name of who made the verdict
+        stay. What gives way last: the end of the sentence that says how long 삭제 waits - its longer label pushes the other two
+        words aside then, itself staying where it is."""
+        for n, screen, lang, made in (
+            (1, "tablet", "ko", "s · au at · note · early"),
+            (2, "folded open", "en", "s · au · note · early"),
+        ):
+            with self.subTest(screen=screen, lang=lang):
+                have = len(self.pins())
+                page = self.on("fig", n_open=have, lang=lang, **LineBelongsToItsPage.SCREENS[screen])
+                page.evaluate("setSide(false)")
+                bar = page.evaluate(BAR, n)
+                page.evaluate(
+                    """n=>{const L=document.querySelector('#left'); L.scrollTop+=document.querySelector('#doc .pv[data-page="'+n+'"]').getBoundingClientRect().top-(L.getBoundingClientRect().top+400);}""",
+                    n,
+                )
+                settle(page)
+                spots = page.evaluate(WORDS_AT, n)
+                tall = page.evaluate(ROW_PARTS, n)["h"]
+
+                def holds(
+                    when, says, cut=(), aimed=("채택", "보류", "삭제"), page=page, n=n, bar=bar, spots=spots, tall=tall
+                ):
+                    settle(page)
+                    row = page.evaluate(ROW_PARTS, n)
+                    under = page.evaluate(
+                        "spots=>spots.map(([x,y])=>{const b=document.elementFromPoint(x,y); return b&&b.closest('button')?b.closest('button').dataset.key:null;})",
+                        spots,
+                    )
+                    with self.subTest(when=when, bar=bar):
+                        self.assertEqual((row["stack"], row["h"]), (False, tall), row)
+                        self.assertEqual(row_overlaps(row), [], row)
+                        self.assertEqual([part for part in row_clipped(row) if part[0] not in cut], [], row)
+                        self.assertEqual(under[-len(aimed) :], list(aimed), row)
+                        self.assertEqual(row_says(row), says, row)
+                    return row
+
+                holds("no verdict", "s")
+                over_one = "s · add · cancel · early"
+                for key, says in (("보류", "s · wait · add · cancel"), ("채택", over_one), ("보류", over_one)):
+                    self.press_page(page, n, key)
+                    page.evaluate(END_CHIPS)
+                    holds("saved " + key, says)
+                page.locator(WORD % (n, "삭제")).tap()
+                holds("삭제 waits", "s arm", cut=("pv-arm",), aimed=("삭제",))
+                said = page.locator('#doc .pv[data-page="%d"] .pv-arm' % n).evaluate("e=>e.clientWidth/e.scrollWidth")
+                self.assertGreater(said, 0.9)
+                page.keyboard.press("Escape")
+                page.locator('#doc .pv[data-page="%d"] .pv-cancel' % n).tap()
+                page.wait_for_selector('#doc .pv[data-page="%d"] .pv-undo' % n)
+                row = holds("taken back", "s · cancel · undo · early")
+                self.assertEqual([part["cut"] for part in row["parts"] if "pv-early" in part["c"]], [False], row)
+                wait_out_double_press(page)
+                page.locator('#doc .pv[data-page="%d"] .pv-undo' % n).tap()
+                page.wait_for_function(
+                    "n=>OPEN_ALL.length===n&&!document.querySelector('#doc .pv .pv-undo')", arg=have + 3
+                )
+                holds("brought back", over_one)
+                open_reason(page, n, tap=True)
+                page.locator('#doc .pv[data-page="%d"] .pv-pop .pv-reason' % n).fill("아직 다 쓰지 않은 이유")
+                page.locator('#doc .pv[data-page="%d"] [data-act="pv-reason-fold"]' % n).tap()
+                holds("a draft kept", "s · draft · cancel · early")
+                mine = max(self.pins())
+                reason = {"note": "축 눈금을 두 시간 간격으로", "base_rev": self.pins()[mine]["rev"]}
+                self.assertEqual(self.call("POST", "/api/pins/%d/edit" % mine, reason)[0], 200)
+                self.assertEqual(self.call("POST", "/api/pins/%d/claim" % mine, {}, AGENT)[0], 200)
+                self.reload(page)
+                holds("a draft beside a reason, in an agent's hands", "s · st · draft · cancel")
+                bobs = verdict_as(self, BOB, n, "채택", note="두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다")
+                self.reload(page)
+                holds("Bob's verdict", made)
+                self.assertEqual(self.call("POST", "/api/pins/%d/claim" % bobs, {}, AGENT)[0], 200)
+                self.reload(page)
+                holds("in an agent's hands", "s · st · au · note · early")
+                page.context.close()
+
+    # Page n's line at every width from `from` px up to 130px more, 6px at a time: [the line's width, what is wrong with its state].
+    # Wrong: rows; no reason, one whose check or pencil reaches out of it, or a stroke of a letter left of its words; a dot with
+    # nothing after it; a state's word cut ('처리 …'); the earlier link gone while the name of who has the verdict stands; who
+    # made it cut while the reason's words or the link's stand; a stroke of a letter left of the figure's title.
+    ROW_KEEPS = """async([n,from])=>{const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))),out=[];
+      const seen=e=>!!e&&e.getClientRects().length>0,box=e=>e.getBoundingClientRect();
+      for(let w=from;w<=from+130;w+=6){setScale(w/META.pages[n-1].pt_w,false); ZOOMED=true; await frame(); sizePageLines();
+        const l=document.querySelector('#doc .pv[data-page="'+n+'"]'),t=l.querySelector(':scope>.pv-t'),bad=[],note=t.querySelector('.pv-note'),st=t.querySelector('.pv-st');
+        if(l.classList.contains('pv-stack'))bad.push('rows');
+        if(!seen(note))bad.push('no reason');
+        else{const b=box(note),words=note.querySelector('.pv-note-t'),em=parseFloat(getComputedStyle(note).fontSize);
+          note.querySelectorAll('.ic').forEach(i=>{const r=box(i); if(r.left<b.left-.5||r.right>b.right+.5)bad.push(i.getAttribute('class')+' out by '+Math.max(b.left-r.left,r.right-b.right).toFixed(1));});
+          if(words){const r=box(words).width; if(r>.5&&r<2*em-.5&&words.scrollWidth>words.clientWidth+1)bad.push('a stroke of a letter, '+r.toFixed(1)+'px');}}
+        const parts=[...t.children].flatMap(c=>getComputedStyle(c).display==='contents'?[...c.children]:[c]).filter(seen);
+        parts.forEach((e,i)=>{const after=parts[i+1]; if(e.matches('.pv-sep')&&(!after||after.matches('.pv-sep')||box(after).width<1))bad.push('a dot before nothing');});
+        if(seen(st)&&st.scrollWidth>st.clientWidth+1)bad.push('state cut');
+        if(!seen(t.querySelector('.pv-early'))&&seen(t.querySelector('.pv-by')))bad.push('no earlier link, the name stays');
+        const au=t.querySelector('.pv-au'); if(seen(au)&&au.scrollWidth>au.clientWidth&&(seen(t.querySelector('.pv-note-t'))||seen(t.querySelector('.pv-early-w'))))bad.push('who made it cut first');
+        const title=l.querySelector('.pv-fig-t'); if(seen(title)&&box(title).width>.5&&box(title).width<2*parseFloat(getComputedStyle(title).fontSize)-.5&&title.scrollWidth>title.clientWidth+1)bad.push('a stroke of the title, '+box(title).width.toFixed(1)+'px');
+        out.push([Math.round(box(l).width),bad]);}
+      return out;}"""
+
+    def test_a_tight_row_keeps_the_reason_and_the_earlier_link_before_the_names(self):
+        """768 x 1024 on touch and 1100 x 800 with a mouse, Korean and English: a verdict with a reason over an earlier one, one's
+        own on page 1 and one of somebody with a long name on page 2, waiting and in an agent's hands, at every width from the
+        narrowest row on. The row says that there is a reason - its check and pencil whole, its words two letters at least or
+        none -, no dot stands before nothing, the state's own word is whole, and who has the verdict ('(Agent B)') goes before
+        the way to the earlier one does. The name stood whole and took both, and a short row drew the check over the state before
+        it. Who made it is cut last, and the title of the figure, which takes what room is left, is two letters at least or
+        none."""
+        note = "두 계통의 색을 바꾸고 센서 번호를 붙인 판으로 쓴다"
+        prof = {"Tailscale-User-Login": "prof@example.com", "Tailscale-User-Name": "Alexandra Hamilton-Whitmore"}
+        made = []
+        for who, n in ((ALICE, 1), (prof, 2)):
+            verdict_as(self, who, n, "보류")
+            made.append(verdict_as(self, who, n, "채택", note=note))
+        pages = []
+        for name, device in (
+            ("touch", LineBelongsToItsPage.SCREENS["tablet"]),
+            ("mouse", {"viewport": {"width": 1100, "height": 800}}),
+        ):
+            for lang in ("ko", "en"):
+                page = self.on("fig", n_open=4, lang=lang, **device)
+                page.evaluate("setSide(false)")
+                pages.append((name, lang, page, [page.evaluate(BAR, n)["w"] for n in (1, 2)]))
+        for state in ("waiting", "in hand"):
+            if state == "in hand":
+                for pin in made:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/claim" % pin, {}, AGENT)[0], 200)
+            for name, lang, page, bars in pages:
+                self.reload(page)
+                for n, bar in enumerate(bars, 1):
+                    with self.subTest(
+                        state=state, device=name, lang=lang, whose="one's own" if n == 1 else "another's"
+                    ):
+                        got = page.evaluate(self.ROW_KEEPS, [n, bar])
+                        self.assertEqual([at for at in got if at[1]], [])
+
+    def test_a_notice_moves_no_word_and_covers_none_with_the_pin_panel_closed(self):
+        """841 x 673 on touch and 1100 x 800 with a mouse, the pin panel closed, page 2 read with its line floating and then in its
+        place near the area's foot: a message on the status line, a card over the area's bottom right corner, leaves the line's box
+        and each of its words where they were and stands clear over the line. The line was cut short of the card for as long as it
+        stood - seven seconds after a save -, its words 300px left and in rows, and back after. What stands there without a
+        message - the unfolded foldable's 'PNG 보기', a wide window's file card - keeps its own room beside the line; it comes
+        some frames after the pages, so the line is read once it is fitted beside it. The words are clear in the first frame
+        that shows the message too: an observer made after the viewer's reads them in that frame, before it is painted."""
+        for device in (
+            {"viewport": {"width": 841, "height": 673}, "is_mobile": True, "has_touch": True},
+            {"viewport": {"width": 1100, "height": 800}},
+        ):
+            page = self.on("fig", **device)
+            page.evaluate("setSide(false)")
+            page.evaluate("setScale(700/META.pages[1].pt_w,false); ZOOMED=true")
+            page.evaluate("[...LINE].forEach(n=>endNotice(n,false))")  # the first visit's hint
+            until(page, "cardsOverArea().length>0&&measureInsetRight()===INSET_RIGHT")  # what stands there at rest
+            settle(page)
+            at = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'),r=l.getBoundingClientRect(),c=document.getElementById('status-wide'),b=c.getClientRects().length?c.getBoundingClientRect():null;
+              const under=[...l.querySelectorAll('.vd-b')].map(e=>{const q=e.getBoundingClientRect(),h=document.elementFromPoint(q.left+q.width/2,q.top+q.height/2); return !!h&&e.contains(h);});
+              return {line:[r.left,r.top,r.right,r.bottom].map(Math.round),rows:l.classList.contains('pv-stack'),stuck:l.classList.contains('stuck'),words:under,
+                card:b&&{over:Math.round(r.top-b.bottom),beside:b.right<=r.left||b.left>=r.right,inside:b.top>=document.getElementById('left').getBoundingClientRect().top}};}"""
+            page.evaluate(
+                "()=>{const read="
+                + at
+                + ";window.__watch=new ResizeObserver(()=>{if(window.__shown===null) window.__shown=read();});"
+                "window.__watch.observe(document.getElementById('right'));}"
+            )
+            for place, up in (("floating", 0), ("in its place", 60)):
+                with self.subTest(screen=device["viewport"]["width"], place=place):
+                    page.evaluate(
+                        """up=>{const L=document.querySelector('#left'),a=L.getBoundingClientRect(),end=document.getElementById('p2').getBoundingClientRect().bottom;
+                          L.scrollTop+=end-(a.top+L.clientHeight)+(up||-150);}""",
+                        up,
+                    )
+                    settle(page)
+                    rest = page.evaluate(at)
+                    self.assertEqual((page.evaluate("READING_LINE_PAGE"), rest["stuck"]), (2, not up), rest)
+                    self.assertTrue(rest["card"] is None or rest["card"]["beside"], rest)
+                    page.evaluate(
+                        "()=>{window.__shown=null;window.__said=lineNote('판정 #42 저장됨 · 채택 — 다섯 비교 쌍의 월별 효과 그림',NOTICE_KIND.OK,null,{life:NOTICE_LIFE.STICKY,literal:true});}"
+                    )
+                    try:
+                        settle(page)
+                        for frame, said in (
+                            ("first", page.evaluate("window.__shown")),
+                            ("last", page.evaluate(at)),
+                        ):
+                            self.assertEqual(
+                                (said["line"], said["rows"], said["words"]),
+                                (rest["line"], rest["rows"], [True] * 3),
+                                (frame, said),
+                            )
+                            self.assertFalse(said["card"]["beside"], (frame, said))  # the two do meet across
+                            self.assertGreaterEqual(said["card"]["over"], 4, (frame, said))
+                            self.assertTrue(said["card"]["inside"], (frame, said))
+                    finally:
+                        page.evaluate("()=>endNotice(window.__said,false)")
+                        settle(page)
+                    self.assertEqual(page.evaluate(at), rest)
+            page.context.close()
+
+    def test_a_press_after_a_zoom_at_the_documents_top_lands_on_its_word(self):
+        """320 x 720 at the document's top, the pages zoomed to 150% of the print size with nothing scrolled, and the mouse held
+        on page 1's 보류 for some frames: the word stays under it and 보류 is saved. The line floats at that size, but only
+        the press's own focus had it placed so: the words went 24px up from under the pointer, and the press was lost."""
+        page = self.on("fig", **LineBelongsToItsPage.SCREENS["small phone"])
+        page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
+        settle(page)
+        self.assertEqual(page.evaluate("document.querySelector('#left').scrollTop"), 0)
+        words = page.evaluate(WORDS_AT, 1)
+        page.mouse.move(*words[1])
+        page.mouse.down()
+        settle(page)
+        self.assertEqual(page.evaluate(WORDS_AT, 1), words)
+        page.mouse.up()
+        until(page, "OPEN_ALL.length===1&&!SAVING_LINES.size")
+        self.assertEqual([(pin["verdict"], pin["page"]) for pin in self.pins().values()], [("보류", 1)])
+
+    def test_the_pressed_words_box_stands_over_that_word_on_a_phone(self):
+        """390 x 844, Bob's verdict, and its word pressed by Alice, for the first word, the one between and the last: the box that says
+        why it stays stands over that word, inside the line. At the line's end whatever the word, it stood over 보류 and 삭제 and
+        read as theirs."""
+        got = {}
+        for n, key in ((1, "채택"), (2, "보류")):
+            verdict_as(self, BOB, n, key)
+        page = self.on("fig", n_open=2, **self.PHONE)
+        for n, key in ((1, "채택"), (2, "보류")):
+            page.locator(WORD % (n, key)).tap()
+            settle(page)
+            got[key] = page.evaluate(
+                """([n,key])=>{const l=document.querySelector('#doc .pv[data-page="'+n+'"]'),R=e=>e.getBoundingClientRect(),h=R(l.querySelector('.pv-onhint')),w=R(l.querySelector('.vd-b[data-key="'+key+'"]')),x=(w.left+w.right)/2;
+                  return {shown:h.width>0,over:h.left<=x&&h.right>=x,inside:h.left>=R(l).left-0.5&&h.right<=R(l).right+0.5,off:Math.round(Math.abs((h.left+h.right)/2-x))};}""",
+                [n, key],
+            )
+        for key, box in got.items():
+            with self.subTest(word=key):
+                self.assertEqual((box["shown"], box["over"], box["inside"]), (True, True, True), box)
+
+    def test_a_second_key_on_the_saved_word_lets_a_waiting_confirm_word_go(self):
+        """The keys 1, 3 and 1 again, all before a hurried second press would count (JUST_SAVED): 채택 is saved, 삭제 waits for its
+        second press, and the last key leaves the verdict as it is and lets 삭제 go. Left waiting - a click lets a waiting word go
+        wherever it lands, a key does not -, the next 3 within its four seconds saved 삭제."""
+        page = self.on("fig", clock=clock_now())
+        clock_still(page)
+        page.keyboard.press("1")
+        self.run_until_saved(page, 1)
+        page.keyboard.press("3")
+        self.assertEqual(page.evaluate("()=>ARMED_VERDICT&&ARMED_VERDICT.page"), 1)
+        page.keyboard.press("1")
+        self.assertEqual(page.evaluate("()=>[ARMED_VERDICT,OPEN_ALL.length,SAVING_LINES.size]"), [None, 1, 0])
+
+    def test_the_focus_ring_of_a_rows_controls_is_not_cut(self):
+        """A row's state is clipped at its ends: the ring of each control in it - the '#N' link, [이유 추가], and [판정 취소], which ends
+        it and lost its ring's right side - stands within them, whole."""
+        self.press_page(page := self.on("fig"), 1, "채택")
+        page.evaluate(END_CHIPS)
+        settle(page)
+        for sel in (".pv-ref", ".pv-add", ".pv-cancel"):
+            with self.subTest(control=sel):
+                page.locator('#doc .pv[data-page="1"] ' + sel).focus()
+                page.keyboard.press("Shift+Tab")
+                page.keyboard.press("Tab")
+                ring = page.evaluate(
+                    """s=>{const a=document.activeElement,c=getComputedStyle(a),r=a.getBoundingClientRect(),row=a.closest('.pv-t').getBoundingClientRect(),
+                      out=parseFloat(c.outlineOffset)+parseFloat(c.outlineWidth);
+                      return {on:a.matches(s),drawn:c.outlineStyle,left:r.left-out-row.left,right:row.right-r.right-out};}""",
+                    sel,
+                )
+                self.assertEqual((ring["on"], ring["drawn"]), (True, "solid"), ring)
+                self.assertGreaterEqual(min(ring["left"], ring["right"]), -0.5, ring)
+
+    def test_the_second_press_of_a_confirm_word_lands_on_it_where_the_words_fill_their_row(self):
+        """320 x 720, the pages zoomed to be just as wide as a line's words, five in Korean and three in English: 삭제 armed
+        reads '삭제 확정' ('Confirm 삭제') and is wider. The words keep their one row, so the second press at the same spot is
+        삭제's (it wrapped to a row of its own, and the spot was the word before it). Five words give up side padding enough
+        to stay on their line. While it waits, its label stays on one line however often the line is fitted again - by a font
+        that comes, a window's new width."""
+        fill = """n=>{const w=document.querySelector('#doc .pv[data-page="'+n+'"]>.vd-btns'); w.style.cssText='flex:none;width:max-content';
+          const wide=Math.ceil(w.getBoundingClientRect().width); w.style.cssText=''; setScale(wide/META.pages[n-1].pt_w,false); ZOOMED=true;}"""
+        under = "([x,y])=>{const b=document.elementFromPoint(x,y).closest('button'); return b&&b.dataset.key;}"
+        cases = (("ko", ("채택", "조건부", "재작업", "교체안")), ("en", ("채택", "보류")))
+        for n, (lang, others) in enumerate(cases, 1):
+            with self.subTest(lang=lang):
+                words = [{"key": k} for k in others] + [{"key": "삭제", "confirm": True}]
+                self.word_files["fig"].write_text(
+                    json.dumps({**WORDS, "verdicts": words, "page": True}, ensure_ascii=False), encoding="utf-8"
+                )
+                have = len(self.pins())
+                page = self.on(
+                    "fig", n_open=have, lang=lang, clock=clock_now(), **LineBelongsToItsPage.SCREENS["small phone"]
+                )
+                page.evaluate(fill, n)
+                settle(page)
+                self.assertEqual(page.evaluate(WORDS_ROW, n), {"rows": 1, "past": 0})
+                spot = page.evaluate(CENTRE, WORD % (n, "삭제"))
+                clock_still(page)
+                page.touchscreen.tap(*spot)
+                self.assertEqual(page.evaluate("()=>ARMED_VERDICT&&ARMED_VERDICT.page"), n)
+                self.assertEqual(page.evaluate(under, spot), "삭제")
+                for _ in range(3):
+                    self.assertEqual(page.evaluate(WAITING, n), [1, 1])
+                    page.evaluate("sizePageLines()")
+                armed = page.evaluate(WORDS_ROW, n)
+                if lang == "ko":
+                    self.assertLessEqual(armed["past"], 0)
+                page.touchscreen.tap(*spot)
+                page.clock.resume()
+                page.wait_for_function("n=>SAVING_LINES.size===0&&OPEN_ALL.length===n", arg=have + 1)
+                self.assertEqual(self.pins()[max(self.pins())]["verdict"], "삭제")
+                page.context.close()
+
+    def test_five_words_stay_on_a_small_phones_line_while_the_last_waits(self):
+        """320 x 720, English, five words over Alice's 채택, whose check stands in the row too: 삭제 waiting for its second press reads
+        'Confirm 삭제', and the five keep their one row with none past the line's end (with the gap they rest with they ran
+        13px past it, off a phone's screen)."""
+        words = [{"key": k} for k in ("채택", "후보", "보류", "교체")] + [{"key": "삭제", "confirm": True}]
+        self.word_files["fig"].write_text(
+            json.dumps({**WORDS, "verdicts": words, "page": True}, ensure_ascii=False), encoding="utf-8"
+        )
+        verdict_as(self, ALICE, 1, "채택")
+        page = self.on("fig", n_open=1, lang="en", clock=clock_now(), **LineBelongsToItsPage.SCREENS["small phone"])
+        self.assertEqual(page.evaluate(WORDS_ROW, 1), {"rows": 1, "past": 0})
+        clock_still(page)
+        page.locator(WORD % (1, "삭제")).tap()
+        self.assertEqual(page.evaluate("()=>ARMED_VERDICT&&ARMED_VERDICT.page"), 1)
+        self.assertEqual(page.evaluate(WORDS_ROW, 1), {"rows": 1, "past": 0})
+
+    def test_a_press_lands_on_its_word_though_someones_verdict_draws_the_line_again_under_it(self):
+        """390 x 844, a line whose words stand over its state: 채택 is held down when Bob's 보류 comes in and the line is drawn
+        again, and let go after. The press saves 채택 - the word is still the one it went down on. A line drawn in another order
+        than it stands in put new words under the finger, and the press went nowhere."""
+        page = self.on("fig", **self.PHONE)
+        page.mouse.move(*page.evaluate(CENTRE, WORD % (1, "채택")))
+        page.mouse.down()
+        verdict_as(self, BOB, 1, "보류")
+        page.evaluate("loadPins()")
+        page.wait_for_function("()=>!!document.querySelector('#doc .pv[data-page=\"1\"] .pv-ref')")
+        page.mouse.up()
+        page.wait_for_function("SAVING_LINES.size===0&&OPEN_ALL.length===2")
+        self.assertEqual([p["verdict"] for p in self.pins().values()], ["보류", "채택"])
 
 
 class FoldablePortrait(VerdictBase):
@@ -3150,6 +4780,11 @@ class RcLayoutFixes2(VerdictBase):
         self.assertEqual(got["scrolled"], 0, got)
 
 
+# Where page 2's save chip is: whether it stands on the line, whether it waits there unseen, whether the status line has its undo.
+CHIP_AT = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'); return [!!l.querySelector(':scope>.nt-chip'),
+  l.classList.contains('pv-chip-wait'), LINE.some(n=>n.undo&&!!n.act)];}"""
+
+
 class LateFont(VerdictBase):
     """A web font arriving after the lines were measured (Codex review of the RC: the bundled interface font after the
     fallback face): the width of a fresh verdict's state is measured again and the lines fit themselves again."""
@@ -3157,6 +4792,7 @@ class LateFont(VerdictBase):
     def setUp(self):
         super().setUp()
         self.held_font: list | None = None  # a late face's file, held unanswered while a list
+        self.faces = 0  # how many late faces the page was given
 
     def route(self, route):
         """Hold the late face's file (a slice of the bundled font asked for again under '?late') until release_font()."""
@@ -3171,20 +4807,29 @@ class LateFont(VerdictBase):
         for r in held:
             super().route(r)
 
+    def late_face(self, page):
+        """Set the lines in a face whose file, held back until release_font(), has the digits and the Latin letters (slice 91 of
+        the bundled font), and measure them in the fallback meanwhile: there their texts are wider. Each call is a face of its
+        own, so its file is asked for anew."""
+        self.held_font = []
+        self.faces += 1
+        page.evaluate(
+            r"""n=>{const rules=[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules].map(r=>[r.cssText,s.href]);}catch(e){return [];}});
+              const [rule,sheet]=rules.find(([text])=>/\.91\.woff2/.test(text)),f=new URL(/url\("?([^")]+)/.exec(rule)[1],sheet).href;
+              document.fonts.add(new FontFace('Late Face '+n,"url('"+f+(f.includes('?')?'&':'?')+"late="+n+"') format('woff2')"));
+              const s=new CSSStyleSheet(); s.replaceSync("#doc .pv{font-family:'Late Face "+n+"',monospace}");
+              document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}""",
+            self.faces,
+        )
+        until(page, "document.fonts.status==='loading'")
+        page.evaluate("()=>{STATE_NEED={key:'',w:0}; sizePageLines();}")
+
     def test_a_font_that_comes_late_measures_the_state_again(self):
         """The lines take a face whose file is still on its way: the fallback measures the state first; once the face is
         in, the kept width is the face's and every line is fitted to it. Kept from the fallback, a line near the threshold
         kept the fallback's rows, so the first save could still move its words."""
         page = self.on("fig")
-        self.held_font = []
-        page.evaluate(
-            r"""()=>{const f=performance.getEntriesByType('resource').map(e=>e.name).find(n=>/\/vendor\/pretendard\/.*\.woff2/.test(n));
-              document.fonts.add(new FontFace('Late Face',"url('"+f+(f.includes('?')?'&':'?')+"late') format('woff2')"));
-              const s=new CSSStyleSheet(); s.replaceSync("#doc .pv{font-family:'Late Face',monospace}");
-              document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];}"""
-        )
-        page.wait_for_function("()=>document.fonts.status==='loading'")
-        page.evaluate("sizePageLines()")
+        self.late_face(page)
         before = page.evaluate("""()=>measureStateNeed(document.querySelector('#doc .pv[data-page="1"]'))""")
         self.release_font()
         page.wait_for_function(
@@ -3197,6 +4842,60 @@ class LateFont(VerdictBase):
         )
         self.assertNotEqual(before, got["fresh"])  # the fallback and the face set the state at different widths
         self.assertEqual((got["kept"], got["same"]), (got["fresh"], True))
+
+    def test_a_save_that_waits_for_a_font_has_its_undo_as_soon_as_the_font_is_in(self):
+        """1100 x 1100, of page 2's stacked line only the words over the window's end: a save's chip has no room there, and while a
+        web font loads it waits for it unseen. The page's clock stands still, so nothing but the font's arrival can end the
+        wait - its time running out cannot -: the face in, the status line has the undo. Safari's engine says that fonts begin
+        to load and never that they are in, so there neither the save nor its [되돌리기] was seen for up to 3 seconds."""
+        page = self.on("fig", clock=clock_now(), viewport={"width": 1100, "height": 1100})
+        page.evaluate("setSide(true)")
+        page.evaluate("setScale(440/META.pages[1].pt_w,false); ZOOMED=true")
+        settle(page)
+        self.late_face(page)
+        page.evaluate(
+            """()=>{const area=document.querySelector('#left'),words=document.querySelector('#doc .pv[data-page="2"]>.vd-btns');
+              area.scrollTop+=words.getBoundingClientRect().bottom-(area.getBoundingClientRect().top+area.clientHeight-4);}"""
+        )
+        clock_still(page)
+        page.locator(WORD % (2, "보류")).click()
+        self.run_until_saved(page, 1)
+        self.assertEqual(page.evaluate(CHIP_AT), [True, True, False])
+        self.release_font()
+        until(page, "LINE.some(n=>n.undo&&!!n.act)")
+        self.assertEqual(page.evaluate(CHIP_AT), [False, False, True])
+
+
+class LateFontWebKit(LateFont):
+    """The same in Safari's engine, which has no event for a font that is in."""
+
+    BROWSER_ENGINE = "webkit"
+
+    # Unused objects and buffers, a pause after each lot: the engine collects its garbage, old objects too.
+    GARBAGE = """async()=>{for(let lot=0;lot<20;lot++){const unused=[]; for(let i=0;i<30000;i++)unused.push({i,text:'x'+i});
+      for(let i=0;i<4;i++)unused.push(new Uint8Array(2e7)); await new Promise(go=>setTimeout(go,10));}}"""
+
+    def test_a_font_is_heard_of_after_one_that_was_long_on_its_way(self):
+        """A face on its way for so long that the page's unused objects are collected meanwhile, then a second one: the lines are
+        fitted to each as it comes. This engine collects the FontFaceSet object too when no script holds it, and the listeners on
+        it go with it: on a slow connection or a busy phone no font after the first was heard of."""
+        page = self.on("fig")
+        for long_on_its_way in (True, False):
+            with self.subTest(face=self.faces + 1):
+                self.late_face(page)
+                fallback = page.evaluate("STATE_NEED.w")
+                if long_on_its_way:
+                    page.evaluate(self.GARBAGE)
+                self.release_font()
+                until(page, "document.fonts.status==='loaded'")
+                settle(page)
+                self.assertLess(page.evaluate("STATE_NEED.w"), fallback)
+
+
+class LateFontFirefox(LateFont):
+    """The same in Firefox."""
+
+    BROWSER_ENGINE = "firefox"
 
 
 class Keys(VerdictBase):
@@ -3318,6 +5017,58 @@ class Keys(VerdictBase):
         self.assertEqual(self.count(), 0)
         label = """n=>document.querySelector('#doc .pv[data-page="'+n+'"] button[data-key="삭제"] .lbl').textContent"""
         self.assertEqual([page.evaluate(label, 1), page.evaluate(label, 2)], ["삭제", "삭제 확정"])
+
+    def test_a_key_after_a_zoom_saves_on_the_page_the_screen_marks(self):
+        """1100 x 620 at the document's top, Ctrl+- pressed six times: page 2 comes under the reading line and nothing scrolls.
+        Its line is the one marked as read, the position says '2 / 2쪽', and the key 1 saves 채택 on it; [폭 맞춤], which
+        scrolls nothing either, brings the marks back to page 1. They stayed on page 1 through the zoom, and the key saved
+        on page 2 all the same."""
+        page = self.on("fig", viewport={"width": 1100, "height": 620})
+        marks = """()=>({read:[...document.querySelectorAll('#doc .pv.reading')].map(l=>Number(l.dataset.page)), keyed:KEYED_PAGE,
+          position:document.querySelector('#section-page-t').textContent, scroll:document.querySelector('#left').scrollTop})"""
+        first = {"read": [1], "keyed": 1, "position": "1 / 2쪽", "scroll": 0}
+        self.assertEqual(page.evaluate(marks), first)
+        for _ in range(6):
+            page.keyboard.press("Control+-")
+            settle(page)
+        self.assertEqual(page.evaluate(marks), {"read": [2], "keyed": 2, "position": "2 / 2쪽", "scroll": 0})
+        page.keyboard.press("1")
+        until(page, "OPEN_ALL.length===1&&!SAVING_LINES.size")
+        self.assertEqual([(pin["verdict"], pin["page"]) for pin in self.pins().values()], [("채택", 2)])
+        page.evaluate("fitToWidth()")
+        settle(page)
+        self.assertEqual(page.evaluate(marks), first)
+
+    def test_the_last_page_is_the_one_read_at_the_documents_end(self):
+        """The document scrolled to its end on a phone whose browser shows its bars (390 x 664) and in a narrow window (600 x 560): the
+        last figure has gone over the reading line, and what stands there is its line. The position names the last page, that
+        line is the one marked as read, and the key 1 saves on it. The position fell back to page 1 there ('1/2'), no line was
+        marked, and the key did nothing. With the pages not shown no page is read."""
+        at = """()=>{const area=document.querySelector('#left'),r=area.getBoundingClientRect();
+          return {past:document.getElementById('p2').getBoundingClientRect().bottom<=r.top+readingDepth(area),
+            read:[...document.querySelectorAll('#doc .pv.reading')].map(l=>Number(l.dataset.page)), page:pageUnderReadingLine(),
+            position:[document.querySelector('#btn-pos-p').textContent, document.querySelector('#section-page-t').textContent]};}"""
+        for name, device in (
+            ("phone", {"viewport": {"width": 390, "height": 664}, "is_mobile": True, "has_touch": True}),
+            ("window", {"viewport": {"width": 600, "height": 560}}),
+        ):
+            with self.subTest(name=name):
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                page = self.on("fig", **device)
+                page.evaluate("()=>{const area=document.querySelector('#left'); area.scrollTop=area.scrollHeight;}")
+                settle(page)
+                self.assertEqual(
+                    page.evaluate(at), {"past": True, "read": [2], "page": 2, "position": ["2/2", "2 / 2쪽"]}
+                )
+                until(page, "!isAutoScrolling()")
+                page.keyboard.press("1")
+                until(page, "OPEN_ALL.length===1&&!SAVING_LINES.size")
+                saved = [(pin["verdict"], pin["page"]) for pin in self.pins().values() if pin["state"] == "open"]
+                self.assertEqual(saved, [("채택", 2)])
+                page.evaluate("()=>{document.querySelector('#left').style.display='none';}")
+                self.assertEqual(page.evaluate("[pageUnderReadingLine(), readingSpot()]"), [0, None])
+                page.context.close()
 
     def test_a_keys_armed_word_goes_when_the_reading_page_changes(self):
         """3 arms 삭제 on page 1; scrolling page 2 under the reading line lets it go - 3 then arms page 2, saving nothing."""
@@ -3544,8 +5295,8 @@ def open_reason(page, n, tap=False):
 
 class Reason(VerdictBase):
     """A reason with a verdict, in place: after a page-line save a popover over that line takes an optional text; Enter
-    saves it as the pin's note, Esc or moving on leaves the verdict alone. A key save opens it with the focus; a click save
-    leaves [이유 추가] on the reading line."""
+    saves it as the pin's note, Esc or moving on leaves the verdict alone. A save opens nothing by itself: its line offers
+    the way to the reason, [이유 추가] after a click and 'Enter 이유 쓰기' after a key."""
 
     def note(self, pid):
         return self.pins()[pid]["note"]
@@ -3796,7 +5547,16 @@ ROOM_AT = """n => {const L=document.querySelector('#left'),T=L.scrollTop,lr=L.ge
   const st=document.getElementById('section-strip'),sr=st&&st.getClientRects().length?R(st):null;
   return {page:R(pg).bottom, line:R(l).top, lineBottom:R(l).bottom, pop:pop?R(pop).top:null, popBottom:pop?R(pop).bottom:null,
     next:nx?R(nx).top+T:null, area:lr.top+L.clientHeight, shows:sr&&sr.top<=lr.top+1?Math.max(lr.top,sr.bottom):lr.top,
-    stuck:l.classList.contains('stuck'), roomy:l.parentElement.classList.contains('pv-roomy'), top:l.style.top};}"""
+    stuck:l.classList.contains('stuck'), roomy:l.parentElement.classList.contains('pv-roomy'), top:l.style.getPropertyValue('--pv-hold')};}"""
+# Scrolls so that page n's line, in its own place under the page, ends `left` px over where the end of what the PDF area shows
+# leaves a floating line's: below 0 it floats. h: its height without the row of a failed save.
+STAND = """([n, left, h]) => {const L=document.querySelector('#left'),l=document.querySelector('#doc .pv[data-page="'+n+'"]'),R=e=>e.getBoundingClientRect(),
+  V=(e,p)=>parseFloat(getComputedStyle(e).getPropertyValue(p))||0;
+  L.scrollTop+=R(document.getElementById('p'+n)).bottom+8+(h||R(l).height)-(R(L).top+L.clientHeight-V(document.body,'--pv-inset')-V(l,'--pv-gap')-left);}"""
+# What page n's line shows of its state: whether it keeps to its first row (.pv-lean) and the controls that are seen.
+SHOWS = """n => {const l=document.querySelector('#doc .pv[data-page="'+n+'"]'),
+  seen=[...l.querySelectorAll('.pv-t button,.pv-t .pv-ref')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden');
+  return [l.classList.contains('pv-lean'),seen.map(e=>e.textContent.replace(/\\s+/g,' ').trim())];}"""
 FOLD_INNER = {"viewport": {"width": 673, "height": 841}, "is_mobile": True, "has_touch": True}
 # The layers of page n's line's box-shadow that lie under it (a positive y offset): [colour, y] each.
 EDGE_BELOW = """n => {const l=document.querySelector('#doc .pv[data-page="'+n+'"]'),v=getComputedStyle(l).boxShadow; if(v==='none')return [];
@@ -3863,6 +5623,237 @@ class ReasonRoom(VerdictBase):
         self.assertEqual((back["roomy"], back["top"]), (False, ""), back)
         self.assertAlmostEqual(back["next"], opened["next"], delta=0.5)
 
+    def test_a_line_held_low_goes_back_to_its_page_as_the_pages_scroll(self):
+        """A reason written with the page scrolled on under it: the line is held lower than its page, over the next one.
+        Closing the field - by Esc, by a save - moves nothing, so a second press at the same spot takes no word; from there
+        every pixel the pages scroll, on or back, brings the line two nearer to its page, until it stands 8px under it and
+        its room is gone. It went on with the page at that distance, its words over the next figure."""
+        for name, device in (("desktop", {}), ("opened foldable", FOLD_INNER)):
+            for how, step in (("Esc", 12), ("save", 12), ("save", -12)):
+                with self.subTest(device=name, how=how, step=step):
+                    for pid in [pid for pid, pin in self.pins().items() if pin["state"] == "open"]:
+                        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {})[0], 200)
+                    page = self.on("fig", **device)
+                    _, opened = self.at_end(page, tap=bool(device))
+                    held = self.scroll(page, round(opened["page"] - opened["pop"]))
+                    away = held["line"] - held["page"]
+                    self.assertGreater(away, 60, held)
+                    if how == "Esc":
+                        page.keyboard.press("Escape")
+                    else:
+                        page.locator('#doc .pv[data-page="1"] .pv-reason').fill("축 눈금이 겹침")
+                        page.locator('#doc .pv[data-page="1"] [data-act="pv-reason-save"]').click()
+                        until(page, "OPEN_ALL.some(pin=>pin.note==='축 눈금이 겹침')")
+                    settle(page)
+                    self.assertIsNone(page.evaluate(REASON, 1))
+                    now = page.evaluate(ROOM_AT, 1)
+                    for k in ("page", "line", "next"):
+                        self.assertAlmostEqual(now[k], held[k], delta=0.5, msg=k)
+                    while away > 8.5:
+                        now = self.scroll(page, step)
+                        nearer = max(8, away - 24)
+                        away = now["line"] - now["page"]
+                        self.assertAlmostEqual(away, nearer, delta=1, msg=now)
+                    # home, without a further scroll: nothing of the floating look is left
+                    self.assertEqual((now["roomy"], now["top"], now["stuck"]), (False, "", False), now)
+                    page.context.close()
+
+    def test_a_line_held_low_shows_the_same_at_every_pass(self):
+        """A stacked line whose state takes two rows and more, held lower than its page by its open reason's room. Where all of
+        it is in sight every row is shown, where it stands on the area's end its first row alone - and no pass changes that:
+        neither the pages scrolled on nor a redraw at rest. Each pass hid the later rows and the next showed them again: the
+        earlier verdict's link blinked under the scroll, and a focus on it went."""
+        verdict_as(self, ALICE, 2, "보류")
+        verdict_as(self, ALICE, 2, "채택", note="두 계통의 색을 바꾼 판으로 쓴다")
+        screens = (
+            ("desktop, a narrow page", {"viewport": {"width": 1100, "height": 800}}, 380),
+            (
+                "tablet, a narrow page",
+                {"viewport": {"width": 1024, "height": 768}, "is_mobile": True, "has_touch": True},
+                400,
+            ),
+            (
+                "phone, its browser's bars shown",
+                {"viewport": {"width": 390, "height": 664}, "is_mobile": True, "has_touch": True},
+                0,
+            ),
+        )
+        for name, device, width in screens:
+            for left, whole in ((110, True), (-60, False)):
+                with self.subTest(screen=name, whole=whole):
+                    page = self.on("fig", n_open=2, **device)
+                    page.evaluate("setSide(false)")
+                    if width:
+                        page.evaluate("w=>{setScale(w/META.pages[1].pt_w,false); ZOOMED=true}", width)
+                        settle(page)
+                    page.evaluate(STAND, [2, left, 0])
+                    settle(page)
+                    self.assertEqual(page.evaluate("READING_LINE_PAGE"), 2)
+                    page.evaluate(
+                        '()=>document.querySelector(\'#doc .pv[data-page="2"] [data-act="pv-reason-open"]\').click()'
+                    )
+                    page.locator('#doc .pv[data-page="2"] .pv-pop .pv-reason').wait_for()
+                    settle(page)
+                    page.evaluate("d=>{document.querySelector('#left').scrollTop+=d}", 24 - min(left, 0))
+                    settle(page)
+                    held = page.evaluate(
+                        """()=>document.querySelector('#doc .pv[data-page="2"]').getBoundingClientRect().top-document.getElementById('p2').getBoundingClientRect().bottom"""
+                    )
+                    self.assertGreater(held, 20)
+                    first = page.evaluate(SHOWS, 2)
+                    self.assertEqual((first[0], "이전 1건" in first[1]), (not whole, whole), first)
+                    for step in (12, 12, 12, 0, 0, 0):
+                        page.evaluate("d=>{document.querySelector('#left').scrollTop+=d; stickReadingLine();}", step)
+                        settle(page)
+                        self.assertEqual(page.evaluate(SHOWS, 2), first, step)
+                    page.context.close()
+
+    def test_a_reason_opened_again_on_the_way_back_moves_nothing(self):
+        """A line held low by its reason's room, the field closed and the pages scrolled on a little: the line is on its way
+        back to its page. Its reason opened again there, it stays where it stands: the room it got back let it down to where
+        it had first been held, 45px and more from under the hand."""
+        for name, device in (("desktop", {}), ("opened foldable", FOLD_INNER)):
+            with self.subTest(device=name):
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                page = self.on("fig", **device)
+                _, opened = self.at_end(page, tap=bool(device))
+                self.scroll(page, round(opened["page"] - opened["pop"]))
+                page.keyboard.press("Escape")
+                settle(page)
+                closed = self.scroll(page, 15)
+                self.assertGreater(closed["line"], closed["page"] + 20, closed)
+                open_reason(page, 1, tap=bool(device))
+                settle(page)
+                again = page.evaluate(ROOM_AT, 1)
+                for k in ("page", "line", "next"):
+                    self.assertAlmostEqual(again[k], closed[k], delta=0.5, msg=k)
+                on = self.scroll(page, 10)  # and there it is held: the page's end comes up from under the field
+                self.assertAlmostEqual(on["line"], again["line"], delta=1, msg=on)
+                page.context.close()
+
+    def test_a_reason_that_grows_moves_no_line_that_went_on_with_its_page(self):
+        """The pages scrolled on past what the open reason covered: the line goes on with its page, as much lower than its place
+        as the room is high. Lines typed then make the field taller and the room with it, and the line stays where it is."""
+        page = self.on("fig")
+        _, opened = self.at_end(page)
+        on = self.scroll(page, round(opened["page"] - opened["pop"]) + 60)
+        self.assertLess(on["line"], opened["line"] - 40, on)
+        page.locator('#doc .pv[data-page="1"] .pv-reason').press_sequentially("축 눈금이 겹침")
+        for _ in range(3):
+            page.keyboard.press("Shift+Enter")
+        settle(page)
+        typed = page.evaluate(ROOM_AT, 1)
+        self.assertLess(typed["pop"], on["pop"] - 30, typed)
+        for k in ("page", "line", "next"):
+            self.assertAlmostEqual(typed[k], on[k], delta=0.5, msg=k)
+
+    def test_a_failed_save_on_a_line_held_low_moves_none_of_its_words(self):
+        """A reason opened and closed with the page scrolled on under it: the line is held low by its top, over the next page. A
+        save that fails there is said right under its words, and they stay where they were: said over them, as on a line that
+        floats by its bottom, it pushed them 23px down, and the next press at the same spot met no word."""
+        for name, device in (("desktop", {}), ("small phone", LineBelongsToItsPage.SCREENS["small phone"])):
+            with self.subTest(screen=name):
+                page = self.on("fig", **device)
+                _, opened = self.at_end(page, tap=bool(device))
+                self.scroll(page, round(opened["page"] - opened["pop"]))
+                page.keyboard.press("Escape")
+                settle(page)
+                self.assertTrue(page.evaluate(ROOM_AT, 1)["roomy"])
+                was = page.evaluate(WORDS_AT, 1)
+                self.fail_pin = 1
+                page.locator(WORD % (1, "채택")).click()
+                error = page.locator('#doc .pv[data-page="1"] .pv-err')
+                error.wait_for()
+                settle(page)
+                self.assertEqual(page.evaluate(WORDS_AT, 1), was)
+                word = page.locator(WORD % (1, "채택")).bounding_box()
+                self.assertAlmostEqual(error.bounding_box()["y"], word["y"] + word["height"] + 6, delta=6)
+                page.context.close()
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+
+    def test_a_failed_save_on_a_line_held_at_the_areas_end_lifts_none_of_its_words(self):
+        """The line floated at the area's end when its reason was opened, and the pages went on past its page's end: it is held
+        by its top with no room under it. A save that fails there is said over its words, in sight, and they stay where they
+        were, as the row comes and as it goes. Said under them it took the line past the area's end, and the words went up by
+        the row's height."""
+        for name, device in (("desktop", {}), ("small phone", LineBelongsToItsPage.SCREENS["small phone"])):
+            with self.subTest(screen=name):
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                page = self.on("fig", **device)
+                page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
+                settle(page)
+                page.evaluate(STAND, [1, -60, 0])
+                settle(page)
+                self.press_page(page, 1, "보류")
+                page.evaluate(END_CHIPS)
+                settle(page)
+                self.assertTrue(page.evaluate(ROOM_AT, 1)["stuck"])
+                open_reason(page, 1, tap=bool(device))
+                settle(page)
+                self.scroll(page, 110)
+                page.keyboard.press("Escape")
+                settle(page)
+                held = page.evaluate(ROOM_AT, 1)
+                self.assertTrue(held["roomy"], held)
+                self.assertGreater(held["line"], held["page"] + 20, held)
+                was = page.evaluate(WORDS_AT, 1)
+                self.fail_pin = 1
+                page.locator(WORD % (1, "채택")).click()
+                error = page.locator('#doc .pv[data-page="1"] .pv-err')
+                error.wait_for()
+                settle(page)
+                self.assertEqual(page.evaluate(WORDS_AT, 1), was)
+                said, word = error.bounding_box(), page.locator(WORD % (1, "채택")).bounding_box()
+                self.assertLess(said["y"] + said["height"], word["y"] + 0.5, said)
+                page.evaluate("()=>{LINE_SAVE_ERROR.clear(); drawPageVerdicts();}")
+                settle(page)
+                self.assertEqual(page.evaluate(WORDS_AT, 1), was)
+                page.context.close()
+
+    def test_a_reason_opened_over_a_failed_saves_row_leaves_the_words_where_they_are(self):
+        """A save failed on a line at the area's end, its row over the words, and the standing verdict's reason is opened then:
+        the popover stands over that row, and the words stay as it opens, as the field grows, as the pages scroll on under it
+        and as it closes. The line is held by where its words are: held by its top with the row counted in, it went up by
+        that row as soon as the pages moved."""
+        for name, device in (("desktop", {}), ("small phone", LineBelongsToItsPage.SCREENS["small phone"])):
+            with self.subTest(screen=name):
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                page = self.on("fig", **device)
+                page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
+                settle(page)
+                page.evaluate(STAND, [1, 0, 0])
+                settle(page)
+                self.press_page(page, 1, "보류")
+                page.evaluate(END_CHIPS)
+                settle(page)
+                self.fail_pin = 1
+                page.locator(WORD % (1, "채택")).click()
+                error = page.locator('#doc .pv[data-page="1"] .pv-err')
+                error.wait_for()
+                settle(page)
+                was = page.evaluate(WORDS_AT, 1)
+                open_reason(page, 1, tap=bool(device))
+                settle(page)
+                said, pop = error.bounding_box(), page.locator('#doc .pv[data-page="1"]>.pv-pop').bounding_box()
+                self.assertLess(said["y"] + said["height"], page.locator(WORD % (1, "채택")).bounding_box()["y"] + 0.5)
+                self.assertLess(pop["y"] + pop["height"], said["y"] + 0.5)
+                self.assertEqual(page.evaluate(WORDS_AT, 1), was, "opened")
+                page.locator('#doc .pv[data-page="1"] .pv-reason').press_sequentially("축 눈금이 겹침")
+                for _ in range(3):
+                    page.keyboard.press("Shift+Enter")
+                settle(page)
+                self.assertEqual(page.evaluate(WORDS_AT, 1), was, "grown")
+                self.scroll(page, 40)
+                self.assertEqual(page.evaluate(WORDS_AT, 1), was, "scrolled on")
+                page.keyboard.press("Escape")
+                settle(page)
+                self.assertEqual(page.evaluate(WORDS_AT, 1), was, "closed")
+                page.context.close()
+
     def test_a_line_held_over_the_next_page_has_an_edge_under_it_too(self):
         """Held lower and lying over page 2's head, the line has a 1px edge and a shadow under it as over it, in both
         themes - with an edge only above, its grey band read as page 2's head. In its place under page 1, and floating
@@ -3897,7 +5888,7 @@ class ReasonRoom(VerdictBase):
         settle(page)
 
     def test_opening_and_closing_by_key_or_click_scroll_nothing(self):
-        """The pin panel closed (the line under each page), page 2 drawn by pdf.js, 560px wide and taller than the area: a
+        """The pin panel closed (the line under each page), page 2 drawn by pdf.js, 520px wide and taller than the area: a
         digit saves 보류 over an earlier 채택 on page 2 (its line stacked), its end is scrolled to 65px above the area's
         bottom, and the reason is opened - by Enter, then by a click - and closed with Esc. The pages do not scroll, and
         every line pass of those steps (fitPageLines) measures with the area's scroll anchoring held off. Each pass lays every line
@@ -3909,7 +5900,7 @@ class ReasonRoom(VerdictBase):
             with self.subTest(how=how):
                 page = self.on("fig", viewport={"width": 1440, "height": 700})
                 page.evaluate("setSide(false)")
-                page.evaluate("setScale(560/META.pages[1].pt_w,false); ZOOMED=true")
+                page.evaluate("setScale(520/META.pages[1].pt_w,false); ZOOMED=true")
                 settle(page)
                 # Each page as pdf.js draws it: the PNG under the canvas hidden (.drawn, §벡터 렌더링), so nothing inside a
                 # page is a scroll anchor candidate (the canvas is out of the flow) and the area anchors on a page's block.
@@ -3952,10 +5943,10 @@ class ReasonRoom(VerdictBase):
                 page.context.close()
 
     def test_a_line_pass_keeps_the_reading_page_under_a_line_with_kept_rows(self):
-        """A stacked line above the reading page keeps rows its state only takes as the reading line (.pv-t-kept,
-        --pv-t-h): a full line pass (sizePageLines) takes them off, measures, and keeps them again. The reading page stays where it
-        was: the held blocks are let go only after the rows are kept again, so the hand correction is made against the
-        final heights - let go before, with the area not anchoring for the pass, the reading page went down by the rows.
+        """A stacked line above the reading page keeps rows its state only takes as the reading line (--pv-t-h): a full line
+        pass (sizePageLines) takes them off, measures, and keeps them again. The reading page stays where it was: the held
+        blocks are let go only after the rows are kept again, so the hand correction is made against the final heights - let
+        go before, with the area not anchoring for the pass, the reading page went down by the rows.
         The kept rows are made here by a measure-only padding on the line's state, as the fixture's words wrap otherwise."""
         page = self.on("fig", viewport={"width": 800, "height": 700})  # under the pages: no room for the panel
         page.evaluate("setSide(false)")
@@ -3969,13 +5960,10 @@ class ReasonRoom(VerdictBase):
         settle(page)
         self.assertEqual(page.evaluate("READING_LINE_PAGE"), 2)
         one = '#doc .pv[data-page="1"]'
-        self.assertEqual(
-            page.evaluate(
-                "s=>{const l=document.querySelector(s);return [l.classList.contains('pv-stack'),l.classList.contains('pv-t-kept')]}",
-                one,
-            ),
-            [True, True],
-        )
+        kept = """s=>{const l=document.querySelector(s),t=l.querySelector(':scope>.pv-t'),has=t.getBoundingClientRect().height;
+          t.style.minHeight='0px'; const own=t.getBoundingClientRect().height; t.style.removeProperty('min-height');
+          return [l.classList.contains('pv-stack'),Math.round(has-own)];}"""
+        self.assertEqual(page.evaluate(kept, one), [True, 23])  # stacked, 23px taller than what it shows
         self.assertGreater(page.evaluate("()=>document.querySelector('#left').scrollTop"), 0)
         at = "()=>[document.querySelector('#left').scrollTop,document.getElementById('p2').getBoundingClientRect().top]"
         before = page.evaluate(at)
@@ -4351,9 +6339,8 @@ class Cancel(VerdictBase):
 
     def test_a_phones_floating_line_holds_the_cancel_back_and_the_in_place_line_offers_it(self):
         """390x844 touch, page 2 taller than the area and Alice's verdict on it: while its line floats its [판정 취소] is not
-        shown - nor pressed, focused or heard - but keeps its place (#322: the line's rows are the same floating and in
-        place); scrolled until the line stands in its place under the page, it offers it with its 44px. Near that point
-        the line does not flip between the two. At 1400 the floating line keeps it."""
+        shown - nor pressed, focused or heard; scrolled until the line stands in its place under the page, it offers it with
+        its 44px. Near that point the line does not flip between the two. At 1400 the floating line keeps it."""
         cancel_shown = """n=>{const c=document.querySelector('#doc .pv[data-page="'+n+'"] .pv-cancel'); if(!c)return null;
           const b=c.getBoundingClientRect(); return c.getClientRects().length&&getComputedStyle(c).visibility!=='hidden'?{h:b.height}:false;}"""
         phone = self.on("fig", viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
@@ -4379,16 +6366,26 @@ class Cancel(VerdictBase):
         self.assertFalse(phone.evaluate(FLOAT, 2)["stuck"])
         got = phone.evaluate(cancel_shown, 2)
         self.assertTrue(got and got["h"] >= 44, got)
-        # Scrolled back through the page's end in 8px steps: one more pass settles it (no flip-flop), and whether the
-        # cancel shows never flips back at one position (only whether the shorter line still floats may follow).
+        # Scrolled back through the page's end in 3px steps, less than the 4px between floating and standing whole: one more
+        # pass settles it (no flip-flop), and whether the cancel shows never flips back at one position. It goes once the line
+        # floats over 4px over its place, and on the way back it is there again only as the line comes to stand in it.
         states = phone.evaluate(
-            """()=>{const L=document.querySelector('#left'),l=document.querySelector('#doc .pv[data-page="2"]'),out=[];
-              const st=()=>[l.classList.contains('stuck'),l.classList.contains('pv-lean')];
-              for(let i=0;i<120;i++){L.scrollTop-=8; stickReadingLine(); const a=st(); stickReadingLine(); const b=st(); stickReadingLine(); out.push([a,b,st()]);}
-              return out;}"""
+            """()=>{const L=document.querySelector('#left'),l=document.querySelector('#doc .pv[data-page="2"]'),out=[],back=[];
+              const gap=()=>l.getBoundingClientRect().top-document.getElementById('p2').getBoundingClientRect().bottom, own=gap();
+              const st=()=>[l.classList.contains('stuck'),l.classList.contains('pv-lean'),Math.round((own-gap())*100)/100];
+              for(let i=0;i<320;i++){L.scrollTop-=3; stickReadingLine(); const a=st(); stickReadingLine(); const b=st(); stickReadingLine(); out.push([a,b,st()]);}
+              for(let i=0;i<320;i++){L.scrollTop+=3; stickReadingLine(); stickReadingLine(); back.push(st());}
+              return {out,back};}"""
         )
-        self.assertTrue(all(b == c and a[1] == c[1] for a, b, c in states), states)
-        self.assertEqual(states[-1][2], [True, True])
+        self.assertTrue(all(b == c and a[1] == c[1] for a, b, c in states["out"]), states["out"])
+        self.assertEqual(states["out"][-1][2][:2], [True, True])
+        self.assertEqual(
+            [s for _, _, s in states["out"] if s[1] != (s[2] > 4)], [], "going up: stuck, held back, px over"
+        )
+        self.assertEqual(
+            [s for s in states["back"] if s[1] != (s[2] > 0)], [], "coming back: stuck, held back, px over"
+        )
+        self.assertEqual(states["back"][-1], [False, False, 0])
         desk = self.on("fig", n_open=1)
         desk.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
         desk.evaluate(SCROLL, [2, "mid"])
@@ -4444,6 +6441,7 @@ class Cancel(VerdictBase):
         line = phone.evaluate(LINE, 2)
         got = phone.evaluate(state, word)
         self.assertEqual((line["text"], got["undo"], got["pressed"], got["h"]), ("판정 없음", True, "false", rest["h"]))
+        wait_out_double_press(phone)
         phone.locator('#doc .pv[data-page="2"] .pv-undo').tap()
         phone.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id)", arg=a)
         settle(phone)
@@ -7081,6 +9079,7 @@ class OnOff(VerdictBase):
         self.assertEqual(page.evaluate(PRESSED, 1), ["true", "false", "false"])
         fill = page.evaluate(FILL, [1, "채택", "--primary"])
         self.assertEqual(fill["bg"], fill["tok"])
+        wait_out_double_press(page)
         page.locator(WORD % (1, "채택")).click()
         page.wait_for_function("id=>!OPEN_ALL.some(p=>p.id===id)", arg=a)
         settle(page)
@@ -7113,6 +9112,7 @@ class OnOff(VerdictBase):
         self.assertEqual(page.evaluate(PRESSED, 1), ["false", "false", "true"])
         fill = page.evaluate(FILL, [1, "삭제", "--destructive"])
         self.assertEqual(fill["bg"], fill["tok"])
+        wait_out_double_press(page)
         page.locator(WORD % (1, "삭제")).click()
         page.wait_for_function("OPEN_ALL.length===0")
         settle(page)
@@ -7125,6 +9125,7 @@ class OnOff(VerdictBase):
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
         self.assertIsNone(page.evaluate(REASON, 1))
+        wait_out_double_press(page)
         page.keyboard.press("1")
         page.wait_for_function("OPEN_ALL.length===0")
         settle(page)
@@ -7169,6 +9170,7 @@ class OnOff(VerdictBase):
         page.evaluate(END_CHIPS)
         settle(page)
         self.assertEqual(page.evaluate(PRESSED, 2), ["false", "true", "false"])
+        wait_out_double_press(page)
         page.locator(WORD % (2, "보류")).click()
         settle(page)
         self.assertEqual(set(self.pins()), {b, d})
@@ -8747,6 +10749,7 @@ class RcFixes(VerdictBase):
         page.wait_for_function("id=>!OPEN_ALL.some(p=>p.id===id)", arg=a)
         settle(page)
         self.assertEqual(page.evaluate(FOCUS_AT), [1, "pv-undo"])
+        wait_out_double_press(page)
         page.keyboard.press("Enter")
         page.wait_for_function("id=>OPEN_ALL.some(p=>p.id===id)", arg=a)
 
@@ -8996,6 +10999,7 @@ class RcRound2(VerdictBase):
         page.keyboard.press("1")
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
+        wait_out_double_press(page)
         page.keyboard.press("1")
         page.wait_for_function("OPEN_ALL.length===0")
         settle(page)
@@ -9242,6 +11246,7 @@ class RcRound3(VerdictBase):
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
         page.focus("#section-page")
+        wait_out_double_press(page)
         page.keyboard.press("1")
         page.wait_for_function("OPEN_ALL.length===0")
         settle(page)
@@ -9385,6 +11390,7 @@ class RcRound4(VerdictBase):
         page.keyboard.press("1")
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
+        wait_out_double_press(page)
         page.keyboard.press("1")
         page.wait_for_function("OPEN_ALL.length===0")
         settle(page)
@@ -9933,12 +11939,20 @@ def row_clipped(row):
     ]
 
 
+def row_says(row):
+    """What the state of a line drawn by ROW_PARTS shows, in order: each part by its class ('s' the verdict, 'wait' 처리 대기,
+    'st' any other state, 'au at' who and when), '·' for a dot."""
+    known = ["arm", "wait", "st", "au", "at", "note", "add", "draft", "cancel", "undo", "early", "busy", "sep", "s"]
+    names = [next(k for k in known if "pv-" + k in part["c"].split()) for part in row["parts"] if part["inT"]]
+    return " ".join("·" if name == "sep" else name for name in names)
+
+
 # The least width at which page n's line is one row (pages zoomed 10px at a time down to the first stacked width, then up
 # 1px at a time), and the line's width there.
 BAR = """async n=>{const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
   const l=()=>document.querySelector('#doc .pv[data-page="'+n+'"]'),pt=META.pages[n-1].pt_w;
   const stacked=async w=>{setScale(w/pt,false); ZOOMED=true; await frame(); sizePageLines(); return l().classList.contains('pv-stack');};
-  let w=760; while(w>300&&!(await stacked(w)))w-=10; while(await stacked(w))w+=1;
+  let w=760; while(w>300&&!(await stacked(w)))w-=10; while(await stacked(w))if(++w>1200)throw new Error('page '+n+' has no line in one row here');
   return {w,line:l().getBoundingClientRect().width};}"""
 
 
@@ -9976,7 +11990,7 @@ class LinePolish(VerdictBase):
 
     def test_a_resting_stacked_line_names_its_page_in_the_row_it_keeps(self):
         """390x844 and a desktop whose lines are 360px (a page at a small zoom), both lines stacked, page 1 read: page 2's
-        line shows '2쪽 · PL18' in the row the reading line's name takes - shown, clear of the state under it, in the line's
+        line shows '2쪽 · PL18' in the row the reading line's name takes - shown, clear of the state's text under it, in the line's
         muted text at weight 400 (the reading line's name is the foreground at 600), 4.5:1 and more in both themes, as tall
         as that row so both lines are one height. The row stood empty: 44px between a phone's page and its state (#308
         item 1)."""
@@ -9999,7 +12013,7 @@ class LinePolish(VerdictBase):
                     )
                 got = page.evaluate(
                     """()=>{const l=n=>document.querySelector('#doc .pv[data-page="'+n+'"]'),f=n=>l(n).querySelector(':scope>.pv-fig'),i=f(2).querySelector('.pv-fig-id');
-                      const b=i.getBoundingClientRect(),t=l(2).querySelector(':scope>.pv-t').getBoundingClientRect(),cs=getComputedStyle(f(2));
+                      const b=i.getBoundingClientRect(),t=l(2).querySelector(':scope>.pv-t>.pv-s').getBoundingClientRect(),cs=getComputedStyle(f(2));
                       return {read:READING_LINE_PAGE,stack:[l(1).classList.contains('pv-stack'),l(2).classList.contains('pv-stack')],text:f(2).textContent,
                         shown:cs.visibility==='visible'&&cs.opacity==='1'&&b.width>0&&b.bottom<=t.top+0.5,muted:cs.color===getComputedStyle(l(2)).color,weights:[getComputedStyle(f(1)).fontWeight,cs.fontWeight],
                         rows:[Math.round(f(1).getBoundingClientRect().height),Math.round(f(2).getBoundingClientRect().height)],
@@ -10082,13 +12096,13 @@ class LinePolish(VerdictBase):
         self.held_key_saves_at_the_bar("en")
 
     def test_a_line_with_an_earlier_verdict_keeps_its_rows_whichever_page_is_read(self):
-        """Page 2 with the person's own open verdict, no reason, and an earlier one (its link), both made elsewhere - no save
-        on this screen, so its line shows [이유 추가] only while it is read. Page 2's width swept across its bar 8px at a time,
-        Korean and English, on the wide band and the side-panel band (1000 x 800): the line's rows, its height and where its
-        state stands in it are the same while page 1 is read and while page 2 is, and the sweep crosses the bar. Fitted with
-        [이유 추가] only where it showed, the line stacked only while it was read; kept as tall as the reading line's, a
-        resting line's state stood centred in the room, 40-65px off its identifier (#308 review). The four pages sweep at
-        once (SWEEP_START): nothing here writes to the server after the two verdicts."""
+        """Page 2 with the person's own open verdict, no reason, and an earlier one (its link), both made elsewhere: read, its
+        line's name is bold, at rest it is not. Page 2's width swept across its bar 8px at a time, Korean and English, on the
+        wide band and the side-panel band (1000 x 800): the line's rows, its height and where its state stands in it are the
+        same while page 1 is read and while page 2 is, and the sweep crosses the bar. Fitted on what it shows at rest, a line
+        stacked only while it was read; kept as tall as the reading line's, a resting line's state stood centred in the room,
+        40-65px off its identifier (#308 review). The four pages sweep at once (SWEEP_START): nothing here writes to the
+        server after the two verdicts."""
         verdict_as(self, self.WHO, 2, "보류")
         verdict_as(self, self.WHO, 2, "채택")
         swept = {}
@@ -10298,20 +12312,42 @@ class LinePolish(VerdictBase):
         else:
             self.fail("the link never stepped out beside 'Enter reason'")
 
+    def test_a_line_stacks_at_one_width_whichever_page_is_read(self):
+        """Desktop, figures with a code in their titles ('2쪽 · PL445'), Alice's verdict on page 2: the width at which page 2's line
+        goes from a row to rows, found to a quarter of a px, is the same while page 1 is read and while page 2 is. The reading
+        line's name is bold and a resting one's is not: fitted on the name it shows, a line would stack only while it is read and
+        move the pages under it."""
+        verdict_as(self, self.WHO, 2, "채택")
+        page = self.on("fig", n_open=1)
+        page.evaluate(self.TITLES, self.LONG)
+        settle(page)
+        bar = """()=>{const l=document.querySelector('#doc .pv[data-page="2"]'),stacks=w=>{l.style.width=w+'px'; fitPageLines([l]); return l.classList.contains('pv-stack');};
+          let low=200,high=1200; const found=stacks(low)&&!stacks(high); while(high-low>.25){const mid=(low+high)/2; if(stacks(mid))low=mid; else high=mid;}
+          l.style.width=''; sizePageLines(); return found?high:null;}"""
+        bars = []
+        for n in (1, 2):
+            page.evaluate(SCROLL, [n, "top"])
+            settle(page)
+            self.assertEqual(page.evaluate("READING_LINE_PAGE"), n)
+            bars.append(page.evaluate(bar))
+        self.assertNotIn(None, bars)
+        self.assertAlmostEqual(*bars, delta=0.5)
+
     def test_a_phone_line_keeps_its_rows_floating_and_in_place(self):
-        """390x844, Korean and English: page 1 with the person's own open verdict, its reason, and an earlier verdict, page
-        1 zoomed to two and a half screens. Its line is as tall floating over page 1 (where it holds [판정 취소] back,
-        .pv-lean) as standing in its place under it, and a slow scroll across page 1's end, 6px at a time, moves page 2
-        by the scroll and nothing more. Taken out of the floating line, [판정 취소] let '이전 1건' rise into its row: 131
-        against 191px, and page 2 jumped 60px under the finger as the line crossed the page's end (0.4.36 RC). The stacked
-        line shows no dot before the link in either state: its state wraps, and the dot stood alone at a row's end."""
+        """390x664 (a phone with its browser's bars up), Korean and English: page 1 with the person's own open verdict, its
+        reason, and an earlier verdict, page 1 zoomed past the PDF area's bottom. Its line is as tall floating over page 1 - where
+        [판정 취소] steps out (.pv-lean) and the earlier verdict's link comes up to the one row of its state that shows - as
+        standing in its place under it, where the link has a row of its own; and a slow scroll across page 1's end, 6px at a
+        time, moves page 2 by the scroll and nothing more. A floating line shorter by that row, 131 against 191px, made page
+        2 jump 60px under the finger as it crossed the page's end (0.4.36 RC). The stacked line shows no dot before the link
+        in either state: its state wraps, and the dot stood alone at a row's end."""
         verdict_as(self, self.WHO, 1, "보류")
         verdict_as(self, self.WHO, 1, "채택", note="보류: 색 재검토")
         for lang in ("ko", "en"):
             with self.subTest(lang=lang):
-                page = self.on("fig", n_open=2, lang=lang, **self.PHONE)
+                page = self.on("fig", n_open=2, lang=lang, **{**self.PHONE, "viewport": {"width": 390, "height": 664}})
                 page.evaluate("setSide(false)")
-                page.evaluate(  # page 1 (landscape) two and a half areas tall
+                page.evaluate(  # page 1 (landscape) as tall as its zoom goes, up to two and a half areas
                     "()=>{const L=document.querySelector('#left'); setScale(2.5*L.clientHeight/META.pages[0].pt_h,false); ZOOMED=true; L.scrollTop=0;}"
                 )
                 settle(page)
@@ -10328,17 +12364,19 @@ class LinePolish(VerdictBase):
                       const L=document.querySelector('#left'),l=document.querySelector('#doc .pv[data-page="1"]'),p1=document.getElementById('p1'),p2=document.getElementById('p2');
                       const h=()=>Math.round(l.getBoundingClientRect().height*10)/10; stickReadingLine(); await frame();
                       const dot=()=>{const d=l.querySelector('.pv-ea'); return !!d&&d.getClientRects().length>0;};   // a stacked line has none
-                      const floating=[h(),l.classList.contains('stuck'),l.classList.contains('pv-lean'),!!l.querySelector('.pv-early'),dot()];
+                      const link=()=>{const e=l.querySelector('.pv-early').getBoundingClientRect(),s=l.querySelector('.pv-s').getBoundingClientRect(); return e.top<s.top&&e.bottom>s.bottom;};   // on the row of the verdict
+                      const floating=[h(),l.classList.contains('stuck'),l.classList.contains('pv-lean'),!!l.querySelector('.pv-early'),dot()],linkFloating=link();
                       const end=L.scrollTop+p1.getBoundingClientRect().bottom-(L.getBoundingClientRect().top+L.clientHeight);   // page 1's end at the area's bottom
                       let worst=0,prev=null;
                       for(let t=end-200;t<=end+400;t+=6){L.scrollTop=t; await frame(); stickReadingLine(); await frame();
                         const at=L.scrollTop+p2.getBoundingClientRect().top; if(prev!==null)worst=Math.max(worst,Math.abs(at-prev)); prev=at;}
                       const p=p1.getBoundingClientRect(),b=l.getBoundingClientRect();
-                      return {floating,inPlace:[h(),l.classList.contains('stuck'),l.classList.contains('pv-lean'),b.top>=p.bottom,dot()],worst:Math.round(worst*10)/10};}"""
+                      return {floating,inPlace:[h(),l.classList.contains('stuck'),l.classList.contains('pv-lean'),b.top>=p.bottom,dot()],worst:Math.round(worst*10)/10,links:[linkFloating,link()]};}"""
                 )
                 self.assertEqual(got["floating"][1:], [True, True, True, False], got)
                 self.assertEqual(got["inPlace"][1:], [False, False, True, False], got)
                 self.assertEqual(got["floating"][0], got["inPlace"][0], got)
+                self.assertEqual(got["links"], [True, False], got)
                 self.assertLessEqual(got["worst"], 1, got)
                 page.context.close()
 
@@ -10409,13 +12447,141 @@ class LinePolish(VerdictBase):
             self.assertIn("Enter", page.evaluate(ADD_TEXT, 2))
 
 
+class LineFittedAgain(VerdictBase):
+    """A line that is fitted again though nothing about it has changed - a font comes, a poll draws the lines, a reason opens -
+    keeps its form and its words' places: a finger may be on its way to one of them."""
+
+    def test_a_line_fitted_again_keeps_its_form_and_its_words(self):
+        """1024 x 768 by touch, Korean and English: page 1's line without a verdict and page 2's with Alice's, each made 460 to
+        540px wide, 2px at a time, and fitted three times at each width. The three agree on its form and on where its words
+        stand, and each line goes from rows to one row on the way. In WebKit the last 7px before that were a row and rows
+        by turns, the words going 190px across the screen and back: moved in the document as the line stacked, on a basis of
+        100%, they were read without their 44px minimum by the next fit."""
+        verdict_as(self, ALICE, 2, "보류")
+        fits = """n=>{const line=document.querySelector('#doc .pv[data-page="'+n+'"]'), unsteady=[], forms=new Set();
+          for(let width=460;width<=540;width+=2){
+            line.style.width=width+'px';
+            const seen=new Set();
+            for(let i=0;i<3;i++){
+              fitPageLines([line]);
+              const form=line.classList.contains('pv-stack')?'rows':'row';
+              forms.add(form);
+              seen.add(form+[...line.querySelectorAll('.vd-b')].map(b=>' '+Math.round(b.getBoundingClientRect().left)).join(''));
+            }
+            if(seen.size>1) unsteady.push([width,...seen]);
+          }
+          line.style.width=''; sizePageLines();
+          return {unsteady,forms:[...forms].sort()};}"""
+        for lang in ("ko", "en"):
+            page = self.on(
+                "fig", n_open=1, lang=lang, viewport={"width": 1024, "height": 768}, is_mobile=True, has_touch=True
+            )
+            for n in (1, 2):
+                with self.subTest(lang=lang, page=n):
+                    self.assertEqual(page.evaluate(fits, n), {"unsteady": [], "forms": ["row", "rows"]})
+            page.context.close()
+
+    def test_nothing_moves_at_the_documents_end_as_its_last_line_is_fitted_and_pressed(self):
+        """The document scrolled to its very end, the last figure's words in sight: its line is fitted as the pages come to rest
+        there, at a redraw and by a press on 보류, and neither the pages nor its words move. The last page alone was not held
+        while its line was laid out as one row: for that moment the document was shorter, the area scrolled back, and the
+        figure came down with its words by 40 to 63px, from under the finger that pressed one."""
+        at_end = """()=>{const area=document.querySelector('#left'),words=document.querySelector('#doc .pv[data-page="2"] .vd-btns');
+          return {scroll:area.scrollTop, words:Math.round(words.getBoundingClientRect().top)};}"""
+        screens = {**LineBelongsToItsPage.SCREENS, "desktop": {"viewport": {"width": 1440, "height": 900}}}
+        for name, device in screens.items():
+            with self.subTest(screen=name):
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                page = self.on("fig", **device)
+                end = page.evaluate(
+                    "()=>{const area=document.querySelector('#left'); area.scrollTop=1e6; return area.scrollTop;}"
+                )
+                settle(page)
+                there = page.evaluate(at_end)
+                self.assertAlmostEqual(there["scroll"], end, delta=1)
+                self.assertGreater(there["words"], 50)  # the last figure's words are in sight there
+                page.evaluate("()=>{fitPageLines([...document.querySelectorAll('#doc .pv')]); drawPageVerdicts();}")
+                settle(page)
+                self.assertEqual(page.evaluate(at_end), there)
+                self.press_page(page, 2, "보류")
+                self.assertEqual(page.evaluate(at_end), there)
+                page.context.close()
+
+    def test_a_failed_saves_row_goes_at_the_documents_end_without_a_scroll(self):
+        """The last figure's line at the area's end, where nothing follows the document (the upper pane of a split window ends
+        so): a failed save's message of two rows and more stands over its words. It goes with the next press, and the area
+        does not scroll: for the moment between the row's going and the line's coming down the document was shorter by the
+        row, and WebKit's area scrolled back by it and stayed there."""
+        for width, height in ((390, 664), (320, 560)):
+            with self.subTest(width=width):
+                page = self.on("fig", viewport={"width": width, "height": height}, is_mobile=True, has_touch=True)
+                page.evaluate(
+                    "()=>{const area=document.querySelector('#left'); area.style.paddingBottom='0px'; area.scrollTop=1e6;}"
+                )
+                settle(page)
+                at = """()=>{const area=document.querySelector('#left'),line=document.querySelector('#doc .pv[data-page="2"]'),
+                  error=line.querySelector('.pv-err:not([hidden])'),words=line.querySelector('.vd-btns').getBoundingClientRect();
+                  return {scroll:area.scrollTop, words:Math.round(words.top), over:!!error&&error.getBoundingClientRect().bottom<=words.top};}"""
+                bare = page.evaluate(at)
+                self.assertGreater(bare["scroll"], 40)
+                page.evaluate(
+                    "text=>{LINE_SAVE_ERROR.set(2,{text,doc:DOC,build:META.pages_build||''}); drawPageVerdicts();}",
+                    "판정 저장 실패 — 이 그림의 판정이 그 사이 다른 창에서 바뀌었습니다. 새로 고친 뒤 다시 누르세요.",
+                )
+                self.assertEqual(page.evaluate(at), {**bare, "over": True})
+                page.evaluate("()=>{LINE_SAVE_ERROR.clear(); drawPageVerdicts();}")
+                self.assertEqual(page.evaluate(at), bare)
+                page.context.close()
+
+    def test_a_reason_opens_and_closes_by_touch_without_a_move(self):
+        """Phones 320 and 491 wide, 보류 saved and the line in its place under page 1: [이유 추가] is tapped, and Esc closes the
+        field. The figure's name folds away while the field has the focus, and neither the page nor the line's words move,
+        on the way in or out. Firefox holds its scroll by the next page there: the fold was laid out before the area had let
+        go of that hold, and the figure went 10.6px down as the reason opened and up again as it closed."""
+        at = """()=>{const line=document.querySelector('#doc .pv[data-page="1"]'),top=e=>Math.round(e.getBoundingClientRect().top);
+          return {page:top(document.getElementById('p1')), words:top(line.querySelector('.vd-btns')), floats:line.classList.contains('stuck')};}"""
+        for width, height in ((320, 720), (491, 984)):
+            with self.subTest(width=width):
+                for made in [n for n, pin in self.pins().items() if pin["state"] == "open"]:
+                    self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                page = self.on("fig", viewport={"width": width, "height": height}, is_mobile=True, has_touch=True)
+                page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
+                settle(page)
+                page.evaluate(STAND, [1, 60, 0])
+                settle(page)
+                self.press_page(page, 1, "보류")
+                page.evaluate(END_CHIPS)
+                settle(page)
+                rest = page.evaluate(at)
+                self.assertFalse(rest["floats"], rest)
+                open_reason(page, 1, tap=True)
+                settle(page)
+                self.assertTrue(page.evaluate("document.body.classList.contains('pv-typing')"))
+                self.assertEqual(page.evaluate(at), rest)
+                page.keyboard.press("Escape")
+                settle(page)
+                self.assertFalse(page.evaluate("document.body.classList.contains('pv-typing')"))
+                self.assertEqual(page.evaluate(at), rest)
+                page.context.close()
+
+
+class LineFittedAgainWebKit(LineFittedAgain):
+    """The same in WebKit, the engine of Safari on a tablet and a phone (emulated, not a device)."""
+
+    BROWSER_ENGINE = "webkit"
+
+
+class LineFittedAgainFirefox(LineFittedAgain):
+    """The same in Firefox, which may hold its scroll by the page after the one being read."""
+
+    BROWSER_ENGINE = "firefox"
+
+
 class ChipFontWait(VerdictBase):
     """A save chip with no room on its line while a web font loads waits unseen instead of sending its undo to the status
     line for good: on CI under load a fresh state's new characters were drawn in a fallback face while their Pretendard
     slice loaded, and three browser tests lost the chip that fits once the face swaps."""
-
-    STATE = """s=>{const l=document.querySelector('#doc .pv[data-page="2"]'); return [!!l.querySelector(':scope>.nt-chip'),
-      l.classList.contains('pv-chip-wait'), LINE.some(n=>n.undo&&!!n.act)];}"""
 
     def saved_then_squeezed(self):
         page = self.on("fig")
@@ -10428,22 +12594,22 @@ class ChipFontWait(VerdictBase):
             "()=>{window.__fs='loaded'; Object.defineProperty(document.fonts,'status',{get:()=>window.__fs,configurable:true});}"
         )
         self.press_page(page, 2, "보류")
-        self.assertEqual(page.evaluate(self.STATE, None), [True, False, False])
+        self.assertEqual(page.evaluate(CHIP_AT), [True, False, False])
         w = page.evaluate(
             """()=>{window.__fs='loading'; const l=document.querySelector('#doc .pv[data-page="2"]');
-              for(let w=400;w>=100;w-=10){l.style.width=w+'px'; fitPageLines([l]); if(l.classList.contains('pv-chip-wait'))return w;} return 0;}"""
+              for(let w=400;w>=40;w-=10){l.style.width=w+'px'; fitPageLines([l]); if(l.classList.contains('pv-chip-wait'))return w;} return 0;}"""
         )
         self.assertGreater(w, 0)
-        self.assertEqual(page.evaluate(self.STATE, None), [True, True, False])  # no room, fonts loading: waits unseen
+        self.assertEqual(page.evaluate(CHIP_AT), [True, True, False])  # no room, fonts loading: waits unseen
         return page
 
     def test_a_chip_with_no_room_waits_for_the_fonts_and_is_placed_when_they_load(self):
         page = self.saved_then_squeezed()
         page.evaluate(
-            "()=>{window.__fs='loaded'; document.fonts.dispatchEvent(new Event('loadingdone'));}"
+            "()=>{window.__fs='loaded'; document.fonts.dispatchEvent(new Event('loading'));}"
         )  # sizePageLines: the line's width again
         settle(page)
-        self.assertEqual(page.evaluate(self.STATE, None), [True, False, False])
+        self.assertEqual(page.evaluate(CHIP_AT), [True, False, False])
 
     def test_a_chip_with_no_room_while_its_save_is_out_is_placed_when_the_save_ends(self):
         """The chip is placed while its save is still out (the list read again redraws the line before the save's end): the
@@ -10454,20 +12620,20 @@ class ChipFontWait(VerdictBase):
         page.evaluate("setScale(POINT_PX*2,false); ZOOMED=true")
         settle(page)
         self.press_page(page, 2, "보류")
-        self.assertEqual(page.evaluate(self.STATE, None), [True, False, False])
+        self.assertEqual(page.evaluate(CHIP_AT), [True, False, False])
         w = page.evaluate(
             """()=>{SAVING_LINES.set(pageLineSlot(2),'보류'); const l=document.querySelector('#doc .pv[data-page="2"]');
-              for(let w=400;w>=100;w-=10){l.style.width=w+'px'; fitPageLines([l]); if(l.classList.contains('pv-chip-wait'))return w;} return 0;}"""
+              for(let w=400;w>=40;w-=10){l.style.width=w+'px'; fitPageLines([l]); if(l.classList.contains('pv-chip-wait'))return w;} return 0;}"""
         )
         self.assertGreater(w, 0)
-        self.assertEqual(page.evaluate(self.STATE, None), [True, True, False])
+        self.assertEqual(page.evaluate(CHIP_AT), [True, True, False])
         page.evaluate("()=>{SAVING_LINES.delete(pageLineSlot(2)); drawPageVerdicts();}")  # as the save's end does
-        self.assertEqual(page.evaluate(self.STATE, None), [True, False, False])
+        self.assertEqual(page.evaluate(CHIP_AT), [True, False, False])
 
     def test_a_chip_whose_fonts_never_load_goes_to_the_status_line_after_3_seconds(self):
         page = self.saved_then_squeezed()
         page.wait_for_function("()=>LINE.some(n=>n.undo&&!!n.act)")  # the timer's own end: on a busy machine past 3.3 s
-        self.assertEqual(page.evaluate(self.STATE, None), [False, False, True])
+        self.assertEqual(page.evaluate(CHIP_AT), [False, False, True])
 
 
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
@@ -10570,6 +12736,7 @@ class TouchDetails(VerdictBase):
         page.keyboard.type("쓰던 이유")
         settle(page)
         self.assertTrue(page.evaluate("document.body.classList.contains('pv-typing')"))
+        wait_out_double_press(page)
         word = WORD % (2, "보류")
         page.evaluate(
             """s=>{window.__at={}; const y=()=>Math.round(document.querySelector(s).getBoundingClientRect().top);
