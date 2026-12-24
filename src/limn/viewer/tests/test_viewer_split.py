@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlparse
 from limn.administration import serve_documents as startup_documents
 
 import helpers_figure
-from helpers import minimal_pdf, ps
+from helpers import blank_png, minimal_pdf, ps
 from helpers_browser import VIEWPORTS, BrowserBase, Finger, booted, settle, watch_idle
 
 BUILD = helpers_figure.BUILD1
@@ -581,6 +581,20 @@ class SidePages(SplitBase):
         self.side_scroll(page, 100000)
         self.assertEqual(page.inner_text("#split-page"), "2 / 2")
         self.assertEqual(self.main_scroll(page), main, "the side pane scrolled alone")
+
+    def test_a_page_on_its_side_takes_the_upright_pages_width(self):
+        """The pane sizes a manuscript's pages as the main pane does: a page on its side is as wide as the upright ones
+        beside it, which fill the pane; they were drawn at three quarters of its width."""
+        folder = self.docs["rv"].dir / BUILD
+        (folder / "page-2.png").write_bytes(blank_png(1650, 1275))
+        page = self.view()
+        self.open_split(page, "rv")
+        widths = page.evaluate(
+            "[...document.querySelectorAll('#split-body .sp-pg')].map(p=>Math.round(p.getBoundingClientRect().width))"
+        )
+        self.assertEqual(page.evaluate("SPLIT.meta.pages.map(p=>p.pt_w)"), [612, 792])
+        self.assertEqual(widths[0], widths[1])
+        self.assertEqual(widths[0], page.evaluate("Math.min(900,sideRoom())"))
 
     def test_the_main_pane_scrolls_alone(self):
         page = self.view()

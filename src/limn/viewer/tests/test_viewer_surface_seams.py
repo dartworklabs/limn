@@ -68,6 +68,7 @@ class DrawingThePages(unittest.TestCase):
     const DOC={replaceChildren(){LOG.push(['clear']);},appendChild(){}};
     function $(sel){return DOC;} function isMarkdownDoc(){return MD;}
     function setHtml(){} function html(){return '';} function pageWidth(){return 600;} function pageSrc(){return '';}
+    function drawnPoints(){return [600,600];}
     function pageWidthVars(){LOG.push(['widthVars']);} function observeVectorPages(){LOG.push(['observe']);}
     function drawZoom(){LOG.push(['drawZoom']);}
     """

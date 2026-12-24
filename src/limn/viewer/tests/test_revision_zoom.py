@@ -415,9 +415,9 @@ class RevisionZoom(BrowserBase):
         page.keyboard.press("Escape")
         self.assertEqual(page.evaluate("PAGE_SCALE"), width)
 
-    def test_pages_keep_their_sizes_on_paper_and_100_is_not_offered(self):
-        """The comparison's landscape pages (792pt) take the zoomed width and its portrait pages (612pt) their share of it,
-        centred - as the manuscript's pages are drawn (issue 281). Its zoom stays against its fitted width, so the
+    def test_landscape_pages_are_as_wide_as_portrait_ones_and_100_is_not_offered(self):
+        """The comparison's landscape pages (792pt) and its portrait ones (612pt) all take the zoomed width, on one axis -
+        as the manuscript's pages are drawn (drawnWidths). Its zoom stays against its fitted width, so the
         manuscript's [100%] (print size) is not offered here: the tool bar's zoom button and [더보기]'s [100%] are hidden,
         and Ctrl/Cmd 1 changes nothing."""
         page = self.comparison()
@@ -428,7 +428,7 @@ class RevisionZoom(BrowserBase):
         )
         (portrait, mid1), (landscape, mid2) = boxes
         self.assertAlmostEqual(landscape, page.evaluate("REVISION_ZOOM.fit"), delta=1)
-        self.assertAlmostEqual(portrait / landscape, 612 / 792, places=2)
+        self.assertAlmostEqual(portrait, landscape, delta=1)
         self.assertAlmostEqual(mid1, mid2, delta=1)
         self.assertFalse(page.locator("#btn-actual").is_visible())
         self.assertFalse(page.locator("#btn-more").is_visible())

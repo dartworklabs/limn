@@ -121,7 +121,6 @@ async function refreshDoc(meta?: Meta) {
     pageSurface().releaseVector();
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
-      pageElement.dataset.ptw = String(page.pt_w);
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
       findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
     });
