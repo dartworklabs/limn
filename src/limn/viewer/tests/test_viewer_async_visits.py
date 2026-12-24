@@ -296,6 +296,8 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("captureVisit"),
                 extract_js_fn("currentVisit"),
                 extract_js_fn("dropPin"),
+                extract_js_fn("pinState"),
+                "const DELETING=new Map();",
                 extract_js_fn("isApiError"),
                 extract_js_fn("endpointUrl"),
                 """
@@ -321,6 +323,8 @@ class VisitLocalContinuations(unittest.TestCase):
         js = "\n".join(
             [
                 extract_js_fn("dropPin"),
+                extract_js_fn("pinState"),
+                "const DELETING=new Map();",
                 extract_js_fn("isApiError"),
                 extract_js_fn("endpointUrl"),
                 """

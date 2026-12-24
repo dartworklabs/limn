@@ -7482,16 +7482,20 @@ function initialDoc() {
   if (typeof last === 'string' && last && docInfo(last)) return last;
   return DOCS.length ? DOCS[0].key : null;
 }
+/** Reads the document list into DOCS and answers whether it was read; unread, DOCS is empty. */
 async function loadDocs() {
+  let read = true;
   try {
     const answer = (await api('GET /api/docs', { what: '문서 목록', silent: true })).data;
     setDocs(Array.isArray(answer.docs) ? answer.docs : []);
     setDefaultDoc(answer.default || (DOCS[0] && DOCS[0].key) || 'main');
   } catch (error) {
     setDocs([]);
+    read = false;
   }
   document.body.classList.toggle('docs-multi', multiDoc());
   $('#all-docs').hidden = !multiDoc();
+  return read;
 }
 function docCount(doc) {
   return OPEN_ALL.filter((pin) => pdoc(pin) === doc).length;
@@ -20500,6 +20504,33 @@ function cycleSheet() {
   setSheetFraction(SHEET_FRACTIONS[nextIndex < 0 ? 0 : nextIndex]);
 }
 
+/** How fast a dragged panel or sheet was moving when the finger let it go (docs/handbook/viewer.md §패널 폭과 시트 높이).
+ * Times are the input's own (event.timeStamp), not when the page came round to hearing of it: a busy page hears several
+ * moves at once or each one late, and judged by that a slow drag closed the panel and a flick did nothing. */
+
+/** Where a dragging finger was, along the drag, and when. */
+
+/** The stretch before a release that its speed is the mean of. */
+const RELEASE_WINDOW_MS = 100;
+
+/** Adds a sample to a drag, the press being its first, and drops those no later release can ask for: a release needs
+ * where the finger was a window earlier, which is the newest sample at least that old. */
+function dragSample(samples, time, position) {
+  samples.push([time, position]);
+  while (samples.length > 2 && time - samples[1][0] >= RELEASE_WINDOW_MS) samples.shift();
+}
+
+/** The mean speed over the window before a release at time released, in px/ms, positive toward larger positions. A finger
+ * that rests sends no moves, so it stood at each sample until the next: one that stopped a window before it lifted has
+ * no speed, however fast it came there. A drag shorter than the window is measured from its press. */
+function dragSpeed(samples, released) {
+  if (!samples.length) return 0;
+  const since = released - RELEASE_WINDOW_MS,
+    from = samples.filter(([time]) => time <= since).pop() || samples[0],
+    last = samples[samples.length - 1];
+  return (last[1] - from[1]) / Math.max(1, released - Math.max(from[0], since));
+}
+
 // Panel width handle - mouse, touch and pen all share one Pointer Events path. The handle has touch-action:none, so
 // dragging it never fights browser scrolling, and setPointerCapture keeps tracking it even outside the handle. While
 // dragging, only the width changes (the body's page width stays put); relayout runs once on release. Where the drag
@@ -20708,18 +20739,6 @@ function letHandleGo(handle, event, cancel) {
     }
   });
 })();
-// The release speed of a drag from its last 100ms of samples [[t, pos], ...], in px/ms (positive = toward larger pos).
-function dragSpeed(samples) {
-  if (samples.length < 2) return 0;
-  const first = samples[0],
-    last = samples[samples.length - 1];
-  return (last[1] - first[1]) / Math.max(1, last[0] - first[0]);
-}
-// Adds one [time, position] sample to a drag, keeping only the last 100ms (dragSpeed's window).
-function dragSample(samples, time, pos) {
-  samples.push([time, pos]);
-  while (samples.length > 2 && time - samples[0][0] > 100) samples.shift();
-}
 // Where the phone sheet settles when a drag ends (docs/handbook/viewer.md §패널 폭과 시트 높이). fraction = the sheet
 // height as a fraction of the screen, deltaY = the whole move (down positive), speed = the release speed (px/ms, down
 // positive), keep = the height to save when it stays (shownSheetFraction). Below 25% or a downward fling (more than
@@ -20801,7 +20820,7 @@ function dragSheetTo(height) {
       lazy,
       buttons: namesButtons(event),
       el: lazy ? bar : grip,
-      pts: [],
+      pts: [[event.timeStamp, event.clientY]],
     };
     if (!lazy) {
       event.preventDefault();
@@ -20830,7 +20849,7 @@ function dragSheetTo(height) {
         endPress();
       }
     }
-    dragSample(drag.pts, performance.now(), event.clientY);
+    dragSample(drag.pts, event.timeStamp, event.clientY);
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
@@ -20856,7 +20875,7 @@ function dragSheetTo(height) {
       applySheet();
       return;
     }
-    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts));
+    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts, event.timeStamp));
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
@@ -20902,7 +20921,7 @@ function pullDown(
         eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
       )
         return;
-      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [] };
+      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [[event.timeStamp, touch.clientY]] };
     },
     { passive: true },
   );
@@ -20923,7 +20942,7 @@ function pullDown(
         onStart();
       }
       event.preventDefault();
-      dragSample(pull.pts, performance.now(), touch.clientY);
+      dragSample(pull.pts, event.timeStamp, touch.clientY);
       onMove(deltaY);
     },
     { passive: false },
@@ -20933,7 +20952,10 @@ function pullDown(
     const released = pull;
     pull = null;
     if (!released.on) return;
-    onEnd(event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y, dragSpeed(released.pts));
+    onEnd(
+      event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y,
+      dragSpeed(released.pts, event.timeStamp),
+    );
   };
   box.addEventListener('touchend', end);
   box.addEventListener('touchcancel', end);
@@ -21055,17 +21077,17 @@ function dismissOutcome(distance, size, speed) {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      t: performance.now(),
+      t: event.timeStamp,
       axis: null,
       w: 0,
-      pts: [],
+      pts: [[event.timeStamp, event.clientX]],
     };
   });
   window.addEventListener('pointermove', (event) => {
     if (!swipe || event.pointerId !== swipe.id) return;
     const deltaX = event.clientX - swipe.x,
       deltaY = event.clientY - swipe.y,
-      now = performance.now();
+      now = event.timeStamp;
     if (!swipe.axis) {
       const axis = swipeAxis(deltaX, deltaY);
       if (axis === null) return;
@@ -21092,7 +21114,9 @@ function dismissOutcome(distance, size, speed) {
       settle('back');
       return;
     }
-    settle(dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts)));
+    settle(
+      dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts, event.timeStamp)),
+    );
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
@@ -35213,6 +35237,9 @@ const CONFIRMING = new Set();
 // The pins whose [확인] waits for its undo, by id: off the review list meanwhile, but a page verdict line still counts
 // them (verdict/flow-line.ts).
 const CONFIRMING_PIN = new Map();
+// The pins whose [삭제] is out, by id: kept out of every pin snapshot meanwhile (dropPin, pins/flow-actions.ts). The
+// value: the pin as the newest snapshot read since has it, or null where that one has it no more.
+const DELETING = new Map();
 // The pins whose [영구 삭제] is out, by id: the Trash leaves them out meanwhile (purgePin, pins/flow-actions.ts).
 const PURGING = new Set();
 // This tab's own close/drop/reopen/restore already said so where it happened, so the next loadPins()'s notePinChanges
@@ -39472,7 +39499,10 @@ async function loadPins() {
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
-    lists = derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING);
+    // A pin whose [삭제] is out is off the lists already: a snapshot from before the server heard of it does not bring it
+    // back for a moment, on its card or as its page's verdict.
+    const listed = rows.filter((pin) => !DELETING.has(pin.id));
+    lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
     return false;
   }
@@ -39481,6 +39511,7 @@ async function loadPins() {
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
   SERVER_ACTIVE_PIN_IDS = serverIds;
+  for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);
   LIST_READERS.forEach((read) => read());
   return true;
@@ -40598,11 +40629,11 @@ async function dropPin(
   options,
 ) {
   const was = OPEN_ALL,
-    applied = PINS_APPLIED_SEQ,
     cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = was.find((pin) => pin.id === id) || null;
   let ok = false,
     lost = false;
+  if (id !== null) DELETING.set(id, record);
   setOpenAll(OPEN_ALL.filter((pin) => pin.id !== id));
   setPins(PINS.filter((pin) => pin.id !== id));
   if (EDITOR.current && EDITOR.current.id === id) setEditorCurrent(null);
@@ -40625,19 +40656,20 @@ async function dropPin(
     ok = true;
   } catch (error) {
     lost = !isApiError(error);
-    if (PINS_APPLIED_SEQ === applied) {
-      const old = was.find((pin) => pin.id === id);
-      if (old && !OPEN_ALL.some((pin) => pin.id === id)) {
-        const next = was.slice(was.indexOf(old) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
-        const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
-        setOpenAll([...OPEN_ALL.slice(0, at), old, ...OPEN_ALL.slice(at)]);
-        setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
-        drawPins();
-        marks();
-      }
+    // It goes back to its place as the newest list has it. One that a list has closed or deleted stays off.
+    const latest = id !== null && DELETING.get(id);
+    if (id !== null) DELETING.delete(id);
+    if (record && latest && pinState(latest) === PIN_STATE.OPEN) {
+      const next = was.slice(was.indexOf(record) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
+      const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
+      setOpenAll([...OPEN_ALL.slice(0, at), latest, ...OPEN_ALL.slice(at)]);
+      setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
+      drawPins();
+      marks();
     }
   }
   await loadPins();
+  if (id !== null) DELETING.delete(id); // a list asked for before the answer may have come until now
   // An answer lost on the way back: the list says whether the pin went. If it did the drop is done - its failure and
   // its [다시 시도] (which would find nothing to drop) go, and it is said as done.
   if (!ok && lost && !findAnyPin(id) && DROPPED.some((dropped) => dropped.id === id)) {
@@ -57469,6 +57501,20 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
+/** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; answers whether the meta
+ * was read. A page with no document takes no back layer. */
+async function openFirstDocument() {
+  setDoc(initialDoc());
+  try {
+    setMeta(
+      (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
+    );
+    return true;
+  } catch (error) {
+    dropLeftLayer(); // no layer comes back on a page with no document
+    return false;
+  }
+}
 // Starts the viewer: language, theme and layout, the document list and meta, pages, pins, this tab's kept draft, the
 // first-visit hint (touch or mouse), polling and notifications, then a pin link from the hash (#doc=&pin=) if there was
 // one.
@@ -57482,16 +57528,12 @@ async function boot() {
   // There's no keyboard shortcut on a touch device - "핀 저장 Ctrl+Enter" would just get clipped at phone width.
   setHtml($('#btn-save'), saveButtonLabel());
   await offlineAskDown(); // a page the worker answered from its copy starts from the stored reads (offline/flow.ts)
-  await loadDocs();
-  setDoc(initialDoc());
-  try {
-    setMeta(
-      (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
-    );
-  } catch (error) {
-    dropLeftLayer(); // no layer comes back on a page with no document
-    return;
-  }
+  const listed = await loadDocs();
+  if (!(await openFirstDocument())) return;
+  // The document answered and the list did not: the list is asked once more. Without it the page is one of a single
+  // document until it is reloaded - no tabs, no link to another document, and the first document for an address that
+  // names another.
+  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc && !(await openFirstDocument())) return;
   const first = knownMeta();
   if (first.doc) setDoc(first.doc);
   META_BY.set(DOC, first);

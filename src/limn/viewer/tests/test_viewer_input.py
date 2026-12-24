@@ -657,20 +657,33 @@ class ViewerBase(BrowserBase):
         helpers_browser.Finger: its touches carry their own times and it rests before it lifts, so the browser starts no
         fling the next tap would stop instead of clicking.
 
-        The sleeps are the finger's timing, not waits for the page: dt sets the drag's speed - the release speed the
-        viewer measures (performance.now()) - and hold a still press, and only their lower bound matters - a loaded
-        machine stretches them, the way a slower finger would."""
+        The sleeps are the finger's timing, not waits for the page: dt sets the drag's speed and hold a still press, and
+        only their lower bound matters - a loaded machine stretches them, the way a slower finger would."""
         Finger(cdp, pace=dt).down(x0, y0, hold=hold).glide(x1, y1, steps).up()
 
-    def flick(self, cdp, x0, y0, x1, y1, steps=12, dt=0.016):
-        """swipe() as it was before Finger, kept for the tests of a release's speed: lifted while still moving, with no
-        times of its own, so the speed is the moves' arrival. Nothing must follow it at once - a flick on a native
-        scroller flings, and the tap that stops a fling is no click."""
-        self.touch(cdp, "touchStart", [(x0, y0)])
+    def flick(self, cdp, x0, y0, x1, y1, steps=4, gap=0.008, pace=0.0, rest=0.008):
+        """A one-finger drag for the tests of a release's speed: steps moves gap s apart by the finger's own clock, lifted
+        rest s after the last, each event delivered pace s after the one before it. The viewer takes the speed from the
+        events' own times (event.timeStamp), so neither the runner's delay nor pace changes it. Returns once the lift's
+        time has passed. Nothing must follow it at once - a flick on a native scroller flings, and the tap that stops a
+        fling is no click."""
+        at = time.time()
+
+        def send(kind, points):
+            """One touch event at the finger's time."""
+            cdp.send(
+                "Input.dispatchTouchEvent",
+                {"type": kind, "touchPoints": [{"x": x, "y": y, "id": 0} for x, y in points], "timestamp": at},
+            )
+            time.sleep(pace)
+
+        send("touchStart", [(x0, y0)])
         for i in range(1, steps + 1):
-            self.touch(cdp, "touchMove", [(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)])
-            time.sleep(dt)
-        self.touch(cdp, "touchEnd", [])
+            at += gap
+            send("touchMove", [(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)])
+        at += rest
+        send("touchEnd", [])
+        time.sleep(max(0.0, at - time.time()))
 
     def tap(self, cdp, x, y):
         """A short tap: down and up go out together. Sent one by one, a busy machine held the finger down past the tool bar's
@@ -1399,14 +1412,39 @@ class FoldOverlay(ViewerBase):
         cdp = self.cdp(page)
         self.open_panel(page, cdp)
         x, y = self.panel_point(page)
-        self.flick(cdp, x, y, x + 60, y, steps=12, dt=0.06)  # a release speed under test: the old events, on purpose
+        self.flick(cdp, x, y, x + 60, y, steps=12, gap=0.06)
         settle(page)
         self.assertTrue(page.evaluate("SIDE_OPEN"))
         self.assertEqual(
             page.evaluate("Math.round(document.querySelector('#right').getBoundingClientRect().right)"), 842
         )
-        self.flick(cdp, x, y, x + 60, y, steps=2, dt=0)  # CDP moves land ~30ms apart: ~0.9px/ms
+        self.flick(cdp, x, y, x + 60, y)
         page.wait_for_function("!SIDE_OPEN")
+
+    def test_a_swipe_a_busy_page_hears_late_is_judged_by_when_the_finger_moved(self):
+        """A page that hears its finger at the wrong time: 100px swiped slowly whose moves all arrive at once stay open, and
+        60px flicked whose moves arrive 70ms apart close. Timed by their arrival, the first closed the panel under a finger
+        that only looked behind it, and the second did nothing."""
+        page = self.view(FOLD)
+        cdp = self.cdp(page)
+        self.open_panel(page, cdp)
+        x, y = self.panel_point(page)
+        self.flick(cdp, x, y, x + 100, y, steps=10, gap=0.08)
+        settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.flick(cdp, x, y, x + 60, y, steps=6, gap=0.008, pace=0.07)
+        page.wait_for_function("!SIDE_OPEN")
+
+    def test_a_swipe_that_stops_before_the_finger_lifts_springs_back(self):
+        """100px at a flick's speed, then a finger at rest for 0.4s: no fling, whatever its speed was on the way. A still
+        finger sends no moves, so the speed of the last ones used to close the panel."""
+        page = self.view(FOLD)
+        cdp = self.cdp(page)
+        self.open_panel(page, cdp)
+        x, y = self.panel_point(page)
+        self.flick(cdp, x, y, x + 100, y, steps=2, rest=0.4)
+        settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
 
     def test_a_draft_rubber_bands_the_swipe_and_never_closes(self):
         """Composing: at most 24px of follow, then back."""
@@ -1760,24 +1798,41 @@ class PhoneSheet(ViewerBase):
         page.wait_for_function("!SIDE_OPEN")
 
     def test_a_downward_fling_collapses_and_an_upward_fling_steps_up(self):
-        """A fast pull-down collapses and a fast flick up steps up, even when the test runner is delayed."""
+        """A fast pull-down collapses and a fast flick up steps up; the same moves with the finger stopped before it lifts
+        leave the sheet where it was held."""
         page = self.view(PHONE, prefs={"sheetF": 0.45})
         cdp = self.cdp(page)
         self.tap(cdp, *self.center(page, "#btn-side"))
         page.wait_for_function("SIDE_OPEN")
         settle(page)
-        # The rule uses dragSample timestamps to judge velocity. Give this gesture 10 ms between samples so a loaded
-        # runner cannot turn the intended fast input into a slow drag while CDP dispatches the same touch points.
-        page.evaluate("""() => {
-          const sample = dragSample;
-          dragSample = (pts, _t, pos) => sample(pts, pts.length ? pts[pts.length - 1][0] + 10 : 0, pos);
-        }""")
         x, y = self.center(page, "#sheet-grip")
-        self.flick(cdp, x, y, x, y - 60, steps=2, dt=0)  # release speeds under test: the old events, on purpose
+        self.flick(cdp, x, y, x, y - 60)
         settle(page)
         self.assertAlmostEqual(page.evaluate("prefs().sheetF"), 0.64, delta=0.01)
+        held = page.evaluate(self.SH)["h"]
         x, y = self.center(page, "#sheet-grip")
-        self.flick(cdp, x, y, x, y + 70, steps=3, dt=0.01)
+        self.flick(cdp, x, y, x, y + 70, rest=0.4)
+        settle(page)
+        s = page.evaluate(self.SH)
+        self.assertTrue(s["open"])
+        self.assertAlmostEqual(s["h"], held - 70, delta=1.5)
+        x, y = self.center(page, "#sheet-grip")
+        self.flick(cdp, x, y, x, y + 70)
+        page.wait_for_function("!SIDE_OPEN")
+
+    def test_the_list_flicked_down_at_its_top_collapses_the_sheet_and_a_stopped_pull_keeps_it(self):
+        """The same rule where the list's own pull moves the sheet (pullDown, touch events)."""
+        page = self.view(PHONE)
+        cdp = self.cdp(page)
+        self.tap(cdp, *self.center(page, "#btn-side"))
+        page.wait_for_function("SIDE_OPEN")
+        settle(page)
+        y = page.locator("#list").bounding_box()["y"] + 60
+        self.flick(cdp, 190, y, 190, y + 80, rest=0.4)
+        settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        y = page.locator("#list").bounding_box()["y"] + 40
+        self.flick(cdp, 190, y, 190, y + 80)
         page.wait_for_function("!SIDE_OPEN")
 
     def test_a_draft_stops_the_sheet_at_30_percent_instead_of_collapsing(self):

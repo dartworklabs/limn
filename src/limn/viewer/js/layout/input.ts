@@ -43,6 +43,8 @@ import {
 import { $, eventElement, findElement, namesButtons, releaseLost } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { watchBackLayer } from './flow-back.ts';
+import { dragSample, dragSpeed } from './rules-release.ts';
+import type { DragSample } from './rules-release.ts';
 const LONGPRESS_MS = 450;
 // A handle's drag ends here without a release when a move says that one was lost (releaseLost): the handle lets the mouse
 // go, or the next press would come to it wherever it is made, and the drag ends as the browser's own cancel ends it. That
@@ -251,19 +253,6 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
     }
   });
 })();
-type DragSample = [time: number, position: number];
-// The release speed of a drag from its last 100ms of samples [[t, pos], ...], in px/ms (positive = toward larger pos).
-function dragSpeed(samples: DragSample[]) {
-  if (samples.length < 2) return 0;
-  const first = samples[0],
-    last = samples[samples.length - 1];
-  return (last[1] - first[1]) / Math.max(1, last[0] - first[0]);
-}
-// Adds one [time, position] sample to a drag, keeping only the last 100ms (dragSpeed's window).
-function dragSample(samples: DragSample[], time: number, pos: number) {
-  samples.push([time, pos]);
-  while (samples.length > 2 && time - samples[0][0] > 100) samples.shift();
-}
 type SheetRelease = { f: number; close?: undefined } | { close: true; f?: undefined };
 // Where the phone sheet settles when a drag ends (docs/handbook/viewer.md §패널 폭과 시트 높이). fraction = the sheet
 // height as a fraction of the screen, deltaY = the whole move (down positive), speed = the release speed (px/ms, down
@@ -356,7 +345,7 @@ function dragSheetTo(height: number) {
       lazy,
       buttons: namesButtons(event),
       el: lazy ? bar : grip,
-      pts: [],
+      pts: [[event.timeStamp, event.clientY]],
     };
     if (!lazy) {
       event.preventDefault();
@@ -385,7 +374,7 @@ function dragSheetTo(height: number) {
         endPress();
       }
     }
-    dragSample(drag.pts, performance.now(), event.clientY);
+    dragSample(drag.pts, event.timeStamp, event.clientY);
     if (!SIDE_OPEN && deltaY > 0) setSide(true);
     if (SIDE_OPEN) dragSheetTo(drag.h + deltaY);
   });
@@ -411,7 +400,7 @@ function dragSheetTo(height: number) {
       applySheet();
       return;
     }
-    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts));
+    settleSheet(shownSheetFraction(), event.clientY - released.y, dragSpeed(released.pts, event.timeStamp));
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
@@ -457,7 +446,7 @@ function pullDown(
         eventElement(event)?.closest('textarea,input,select:not(#list-order),pre,.seg')
       )
         return;
-      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [] };
+      pull = { x: touch.clientX, y: touch.clientY, on: false, pts: [[event.timeStamp, touch.clientY]] };
     },
     { passive: true },
   );
@@ -478,7 +467,7 @@ function pullDown(
         onStart();
       }
       event.preventDefault();
-      dragSample(pull.pts, performance.now(), touch.clientY);
+      dragSample(pull.pts, event.timeStamp, touch.clientY);
       onMove(deltaY);
     },
     { passive: false },
@@ -488,7 +477,10 @@ function pullDown(
     const released = pull;
     pull = null;
     if (!released.on) return;
-    onEnd(event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y, dragSpeed(released.pts));
+    onEnd(
+      event.type === 'touchcancel' ? null : event.changedTouches[0].clientY - released.y,
+      dragSpeed(released.pts, event.timeStamp),
+    );
   };
   box.addEventListener('touchend', end);
   box.addEventListener('touchcancel', end);
@@ -618,17 +610,17 @@ function dismissOutcome(distance: number, size: number, speed: number) {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      t: performance.now(),
+      t: event.timeStamp,
       axis: null,
       w: 0,
-      pts: [],
+      pts: [[event.timeStamp, event.clientX]],
     };
   });
   window.addEventListener('pointermove', (event) => {
     if (!swipe || event.pointerId !== swipe.id) return;
     const deltaX = event.clientX - swipe.x,
       deltaY = event.clientY - swipe.y,
-      now = performance.now();
+      now = event.timeStamp;
     if (!swipe.axis) {
       const axis = swipeAxis(deltaX, deltaY);
       if (axis === null) return;
@@ -655,7 +647,9 @@ function dismissOutcome(distance: number, size: number, speed: number) {
       settle('back');
       return;
     }
-    settle(dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts)));
+    settle(
+      dismissOutcome(Math.max(0, event.clientX - released.x), released.w, dragSpeed(released.pts, event.timeStamp)),
+    );
   };
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);

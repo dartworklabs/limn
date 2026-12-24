@@ -102,7 +102,7 @@ import { notePinChanges, noteReviewChanges } from './flow-changes.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 import { selectReviewStop, syncReviewRoute } from './view-review-route.ts';
 import { pinVerdicts } from './state-seams.ts';
-import { CONFIRMING, CONFIRMING_PIN, PURGING } from './state.ts';
+import { CONFIRMING, CONFIRMING_PIN, DELETING, PURGING } from './state.ts';
 import { editDirty, renderEdit } from './view-edit.ts';
 import { arrivePage } from '../pdf/view-page-jump.ts';
 import { roveSegment } from '../platform/segments.ts';
@@ -256,7 +256,10 @@ async function loadPins() {
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
-    lists = derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING);
+    // A pin whose [삭제] is out is off the lists already: a snapshot from before the server heard of it does not bring it
+    // back for a moment, on its card or as its page's verdict.
+    const listed = rows.filter((pin) => !DELETING.has(pin.id));
+    lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
     return false;
   }
@@ -265,6 +268,7 @@ async function loadPins() {
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
   SERVER_ACTIVE_PIN_IDS = serverIds;
+  for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);
   LIST_READERS.forEach((read) => read());
   return true;

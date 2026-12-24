@@ -1556,6 +1556,20 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
+/** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; answers whether the meta
+ * was read. A page with no document takes no back layer. */
+async function openFirstDocument(): Promise<boolean> {
+  setDoc(initialDoc());
+  try {
+    setMeta(
+      (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
+    );
+    return true;
+  } catch (error) {
+    dropLeftLayer(); // no layer comes back on a page with no document
+    return false;
+  }
+}
 // Starts the viewer: language, theme and layout, the document list and meta, pages, pins, this tab's kept draft, the
 // first-visit hint (touch or mouse), polling and notifications, then a pin link from the hash (#doc=&pin=) if there was
 // one.
@@ -1569,16 +1583,12 @@ async function boot() {
   // There's no keyboard shortcut on a touch device - "핀 저장 Ctrl+Enter" would just get clipped at phone width.
   setHtml($('#btn-save'), saveButtonLabel());
   await offlineAskDown(); // a page the worker answered from its copy starts from the stored reads (offline/flow.ts)
-  await loadDocs();
-  setDoc(initialDoc());
-  try {
-    setMeta(
-      (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
-    );
-  } catch (error) {
-    dropLeftLayer(); // no layer comes back on a page with no document
-    return;
-  }
+  const listed = await loadDocs();
+  if (!(await openFirstDocument())) return;
+  // The document answered and the list did not: the list is asked once more. Without it the page is one of a single
+  // document until it is reloaded - no tabs, no link to another document, and the first document for an address that
+  // names another.
+  if (!listed && (await loadDocs()) && initialDoc() !== knownMeta().doc && !(await openFirstDocument())) return;
   const first = knownMeta();
   if (first.doc) setDoc(first.doc);
   META_BY.set(DOC, first);

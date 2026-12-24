@@ -4128,6 +4128,47 @@ class Cancel(VerdictBase):
             return None
         return super().route(route)
 
+    def cancel_with_a_list_read(self, answer):
+        """보류 then 채택 on page 1, and [판정 취소] whose answer is slow. A list read meanwhile - Bob's verdict on page 2
+        came - still has the 채택 in it: the line goes on reading the 보류, and Bob's is on the list without the cancelled
+        one. Then `answer` answers each held cancel. Returns the page and the three ids."""
+        page = self.on("fig")
+        a = self.press_page(page, 1, "보류")
+        b = self.press_page(page, 1, "채택")
+        self.held_drop = []
+        page.locator(CANCEL % 1).click()
+        page.wait_for_function("()=>OPEN_ALL.length===1")
+        other = verdict_as(self, BOB, 2, "채택")
+        page.evaluate("()=>loadPins()")
+        self.assertEqual(page.evaluate("()=>OPEN_ALL.map(p=>p.id)"), [a, other])
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(a))
+        held, self.held_drop = self.held_drop, None
+        for route in held:
+            answer(route)
+        page.wait_for_function("()=>LINE.some(n=>n.title.startsWith('판정'))")
+        settle(page)
+        return page, a, b, other
+
+    def test_a_list_read_while_a_cancel_is_out_does_not_bring_the_verdict_back(self):
+        """Mutation: applying the list as it is read -> the cancelled 채택 is the line's verdict again until the answer,
+        fails."""
+        page, a, _, other = self.cancel_with_a_list_read(self.forward)
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(a))
+        self.assertEqual(page.evaluate("()=>OPEN_ALL.map(p=>p.id)"), [a, other])
+
+    def test_a_cancel_that_fails_after_a_list_read_brings_the_verdict_back(self):
+        """Also when the list cannot be read again: the verdict is back as the newest list had it. Mutation: restoring
+        it only when no list was applied meanwhile -> the 채택 stays away until the next list, fails."""
+
+        def lose(route):
+            """The cancel is lost on the network, and so is every list read after it."""
+            route.request.frame.page.route("**/api/pins?all=1", lambda read: read.abort())
+            route.abort()
+
+        page, a, b, other = self.cancel_with_a_list_read(lose)
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(b))
+        self.assertEqual(sorted(page.evaluate("()=>OPEN_ALL.map(p=>p.id)")), [a, b, other])
+
     def test_cancel_brings_the_earlier_verdict_back_at_once_and_the_undo_restores_it(self):
         """보류 then 채택 on page 1: the line offers [판정 취소] on #채택. Pressed, the line reads the 보류 as current before the
         server answers, with its own [판정 취소]; the pin is in the Trash; the status line says, result first, '판정 #b 채택
