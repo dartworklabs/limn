@@ -1253,6 +1253,20 @@ class DraftPersistence(ViewerBase):
         page.go_back()
         self.assertEqual(page.url, "about:blank")
 
+    def test_a_reload_that_reads_no_document_spends_no_back_on_the_sheet_it_closed(self):
+        """Phone, history fallback: the page is read again with the sheet open and the server refuses the document. No
+        sheet comes back, and neither does its entry: the first back leaves Limn."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        page.evaluate("setSide(true)")
+        page.wait_for_function("!!(history.state&&history.state.limnLayer)")
+        page.route("**/api/meta*", lambda route: route.fulfill(status=500, json={"error": "no answer"}))
+        page.reload()
+        page.wait_for_function("LINE.length>0")
+        settle(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
     def test_discard_on_the_restore_message_clears_the_draft_after_its_undo_window(self):
         """[버리기] goes through the usual discard (with its own undo); once that undo is gone nothing is kept."""
         page = self.view(DESK)

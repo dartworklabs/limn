@@ -1566,6 +1566,7 @@ async function boot() {
       (await api('GET /api/meta', { query: withDocQuery(''), what: '화면 정보 읽기', where: NOTICE_HOST.LINE })).data,
     );
   } catch (error) {
+    dropLeftLayer(); // no layer comes back on a page with no document
     return;
   }
   const first = knownMeta();
