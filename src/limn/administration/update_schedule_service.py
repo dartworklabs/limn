@@ -42,6 +42,15 @@ def _quoted(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
 
+def _command(program: Path, *args: str | Path) -> str:
+    """A command line for ExecStart=. systemd expands $ in the arguments, where it is doubled, but takes the program's own path
+    as it is, and starts none whose path has a quote or a backslash (ValueError)."""
+    path = str(program)
+    if not {'"', "'", "\\"}.isdisjoint(path):
+        raise ValueError(f"systemd cannot start a program whose path has a quote or a backslash: {path}")
+    return " ".join([_quoted(path), *(_quoted(str(arg).replace("$", "$$")) for arg in args)])
+
+
 def _units(tools: Tools, state: Path) -> dict[str, str]:
     paths = dict.fromkeys([str(tools.limn.parent), str(tools.uv.parent), "/usr/local/bin", "/usr/bin", "/bin"])
     env = {"PATH": ":".join(paths), "GIT_TERMINAL_PROMPT": "0"}
@@ -57,8 +66,7 @@ def _units(tools: Tools, state: Path) -> dict[str, str]:
         if os.environ.get(key):
             env[key] = os.environ[key]
     lines = "".join("Environment=" + _quoted(k + "=" + v) + "\n" for k, v in env.items())
-    args = [tools.python, "-I", state / "runner.pyz", tools.limn, tools.uv]
-    command = " ".join(_quoted(str(arg).replace("$", "$$")) for arg in args)
+    command = _command(tools.python, "-I", state / "runner.pyz", tools.limn, tools.uv)
     return {
         SERVICE: MARKER
         + """[Unit]
@@ -92,8 +100,7 @@ WantedBy=timers.target
 def viewer_unit(tools: Tools, state: Path) -> str:
     """Reuse the timer environment but never let the caller choose the service command."""
     prefix = _units(tools, state)[SERVICE].rsplit("\nExecStart=", 1)[0] + "\n"
-    command = _quoted(str(tools.limn).replace("$", "$$"))
-    return prefix + f"ExecStart={command} auto-update _viewer\n"
+    return prefix + f"ExecStart={_command(tools.limn)} auto-update _viewer\n"
 
 
 def viewer_systemctl(*args: str) -> str:

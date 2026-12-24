@@ -292,6 +292,27 @@ def test_manual_update_respects_timer_lock_and_interrupted_swap(fake_account):
         pytest.fail("manual update during recovery")
 
 
+def test_a_dollar_sign_is_doubled_in_the_arguments_of_a_unit_and_not_in_its_program(tmp_path):
+    """systemd expands $ in the arguments only: `systemd-analyze verify` finds no program at a path with $$."""
+    tools = swap.Tools(tmp_path / "$u" / "uv", tmp_path / "$l" / "limn", tmp_path / "$p" / "python")
+    lines = [
+        next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+        for unit in (schedule._units(tools, tmp_path / "$s")[schedule.SERVICE], schedule.viewer_unit(tools, tmp_path))
+    ]
+    assert lines == [
+        f'ExecStart="{tmp_path}/$p/python" "-I" "{tmp_path}/$$s/runner.pyz" "{tmp_path}/$$l/limn" "{tmp_path}/$$u/uv"',
+        f'ExecStart="{tmp_path}/$l/limn" auto-update _viewer',
+    ]
+
+
+@pytest.mark.parametrize("name", ['q"', "q'", "q\\"])
+def test_a_program_systemd_cannot_start_gets_no_unit(tmp_path, name):
+    """It takes no executable whose path has a quote or a backslash, so the timer would fail every hour."""
+    tools = swap.Tools(tmp_path / "uv", tmp_path / "limn", tmp_path / name / "python")
+    with pytest.raises(ValueError, match="cannot start"):
+        schedule._units(tools, tmp_path)
+
+
 def test_two_manual_updates_exclude_each_other_without_the_timer(fake_account, monkeypatch, tmp_path):
     """One would restart servers while the other replaces their package. No update folder is made for that."""
     from limn.administration.update_journal_store import UpdateInProgress, manual_update_lock
