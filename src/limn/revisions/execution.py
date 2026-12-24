@@ -50,7 +50,14 @@ TEXT_COMMANDS_FALLBACK_LOG = (
 # brace. It also expands no more than the last one of a line.
 INPUT_QUOTED = re.compile(rb'\\input[ \t]*(?:\{[ \t]*"([^"{}\\\n]+)"[ \t]*\}|"([^"{}\\\n]+)")')
 INPUT_BARE = re.compile(rb"\\input[ \t]+(?:([\w./:+@\x80-\xff-]+)|(?=\{))")
-INPUT_BEFORE_INPUT = re.compile(rb"(\\in(?:put|clude)\{[^{}\n]*\})(?=[^%\n]*?\\in(?:put|clude)\{)")
+IMPORTS = rb"(?:import|inputfrom|includefrom)"
+INPUT_BEFORE_INPUT = re.compile(
+    rb"(\\(?:in(?:put|clude)\{[^{}\n]*\}|(?:sub)?" + IMPORTS + rb"\{[^{}\n]*\}[ \t]*\{[^{}\n]*\}))"
+    rb"(?=[^%\n]*?\\(?:in(?:put|clude)|(?:sub)?" + IMPORTS + rb")\{)"
+)
+# The folder of an \import, which stands below the main file's. latexdiff looks for it below the folder it runs in, which
+# is the new side's for both sides.
+IMPORT_FOLDER = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\" + IMPORTS + rb"\{)(?=(?:[^{}\\#\n/][^{}\\#\n]*)?\})")
 # What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
 INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
@@ -413,7 +420,7 @@ def revision_compile(
         if failed is not None:
             return failed
         for side in ("old", "new"):
-            spell_snapshot_inputs(work / side)
+            spell_snapshot_inputs(work / side, "/work/%s/%s/" % (side, spec.main.parent.as_posix()))
         written = snapshot_names(work / "new")
         text_commands = revision_text_commands(work, spec.main, text_commands_of)
         built = _diff_and_build(spec, work, jobdir, timeout, text_commands, "")
@@ -461,21 +468,23 @@ def unmarked_changes(work: Path, folder: Path, written: set[str]) -> list[str]:
     )
 
 
-def spell_inputs(data: bytes) -> bytes:
+def spell_inputs(data: bytes, folder: bytes) -> bytes:
     """A TeX source whose \\input commands latexdiff --flatten can expand: a name without braces or in quotes stands in
-    braces, and each \\input or \\include that another one follows ends its line. TeX reads the same files either way; the
-    words of a listing that shows such a command change their look."""
+    braces, each command that reads a file ends its line when another one follows, and an \\import names its folder from
+    folder, the main file's on this side. TeX reads the same files either way; the words of a listing that shows such a
+    command change their look."""
     data = INPUT_QUOTED.sub(lambda m: b"\\input{%b}" % (m[1] or m[2]), data)
     data = INPUT_BARE.sub(lambda m: b"\\input{%b}" % m[1] if m[1] else b"\\input", data)
-    return INPUT_BEFORE_INPUT.sub(rb"\1\n", data)
+    data = INPUT_BEFORE_INPUT.sub(rb"\1\n", data)
+    return IMPORT_FOLDER.sub(lambda m: m[1] + folder, data)
 
 
-def spell_snapshot_inputs(side: Path) -> None:
-    """Write spell_inputs of every .tex file of a written snapshot over the file."""
+def spell_snapshot_inputs(side: Path, folder: str) -> None:
+    """Write spell_inputs of every .tex file of a written snapshot over the file. folder is the main file's in the sandbox."""
     for path in side.rglob("*"):
         if path.suffix.lower() == ".tex" and path.is_file():
             data = path.read_bytes()
-            spelled = spell_inputs(data)
+            spelled = spell_inputs(data, os.fsencode(folder))
             if spelled != data:
                 path.write_bytes(spelled)
 

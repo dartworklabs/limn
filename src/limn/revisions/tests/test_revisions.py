@@ -1113,6 +1113,30 @@ class ManuscriptRevisions(Base):
                 self.assertIn("newword", text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_change_in_an_imported_file_is_marked(self):
+        """The import package's commands name a folder and a file in it, from the folder of the main file. The old words
+        come from the old side's file, not from the new side's, which would show the new text as if nothing changed."""
+        self.commit_files(
+            {"parts/second.tex": b"Second.\n", "parts/outer.tex": b"Outer.\n\n\\subimport{deep/}{inner}\n"}
+        )
+        for number, (include, name) in enumerate(
+            (
+                ("\\import{parts/}{plain}", "parts/plain.tex"),
+                ("\\import{parts/deep/} {spaced}", "parts/deep/spaced.tex"),
+                ("\\inputfrom{parts/}{from}", "parts/from.tex"),
+                ("\\import{./}{here}", "here.tex"),
+                ("\\import{parts/}{plain} \\import{parts/}{second}", "parts/plain.tex"),
+                ("\\import{parts/}{outer}", "parts/deep/inner.tex"),
+                ("\\subimport{parts/}{sub}", "parts/sub.tex"),
+            )
+        ):
+            with self.subTest(include=include, number=number):
+                built, text = self.included_change(include, name)
+                self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                self.assertIn("oldword", text)
+                self.assertIn("newword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_manuscript_in_an_eight_bit_encoding_is_compared(self):
         """latexdiff reads UTF-8 unless told otherwise, and stops at the first accented letter of a Latin-1 file. The
         comparison of such a manuscript, its chapter in a file of its own, builds with its accents."""
