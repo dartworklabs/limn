@@ -1950,7 +1950,7 @@ class PinReading(SearchBase):
             const boxes=[{page:1,frac:[0,0,1,1]}];
             const probe=(before,after)=>{
                 const row=sheet.flow.rows[0];
-                const fake={...sheet,flow:{t:after,rows:[{...row,at:0,cut:0,n:after.length}]}};
+                const fake={...sheet,flow:{t:after,rows:[{...row,at:0,cut:0,n:after.length}],order:[0]}};
                 return !!localQuote(fake,before,boxes,true);
             };
             return [probe('이후 22개월','22개월 연속 운영'),probe('전이 유지와 부정 전이','사전학습 유지와 부정 전이'),
