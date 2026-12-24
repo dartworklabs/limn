@@ -373,6 +373,21 @@ class PinBlocks(CompareBase):
         until(page, "REVISION_VIEW.format===DIFF_FORMAT.SOURCE", 5)
         self.assertNotIn("그린 비교는", page.evaluate("document.getElementById('revision-pin').textContent"))
 
+    def test_a_pin_whose_change_took_a_paragraph_out_leads_to_that_paragraph(self):
+        """The new version has no block at the pin's change: the one struck through is it. The commit also rewrites the
+        last line, so the pin owns a part of it. The guide counts the paragraph and the navigator stands at it."""
+        gone = next(ln for ln in TERMS.splitlines() if ln.startswith("**"))
+        text = self.md.read_text(encoding="utf-8")
+        self.md.write_text(text.replace(gone + "\n\n", "").replace("줄어든다", "작아진다"), encoding="utf-8")
+        commit = self.commit("terms out")
+        heading = self.md.read_text(encoding="utf-8").splitlines().index("## 부록: 용어") + 1
+        page = self.pin_rendered(self.pin_on(heading, heading + 1, commit))
+        self.assertEqual(self.ringed_rows(page), [["del", gone.replace("**", "")]])
+        until(page, "RENDERED_COMPARE.at===0", 5)
+        self.assertIn(
+            "핀 #1 자리의 바뀐 블록 1곳", page.evaluate("document.getElementById('revision-pin').textContent")
+        )
+
 
 class Layout(CompareBase):
     """One column on every band, never wider than the screen."""
@@ -760,6 +775,18 @@ class TabsAndFocus(CompareBase):
         until(page, COMPARED, 15)
         self.assertEqual(page.evaluate("document.activeElement&&document.activeElement.id"), "revision-rendered-tab")
         self.assertEqual(rendered.get_attribute("aria-pressed"), "true")
+
+    def test_coming_back_to_a_compare_that_could_not_be_read_reads_it_again(self):
+        """A read of the two versions that failed is not kept: [그린 비교] pressed after [소스 diff] draws the compare."""
+        page = self.open(0)
+        until(page, DRAWN, 20)
+        page.route("**/api/revision-source?*", lambda route: route.abort())
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, "$('#revision-rendered').textContent.includes('두 버전을 읽지 못했습니다')", 15)
+        page.unroute("**/api/revision-source?*")
+        page.click("#revision-source-tab")
+        page.click("#revision-rendered-tab")
+        until(page, COMPARED, 15)
 
 
 LONG = "# 긴 문서\n\n" + "".join("문단 %d은 짧은 문장이다.\n\n" % i for i in range(3000))

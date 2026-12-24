@@ -323,6 +323,8 @@ def js_source_diff() -> str:
                 "unquotedPath",
                 "patchFileName",
                 "revisionFiles",
+                "wordsSharedOnce",
+                "wordsAlone",
                 "changedWords",
                 "markedDiffLine",
                 "diffLine",

@@ -8407,7 +8407,8 @@ function beginRevisionComparison(id, base) {
   REVISION_VIEW.pdfCommit = '';
 }
 
-/** Replace the history page, retaining the expanded list on a repeat visit. */
+/** Replace the history page, retaining on a repeat visit the expanded list and the later pages read before: they follow
+ * the commit the new page ends in. */
 function setRevisionRows(
   rows,
   docKey,
@@ -8415,6 +8416,12 @@ function setRevisionRows(
   again,
   imagesLimited = false,
 ) {
+  const old = REVISION_VIEW.rows,
+    end = again && more ? old.findIndex((row) => row.id === rows[rows.length - 1].id) : -1;
+  if (end >= 0 && end < old.length - 1) {
+    rows = rows.concat(old.slice(end + 1));
+    more = REVISION_VIEW.more;
+  }
   REVISION_VIEW.imagesLimited = imagesLimited;
   REVISION_VIEW.rows = rows;
   REVISION_VIEW.rowsDoc = docKey || '';
@@ -8571,6 +8578,43 @@ function setRevisionRangeSummary(value) {
 /** Record which part of the commit the pin-scoped source request returned. */
 function setRevisionPinScope(value) {
   REVISION_VIEW.scope = value;
+}
+
+// A file's part of a source diff: its path and its patch text.
+
+/** Read the line ranges of patch hunks on one side, the new one unless told: a hunk without a line there gives its
+ * anchor, the line it stands after. */
+function hunkRanges(text, side = 'new') {
+  const out = [];
+  for (const match of String(text || '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const [from, size] = side === 'old' ? [match[1], match[2]] : [match[3], match[4]],
+      start = +from,
+      count = size === undefined ? 1 : +size;
+    out.push([start, start + Math.max(count, 1) - 1]);
+  }
+  return out;
+}
+
+function pinFileIndex(files, file) {
+  file = String(file || '');
+  let best = -1,
+    bestLength = 0;
+  files.forEach((entry, index) => {
+    const name = entry.name;
+    if (name && (file === name || file.endsWith('/' + name)) && name.length > bestLength) {
+      best = index;
+      bestLength = name.length;
+    }
+  });
+  return best;
+}
+// A target without lines (a region pin's) touches none.
+function touchesPin(files, target, slack) {
+  const index = pinFileIndex(files, target.file),
+    { lo: first, hi: last } = target;
+  if (index < 0 || first == null || last == null) return false;
+  const reach = slack == null ? 5 : slack;
+  return hunkRanges(files[index].text).some(([start, end]) => end >= first - reach && start <= last + reach);
 }
 
 // ------------------------------------------------ A person's avatar
@@ -9083,11 +9127,18 @@ function markHiddenHtml(input) {
   return html`${out}`;
 }
 
+/** Whether the source diff shows another file the reader chose, of a commit that changed the pin's file too. */
+function isPinFileUnshown(target) {
+  const choice = $('#revision-file').value,
+    own = pinFileIndex(REVISION_VIEW.files, target.file);
+  return own >= 0 && choice !== 'all' && Number(choice) !== own;
+}
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
 function drawPinGuide(message) {
   const target = REVISION_VIEW.target,
-    box = $('#revision-pin');
+    box = $('#revision-pin'),
+    held = heldGuideAction();
   if (!target) {
     box.hidden = true;
     return;
@@ -9129,13 +9180,15 @@ function drawPinGuide(message) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
+            : isPinFileUnshown(target)
+              ? ''
+              : translate(
+                  target.hit === false
+                    ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                    : target.near
+                      ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                      : '강조한 줄이 핀 범위입니다',
+                ));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
@@ -9156,14 +9209,20 @@ function drawPinGuide(message) {
   );
   box.dataset.id = String(target.id);
   box.hidden = false;
-  drawPinGuideActions();
+  drawPinGuideActions(held);
+}
+/** The data-act of the guide button that has the focus, '' when none has. */
+function heldGuideAction() {
+  const focused = focusedElement();
+  return (focused && findClosest(focused, '.rp-acts', HTMLElement) && focused.dataset.act) || '';
 }
 // The guide line's buttons (docs/handbook/viewer.md §변경 보기): [원고로] and, for a pin awaiting review that this
 // person may confirm (a person with write access, not a view-only region pin), the card's [확인] - the same
 // data-act="confirm" and confirmPin(), soft for the author as on the card. On the phone and tablet sheet they sit in
 // the thumb row (#revision-acts) right above the status line and the tool bar; in the other bands at the guide line's
-// right. Redrawn on a band change and whenever the pin lists change.
-function drawPinGuideActions() {
+// right. Redrawn on a band change and whenever the pin lists change; held, the button that had the focus, has it again
+// afterwards, and [원고로] once that button is gone.
+function drawPinGuideActions(held = heldGuideAction()) {
   const target = REVISION_VIEW.target,
     row = $('#revision-acts'),
     narrow = LAYOUT === LAYOUT_MODE.NARROW;
@@ -9190,6 +9249,11 @@ function drawPinGuideActions() {
   row.dataset.id = String(target.id);
   row.hidden = !narrow;
   document.body.classList.toggle('rev-thumb', narrow);
+  if (held)
+    (
+      findMaybe(actionBox, `[data-act="${held}"]`, HTMLButtonElement) ??
+      findMaybe(actionBox, 'button', HTMLButtonElement)
+    )?.focus({ preventScroll: true });
 }
 
 function buildChipText(build) {
@@ -23938,41 +24002,6 @@ async function buildApart(
   return root;
 }
 
-// A file's part of a source diff: its path and its patch text.
-
-/** Read the new-side line ranges of patch hunks, including the anchor of a deletion. */
-function hunkRanges(text) {
-  const out = [];
-  for (const match of String(text || '').matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
-    const start = +match[1],
-      count = match[2] === undefined ? 1 : +match[2];
-    out.push([start, start + Math.max(count, 1) - 1]);
-  }
-  return out;
-}
-
-function pinFileIndex(files, file) {
-  file = String(file || '');
-  let best = -1,
-    bestLength = 0;
-  files.forEach((entry, index) => {
-    const name = entry.name;
-    if (name && (file === name || file.endsWith('/' + name)) && name.length > bestLength) {
-      best = index;
-      bestLength = name.length;
-    }
-  });
-  return best;
-}
-// A target without lines (a region pin's) touches none.
-function touchesPin(files, target, slack) {
-  const index = pinFileIndex(files, target.file),
-    { lo: first, hi: last } = target;
-  if (index < 0 || first == null || last == null) return false;
-  const reach = slack == null ? 5 : slack;
-  return hunkRanges(files[index].text).some(([start, end]) => end >= first - reach && start <= last + reach);
-}
-
 // ------------------------------------------------ The rendered compare of a Markdown document ([그린 비교])
 // The changes view's rendered compare (docs/handbook/viewer.md §변경 보기, ADR-0031). The document's own file on the
 // two sides the source diff compares (GET /api/revision-source: the commit's first parent and the commit, or a range's
@@ -24019,6 +24048,11 @@ function isDrawnFromMarkdown() {
 // One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
 // added (ins, b only), changed in place (mod), or moved (from where it was, to where it is now); a and b index the old
 // and the new side's items (-1 for none), and how says what split or joined between two kept blocks (markRegroups).
+// The lines of its side's source a drawn block came from; 0 when the block does not say.
+function sourceLines(block) {
+  const first = +(block.dataset.lo || block.dataset.rLo || 0);
+  return { lo: first, hi: +(block.dataset.hi || block.dataset.rHi || first) };
+}
 // Whether element is a block another unit stands for: a list, a nested paragraph or code, a quote, a table - a tight
 // list item's own text leaves these out.
 function isNestedBlock(element) {
@@ -24094,8 +24128,6 @@ function compareUnits(root) {
         .filter((image) => isOwnPart(unit, image))
         .map((image) => (image.getAttribute('alt') || '').replace(/\s+/g, ' ').trim())
         .join('\u0001');
-    const firstLine = +(unit.dataset.lo || unit.dataset.rLo || 0),
-      lastLine = +(unit.dataset.hi || unit.dataset.rHi || firstLine);
     out.push({
       el: unit,
       tag,
@@ -24107,8 +24139,7 @@ function compareUnits(root) {
       box,
       grp: groupBoxes,
       alts,
-      lo: firstLine,
-      hi: lastLine,
+      ...sourceLines(unit),
     });
   }
   return out;
@@ -25242,6 +25273,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     scope = pinDiff && pinDiff.data ? { ...(pinDiff.data.scope || {}), whole: String(pinDiff.data.diff || '') } : null;
   } catch (error) {
     if (live()) {
+      RENDERED_COMPARE.key = ''; // coming back to [그린 비교], or pressing it again, reads again
       const why = isApiError(error) && error.data ? errText(error.data) : '';
       pane.replaceChildren(
         compareNotice(
@@ -25333,7 +25365,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
   fitWideFormulas(view);
   prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
-  const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
+  const at = ringPinBlocks(pinTarget, scope, newUnits, answer, view);
   sayCompareStatus(answer, counts, missingOld || missingNew);
   if (!RENDERED_COMPARE.stops.length && !missingOld && !missingNew)
     frame.insertBefore(
@@ -25421,17 +25453,20 @@ function restateCompareStatus() {
   if (RENDERED_COMPARE.said && RENDERED_COMPARE.key === revisionKey())
     sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c, RENDERED_COMPARE.said.incomplete);
 }
-// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks on the new side - those whose lines meet
-// the pin's own changes (the server's hunks of the pin, scope) or else its lines - ringed in the review colour, the
-// changed ones first. The compare is the whole commit's (ADR-0031 D6: it has no pin-only side), so when the pin owns
-// part of it the line says so and points at [소스 diff], which shows the pin's hunks alone. Returns the change group to
-// open at (-1: none), and leaves on the pin the line the guide says (pinTarget.mdcMsg).
-/** @param side the new side GET /api/revision-source gave */
+// The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks - those of the new side whose lines meet the
+// pin's own changes (the server's hunks of the pin, scope) or else its lines, and those the changes took out, which
+// only the old side has - ringed in the review colour, the changed ones first. The compare is the whole commit's
+// (ADR-0031 D6: it has no pin-only side), so when the pin owns part of it the line says so and points at [소스 diff],
+// which shows the pin's hunks alone. Returns the change group to open at (-1: none), and leaves on the pin the line the
+// guide says (pinTarget.mdcMsg).
+/** @param sides what GET /api/revision-source gave
+ * @param column the two sides laid in one (layColumn) */
 function ringPinBlocks(
   pinTarget,
   scope,
   newUnits,
-  side,
+  sides,
+  column,
 ) {
   const target = REVISION_VIEW.target;
   if (target && !pinTarget)
@@ -25441,23 +25476,26 @@ function ringPinBlocks(
   // now. A hunk counts git's lines (LF only); the blocks count the screen's (the side's lines): gitToScreenRange turns
   // one into the other
   const firstLine = pinTarget.lo || 0,
-    map = side && side.git_line_starts,
-    lineCount = side && side.lines ? side.lines.length : 0,
-    hunks = (diff) => hunkRanges(diff).map((range) => gitToScreenRange(map, lineCount, range));
+    hunks = (diff, which) => {
+      const side = sides[which];
+      return hunkRanges(diff, which).map((range) =>
+        gitToScreenRange(side && side.git_line_starts, side && side.lines ? side.lines.length : 0, range),
+      );
+    },
+    within = (block, ranges) =>
+      !!block.lo && ranges.some(([first, last]) => block.hi >= first && block.lo <= last);
   const part = !!scope && scope.mode === SCOPE_MODE.PIN,
-    ranges = part
-      ? hunks(scope.diff)
-      : scope && scope.hunks !== undefined && scope.hunks > 0
-        ? hunks(scope.whole)
-        : [[firstLine, pinTarget.hi || firstLine]];
-  const meets = newUnits.filter(
-    (unit) => unit.lo && ranges.some(([first, last]) => unit.hi >= first && unit.lo <= last) && unit.el.isConnected,
-  );
-  const changed = meets.filter((unit) => unit.el.dataset.mdc);
+    diff = part ? scope.diff : scope && scope.hunks !== undefined && scope.hunks > 0 ? scope.whole : null,
+    ranges = diff === null ? [[firstLine, pinTarget.hi || firstLine]] : hunks(diff, 'new'),
+    takenOut = diff === null ? [] : hunks(diff, 'old');
+  const meets = newUnits.filter((unit) => within(unit, ranges) && unit.el.isConnected).map((unit) => unit.el),
+    changed = meets
+      .filter((block) => block.dataset.mdc)
+      .concat(findAll(column, '[data-mdc="del"]', HTMLElement).filter((block) => within(sourceLines(block), takenOut)));
   const shown = changed.length ? changed : meets;
-  shown.forEach((unit) => {
-    unit.el.classList.add('mdc-pin');
-    unit.el.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
+  shown.forEach((block) => {
+    block.classList.add('mdc-pin');
+    block.dataset.mdcPin = translateTemplate('핀 #{id}', { id: pinTarget.id });
   });
   pinTarget.mdcMsg =
     (changed.length
@@ -25472,10 +25510,7 @@ function ringPinBlocks(
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 청색 테두리로 표시했습니다')
         : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
-  const first = shown[0];
-  if (!first) return -1;
-  const index = RENDERED_COMPARE.stops.findIndex((group) => group.includes(first.el));
-  return index;
+  return RENDERED_COMPARE.stops.findIndex((group) => group.some((block) => shown.includes(block)));
 }
 
 /** The file names in the text of a Git patch, read back from how Git writes them. */
@@ -25512,12 +25547,15 @@ function patchPath(patch, label, side = '') {
 // break between two places of a file.
 
 /** A stretch of a line's text, [from, to). */
+/** A word (or a space, or a sign) of a passage: the patch line it stands in and where in that line's text. */
 const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
 
 /** The file a `diff --git` line names (git quotes a name that is not plain ASCII), or null when it names none. */
 function patchFileName(head) {
   const quoted = / "b\/((?:[^"\\]|\\.)*)"$/.exec(head);
   if (quoted) return unquotedPath(quoted[1]);
+  const same = /^diff --git a\/(.+) b\/\1$/.exec(head); // a folder may itself end in ` b`: `part b/intro.tex`
+  if (same) return same[1];
   const at = head.lastIndexOf(' b/');
   return at < 0 ? null : head.slice(at + 3);
 }
@@ -25531,6 +25569,82 @@ function revisionFiles(patch) {
     name: patchFileName(start.head) ?? translateTemplate('파일 {n}', { n: index + 1 }),
     text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
   }));
+}
+/** The words each side has exactly once, as pairs of their places: the most of them that stand in the same order on
+ * both sides. Pure. */
+function wordsSharedOnce(before, after) {
+  const placesOnce = (words) => {
+    const places = new Map();
+    words.forEach(({ word }, index) => places.set(word, places.has(word) ? -1 : index));
+    return places;
+  };
+  const beforeOnce = placesOnce(before),
+    afterOnce = placesOnce(after),
+    chains = []; // chains[n]: of the chains of n + 1 pairs, the end of the one that ends first in after
+  for (const [word, beforeAt] of beforeOnce) {
+    const afterAt = afterOnce.get(word) ?? -1;
+    if (beforeAt < 0 || afterAt < 0) continue;
+    let low = 0,
+      high = chains.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (chains[middle].afterAt < afterAt) low = middle + 1;
+      else high = middle;
+    }
+    chains[low] = { beforeAt, afterAt, previous: low ? chains[low - 1] : null };
+  }
+  const pairs = [];
+  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.beforeAt, pair.afterAt]);
+  return pairs.reverse();
+}
+/** The words of a rewritten passage that the other side does not have (alone, each side's in its order), and whether the
+ * sides share any word at all. Sides too long for what the budget has left are compared stretch by stretch, between the
+ * words both have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
+function wordsAlone(
+  before,
+  after,
+  budget,
+) {
+  const alone = [],
+    same = (one, other) => one.word === other.word;
+  let shared = false;
+  const compare = (left, right) => {
+    let start = 0,
+      leftEnd = left.length,
+      rightEnd = right.length;
+    while (start < leftEnd && start < rightEnd && same(left[start], right[start])) start++;
+    while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
+      leftEnd--;
+      rightEnd--;
+    }
+    // what commonSubsequence spends: a walk along both sides and a cell for each pair of words between their common ends
+    if ((leftEnd - start) * (rightEnd - start) + left.length + right.length <= budget.left) {
+      for (const step of commonSubsequence(left, right, same, budget)) {
+        if (step.a < 0) alone.push(right[step.b]);
+        else if (step.b < 0) alone.push(left[step.a]);
+        else if (left[step.a].word.trim()) shared = true;
+      }
+      return;
+    }
+    shared ||= left.some(({ word }, index) => (index < start || index >= leftEnd) && !!word.trim());
+    const leftRest = left.slice(start, leftEnd),
+      rightRest = right.slice(start, rightEnd),
+      pairs = wordsSharedOnce(leftRest, rightRest);
+    if (!pairs.length) {
+      for (const entry of [...leftRest, ...rightRest]) alone.push(entry);
+      return;
+    }
+    shared = true;
+    let leftAt = 0,
+      rightAt = 0;
+    for (const [nextLeft, nextRight] of [...pairs, [leftRest.length, rightRest.length]]) {
+      compare(leftRest.slice(leftAt, nextLeft), rightRest.slice(rightAt, nextRight));
+      leftAt = nextLeft + 1;
+      rightAt = nextRight + 1;
+    }
+  };
+  compare(before, after);
+  return { alone, shared };
 }
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
@@ -25568,16 +25682,14 @@ function changedWords(lines) {
     }
     let gone = start;
     while (gone < lines.length && lines[gone].startsWith('-')) gone++;
-    let added = gone;
+    // `\ No newline at end of file` under a file's last line stands between the two sides, not in either.
+    const from = lines[gone]?.startsWith('\\') ? gone + 1 : gone;
+    let added = from;
     while (added < lines.length && lines[added].startsWith('+')) added++;
-    const before = words(start, gone),
-      after = words(gone, added),
-      steps = added > gone ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
-    if (steps.some((step) => step.a >= 0 && step.b >= 0 && before[step.a].word.trim()))
-      for (const step of steps) {
-        if (step.a < 0) mark(after[step.b]);
-        if (step.b < 0) mark(before[step.a]);
-      }
+    if (added > from) {
+      const { alone, shared } = wordsAlone(words(start, gone), words(from, added), budget);
+      if (shared) alone.forEach(mark);
+    }
     start = added;
   }
   return marks;
@@ -25655,6 +25767,8 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 // the commits [변경 보기] picks a pin's commit among - the server resolves a close_ref among the same
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
+let HISTORY_READ = 0; // the last read of the commit list: an earlier one's answer is dropped
+let SOURCE_READ = ''; // the source diff on its way (visit and comparison): its tab pressed again waits for that one
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
@@ -25666,6 +25780,11 @@ function renderRevisionFile() {
         : (REVISION_VIEW.files[index] && REVISION_VIEW.files[index].text) || REVISION_VIEW.whole,
     ),
   );
+}
+/** Show the file a person chose, the pin's lines marked in it as when the diff opened. */
+function chooseRevisionFile() {
+  renderRevisionFile();
+  if (REVISION_VIEW.target) highlightPinLines(REVISION_VIEW.target);
 }
 // The fields of GET /api/revision-diff?pin='s scope (limn.revisions.scope scope_payload) the rest of the commit is drawn
 // from; the patch and its truncation come only in mode pin.
@@ -25757,6 +25876,8 @@ function drawRevisionFormat() {
   if (REVISION_VIEW.overlay)
     $('#revision-status').textContent =
       REVISION_VIEW.format === DIFF_FORMAT.OVERLAY ? overlayStatus(REVISION_VIEW.overlay) : '';
+  if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
+    $('#revision-status').textContent = REVISION_VIEW.rangeLine;
 }
 // Switches the format shown, keeping the comparison's scale for the selected commit.
 function setRevisionFormat(format) {
@@ -25778,8 +25899,6 @@ function setRevisionFormat(format) {
     REVISION_VIEW.sourceCommit !== revisionKey()
   )
     loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
-  if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
-    $('#revision-status').textContent = REVISION_VIEW.rangeLine;
   // The comparison PDF is built only when that format is viewed - [변경 보기] and a range go straight to the source
   // diff, so neither spends a latexdiff build.
   if (REVISION_VIEW.format === DIFF_FORMAT.PDF && REVISION_VIEW.commit && REVISION_VIEW.pdfCommit !== revisionKey()) {
@@ -25837,14 +25956,27 @@ function revisionQuery(query, doc) {
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
 // answer carries its two builds (overlay): its [겹쳐 보기] takes the place of [변경 PDF] and opens first, with or
 // without history; its [소스 diff] shows only with history.
+//
+// Read again while it is open (a new build), the view keeps what is on screen until the answer comes, and after it when
+// that is still the comparison to show: its place, zoom and folds stay, and only the list is drawn anew. The commit or
+// range chosen meanwhile is the one kept, and a failure is said on the status line. A pin or an update message that
+// asks for its own commit, and another document, start the view afresh.
 async function loadRevisions() {
-  const seq = advanceRevisionVisit(),
-    docKey = DOC,
+  const docKey = DOC,
     list = $('#revision-list'),
     out = $('#revision-diff'),
     target = REVISION_VIEW.target,
-    again = !target && REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0;
-  clearRevisionPdf();
+    again = REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0 && (!target || !!target.commit),
+    stay = again && !REVISION_VIEW.want,
+    seq = stay ? REVISION_VIEW.seq : advanceRevisionVisit(),
+    read = ++HISTORY_READ;
+  const startAfresh = () => {
+    clearRevisionPdf();
+    list.hidden = false;
+    list.textContent = '최근 변경사항을 읽는 중입니다.';
+    out.textContent = '';
+  };
+  if (!stay) startAfresh();
   if (!again) {
     // A slow or failed history read must not leave the previous document's actions on screen.
     delete $('#revision-view').dataset.format;
@@ -25857,38 +25989,48 @@ async function loadRevisions() {
     $('#revision-file-row').hidden = true;
     drawRevisionOther(null);
   }
-  list.hidden = false;
-  list.textContent = '최근 변경사항을 읽는 중입니다.';
-  out.textContent = '';
-  $('#revision-pin').hidden = !target;
-  if (target) drawPinGuide('변경사항을 읽는 중입니다.');
-  else drawPinGuideActions();
+  if (!stay) {
+    $('#revision-pin').hidden = !target;
+    if (target) drawPinGuide('변경사항을 읽는 중입니다.');
+    else drawPinGuideActions();
+  }
   let data;
   try {
     data = (
       await api('GET /api/revisions', {
         query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
-        silent: true,
+        where: NOTICE_HOST.LINE,
+        retry: () => {
+          if (document.body.classList.contains('revision-open')) void loadRevisions();
+        },
+        silent: !stay,
       })
     ).data;
   } catch (error) {
-    if (seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
+    if (!stay && seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
     return;
   }
-  if (seq !== REVISION_VIEW.seq || docKey !== DOC) return;
+  if (read !== HISTORY_READ || docKey !== DOC) return;
+  if (stay ? REVISION_VIEW.rowsDoc !== docKey : seq !== REVISION_VIEW.seq) return;
   const rows = data.available ? data.revisions : [],
     kept = REVISION_VIEW.range;
+  if (stay && !rows.length) {
+    advanceRevisionVisit();
+    startAfresh();
+  }
   setRevisionRows(rows, docKey, !!data.more, again, !!data.images_limited);
   if (!again || !REVISION_VIEW.seen || REVISION_VIEW.seenState !== SEEN_STATE.OK)
     openSeen(seenRecordOf(docKey || ''), rows);
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
   setRevisionOverlay(data.overlay || null);
   const isFigure = !!REVISION_VIEW.overlay;
-  chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, isMarkdownDoc(), isDrawnFromMarkdown()));
-  // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text one its
-  // source diff
-  drawRevisionFormat();
+  if (!stay || isFigure) {
+    // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text one its
+    // source diff
+    chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, isMarkdownDoc(), isDrawnFromMarkdown()));
+    drawRevisionFormat();
+  }
   $('#revision-controls').hidden = !REVISION_VIEW.history && !isFigure;
   $('#revision-note').hidden = !REVISION_VIEW.history;
   $('#revision-pdf-tab').hidden = isFigure || isMarkdownDoc();
@@ -25924,7 +26066,7 @@ async function loadRevisions() {
   list.textContent = '';
   // A pin's commit is picked by the server's rule over the same window (api.md §두 커밋 사이): a hash anywhere in it, a
   // PR number or the lines in its first rows.
-  if (target) {
+  if (target && !stay) {
     if (REVISION_VIEW.seenState === SEEN_STATE.PENDING) resolveSeen(docKey || '', rows[0].id);
     const pick = await pickRevisionFor(target, seq, docKey);
     if (seq !== REVISION_VIEW.seq || docKey !== DOC || REVISION_VIEW.target !== target) return;
@@ -25967,15 +26109,20 @@ async function loadRevisions() {
   // unless its end was chosen (endSet: pressed, or named by an update message); a range comes back in its source diff,
   // so a new build never starts its comparison PDF (only [변경 PDF] does). A message's range is its base and end,
   // whatever page of rows is read: thirty newer commits push its start off the first page, and the server still
-  // compares them while they are in its history window (else its refusal shows).
-  const held = !!kept && kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet;
-  if (again && (held || rows.some((row) => row.id === kept.start))) {
-    if (REVISION_VIEW.seenState === SEEN_STATE.OK && kept.mode !== RANGE_MODE.LAST)
+  // compares them while they are in its history window (else its refusal shows). A pin's commit may be a merge the list
+  // leaves out.
+  const held =
+    (kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet) ||
+    (kept.mode === RANGE_MODE.ONE && !!target && kept.start === target.commit);
+  if (again && (held || REVISION_VIEW.rows.some((row) => row.id === kept.start))) {
+    if (
+      (REVISION_VIEW.seenState === SEEN_STATE.OK || REVISION_VIEW.seenState === SEEN_STATE.PENDING) &&
+      kept.mode !== RANGE_MODE.LAST
+    )
       resolveSeen(docKey || '', rows[0].id);
-    showRange(
-      kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id },
-      REVISION_VIEW.format,
-    );
+    const range = kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id };
+    if (stay && isShown(range)) drawRange();
+    else showRange(range, REVISION_VIEW.format);
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
@@ -26024,6 +26171,14 @@ function sideRows(rows) {
     for (let k = index + 1; k < parentAt; k++) out.add(rows[k].id);
   });
   return out;
+}
+// Whether a range is what the pane on screen shows already, or its comparison PDF is on its way. A range's comparison
+// PDF never counts: read again, a range comes back in its source diff.
+function isShown(range) {
+  const request = rangeRequest(range, REVISION_VIEW.seen);
+  if (request.commit !== REVISION_VIEW.commit || request.base !== REVISION_VIEW.base) return false;
+  if (REVISION_VIEW.format === DIFF_FORMAT.PDF) return !request.base && REVISION_VIEW.pdfCommit === revisionKey();
+  return REVISION_VIEW.format !== DIFF_FORMAT.SOURCE || REVISION_VIEW.sourceCommit === revisionKey();
 }
 // Shows a range: opens what it asks, then draws the picker - a range always in its source diff (its comparison PDF is
 // built only when [변경 PDF] is pressed, whatever format was shown), one commit as a list choice always opened (format
@@ -26137,7 +26292,8 @@ function renderCommitList() {
   }
   const active = document.activeElement,
     focused = active instanceof HTMLButtonElement && list.contains(active) ? active : null,
-    refocus = focused?.dataset.commit ?? focused?.dataset.copy;
+    refocus = focused?.dataset.commit ?? focused?.dataset.copy,
+    shownBefore = findAll(list, '.rc-entry:not([hidden])', HTMLElement).length;
   // Reuse the controls by full commit ID so pending copy responses and confirmation timers retain their target.
   const copyButtons = new Map(
     findAll(list, '.rc-copy', HTMLButtonElement).map((button) => [button.dataset.copy, button]),
@@ -26203,6 +26359,12 @@ ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-mo
     const attribute = focused?.dataset.commit ? 'data-commit' : 'data-copy';
     const again = findMaybe(list, `button[${attribute}="${CSS.escape(refocus)}"]`, HTMLButtonElement);
     again?.focus({ preventScroll: true });
+  } else if (focused?.id === 'revision-more') {
+    // the same button, or once it has brought the last page the first commit it brought
+    const next =
+      findMaybe(list, '#revision-more', HTMLButtonElement) ??
+      findMaybe(list, `.rc-entry[data-i="${shownBefore}"] .rc-row`, HTMLButtonElement);
+    next?.focus({ preventScroll: true });
   }
 }
 // [더 보기]: the phone's first press shows every loaded row; after that (and on a wide screen) the next page of the
@@ -26215,11 +26377,12 @@ async function moreRevisions() {
   }
   if (!REVISION_VIEW.more || !REVISION_VIEW.rows.length) return;
   expandRevisionRows();
-  if (await moreRows(DOC || '', REVISION_PAGE)) renderCommitList();
+  if (await moreRows(DOC || '', REVISION_PAGE, () => void moreRevisions())) renderCommitList();
 }
 // Reads the next page (up to limit rows) of document docKey's window onto REVISION_VIEW.rows; whether it did. Nothing
-// when the list is another document's or was replaced meanwhile.
-async function moreRows(docKey, limit) {
+// when the list is another document's or was replaced meanwhile. A person's press gives retry: its failure is said on
+// the status line, with that retry when the server was out of reach.
+async function moreRows(docKey, limit, retry) {
   if (!REVISION_VIEW.more || !REVISION_VIEW.rows.length) return false;
   const last = REVISION_VIEW.rows[REVISION_VIEW.rows.length - 1].id;
   let data;
@@ -26228,7 +26391,9 @@ async function moreRows(docKey, limit) {
       await api('GET /api/revisions', {
         query: revisionQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
         what: '변경사항 읽기',
-        silent: true,
+        where: NOTICE_HOST.LINE,
+        retry,
+        silent: !retry,
       })
     ).data;
   } catch (error) {
@@ -26321,6 +26486,7 @@ async function showRevision(id, format, base) {
   setRevisionPinScope(null);
   COMPARISON_SCOPE.whole = COMPARISON_SCOPE.partial = COMPARISON_SCOPE.fallback = false;
   drawRevisionOther(null);
+  $('#revision-list').hidden = true; // a row pressed while the list was read, or after that failed
   $('#revision-diff').textContent = '';
   $('#revision-file-row').hidden = true;
   $('#revision-warning').hidden = true;
@@ -26466,7 +26632,10 @@ function scrollOverlayTo(page) {
   });
 }
 async function loadRevisionSource(id, seq, docKey) {
-  const out = $('#revision-diff');
+  const asked = seq + ' ' + revisionKey(),
+    out = $('#revision-diff');
+  if (SOURCE_READ === asked) return;
+  SOURCE_READ = asked;
   out.textContent = '소스 변경 내용을 읽는 중입니다.';
   $('#revision-file-row').hidden = true;
   const pinTarget = revisionPinFor(id),
@@ -26545,6 +26714,8 @@ async function loadRevisionSource(id, seq, docKey) {
         } else drawRange();
       }
     }
+  } finally {
+    if (SOURCE_READ === asked) SOURCE_READ = '';
   }
 }
 // A range's summary on the status line (its source diff): the two ends, the commits and files in it, the merge base
@@ -26677,9 +26848,18 @@ function highlightPinLines(target) {
     drawPinGuide();
     return;
   }
-  // The pin's file is the one shown when the diff has it. Otherwise every row is another file's.
+  if (isPinFileUnshown(target)) {
+    drawPinGuide();
+    return;
+  }
+  // Only the pin's own file: in the whole patch the others, each under its header, have the same line numbers.
   const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file),
-    rows = fileIndex < 0 ? [] : $$('#revision-diff .rd-line:not(.rd-hunk)');
+    whole = $('#revision-file').value === 'all';
+  let file = whole ? -1 : fileIndex;
+  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)').filter((line) => {
+    if (whole && line.classList.contains('rd-file')) file++;
+    return fileIndex >= 0 && file === fileIndex;
+  });
   let first = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
@@ -26891,6 +27071,7 @@ async function loadRevisionPdf(id, seq, docKey) {
   } catch (error) {
     if (revisionCurrent(seq, docKey, id)) {
       clearRevisionPdf();
+      setRevisionPdfKey(''); // coming back to [변경 PDF], or pressing it again, asks again
       const data = isApiError(error) ? error.data : undefined;
       statusBox.textContent = translateTemplate('비교 PDF: {error} 소스 diff에서 변경 내용을 확인할 수 있습니다.', {
         error:
@@ -34092,10 +34273,12 @@ function inlinePassages(edits, inferred) {
       right = words(after);
     const gone = new Set(),
       added = new Set();
-    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
-      if (step.a < 0) added.add(step.b);
-      if (step.b < 0) gone.add(step.a);
-    }
+    const { alone } = wordsAlone(
+      left.map((word, at) => ({ word, at, changed: gone })),
+      right.map((word, at) => ({ word, at, changed: added })),
+      budget,
+    );
+    for (const { at, changed } of alone) changed.add(at);
     joinAcrossSpace(left, gone);
     joinAcrossSpace(right, added);
     return html`<div class="review-change-pair">
@@ -54884,7 +55067,7 @@ document.addEventListener('click', (event) => {
 $('#doc-select').addEventListener('change', (event) => {
   if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
-$('#revision-file').addEventListener('change', renderRevisionFile);
+$('#revision-file').addEventListener('change', chooseRevisionFile);
 $('#list-order').addEventListener('change', () => setListOrder($('#list-order').value));
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
 // stop, the arrows move inside it and Home/End go to its ends. The one stop is a roving tabindex - the chosen word is
