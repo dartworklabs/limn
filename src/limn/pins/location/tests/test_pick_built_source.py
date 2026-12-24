@@ -112,6 +112,9 @@ second = moment
 \end{document}
 """
 
+FORMULA_ROWS = r"""    a_1 &= b_1 + c_1 \\
+    a_2 &= b_2 + c_2 + d_2"""
+
 # A page whose last block is a formula of main.tex, put out by a line of the chapter read after it: SyncTeX names the
 # white space between the formula and its number by that line of the other file.
 FORMULA_THEN_CHAPTER = r"""\documentclass{article}
@@ -121,8 +124,7 @@ FORMULA_THEN_CHAPTER = r"""\documentclass{article}
 AboveText rises over the formula.
 \begin{equation}
   \begin{aligned}
-    a_1 &= b_1 + c_1 \\
-    a_2 &= b_2 + c_2 + d_2
+%s
   \end{aligned}
 \end{equation}
 BelowText falls under the formula.
@@ -598,13 +600,13 @@ class RealBuild(Base):
         self.assertEqual((after["raw_lo"], after["raw_hi"]), (before["raw_lo"] + 5, before["raw_hi"] + 5))
         self.assertEqual(after["warn"], "")
 
-    def chapter_after_a_formula(self, chapter, space):
-        """Build FORMULA_THEN_CHAPTER, whose formula stands space down its page, with chapter as chapter.tex. Returns a
+    def chapter_after_a_formula(self, chapter, space, rows=FORMULA_ROWS):
+        """Build FORMULA_THEN_CHAPTER, whose formula of rows stands space down its page, with chapter as chapter.tex. Returns a
         function that picks a box of page 1 and that page's words, once SyncTeX names the page's blank places by the
         chapter (self.blank, the line)."""
         self.D = ps.APP.docs[0]
         (self.src / "chapter.tex").write_text(chapter, encoding="utf-8")
-        self.main.write_text(FORMULA_THEN_CHAPTER % space, encoding="utf-8")
+        self.main.write_text(FORMULA_THEN_CHAPTER % (space, rows), encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         pages = limn_build.cur_pages(self.D)
         pdf = ps.APP.assembly.builds.pins.publication(self.D, pages.name, ps.APP.C.state).pdf
@@ -632,6 +634,24 @@ class RealBuild(Base):
         for start, pad in ((left, 0.0), (left, 3.0), (left + 30.0, 1.0)):
             with self.subTest(start=start - left, pad=pad):
                 answer = picked(start, top - pad, number.right, bottom + pad)
+                self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(self.main), 6, 11), answer)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_formula_whose_rows_begin_with_a_bare_letter_stays_in_its_file(self):
+        """SyncTeX names the first letter of such a row by the blank before it, the chapter's line, and only the rest of
+        the row by the formula: the row is main.tex's all the same."""
+        chapter = "\\begin{equation}\n  E = m c^2\n\\end{equation}\nThe chapter goes on.\n"
+        for first, second in (("x &= y", "z &= w"), (r"\dot{Q} &= m c \Delta T", "W &= P t")):
+            with self.subTest(first):
+                rows = f"    {first} \\\\\n    {second}"
+                picked, words = self.chapter_after_a_formula(chapter, "6.5in", rows)
+                above, below, number = (
+                    next(w for w in words if w.text == t) for t in ("AboveText", "BelowText", "(1)")
+                )
+                ink = [w for w in words if above.top + 2 < w.top < below.top - 1]
+                left, right = min(w.left for w in ink), number.right
+                top, bottom = max(above.bottom, min(w.top for w in ink)), min(below.top, max(w.bottom for w in ink))
+                answer = picked(left, top, right, bottom)
                 self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(self.main), 6, 11), answer)
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
