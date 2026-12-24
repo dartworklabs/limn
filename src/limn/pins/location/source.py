@@ -43,6 +43,10 @@ from limn.platform.tool_route import run_text_tool
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 # SyncTeX runs at one time for one answer: as many as a TeX container keeps sessions open for (builds.tex_sessions_service).
 SYNCTEX_WORKERS = 4
+# SyncTeX runs at one time in this process, whoever asks (_synctex): room for a second answer beside a long one, and no
+# more for a dozen drags at once, each run being a process that reads the record of the whole build.
+SYNCTEX_PROCESSES = 8
+_synctex_turns = threading.BoundedSemaphore(SYNCTEX_PROCESSES)
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # A word token printed wholly in capitals: a class or font may print so a word the manuscript writes otherwise (acmart's
 # author names and section headings, amsart's title, a running head).
@@ -68,15 +72,22 @@ def each(ask: Callable[[Asked], Told], items: Sequence[Asked]) -> list[Told]:
         return list(pool.map(ask, items))
 
 
+def _synctex(*asked: str) -> str | None:
+    """What SyncTeX prints when asked so, or None when it is missing or runs out of its 10 s. At most SYNCTEX_PROCESSES
+    run at one time: a call waits for its turn first, which is not part of the 10 s. A turn is held for one run alone
+    and nothing is asked during it, so every turn ends and no two calls wait for each other."""
+    with _synctex_turns:
+        try:
+            return run_text_tool(["synctex", *asked], 10).stdout
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return None
+
+
 def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | None:
     """The (input file, line) SyncTeX gives for one point of a page (in points), or None when it gives none, is
     missing or times out (10 s)."""
-    try:
-        out = run_text_tool(
-            ["synctex", "edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf)],
-            10,
-        ).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    out = _synctex("edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf))
+    if out is None:
         return None
     inp = line = None
     for ln in out.splitlines():
@@ -106,19 +117,10 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     whole answer stops being JSON and the viewer's JSON.parse throws, which loses every pin of that read and not only
     this box. TeX dimensions are bounded, so the real tool prints no such record - and every other number on this
     wire is guarded the same way (limn.platform.values.wire_value for a stored one)."""
-    try:
-        out = run_text_tool(
-            [
-                "synctex",
-                "view",
-                "-i",
-                f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}",
-                "-o",
-                str(pdf),
-            ],
-            10,
-        ).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    out = _synctex(
+        "view", "-i", f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}", "-o", str(pdf)
+    )
+    if out is None:
         return []
     records: list[dict[str, str]] = []
     for ln in out.splitlines():

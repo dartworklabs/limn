@@ -5,6 +5,8 @@ opens and closes one environment is answered without asking its own \\begin and 
 import os
 import subprocess
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -511,6 +513,45 @@ def test_a_point_starts_synctex_once_and_answers_its_line(monkeypatch):
     started = synctex_edit_tool(monkeypatch, lambda x, y: 7)
     assert source.by_synctex(Path("x.pdf"), 2, 100.0, 200.0, 100.0, 200.0) == ("main.tex", 7, 7)
     assert started == [(2, 100.0, 200.0)]
+
+
+def test_many_answers_at_once_share_one_bound_on_synctex_processes(monkeypatch):
+    """Twelve drags answered at the same time run no more than SYNCTEX_PROCESSES of SyncTeX at once in all, a mark's
+    lines among them, and each gets the answer it gets alone. One drag alone still runs SYNCTEX_WORKERS side by side."""
+    lock = threading.Lock()
+    running = most = 0
+    wanted, together = source.SYNCTEX_WORKERS, threading.Event()
+
+    def run(command, **kwargs):
+        """One start of the tool: it goes on until as many run as are wanted together, and a moment more."""
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+            if running >= wanted:
+                together.set()
+        together.wait(5)
+        time.sleep(0.002)
+        with lock:
+            running -= 1
+        return SimpleNamespace(stdout="Input:main.tex\nLine:7\n")
+
+    monkeypatch.setattr(source.subprocess, "run", run)
+    box = (100.0, 100.0, 400.0, 300.0)
+    alone = source.by_synctex(Path("x.pdf"), 1, *box)
+    assert (alone, most) == (("main.tex", 7, 7), source.SYNCTEX_WORKERS)
+    wanted, together = source.SYNCTEX_PROCESSES, threading.Event()
+
+    def ask(k):
+        """The k-th answer: a drag, or every third one the boxes of a line of a mark."""
+        if k % 3 == 2:
+            return [source.synctex_view(Path("x.pdf"), "main.tex", line) for line in range(1, 9)]
+        return source.by_synctex(Path("x.pdf"), 1, *box)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        answers = list(pool.map(ask, range(12)))
+    assert [a for k, a in enumerate(answers) if k % 3 != 2] == [alone] * 8
+    assert most == source.SYNCTEX_PROCESSES > source.SYNCTEX_WORKERS
 
 
 def test_a_box_of_no_width_starts_synctex_once_per_row(monkeypatch):
