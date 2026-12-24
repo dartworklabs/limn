@@ -2,12 +2,13 @@
 
 import argparse
 import shlex
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from limn.administration.doctor_rules import MAIN_KEY, next_step
 from limn.administration.doctor_scan_service import DEPTH, FOLDERS_MAX, locate
 from limn.administration.doctor_service import (
+    AskDocker,
     OwnListener,
     installed_programs,
     place_of,
@@ -37,9 +38,9 @@ from limn.administration.doctor_values import (
     ClaimsUnreadable,
     CommandLine,
     ContainerToMake,
-    DockerTex,
     FigureMap,
     Found,
+    Hangul,
     InstallFirst,
     InstanceName,
     KeptAccess,
@@ -84,6 +85,7 @@ from limn.administration.doctor_values import (
     TurnOn,
     Typst,
     ViewOnlyPdf,
+    Word,
 )
 from limn.administration.document_claims_service import DocumentsOf
 from limn.administration.instance_config_store import CliError, config_dir
@@ -135,6 +137,10 @@ def words(kind: Kind) -> str:
             return "LaTeX"
         case Typst():
             return "Typst"
+        case Hangul():
+            return "a Hangul document: a pin holds paragraph numbers"
+        case Word():
+            return "a Word document: a pin holds paragraph numbers"
         case ViewOnlyPdf():
             return "a PDF without its sources: a pin holds a page and a region, not source lines"
         case FigureMap():
@@ -164,20 +170,30 @@ def document_lines(found: OneDocument, where: Place) -> list[str]:
     return lines
 
 
-def tools_lines(tools: Tools) -> list[str]:
-    """Whether the tools are there."""
+def container_lines(kind: Kind) -> tuple[str, str]:
+    """That a container stands in for the tools this kind of document needs, and what making its image takes."""
+    match kind:
+        case Hangul() | Word():
+            absent, size = "The tools that draw this document are not all installed here, so Limn runs them", "0.7 GB"
+        case Latex() | Typst() | ViewOnlyPdf() | FigureMap() | BrowserText():
+            absent, size = "TeX is not installed here, so Limn runs it", "1.3 GB"
+    return (
+        "%s in a Docker container. Nothing to install." % absent,
+        "The first start makes the image: it takes minutes and about %s of disk." % size,
+    )
+
+
+def tools_lines(tools: Tools, kind: Kind) -> list[str]:
+    """Whether the tools for this kind of document are there."""
     match tools:
         case ToolsReady(()):
             return ["none needed"]
         case ToolsReady(used):
             return ["ready: %s" % ", ".join(used)]
         case ToolsInContainer():
-            return ["TeX is not installed here, so Limn runs it in a Docker container. Nothing to install."]
+            return [container_lines(kind)[0]]
         case ContainerToMake():
-            return [
-                "TeX is not installed here, so Limn runs it in a Docker container. Nothing to install.",
-                "The first start makes the image: it takes minutes and about 1.3 GB of disk.",
-            ]
+            return list(container_lines(kind))
         case ToolsMissing(missing):
             return ["missing: %s" % ", ".join(missing)]
 
@@ -243,6 +259,15 @@ def agent_lines(servers: Sequence[Serving]) -> list[str]:
 
 
 # ── what to do next ──
+
+
+def is_built(kind: Kind) -> bool:
+    """Whether Limn makes the PDF of such a document itself."""
+    match kind:
+        case Latex() | Typst() | Hangul() | Word():
+            return True
+        case ViewOnlyPdf() | FigureMap() | BrowserText():
+            return False
 
 
 def command_line(document: Candidate, place: Openable, in_use: Collection[Path]) -> CommandLine:
@@ -412,8 +437,18 @@ def elsewhere_lines(line: CommandLine, reach: Publishing, built: bool) -> list[s
             return []
 
 
-def open_lines(line: CommandLine, tools: Tools, reach: Publishing, built: bool) -> list[str]:
-    """The commands that open the document."""
+def image_lines(kind: Kind) -> list[str]:
+    """How the image is made where `limn add` starts the server: a service makes none, because nobody would see why its
+    start takes minutes."""
+    match kind:
+        case Hangul() | Word():
+            return ["Before the next command, make the image, which that command does not:", "  limn para setup"]
+        case Latex() | Typst() | ViewOnlyPdf() | FigureMap() | BrowserText():
+            return ["Run that once first in any case: it makes the TeX image, which the next command does not."]
+
+
+def open_lines(line: CommandLine, tools: Tools, reach: Publishing, kind: Kind) -> list[str]:
+    """The commands that open the document, which is of this kind."""
     lines = [
         "On this computer only:",
         "  %s" % serve_words(line, "--auth", "local"),
@@ -423,10 +458,10 @@ def open_lines(line: CommandLine, tools: Tools, reach: Publishing, built: bool) 
     ]
     match reach, tools:
         case CanPublish(), ContainerToMake():
-            lines.append("Run that once first in any case: it makes the TeX image, which the next command does not.")
+            lines += image_lines(kind)
         case _, (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing()):
             pass
-    return [*lines, *elsewhere_lines(line, reach, built)]
+    return [*lines, *elsewhere_lines(line, reach, is_built(kind))]
 
 
 def running_lines(servers: Sequence[RunningInstance | RunningByHand], reach: Publishing, built: bool) -> list[str]:
@@ -457,6 +492,14 @@ def install_lines(missing: Sequence[Tool]) -> list[str]:
             "  TeX             %sinstall TeX:" % docker,
             "    Debian, Ubuntu  sudo apt install latexmk texlive-latex-extra poppler-utils",
             "    macOS           brew install --cask mactex-no-gui && brew install poppler",
+        ]
+    elif "rhwp" in missing:
+        lines.append("  Docker          start it, or install it first: Limn draws Hangul documents in a container")
+    elif "soffice" in missing:
+        lines += [
+            "  LibreOffice     start Docker, and Limn runs it in a container; or install it:",
+            "    Debian, Ubuntu  sudo apt install libreoffice-writer poppler-utils",
+            "    macOS           brew install --cask libreoffice && brew install poppler",
         ]
     elif any(tool.startswith("pdf") for tool in missing):
         lines += [
@@ -496,10 +539,9 @@ def next_lines(
     in_use: Collection[Path],
 ) -> tuple[int, list[str]]:
     """The exit status, and the one thing to do."""
-    built = document.kind in (Latex(), Typst())
     match next_step(servers, tools, place):
         case AlreadyOpen(at):
-            return 0, running_lines(at, reach, built)
+            return 0, running_lines(at, reach, is_built(document.kind))
         case TurnOn(StoppedInstance(name)):
             return 0, ["Turn it on; its pins are kept:", "  limn start %s" % name, "  limn url %s" % name]
         case OpenElsewhere(ClaimedElsewhere(address)):
@@ -517,7 +559,7 @@ def next_lines(
         case InstallFirst(missing):
             return 1, install_lines(missing)
         case OpenIt(where):
-            return 0, open_lines(command_line(document, where, in_use), tools, reach, built)
+            return 0, open_lines(command_line(document, where, in_use), tools, reach, document.kind)
 
 
 def choice_lines(candidates: Sequence[Candidate]) -> list[str]:
@@ -531,24 +573,27 @@ def choice_lines(candidates: Sequence[Candidate]) -> list[str]:
 
 def nothing_lines(found: NoDocument | NotADocument | SectionWithoutMain | TooManyFolders) -> list[str]:
     """Why there is nothing to open, and what a person can do."""
-    pdf = "Save it as PDF and run `limn doctor` on the PDF: a pin then holds a page and a region, not source lines."
+    save = [
+        "Save it as .docx, or as PDF, and run `limn doctor` on that file. In a .docx a pin holds paragraph numbers;",
+        "in a PDF only a page and a region.",
+    ]
     match found:
         case NoDocument(folder, ()):
             return [
-                "%s holds no LaTeX, Typst, PDF or Markdown document, nor do the folders up to %d levels below it."
+                "%s holds no LaTeX, Typst, Hangul, Word, PDF or Markdown document, nor do the folders up to %d levels below."
                 % (folder, DEPTH),
                 "Name the folder or file of the manuscript. `limn list` shows the manuscripts that are set up already.",
             ]
         case NoDocument(folder, exportable):
             names = ", ".join(file.name for file in exportable[:LISTED])
-            return ["%s holds only files that Limn does not open: %s" % (folder, names), pdf]
+            return ["%s holds only files that Limn does not open: %s" % (folder, names), *save]
         case TooManyFolders(folder):
             return [
                 "%s holds too many folders: no document is in the first %d of them." % (folder, FOLDERS_MAX),
                 "Name the folder or file of the manuscript.",
             ]
         case NotADocument(file):
-            return ["Limn does not open %s." % file.name, pdf]
+            return ["Limn does not open %s." % file.name, *save]
         case SectionWithoutMain(file):
             return [
                 "%s has no \\documentclass, and no main file near it reads it." % file,
@@ -557,7 +602,7 @@ def nothing_lines(found: NoDocument | NotADocument | SectionWithoutMain | TooMan
 
 
 def report(
-    found: Found, own_listener: OwnListener, ask_docker: Callable[[], DockerTex], documents_of: DocumentsOf
+    found: Found, own_listener: OwnListener, ask_docker: AskDocker, documents_of: DocumentsOf
 ) -> tuple[int, list[str]]:
     """The exit status and the whole answer."""
     match found:
@@ -574,7 +619,7 @@ def report(
             status, steps = next_lines(chosen, servers, tools, place, reach, around.states())
             return status, [
                 *section("Document", document_lines(found, place)),
-                *section("Tools", tools_lines(tools)),
+                *section("Tools", tools_lines(tools, chosen.kind)),
                 *section("Open now", serving_lines(servers)),
                 *section("Agents", agent_lines(servers)),
                 "",
@@ -582,9 +627,7 @@ def report(
             ]
 
 
-def cmd_doctor(
-    argv: Sequence[str], own_listener: OwnListener, ask_docker: Callable[[], DockerTex], documents_of: DocumentsOf
-) -> int:
+def cmd_doctor(argv: Sequence[str], own_listener: OwnListener, ask_docker: AskDocker, documents_of: DocumentsOf) -> int:
     """`limn doctor` -> exit status (EXITS). CliError for a path that is not there."""
     given = Path(parse_doctor(argv).path)
     if not given.exists() and given.parts[:1] == ("~",):  # a shell leaves a quoted `~` as it is

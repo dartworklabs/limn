@@ -12,10 +12,11 @@ from limn.administration.doctor_values import (
     ClaimedElsewhere,
     ClaimsUnreadable,
     ContainerToMake,
-    DockerTex,
+    DockerImage,
     DocKey,
     FigureMap,
     ForeignPin,
+    Hangul,
     InstallFirst,
     KeptPin,
     KeptUnderKey,
@@ -57,11 +58,14 @@ from limn.administration.doctor_values import (
     Typst,
     UnclearPin,
     ViewOnlyPdf,
+    Word,
 )
 
 MAIN_KEY = DocKey("main")  # the document of a run that serves one
 LATEXMK = Tool("latexmk")
 POPPLER = (Tool("pdfinfo"), Tool("pdftoppm"), Tool("pdftotext"))
+DIGESTS = (Tool("sha256sum"), Tool("shasum"))  # macOS has the second
+WRITERS = (Tool("soffice"), Tool("libreoffice"))
 
 LATEX_INPUT_RE = re.compile(r"\\(?:input|include|subfile|includestandalone\s*(?:\[[^\]]*\])?)\s*\{(?P<path>[^{}]+)\}")
 LATEX_IMPORT_RE = re.compile(r"\\(?:sub)?import\*?\s*\{(?P<folder>[^{}]*)\}\s*\{(?P<path>[^{}]+)\}")
@@ -71,14 +75,15 @@ TYPST_INPUT_RE = re.compile(r"\b(?:import|include)\s+\"(?P<path>[^\"@][^\"]*)\""
 TYPST_CLIMB_RE = re.compile(r"\"(?P<path>(?:\./)*\.\./[^\"]*)\"")
 
 
-def choose(candidates: Sequence[Candidate]) -> OneDocument | SeveralDocuments:
+def choose(candidates: Sequence[Candidate], beside: Sequence[Candidate] = ()) -> OneDocument | SeveralDocuments:
     """The document among one or more candidates: the only one, or the only one named `main`. Any other name would be a
-    guess, and a person asked about the wrong document finds out late."""
+    guess, and a person asked about the wrong document finds out late. `beside` could be meant too, and are named
+    without being chosen."""
     named = [candidate for candidate in candidates if candidate.file.stem.lower() == "main"]
     chosen = candidates if len(candidates) == 1 else named
     if len(chosen) != 1:
-        return SeveralDocuments(tuple(candidates))
-    return OneDocument(chosen[0], tuple(other for other in candidates if other != chosen[0]))
+        return SeveralDocuments((*candidates, *beside))
+    return OneDocument(chosen[0], tuple(other for other in (*candidates, *beside) if other != chosen[0]))
 
 
 def _found(pattern: re.Pattern[str], text: SourceText) -> tuple[PathText, ...]:
@@ -105,11 +110,11 @@ def place(document: Candidate, reads: Sequence[Path], repository: Path | None, h
 
     The manuscript folder is what Limn copies for a build and what pins may point into, so it is the narrowest that
     holds everything, never wider than the repository, and never the home folder or one above it, a home that is itself
-    a repository included. A document that is not built is not copied, so it may lie anywhere."""
+    a repository included. Of any other document at most the file itself is copied, so it may lie anywhere."""
     file = document.file
     found: MainFile | MainBelow | SingleDoc
     match document.kind:
-        case ViewOnlyPdf() | FigureMap() | BrowserText():
+        case Hangul() | Word() | ViewOnlyPdf() | FigureMap() | BrowserText():
             root, found = file.parent, SingleDoc(file)
         case Latex() | Typst():
             root = next(folder for folder in file.parents if all(read.is_relative_to(folder) for read in reads))
@@ -147,9 +152,9 @@ def whose(
     if readers:
         return ForeignPin(readers)
     match document.kind, kind:
-        case ((ViewOnlyPdf() | BrowserText()), _):
+        case ((Hangul() | Word() | ViewOnlyPdf() | BrowserText()), _):
             return ForeignPin((file,))
-        case _, (ViewOnlyPdf() | FigureMap()):
+        case _, (Hangul() | Word() | ViewOnlyPdf() | FigureMap()):
             return ForeignPin((file,))
         case ((Latex() | Typst()), BrowserText()):
             return ForeignPin((file,))
@@ -193,14 +198,24 @@ def kept_for(found: Sequence[KeptUnderKey]) -> KeptUnderKey | None:
     return doubtful
 
 
-def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerTex) -> Tools:
-    """Whether this machine has what the kind of document needs. The container stands in for TeX as it does when the
-    server starts (limn.builds.tex_rules): only where latexmk is not installed."""
+def one_of(names: Sequence[Tool], installed: Collection[Tool]) -> Tool:
+    """The first of several programs that do the same work and is installed, else the first."""
+    return next((name for name in names if name in installed), names[0])
+
+
+def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerImage) -> Tools:
+    """Whether this machine has what the kind of document needs. `docker` is about the image for that kind. A container
+    stands in as it does when the server starts: for TeX only where latexmk is not installed (limn.builds.tex_rules),
+    for the tools of HWP and Word documents where any of them is missing (limn.builds.office_container_service)."""
     match kind:
         case Latex():
             needed = (LATEXMK, Tool("synctex"), *POPPLER)
         case Typst():
             needed = (Tool("limn-typst"), *POPPLER)
+        case Hangul():
+            needed = (Tool("rhwp"), Tool("pdfunite"), one_of(DIGESTS, installed), *POPPLER)
+        case Word():
+            needed = (one_of(WRITERS, installed), Tool("pdftohtml"), *POPPLER)
         case ViewOnlyPdf() | FigureMap():
             needed = POPPLER
         case BrowserText():
@@ -208,7 +223,7 @@ def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerTex) -> Too
     missing = tuple(tool for tool in needed if tool not in installed)
     if not missing:
         return ToolsReady(needed)
-    if LATEXMK in missing and docker.answers:
+    if docker.answers and (LATEXMK in missing or kind in (Hangul(), Word())):
         return ToolsInContainer() if docker.image_present else ContainerToMake()
     return ToolsMissing(missing)
 

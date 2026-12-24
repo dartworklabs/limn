@@ -28,6 +28,16 @@ class Typst:
 
 
 @dataclass(frozen=True)
+class Hangul:
+    """An HWP or HWPX document, whose paragraphs stand for lines."""
+
+
+@dataclass(frozen=True)
+class Word:
+    """A Word .docx document, whose paragraphs stand for lines."""
+
+
+@dataclass(frozen=True)
 class ViewOnlyPdf:
     """A PDF without its sources."""
 
@@ -42,7 +52,7 @@ class BrowserText:
     """Markdown, plain text or source code, which the browser shows without a build."""
 
 
-Kind: TypeAlias = Latex | Typst | ViewOnlyPdf | FigureMap | BrowserText
+Kind: TypeAlias = Latex | Typst | Hangul | Word | ViewOnlyPdf | FigureMap | BrowserText
 
 
 @dataclass(frozen=True)
@@ -74,7 +84,7 @@ class SeveralDocuments:
 
 @dataclass(frozen=True)
 class NoDocument:
-    """The folder holds nothing Limn opens. `exportable` are files that a person can save as PDF."""
+    """The folder holds nothing Limn opens. `exportable` are files that a person can save as another type."""
 
     folder: Path
     exportable: tuple[Path, ...] = ()
@@ -274,8 +284,8 @@ class AccessUnusable:
 # ── the tools ──
 
 
-class DockerTex(Protocol):
-    """Whether TeX could run in a container here."""
+class DockerImage(Protocol):
+    """Whether one of Limn's images could stand in for tools that are not installed here."""
 
     @property
     def answers(self) -> bool:
@@ -284,7 +294,7 @@ class DockerTex(Protocol):
 
     @property
     def image_present(self) -> bool:
-        """The TeX image is on this machine already."""
+        """The image is on this machine already."""
         ...
 
 
@@ -297,12 +307,12 @@ class ToolsReady:
 
 @dataclass(frozen=True)
 class ToolsInContainer:
-    """No TeX here, but the image of Limn's TeX container is."""
+    """The tools are not all here, but Limn's image with them is."""
 
 
 @dataclass(frozen=True)
 class ContainerToMake:
-    """No TeX here. Docker answers, and the first start makes the image."""
+    """The tools are not all here. Docker answers, and Limn can make the image with them."""
 
 
 @dataclass(frozen=True)
