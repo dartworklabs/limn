@@ -1947,11 +1947,9 @@ took=$SECONDS
 chk "a tailscale that never answers holds run up for a few seconds at most, then the recorded name is used" \
     "[[ $took -lt 10 ]] && grep -qx 'instance-url=https://box.tail0000.ts.net:19025/' <<< \"\$out\" && grep -q '^instance ' <<< \"\$out\""
 : > "$STUB_LOG"
-SECONDS=0
 out=$(STUB_TS_HANG=1 LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run v01 2>&1)
-took=$SECONDS
 chk "an instance whose documents have no claims file does not ask tailscale at all when it runs" \
-    "[[ $took -lt 3 ]] && grep -qx 'instance-url=(unset)' <<< \"\$out\" && ! grep -q 'tailscale status' '$STUB_LOG'"
+    "grep -qx 'instance-url=(unset)' <<< \"\$out\" && ! grep -q '^tailscale ' '$STUB_LOG'"
 
 # A document in a submodule (or a nested clone) is judged by that repository's claims, from the superproject too.
 sp="$TR/claims/super"
