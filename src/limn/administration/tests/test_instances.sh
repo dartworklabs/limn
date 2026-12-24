@@ -508,6 +508,17 @@ chk "update --help prints the shortcut, the restart rule and the exit codes, and
 for u in a b c; do "$PV" remove "upd-$u" > /dev/null 2>&1; done
 chk "the update tests' instances are gone again" "[[ -z \$(ls '$T'/src/upd-*.env 2>/dev/null) ]]"
 
+echo "── 6c. the wait for a server is as long as LIMN_WAIT says ──"
+# A server that takes the connection and does not answer: each try then lasts as long as curl waits.
+mkdir -p "$T/slowcurl"
+printf '#!/bin/sh\necho try >> "%s"\nsleep 3\nprintf 000\nexit 28\n' "$T/tries" > "$T/slowcurl/curl"
+chmod +x "$T/slowcurl/curl"
+"$PV" add slow-t --manuscript "$ms" --port 19142 --ts-port 19042 --no-start > /dev/null 2>&1
+out=$(PATH="$T/slowcurl:$PATH" LIMN_WAIT=3 "$PV" start slow-t --no-serve 2>&1)
+chk "a wait of 3 seconds ends after one try of 3 seconds, not after three" \
+    "[[ \$(grep -c try '$T/tries') -eq 1 ]] && grep -q 'not 200 yet' <<< \"\$out\""
+"$PV" remove slow-t > /dev/null 2>&1
+
 echo "── 7. unit template ──"
 U="$ROOT/src/limn/administration/systemd/limn@.service"
 chk "the template reads no EnvironmentFile (limn run reads the config)" "! grep -q '^EnvironmentFile' '$U'"

@@ -1018,7 +1018,7 @@ refused_hint() {
 # READY_HOW tells the caller how the last check authenticated (for refused_hint). The token file is read once; the
 # token goes with a check only while this account holds the port (own_listener), which a starting unit may not yet.
 wait_ready() {
-    local i code tok="" t f
+    local deadline=$((SECONDS + WAIT_S)) code tok="" t f
     f=$(token_file_of "$1")
     if tok=$(token_of "$1"); then
         READY_HOW=withheld
@@ -1027,7 +1027,7 @@ wait_ready() {
         READY_HOW=none
         [[ -e "$f" || -L "$f" ]] && READY_HOW=unusable
     fi
-    for ((i = 0; i < WAIT_S; i++)); do
+    while :; do
         t=""
         if [[ -n "$tok" ]] && own_listener "$2"; then
             t=$tok
@@ -1040,8 +1040,8 @@ wait_ready() {
             return 2
         fi
         sleep 1
+        ((SECONDS < deadline)) || return 1
     done
-    return 1
 }
 
 # Where an administrator installs limn-tailnet. LIMN_TAILNET_HELPER points elsewhere in tests.
