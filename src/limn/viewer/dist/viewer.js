@@ -10326,7 +10326,7 @@ function reloadForUpdate() {
 // of platform/notices.ts (LINE): background events, first-visit hints and an undo whose place has left the screen - the
 // only items the desktop's line shows besides a rebuild's 'no changes', a new Limn and the pins kept while cut off,
 // since its chips say the rest (statusShown).
-let STATUS_SIG = ''; // the drawn item's kind, action and count
+let STATUS_SIG = ''; // what the line's marks and buttons were drawn from (statusSig); its text is written at every draw
 // the number of the message the line shows (0: none, or another item): lineNote reads out one it does not
 let STATUS_TOP = 0;
 // a passing answer (no changes) stays on the line as long as an undo's window (NOTICE_MS)
@@ -10645,11 +10645,30 @@ function buildUnchanged(build) {
   }, STATUS_TRANSIENT_MS);
 }
 
+// What the marks and buttons of a line drawn from list depend on - all but the ticking text: the first item with what its
+// icon and its action's tip come from, how many wait behind it, and whether a build runs (the bar). A build can begin
+// or end behind a message that stays first with as many items as before. Pure.
+function statusSig(list, running) {
+  const [top] = list,
+    notice = itemNotice(top);
+  return JSON.stringify([
+    top.kind,
+    top.act,
+    list.length,
+    running,
+    // a message turned into a warning (noticeLate) takes its icon
+    notice && [notice.n, notice.kind],
+    top.kind === STATUS_KIND.SYNC && top.state,
+    top.kind === STATUS_KIND.SYNC_BLOCKED && top.reason,
+    top.kind === STATUS_KIND.QUEUED && top.held > 0,
+  ]);
+}
+
 // Draws the status line from statusInput() - the items the band shows (statusShown): the first item with its icon, its
 // text (the long form, the short one where the long does not fit and always in the short band's top row, then an
 // ellipsis), '+N' for the rest and its action (a message's and its [x]), and a 2px progress bar while a build runs -
-// counted when the build gives its progress, else one that does not know its end, all in .st-body, drawn again when the
-// item, its action or the count changes. The spoken label is a separate live node (.st-sr) that stays: every draw puts
+// counted when the build gives its progress, else one that does not know its end, whichever item is first - all in
+// .st-body, drawn again when what it is drawn from changes (statusSig). The spoken label is a separate live node (.st-sr) that stays: every draw puts
 // the item's label there, and its text changes - and is read out - only when the label does, never for a redraw or the
 // ticking numbers; an alert (an error message, a warning whose banner had no place on screen, a failed build, a lost
 // connection) is left out there, as it was read out assertively when it came (lineNote, showBuildErr, pollLightOnce). A
@@ -10694,17 +10713,7 @@ function drawStatus() {
     lineVisible(false);
     return;
   } // hidden: it holds nothing
-  const sig =
-    top.kind +
-    '|' +
-    (top.act || '') +
-    '|' +
-    list.length +
-    '|' +
-    ((top.kind === STATUS_KIND.SYNC && top.state) || '') +
-    '|' +
-    // a message turned into a warning (noticeLate) takes its icon
-    (topNotice ? topNotice.n + '|' + topNotice.kind : '');
+  const sig = statusSig(list, running);
   if (sig !== STATUS_SIG) {
     STATUS_SIG = sig;
     const more =
@@ -10738,7 +10747,7 @@ function drawStatus() {
   refocusStatus(focused);
   const bar = box.querySelector('.st-bar');
   if (!bar) return;
-  const progress = top.kind === STATUS_KIND.BUILDING || top.kind === STATUS_KIND.RENDERING ? top.progress : null,
+  const progress = statusProgress(SHOWN_BUILD.cur && SHOWN_BUILD.cur.progress),
     { done, total } = progress || { done: 0, total: 0 },
     percent = progress ? Math.round((done / total) * 100) : null;
   bar.classList.toggle('indet', percent === null);

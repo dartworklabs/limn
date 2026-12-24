@@ -5511,6 +5511,42 @@ class BarAndSheets(ViewerBase):
         gated.release_all()
         page.wait_for_function("SHOWN_BUILD.cur===null&&document.querySelector('#status').hidden", timeout=20000)
 
+    def test_the_bar_follows_the_build_while_a_message_stands_first(self):
+        """An error message is the line's first item, and one item more waits behind it before, during and after the build:
+        the bar comes with the build, fills with the pages drawn, and goes when the build ends. On the desktop, where
+        the build itself is no item of the line, a message that came during the build keeps no bar after it."""
+        for device in (BAR_PHONES[0], {"viewport": {"width": 1440, "height": 900}}):
+            with self.subTest(width=device["viewport"]["width"]):
+                self.fake_build = None
+                page = self.view(device, init=NO_PNG_CHIP)
+                page.evaluate("lineNote('핀을 저장하지 못했습니다', 'err'), $('#meta-stale').hidden = false")
+                settle(page)
+                self.assertIsNone(page.evaluate(STATUS_LINE)["bar"])
+                self.fake_build = {"state": "running", "phase": "latex", "elapsed_s": 20, "seq": 0}
+                page.evaluate("pollBuild()")
+                page.wait_for_function("SHOWN_BUILD.cur !== null")
+                self.assertEqual(page.evaluate(STATUS_LINE)["bar"], {"role": "progressbar", "now": None})
+                self.fake_build = dict(self.fake_build, phase="render", progress={"done": 12, "total": 25})
+                page.wait_for_function("SHOWN_BUILD.cur.phase === 'render'")
+                self.assertEqual(page.evaluate(STATUS_LINE)["bar"], {"role": "progressbar", "now": "48"})
+                self.fake_build = None
+                page.wait_for_function("SHOWN_BUILD.cur === null")
+                page.evaluate("$('#meta-stale').hidden = false")
+                settle(page)
+                self.assertIsNone(page.evaluate(STATUS_LINE)["bar"])
+
+    def test_the_kept_pins_turn_to_a_warning_when_one_of_them_needs_a_look(self):
+        """Two pins wait to be sent, and one of them is then held back: the line's mark changes with its words."""
+        page = self.view(BAR_PHONES[0], init=NO_PNG_CHIP)
+        page.evaluate("""() => {window.__held = 0;
+          setOfflineQueue({...offlineQueue(), queued: () => 2, held: () => window.__held}); drawStatus();}""")
+        mark = "document.querySelector('#status .st-ic svg').classList.contains('ic-triangle-alert')"
+        self.assertEqual(page.evaluate(STATUS_LINE)["text"], "오프라인 핀 2개 · 연결되면 반영합니다")
+        self.assertFalse(page.evaluate(mark))
+        page.evaluate("window.__held = 1; drawStatus();")
+        self.assertEqual(page.evaluate(STATUS_LINE)["text"], "오프라인 핀 2개 · 1개는 확인이 필요합니다")
+        self.assertTrue(page.evaluate(mark))
+
     def test_without_a_progress_field_the_render_keeps_the_seconds_and_a_bar_that_does_not_know_its_end(self):
         """An older server's build answer has no progress field: its page render reads as before this field - the phase
         name with the seconds and the last build's, over a bar with no value that runs its band (indet) and no fill."""
