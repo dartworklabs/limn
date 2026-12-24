@@ -684,6 +684,7 @@ def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatc
         client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
         client.settimeout(CLIENT_SECONDS)
         client.connect(listener.server_address[:2])
+        started = time.monotonic()  # before the server can start its own count, however long this client is paused
         client.sendall(req("GET", "/viewer.js", headers={**ALICE, "Connection": "close"}))
         with http.client.HTTPResponse(client) as result:
             result.begin()
@@ -693,7 +694,7 @@ def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatc
                 with pytest.raises((http.client.IncompleteRead, ConnectionResetError)):
                     result.read()
             else:
-                started, got = time.monotonic(), 0
+                got = 0
                 with suppress(http.client.IncompleteRead, ConnectionResetError):
                     while part := result.read(size // 30):
                         got += len(part)
