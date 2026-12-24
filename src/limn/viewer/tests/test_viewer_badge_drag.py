@@ -342,6 +342,29 @@ class BadgeDragOnScreen(BrowserBase):
         self.assertNotIn("먼저 바꿨습니다", page.inner_text("body"))
         self.assertEqual(page.evaluate("()=>window.saves"), [self.movable_rev])
 
+    def test_a_save_that_failed_is_sent_again_by_the_next_press(self):
+        """The server cannot be reached at the first press on [이 위치로 바꾸기]: the banner keeps offering the place,
+        and the next press saves it against the same revision."""
+        page = self.view()
+        self.drag_badge(page, self.movable)
+        page.wait_for_selector("#banner [data-act=rp-apply]", timeout=8000)
+        sent = []
+
+        def fail_once(route):
+            """Lose the first save on its way and let the ones after it through."""
+            sent.append(json.loads(route.request.post_data)["base_rev"])
+            return route.abort() if len(sent) == 1 else route.fallback()
+
+        page.route("**/edit*", fail_once)
+        page.click("#banner [data-act=rp-apply]")
+        settle(page)
+        self.assertEqual((len(sent), page.evaluate("REPICK && REPICK.id")), (1, self.movable))
+        page.click("#banner [data-act=rp-apply]")
+        page.wait_for_function("()=>!REPICK", timeout=8000)
+        settle(page)
+        self.assertEqual(sent, [self.movable_rev, self.movable_rev])
+        self.assertEqual(page.evaluate("id=>PINS.find(p=>p.id===id).rev", self.movable), self.movable_rev + 1)
+
     def test_a_second_drag_on_the_same_badge_drops_the_place_it_was_offering(self):
         """Dragging the badge again is choosing another place, so the one the banner was offering goes the moment the
         drag passes the slop: through the whole second drag there is nothing to confirm, and the banner asks for the
