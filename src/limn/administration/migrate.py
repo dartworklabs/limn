@@ -9,7 +9,8 @@ This module and its tests are the only places that know the old name. What it do
    directory, and without it the pins would seem to vanish.
 2. Reports state dirs under `~/.local/share/pin-viewer/` and, only with `--move-state`, moves them to
    `~/.local/share/limn/<name>` and updates STATE_DIR in the new config. Before moving it checks that
-   both units (pin-viewer@ and limn@) are stopped and that PORT is free.
+   both units (pin-viewer@ and limn@) are stopped and that PORT is free. A move that was stopped before
+   STATE_DIR was updated is finished by the next run.
 3. Prints the systemd switch commands (stop/disable pin-viewer@, then start limn@). It does not run them.
 
 Idempotent: running it again gives the same result. Old files and directories are never deleted.
@@ -177,6 +178,17 @@ def _args(argv: Sequence[str] | None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def _write_config(dst: Path, text: str) -> None:
+    """Make text the whole content of the config dst, a link followed to its target and the permissions kept. It is written
+    beside the file and moved into its place, so a stop leaves the old config or the new one."""
+    file = dst.resolve()
+    tmp = file.with_name(file.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if file.exists():
+        shutil.copymode(file, tmp)
+    os.replace(tmp, file)
+
+
 def _migrate_config(dst: Path, want: str, data_root: Path, name: str, dry: bool) -> bool:
     """Write or recognize one destination config; refuse a different existing config."""
     if dst.exists():
@@ -189,20 +201,24 @@ def _migrate_config(dst: Path, want: str, data_root: Path, name: str, dry: bool)
     print("  %snew config  write %s" % ("(dry-run) " if dry else "", dst))
     if not dry:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_name(dst.name + ".tmp")
-        tmp.write_text(want, encoding="utf-8")
-        os.replace(tmp, dst)
+        _write_config(dst, want)
     return True
 
 
 def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: Path, state: str) -> int:
-    """Report or move one state directory; return one problem when a requested move is blocked."""
+    """Report or move one state directory; return one problem when a requested move is blocked, or when an earlier one was
+    stopped between the folder and the config that names it - a requested move then finishes it."""
     cur_state = parse(dst.read_text(encoding="utf-8")).get("STATE_DIR", state) if dst.exists() else state
     sp = Path(cur_state)
     if not under(sp, a.old_data_root):
         print("  state dir   %s — kept as is (pins and build history continue)" % sp)
         return 0
     target = a.data_root / name
+    halfway = not sp.exists() and target.is_dir()
+    if not a.move_state and halfway:
+        print("  state dir   %s — already moved to %s, but the new config still names the old place" % (sp, target))
+        print("              before you start it, finish the move: limn migrate --move-state %s" % name)
+        return 1
     if not a.move_state:
         print("  state dir   %s — under the old data root; fine to keep using it" % sp)
         print("              to move it, stop the units, then: limn migrate --move-state %s  (-> %s)" % (name, target))
@@ -214,9 +230,9 @@ def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: P
     ]
     if port_busy(old.get("PORT", "")):
         why.append("local port %s is in use" % old.get("PORT"))
-    if target.exists():
+    if target.exists() and not halfway:
         why.append("%s already exists" % target)
-    if not sp.is_dir():
+    if not sp.is_dir() and not halfway:
         why.append("%s does not exist" % sp)
     if why:
         print("  state dir   %s — not moved: %s" % (sp, "; ".join(why)))
@@ -226,9 +242,10 @@ def _migrate_state(a: argparse.Namespace, name: str, old: dict[str, str], dst: P
         % ("(dry-run) " if a.dry_run else "", sp, target)
     )
     if not a.dry_run:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(sp), str(target))
-        dst.write_text(set_state(dst.read_text(encoding="utf-8"), str(target)), encoding="utf-8")
+        if not halfway:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(sp), str(target))
+        _write_config(dst, set_state(dst.read_text(encoding="utf-8"), str(target)))
     return 0
 
 

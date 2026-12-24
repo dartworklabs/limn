@@ -235,6 +235,24 @@ def test_state_dirs_move_only_on_request_and_only_when_stopped(box):
     assert r.returncode == 0 and "already migrated" in r.stdout
 
 
+def test_a_move_that_was_stopped_halfway_is_finished_by_the_next_run(box):
+    """Killed after the folder moved and before the config named its new place: a server would start there without pins."""
+    assert box["run"]("migrate", "paper-b").returncode == 0
+    config, target = box["cfg"] / "limn" / "paper-b.env", box["data"] / "limn" / "paper-b"
+    (box["data"] / "limn").mkdir(exist_ok=True)
+    (box["old_root"] / "paper-b").rename(target)
+    reported = box["run"]("migrate", "paper-b")
+    assert reported.returncode == 1 and "limn migrate --move-state paper-b" in reported.stdout
+    assert "fine to keep using it" not in reported.stdout
+    planned = box["run"]("migrate", "--move-state", "--dry-run", "paper-b")
+    assert planned.returncode == 0 and read_env(config)["STATE_DIR"] == str(box["old_root"] / "paper-b")
+    finished = box["run"]("migrate", "--move-state", "paper-b")
+    assert finished.returncode == 0, finished.stdout
+    assert read_env(config)["STATE_DIR"] == str(target)
+    assert (target / "pins.jsonl").read_text() == '{"id": 2}\n'
+    assert box["run"]("migrate", "--move-state", "paper-b").returncode == 0
+
+
 def test_state_outside_the_old_root_is_never_moved(box):
     r = box["run"]("migrate", "--move-state", "paper-a")
     assert r.returncode == 0
