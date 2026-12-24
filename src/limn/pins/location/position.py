@@ -240,6 +240,10 @@ def overlaps_for_range(
 SIMILAR_WORDS = 0.5
 # An old line needs this many words before its likeness says anything.
 SIMILAR_MIN_WORDS = 3
+# A line cut short or written out at length is its old self too: the shorter of the two says this share of its words from
+# the longer, and is no less than CUT_LEAST of its size.
+CUT_WORDS = 0.75
+CUT_LEAST = 0.2
 # A full rewrap must carry at least two distinct words: a single label or command is too weak.
 REFLOW_MIN_WORDS = 2
 # How far outside a range a run of paired lines may reach for a line that occurs once.
@@ -849,7 +853,7 @@ def _text_kept(old: Sequence[str], new: Sequence[str]) -> tuple[int, int] | None
         for j, line in enumerate(new)
         if (found := _words(line)) and (held_comment or not line.lstrip().startswith(COMMENT_STARTS))
     }
-    if len(said) < SIMILAR_MIN_WORDS or not words:
+    if not words:
         return None
     alike = {j: len(found & said) / len(found | said) for j, found in words.items()}
     best, *others = sorted(words, key=lambda j: (-alike[j], j))
@@ -859,7 +863,7 @@ def _text_kept(old: Sequence[str], new: Sequence[str]) -> tuple[int, int] | None
         if 2 * len(beyond & said) > len(beyond):
             taken.append(j)
             held |= words[j]
-    if len(held & said) / len(held | said) < SIMILAR_WORDS:
+    if not _alike(said, held):
         return None
     if any(alike[j] == alike[best] and j not in taken for j in others):
         return None
@@ -872,11 +876,21 @@ def _words(line: str) -> set[str]:
 
 
 def _similar(old: str, new: str) -> bool:
-    """Whether new keeps mostly old's words: at least SIMILAR_WORDS of the words either holds are in both, for an old
-    line of SIMILAR_MIN_WORDS words or more. By words, not characters: two image paths that differ in a name and a
-    number are alike character by character, and a figure replaced in place would be followed."""
-    a, b = _words(old), _words(new)
-    return len(a) >= SIMILAR_MIN_WORDS and len(a & b) / len(a | b) >= SIMILAR_WORDS
+    """Whether new keeps mostly old's words (_alike). By words, not characters: two image paths that differ in a name
+    and a number are alike character by character, and a figure replaced in place would be followed."""
+    return _alike(_words(old), _words(new))
+
+
+def _alike(old: Set[str], new: Set[str]) -> bool:
+    """Whether the words new are the words old reworded, for an old line of SIMILAR_MIN_WORDS words or more: at least
+    SIMILAR_WORDS of the words either holds are in both; or, when one of the two is much shorter, CUT_WORDS of the
+    shorter one's words are in the longer and it is at least CUT_LEAST of its size - a paragraph asked to be shorter
+    says a third of what it said, in its own words, while another paragraph of the document has words of its own."""
+    if len(old) < SIMILAR_MIN_WORDS:
+        return False
+    both, (short, long) = len(old & new), sorted((len(old), len(new)))
+    cut = short >= SIMILAR_MIN_WORDS and short >= CUT_LEAST * long and both >= CUT_WORDS * short
+    return cut or both >= SIMILAR_WORDS * len(old | new)
 
 
 def _runs_anchored(diff: LineDiff, first: int, last: int) -> bool:
