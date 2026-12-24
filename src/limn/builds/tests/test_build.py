@@ -64,6 +64,7 @@ from limn.web.errors import HTTPError
 
 from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req
 from helpers_figure import BUILD1, b2_map, figure_doc, write_build
+from helpers_folder_names import another_name
 
 BUILD_PY = Path(build.__file__)
 RUN_PY = Path(build_run.__file__)
@@ -1239,6 +1240,20 @@ class FigureBuildFacts(unittest.TestCase):
             "a" * 5000,
         ):
             self.assertIsNone(build.figure_pdf(self.doc, self.map_naming(pdf)), repr(pdf[:40]))
+
+    def test_a_pdf_in_the_state_folder_is_none_a_map_may_name(self):
+        """With --state-dir inside the figure folder, the map names no file of it: not by its name, not through a link,
+        and not by another name the disk opens it by. A PDF beside it is the document's still."""
+        state = self.figs / "limn-state"
+        state.mkdir()
+        (state / "figures.pdf").write_bytes(MINI_PDF)
+        (self.figs / "src" / "in-link").symlink_to(state)
+        self.doc.paths = RunPaths(self.doc.paths.src, self.doc.paths.main, state)
+        for pdf in ("../limn-state/figures.pdf", "../src/in-link/figures.pdf", "../limn-state/docs/gone.pdf"):
+            self.assertIsNone(build.figure_pdf(self.doc, self.map_naming(pdf)), pdf)
+        with another_name(state, "LIMN-STATE") as other:
+            self.assertIsNone(build.figure_pdf(self.doc, self.map_naming("../%s/figures.pdf" % other.name)))
+        self.assertEqual(build.figure_pdf(self.doc, self.map_naming("figures.pdf")), self.figs / "out" / "figures.pdf")
 
     def test_the_pdf_whose_history_is_read_is_refused_for_the_same_dot_names(self):
         """The path asked of Git is judged by its spelling alone, and by the dot rule of the tree: also .cache behind a

@@ -11,8 +11,10 @@ Run: uv run pytest -q src/limn/revisions/tests/test_markdown_revisions.py
 """
 
 import shutil
+from unittest import mock
 
 from limn.platform.git import run_git
+from limn.revisions import core as revisions
 from limn.runtime.documents import Doc
 
 from helpers import ps
@@ -92,6 +94,64 @@ class MarkdownHistory(AccessBase):
             self.md.write_text("line %x\n" % ord(mark), encoding="utf-8")
             self.commit("before%safter" % mark, ".")
         self.assertEqual(self.subjects("nt")[:3], ["before\x85after", "before\u2029after", "before\u2028after"])
+
+    def test_the_rows_are_the_commits_git_lists_whatever_their_texts_hold(self):
+        """A row is one commit: a carriage return in a subject or an author's name neither ends nor starts one. The ids
+        of the answer are those git lists for the file, and each text is as written."""
+        self.git("config", "user.name", "Alice\rKim")
+        self.md.write_text("carriage return\n", encoding="utf-8")
+        self.commit("before\rafter\r\x1fmore", ".")
+        code, body = self.call("GET", "/api/revisions?doc=nt")
+        self.assertEqual(code, 200, body)
+        self.assertEqual([r["id"] for r in body["revisions"]], self.git("rev-list", "HEAD", "--", "plan.md").split())
+        newest = body["revisions"][0]
+        self.assertEqual((newest["subject"], newest["author"]), ("before\rafter\r\x1fmore", "Alice\rKim"))
+
+    def test_a_commit_whose_texts_are_not_utf_8_is_listed(self):
+        """A commit in an old encoding git cannot turn into UTF-8 does not close the history: its bytes that are not
+        UTF-8 are replaced, and the rows around it are as they were."""
+        self.git("config", "i18n.commitEncoding", "unknown-8bit")  # git keeps the bytes it is given under such a name
+        self.md.write_text("old encoding\n", encoding="utf-8")
+        self.commit("r\udce9sum\udce9", ".")
+        self.assertEqual(self.subjects("nt"), ["r\ufffdsum\ufffd", "mixed edit", "markdown edit", "initial"])
+
+    def test_the_rows_do_not_depend_on_what_the_repository_makes_git_log_print(self):
+        """A repository set to print signatures or another encoding lists the same rows."""
+        expected = self.subjects("nt")
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "i18n.logOutputEncoding", "UTF-16")
+        self.md.write_text("another\n", encoding="utf-8")
+        self.commit("검토", ".")
+        self.assertEqual(self.subjects("nt"), ["검토", *expected])
+
+    def test_a_message_past_every_bound_takes_no_row_away(self):
+        """One commit whose first paragraph is longer than all that is read of the history: it is a row like any other,
+        its subject cut to 180 characters, and the rows around it are as they were."""
+        expected = self.subjects("nt")
+        self.md.write_text("long\n", encoding="utf-8")
+        self.git("add", ".")
+        message = self.src.parent / "message"
+        message.write_text("가" * 300 + "x" * 5000 + "\n", encoding="utf-8")
+        self.git("commit", "--quiet", "-F", str(message))
+        self.md.write_text("after\n", encoding="utf-8")
+        self.commit("after", ".")
+        with mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+            self.assertEqual(self.subjects("nt"), ["after", "가" * 180, *expected])
+
+    def test_a_message_git_does_not_cut_costs_the_texts_and_no_row(self):
+        """git measures a text by its width: one without any, or with bytes that are not UTF-8, comes out whole. When
+        such a message passes all that is read of the history, every commit still has its row and its time, and the
+        texts are left out."""
+        for message in ("\u200b" * 4000, "\udce9" * 12000):
+            self.git("config", "i18n.commitEncoding", "unknown-8bit")  # git keeps the bytes it is given
+            self.md.write_text("%d\n" % len(message), encoding="utf-8")
+            self.commit(message, ".")
+            with self.subTest(length=len(message)), mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+                code, body = self.call("GET", "/api/revisions?doc=nt")
+                self.assertEqual(code, 200, body)
+                listed = self.git("log", "--format=%H %cI", "--", "plan.md").splitlines()
+                self.assertEqual(["%(id)s %(time)s" % row for row in body["revisions"]], listed)
+                self.assertEqual({(row["subject"], row["author"]) for row in body["revisions"]}, {("", "")})
 
     def test_the_source_diff_of_a_markdown_commit_and_no_other_documents_commit(self):
         """The Markdown commit's diff names plan.md and its new lines and nothing of main.tex; each document's commit is

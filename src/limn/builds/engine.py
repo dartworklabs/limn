@@ -45,7 +45,7 @@ from limn.builds.artifacts import (
     PagesNotRendered,
 )
 from limn.platform import synctex
-from limn.platform.files import atomic_write, in_folder
+from limn.platform.files import atomic_write, in_folder, state_in_source
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
 from limn.platform.process import end_group
@@ -210,14 +210,14 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     an OS error. The caller must not compile dest after that.
     """
     rs = shutil.which("rsync")
-    held = build.state_in_source(src, state)
+    held = state_in_source(src, state)
     try:
         if rs:
             excl = []
             for d in BUILD_EXCLUDE_DIRS:
                 excl += ["--exclude", d + "/"]
-            if held is not None:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
-                excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in held) + "/"]
+            for parts in held:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
+                excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in parts) + "/"]
             for rel in keep:  # anchored too: an excluded file is neither sent nor deleted
                 excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in rel.split("/"))]
             r = subprocess.run(

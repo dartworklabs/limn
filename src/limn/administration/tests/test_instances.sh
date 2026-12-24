@@ -701,6 +701,20 @@ printf 'STATE_DIR=%s\n' "$ms/limn-state" >> "$env_fb"
 bout=$("$PV" doc build docs-fb fig limn-state/build.sh 2>&1)
 brc=$?
 chk "doc build refuses a file inside the state dir" "[[ $brc -ne 0 ]] && grep -q 'inside the state dir' <<< \"\$bout\""
+# The state dir is told by the folder itself: a link to it stands for another letter case, which only some disks open.
+ln -s limn-state "$ms/state-too"
+for bstate in "$ms/state-too" "$ms/LIMN-State" "$ms"; do
+    [[ -d "$bstate" ]] || continue
+    sed -i.bak "s|^STATE_DIR=.*|STATE_DIR=$bstate|" "$env_fb" && rm -f "${env_fb:?}.bak"
+    bout=$("$PV" doc build docs-fb fig limn-state/build.sh 2>&1)
+    brc=$?
+    chk "doc build refuses a file inside the state dir named ${bstate##*/}" \
+        "[[ $brc -ne 0 ]] && grep -q 'inside the state dir' <<< \"\$bout\""
+done
+sed -i.bak "s|^STATE_DIR=.*|STATE_DIR=$(dirname "$ms")|" "$env_fb" && rm -f "${env_fb:?}.bak"
+chk "a state dir above the manuscript takes no file from it, as at the server" \
+    "'$PV' doc build docs-fb fig figs/tools/inside > /dev/null 2>&1"
+rm -f "${ms:?}/state-too"
 sed -i.bak '/^STATE_DIR=/d' "$env_fb" && rm -f "${env_fb:?}.bak"
 "$PV" doc add docs-fb --doc 'sub=제출본 PDF:submission/submission_ready/manuscript.pdf' > /dev/null 2>&1
 chk "another doc command rewriting the config keeps DOC_BUILDS" "grep -qx 'DOC_BUILDS=fig=figs/tools/inside' '$env_fb'"

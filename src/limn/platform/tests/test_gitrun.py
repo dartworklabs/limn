@@ -30,6 +30,7 @@ from limn.platform.effects import reading
 from limn.platform.git import KEPT_GIT_VARS, git_command, git_env
 from limn.revisions import core as revisions
 from limn.runtime import startup
+from limn.runtime.documents import RunPaths
 from limn.sync import run as gitsync
 from limn.sync.rules import UpToDate
 
@@ -505,6 +506,7 @@ class CallSites(unittest.TestCase):
             registered_main=repo / "main.tex",
             registered_src=repo,
             registered_manuscript=repo,
+            paths=RunPaths(repo, repo / "main.tex", repo.with_name("state")),
         )
 
         done = self.assert_hygienic("run_git", lambda: gitrun.run_git(["rev-parse", "--show-toplevel"], repo, 10))

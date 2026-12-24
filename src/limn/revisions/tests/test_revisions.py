@@ -266,7 +266,9 @@ class ManuscriptRevisions(Base):
         self.assertEqual([process.poll() for process in processes], [-signal.SIGKILL])
 
     def test_timed_out_diff_stops_the_git_process_group(self):
-        """A silent streamed Git process that exceeds its deadline is stopped as a group and reported unavailable."""
+        """A silent streamed Git process that exceeds its deadline is stopped as a group and reported unavailable. The
+        history window is read before, so the short deadline is the diff's alone."""
+        ps.APP.revision_requests.history(ps.APP.docs[0])
 
         def silent_git(_args, _cwd):
             """Start a silent command in a fresh session to exercise the stream deadline."""
