@@ -1,7 +1,7 @@
 """Find the document a folder or file stands for, and the files it reads outside its own folder."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +20,7 @@ from limn.administration.doctor_values import (
     SectionWithoutMain,
     SeveralDocuments,
     SourceText,
+    TooManyFolders,
     Typst,
     ViewOnlyPdf,
 )
@@ -51,10 +52,18 @@ def kind_of(file: Path) -> Kind | None:
     return BrowserText() if suffix == ".md" or suffix in TEXT_SUFFIXES else None
 
 
-def folders_below(top: Path) -> Iterator[Path]:
-    """The folders up to DEPTH levels below `top`, nearest first, without links, dot-named ones and PASSED_OVER."""
+@dataclass(frozen=True)
+class Below:
+    """The folders below one, nearest first. cut_short: there are more than FOLDERS_MAX, and the rest is not listed."""
+
+    folders: tuple[Path, ...]
+    cut_short: bool
+
+
+def folders_below(top: Path) -> Below:
+    """The folders up to DEPTH levels below `top`, without links, dot-named ones and PASSED_OVER."""
+    found: list[Path] = []
     level = [top]
-    seen = 0
     for _ in range(DEPTH):
         below: list[Path] = []
         for folder in level:
@@ -68,13 +77,12 @@ def folders_below(top: Path) -> Iterator[Path]:
                 )
             except OSError:
                 continue
-            for name in names:
-                seen += 1
-                if seen > FOLDERS_MAX:
-                    return
-                below.append(folder / name)
-        yield from below
+            below.extend(folder / name for name in names)
+            if len(found) + len(below) > FOLDERS_MAX:
+                return Below((*found, *below)[:FOLDERS_MAX], cut_short=True)
+        found.extend(below)
         level = below
+    return Below(tuple(found), cut_short=False)
 
 
 def mains_in(folder: Path) -> list[Candidate]:
@@ -91,11 +99,19 @@ def files_named(folder: Path, *endings: str) -> list[Path]:
     return sorted(file for file in found if not file.name.startswith("."))
 
 
+def single_files(files: Iterable[Path]) -> list[Candidate]:
+    """Files that need no main, each once. A link stands for the file it leads to, in that file's own folder: a server
+    opens no document that lies outside its manuscript folder."""
+    found = (Candidate(real, kind) for file in files if (kind := kind_of(real := file.resolve())) is not None)
+    return list(dict.fromkeys(found))
+
+
 def in_folder(folder: Path) -> Found:
     """What a folder stands for: its own main, else the mains below it, else the files that need no main."""
     if own := mains_in(folder):
         return choose(own)
-    below = list(folders_below(folder))
+    searched = folders_below(folder)
+    below = searched.folders
     # A Typst file below may as well be a template, so there only one named main.typ counts.
     mains = [
         main for sub in below for main in mains_in(sub) if main.kind == Latex() or main.file.name.lower() == "main.typ"
@@ -104,8 +120,10 @@ def in_folder(folder: Path) -> Found:
         return choose(mains)
     for endings in ((MAP_SUFFIX,), (".pdf",), (".md",)):
         files = files_named(folder, *endings) or [file for sub in below for file in files_named(sub, *endings)]
-        if candidates := [Candidate(file, kind) for file in files if (kind := kind_of(file)) is not None]:
+        if candidates := single_files(files):
             return choose(candidates)
+    if searched.cut_short:
+        return TooManyFolders(folder)
     return NoDocument(folder, tuple(files_named(folder, *sorted(EXPORTABLE))))
 
 

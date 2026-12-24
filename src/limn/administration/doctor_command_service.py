@@ -2,65 +2,89 @@
 
 import argparse
 import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
 from limn.administration.doctor_rules import next_step
-from limn.administration.doctor_scan_service import locate
+from limn.administration.doctor_scan_service import DEPTH, FOLDERS_MAX, locate
 from limn.administration.doctor_service import (
     OwnListener,
     installed_programs,
-    kept_pins,
-    machine,
     place_of,
+    publishing,
     serving,
+    skill_folders,
+    surroundings,
     tools_here,
+)
+from limn.administration.doctor_state_service import (
+    access_kept,
+    add_refuses,
+    manuscript_name,
+    state_for,
     unused_name,
 )
 from limn.administration.doctor_values import (
     AlreadyOpen,
+    BehindProxy,
     BrowserText,
     Candidate,
     CanForward,
     CannotPublish,
     CanPublish,
     ClaimedElsewhere,
+    ClaimsUnreadable,
+    CommandLine,
     ContainerToMake,
     DockerTex,
     FigureMap,
     Found,
-    GiveWiderFolder,
     InstallFirst,
+    InstanceName,
+    KeptAccess,
     Kind,
     Latex,
-    Machine,
+    Login,
     MainBelow,
     MainFile,
+    MainInHome,
+    MoveFirst,
+    NameRefused,
     NoDocument,
     NotADocument,
+    OffTailnet,
     OneDocument,
+    OnlyHere,
+    OnTailnet,
+    Openable,
     OpenElsewhere,
     OpenIt,
+    Option,
     Place,
     Publishing,
+    Reach,
     ReadsTooFarUp,
+    RepairClaims,
     RunningByHand,
     RunningInstance,
     SectionWithoutMain,
     Serving,
     SeveralDocuments,
     SingleDoc,
+    StateFolder,
     StoppedInstance,
+    ToMove,
     Tool,
     Tools,
     ToolsInContainer,
     ToolsMissing,
     ToolsReady,
+    TooManyFolders,
     TurnOn,
     Typst,
     ViewOnlyPdf,
 )
-from limn.administration.document_claims_service import DocumentsOf, repository_root
+from limn.administration.document_claims_service import DocumentsOf
 from limn.administration.instance_config_store import CliError, config_dir
 from limn.runtime.documents import DOC_NAME_MAX
 
@@ -131,7 +155,7 @@ def document_lines(found: OneDocument, where: Place) -> list[str]:
         case MainBelow(root):
             lines.append("It reads files above its folder, so the manuscript folder is %s." % root)
             lines.append("Limn copies that folder for each build.")
-        case MainFile() | SingleDoc() | ReadsTooFarUp():
+        case MainFile() | SingleDoc() | ReadsTooFarUp() | MainInHome() | NameRefused():
             pass
     if found.others:
         lines.append("Also there: %s" % ", ".join(str(other.file) for other in found.others[:LISTED]))
@@ -157,36 +181,45 @@ def tools_lines(tools: Tools) -> list[str]:
             return ["missing: %s" % ", ".join(missing)]
 
 
+def reach_line(reach: Reach) -> str:
+    """Whether other devices get to a running server, and with which address."""
+    match reach:
+        case OnTailnet(address) | BehindProxy(str(address)):
+            return address
+        case OffTailnet(address):
+            return "not now: tailscale does not lead to %s" % address
+        case BehindProxy():
+            return "through the proxy in front of it, whose address this account does not know"
+        case OnlyHere():
+            return "no"
+
+
 def serving_lines(servers: Sequence[Serving]) -> list[str]:
     """Where the document is open or set up."""
     lines: list[str] = []
     for server in servers:
         match server:
-            case RunningInstance(name, local, shared, expected):
+            case RunningInstance(name, local, reach):
                 lines.append("yes, by the instance `%s`" % name)
                 lines.append("  on this computer   %s" % local)
-                if shared is not None:
-                    lines.append("  on other devices   %s" % shared)
-                elif expected is not None:
-                    lines.append(
-                        "  on other devices   not now: tailscale does not lead to it. `limn start %s` sets" % name
-                    )
-                    lines.append("                     %s again" % expected)
-                else:
-                    lines.append("  on other devices   no")
-            case RunningByHand(local):
-                lines.append("yes, by a `limn serve` started by hand, on this computer only: %s" % local)
+                lines.append("  on other devices   %s" % reach_line(reach))
+            case RunningByHand(local, reach):
+                lines.append("yes, by a `limn serve` started by hand")
+                lines.append("  on this computer   %s" % local)
+                lines.append("  on other devices   %s" % reach_line(reach))
             case StoppedInstance(name):
                 lines.append("no; the instance `%s` is set up for it and does not run" % name)
             case ClaimedElsewhere(address):
                 lines.append("%s serves it, as .limn/claims.json in its repository says" % address)
+            case ClaimsUnreadable(file):
+                lines.append("not on this machine; whether elsewhere is unknown, as %s cannot be used" % file)
     return lines or ["no"]
 
 
-def agent_lines(about: Machine, servers: Sequence[Serving]) -> list[str]:
+def agent_lines(servers: Sequence[Serving]) -> list[str]:
     """What an agent on this machine needs to process pins."""
-    if about.skills:
-        lines = ["the limn skill is installed: %s" % ", ".join(map(str, about.skills))]
+    if skills := skill_folders():
+        lines = ["the limn skill is installed: %s" % ", ".join(map(str, skills))]
     else:
         lines = [
             "the limn skill is not installed for this account:",
@@ -203,7 +236,7 @@ def agent_lines(about: Machine, servers: Sequence[Serving]) -> list[str]:
                     if running.token_saved
                     else "to process its pins, agents here need its token file: limn token create %s --save" % name
                 )
-            case RunningByHand() | StoppedInstance() | ClaimedElsewhere():
+            case RunningByHand() | StoppedInstance() | ClaimedElsewhere() | ClaimsUnreadable():
                 pass
     return lines
 
@@ -211,87 +244,146 @@ def agent_lines(about: Machine, servers: Sequence[Serving]) -> list[str]:
 # ── what to do next ──
 
 
-def arguments(place: MainFile | MainBelow | SingleDoc) -> tuple[Path, str]:
-    """The manuscript folder, and the options that name the document, quoted for a shell."""
+def command_line(document: Candidate, place: Openable, in_use: Collection[Path]) -> CommandLine:
+    """How a new server is told of the document."""
     match place:
         case MainFile(file):
-            folder, option = file.parent, ["--main", file.name]
+            folder, options = file.parent, ("--main", file.name)
         case MainBelow(root, file):
-            folder, option = root, ["--doc", "main=Manuscript:.::%s" % file.relative_to(root).as_posix()]
+            folder, options = root, ("--doc", "main=Manuscript:.::%s" % file.relative_to(root).as_posix())
         case SingleDoc(file):
             title = " ".join(file.name.replace(":", " ").replace(";", " ").split())[:DOC_NAME_MAX]
-            folder, option = file.parent, ["--doc", "main=%s:%s" % (title, file.name)]
-    return folder, shlex.join(["--manuscript", str(folder), *option])
+            folder, options = file.parent, ("--doc", "main=%s:%s" % (title, file.name))
+    return CommandLine(folder, tuple(Option(word) for word in options), state_for(document, folder, in_use))
 
 
-def add_lines(place: MainFile | MainBelow | SingleDoc, login: str | None, state: Path | None) -> list[str]:
-    """The command that keeps the document open for this person's other devices, and what it does."""
-    folder, options = arguments(place)
-    name = unused_name((repository_root(folder) or folder).name)
-    limits = "--no-build --members-only" + (" --allow %s" % login if login else "")
-    kept = " --state-dir %s" % shlex.quote(str(state)) if state is not None else ""
-    lines = ["  limn add %s %s --extra %s%s" % (name, options, shlex.quote(limits), kept)]
-    if login:
-        lines.append("  The command is complete: %s is the login this computer has on its tailnet, and" % login)
-        lines.append("  only a device signed in to Tailscale with it opens the address.")
-        lines.append("  To let another person in: limn member add %s <login>" % name)
+def serve_words(line: CommandLine, *more: str) -> str:
+    """A `limn serve` command. It names the folder for the pins only where the server would take another."""
+    state = ("--state-dir", str(line.state.folder)) if line.state.folder != line.state.default else ()
+    return shlex.join(["limn", "serve", "--manuscript", str(line.manuscript), *line.options, *state, *more])
+
+
+def apart_lines(state: StateFolder) -> list[str]:
+    """Why a command keeps its pins in a folder that nobody asked for."""
+    if state.folder == state.default or state.holds_pins:
+        return []
+    return ["  Its pins go to a folder of their own: the usual one, %s, belongs to another document." % state.default]
+
+
+def who_lines(line: CommandLine, login: Login | None, name: InstanceName) -> list[str]:
+    """Whom an instance made with `limn add` lets in, and how to let in others."""
+    kept = access_kept(line.state.folder) if line.state.holds_pins else KeptAccess((), listed_only=False)
+    let_in = "limn member add %s" % name
+    if kept.listed_only:
+        lines = [
+            "  The member list kept with its pins decides who opens it: %s." % (", ".join(kept.members) or "nobody")
+        ]
+        if login and login not in kept.members:
+            lines.append("  %s is not on it. After the command: %s %s --role owner" % (login, let_in, login))
+        return [*lines, "  To let another person in: %s <login>" % let_in]
+    if not login:
+        lines = ["  Nobody can open it before you let them in: %s <login> --role owner" % let_in]
     else:
-        lines.append("  Nobody can open it before you let them in: limn member add %s <login> --role owner" % name)
-    lines.append("  It prints the address, keeps running and starts again by itself. Stop it with: limn stop %s" % name)
-    match place:
-        case MainFile() | MainBelow():
-            lines.append(
-                "  Limn makes the PDF at the first start, and the viewer's rebuild button makes a new one after an edit."
-            )
-        case SingleDoc():
-            pass
-    if state is not None:
+        lines = [
+            "  The command is complete: %s is the login this computer has on its tailnet, and" % login,
+            "  a device signed in to Tailscale with it opens the address. If the person who will read signs in",
+            "  with another login, put that one in its place.",
+            "  To let another person in: %s <login>" % let_in,
+        ]
+    if others := [member for member in kept.members if member != login]:
+        lines.append("  People recorded with its pins can open it too: %s" % ", ".join(others))
+        lines.append("  To keep one of them out: limn member remove %s <login>" % name)
+    return lines
+
+
+def add_lines(line: CommandLine, login: Login | None, built: bool) -> list[str]:
+    """The command that keeps the document open for this person's other devices, and what it does. built: the document
+    is made into a PDF first."""
+    known = login if login and add_refuses([login]) is None else None
+    words = ["--manuscript", str(line.manuscript), *line.options]
+    if line.state.holds_pins or line.state.folder != line.state.default:
+        words += ["--state-dir", str(line.state.folder)]
+    refused = add_refuses(words)
+    if refused is not None:
+        return ["On a phone or another computer: not yet, because %s. Rename it, then ask again." % refused]
+    name = unused_name(manuscript_name(line.manuscript))
+    limits = "--no-build --members-only" + (" --allow %s" % known if known else "")
+    lines = [
+        "On your phone and your other computers too:",
+        "  %s" % shlex.join(["limn", "add", name, *words, "--extra", limits]),
+        *who_lines(line, known, name),
+        "  It prints the address, keeps running and starts again by itself. Stop it with: limn stop %s" % name,
+    ]
+    if built:
+        lines.append(
+            "  Limn makes the PDF at the first start, and the viewer's rebuild button makes a new one after an edit."
+        )
+    if line.state.holds_pins:
         lines.append("  The pins left so far stay with it.")
     return lines
 
 
-def elsewhere_lines(place: MainFile | MainBelow | SingleDoc, reach: Publishing, state: Path | None) -> list[str]:
+def forward_lines(line: CommandLine, reach: CanForward) -> list[str]:
+    """The two commands that show the document to this person's other devices where no service keeps a server."""
+    kept = access_kept(line.state.folder) if line.state.holds_pins else KeptAccess((), listed_only=False)
+    lines = [
+        "On your phone and your other computers too, for as long as both run:",
+        "  %s" % serve_words(line, "--port", str(reach.local), "--allow", reach.login),
+        "  tailscale serve --bg --https=%d http://127.0.0.1:%d" % (reach.outside, reach.local),
+        "  Run the second one only after the first has printed its `address`.",
+        "  The address is https://%s:%d/. End it with: tailscale serve --https=%d off"
+        % (reach.host, reach.outside, reach.outside),
+    ]
+    if kept.listed_only:
+        lines.append(
+            "  The member list kept with its pins decides who opens it: %s." % (", ".join(kept.members) or "nobody")
+        )
+    else:
+        lines.append("  A device signed in to Tailscale as %s opens it, and no other." % reach.login)
+    return lines
+
+
+def elsewhere_lines(line: CommandLine, reach: Publishing, built: bool) -> list[str]:
     """How to open the document on a phone or another computer."""
     match reach:
         case CannotPublish(why):
             return ["On a phone or another computer: not yet, because %s." % why]
         case CanPublish(_, login):
-            return ["On your phone and your other computers too:", *add_lines(place, login, state)]
-        case CanForward(host, login):
-            allow = " --allow %s" % login if login else ""
-            return [
-                "On your phone and your other computers too, for as long as both run:",
-                "  limn serve %s --port 18300%s" % (arguments(place)[1], allow),
-                "  tailscale serve --bg --https=18200 http://127.0.0.1:18300",
-                "  The address is https://%s:18200/. End it with: tailscale serve --https=18200 off" % host,
-            ]
+            return add_lines(line, login, built)
+        case CanForward():
+            return forward_lines(line, reach)
 
 
-def open_lines(place: MainFile | MainBelow | SingleDoc, tools: Tools, reach: Publishing) -> list[str]:
+def open_lines(line: CommandLine, tools: Tools, reach: Publishing, built: bool) -> list[str]:
     """The commands that open the document."""
-    folder, options = arguments(place)
     lines = [
         "On this computer only:",
-        "  limn serve %s --auth local" % options,
-        "  Open the address of the line it prints as `address`. It runs until Ctrl+C or the end of its process, and the",
-        "  same command brings its pins back.",
+        "  %s" % serve_words(line, "--auth", "local"),
+        "  Open the address of the line it prints as `address`. It runs until Ctrl+C or the end of its process",
+        "  (`limn stop` is for instances and does not end it), and the same command brings its pins back.",
+        *apart_lines(line.state),
     ]
     match reach, tools:
         case CanPublish(), ContainerToMake():
             lines.append("Run that once first in any case: it makes the TeX image, which the next command does not.")
         case _, (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing()):
             pass
-    return [*lines, *elsewhere_lines(place, reach, kept_pins(folder))]
+    return [*lines, *elsewhere_lines(line, reach, built)]
 
 
-def running_lines(servers: Sequence[RunningInstance | RunningByHand], place: Place, reach: Publishing) -> list[str]:
+def running_lines(servers: Sequence[RunningInstance | RunningByHand], reach: Publishing, built: bool) -> list[str]:
     """What to do with a document that is open."""
     lines = ["Open the address above. Do not start another server for this document: its pins are in this one."]
-    match servers[0], place:
-        case RunningByHand(_, state), (MainFile() | MainBelow() | SingleDoc()):
+    match servers[0]:
+        case RunningInstance(name, _, OffTailnet(address)):
+            lines.append("To open it on other devices: `limn start %s` leads %s to it again." % (name, address))
+        case RunningByHand(_, OnlyHere(), CommandLine() as again):
             lines.append("To open it on other devices, stop that server first. Then:")
-            lines.extend(elsewhere_lines(place, reach, state))
-        case (RunningInstance(), _) | (RunningByHand(), ReadsTooFarUp()):
+            lines.extend(elsewhere_lines(again, reach, built))
+        case RunningByHand(_, OnlyHere(), None):
+            lines.append("To open it on other devices, stop that server, and give the options it was started with to")
+            lines.append("`limn add`, with its state folder after --state-dir (`limn add --help`).")
+        case RunningInstance() | RunningByHand():
             pass
     return lines
 
@@ -300,8 +392,10 @@ def install_lines(missing: Sequence[Tool]) -> list[str]:
     """How a person installs what is missing. The commands need an administrator, so nobody else runs them."""
     lines = ["Install what is missing, then run this command again:"]
     if "latexmk" in missing or "synctex" in missing:
+        # The container stands in only for a TeX that is not there at all (doctor_rules.tools_for).
+        docker = "start Docker, and Limn runs TeX in a container; or " if "latexmk" in missing else ""
         lines += [
-            "  TeX             start Docker, and Limn runs TeX in a container; or install TeX:",
+            "  TeX             %sinstall TeX:" % docker,
             "    Debian, Ubuntu  sudo apt install latexmk texlive-latex-extra poppler-utils",
             "    macOS           brew install --cask mactex-no-gui && brew install poppler",
         ]
@@ -316,11 +410,37 @@ def install_lines(missing: Sequence[Tool]) -> list[str]:
     return lines
 
 
-def next_lines(servers: Sequence[Serving], tools: Tools, place: Place, about: Machine) -> tuple[int, list[str]]:
+def move_lines(place: ToMove) -> list[str]:
+    """What a person moves or renames before Limn takes the document."""
+    match place:
+        case ReadsTooFarUp(file, root):
+            return [
+                "%s reads files of %s." % (file.name, root),
+                "Limn does not take in a folder that wide. Move those files into the manuscript's folder or repository.",
+            ]
+        case MainInHome(file):
+            return [
+                "%s lies in the home folder itself, and Limn copies the manuscript's folder for each build."
+                % file.name,
+                "Move it and the files it uses into a folder of their own, then run this command on that folder.",
+            ]
+        case NameRefused(file, why):
+            return ["Limn does not open %s: %s." % (file, why), "Rename it, then run this command again."]
+
+
+def next_lines(
+    document: Candidate,
+    servers: Sequence[Serving],
+    tools: Tools,
+    place: Place,
+    reach: Publishing,
+    in_use: Collection[Path],
+) -> tuple[int, list[str]]:
     """The exit status, and the one thing to do."""
+    built = document.kind in (Latex(), Typst())
     match next_step(servers, tools, place):
         case AlreadyOpen(at):
-            return 0, running_lines(at, place, about.publishing)
+            return 0, running_lines(at, reach, built)
         case TurnOn(StoppedInstance(name)):
             return 0, ["Turn it on; its pins are kept:", "  limn start %s" % name, "  limn url %s" % name]
         case OpenElsewhere(ClaimedElsewhere(address)):
@@ -328,15 +448,17 @@ def next_lines(servers: Sequence[Serving], tools: Tools, place: Place, about: Ma
                 "Open %s" % address,
                 "Do not start another server for this document. If the address does not answer, ask its owner.",
             ]
-        case GiveWiderFolder(ReadsTooFarUp(file, root)):
+        case RepairClaims(ClaimsUnreadable(file, why)):
             return 1, [
-                "%s reads files of %s." % (file.name, root),
-                "Limn does not take in a folder that wide. Move those files into the manuscript's folder or repository.",
+                "%s cannot be used: %s." % (file, why),
+                "It says which address keeps the pins of this document. Correct it first, then run this command again.",
             ]
+        case MoveFirst(where):
+            return 1, move_lines(where)
         case InstallFirst(missing):
             return 1, install_lines(missing)
         case OpenIt(where):
-            return 0, open_lines(where, tools, about.publishing)
+            return 0, open_lines(command_line(document, where, in_use), tools, reach, built)
 
 
 def choice_lines(candidates: Sequence[Candidate]) -> list[str]:
@@ -348,18 +470,24 @@ def choice_lines(candidates: Sequence[Candidate]) -> list[str]:
     return lines
 
 
-def nothing_lines(found: NoDocument | NotADocument | SectionWithoutMain) -> list[str]:
+def nothing_lines(found: NoDocument | NotADocument | SectionWithoutMain | TooManyFolders) -> list[str]:
     """Why there is nothing to open, and what a person can do."""
     pdf = "Save it as PDF and run `limn doctor` on the PDF: a pin then holds a page and a region, not source lines."
     match found:
         case NoDocument(folder, ()):
             return [
-                "%s holds no LaTeX, Typst, PDF or Markdown document." % folder,
+                "%s holds no LaTeX, Typst, PDF or Markdown document, nor do the folders up to %d levels below it."
+                % (folder, DEPTH),
                 "Name the folder or file of the manuscript. `limn list` shows the manuscripts that are set up already.",
             ]
         case NoDocument(folder, exportable):
             names = ", ".join(file.name for file in exportable[:LISTED])
             return ["%s holds only files that Limn does not open: %s" % (folder, names), pdf]
+        case TooManyFolders(folder):
+            return [
+                "%s holds too many folders: no document is in the first %d of them." % (folder, FOLDERS_MAX),
+                "Name the folder or file of the manuscript.",
+            ]
         case NotADocument(file):
             return ["Limn does not open %s." % file.name, pdf]
         case SectionWithoutMain(file):
@@ -376,18 +504,20 @@ def report(
     match found:
         case SeveralDocuments(candidates):
             return 1, section("Next", choice_lines(candidates))
-        case NoDocument() | NotADocument() | SectionWithoutMain():
+        case NoDocument() | NotADocument() | SectionWithoutMain() | TooManyFolders():
             return 1, section("Next", nothing_lines(found))
         case OneDocument(chosen):
             installed = installed_programs()
-            about, place, tools = machine(installed), place_of(chosen), tools_here(chosen, installed, ask_docker)
-            servers = serving(chosen.file, about.publishing, own_listener, documents_of)
-            status, steps = next_lines(servers, tools, place, about)
+            place, tools = place_of(chosen), tools_here(chosen, installed, ask_docker)
+            around = surroundings(installed, own_listener, documents_of)
+            reach = publishing(installed, around)
+            servers = serving(chosen.file, reach, around)
+            status, steps = next_lines(chosen, servers, tools, place, reach, around.states())
             return status, [
                 *section("Document", document_lines(found, place)),
                 *section("Tools", tools_lines(tools)),
                 *section("Open now", serving_lines(servers)),
-                *section("Agents", agent_lines(about, servers)),
+                *section("Agents", agent_lines(servers)),
                 "",
                 *section("Next", steps),
             ]
@@ -397,7 +527,9 @@ def cmd_doctor(
     argv: Sequence[str], own_listener: OwnListener, ask_docker: Callable[[], DockerTex], documents_of: DocumentsOf
 ) -> int:
     """`limn doctor` -> exit status (EXITS). CliError for a path that is not there."""
-    given = Path(parse_doctor(argv).path).expanduser()
+    given = Path(parse_doctor(argv).path)
+    if not given.exists() and given.parts[:1] == ("~",):  # a shell leaves a quoted `~` as it is
+        given = given.expanduser()
     if not given.exists():
         raise CliError("no such folder or file: %s" % given)
     status, lines = report(locate(given.resolve()), own_listener, ask_docker, documents_of)

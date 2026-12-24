@@ -109,10 +109,12 @@
 | 확인하는 것 | 방법 |
 | --- | --- |
 | 문서 | 폴더 맨 위에서 `\documentclass`가 있는 `.tex`, `.typ` 순으로 찾고, 없으면 하위 폴더에서 찾는다. 그래도 없으면 그림의 요소 지도, PDF, Markdown 순이다. 후보가 여럿이면 `main`이라는 이름이 하나뿐일 때만 그것을 고르고 나머지도 함께 보인다. 아니면 목록을 보이고 사람이 고르게 한다. 절 파일을 주면 그 파일을 읽는 메인을 위쪽 폴더에서 찾는다 |
-| 원고 폴더 | 메인의 폴더다. 원고가 `../`로 위 폴더의 파일을 읽으면 그 파일까지 담는 폴더로 넓힌다. 저장소 뿌리보다 위로는 넓히지 않고, 저장소가 아니면 홈 폴더로 넓히지 않는다. 빌드마다 그 폴더를 복사하기 때문이다 |
-| 이미 열려 있는지 | 이 계정의 인스턴스 설정, 손으로 띄운 이 계정의 서버(루프백 18300–18400), 저장소의 `.limn/claims.json`을 본다. 하나라도 있으면 새 서버를 권하지 않는다. 핀이 둘로 갈라지기 때문이다 |
+| 원고 폴더 | 메인의 폴더다. 원고가 `../`로 위 폴더의 파일을 읽으면 그 파일까지 담는 폴더로 넓힌다. 저장소 뿌리보다 위로는 넓히지 않는다. 홈 폴더와 그 위는 원고 폴더로 쓰지 않는다. 메인이 홈 폴더에 바로 있거나 홈 자체가 저장소여도 같다. 빌드마다 그 폴더를 복사하기 때문이다. 이때는 파일을 옮기라고 말한다 |
+| 이름 | 서버나 `limn add`가 받지 않는 이름(점이나 `-`로 시작, `::`, 설정 파일에 쓸 수 없는 따옴표·`$`·`;`)이면 명령을 내지 않고 바꾸라고 말한다 |
+| 이미 열려 있는지 | 이 계정의 인스턴스 설정, 손으로 띄운 이 계정의 서버(루프백 18300–18399), 저장소의 `.limn/claims.json`을 본다. 하나라도 있으면 새 서버를 권하지 않는다. 핀이 둘로 갈라지기 때문이다. `.limn/claims.json`을 읽을 수 없으면 누가 맡았는지 알 수 없으므로 그 파일부터 고치라고 말한다 |
 | 도구 | 그 문서 종류가 쓰는 것만 본다. TeX이 없고 Docker가 답하면 컨테이너로 여는 길을 알린다([build-sync.md](build-sync.md) §컨테이너의 TeX) |
-| 다른 기기 | `tailscale`이 연결됐는지, systemd 사용자 서비스가 있는지 본다 |
+| 핀 폴더 | `limn serve`는 상태 폴더의 이름을 원고 폴더에서 만든다. 그래서 한 폴더의 두 문서를 차례로 띄우면 서로의 핀이 보인다. 그 폴더에 다른 문서의 핀이 있거나 다른 서버가 그 폴더를 쓰면, 명령에 `--state-dir`로 따로 쓸 폴더를 넣고 그 까닭을 적는다 |
+| 다른 기기 | `tailscale`이 연결됐는지, 이 기기가 사람의 계정으로 들어와 있는지(태그로 등록한 기기는 들일 계정이 없다), systemd 사용자 서비스가 있는지 본다 |
 | 에이전트 | 이 계정에 스킬이 설치됐는지, 켜진 인스턴스의 토큰 파일이 있는지 본다 |
 
 | 종료 코드 | 뜻 |
@@ -121,12 +123,13 @@
 | 1 | 없는 것이 있거나 사람이 골라야 한다. 없는 경로를 준 때도 이것이다 |
 | 2 | 인자가 틀렸다 |
 
-- **폰으로 여는 명령은 자기 계정만 들어오게 한다.** `limn add`의 기본값은 테일넷에 있는 누구나 읽고 쓰는 것이다. 무엇을 여는지 생각하지 않고 붙여 넣는 명령이 그러면 안 되므로 `--members-only --allow <tailscale에 로그인한 계정>`을 붙이고, 다른 사람을 들이는 명령을 함께 보인다.
+- **폰으로 여는 명령은 자기 계정만 들어오게 한다.** `limn add`의 기본값은 테일넷에 있는 누구나 읽고 쓰는 것이다. 무엇을 여는지 생각하지 않고 붙여 넣는 명령이 그러면 안 되므로 `--members-only --allow <이 기기가 tailscale에 로그인한 계정>`을 붙이고, 다른 사람을 들이는 명령을 함께 보인다.
 - **이름은 이 계정이 쓴 적 없는 것으로 정한다.** `limn remove`는 상태 폴더를 남긴다. 같은 이름을 다시 쓰면 옛 핀과 멤버가 돌아온다.
-- **손으로 띄운 서버의 핀은 이어진다.** 같은 원고 폴더에서 `limn serve`로 남긴 핀이 있으면 `limn add` 명령에 그 상태 폴더를 `--state-dir`로 넣는다.
-- **systemd가 없는 기기(macOS)** 에서는 `limn add` 대신 `limn serve`와 `tailscale serve`를 짝지어 보인다.
+- **손으로 띄운 서버의 핀은 이어진다.** 그 문서의 핀이 이미 있으면 `limn add` 명령에 그 상태 폴더를 `--state-dir`로 넣는다. 서버가 자기 `--doc`으로 떠 있으면 같은 문서 키로 등록한다. 핀은 문서 키에 매이기 때문이다. 같은 `--doc`을 알아낼 수 없으면 명령을 지어내지 않고 처음 준 옵션을 쓰라고 말한다.
+- **상태 폴더를 옮기면 그 안의 멤버도 따라온다.** `people.json`에 적힌 사람은 새 인스턴스에도 들어온다. 그래서 누가 들어오는지와 내보내는 명령을 함께 보인다. 접근 관리를 켠 폴더면 그 멤버 목록이 정한다고 말한다.
+- **systemd가 없는 기기(macOS)** 에서는 `limn add` 대신 `limn serve`와 `tailscale serve`를 짝지어 보인다. 두 명령에는 지금 비어 있는 포트를 넣는다(로컬 18300–18399, 테일넷 18200–18299). 번호를 고정하면 그 포트에 먼저 떠 있던 다른 문서의 서버가 밖에 보일 수 있기 때문이다.
 
-판정은 [`administration/doctor_rules.py`](../../src/limn/administration/doctor_rules.py), 확인은 [`doctor_scan_service.py`](../../src/limn/administration/doctor_scan_service.py)(파일)와 [`doctor_service.py`](../../src/limn/administration/doctor_service.py)(기기와 서버), 글은 [`doctor_command_service.py`](../../src/limn/administration/doctor_command_service.py)에 있다. 명령이나 옵션의 형식을 바꾸면 이 글이 내는 명령도 함께 바꾼다. [`test_doctor_command.py`](../../src/limn/administration/tests/test_doctor_command.py)가 출력된 명령을 실제로 실행해 확인한다.
+판정은 [`administration/doctor_rules.py`](../../src/limn/administration/doctor_rules.py), 확인은 [`doctor_scan_service.py`](../../src/limn/administration/doctor_scan_service.py)(파일)와 [`doctor_service.py`](../../src/limn/administration/doctor_service.py)(기기와 서버)와 [`doctor_state_service.py`](../../src/limn/administration/doctor_state_service.py)(이름과 핀 폴더), 글은 [`doctor_command_service.py`](../../src/limn/administration/doctor_command_service.py)에 있다. 명령이나 옵션의 형식을 바꾸면 이 글이 내는 명령도 함께 바꾼다. [`test_doctor_command.py`](../../src/limn/administration/tests/test_doctor_command.py)가 출력된 명령을 실제로 실행해 확인한다.
 
 ## 새 원고 추가
 

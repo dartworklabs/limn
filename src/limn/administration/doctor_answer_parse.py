@@ -2,10 +2,11 @@
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeGuard
 
-from limn.administration.doctor_values import CannotPublish, Host, Login, Reason
+from limn.administration.doctor_values import CannotPublish, DocKey, Host, Login, Reason
 
 MANUSCRIPT_RE = re.compile(r"^원고: `(.+)`$", re.MULTILINE)
 
@@ -48,15 +49,29 @@ def tailnet_identity(status: str) -> tuple[Host, Login | None] | CannotPublish:
     return Host(name.rstrip(".")), Login(str(login)) if person else None
 
 
-def published_ports(serve_status: str) -> dict[int, str]:
-    """Tailnet port -> the local address it leads to, from `tailscale serve status --json`."""
-    ports: dict[int, str] = {}
-    for address, site in _object(_decoded(serve_status).get("Web")).items():
+@dataclass(frozen=True)
+class Forwards:
+    """What `tailscale serve` does on this machine: the local address each tailnet port leads to with its first path,
+    and every tailnet port that is in use for anything."""
+
+    leads: dict[int, str]
+    taken: frozenset[int]
+
+
+def forwards_in(serve_status: str) -> Forwards:
+    """The ports in `tailscale serve status --json`."""
+    answer = _decoded(serve_status)
+    leads: dict[int, str] = {}
+    taken = {int(port) for port in _object(answer.get("TCP")) if port.isascii() and port.isdigit()}
+    for address, site in _object(answer.get("Web")).items():
         port = address.rpartition(":")[2]
+        if not (port.isascii() and port.isdigit()):
+            continue
+        taken.add(int(port))
         proxy = _object(_object(_object(site).get("Handlers")).get("/")).get("Proxy")
-        if port.isascii() and port.isdigit() and isinstance(proxy, str):
-            ports[int(port)] = proxy
-    return ports
+        if isinstance(proxy, str):
+            leads[int(port)] = proxy
+    return Forwards(leads, frozenset(taken))
 
 
 def manuscript_of(pins_md: str) -> Path | None:
@@ -65,14 +80,40 @@ def manuscript_of(pins_md: str) -> Path | None:
     return Path(found[1]) if found else None
 
 
-def document_paths(docs: str) -> tuple[str, ...]:
-    """The documents a server's GET /api/docs lists, relative to its manuscript folder."""
+@dataclass(frozen=True)
+class ServedDocument:
+    """One document of a running server: its key, its name, its path below the manuscript folder and its kind, as the
+    server names it."""
+
+    key: str
+    name: str
+    path: str
+    kind: str
+
+
+def documents_in(docs: str) -> tuple[ServedDocument, ...]:
+    """The documents a server's GET /api/docs lists, in order."""
     listed = _decoded(docs).get("docs")
-    rows = listed if _is_list(listed) else []
-    return tuple(path for row in rows if isinstance(path := _object(row).get("path"), str))
+    found: list[ServedDocument] = []
+    for row in map(_object, listed if _is_list(listed) else []):
+        key, name, path, kind = (row.get(field) for field in ("key", "name", "path", "kind"))
+        if isinstance(key, str) and isinstance(name, str) and isinstance(path, str) and isinstance(kind, str):
+            found.append(ServedDocument(key, name, path, kind))
+    return tuple(found)
 
 
 def state_folder(meta: str) -> Path | None:
     """The folder a server keeps its pins in, from its GET /api/meta."""
     folder = _decoded(meta).get("state_dir")
     return Path(folder) if isinstance(folder, str) and folder.startswith("/") else None
+
+
+def pins_kept(pins_jsonl: str) -> tuple[tuple[DocKey, Path], ...]:
+    """The document key and the file of every pin in a pins.jsonl; a damaged line is left out. A pin older than
+    documents has no key and belongs to `main`."""
+    found: list[tuple[DocKey, Path]] = []
+    for row in map(_decoded, pins_jsonl.splitlines()):
+        key, file = row.get("doc", "main"), row.get("file")
+        if isinstance(key, str) and isinstance(file, str):
+            found.append((DocKey(key), Path(file)))
+    return tuple(found)

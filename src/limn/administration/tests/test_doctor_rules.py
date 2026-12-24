@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from limn.administration.doctor_rules import (
+    belongs,
     choose,
     latex_references,
     next_step,
@@ -19,19 +20,26 @@ from limn.administration.doctor_values import (
     BrowserText,
     Candidate,
     ClaimedElsewhere,
+    ClaimsUnreadable,
     ContainerToMake,
+    DocKey,
     FigureMap,
-    GiveWiderFolder,
     InstallFirst,
     InstanceName,
     Kind,
     Latex,
     MainBelow,
     MainFile,
+    MainInHome,
+    MoveFirst,
+    NameRefused,
     OneDocument,
+    OnlyHere,
     OpenElsewhere,
     OpenIt,
     ReadsTooFarUp,
+    Reason,
+    RepairClaims,
     RunningByHand,
     RunningInstance,
     Serving,
@@ -147,6 +155,64 @@ def test_no_folder_wider_than_the_repository_or_as_wide_as_home_is_taken_in(
     assert place(main, (read,), repository, HOME) == ReadsTooFarUp(main.file, _above(main.file, read))
 
 
+def test_a_home_that_is_a_repository_is_not_taken_in_either() -> None:
+    """Many people keep their settings in a repository at the home folder; its private files are not the manuscript's."""
+    main = latex("main.tex")
+    assert place(main, (HOME / "a.pdf",), HOME, HOME) == ReadsTooFarUp(main.file, HOME)
+
+
+@pytest.mark.parametrize("repository", [None, HOME])
+def test_a_main_in_the_home_folder_itself_has_to_move(repository: Path | None) -> None:
+    """Its folder would be copied for each build, and that is the whole home."""
+    main = Candidate(HOME / "main.tex", Latex())
+    assert place(main, (), repository, HOME) == MainInHome(main.file)
+    assert place(Candidate(HOME / "a.pdf", ViewOnlyPdf()), (), repository, HOME) == SingleDoc(HOME / "a.pdf")
+
+
+@pytest.mark.parametrize(
+    ("document", "reads"),
+    [
+        (Candidate(REPO / "-draft.tex", Latex()), ()),
+        (Candidate(REPO / "-draft.typ", Typst()), ()),
+        (Candidate(REPO / "a::b.md", BrowserText()), ()),
+        (Candidate(REPO / ".notes.md", BrowserText()), ()),
+        (Candidate(REPO / " a.pdf", ViewOnlyPdf()), ()),
+        (Candidate(REPO / ".old" / "main.tex", Latex()), (REPO / "a.pdf",)),
+    ],
+)
+def test_a_name_that_no_server_takes_is_said_so(document: Candidate, reads: tuple[Path, ...]) -> None:
+    """A command that fails as printed is worse than the reason."""
+    match place(document, reads, REPO, HOME):
+        case NameRefused(file):
+            assert file == document.file
+        case other:
+            pytest.fail(repr(other))
+
+
+def test_a_name_with_a_leading_dash_is_fine_where_nothing_is_built() -> None:
+    """--doc carries the name behind a key."""
+    assert place(Candidate(REPO / "-a.md", BrowserText()), (), REPO, HOME) == SingleDoc(REPO / "-a.md")
+
+
+@pytest.mark.parametrize(
+    ("document", "key", "file", "another", "expected"),
+    [
+        (Candidate(REPO / "a.md", BrowserText()), "main", "a.md", True, True),
+        (Candidate(REPO / "a.md", BrowserText()), "main", "b.md", True, False),
+        (Candidate(REPO / "a.md", BrowserText()), "ms", "a.md", True, False),
+        (Candidate(REPO / "a.pdf", ViewOnlyPdf()), "main", "b.txt", False, False),
+        (latex("main.tex"), "main", "main.tex", True, True),
+        (latex("main.tex"), "main", "sections/intro.tex", False, True),
+        (latex("main.tex"), "main", "letter.tex", True, False),
+        (latex("main.tex"), "ms", "main.tex", False, False),
+        (Candidate(REPO / "f.limnmap.json", FigureMap()), "main", "plot.py", False, True),
+    ],
+)
+def test_whose_a_kept_pin_is(document: Candidate, key: str, file: str, another: bool, expected: bool) -> None:
+    """Pins of another document would show up as this one's, and those under another key as a document that is gone."""
+    assert belongs(document, DocKey(key), REPO / file, another) is expected
+
+
 def _above(file: Path, read: Path) -> Path:
     """The folder that holds both."""
     return next(folder for folder in file.parents if read.is_relative_to(folder))
@@ -181,10 +247,11 @@ def test_the_tools_are_those_of_the_kind(
     assert tools_for(kind, frozenset(installed), docker) == expected
 
 
-RUNNING = RunningInstance(InstanceName("paper"), Address("http://127.0.0.1:18310/"), None, None, token_saved=False)
+RUNNING = RunningInstance(InstanceName("paper"), Address("http://127.0.0.1:18310/"), OnlyHere(), token_saved=False)
 STOPPED = StoppedInstance(InstanceName("old"))
-BY_HAND = RunningByHand(Address("http://127.0.0.1:18300/"), None)
+BY_HAND = RunningByHand(Address("http://127.0.0.1:18300/"), OnlyHere(), None)
 CLAIM = ClaimedElsewhere(Address("https://lab.example.ts.net:18210"))
+BROKEN = ClaimsUnreadable(REPO / ".limn" / "claims.json", Reason("it is not JSON"))
 HERE = MainFile(REPO / "main.tex")
 READY = ToolsReady(TEX)
 
@@ -195,17 +262,21 @@ READY = ToolsReady(TEX)
         ((), READY, HERE, OpenIt(HERE)),
         ((), ContainerToMake(), HERE, OpenIt(HERE)),
         ((), ToolsMissing(TEX), HERE, InstallFirst(TEX)),
-        ((), ToolsMissing(TEX), ReadsTooFarUp(REPO, HOME), GiveWiderFolder(ReadsTooFarUp(REPO, HOME))),
+        ((), ToolsMissing(TEX), ReadsTooFarUp(REPO, HOME), MoveFirst(ReadsTooFarUp(REPO, HOME))),
+        ((), READY, MainInHome(HOME / "main.tex"), MoveFirst(MainInHome(HOME / "main.tex"))),
         ((CLAIM,), READY, HERE, OpenElsewhere(CLAIM)),
         ((CLAIM, STOPPED), READY, HERE, OpenElsewhere(CLAIM)),  # `limn start` refuses a claimed document
         ((STOPPED,), ToolsMissing(TEX), HERE, TurnOn(STOPPED)),
+        ((BROKEN,), READY, HERE, RepairClaims(BROKEN)),
+        ((BROKEN, STOPPED), READY, HERE, RepairClaims(BROKEN)),  # `limn start` refuses until it can read the claims
+        ((BROKEN, BY_HAND), READY, HERE, AlreadyOpen((BY_HAND,))),
         ((STOPPED, RUNNING, BY_HAND), READY, HERE, AlreadyOpen((RUNNING, BY_HAND))),
         # What runs, runs: a tool that is gone since is no reason to send the person away.
         ((RUNNING,), ToolsMissing(TEX), HERE, AlreadyOpen((RUNNING,))),
     ],
 )
 def test_the_next_step_never_starts_a_second_server(
-    serving: tuple[Serving, ...], tools: Tools, where: MainFile | ReadsTooFarUp, expected: object
+    serving: tuple[Serving, ...], tools: Tools, where: MainFile | MainInHome | ReadsTooFarUp, expected: object
 ) -> None:
     """What is open is given first, then another's address, then what is set up; only then is a new server started."""
     assert next_step(serving, tools, where) == expected

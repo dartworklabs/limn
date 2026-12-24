@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from limn.administration import doctor_service
+
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
 SYSTEM = (
@@ -69,6 +71,7 @@ class Account:
     paper: Path
     programs: Path
     servers: list[subprocess.Popen[bytes]] = field(default_factory=list)
+    settings: dict[str, str] = field(default_factory=dict)
 
     def program(self, name: str, script: str = "exit 0") -> None:
         """Put a shell script on this account's PATH."""
@@ -77,10 +80,11 @@ class Account:
         file.write_text("#!/bin/sh\n%s\n" % script)
         file.chmod(0o755)
 
-    def tailscale(self, state: str = "Running", login: str = "alice@example.com", serve: str = "{}") -> None:
-        """A tailscale that is connected as `login` and leads the tailnet ports of `serve` to this machine."""
-        own = {"DNSName": HOST + ".", "UserID": 7}
-        status = json.dumps({"BackendState": state, "Self": own, "User": {"7": {"LoginName": login}}})
+    def tailscale(self, state: str = "Running", login: str | None = "alice@example.com", serve: str = "{}") -> None:
+        """A tailscale that is connected as `login`, or tagged, and leads the tailnet ports of `serve` here."""
+        own = {"DNSName": HOST + ".", "UserID": 7} | ({} if login else {"Tags": ["tag:server"]})
+        user = {"LoginName": login or "tagged-devices"}
+        status = json.dumps({"BackendState": state, "Self": own, "User": {"7": user}})
         self.program(
             "tailscale",
             'case "$*" in "status --json") cat <<"X"\n%s\nX\n;; "serve status --json") cat <<"X"\n%s\nX\n;; esac'
@@ -96,6 +100,7 @@ class Account:
             "PYTHONDONTWRITEBYTECODE": "1",
             "HOME": str(self.home),
             "USER": "alice",
+            **self.settings,
         }
 
     def limn(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -108,6 +113,12 @@ class Account:
             env=self.environment(),
             check=False,
         )
+
+    def pin(self, address: str, file: str, note: str = "Which line?") -> None:
+        """Leave a pin on line 3 of a document, as the viewer does."""
+        body = json.dumps({"file": file, "lo": 3, "hi": 3, "note": note}).encode()
+        asked = urllib.request.Request(address + "api/pin", body, {"Content-Type": "application/json"})
+        urllib.request.urlopen(asked, timeout=10).close()
 
     def files(self) -> dict[Path, tuple[int, int]]:
         """Every file and folder of the home, the manuscript among them, with size and time of the last change."""
@@ -184,13 +195,13 @@ def account(tmp_path) -> Iterator[Account]:
 
 def free_port() -> int:
     """A port of the range Limn uses, which nothing listens on right now."""
-    for port in range(18400, 18299, -1):
+    for port in range(18399, 18299, -1):
         try:
             socket.create_server(("127.0.0.1", port)).close()
         except OSError:
             continue
         return port
-    pytest.skip("every port from 18300 to 18400 is taken")
+    pytest.skip("every port from 18300 to 18399 is taken")
 
 
 def latex(account: Account, text: str = "") -> None:
@@ -209,18 +220,82 @@ def test_the_printed_command_opens_the_document_and_the_next_look_finds_it(accou
     address = account.serve(first.command("limn serve"))
     again = account.doctor(account.paper / "notes.md")
     assert again.status == 0
-    assert again.section("Open now") == "yes, by a `limn serve` started by hand, on this computer only: %s" % address
+    assert again.section("Open now").splitlines() == [
+        *("yes, by a `limn serve` started by hand", "  on this computer   %s" % address, "  on other devices   no")
+    ]
     assert "Do not start another server" in again.section("Next")
     assert "limn serve --manuscript" not in again.text
 
-    body = json.dumps({"file": "notes.md", "lo": 3, "hi": 3, "note": "Which line?"}).encode()
-    headers = {"Content-Type": "application/json"}
-    urllib.request.urlopen(urllib.request.Request(address + "api/pin", body, headers), timeout=10).close()
+    account.pin(address, "notes.md")
     promised = account.doctor().command("limn add")
     account.stop()
     [kept] = account.home.glob(".local/share/limn/serve/*")
-    assert promised[-2:] == ["--state-dir", str(kept)]
-    assert account.doctor().command("limn add") == promised
+    assert promised[promised.index("--state-dir") + 1] == str(kept)
+    later = account.doctor().command("limn add")
+    assert later[later.index("--state-dir") + 1] == str(kept)
+    added = account.limn(*promised[1:], "--no-start")
+    assert added.returncode == 0, added.stdout + added.stderr
+
+
+def test_two_documents_of_one_folder_keep_their_pins_apart(account):
+    """`limn serve` names the state folder after the manuscript folder, so the second document would show the pins of
+    the first as its own, or not start while the first is open."""
+    (account.paper / "other.md").write_text("# Other\n\nOne line.\n")
+    notes, other = account.paper / "notes.md", account.paper / "other.md"
+    first = account.serve(account.doctor(notes).command("limn serve"))
+    account.pin(first, "notes.md")
+    beside = account.doctor(other)
+    assert "Its pins go to a folder of their own" in beside.section("Next")
+    second = account.serve(beside.command("limn serve"))
+    account.pin(second, "other.md")
+    account.stop()
+
+    serve, add = (account.doctor(other).command(start) for start in ("limn serve", "limn add"))
+    assert serve == beside.command("limn serve")
+    assert add[add.index("--state-dir") + 1] == serve[serve.index("--state-dir") + 1]
+    assert "--state-dir" not in account.doctor(notes).command("limn serve")
+    with urllib.request.urlopen(account.serve(serve) + "pins.md", timeout=10) as answer:
+        text = answer.read().decode()
+    assert "other.md" in text
+    assert "notes.md" not in text
+
+
+def test_a_server_with_documents_of_its_own_is_registered_with_the_same_ones(account):
+    """Pins belong to the key of a document: under another key they would be those of a document that is gone."""
+    (account.paper / "sub").mkdir()
+    (account.paper / "sub" / "paper.tex").write_text("\\documentclass{article} \\input{../macros}")
+    for name in TEX:
+        account.program(name)
+    options = ["--doc", "ms=The notes:notes.md", "--doc", "tex=Paper:.::sub/paper.tex"]
+    folder = account.home / "pins of the notes"
+    account.serve(
+        ["limn", "serve", "--manuscript", str(account.paper), *options, "--state-dir", str(folder)]
+        + ["--auth", "local", "--no-build"]
+    )
+    add = account.doctor(account.paper / "notes.md").command("limn add")
+    assert add[3:11] == ["--manuscript", str(account.paper), *options, "--state-dir", str(folder)]
+
+
+def test_the_people_kept_with_the_pins_are_named(account):
+    """A pin records its author, and `--members-only` lets in everyone who is recorded."""
+    account.pin(account.serve(account.doctor().command("limn serve")), "notes.md")
+    account.stop()
+    [kept] = account.home.glob(".local/share/limn/serve/*")
+    people = [{"login": login, "name": login, "role": "editor"} for login in ("bob@example.com", "alice")]
+    (kept / "people.json").write_text(json.dumps({"version": 1, "people": people}))
+    text = account.doctor().section("Next")
+    assert "People recorded with its pins can open it too: bob@example.com\n" in text
+    assert "limn member remove my-paper <login>" in text
+
+    (kept / "access.json").write_text(json.dumps({"version": 1, "managed": True}))
+    text = account.doctor().section("Next")
+    assert "The member list kept with its pins decides who opens it: bob@example.com." in text
+    assert "limn member add my-paper alice@example.com --role owner" in text
+    assert "The command is complete" not in text
+    account.program("systemctl", "exit 1")
+    text = account.doctor().section("Next")
+    assert "The member list kept with its pins decides who opens it: bob@example.com." in text
+    assert "and no other" not in text
 
 
 def test_the_printed_add_command_registers_the_document_and_the_next_look_turns_it_on(account):
@@ -248,12 +323,53 @@ def test_the_add_command_comes_with_whose_login_it_admits_and_who_makes_the_pdf(
     assert rebuild in account.doctor().section("Next")
 
 
+@pytest.mark.parametrize("folder", ["O'Brien paper", "paper $5", "a;b"])
+def test_a_folder_that_limn_add_cannot_store_is_opened_here_and_the_reason_said(account, folder):
+    """The config file of an instance holds no quote and no `$`; `limn serve` has no such limit."""
+    account.paper = account.paper.rename(account.home / folder)
+    found = account.doctor()
+    assert found.status == 0
+    assert "limn add " not in found.text.replace("`limn add` takes", "")
+    assert "not yet, because `limn add` takes no path that holds" in found.section("Next")
+    account.serve(found.command("limn serve"))
+
+
+def test_a_folder_with_a_long_name_gets_a_short_instance_name(account):
+    """Without a repository the instance's name is its label too, which has a limit."""
+    account.paper = account.paper.rename(account.home / ("a long name of a folder " * 4).strip())
+    words = account.doctor().command("limn add")
+    added = account.limn(*words[1:], "--no-start")
+    assert added.returncode == 0, added.stdout + added.stderr
+
+
+def test_a_name_that_no_server_takes_is_to_be_changed_first(account):
+    """No command is better than one that fails."""
+    (account.paper / "notes.md").rename(account.paper / "a::b.md")
+    found = account.doctor()
+    assert (found.status, "Rename it" in found.section("Next")) == (1, True)
+    assert "limn serve" not in found.text
+
+
+def test_a_main_in_the_home_folder_is_to_be_moved_first(account):
+    """Limn copies the folder of a main for each build, and here that is everything the person has."""
+    (account.home / "main.tex").write_text("\\documentclass{article}")
+    for name in TEX:
+        account.program(name)
+    found = account.doctor(account.home / "main.tex")
+    assert (found.status, "home folder itself" in found.section("Next")) == (1, True)
+    assert "limn serve" not in found.text
+
+
 def test_a_name_that_was_used_before_is_not_offered(account):
     """`limn remove` leaves the state folder, whose pins and members would come back under the old name."""
     (account.home / ".local/share/limn/my-paper").mkdir(parents=True)
     account.instance("my-paper-2", 1)
     (account.home / ".config/limn/my-paper-2.env").write_text('PORT="1"\n')
     assert account.doctor().command("limn add")[2] == "my-paper-3"
+    account.settings["LIMN_SOURCE_DIR"] = str(account.home / "dotfiles")
+    (account.home / "dotfiles").mkdir()
+    (account.home / "dotfiles" / "my-paper-3.env").write_text('PORT="1"\n')
+    assert account.doctor().command("limn add")[2] == "my-paper-4"
 
 
 # ── a document that is open or set up ──
@@ -281,9 +397,91 @@ def test_a_running_instance_is_given_with_both_addresses_and_its_token_file(acco
     (account.home / ".config/limn/paper.token").write_text("limn_" + "a" * 43)
     account.tailscale()
     found = account.doctor()
-    assert "not now: tailscale does not lead to it. `limn start paper` sets" in found.section("Open now")
+    assert "not now: tailscale does not lead to https://%s:18211/" % HOST in found.section("Open now")
+    assert "`limn start paper` leads" in found.section("Next")
     assert str(account.home / ".config/limn/paper.token") in found.section("Agents")
     assert "aaaa" not in found.text
+
+
+def test_another_server_on_the_port_of_an_instance_is_not_taken_for_it(account):
+    """The instance is off, and a server started by hand took its port meanwhile."""
+    (account.paper / "other.md").write_text("# Other\n")
+    port = free_port()
+    account.instance("paper", port, 'TS_PORT="18211"')
+    options = ["--manuscript", str(account.paper), "--doc", "main=Other:other.md", "--port", str(port)]
+    account.serve(["limn", "serve", *options, "--auth", "local"])
+    assert account.doctor(account.paper / "notes.md").command("limn start") == ["limn", "start", "paper"]
+    other = account.doctor(account.paper / "other.md").section("Open now")
+    assert other.splitlines()[:2] == [
+        *("yes, by a `limn serve` started by hand", "  on this computer   http://127.0.0.1:%d/" % port)
+    ]
+
+
+def test_an_instance_behind_another_proxy_is_given_with_its_public_address(account):
+    """tailscale has nothing to do with it, and "no" would send the person looking for a way it has."""
+    port = free_port()
+    account.instance("paper", port, 'TS_PORT="18211"', 'AUTH="trusted-proxy"', 'PUBLIC_HOSTS="paper.example.org,b.org"')
+    options = ["--manuscript", str(account.paper), "--doc", "notes=Notes:notes.md", "--port", str(port)]
+    account.serve(["limn", "serve", *options, "--auth", "local"])
+    assert "  on other devices   https://paper.example.org/" in account.doctor().section("Open now")
+
+
+def test_a_document_opened_through_a_link_is_found(account):
+    """README.md is often a link, and a server tells the path of the file behind it."""
+    (account.paper / "src").mkdir()
+    (account.paper / "notes.md").rename(account.paper / "src" / "real.md")
+    (account.paper / "notes.md").symlink_to("src/real.md")
+    options = ["--manuscript", str(account.paper), "--doc", "main=Notes:notes.md", "--auth", "local"]
+    account.serve(["limn", "serve", *options])
+    assert account.doctor().section("Open now").startswith("yes")
+
+
+def test_a_main_file_that_is_a_link_is_known_by_the_file_behind_it(tmp_path):
+    """A server started with --main tells the name of the link instead (serve_documents.pick_documents)."""
+    (tmp_path / "paper-v2.tex").write_text("\\documentclass{article}")
+    (tmp_path / "main.tex").symlink_to("paper-v2.tex")
+    answers = {
+        "/pins.md": "원고: `%s`\n" % tmp_path,
+        "/api/docs": json.dumps({"docs": [{"key": "main", "name": "Paper", "path": "main.tex", "kind": "tex"}]}),
+        "/api/meta?light=1": "{}",
+    }
+
+    class Recorded(http.server.BaseHTTPRequestHandler):
+        """Gives the answers of such a server."""
+
+        def do_GET(self) -> None:
+            """Send the recorded answer for the path."""
+            body = answers[self.path].encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            """Print nothing."""
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorded) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        found = doctor_service.answering(server.server_address[1])
+        server.shutdown()
+    assert found is not None
+    assert found.documents == {(tmp_path / "paper-v2.tex").resolve()}
+
+
+def test_a_server_of_another_account_is_neither_given_nor_asked(account):
+    """What listens on a port of another account may say anything about this account's documents."""
+    port = free_port()
+    table = account.home / "net"
+    table.mkdir()
+    row = "0: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 %d 0 1" % (port, os.getuid() + 1)
+    (table / "tcp").write_text("header\n%s\n" % row)
+    with another_server(port) as asked:
+        assert account.doctor().status == 0
+        assert asked
+        asked.clear()
+        account.settings["LIMN_PROC_NET"] = str(table)
+        assert account.doctor().status == 0
+        assert not asked
 
 
 def claim(account: Account, address: str) -> None:
@@ -295,14 +493,35 @@ def claim(account: Account, address: str) -> None:
 
 
 def test_a_document_that_another_address_serves_is_not_opened_here(account):
-    """The repository's claims file names the one place that keeps the pins of this document."""
-    claim(account, "https://other.tail0000.ts.net:18011/")
+    """The repository's claims file names the one place that keeps the pins of this document. The same port on another
+    machine is another place."""
+    claim(account, "https://other.tail0000.ts.net:18211/")
     account.instance("old", 1, 'TS_PORT="18211"')  # `limn start` would refuse it
     found = account.doctor()
     assert found.status == 0
-    assert "Open https://other.tail0000.ts.net:18011" in found.section("Next")
+    assert "Open https://other.tail0000.ts.net:18211" in found.section("Next")
     assert "limn serve" not in found.section("Next")
     assert "limn start" not in found.section("Next")
+
+
+def test_a_claims_file_that_cannot_be_read_is_to_be_corrected_first(account):
+    """`limn add` refuses until then, and a server started anyway may be the second one of this document."""
+    claim(account, "https://other.tail0000.ts.net:18211/")
+    (account.paper / ".limn" / "claims.json").write_text("{")
+    found = account.doctor()
+    assert found.status == 1
+    assert "claims.json cannot be used" in found.section("Next")
+    assert "limn serve" not in found.text
+
+
+def test_a_claim_that_leads_to_an_instance_of_another_document_is_still_a_claim(account):
+    """`limn add` and `limn serve` refuse what is claimed for an address that is not theirs."""
+    claim(account, "https://%s:18211/" % HOST)
+    account.instance("paper", 1, 'TS_PORT="18211"')
+    (account.paper / "other.md").write_text("# Other\n")
+    config = account.home / ".config" / "limn" / "paper.env"
+    config.write_text(config.read_text().replace("notes.md", "other.md"))
+    assert "Open https://%s:18211" % HOST in account.doctor(account.paper / "notes.md").section("Next")
 
 
 @pytest.mark.parametrize("state", ["Running", "Stopped"])
@@ -385,19 +604,88 @@ def test_docker_is_not_asked_where_tex_is_installed(account):
     assert not (account.programs / "asked").exists()
 
 
+def test_docker_is_not_asked_for_a_document_without_tex(account):
+    """A Docker that hangs would hold up the answer about a Markdown file."""
+    account.program("docker", "touch '%s'" % (account.programs / "asked"))
+    assert account.doctor().section("Tools") == "none needed"
+    assert not (account.programs / "asked").exists()
+
+
+def test_docker_is_not_recommended_where_only_a_part_of_tex_is_missing(account):
+    """The container is for a machine without latexmk."""
+    latex(account)
+    for name in TEX:
+        if name != "synctex":
+            account.program(name)
+    found = account.doctor()
+    assert (found.status, found.section("Tools")) == (1, "missing: synctex")
+    assert "Docker" not in found.section("Next")
+    assert "latexmk texlive-latex-extra" in found.section("Next")
+
+
+def test_a_program_that_does_not_answer_is_given_up_on(monkeypatch):
+    """A tailscale without its daemon, or a git that asks for a password."""
+    monkeypatch.setattr(doctor_service, "ASK_S", 0.2)
+    began = time.monotonic()
+    assert doctor_service.said("sleep", "30") is None
+    assert time.monotonic() - began < 10
+
+
 # ── other devices ──
 
 
 def test_a_machine_without_a_service_manager_gets_two_commands_that_belong_together(account):
-    """macOS: the port of the server is the one that tailscale leads to."""
+    """macOS: the port of the server is the one that tailscale leads to. Both ports are free ones, or the second command
+    would publish another document, and the next look finds the server with its address."""
     account.program("systemctl", "exit 1")
-    found = account.doctor()
-    assert "limn add" not in found.text
-    [_, phone] = [line.strip() for line in found.text.splitlines() if line.strip().startswith("limn serve")]
-    assert phone.endswith("--port 18300 --allow alice@example.com")
-    assert found.command("tailscale serve --bg") == [
-        *("tailscale", "serve", "--bg", "--https=18200", "http://127.0.0.1:18300")
+    used = {"TCP": {"18200": {"TCPForward": "127.0.0.1:22"}, "18201": {"HTTPS": True}}}
+    account.tailscale(serve=json.dumps(used | {"Web": {HOST + ":18201": {"Handlers": {"/docs": {"Path": "/srv"}}}}}))
+    (account.paper / "other.md").write_text("# Other\n")
+    alone = [
+        shlex.split(line) for line in account.doctor(account.paper / "other.md").text.splitlines() if "--auth" in line
     ]
+    first = account.serve(alone[0])
+
+    found = account.doctor(account.paper / "notes.md")
+    assert "limn add" not in found.text
+    [phone] = [shlex.split(line) for line in found.text.splitlines() if "--allow" in line]
+    port = phone[phone.index("--port") + 1]
+    with another_server(int(port)):
+        [later] = [line for line in account.doctor(account.paper / "notes.md").text.splitlines() if "--allow" in line]
+    assert "--port %s " % port not in later
+    assert first != "http://127.0.0.1:%s/" % port
+    assert phone[-2:] == ["--allow", "alice@example.com"]
+    published = ["tailscale", "serve", "--bg", "--https=18202", "http://127.0.0.1:%s" % port]
+    assert found.command("tailscale serve --bg") == published
+    assert account.serve(phone) == "http://127.0.0.1:%s/" % port
+
+    web = {HOST + ":18202": {"Handlers": {"/": {"Proxy": published[-1]}}}}
+    account.tailscale(serve=json.dumps({"Web": web}))
+    again = account.doctor(account.paper / "notes.md")
+    assert "  on other devices   https://%s:18202/" % HOST in again.section("Open now")
+    assert "limn serve " not in again.section("Next")
+    assert "tailscale serve" not in again.section("Next")
+
+
+def test_a_login_with_a_quote_stays_one_word(account):
+    """An address may hold an apostrophe. The config of an instance may not, so there it is added afterwards."""
+    account.tailscale(login="o'brien@example.com")
+    found = account.doctor()
+    assert found.command("limn add")[-1] == "--no-build --members-only"
+    assert "limn member add my-paper <login> --role owner" in found.section("Next")
+    account.program("systemctl", "exit 1")
+    [phone] = [shlex.split(line) for line in account.doctor().text.splitlines() if "--allow" in line]
+    assert phone[-1] == "o'brien@example.com"
+
+
+def test_a_tagged_machine_without_a_service_manager_does_not_publish(account):
+    """There is no login to put after --allow, and without one the server lets in the whole tailnet."""
+    account.program("systemctl", "exit 1")
+    account.tailscale(login=None)
+    found = account.doctor()
+    assert found.status == 0
+    assert "tailscale serve" not in found.text
+    assert "not yet, because tailscale has no login for this machine" in found.section("Next")
 
 
 @pytest.mark.parametrize(
@@ -411,7 +699,7 @@ def test_a_machine_that_no_phone_reaches_says_why(account, state, words):
     else:
         account.tailscale(state)
     found = account.doctor()
-    assert (found.status, len(found.command("limn serve"))) == (0, 8)
+    assert (found.status, found.command("limn serve")[-2:]) == (0, ["--auth", "local"])
     assert words in found.section("Next")
     assert "limn add" not in found.text
 
@@ -436,6 +724,8 @@ def test_wrong_usage_and_an_absent_path_end_with_their_reason(account):
     """2 for wrong usage and 1 for a path that is not there, each on stderr without a traceback."""
     usage = account.limn("doctor", "a", "b")
     assert (usage.returncode, usage.stdout) == (2, "")
+    lock = account.limn("doctor", "~$main.docx")  # what Word leaves beside an open file
+    assert (lock.returncode, lock.stderr) == (1, "limn: no such folder or file: ~$main.docx\n")
     absent = account.limn("doctor", str(account.home / "nowhere"))
     assert (absent.returncode, absent.stdout) == (1, "")
     assert absent.stderr == "limn: no such folder or file: %s\n" % (account.home / "nowhere")

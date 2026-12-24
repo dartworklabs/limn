@@ -3,22 +3,26 @@ needs, which tools, and the one thing to do next."""
 
 import re
 from collections.abc import Collection, Sequence
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from limn.administration.doctor_values import (
     AlreadyOpen,
     BrowserText,
     Candidate,
     ClaimedElsewhere,
+    ClaimsUnreadable,
     ContainerToMake,
     DockerTex,
+    DocKey,
     FigureMap,
-    GiveWiderFolder,
     InstallFirst,
     Kind,
     Latex,
     MainBelow,
     MainFile,
+    MainInHome,
+    MoveFirst,
+    NameRefused,
     NextStep,
     OneDocument,
     OpenElsewhere,
@@ -26,7 +30,9 @@ from limn.administration.doctor_values import (
     PathText,
     Place,
     ReadsTooFarUp,
+    Reason,
     References,
+    RepairClaims,
     RunningByHand,
     RunningInstance,
     Serving,
@@ -44,6 +50,7 @@ from limn.administration.doctor_values import (
     ViewOnlyPdf,
 )
 
+MAIN_KEY = DocKey("main")  # the document of a run that serves one
 LATEXMK = Tool("latexmk")
 POPPLER = (Tool("pdfinfo"), Tool("pdftoppm"), Tool("pdftotext"))
 
@@ -88,18 +95,48 @@ def place(document: Candidate, reads: Sequence[Path], repository: Path | None, h
     """How the command line names `document`, which reads the files `reads` outside its folder.
 
     The manuscript folder is what Limn copies for a build and what pins may point into, so it is the narrowest that
-    holds everything, and never wider than the repository. Outside a repository it is never the home folder or one
-    above it."""
+    holds everything, never wider than the repository, and never the home folder or one above it, a home that is itself
+    a repository included. A document that is not built is not copied, so it may lie anywhere."""
     file = document.file
+    found: MainFile | MainBelow | SingleDoc
     match document.kind:
         case ViewOnlyPdf() | FigureMap() | BrowserText():
-            return SingleDoc(file)
+            root, found = file.parent, SingleDoc(file)
         case Latex() | Typst():
             root = next(folder for folder in file.parents if all(read.is_relative_to(folder) for read in reads))
-            if root == file.parent:
-                return MainFile(file)
-            fits = root.is_relative_to(repository) if repository is not None else not home.is_relative_to(root)
-            return MainBelow(root, file) if fits else ReadsTooFarUp(file, root)
+            if home.is_relative_to(root):
+                return MainInHome(file) if root == file.parent else ReadsTooFarUp(file, root)
+            if repository is not None and not root.is_relative_to(repository):
+                return ReadsTooFarUp(file, root)
+            if file.name.startswith("-"):
+                return NameRefused(file, Reason("its name starts with `-`, which TeX and Typst take for an option"))
+            found = MainFile(file) if root == file.parent else MainBelow(root, file)
+    refused = refused_path(file.relative_to(root))
+    return NameRefused(file, refused) if refused is not None else found
+
+
+def refused_path(path: PurePath) -> Reason | None:
+    """What about a document's path below its manuscript folder no server takes, as `limn serve --doc` reads it."""
+    if any(part.startswith(".") for part in path.parts):
+        return Reason("a name in its path starts with a dot, and Limn leaves such files out")
+    if "::" in path.as_posix():
+        return Reason("its path holds `::`, which separates two folders in --doc")
+    if any(part != part.strip() for part in path.parts):
+        return Reason("a name in its path starts or ends with a space")
+    return None
+
+
+def belongs(document: Candidate, key: DocKey, file: Path, another: bool) -> bool:
+    """Whether a pin on `file`, kept under the document key `key`, is one of `document` as the printed commands serve
+    it: alone, under MAIN_KEY. A pin on a manuscript may be in any of its source files, so there `another` decides:
+    `file` is a document of its own."""
+    if key != MAIN_KEY:
+        return False
+    match document.kind:
+        case ViewOnlyPdf() | BrowserText():
+            return file == document.file
+        case Latex() | Typst() | FigureMap():
+            return file == document.file or not another
 
 
 def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerTex) -> Tools:
@@ -125,10 +162,11 @@ def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerTex) -> Too
 def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextStep:
     """The one thing to do: give an address that runs, go where another serves the document (`limn start` would refuse
     it here), turn on what is set up, and only then start a server, for which the folder and the tools have to be
-    there."""
+    there. While nobody can read who serves the document, neither of the last two."""
     running: list[RunningInstance | RunningByHand] = []
     stopped: list[StoppedInstance] = []
     claims: list[ClaimedElsewhere] = []
+    unreadable: list[ClaimsUnreadable] = []
     for one in serving:
         match one:
             case RunningInstance() | RunningByHand():
@@ -137,15 +175,19 @@ def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextSte
                 stopped.append(one)
             case ClaimedElsewhere():
                 claims.append(one)
+            case ClaimsUnreadable():
+                unreadable.append(one)
     if running:
         return AlreadyOpen(tuple(running))
     if claims:
         return OpenElsewhere(claims[0])
+    if unreadable:
+        return RepairClaims(unreadable[0])
     if stopped:
         return TurnOn(stopped[0])
     match where, tools:
-        case ReadsTooFarUp(), _:
-            return GiveWiderFolder(where)
+        case ((ReadsTooFarUp() | MainInHome() | NameRefused()), _):
+            return MoveFirst(where)
         case ((MainFile() | MainBelow() | SingleDoc()), ToolsMissing(missing)):
             return InstallFirst(missing)
         case ((MainFile() | MainBelow() | SingleDoc()), (ToolsReady() | ToolsInContainer() | ContainerToMake())):

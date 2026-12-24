@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from limn.administration import doctor_scan_service
 from limn.administration.doctor_scan_service import locate, sources_of
 from limn.administration.doctor_values import (
     BrowserText,
@@ -15,6 +16,7 @@ from limn.administration.doctor_values import (
     OneDocument,
     SectionWithoutMain,
     SeveralDocuments,
+    TooManyFolders,
     Typst,
     ViewOnlyPdf,
 )
@@ -102,6 +104,27 @@ def test_a_figure_map_is_the_document_and_not_its_pdf(repo: Path) -> None:
     (repo / "figures.limnmap.json").write_text("{}")
     (repo / "figures.pdf").write_text("%PDF")
     assert locate(repo) == OneDocument(Candidate(repo / "figures.limnmap.json", FigureMap()))
+
+
+def test_a_link_stands_for_the_file_it_leads_to(repo: Path) -> None:
+    """A server refuses a document that a link leads to outside the manuscript folder, and it tells the real path of one
+    inside, which is what the search for an open document compares."""
+    write(repo, src__real_md="# R")
+    (repo / "README.md").symlink_to(repo / "src" / "real.md")
+    assert locate(repo) == OneDocument(Candidate(repo / "src" / "real.md", BrowserText()))
+    (repo / "again.md").symlink_to(repo / "src" / "real.md")
+    assert locate(repo) == OneDocument(Candidate(repo / "src" / "real.md", BrowserText()))
+
+
+def test_a_folder_with_more_folders_than_are_searched_is_not_called_empty(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Half a search does not show that nothing is there."""
+    monkeypatch.setattr(doctor_scan_service, "FOLDERS_MAX", 2)
+    write(repo, a__x_c="", b__x_c="")
+    assert locate(repo) == NoDocument(repo)
+    write(repo, c__main_tex=MAIN)
+    assert locate(repo) == TooManyFolders(repo)
 
 
 def test_a_word_file_is_named_so_that_the_person_can_export_it(repo: Path) -> None:

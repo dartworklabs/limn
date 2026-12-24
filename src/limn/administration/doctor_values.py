@@ -12,6 +12,9 @@ Host = NewType("Host", str)  # this machine's name on the tailnet
 Login = NewType("Login", str)
 InstanceName = NewType("InstanceName", str)
 Reason = NewType("Reason", str)  # a sentence for the reader
+Port = NewType("Port", int)
+DocKey = NewType("DocKey", str)  # the name a server gives a document, before the `=` of --doc
+Option = NewType("Option", str)  # one word of a command line, not quoted
 
 
 @dataclass(frozen=True)
@@ -91,7 +94,14 @@ class SectionWithoutMain:
     file: Path
 
 
-Found: TypeAlias = OneDocument | SeveralDocuments | NoDocument | NotADocument | SectionWithoutMain
+@dataclass(frozen=True)
+class TooManyFolders:
+    """The folder holds more folders than are searched, and no document in those that were."""
+
+    folder: Path
+
+
+Found: TypeAlias = OneDocument | SeveralDocuments | NoDocument | NotADocument | SectionWithoutMain | TooManyFolders
 
 
 # ── how the command line names the document ──
@@ -135,7 +145,54 @@ class ReadsTooFarUp:
     root: Path
 
 
-Place: TypeAlias = MainFile | MainBelow | SingleDoc | ReadsTooFarUp
+@dataclass(frozen=True)
+class MainInHome:
+    """The main lies in the home folder itself, which Limn does not take in either."""
+
+    file: Path
+
+
+@dataclass(frozen=True)
+class NameRefused:
+    """A server takes no document of this name, `why` says what about it."""
+
+    file: Path
+    why: Reason
+
+
+Openable: TypeAlias = MainFile | MainBelow | SingleDoc
+ToMove: TypeAlias = ReadsTooFarUp | MainInHome | NameRefused  # a person moves or renames files first
+Place: TypeAlias = Openable | ToMove
+
+
+@dataclass(frozen=True)
+class StateFolder:
+    """Where a server of the document keeps its pins. `default` is where `limn serve` puts them without --state-dir;
+    another folder is taken when that one is in use or holds the pins of another document. holds_pins: pins of this
+    document are there from an earlier run."""
+
+    folder: Path
+    default: Path
+    holds_pins: bool
+
+
+@dataclass(frozen=True)
+class CommandLine:
+    """How a command names the document: the manuscript folder, the options that name the document in it, and where its
+    pins are kept."""
+
+    manuscript: Path
+    options: tuple[Option, ...]
+    state: StateFolder
+
+
+@dataclass(frozen=True)
+class KeptAccess:
+    """Whom the files beside kept pins let in. `members` are the logins people.json lists. listed_only: the instance was
+    switched to its member list, which alone decides then, whatever --allow says."""
+
+    members: tuple[Login, ...]
+    listed_only: bool
 
 
 # ── the tools ──
@@ -186,14 +243,41 @@ Tools: TypeAlias = ToolsReady | ToolsInContainer | ContainerToMake | ToolsMissin
 
 
 @dataclass(frozen=True)
+class OnTailnet:
+    """Tailscale leads this address to the server."""
+
+    address: Address
+
+
+@dataclass(frozen=True)
+class OffTailnet:
+    """The instance has this tailnet address, and tailscale does not lead to it now."""
+
+    address: Address
+
+
+@dataclass(frozen=True)
+class BehindProxy:
+    """A proxy other than tailscale leads to the instance; `address` when its config names the public host."""
+
+    address: Address | None
+
+
+@dataclass(frozen=True)
+class OnlyHere:
+    """No other device reaches the server, as far as this account can tell."""
+
+
+Reach: TypeAlias = OnTailnet | OffTailnet | BehindProxy | OnlyHere
+
+
+@dataclass(frozen=True)
 class RunningInstance:
-    """An instance of this account serves the document now. `shared` is its tailnet address when tailscale leads
-    there; `expected` the one it should have when tailscale does not."""
+    """An instance of this account serves the document now."""
 
     name: InstanceName
     local: Address
-    shared: Address | None
-    expected: Address | None
+    reach: Reach
     token_saved: bool
 
 
@@ -206,11 +290,12 @@ class StoppedInstance:
 
 @dataclass(frozen=True)
 class RunningByHand:
-    """A `limn serve` of this account serves the document; it ends with the terminal that started it. `state` is the
-    folder that holds its pins."""
+    """A `limn serve` of this account serves the document; it ends with the terminal that started it. `again` starts the
+    same documents on the same pins, None when the server does not tell enough for that."""
 
     local: Address
-    state: Path | None
+    reach: OnTailnet | OnlyHere
+    again: CommandLine | None
 
 
 @dataclass(frozen=True)
@@ -220,7 +305,16 @@ class ClaimedElsewhere:
     address: Address
 
 
-Serving: TypeAlias = RunningInstance | StoppedInstance | RunningByHand | ClaimedElsewhere
+@dataclass(frozen=True)
+class ClaimsUnreadable:
+    """The repository has a claims file that cannot be used, so nobody can tell whether another address serves the
+    document."""
+
+    file: Path
+    why: Reason
+
+
+Serving: TypeAlias = RunningInstance | StoppedInstance | RunningByHand | ClaimedElsewhere | ClaimsUnreadable
 
 
 # ── showing it to other devices ──
@@ -236,10 +330,13 @@ class CanPublish:
 
 @dataclass(frozen=True)
 class CanForward:
-    """tailscale is connected, but there is no systemd user service here (macOS): a server started by hand."""
+    """tailscale is connected, but there is no systemd user service here (macOS): a server started by hand on the free
+    port `local`, to which tailscale leads the free port `outside`."""
 
     host: Host
-    login: Login | None
+    login: Login
+    local: Port
+    outside: Port
 
 
 @dataclass(frozen=True)
@@ -250,14 +347,6 @@ class CannotPublish:
 
 
 Publishing: TypeAlias = CanPublish | CanForward | CannotPublish
-
-
-@dataclass(frozen=True)
-class Machine:
-    """What does not depend on the document. `skills` are the folders of this account that hold the agent skill."""
-
-    publishing: Publishing
-    skills: tuple[Path, ...]
 
 
 # ── what to do next ──
@@ -285,10 +374,17 @@ class OpenElsewhere:
 
 
 @dataclass(frozen=True)
-class GiveWiderFolder:
-    """A person has to say which folder Limn may take in, or move the files."""
+class RepairClaims:
+    """The claims file has to be corrected first: `limn add` and `limn start` refuse while it cannot be used."""
 
-    place: ReadsTooFarUp
+    claims: ClaimsUnreadable
+
+
+@dataclass(frozen=True)
+class MoveFirst:
+    """A person has to move or rename files before Limn takes the document."""
+
+    place: ToMove
 
 
 @dataclass(frozen=True)
@@ -302,7 +398,7 @@ class InstallFirst:
 class OpenIt:
     """Nothing stands in the way."""
 
-    place: MainFile | MainBelow | SingleDoc
+    place: Openable
 
 
-NextStep: TypeAlias = AlreadyOpen | TurnOn | OpenElsewhere | GiveWiderFolder | InstallFirst | OpenIt
+NextStep: TypeAlias = AlreadyOpen | TurnOn | OpenElsewhere | RepairClaims | MoveFirst | InstallFirst | OpenIt

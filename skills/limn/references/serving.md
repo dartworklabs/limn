@@ -14,6 +14,8 @@ It ends with `Next`, the one thing to do. Its commands carry the right folder, m
 | `Several documents are here` | Ask the user which one they mean, by title or file name, and run the line of that one. Do not pick for them |
 | `Also there: …` | It chose the file named `main`. If the user's words fit another one better, run `limn doctor` on that file; otherwise say which one you opened |
 | `missing: …` | Tell the user what is missing and the choices it prints. Installing a TeX distribution or using `sudo` is theirs to decide and do |
+| `Rename it` or `Move …` | Tell the user which file and why. Their files are theirs to rename or move, so do it only when they say so, then run `limn doctor` again |
+| `.limn/claims.json cannot be used` | Show the user the reason it prints. The file says which address keeps the pins of the document, so do not delete it or get around it |
 | `… does not open` a Word or Hangul file | Ask the user to save it as PDF, or do it if a converter is at hand, then run `limn doctor` on the PDF |
 
 `limn: command not found`: install it (§5). A `limn` that prints its list of commands instead of an answer is older than `doctor`: `limn update` brings it up to date and restarts the instances of this account, so ask first when others use them.
@@ -25,7 +27,7 @@ It ends with `Next`, the one thing to do. Its commands carry the right folder, m
 | The user reads | Take |
 | --- | --- |
 | At the machine you run on | "On this computer only" |
-| On a phone, a tablet or another computer, or reaches this machine over SSH | "On your phone and your other computers too". Run it as printed: the login after `--allow` is the user's own, read from this machine. The address of the first kind does not open there |
+| On a phone, a tablet or another computer, or reaches this machine over SSH | "On your phone and your other computers too". Run it as printed: the login after `--allow` is the one this machine is signed in to Tailscale with, and it has to be the user's (on a shared machine, ask). The address of the first kind does not open there |
 | Together with other people | The second one, then `limn member add <name> <login>` for each. Ask for the login each of them uses with Tailscale. They need Tailscale and an invitation to the tailnet or to this machine |
 
 If you cannot tell, open it for this computer and say in one sentence that you can put it on the phone too.
@@ -41,9 +43,14 @@ sleep 5; cat "$log"
 
 Take the address from the line that starts with `address`; the port is chosen at each start. The line appears once the first build has ended, which takes as long as the manuscript needs. When `doctor` says that Limn makes a TeX image first, tell the user before you start that it takes minutes and about 1.3 GB, and keep looking at the log.
 
+Where `Next` prints a `limn serve` and a `tailscale serve` for other devices, both have to stay: start the first one in the background as above, wait for its `address`, then run the second.
+
 `limn add` waits up to four minutes until the server answers and prints the address for other devices. Give it that time. The `--no-build` in its command only saves a build at every restart: the first start still makes the PDF, and after an edit the viewer's rebuild button or `POST <address>api/rebuild` makes a new one.
 
-Then look before you announce it: `curl -s <address>api/build` answers `"state": "ok"`. On `error`, tell the user what `errors` says; the viewer shows the same.
+Then look before you announce it:
+
+- `curl -s <address>api/build` answers `"state": "ok"`, or `"idle"` for Markdown and text, which have no build. On `error`, tell the user what `errors` says; the viewer shows the same.
+- For an address that other devices open, `tailscale serve status` says `(tailnet only)` beside it. If it says `Funnel on`, the manuscript is on the public internet: run `tailscale funnel --https=<port> off`, and tell the user.
 
 Tell the user, in their language and in a few lines:
 
