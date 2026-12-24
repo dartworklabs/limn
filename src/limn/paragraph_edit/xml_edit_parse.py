@@ -14,23 +14,23 @@ from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice
 from limn.platform.paragraph_parts import Box
 from limn.platform.xml_paragraphs import Fixed, Written, XmlParagraph
 
-_NAME = re.compile(rb"<(?!/)(?:[^\s/>:]+:)?([^\s/>]+)")
+_NAME = re.compile(rb"<(?!/)(?:[^\s/<>:]+:)?([^\s/>]+)")
 _LINES = re.compile(rb"<((?:[^\s/<>:]+:)?linesegarray)\b[^>]*>")
-_TRACKED = re.compile(rb"<(?:[^\s/>:]+:)?(?:ins|del|moveFrom|moveTo|pPrChange|sectPr)\b")
+_TRACKED = re.compile(rb"<(?:[^\s/<>:]+:)?(?:ins|del|moveFrom|moveTo|pPrChange|sectPr)\b")
 # In the properties of a Word paragraph, those of its mark, and what these say of tracked changes to the mark itself
-_MARK_STYLE = re.compile(rb"<((?:[^\s/>:]+:)?rPr)(?:\s[^<>]*)?(?<!/)>.*</\1\s*>", re.DOTALL)
+_MARK_STYLE = re.compile(rb"<((?:[^\s/<>:]+:)?rPr)(?:\s[^<>]*)?(?<!/)>.*</\1\s*>", re.DOTALL)
 _MARK_CHANGES = re.compile(
-    rb"<((?:[^\s/>:]+:)?rPrChange)\b.*</\1\s*>|<(?:[^\s/>:]+:)?(?:ins|del|moveFrom|moveTo)\b[^<>]*/>", re.DOTALL
+    rb"<((?:[^\s/<>:]+:)?rPrChange)\b.*</\1\s*>|<(?:[^\s/<>:]+:)?(?:ins|del|moveFrom|moveTo)\b[^<>]*/>", re.DOTALL
 )
 # A page break that is on; one that is off can hold back the break of the paragraph's style
 _PAGE_BREAK = re.compile(
-    rb"""<(?:[^\s/>:]+:)?pageBreakBefore(?:\s+[^\s=/>"']+\s*=\s*(?:"(?!0"|false"|off")[^"]*"|'(?!0'|false'|off')[^']*'))*\s*/>"""
+    rb"""<(?:[^\s/<>:]+:)?pageBreakBefore(?:\s+[^\s=/>"']+\s*=\s*(?:"(?!0"|false"|off")[^"]*"|'(?!0'|false'|off')[^']*'))*\s*/>"""
 )
-_MARKS = rb"(?:\s*<(?!(?:[^\s/>:]+:)?p[\s/])[^<>]*/>)*\s*"  # empty elements between paragraphs, such as bookmarks
-_TABLE_ENDS = re.compile(rb"</(?:[^\s/>:]+:)?tbl\s*>" + _MARKS + rb"\Z")
-_TABLE_BEGINS = re.compile(_MARKS + rb"<(?:[^\s/>:]+:)?tbl[\s>]")
-_CONTENT_BEGINS = re.compile(rb"<(?:[^\s/>:]+:)?sdtContent\s*>" + _MARKS + rb"\Z")
-_CONTENT_ENDS = re.compile(_MARKS + rb"</(?:[^\s/>:]+:)?sdtContent\s*>")
+_MARKS = rb"(?:\s*<(?!(?:[^\s/<>:]+:)?p[\s/])[^<>]*/>)*\s*"  # empty elements between paragraphs, such as bookmarks
+_TABLE_ENDS = re.compile(rb"</(?:[^\s/<>:]+:)?tbl\s*>" + _MARKS + rb"\Z")
+_TABLE_BEGINS = re.compile(_MARKS + rb"<(?:[^\s/<>:]+:)?tbl[\s>]")
+_CONTENT_BEGINS = re.compile(rb"<(?:[^\s/<>:]+:)?sdtContent\s*>" + _MARKS + rb"\Z")
+_CONTENT_ENDS = re.compile(_MARKS + rb"</(?:[^\s/<>:]+:)?sdtContent\s*>")
 _BREAKS = re.compile(rb"""\b(id|pageBreak|columnBreak|merged)\s*=\s*(?:"[^"]*"|'[^']*')""")
 BETWEEN = "a table, a picture, a note, a field, a tab or a line break lies within the changed words"
 NEAR = 4000  # the bytes around a paragraph in which its neighbours are looked for

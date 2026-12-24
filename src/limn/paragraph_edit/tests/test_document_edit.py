@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/paragraph_edit/tests/test_document_edit.py
 """
 
 import struct
+import time
 import zipfile
 import zlib
 from io import BytesIO
@@ -771,6 +772,17 @@ def test_a_new_word_paragraph_does_not_begin_a_page():
     new, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
     main = parts(new)["word/document.xml"][2].decode()
     assert (main.count("<w:pageBreakBefore/>"), main.count('<w:jc w:val="right"/>')) == (1, 2)
+
+
+def test_a_comment_of_unfinished_tags_in_a_word_paragraph_is_read_in_one_pass():
+    """It takes some hundred bytes in the file, and the person at the terminal would wait for minutes."""
+    comment = "<!--%s-->" % ("<" * 40_000)
+    raw = word_body("<w:p><w:pPr>%s</w:pPr></w:p>" % comment * 2)
+    began = time.process_time()
+    raw, _ = changed("a.docx", raw, InsertParagraph(1, "새 글"))
+    raw, _ = changed("a.docx", raw, DeleteParagraph(3, ""))
+    assert texts("a.docx", raw) == ["", "새 글"]
+    assert time.process_time() - began < 3
 
 
 @pytest.mark.parametrize(("value", "copies"), [("0", 2), ("false", 2), ("off", 2), ("1", 1), ("true", 1), ("on", 1)])

@@ -25,9 +25,10 @@ _CONTROL = ("sdt", "sdtContent")
 _SETTINGS = ("sdtPr", "sdtEndPr")  # what a content control says of itself, which has no meaning outside of one
 _GOING = (*_WRAPPERS, *_CONTROL, *_SETTINGS)
 # The name of the field that makes a link, where a field's instruction starts. Under a name LibreOffice does not know,
-# the field prints the text Word left in it.
+# the field prints the text Word left in it. A prefix holds no `<`: one that could take it would read a row of them, which
+# a comment may hold, to its end from every one.
 _LINK_FIELD = re.compile(
-    rb"""(?:<(?:[^\s/>:]+:)?instrText(?:\s[^<>]*)?>|<(?:[^\s/>:]+:)?fldSimple\s(?:[^<>]*\s)?(?:[^\s=<>:]+:)?instr\s*=\s*["'])"""
+    rb"""(?:<(?:[^\s/<>:]+:)?instrText(?:\s[^<>]*)?>|<(?:[^\s/<>:]+:)?fldSimple\s(?:[^<>]*\s)?(?:[^\s=<>:]+:)?instr\s*=\s*["'])"""
     rb"""\s*(?P<name>(?i:HYPERLINK))\b"""
 )
 

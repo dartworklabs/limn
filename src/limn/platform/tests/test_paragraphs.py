@@ -446,10 +446,11 @@ class TestMarkedCopy:
         raw = replaced(docx("x"), "word/document.xml", start, body.format("<w:r><w:t>가</w:t></w:r>").encode())
         assert paragraph_lines("a.docx", marked_copy(raw)) == paragraph_lines("a.docx", raw)
 
-    def test_settings_of_controls_without_an_end_are_read_in_one_pass(self) -> None:
+    @pytest.mark.parametrize("tags", [b"<w:sdtPr>" * 12_000, b"<" * 40_000], ids=["settings of controls", "beginnings"])
+    def test_tags_without_an_end_are_read_in_one_pass(self, tags: bytes) -> None:
         """A comment may hold them by the thousand in a file of a few hundred bytes, and the server waits meanwhile."""
         start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
-        body = b"<!--" + b"<w:sdtPr>" * 12_000 + b"-->" + start
+        body = b"<!--" + tags + b"-->" + start
         raw = replaced(docx("x"), "word/document.xml", start, body)
         began = time.process_time()
         assert paragraph_lines("a.docx", marked_copy(raw)) == ["x"]
