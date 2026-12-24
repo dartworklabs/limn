@@ -400,6 +400,13 @@ class ReadOnlyGit(unittest.TestCase):
         code, out, _err = gitrun.read_git(["-c", "alias.raw=!printf 'a\\377b'", "raw"], self.repo, 10)
         self.assertEqual((code, out), (0, "a\udcffb"))
 
+    def test_read_git_keeps_a_cr_and_git_reads_it_as_a_line_end(self):
+        """read_git gives a CR as git wrote it, so its lines are git's (LF alone); git() still reads CRLF and a lone CR
+        as LF."""
+        raw = ["-c", "alias.raw=!printf 'a\\rb\\r\\nc'", "raw"]
+        self.assertEqual(gitrun.read_git(raw, self.repo, 10)[:2], (0, "a\rb\r\nc"))
+        self.assertEqual(gitrun.git(raw, self.repo, 10)[:2], (0, "a\nb\nc"))
+
     def test_read_git_normalizes_start_failure_and_timeout(self):
         """A git that cannot start, or runs out of time, gives the empty outcome git() gives."""
         self.assertEqual(gitrun.read_git(["status"], self.repo / "missing", 10), (None, "", ""))

@@ -306,6 +306,32 @@ def compose(committed: Changed, worktree: Changed) -> Changed:
     )
 
 
+def in_own_lines(changed: Changed, git_lines: Mapping[FileRel, Sequence[LineNo]]) -> Changed:
+    """changed, read in git's lines, in the lines the blocks are numbered by, for the files git_lines names (ReadDoc.
+    git_lines: the git line each line stands in, in order): a changed line is every line git's holds, a removal after
+    git's line stands after the last of them (0 stays 0: before the first). Other files are as they were, and so are the
+    hunks, which carry git's lines (compose). A git line past the file's end - the file changed since it was read - is
+    dropped: the next computation reads both again."""
+
+    def last(file: FileRel, k: LineNo) -> LineNo:
+        """The last line that stands in git's line k of file or before it."""
+        counted = git_lines.get(file)
+        return k if counted is None else LineNo(bisect.bisect_right(counted, k))
+
+    if not git_lines:
+        return changed
+    lines = (
+        (file, LineNo(n)) for file, g in changed.lines for n in range(last(file, LineNo(g - 1)) + 1, last(file, g) + 1)
+    )
+    return Changed(
+        frozenset(lines),
+        frozenset((file, last(file, k)) for file, k in changed.removed_after),
+        frozenset((file, last(file, k)) for file, k in changed.removed_in_text),
+        changed.whole,
+        changed.hunks,
+    )
+
+
 def _block_touched(block: Block, changed: Changed) -> bool:
     """Whether changed changes block: a line of it added or changed, its file new, lines removed between two of its
     lines, or text lines alone removed right before its first line or after its last."""

@@ -26,14 +26,15 @@ from typing import final
 DRAIN_S = 5.0  # seconds a killed group's output is still read before the pipes are closed unread
 
 
-def end_group(process: subprocess.Popen[str], drain_s: float = DRAIN_S) -> tuple[str, str]:
+def end_group(process: subprocess.Popen[str] | subprocess.Popen[bytes], drain_s: float = DRAIN_S) -> tuple[str, str]:
     """Kill the process group `process` leads (it was started with start_new_session=True) and reap it.
 
-    Returns what it wrote to its piped stdout and stderr ("" for a stream not piped), read for at most drain_s seconds
-    after the kill; when a process outside the group still holds a pipe by then, the pipes are closed and ("", "") is
-    returned. So is ("", "") when the output cut off by the kill cannot be decoded (a multibyte character split in
-    text mode): the caller is ending the process for its own reason, which a decoding error must not hide. A group that
-    already ended is reaped the same way. Never raises for the process's state or output."""
+    Returns what it wrote to its piped stdout and stderr ("" for a stream not piped; the output of a process not in
+    text mode as UTF-8, a byte that is not as U+FFFD), read for at most drain_s seconds after the kill; when a process
+    outside the group still holds a pipe by then, the pipes are closed and ("", "") is returned. So is ("", "") when
+    the output cut off by the kill cannot be decoded (a multibyte character split in text mode): the caller is ending
+    the process for its own reason, which a decoding error must not hide. A group that already ended is reaped the
+    same way. Never raises for the process's state or output."""
     with contextlib.suppress(OSError):
         os.killpg(process.pid, signal.SIGKILL)
     try:
@@ -45,7 +46,18 @@ def end_group(process: subprocess.Popen[str], drain_s: float = DRAIN_S) -> tuple
                     stream.close()
         process.wait()
         return "", ""
-    return out or "", err or ""
+    return _as_text(out), _as_text(err)
+
+
+def _as_text(output: str | bytes | None) -> str:
+    """One stream's output as end_group returns it."""
+    match output:
+        case bytes():
+            return output.decode("utf-8", "replace")
+        case str():
+            return output
+        case None:
+            return ""
 
 
 _running: set[subprocess.Popen[str]] = set()  # the leaders of the groups that ends_with_limn() holds now

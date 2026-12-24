@@ -108,8 +108,9 @@ def run_git(
 
     Both outputs are read as UTF-8 whatever the locale, and bytes that are not (a commit message an importer stored in
     another encoding) never raise: each reads as U+FFFD, so the text can go into an answer. read_only gives git the
-    read-only environment outside a read scope too (git_env) and keeps such a byte as a surrogate escape instead: its
-    callers name files by what they read."""
+    read-only environment outside a read scope too (git_env) and keeps such a byte as a surrogate escape, and a CR as
+    it is, instead: its callers name files by what they read and count lines as git does. Elsewhere CRLF and a lone CR
+    read as LF."""
     command = git_command(args)
     process = subprocess.Popen(
         command,
@@ -117,9 +118,6 @@ def run_git(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="surrogateescape" if read_only else "replace",
         env=git_env(environ=environ, extra=extra_env, read_only=read_only),
         start_new_session=True,
     )
@@ -131,7 +129,11 @@ def run_git(
     except BaseException:
         end_group(process)
         raise
-    return subprocess.CompletedProcess(command, process.returncode, out, err)
+    if read_only:
+        texts = [data.decode("utf-8", "surrogateescape") for data in (out, err)]
+    else:
+        texts = [data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n") for data in (out, err)]
+    return subprocess.CompletedProcess(command, process.returncode, *texts)
 
 
 def git(args: Sequence[str], cwd: Path | str, timeout: float = GIT_TIMEOUT) -> tuple[int | None, str, str]:

@@ -15,11 +15,13 @@ is gone by the time it is read, makes the document Unreadable.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
-from limn.pins.pairing.block_rules import INPUT_COMMAND_RE, blocks_of
+from limn.pins.pairing.block_rules import INPUT_COMMAND_RE, BlockLines, blocks_of
 from limn.pins.pairing.model import (
     Block,
     BodyRange,
@@ -77,7 +79,8 @@ class ReadDoc:
     names TeX would have tried first that were no file when the document was read - one that appears there changes
     what the document reads. reached: every name a file was reached by (the main file's path, an input's name in its
     folder) with the identity of the file it led to - a file reached twice, read once, is listed under both names - so
-    a name that is a symlink pointed elsewhere changes what is read though no file read changed."""
+    a name that is a symlink pointed elsewhere changes what is read though no file read changed. git_lines: for each
+    file whose lines git counts otherwise (git_lines_of), the git line each line stands in; no other file is named."""
 
     blocks: tuple[Block, ...]
     files: tuple[FileIdentity, ...]
@@ -85,11 +88,28 @@ class ReadDoc:
     partial: bool
     absent: tuple[Path, ...] = ()
     reached: tuple[Reached, ...] = ()
+    git_lines: Mapping[FileRel, tuple[LineNo, ...]] = field(default_factory=dict[FileRel, tuple[LineNo, ...]])
+
+    @cached_property
+    def by_line(self) -> BlockLines:
+        """The blocks by the lines they stand on, indexed once for a document: a listing asks for every pin."""
+        return BlockLines(self.blocks)
 
 
 @dataclass(frozen=True)
 class Unreadable:
     """A file of the document could not be read as UTF-8 text, or was gone when it was read."""
+
+
+def git_lines_of(text: str) -> tuple[LineNo, ...]:
+    """The line of git (1-based, ended by LF alone) each line str.splitlines() gives of text stands in; empty when the
+    two count alike, as they do without a lone CR, a form feed, U+2028 or another line end git does not know."""
+    ends = text.count("\n") + (not text.endswith("\n") and text != "")
+    pieces = text.splitlines(keepends=True)
+    if len(pieces) == ends:
+        return ()
+    before = itertools.accumulate((piece.endswith("\n") for piece in pieces), initial=1)
+    return tuple(LineNo(n) for n, _piece in zip(before, pieces, strict=False))
 
 
 class _Reader:
@@ -107,6 +127,7 @@ class _Reader:
         self.reached: list[Reached] = []
         self.ways: set[Reached] = set()
         self.lines: dict[FileRel, tuple[SourceLine, ...]] = {}
+        self.git_lines: dict[FileRel, tuple[LineNo, ...]] = {}
         self.seen: set[str] = set()
         self.absent: list[Path] = []
         self.followed: set[tuple[str, ...]] = set()
@@ -151,6 +172,9 @@ class _Reader:
         rel = FileRel(file.path.relative_to(self.root).as_posix())
         raw = text.splitlines()
         self.lines[rel] = tuple(SourceLine(line) for line in raw)
+        counted = git_lines_of(text)
+        if counted:
+            self.git_lines[rel] = counted
         return self.split(rel, raw)
 
     def split(self, rel: FileRel, raw: Sequence[str]) -> TooLarge | Unreadable | None:
@@ -237,4 +261,5 @@ def read_document(
         reader.partial,
         tuple(reader.absent),
         tuple(reader.reached),
+        dict(reader.git_lines),
     )
