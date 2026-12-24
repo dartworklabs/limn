@@ -1,6 +1,7 @@
 """The `limn token` command and saved-token transaction."""
 
 import argparse
+import shlex
 import sys
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -58,7 +59,8 @@ def create_saved_token(state: Path, ns: argparse.Namespace) -> int:
     print(
         "limn: saved it to %s (mode 0600)%s. Agents on this machine send it with\n"
         '        curl -H "Authorization: Bearer $(cat %s)" <base>/pins.md\n'
-        "      A running server accepts it on the next request." % (path, "" if ns.print else ", not printed", path),
+        "      A running server accepts it on the next request."
+        % (path, "" if ns.print else ", not printed", shlex.quote(str(path))),
         file=sys.stderr,
     )
     if previous:

@@ -164,6 +164,17 @@ class SaveTokenFile(SandboxTest):
         self.assertEqual([t["hash"] for t in self.box.tokens()], [access.token_hash(token.strip())])
         self.assertFalse((self.box.cfg / "paper.token").exists())  # never next to the source copy
 
+    def test_the_printed_curl_line_reads_the_file_when_the_config_folder_has_a_space(self):
+        """The `$(cat …)` of the message, pasted into a shell, gives the saved token whatever the folder is called."""
+        folder = self.box.root / "my conf & co"
+        self.box.cfg.rename(folder)
+        env = dict(self.box.env, LIMN_CONFIG_DIR=str(folder))
+        r = run_limn("token", "create", "paper", "--save", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        command = r.stderr.split("Bearer $(", 1)[1].split(')" <base>', 1)[0]
+        read = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(read.stdout, (folder / "paper.token").read_text(encoding="utf-8"), command + read.stderr)
+
     def test_print_also_prints_the_saved_token(self):
         """--print is the only way --save shows the token, and it is the same one the file holds."""
         r = self.limn("token", "create", "paper", "--save", "--print")
