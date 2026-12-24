@@ -786,24 +786,34 @@ class SelectionBoxesOnScreen(BrowserBase):
         self.assertGreater(self.height(page), paragraph)
 
     def test_a_rung_left_and_taken_again_does_not_ask_twice(self):
-        """While the environment's question is out the dragged lines are chosen and the environment again, before their
-        own question has gone: the one that then goes out would be the environment's a second time."""
-        page = self.view()
-        self.drag(page)
-        self.details(page)
-        held = []
-        page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route))
-        page.click('#c-levels [data-act=level][data-level="env"]')
-        until(page, lambda: held)
-        page.evaluate(
+        """The dragged lines are chosen and the environment again, before the question about the dragged lines has gone:
+        the one that then goes out would be the environment's a second time. The same whether the environment's own
+        question is still out or was answered."""
+        there_and_back = (
             "() => {for (const level of ['raw', 'env'])"
             " document.querySelector(`#c-levels [data-act=level][data-level='${level}']`).click();}"
         )
-        until(page, "__limnIdle.timers.size===0")
-        for route in held:
-            self.route(route)
-        settle(page)
-        self.assertEqual(self.asked_boxes, [(3, 9)])
+        held: list = []
+        for answered in (False, True):
+            with self.subTest(answered=answered):
+                self.asked_boxes.clear()
+                held.clear()
+                page = self.view()
+                self.drag(page)
+                self.details(page)
+                page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route))
+                page.click('#c-levels [data-act=level][data-level="env"]')
+                until(page, lambda: held)
+                if answered:
+                    self.route(held.pop())
+                    settle(page)
+                page.evaluate(there_and_back)
+                until(page, "__limnIdle.timers.size===0")
+                for route in held:
+                    self.route(route)
+                settle(page)
+                self.assertEqual(self.asked_boxes, [(3, 9)])
+                self.assertEqual(page.evaluate("[COMPOSE.current.lo, COMPOSE.current.hi]"), [3, 9])
 
     def test_a_range_whose_question_failed_is_asked_again(self):
         """A question that got no answer is not taken as one that is still out: the next redraw asks again."""

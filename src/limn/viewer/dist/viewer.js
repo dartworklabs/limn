@@ -27414,12 +27414,14 @@ const SNIPPET_TIMERS = new Map();
 function refetchSnip(owner, after) {
   const visit = captureVisit(),
     role = rangeRole(owner),
-    composing = role !== 'edit';
+    composing = role !== 'edit',
+    { lo: first, hi: last } = owner;
   clearTimeout(SNIPPET_TIMERS.get(role));
   const wait = setTimeout(async () => {
     const asked = shownBuild(); // the build the pages show as this goes out, which an answer naming none is held under
-    // the lines may have gone back, while this waited, to ones already asked about
-    if (composing && awaitsAnswer(owner, asked)) return;
+    // the lines have changed while this waited: the redraw that changed them has asked, or had no need to (followRange)
+    if (composing && (owner.lo !== first || owner.hi !== last)) return;
+    if (composing && awaitsAnswer(owner, asked)) return; // changed and changed back, and the first question is out
     const range = rangeKey(asked, owner.lo, owner.hi),
       question = { visit, isAwaited: false },
       out = RANGE_ASKED.get(owner) || new Map(),
