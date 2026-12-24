@@ -822,6 +822,22 @@ class SearchLogic(unittest.TestCase):
         small, large = node_json(self, js)
         self.assertLess(large, 6 * small)
 
+    def test_a_page_of_two_hundred_thousand_labels_is_laid_out(self):
+        """The search reads every page, two scatter plots side by side too, one of 130000 labels and one of 65000, no two
+        of them at the same place across the page: every label comes into the page's text."""
+        js = (
+            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
+            + "\n"
+            + fns("searchBlocks", "searchGutter", "searchEdges", "searchJoin", "searchFlow")
+            + """
+        const label = i => {
+          const x0 = (i % 3 === 2 ? 230 : 0) + (i % 199) + i * 1e-6;
+          return {t: '7', end: '7', plain: true, margin: false, box: {x0, x1: x0 + 3, y: i / 10, size: 1, ang: 0}};
+        };
+        console.log(searchFlow(Array.from({length: 195000}, (_, i) => label(i))).order.length);"""
+        )
+        self.assertEqual(node_json(self, js), 195000)
+
     def test_the_gutter_is_the_white_band_between_two_columns_of_one_page(self):
         """Full lines in two columns, the left x 72-290 and the right x 322-540: the gutter is the band between them,
         as wide as it is, and a full-width caption crossing it does not hide it. Each threshold on its own: a band

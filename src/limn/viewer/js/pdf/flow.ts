@@ -321,7 +321,8 @@ function searchGutter(lines: SearchLine[]): number[] | null {
   // there.
   let running = 0;
   const coverCounts = at.slice(0, -1).map((x) => (running += coverChange.get(x) ?? 0)),
-    bar = Math.max(1, Math.floor(SEARCH_GUTTER.BAR * Math.max(...coverCounts)));
+    peak = coverCounts.reduce((most, count) => Math.max(most, count), 0),
+    bar = Math.max(1, Math.floor(SEARCH_GUTTER.BAR * peak));
   let best: number[] | null = null;
   for (let k = 0; k < coverCounts.length;) {
     if (coverCounts[k] > bar) {
@@ -384,13 +385,12 @@ function searchEdges(
     ),
     low = [-Infinity, gutter[1]],
     high = [gutter[0], Infinity];
-  const col = [0, 1].map((sideIndex) =>
-    Math.max(
-      ...lines
-        .filter((line, index): line is SearchLine & { box: SearchPieceBox } => side[index] === sideIndex && !!line.box)
-        .map((line) => Math.min(line.box.x1, high[sideIndex])),
-    ),
-  );
+  const col = [-Infinity, -Infinity];
+  lines.forEach((line, index) => {
+    const sideIndex = side[index];
+    if (line.box && (sideIndex === 0 || sideIndex === 1))
+      col[sideIndex] = Math.max(col[sideIndex], Math.min(line.box.x1, high[sideIndex]));
+  });
   const crossed = new Set(
       lines.flatMap((line, index) => (side[index] === 2 && blockOf[index] >= 0 ? [blockOf[index]] : [])),
     ),
