@@ -56,6 +56,13 @@ class ChangedWords(unittest.TestCase):
         """In a patch it reads `--- old`, as the line that names a file's old side does."""
         self.assertEqual(self.marked("--- old item", "+-- new item"), ["old", "new"])
 
+    def test_the_last_line_of_a_file_without_a_final_line_end_is_compared_too(self):
+        """Git says so on a line of its own under the text, between the removed lines and the added ones."""
+        no_end = "\\ No newline at end of file"
+        self.assertEqual(self.marked("-one two", no_end, "+one six", no_end), ["two", "", "six", ""])
+        self.assertEqual(self.marked("-one two", no_end, "+one six"), ["two", "", "six"])
+        self.assertEqual(self.marked("-one two", "+one six", no_end), ["two", "six", ""])
+
     def test_a_long_rewrite_is_drawn_without_marks_rather_than_compared_for_seconds(self):
         rows = [sign + " ".join("w%d" % (i * step % 2999) for i in range(3000)) for sign, step in (("-", 7), ("+", 11))]
         started = time.monotonic()

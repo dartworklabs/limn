@@ -25492,11 +25492,13 @@ function changedWords(lines) {
     }
     let gone = start;
     while (gone < lines.length && lines[gone].startsWith('-')) gone++;
-    let added = gone;
+    // `\ No newline at end of file` under a file's last line stands between the two sides, not in either.
+    const from = lines[gone]?.startsWith('\\') ? gone + 1 : gone;
+    let added = from;
     while (added < lines.length && lines[added].startsWith('+')) added++;
     const before = words(start, gone),
-      after = words(gone, added),
-      steps = added > gone ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
+      after = words(from, added),
+      steps = added > from ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
     if (steps.some((step) => step.a >= 0 && step.b >= 0 && before[step.a].word.trim()))
       for (const step of steps) {
         if (step.a < 0) mark(after[step.b]);
