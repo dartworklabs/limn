@@ -580,6 +580,7 @@ doc_restart_or_hint() {
         wait_ready "$n" "$C_PORT" || rc=$?
         case $rc in
             0) say "restarted → 127.0.0.1:$C_PORT 200" ;;
+            2) die "the unit failed: journalctl --user -u $(unit_of "$n") -n 50" ;;
             3) warn "restarted → 127.0.0.1:$C_PORT answers 401: $(refused_hint "$n" "$READY_HOW")" ;;
             *) warn "not responding after restart — limn status $n" ;;
         esac

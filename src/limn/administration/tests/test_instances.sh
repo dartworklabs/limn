@@ -783,6 +783,13 @@ chk "removing a nonexistent key is rejected" "! '$PV' doc remove single-1 nope >
 chk "removing the last document is refused" "! '$PV' doc remove single-1 rr >/dev/null 2>&1"
 chk "refusing to remove the last document leaves DOCS unchanged" "grep -qx 'DOCS=rr=답변서:submission/review_response/review_response.tex' '$env_single'"
 
+out=$(STUB_DIES_ON_RESTART=limn@single-1.service "$PV" doc add single-1 --doc 'nt=노트:readme.md' --restart 2>&1)
+rc=$?
+chk "--restart fails when the unit fails, as limn start does" \
+    "[[ $rc -eq 1 ]] && grep -q 'the unit failed: journalctl --user -u limn@single-1.service' <<< \"\$out\""
+rm -f "$T"/stub-state/dead.*
+"$PV" doc remove single-1 nt > /dev/null 2>&1
+
 # Three documents whose files are gone (a renamed folder, say): each can be removed although the others are missing too.
 for i in 1 2 3; do
     printf 'x\n' > "$ms/gone$i.txt"
