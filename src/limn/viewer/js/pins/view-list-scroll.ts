@@ -61,6 +61,7 @@ function lazyWatch() {
 // further is skipped at the height it has now - not a card that is not laid out (the panel folded: no height to stand
 // at), being edited or holding the reply box.
 function lazySort(entries: IntersectionObserverEntry[]) {
+  const far: { card: HTMLElement; height: string }[] = []; // every style is read before a card is changed
   for (const entry of entries) {
     const card = entry.target;
     // LAZY_IO observes the list's cards (lazyWatch), all HTML.
@@ -77,17 +78,20 @@ function lazySort(entries: IntersectionObserverEntry[]) {
     )
       continue;
     const style = getComputedStyle(card); // the content box: what contain-intrinsic-size sets
-    card.style.setProperty(
-      '--card-h',
+    const height =
       entry.boundingClientRect.height -
-        parseFloat(style.paddingTop) -
-        parseFloat(style.paddingBottom) -
-        parseFloat(style.borderTopWidth) -
-        parseFloat(style.borderBottomWidth) +
-        'px',
-    );
-    card.classList.add('lazy');
+      parseFloat(style.paddingTop) -
+      parseFloat(style.paddingBottom) -
+      parseFloat(style.borderTopWidth) -
+      parseFloat(style.borderBottomWidth);
+    far.push({ card, height: height + 'px' });
   }
+  for (const { card, height } of far) skipCard(card, height);
+}
+/** Leave a card for the browser to skip, at the height its content has. */
+function skipCard(card: HTMLElement, height: string) {
+  card.style.setProperty('--card-h', height);
+  card.classList.add('lazy');
 }
 // Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
 // they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
