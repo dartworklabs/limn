@@ -330,15 +330,17 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             return on_map
         fallback = on_map
     pdf = publication.pdf
+    geometry = ctx.geometry.read(pdf)
+    turned = source.rendered_turn(geometry, page, request.size)
     if fallback is not None:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         region = _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
         return replace(region, el=fallback.el, fallback=fallback.reason, path_names=fallback.path_names)
     if D.view_only:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         return _pick_region(D, pdir, page, (x0, y0, x1, y1), (pw, ph), frac, rtext, ctx.root, publication)
     if D.uses_typst:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         hit = publication.typst_hit
         selected = hit(PageNumber(page), figure.drag_frac(box, (pw, ph))) if hit else None
         if selected is not None:
@@ -346,8 +348,6 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             if placed is not None:
                 return placed
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
-    geometry = ctx.geometry.read(pdf)
-    turned = source.rendered_turn(geometry, page, request.size)
     answers: source.PointAnswers = {}
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
 
@@ -365,7 +365,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # /api/pair-place asks up to nine points (#612) - but before the file's lines: the token cache keys their weights
     # by the file's identity read after them (_text_traced), so pdftotext must not run between the two while the file
     # may be saved.
-    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)

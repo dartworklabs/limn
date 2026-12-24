@@ -1,4 +1,4 @@
-"""A PDF rotation and pdflscape's separately turned body both preserve pick and mark coordinates."""
+"""A PDF rotation, pdflscape's separately turned body and a crop box all preserve pick and mark coordinates."""
 
 import json
 import os
@@ -8,10 +8,62 @@ import subprocess
 import xml.etree.ElementTree as ET
 from unittest import mock
 
+from limn.administration import serve_documents as startup_documents
 from limn.builds import artifacts
 from limn.builds.artifacts import BuildOk
 
-from helpers import Base, needs_tex, needs_tex_files, pick, ps, req, split_resp
+from helpers import MINI_PDF, Base, needs_tex, needs_tex_files, pick, ps, req, split_resp
+
+
+def text_pdf(attributes: str) -> bytes:
+    """A PDF of one page with these page attributes that prints three words far apart in Helvetica."""
+    text = b"BT /F1 12 Tf 60 400 Td (Alpha) Tj 0 -150 Td (Bravo) Tj 150 -100 Td (Charlie) Tj ET"
+    fonts = b"/Resources << /Font << /F1 5 0 R >> >>"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R %s /Contents 4 0 R %s >>" % (attributes.encode(), fonts),
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    table = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    trailer = b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(out)
+    return out + b"xref\n0 6\n0000000000 65535 f \n" + table + trailer
+
+
+class CroppedViewOnlyPicks(Base):
+    """A PDF registered to be read only, whose pages show a part of their paper (a publisher's or a scanner's crop)."""
+
+    def tearDown(self):
+        """Back to the single document before the fixture removes the manuscript."""
+        ps.APP.set_docs(None)
+        super().tearDown()
+
+    @needs_tex("pdfinfo", "pdftoppm", "pdftotext")
+    def test_a_drag_quotes_the_word_under_it(self):
+        """The rectangles are where pdf.js shows the words: 20 pt from the left edge of the crop for the first two, and
+        their baselines 40, 190 and 290 pt below its top. The same page turned by a quarter is read as well."""
+        (self.src / "paper.pdf").write_bytes(MINI_PDF)
+        docs = startup_documents.make_docs(["ms=Body:main.tex", "paper=Paper:paper.pdf"], self.src, ps.APP.C.paths)
+        ps.APP.set_docs(docs)
+        upright = {"Alpha": (18, 28, 54, 44), "Bravo": (18, 178, 54, 194), "Charlie": (168, 278, 211, 294)}
+        turned = {word: (410 - y1, x0, 410 - y0, x1) for word, (x0, y0, x1, y1) in upright.items()}
+        box = "/MediaBox [0 0 400 500] /CropBox [40 30 380 440]"
+        for attributes, shown, places in ((box, (340, 410), upright), (box + " /Rotate 90", (410, 340), turned)):
+            (self.src / "paper.pdf").write_bytes(text_pdf(attributes))
+            self.assertIsInstance(ps.APP.build_requests.build_all(docs[1]), BuildOk)
+            size = artifacts.page_sizes(artifacts.cur_pages(docs[1]), ps.APP.C.dpi)[0]
+            with self.subTest(attributes, measured="page"):
+                self.assertAlmostEqual(size["pt_w"], shown[0], delta=0.5)
+                self.assertAlmostEqual(size["pt_h"], shown[1], delta=0.5)
+            for word, (x0, y0, x1, y1) in places.items():
+                with self.subTest(attributes, word=word):
+                    got = pick(dict(page=1, x0=x0, y0=y0, x1=x1, y1=y1), doc=docs[1])
+                    self.assertEqual((got.get("kind"), got.get("quote")), ("region", word), got)
 
 
 class RotatedPicks(Base):
@@ -100,7 +152,9 @@ class RotatedPicks(Base):
         self.assertIsInstance(ps.APP.build_requests.build_all(doc), BuildOk)
         folder = artifacts.cur_pages(doc)
         sizes = artifacts.page_sizes(folder, ps.APP.C.dpi)
-        words = ET.fromstring(subprocess.check_output(["pdftotext", "-bbox", str(folder / "main.pdf"), "-"]))
+        words = ET.fromstring(
+            subprocess.check_output(["pdftotext", "-bbox", "-cropbox", str(folder / "main.pdf"), "-"])
+        )
         page = words.findall(".//{*}page")[-1]
         return (
             {
@@ -115,7 +169,7 @@ class RotatedPicks(Base):
         """Measure the line's forward marks without relying on the file returned by inverse selection."""
         code, _, out = split_resp(self.talk(req("GET", f"/api/snippet?file={file}&lo=1&hi=1&levels=1&boxes=1")))
         self.assertEqual(code, 200, out)
-        return json.loads(out)["levels"][0]["boxes"]
+        return json.loads(out)["levels"][0].get("boxes", [])
 
     @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
     def test_landscape_line_numbers_keep_a_single_line_mark(self):
@@ -172,6 +226,51 @@ class RotatedPicks(Base):
                 self.assertTrue(y < (y0 + y1) / (2 * size["pt_h"]) < y + h, boxes)
                 got = pick(dict(page=page, x0=x0 - 2, x1=x1 + 2, y0=y0 - 2, y1=y1 + 2))
                 self.assertEqual(got.get("name"), file)
+
+    @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
+    def test_a_cropped_page_is_drawn_and_picked_where_the_viewer_shows_it(self):
+        """pdf.js shows the CropBox alone. A page whose CropBox is smaller than its paper, by another width on every
+        side, is drawn at that size, and a drag over a printed word answers its text, its file and a mark on it."""
+        needs_tex_files(self, "pdflscape.sty")
+        crop = r"\pdfpagesattr{/CropBox [100 70 580 720]}"
+        cases = [
+            ("upright", crop, "", "", (480, 650)),
+            *((f"rotated {a}", crop + rf"\pdfpageattr{{/Rotate {a}}}", "", "", None) for a in (90, 180, 270)),
+            (
+                "pdflscape",
+                crop + r"\usepackage{pdflscape}",
+                r"\begin{landscape}",
+                r"\end{landscape}",
+                (650, 480),
+            ),
+        ]
+        for name, preamble, begin, end, shown in cases:
+            words, size, page = self.build_page(preamble, begin, end)
+            if shown is None:
+                shown = (480, 650) if name == "rotated 180" else (650, 480)
+            with self.subTest(name, measured="page"):
+                self.assertAlmostEqual(size["pt_w"], shown[0], delta=0.5)
+                self.assertAlmostEqual(size["pt_h"], shown[1], delta=0.5)
+            for file, word in (("top.tex", "Scarlet"), ("middle.tex", "Amber"), ("bottom.tex", "Ochre")):
+                with self.subTest(name, word=word):
+                    x0, y0, x1, y1 = words[word]
+                    got = pick(dict(page=page, x0=x0 - 2, x1=x1 + 2, y0=y0 - 2, y1=y1 + 2))
+                    self.assertEqual((got.get("name"), got.get("quote")), (file, word), got)
+                    boxes = self.snippet_boxes(file)
+                    self.assertEqual(len(boxes), 1, boxes)
+                    x, y, w, h = boxes[0]["frac"]
+                    self.assertTrue(x < (x0 + x1) / (2 * shown[0]) < x + w, boxes)
+                    self.assertTrue(y < (y0 + y1) / (2 * shown[1]) < y + h, boxes)
+                    # The mark is as high as the line: about the word's own height, not a block beside it.
+                    line, printed = (h * shown[1], y1 - y0) if w * shown[0] > h * shown[1] else (w * shown[0], x1 - x0)
+                    self.assertLess(line, 2.5 * printed, boxes)
+
+    @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
+    def test_a_line_outside_the_crop_box_has_no_mark(self):
+        """A line the CropBox cuts off is on no part of the page shown, so nothing is drawn for it."""
+        self.build_page(preamble=r"\pdfpagesattr{/CropBox [100 300 580 720]}")
+        self.assertEqual(len(self.snippet_boxes("top.tex")), 1)
+        self.assertEqual(self.snippet_boxes("bottom.tex"), [])
 
     @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
     def test_legacy_pdf_uses_its_own_geometry(self):

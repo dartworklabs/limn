@@ -1169,12 +1169,14 @@ def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | N
 
 def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float) -> str | None:
     """Draw page `page` of pdf at dpi with its own pdftoppm (a PPM on stdout) and write it to dest as a PNG
-    (limn.builds.png). None when the page is written; otherwise why not (the page, and pdftoppm's last message)."""
+    (limn.builds.png). The page is its CropBox, which is what the viewer's pdf.js shows. None when the page is written;
+    otherwise why not (the page, and pdftoppm's last message)."""
     left = deadline - time.monotonic()
     if left <= 0:
         return "page %d: no time left" % page
     try:
-        r = run_tool(["pdftoppm", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", str(pdf)], left)
+        only = ["-f", str(page), "-l", str(page), "-singlefile"]
+        r = run_tool(["pdftoppm", "-r", str(dpi), *only, "-cropbox", str(pdf)], left)
     except FileNotFoundError:
         return "pdftoppm not found"
     except subprocess.TimeoutExpired:

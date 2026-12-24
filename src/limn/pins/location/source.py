@@ -6,7 +6,7 @@ import re
 import subprocess
 import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import pairwise
 from math import isfinite
@@ -34,7 +34,7 @@ from limn.pins.location.mapping import (
     text_candidate_lines,
     without_text_above,
 )
-from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
+from limn.pins.location.rotation_values import Angle, PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report
 from limn.platform.tool_route import run_text_tool
@@ -162,48 +162,53 @@ def rendered_turn(geometry: PageGeometry | None, page: int, size: tuple[float, f
     width, height = size
     if angle in (90, 270):
         width, height = height, width
-    return TurnedPage(PageFrame(width, height, angle), turn.body)
+    return replace(turn, paper=replace(turn.paper, width=width, height=height))
 
 
 # Page information follows arbitrary PDF metadata. Later, real page records override earlier namesakes.
 _PAGE_ROTATION = re.compile(rb"^Page +([0-9]{1,10}) rot:[ \t]+(-?\d+)[ \t]*\r?$", re.MULTILINE)
 _MEDIA_BOX = re.compile(rb"^Page +([0-9]{1,10}) MediaBox:[ \t]+([^\r\n]+)", re.MULTILINE)
+_CROP_BOX = re.compile(rb"^Page +([0-9]{1,10}) CropBox:[ \t]+([^\r\n]+)", re.MULTILINE)
+_ANGLES: Mapping[bytes | None, Angle] = {b"90": 90, b"180": 180, b"270": 270}
 
 
 def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
-    """Only turned pages need geometry. For /Rotate 90 resolve the landscape body on its first use."""
+    """Only turned pages, and pages whose CropBox leaves a part of the paper out, need geometry. The displayed page is
+    the CropBox. For /Rotate 90 resolve the landscape body on its first use."""
     angles = {int(row[1]): row[2] for row in _PAGE_ROTATION.finditer(report)}
-    if not any(angle in (b"90", b"180", b"270") for angle in angles.values()):
-        return None
-    papers: dict[int, PageFrame] = {}
+    crops = {int(row[1]): row[2] for row in _CROP_BOX.finditer(report)}
+    papers: dict[int, TurnedPage] = {}
     for row in _MEDIA_BOX.finditer(report):
         page = int(row[1])
-        angle = angles.get(page)
-        if angle not in (b"90", b"180", b"270"):
+        angle = _ANGLES.get(angles.get(page), 0)
+        crop = crops.get(page, row[2])
+        if angle == 0 and crop == row[2]:
             continue
         try:
             x0, y0, x1, y1 = map(float, row[2].split())
+            left, bottom, right, top = map(float, crop.split())
         except ValueError:
             continue
-        width, height = x1 - x0, y1 - y0
+        width, height = right - left, top - bottom
         if isfinite(width) and isfinite(height) and width > 0 and height > 0:
-            # SyncTeX uses the same top-left anchor as on upright pages. MediaBox does not give TeX's shipout height.
-            papers[page] = PageFrame(width, height, 90 if angle == b"90" else 180 if angle == b"180" else 270)
+            # SyncTeX measures from the paper's top left corner, on a turned page as on an upright one, and so from
+            # outside the displayed page by what is cut off there. MediaBox does not give TeX's shipout height.
+            west, north, east, south = left - x0, y1 - top, x1 - right, bottom - y0
+            cut = {0: (west, north), 90: (south, west), 180: (east, south), 270: (north, east)}[angle]
+            papers[page] = TurnedPage(PageFrame(width, height, angle, -west, -north), cut=cut)
     if not papers:
         return None
 
     @lru_cache(maxsize=256)
     def read(page: int) -> TurnedPage | None:
-        """Resolve only a queried rotated page, sharing its frame among picks, snippets and stored marks."""
-        paper = papers.get(page)
-        if paper is None:
-            return None
-        if paper.rotation != 90:
-            return TurnedPage(paper)
+        """Resolve only a queried page, sharing its frame among picks, snippets and stored marks."""
+        turn = papers.get(page)
+        if turn is None or turn.paper.rotation != 90:
+            return turn
         # The page margin belongs to the output routine. Ask for its boxes on this specific sheet.
         origin = synctex_edit(pdf, page, 0, 0)
         rows = [] if origin is None else synctex_view(pdf, origin[0], origin[1], page_hint=page)
-        return TurnedPage(paper, _landscape_body(rows, page))
+        return replace(turn, body=_landscape_body(rows, page))
 
     return read
 
@@ -222,7 +227,7 @@ def _pdf_key(pdf: Path) -> _PdfKey | None:
 
 @dataclass
 class PageGeometryCache:
-    """One run's last 16 PDF versions; an entry of None records a successful report with no turned pages."""
+    """One run's last 16 PDF versions; None records a successful report with no turned and no cropped page."""
 
     _entries: dict[_PdfKey, PageGeometry | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -639,7 +644,10 @@ def boxes_for_range(
             )
         ):
             continue
-        kept.setdefault((p, plane), []).append((p, x + plane.dx, y + plane.dy, w, h))
+        x, y = x + plane.dx, y + plane.dy
+        # A line the CropBox cuts off is on no part of the displayed page.
+        if x < plane.width and x + w > 0 and y < plane.height and y + h > 0:
+            kept.setdefault((p, plane), []).append((p, x, y, w, h))
     pieces: list[MarkPiece] = []
     for (page, plane), here in kept.items():
         pad = range_pad(here)
@@ -656,8 +664,8 @@ def boxes_for_range(
 
 @dataclass(frozen=True)
 class PageWord:
-    """One word as `pdftotext -bbox` prints it: its box in points from the page's top left (left, top, right, bottom)
-    and its text, entities decoded."""
+    """One word as `pdftotext -bbox` prints it: its box in points from the displayed page's top left (left, top, right,
+    bottom) and its text, entities decoded."""
 
     left: float
     top: float
@@ -785,8 +793,8 @@ class PageWordsCache:
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def read(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
-        """page's words in pdftotext's order: kept ones, else read with `pdftotext -bbox` (15 s). A read that times
-        out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
+        """page's words in pdftotext's order: kept ones, else read with `pdftotext -bbox -cropbox` (15 s). A read that
+        times out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
         and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
         lock, so another page is not kept waiting; two threads reading one page at once both run it."""
         key = _pdf_key(pdf)
@@ -797,7 +805,7 @@ class PageWordsCache:
                 return kept
         try:
             run = run_text_tool(
-                ["pdftotext", "-bbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
+                ["pdftotext", "-bbox", "-cropbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
                 15,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -814,8 +822,20 @@ class PageWordsCache:
         return words
 
 
-def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float, words: PageWordsCache) -> str:
+def region_text(
+    pdf: Path,
+    page: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    words: PageWordsCache,
+    turned: TurnedPage | None = None,
+) -> str:
     """The characters printed inside the selection rectangle, "" when pdftotext is missing or times out (15 s).
+
+    The rectangle is on the page as displayed. pdftotext measures its crop on the whole paper, with -cropbox too, so
+    on a page with a smaller CropBox the crop is moved by what is cut off (turned, as rendered_turn answers it).
 
     pdftotext's crop takes a word only when the word's lower part lies inside the rectangle, so a drag along a line of
     text, a few points high, or one over the top of a line, gets nothing: 8 pt over the top of a 9.3 pt word gave "". Such
@@ -824,7 +844,8 @@ def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float
     the crop of its one-point square gives a letter at most, the one whose foot is in it, and the point reads the word
     it lies in (#612)."""
     if x1 > x0 or y1 > y0:
-        cropped = cropped_text(pdf, page, x0, y0, x1, y1).strip()
+        left, top = (0, 0) if turned is None else turned.cut
+        cropped = cropped_text(pdf, page, x0 + left, y0 + top, x1 + left, y1 + top).strip()
         if cropped:
             return cropped
     return touched_text(words.read(pdf, page), x0, y0, x1, y1)

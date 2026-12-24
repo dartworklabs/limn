@@ -1,4 +1,4 @@
-"""Coordinate frames for PDF page rotation and the body box turned by pdflscape."""
+"""Coordinate frames for PDF page rotation, the page's crop box and the body box turned by pdflscape."""
 
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
@@ -41,10 +41,13 @@ class PageFrame:
 
 @dataclass(frozen=True)
 class TurnedPage:
-    """The ordinary page frame, and the raw SyncTeX body of a pdflscape page if present."""
+    """The ordinary page frame, and the raw SyncTeX body of a pdflscape page if present. cut is how far the left and
+    top edges of the displayed page lie inside those of its whole paper, as displayed: (0, 0) unless the page has a
+    CropBox smaller than its MediaBox."""
 
     paper: PageFrame
     body: Rect | None = None
+    cut: tuple[float, float] = (0, 0)
 
     def frame(self, x: float, y: float) -> PageFrame:
         """Choose the frame at a raw SyncTeX point, leaving the header/footer in the paper frame."""
@@ -59,7 +62,8 @@ class TurnedPage:
         assert self.body is not None
         px, top, _, h = self.body
         py = top + h
-        return PageFrame(self.paper.height, self.paper.width, 0, self.paper.height - py - px, px - py)
+        paper = self.paper
+        return PageFrame(paper.height, paper.width, 0, paper.height - paper.dy - py - px, px - py + paper.dx)
 
     def source_rect(self, x0: float, y0: float, x1: float, y1: float) -> Rect:
         """Undo the turn of the selected block before sampling its lines. A glyph may overhang its box."""
