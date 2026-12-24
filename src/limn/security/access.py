@@ -1018,19 +1018,20 @@ def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
 
 
 def bearer_of(headers: Message) -> str | None:
-    """The token of an `Authorization: Bearer <token>` header, None when there is no Bearer header. Other schemes
-    are not Limn's and are ignored. An empty or repeated Bearer header raises HTTPError 401 bad_bearer - it is never
-    read as "no token"."""
+    """The token of an `Authorization: Bearer <token>` header, whatever blank stands between the two, None when there
+    is no Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header raises
+    HTTPError 401 bad_bearer - it is never read as "no token"."""
     vals = headers.get_all("Authorization") or []
     if len(vals) > 1:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    bearer = [v for v in vals if v.strip().split(" ", 1)[0].lower() == "bearer"]
-    if not bearer:
+    # Any blank ends the scheme: a tab read as part of it would make the token another scheme's, and its bearer
+    # someone else.
+    parts = vals[0].split(None, 1) if vals else []
+    if not parts or parts[0].lower() != "bearer":
         return None
-    parts = bearer[0].strip().split(None, 1)
-    if len(bearer) > 1 or len(parts) != 2 or not parts[1].strip():
+    if len(parts) != 2:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    return str(parts[1].strip())
+    return parts[1].strip()
 
 
 # ---------------------------------------------------------------- people.json roles and members
