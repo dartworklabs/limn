@@ -1613,6 +1613,19 @@ class ChangedFiles(RevisionPins):
         self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
         self.assertNotIn("강조한 줄이 핀 범위입니다", page.inner_text("#revision-pin"))
 
+    def test_a_change_beside_the_pins_lines_is_not_called_theirs(self):
+        """The commit a reference names changed a line four below the pin's, so near that the diff ends one line short of
+        them: none is marked, and the guide line says that the change is beside them."""
+        path = self.part("part.tex")
+        pid = add_pin({"file": str(path), "lo": 8, "hi": 8, "page": 1, "note": "part"}, A).record["id"]
+        self.close(pid, self.reword(path, 12)[:8])
+        page = self.open_change("desktop", "ko", pid)
+        page.wait_for_function(
+            "document.querySelector('#revision-pin').innerText.includes('핀 범위 줄 자체는 바뀌지 않았고')"
+        )
+        self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+        self.assertNotIn("강조한 줄이 핀 범위입니다", page.inner_text("#revision-pin"))
+
 
 # The two screens of the review-in-changes checks (docs/superpowers/specs/2026-10-01-viewer-bar-and-sheets-design.md §V11).
 REVIEW_SCREENS = {
