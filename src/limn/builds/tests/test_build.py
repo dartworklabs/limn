@@ -24,6 +24,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest import mock
 
+from hypothesis import example, given, strategies as st
+
 from limn.builds import (
     artifacts as build,
     artifacts as limn_build,
@@ -239,6 +241,28 @@ class LatexErrors(unittest.TestCase):
         for between, line in ((38, 5), (39, None)):
             log = ["! e", *[""] * between, "l.5 x"]
             self.assertEqual(build_engine.latex_errors(log), [{"line": line, "msg": "e"}])
+
+    def test_ordinary_lines_of_a_log_are_not_handed_over_one_by_one(self):
+        """A manuscript stuck in a printing loop leaves tens of millions of lines without an error, which the build has to
+        get past after its time limit: only an error's lines are decoded and looked at."""
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "main.log"
+            log.write_text("printed\n" * 5000 + "! e\nl.5 x\n" + "printed\n" * 5000, encoding="utf-8")
+            self.assertEqual(list(build_engine.error_lines(log)), ["! e\n", "l.5 x\n"] + ["printed\n"] * 39)
+
+    @given(
+        st.lists(st.sampled_from([["! e"], ["l.7 x"], [""] * 25, [" ! no"], ["x! no"], ["é"], ["z" * 1024 + "! no"]])),
+        st.integers(1, 9),
+        st.booleans(),
+    )
+    @example([["! e"], [""] * 25, ["! e"], [""] * 25, ["l.7 x"]], 9, True)
+    def test_no_error_of_a_log_is_passed_over(self, parts, block, ended):
+        """The errors found in a log's file are those of all its lines, wherever a block of the search ends."""
+        lines = [line for part in parts for line in part]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_engine, "LOG_BLOCK", block):
+            log = Path(tmp) / "main.log"
+            log.write_text("\n".join(lines) + "\n" * ended, encoding="utf-8")
+            self.assertEqual(build_engine.latex_errors(build_engine.error_lines(log)), build_engine.latex_errors(lines))
 
 
 class CompileTimeout(unittest.TestCase):

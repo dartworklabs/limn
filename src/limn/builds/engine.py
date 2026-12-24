@@ -19,7 +19,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple, TypeAlias, final
+from typing import BinaryIO, NamedTuple, TypeAlias, final
 
 from limn.builds import artifacts as build, built_source, holds, png, source_parse, typst_parse, warm
 from limn.builds.artifacts import (
@@ -79,17 +79,38 @@ def latex_errors(lines: Iterable[str]) -> list[LatexError]:
 
 
 LOG_LINE = 1024  # bytes read of one line of TeX's log: TeX wraps at 79, and an error keeps 200 characters
+LOG_BLOCK = 1 << 20  # bytes of TeX's log searched for the next error at a time
 
 
-def _log_lines(log: Path) -> Iterator[str]:
-    """The lines of TeX's log, the first LOG_LINE bytes of each, read as they are asked for: the log of a manuscript stuck
-    in a printing loop is many GB long and may be one line. Raises OSError."""
+def _to_next_error(log: BinaryIO) -> bool:
+    """Move log from the start of a line to the start of the next line that begins with '! ', that one included. Whether
+    there is one."""
+    at = log.tell()
+    before = b"\n"  # what stands in front of the block, enough of it for a match across the two
+    while block := log.read(LOG_BLOCK):
+        found = (before + block).find(b"\n! ")
+        if found >= 0:
+            log.seek(at - len(before) + found + 1)
+            return True
+        at += len(block)
+        before = (before + block)[-2:]
+    return False
+
+
+def error_lines(log: Path) -> Iterator[str]:
+    """The lines of TeX's log that latex_errors has a use for, the first LOG_LINE bytes of each: every '! ' line and the
+    lines after it up to the first that its number cannot be in. Read as they are asked for: the log of a manuscript stuck
+    in a printing loop is many GB long, and may be one line. Raises OSError."""
     with open(log, "rb") as f:
-        starts = True
-        while piece := f.readline(LOG_LINE):
-            if starts:
-                yield piece.decode("utf-8", "replace")
-            starts = piece.endswith(b"\n")
+        left = 0
+        while left or _to_next_error(f):
+            piece = f.readline(LOG_LINE)
+            if not piece:
+                return
+            left = ERROR_LINE_WITHIN + 1 if piece.startswith(b"! ") else left - 1
+            yield piece.decode("utf-8", "replace")
+            while piece and not piece.endswith(b"\n"):
+                piece = f.readline(LOG_LINE)
 
 
 OUTPUT_END = 4 * 1024 * 1024  # bytes kept of each end of a build's output; an ordinary one is shorter
@@ -1087,7 +1108,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         return now is not None and now != before[f]
 
     try:
-        errors = latex_errors(_log_lines(texlog) if written(texlog) else out.splitlines())
+        errors = latex_errors(error_lines(texlog) if written(texlog) else out.splitlines())
     except OSError:
         errors = latex_errors(out.splitlines())
 

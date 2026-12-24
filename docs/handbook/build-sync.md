@@ -102,7 +102,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 실패 로그의 첫 문장은 빌드의 응답 모듈이 소유한다. [`src/limn/builds/answer.py`](../../src/limn/builds/answer.py)의 `BUILD_FAILURES` 표가 `kind` 마다 한국어 문장 하나를 갖고, `build_failure_log` 가 그 문장에 세부(사본 오류, `OSError`, PDF 경로, 빌드 명령의 종료 코드, 예외의 repr)를 채운 뒤 latexmk나 그림 문서의 빌드 명령이 돌았으면 줄바꿈과 그 마지막 줄을 붙인다. 조립 지점(`server.py`)이 이 함수를 추적 빌드(`run_tracked`)와 백그라운드 빌드(`build_in_background`)에 넘기므로, 응답의 `log`, `GET /api/build` 의 `log_tail`, `builds.json` 의 `last.log_tail`, 기동 거절 문구가 모두 같은 글이다. 비교 PDF는 `revisions/answer.py`의 `REVISION_FAILURES`가 같은 역할을 맡는다.
 
-latexmk와 빌드 명령의 출력(`build.log`)은 앞뒤 4 MiB(`engine.OUTPUT_END`)씩만 서버에 둔다. 가운데를 버렸으면 그 자리에 버린 바이트 수를 한 줄로 적는다. 끝나지 않고 찍기만 하는 원고는 시간 한도까지 초당 수십 MB를 쓸 수 있어서, 다 모으면 모든 문서를 맡은 서버의 메모리가 바닥난다. 같은 까닭으로 오류를 찾는 `<main>.log` 는 처음부터 한 줄씩(한 줄은 앞 1 KiB만) 읽고, 다섯 번째 오류에서 멈춘다. 로그가 아무리 길어도 처음 다섯 오류를 찾으므로, 오류가 있는 빌드가 `ok` 로 끝나지 않는다.
+latexmk와 빌드 명령의 출력(`build.log`)은 앞뒤 4 MiB(`engine.OUTPUT_END`)씩만 서버에 둔다. 가운데를 버렸으면 그 자리에 버린 바이트 수를 한 줄로 적는다. 끝나지 않고 찍기만 하는 원고는 시간 한도까지 초당 수십 MB를 쓸 수 있어서, 다 모으면 모든 문서를 맡은 서버의 메모리가 바닥난다. 같은 까닭으로 오류를 찾는 `<main>.log` 는 처음부터 `! ` 로 시작하는 줄만 찾아 그 줄과 줄 번호가 올 수 있는 다음 줄들(한 줄은 앞 1 KiB만)을 읽고, 다섯 번째 오류에서 멈춘다. 로그가 아무리 길어도 처음 다섯 오류를 찾으므로, 오류가 있는 빌드가 `ok` 로 끝나지 않는다.
 
 원격 main 감시(`sync/run.py`)는 문서의 마지막 빌드가 실패했는지를 공통 `builds/artifacts.py`의 `last_build_failed` 로 읽는다. 빌드 상태 dict를 직접 들여다보지 않는다.
 
