@@ -6,7 +6,14 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { lineNote, sourceOk } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { REASON_WRITES, saySavedOn, RETRY_NOTICES, takeWrittenText } from './flow-reason-write.ts';
-import { saveReason, leaveReason, currentLineVerdict, createReasonSession, noteReasonConflict } from './flow-reason.ts';
+import {
+  saveReason,
+  leaveReason,
+  currentLineVerdict,
+  createReasonSession,
+  noteReasonConflict,
+  reopenWritingReason,
+} from './flow-reason.ts';
 import {
   movedPart,
   reasonDraftKey,
@@ -324,6 +331,10 @@ function reviveReason(id: number) {
     (REASON_SESSION && REASON_SESSION.page !== target.page) ||
     (IS_BESIDE_PAGES && target.page !== READING_LINE_PAGE)
   ) {
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  if (reopenWritingReason(target.page, id)) {
     verdictLineRenderer().drawPageVerdicts();
     return;
   }

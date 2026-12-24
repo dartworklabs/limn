@@ -4627,6 +4627,48 @@ class ReasonRaces(VerdictBase):
                 for p in list(self.pins()):
                     self.call("POST", "/api/pins/%d/drop" % p, {})
 
+    def test_a_reason_opened_again_while_its_write_is_out_is_written_once(self):
+        """'한 번만' typed and the person scrolls on, which writes it; before the answer they come back and open the reason
+        again. It is that same write's field: it waits, and closes with the reason saved - or, the write refused, holds
+        the text to go on with. The kept draft was opened as a new reason, and moving on once more put it under itself
+        in the note."""
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                self.edits = []
+                page = self.on("fig")
+                page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
+                page.evaluate(SCROLL, [2, "top"])
+                settle(page)
+                pid = self.typed(page, 2, "한 번만")
+                self.held_edit = []
+                page.evaluate(SCROLL, [1, "top"])
+                until(page, "REASON_SESSION===null")
+                until(page, lambda: (page.evaluate("0"), self.held_edit)[1])
+                page.evaluate(SCROLL, [2, "top"])
+                until(page, "READING_LINE_PAGE===2")
+                open_reason(page, 2)
+                waits = page.evaluate("document.querySelector('#doc .pv-reason').readOnly")
+                (held,), self.held_edit = self.held_edit, None
+                if refused:
+                    held.fulfill(
+                        status=400, headers={"content-type": "application/json"}, body='{"error": "안 됩니다"}'
+                    )
+                    settle(page)
+                    page.locator("#doc .pv-reason").focus()
+                    page.keyboard.press("End")
+                    page.keyboard.type(" 더")
+                else:
+                    self.forward(held)
+                    settle(page)
+                left_open = page.evaluate("!!REASON_SESSION")
+                page.evaluate(SCROLL, [1, "top"])
+                settle(page)
+                self.assertEqual(self.note(pid), "한 번만 더" if refused else "한 번만")
+                self.assertEqual(len(self.edits), 2 if refused else 1, self.edits)
+                self.assertEqual((waits, left_open), (True, refused))
+                self.call("POST", "/api/pins/%d/drop" % pid, {})
+                page.context.close()
+
     def test_a_failed_save_on_moving_on_keeps_the_text_for_a_retry(self):
         """The edit lost on the network as the person moves on (another document): the note stays empty, and the status
         line says '이유 저장 실패 · 서버에 닿지 않습니다 — <문서>' with [다시 시도]; pressed with the network back, the reason is the

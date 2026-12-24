@@ -40865,6 +40865,29 @@ function settleDetachedReason(slot, id, key) {
   commitReason(session, session.text.trim(), true);
 }
 
+// Verdict pin id's reason is being written by a popover the person moved on from, and is asked for again on page
+// `page`: that same session opens - its field waits for the write, and closes once the reason is saved - and true is
+// returned. A session made from the kept draft instead would not know of the write and would add its text to the note a
+// second time. A write whose reason goes to another verdict by now (onto) is left to settleWriteOnto.
+function reopenWritingReason(page, id) {
+  const out = REASON_WRITES.get(reasonDraftKey(DOC, id));
+  if (!out || out.r.onto) return false;
+  const session = out.r;
+  if (REASON_SESSION !== session) leaveReason();
+  setReasonSession(Object.assign(session, { page, visit: captureVisit(), seen: readingPageWithLine() === page }));
+  out.w.then((ok) => {
+    if (REASON_SESSION !== session) return;
+    if (!ok || session.text.trim() !== session.saved) {
+      verdictLineRenderer().drawPageVerdicts();
+      return;
+    }
+    const had = isReasonField(document.activeElement);
+    closeReasonPopover(had);
+    if (had) setKeyGuard(true); // they came back to type: a digit typed on is no verdict key
+  });
+  return true;
+}
+
 // Opens the popover on page `page`'s line for its current verdict - the person's own open one ([이유 추가], Enter, its
 // saved reason, its kept draft): with that draft (unfolded), else the page's draft (moved to this verdict), else the
 // saved reason to change. Another popover moves on first. A page's draft with no verdict of the person's to take it
@@ -40894,7 +40917,7 @@ function openReason(page, focus) {
       );
     return;
   }
-  if (!(REASON_SESSION && REASON_SESSION.id === cur.id && isReasonOpenOn(page))) {
+  if (!(REASON_SESSION && REASON_SESSION.id === cur.id && isReasonOpenOn(page)) && !reopenWritingReason(page, cur.id)) {
     leaveReason();
     if (!getDraft(DOC, cur.id)) moveDraft(DOC, 'p' + page, cur.id); // a page's draft goes to the verdict it now has
     const note = String(cur.note || ''),
@@ -47767,6 +47790,10 @@ function reviveReason(id) {
     (REASON_SESSION && REASON_SESSION.page !== target.page) ||
     (IS_BESIDE_PAGES && target.page !== READING_LINE_PAGE)
   ) {
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
+  if (reopenWritingReason(target.page, id)) {
     verdictLineRenderer().drawPageVerdicts();
     return;
   }
