@@ -116,7 +116,7 @@ function orderPins(list: Pin[], order: string): Pin[] {
 // (sec: 'open', 'review') whose card has left gets an empty slot where its pin stands in that order, under its day's
 // line, which stays while the row does if the pin was that day's only card (drawOffers puts the row in the slot). In
 // the server's order the row follows the card drawn before it.
-function cardRows(list: Pin[], section: string): Html {
+function cardRows(list: Pin[], section: string, cards = new Map<number, string>()): Html {
   const now = Date.now(),
     slots = new Map<Pin, number>();
   let day = '';
@@ -134,7 +134,10 @@ function cardRows(list: Pin[], section: string): Html {
       over = dayText && dayText !== day ? html`<div class="day-line"><span>${dayText}</span></div>` : '';
     if (dayText) day = dayText;
     const slot = slots.get(pin);
-    return html`${over}${slot ? html`<div class="nt-slot" data-slot="${slot}"></div>` : card(pin)}`;
+    if (slot) return html`${over}<div class="nt-slot" data-slot="${slot}"></div>`;
+    const drawn = card(pin);
+    cards.set(pin.id, drawn.text);
+    return html`${over}${drawn}`;
   })}`;
 }
 // Where a notice's undo row goes in a list section's box when the list drew no slot for it (the row came after that

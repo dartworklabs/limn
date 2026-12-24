@@ -34034,15 +34034,35 @@ async function restoreDroppedPin(
 // it had when it went (--card-h, from the observer's own measure: no extra layout). With a guessed height instead the
 // list would move under a person scrolled down it at every draw, by the guess's error over every card above, and a jump
 // to a card (a mark's badge, [검토 M]) would aim by guesses. The height goes stale when the list's width or its font
-// changes, so then every card is drawn again and sorted anew (lazyAgain), as at each draw - which makes new cards, all
-// drawn once. A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes
-// near: the browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new
-// elements, which that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its
-// cards may stand at other heights than the ones they replace.
+// changes, so then every card is drawn again and sorted anew (lazyAgain). A draw makes new cards: one drawn from the
+// same markup as the skipped card before it is skipped at that card's height (drawCards), and any other is drawn once.
+// A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes near: the
+// browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new elements, which
+// that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its cards may stand
+// at other heights than the ones they replace.
 let LAZY_IO = null,
   LAZY_ROOT = null,
   LAZY_WIDTH = 0,
+  LAZY_LOOK = '',
   LAZY_HEIGHT = -1;
+// What each card in the list was drawn from.
+const CARD_MARKUP = new WeakMap();
+/** Draw a section's rows into its box, a card far from the view standing where the same card stood before: the browser
+ * need not lay it out to learn its height. Not after the list's width or the page's layout classes changed.
+ * @param cards the markup of each card in rows, by pin number */
+function drawCards(box, rows, cards) {
+  const heights = new Map();
+  if ($('#list').clientWidth === LAZY_WIDTH && document.body.className === LAZY_LOOK)
+    for (const card of findAll(box, '.pin.card.lazy', HTMLElement))
+      heights.set(CARD_MARKUP.get(card) || '', card.style.getPropertyValue('--card-h'));
+  setHtml(box, rows);
+  for (const card of findAll(box, '.pin.card', HTMLElement)) {
+    const markup = cards.get(Number(card.dataset.id)) || '',
+      height = markup && heights.get(markup);
+    CARD_MARKUP.set(card, markup);
+    if (height) skipCard(card, height);
+  }
+}
 // After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
 // a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
 // left nothing is put back: followed into its new section, the view would jump past every card still open. Then every
@@ -34058,6 +34078,7 @@ function lazyCards(keep) {
   }
   const list = $('#list');
   LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
+  LAZY_LOOK = document.body.className;
   lazyWatch();
 }
 // Has every card sorted from its first report, by an observer whose margin is the scroller's height now, in px above
@@ -34909,7 +34930,7 @@ function orderPins(list, order) {
 // (sec: 'open', 'review') whose card has left gets an empty slot where its pin stands in that order, under its day's
 // line, which stays while the row does if the pin was that day's only card (drawOffers puts the row in the slot). In
 // the server's order the row follows the card drawn before it.
-function cardRows(list, section) {
+function cardRows(list, section, cards = new Map()) {
   const now = Date.now(),
     slots = new Map();
   let day = '';
@@ -34927,7 +34948,10 @@ function cardRows(list, section) {
       over = dayText && dayText !== day ? html`<div class="day-line"><span>${dayText}</span></div>` : '';
     if (dayText) day = dayText;
     const slot = slots.get(pin);
-    return html`${over}${slot ? html`<div class="nt-slot" data-slot="${slot}"></div>` : card(pin)}`;
+    if (slot) return html`${over}<div class="nt-slot" data-slot="${slot}"></div>`;
+    const drawn = card(pin);
+    cards.set(pin.id, drawn.text);
+    return html`${over}${drawn}`;
   })}`;
 }
 // Where a notice's undo row goes in a list section's box when the list drew no slot for it (the row came after that
@@ -36360,11 +36384,14 @@ function drawPins() {
   $('#empty').hidden = openShown.length > 0 || OPEN_ALL.length > 0 || REVIEW_ALL.length > 0 || !!EDITOR.current;
   // Empty list: the header's count already says it - a separate '아직 없습니다.' line is never added too. Only a note
   // that another document has pins is left.
-  setHtml(
+  const openCards = new Map(),
+    reviewCards = new Map();
+  drawCards(
     $('#pins'),
     openFound.length
-      ? cardRows(openFound, 'open')
+      ? cardRows(openFound, 'open', openCards)
       : html`${cardRows([], 'open')}${!finding() && multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
+    openCards,
   ); // with no card, an undo row still gets its slot (cardRows)
   if (EDITOR.current) {
     const slot = findMaybe(document, '#pins .edit-slot', HTMLElement);
@@ -36390,7 +36417,7 @@ function drawPins() {
   );
   // result rows while the section picks (pins/view-review-pick.ts)
   if (!drawReviewPick(reviewFound, sectionVisible('review'), reviewShown))
-    setHtml($('#review-pins'), cardRows(reviewFound, 'review'));
+    drawCards($('#review-pins'), cardRows(reviewFound, 'review', reviewCards), reviewCards);
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );

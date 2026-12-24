@@ -119,6 +119,7 @@ import {
   LAZY_IO,
   LAZY_WIDTH,
   LAZY_HEIGHT,
+  drawCards,
   lazyCards,
   lazyWatch,
   lazyAgain,
@@ -475,11 +476,14 @@ function drawPins() {
   $('#empty').hidden = openShown.length > 0 || OPEN_ALL.length > 0 || REVIEW_ALL.length > 0 || !!EDITOR.current;
   // Empty list: the header's count already says it - a separate '아직 없습니다.' line is never added too. Only a note
   // that another document has pins is left.
-  setHtml(
+  const openCards = new Map<number, string>(),
+    reviewCards = new Map<number, string>();
+  drawCards(
     $('#pins'),
     openFound.length
-      ? cardRows(openFound, 'open')
+      ? cardRows(openFound, 'open', openCards)
       : html`${cardRows([], 'open')}${!finding() && multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
+    openCards,
   ); // with no card, an undo row still gets its slot (cardRows)
   if (EDITOR.current) {
     const slot = findMaybe(document, '#pins .edit-slot', HTMLElement);
@@ -505,7 +509,7 @@ function drawPins() {
   );
   // result rows while the section picks (pins/view-review-pick.ts)
   if (!drawReviewPick(reviewFound, sectionVisible('review'), reviewShown))
-    setHtml($('#review-pins'), cardRows(reviewFound, 'review'));
+    drawCards($('#review-pins'), cardRows(reviewFound, 'review', reviewCards), reviewCards);
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );
