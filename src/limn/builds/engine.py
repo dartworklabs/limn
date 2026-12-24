@@ -1567,6 +1567,7 @@ def refresh_pdf_doc(D: Doc, start: Callable[[Doc], BuildStarted | BuildBusy]) ->
 # Offline Typst builds
 SNAPSHOT_LIMIT = 256 * 1024 * 1024
 PDF_LIMIT = 256 * 1024 * 1024
+TYPST_WORK = ".typst-"  # how the name of a build's working folder in the document's state folder begins
 INSTALL = "Install the matching limn-typst on PATH with cargo install --locked --path typst"
 
 
@@ -1635,10 +1636,13 @@ def _typst_companions(
 def compile_typst(
     doc: Manuscript, cfg: build.BuildConfig, pull: Checkout | None, attempted: Callable[[bytes], None]
 ) -> FinishedBuild:
-    """Called under the normal document build lock. Only the snapshot step holds the checkout."""
+    """Called under the normal document build lock, so a working folder found here is what a killed server left; it is
+    removed first. Only the snapshot step holds the checkout."""
     start = time.monotonic()
     doc.dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=doc.dir) as folder:
+    for left in doc.dir.glob(TYPST_WORK + "*"):
+        shutil.rmtree(left, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=TYPST_WORK, dir=doc.dir) as folder:
         out = Path(folder)
         root = out / "src"
         root.mkdir()

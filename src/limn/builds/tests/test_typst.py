@@ -3,7 +3,9 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import threading
 import unittest
 from contextlib import contextmanager
@@ -75,6 +77,30 @@ class Typst(Base):
         self.assertIn("cargo install", result.detail)
         self.assertEqual(result.src_hash, artifacts.doc_fingerprint(self.doc, ps.APP.C.state))
         self.assertFalse((self.src / "paper.pdf").exists())
+
+    def test_the_copy_a_killed_build_left_goes_with_the_next_build(self):
+        """The copy may be hundreds of MB, and a server that was killed cannot remove it itself."""
+        paths = ps.APP.C.paths
+        code = (
+            "import os, signal, sys\nfrom pathlib import Path\nfrom limn.builds import artifacts, engine\n"
+            "from limn.runtime.documents import Doc, RunPaths\nsrc, main, state = map(Path, sys.argv[1:])\n"
+            "doc = Doc('paper', 'Typst', 'typst', src, src / 'paper.typ', paths=RunPaths(src, main, state))\n"
+            "engine.shutil.which = lambda name: '/bin/limn-typst'\n"
+            "engine.run_logged = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)\n"
+            "engine.compile_typst(doc, artifacts.BuildConfig(state, 150, 5), None, lambda signature: None)\n"
+        )
+        killed = subprocess.run(
+            [sys.executable, "-c", code, str(paths.src), str(paths.main), str(paths.state)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(killed.returncode, -signal.SIGKILL, killed.stderr)
+        self.assertEqual(len([p for p in self.doc.dir.iterdir() if p.is_dir()]), 1)
+        with patch("limn.builds.engine.shutil.which", return_value=None):
+            self.assertIsInstance(self.builds.build_all(self.doc), BuildFailed)
+        self.assertEqual([p for p in self.doc.dir.iterdir() if p.is_dir()], [])
 
     def test_same_typst_files_in_different_roots_have_distinct_fingerprints(self):
         """The input names and file bytes alone cannot tell the two registered trees apart."""
