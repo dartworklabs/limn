@@ -23,7 +23,24 @@ _FLAT = str.maketrans({**dict.fromkeys("\t\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u20
 
 class Unreadable(ValueError):
     """The document cannot be read. The message says why, for a person. Never an empty document in its place: a caller
-    that keeps positions would take the empty text for the author's edit."""
+    that keeps positions would take the empty text for the author's edit. The classes below are the reasons a caller can
+    tell apart; a damaged file, or one of another format, is this class itself."""
+
+
+class HasPassword(Unreadable):
+    """The document is encrypted with a password."""
+
+
+class HasPasswordOrIsOld(Unreadable):
+    """A file called .docx that is either an encrypted Word document or one in the format of Word 97-2003."""
+
+
+class IsDistributionCopy(Unreadable):
+    """A HWP document saved for distribution: its text is scrambled."""
+
+
+class PastLimit(Unreadable):
+    """The document is larger, or holds more, than is read."""
 
 
 @dataclass(frozen=True)
@@ -115,15 +132,15 @@ class Meter:
         """Count one paragraph's text."""
         self.text += len(text.encode("utf-8"))
         if self.text > TEXT_LIMIT:
-            raise Unreadable("the document holds more than %d MiB of text" % (TEXT_LIMIT >> 20))
+            raise PastLimit("the document holds more than %d MiB of text" % (TEXT_LIMIT >> 20))
 
     def add_paragraph(self, depth: int) -> None:
         """Count one paragraph that lies depth levels inside the body."""
         self.paragraphs += 1
         if self.paragraphs > PARAGRAPH_LIMIT:
-            raise Unreadable("the document holds more than %d paragraphs" % PARAGRAPH_LIMIT)
+            raise PastLimit("the document holds more than %d paragraphs" % PARAGRAPH_LIMIT)
         if depth > NESTING_LIMIT:
-            raise Unreadable("the document nests more than %d levels" % NESTING_LIMIT)
+            raise PastLimit("the document nests more than %d levels" % NESTING_LIMIT)
 
     def room(self) -> int:
         """The unpacked bytes the document may still give."""
@@ -133,4 +150,4 @@ class Meter:
         """Count unpacked bytes."""
         self.inflated += size
         if self.inflated > INFLATED_LIMIT:
-            raise Unreadable("the document unpacks to more than %d MiB" % (INFLATED_LIMIT >> 20))
+            raise PastLimit("the document unpacks to more than %d MiB" % (INFLATED_LIMIT >> 20))
