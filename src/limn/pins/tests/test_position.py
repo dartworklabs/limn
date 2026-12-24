@@ -353,6 +353,18 @@ class DiffFollow(unittest.TestCase):
         now = DOC[:9] + DOC[11:] + [MIDDLE]
         self.assertEqual(position.follow_by_diff(DOC, now, 10, 10), (len(now), len(now)))
 
+    def test_a_figure_that_changes_places_with_another_is_followed(self):
+        """Alpha and beta change places. The lines every figure holds stay paired where they were, so the diff sees two
+        figures replaced in place, but each stands whole in one other place: its pin goes there."""
+        now = DOC[:3] + BETA + DOC[8:11] + ALPHA + DOC[16:]
+        self.assertEqual(position.follow_by_diff(DOC, now, 12, 16), (4, 8))
+        self.assertEqual(position.follow_by_diff(DOC, now, 4, 8), (12, 16))
+
+    def test_a_figure_moved_beside_a_copy_of_itself_is_lost(self):
+        """Beta moved to two places at once: nothing tells which of the copies is the pin's."""
+        now = DOC[:3] + BETA + DOC[8:11] + ALPHA + DOC[16:] + ["", *BETA]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 12, 16))
+
     def test_a_block_that_already_had_a_twin_is_not_relocated(self):
         """The middle paragraph also stood after the closing one; deleting the pinned one leaves the twin, which is
         paired with its own old self and so is not taken for the pinned one."""
