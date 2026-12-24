@@ -660,6 +660,26 @@ chk "removing a nonexistent key is rejected" "! '$PV' doc remove single-1 nope >
 chk "removing the last document is refused" "! '$PV' doc remove single-1 rr >/dev/null 2>&1"
 chk "refusing to remove the last document leaves DOCS unchanged" "grep -qx 'DOCS=rr=답변서:submission/review_response/review_response.tex' '$env_single'"
 
+# Three documents whose files are gone (a renamed folder, say): each can be removed although the others are missing too.
+for i in 1 2 3; do
+    printf 'x\n' > "$ms/gone$i.txt"
+    "$PV" doc add single-1 --doc "g$i=사라짐:gone$i.txt" > /dev/null 2>&1
+done
+rm "$ms"/gone?.txt
+out=$("$PV" doc remove single-1 g1 2>&1)
+rc=$?
+chk "doc remove works while another document's file is missing, and names that file" \
+    "[[ $rc -eq 0 ]] && ! grep -q 'g1=' '$env_single' && grep -q 'warning: .*gone2.txt' <<< \"\$out\""
+: > "$STUB_LOG"
+out=$("$PV" doc remove single-1 g2 --restart 2>&1)
+rc=$?
+chk "...but --restart leaves the running server alone when it could not start again, and fails" \
+    "[[ $rc -eq 1 ]] && ! grep -q 'g2=' '$env_single' && ! grep -q ' restart ' '$STUB_LOG' && grep -q 'not restarted.*gone3.txt' <<< \"\$out\""
+out=$("$PV" doc remove single-1 g3 2>&1)
+rc=$?
+chk "...and removing the last missing one says nothing of the kind" \
+    "[[ $rc -eq 0 ]] && ! grep -q 'warning' <<< \"\$out\" && grep -qx 'DOCS=rr=답변서:submission/review_response/review_response.tex' '$env_single'"
+
 echo "── 10. run with DOCS; MAIN/DOCS conflict; documents in list/status/snippet ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-1 2> "$T/docs-run.err")
 rc=$?

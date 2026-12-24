@@ -714,8 +714,10 @@ cmd_doc_remove() {
     ((found == 1)) || die "key not found: $key ($(doc_keys "$C_DOCS"))"
     ((${#kept[@]} > 0)) || die "cannot remove the last document — to remove the whole instance, use limn remove $n"
     C_DOC_BUILDS=$(doc_builds_without "$C_DOC_BUILDS" "$key")
+    # What is wrong with the documents that stay does not keep this one in: with two files gone, neither could be removed.
+    local why=""
     await_maps_of "$C_DOC_BUILDS"
-    validate_doc_specs "$C_MANUSCRIPT" "${kept[@]}"
+    why=$(validate_doc_specs "$C_MANUSCRIPT" "${kept[@]}" 2>&1) || why=${why#limn: }
     local docs_str dropped
     docs_str=$(join_semi "${kept[@]}")
     dropped=$(pairs_with "$C_PAIRS" "$key")
@@ -723,6 +725,10 @@ cmd_doc_remove() {
     write_conf_docs "$n" "$docs_str"
     say "removed from DOCS: $key"
     [[ -z "$dropped" ]] || say "pair $dropped removed too (a pair names two documents of DOCS)"
+    if [[ -n "$why" ]]; then
+        [[ "$restart" == 0 ]] || die "not restarted, because the server could not start again: $why"
+        warn "the server cannot start again until this is fixed: $why"
+    fi
     doc_restart_or_hint "$n" "$restart"
 }
 
