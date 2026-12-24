@@ -38965,7 +38965,7 @@ function showOffer() {
   } else if (offer.status === 'current') {
     displayUpdate(
       translateTemplate('최신 버전입니다. {time} 확인', {
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
       }),
     );
   } else if (offer.status === 'unavailable') {
