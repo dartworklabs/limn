@@ -336,17 +336,17 @@ class OneFolderUnderTwoNames(unittest.TestCase):
 
     def test_the_parts_are_named_as_the_folders_list_them(self):
         """A copy or a walk of the tree meets listed names, so those are what it must leave out."""
-        inside = state_in_tree(self.root, self.state)
+        (inside,) = state_in_tree(self.root, self.state)
         listed = inside.listed_parts()
         there = [name for name in os.listdir(self.root) if os.path.samefile(self.root / name, self.state)]
         self.assertEqual(listed, tuple(there))
         with another_name(self.state, "LIMN-\u00c9TAT", listed=False) as other:
-            self.assertEqual(state_in_tree(self.root, other).listed_parts(), listed)
+            self.assertEqual([place.listed_parts() for place in state_in_tree(self.root, other)], [listed])
 
     def test_a_state_folder_elsewhere_takes_nothing_from_the_tree(self):
         """Beside the root or above it: no part of the tree, whatever stands on the way up."""
         for held in (self.root.with_name("state"), self.root.parent):
-            self.assertIsNone(state_in_tree(self.root, held))
+            self.assertEqual(state_in_tree(self.root, held), ())
 
     def test_a_path_the_system_does_not_answer_for_is_refused(self):
         """No permission to look at what stands on the way: the path may be in the state folder, so it is not read."""
@@ -354,6 +354,22 @@ class OneFolderUnderTwoNames(unittest.TestCase):
         with mock.patch.object(files, "_standing_at", side_effect=PermissionError(13, "denied")):
             self.assertIsNone(part_within(self.root / "main.tex", bounds))
             self.assertIsNone(tree_bounds(self.root, self.state))
+
+    def test_a_folder_nobody_may_look_into_is_the_manuscripts_when_the_state_folder_is_elsewhere(self):
+        """No path below such a folder opens a file, of the state folder or of another: the tree says what it said of
+        it, a path of its own with no file there. With the state folder in the tree the path is refused."""
+        elsewhere = self.root.with_name("state")
+        elsewhere.mkdir()
+        closed = self.root / "closed"
+        closed.mkdir()
+        named = closed / "a.tex"
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o755)
+        if os.access(closed, os.X_OK):
+            self.skipTest("the account looks into every folder")
+        self.assertIsInstance(file_in_tree(str(named), self.root, elsewhere), NotAFile)
+        self.assertFalse(in_state_folder(self.root, elsewhere)(named))
+        self.assertIsInstance(file_in_tree(str(named), self.root, self.state), OutsideTree)
 
     def test_a_dot_name_behind_a_character_some_disks_leave_out_is_a_dot_name(self):
         """HFS+ opens .git for a name that starts with a zero-width character or a byte order mark, too."""
@@ -380,20 +396,19 @@ class StateFolderMountedIntoTheTree(unittest.TestCase):
         (self.root / "main.tex").write_text("text\n", encoding="utf-8")
 
     @contextlib.contextmanager
-    def mounted(self, source: Path, at: Path):
-        """What the system answers with source mounted on at: source's files stand there, and the table names the place
-        with a space as an octal escape. (A mount of the test's own needs rights a test run does not have.)"""
+    def mounted(self, source: Path, *places: Path):
+        """What the system answers with source mounted on each of places: source's files stand there, and the table names
+        the place with a space as an octal escape. (A mount of the test's own needs rights a test run does not have.)"""
         real, table = os.lstat, self.top / "mountinfo"
-        table.write_text(
-            "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n36 22 8:1 %s %s rw,relatime - ext4 /dev/sda1 rw\n"
-            % (source, str(at).replace(" ", "\\040")),
-            encoding="utf-8",
-        )
+        row = "36 22 8:1 %s %s rw,relatime - ext4 /dev/sda1 rw"
+        rows = [row % (source, str(at).replace(" ", "\\040")) for at in places]
+        table.write_text("\n".join(["22 1 8:1 / / rw - ext4 /dev/sda1 rw", *rows, ""]), encoding="utf-8")
 
         def lstat(path, *args, **kwargs):
             """lstat of the mounted folder for a path in it."""
             named = Path(os.fsdecode(path))
-            return real(source / named.relative_to(at) if named.is_relative_to(at) else path, *args, **kwargs)
+            at = next((at for at in places if named.is_relative_to(at)), None)
+            return real(path if at is None else source / named.relative_to(at), *args, **kwargs)
 
         with mock.patch.object(files, "MOUNT_TABLE", table), mock.patch.object(os, "lstat", lstat):
             yield
@@ -411,9 +426,20 @@ class StateFolderMountedIntoTheTree(unittest.TestCase):
     def test_a_copy_is_told_where_it_is_mounted(self):
         """By name, for what leaves the folder out by name - when the folder above it is what is mounted, too."""
         with self.mounted(self.state, self.at):
-            self.assertEqual(state_in_source(self.root, self.state), ("a b", "st"))
+            self.assertEqual(state_in_source(self.root, self.state), (("a b", "st"),))
         with self.mounted(self.top, self.at):
-            self.assertEqual(state_in_source(self.root, self.state), ("a b", "st", "state"))
+            self.assertEqual(state_in_source(self.root, self.state), (("a b", "st", "state"),))
+
+    def test_a_copy_is_told_every_place_the_folder_stands(self):
+        """Mounted twice, or in the manuscript already and mounted there once more: each place holds its files."""
+        second = self.root / "again"
+        second.mkdir()
+        with self.mounted(self.state, self.at, second):
+            self.assertEqual(state_in_source(self.root, self.state), (("a b", "st"), ("again",)))
+        inside = self.root / "limn-state"
+        inside.mkdir()
+        with self.mounted(inside, self.at):
+            self.assertEqual(state_in_source(self.root, inside), (("limn-state",), ("a b", "st")))
 
     def test_another_folder_mounted_in_the_tree_takes_nothing_from_it(self):
         """What is mounted is not the state folder, or it is mounted beside the manuscript."""
@@ -421,7 +447,7 @@ class StateFolderMountedIntoTheTree(unittest.TestCase):
         other.mkdir()
         for source, at in ((other, self.at), (self.state, self.top / "ms2")):
             with self.subTest(at=at.name), self.mounted(source, at):
-                self.assertIsNone(state_in_source(self.root, self.state))
+                self.assertEqual(state_in_source(self.root, self.state), ())
                 self.assertEqual(tree_part(self.at / "a.tex", self.root, self.state), Path("a b/st/a.tex"))
 
 

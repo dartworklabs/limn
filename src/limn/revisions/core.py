@@ -15,12 +15,13 @@ import stat
 import subprocess
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias, final
 
-from limn.platform.files import state_names
+from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
 from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
 from limn.revisions.image_service import ImageRead, ImageReads, MissingImage
 from limn.revisions.needs import PinChange, PinProjection, PinQuery
@@ -523,7 +524,7 @@ class RevisionSpec(NamedTuple):
     # (limn.revisions.execution.revision_snapshot), so no ancestor of the build root may be one either.
     tree_source: str = "."
     # Names of the state folder relative to repo (state_folders): a snapshot leaves out what is in it, as the build does.
-    left_out: tuple[str, ...] = ()
+    left_out: StateNames = NO_STATE_NAMES
 
 
 # ---------------------------------------------------------------- history and the source diff
@@ -566,23 +567,28 @@ def dot_excludes(prefix: str) -> list[str]:
     return [":(exclude,glob)%s**/.*" % at, ":(exclude,glob)%s**/.*/**" % at]
 
 
-def state_folders(D: RevisionDoc, repo: Path) -> tuple[str, ...]:
+def state_folders(D: RevisionDoc, repo: Path) -> StateNames:
     """The names, relative to repo, a commit may hold the instance's state folder under when it stands inside the
     manuscript (limn.platform.files.state_names): never manuscript, committed or not, so no history, source diff or
     snapshot reads a file of it. None for a state folder elsewhere (the default) or outside repo."""
     root = D.registered_manuscript
-    held = [root / name for name in state_names(root, D.paths.state)]
-    return tuple(path.relative_to(repo).as_posix() for path in held if path.is_relative_to(repo) and path != repo)
+    found = state_names(root, D.paths.state)
+    held = [root / name for name in found.names]
+    names = tuple(path.relative_to(repo).as_posix() for path in held if path.is_relative_to(repo) and path != repo)
+    return StateNames(names, found.any_case) if names else NO_STATE_NAMES
 
 
-def state_excludes(folders: Sequence[str]) -> list[str]:
-    """The exclude pathspecs that leave the state folder (state_folders) and every file in it out of a history. Pure."""
-    return [":(exclude,literal)" + folder for folder in folders]
-
-
-def in_folders(name: str, folders: Sequence[str]) -> bool:
-    """Whether the POSIX path name is one of folders or lies in one. Pure."""
-    return any(name == folder or name.startswith(folder + "/") for folder in folders)
+def state_excludes(folders: StateNames) -> list[str]:
+    """The exclude pathspecs that leave the state folder (state_folders) and every file in it out of a history, each name
+    composed and decomposed. git matches only ASCII letters in any case, so a name with others is given in lower and
+    upper case too. A character past ASCII is escaped, or git on macOS would compose the decomposed name. Pure."""
+    found: list[str] = []
+    for name in folders.names:
+        cased = (name, name.lower(), name.upper()) if folders.any_case and not name.isascii() else (name,)
+        found += [unicodedata.normalize(form, one) for one in cased for form in ("NFC", "NFD")]
+    magic = "exclude,glob,icase" if folders.any_case else "exclude,glob"
+    literal = [re.sub(r"([^\x00-\x7f])", r"\\\1", glob_literal(name)) for name in dict.fromkeys(found)]
+    return [":(%s)%s" % (magic, name + below) for name in literal for below in ("", "/**")]
 
 
 def repo_files(repo: Path, files: Sequence[Path]) -> list[str]:
@@ -915,7 +921,7 @@ def folder_in_history(
     rows: Sequence[Json],
     merge: str,
     windows: WindowCache | ImageWindow | None,
-    left_out: tuple[str, ...] = (),
+    left_out: StateNames = NO_STATE_NAMES,
 ) -> bool:
     """Whether the comparison PDF of a merge outside rows (merged_source) prints only text a reader may see already.
 
@@ -931,11 +937,13 @@ def folder_in_history(
         """Ask git."""
         return _read_folder_in_history(repo, source, rows, merge, head, left_out)
 
-    return bool(read("HEAD") if windows is None else windows.answer(rows, ("folder", source, merge, *left_out), read))
+    return bool(
+        read("HEAD") if windows is None else windows.answer(rows, ("folder", source, merge, *left_out.names), read)
+    )
 
 
 def _read_folder_in_history(
-    repo: Path, source: str, rows: Sequence[Json], merge: str, head: str, left_out: Sequence[str]
+    repo: Path, source: str, rows: Sequence[Json], merge: str, head: str, left_out: StateNames
 ) -> str | None:
     """folder_in_history's git reads: merge when every file is found, "" when one is not, None when git cannot tell."""
     base = revision_first_parent(repo, merge)
@@ -961,7 +969,7 @@ def _read_folder_in_history(
     return merge if shown.issubset(readable.split()) else ""
 
 
-def _folder_files(repo: Path, source: str, commit: str, left_out: Sequence[str]) -> set[bytes] | None:
+def _folder_files(repo: Path, source: str, commit: str, left_out: StateNames) -> set[bytes] | None:
     """The object ids of the files a comparison's snapshot copies from the folder source of commit, but for pictures;
     None when git cannot tell."""
     prefix = "" if source == "." else source + "/"
@@ -976,7 +984,7 @@ def _folder_files(repo: Path, source: str, commit: str, left_out: Sequence[str])
         path = named[len(prefix) :]
         if (
             path
-            and not in_folders(named, left_out)
+            and not left_out.hold(named)
             and not dot_named(path)
             and Path(path).suffix.lower() not in REVISION_NAMED_FILES
         ):
@@ -1879,15 +1887,15 @@ def comparison_key(
     base: str,
     head: str,
     extra: Sequence[object] = (),
-    left_out: Sequence[str] = (),
+    left_out: StateNames = NO_STATE_NAMES,
 ) -> str:
     """The cache identity of a comparison: the SHA-256 of [REVISION_CACHE_VERSION, repo, source, main, base, head,
     engine] and, for a pin's subset, its block set (extra), and for a state folder inside the manuscript the names its
     snapshots leave out (left_out), so a PDF built with a file of it is never served. A range keys the same way with its old side as base, so a
     range starting at head's first parent is the single commit's comparison. Pure."""
     identity: list[Any] = [REVISION_CACHE_VERSION, str(repo), source, main.as_posix(), base, head, "pdflatex", *extra]
-    if left_out:
-        identity += ["without", list(left_out)]
+    if left_out.names:
+        identity += ["without", list(left_out.names), left_out.any_case]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
@@ -1900,7 +1908,7 @@ def range_spec(
     commit: str,
     base: str,
     tree_source: str = ".",
-    left_out: tuple[str, ...] = (),
+    left_out: StateNames = NO_STATE_NAMES,
 ) -> RevisionSpec | CommitNotRecent | DiffFailed | RangeRefusal:
     """The comparison of the range base..commit (issue #188): base must be in the history window rows or the first
     parent of one of them (window_base; otherwise outside_base says why), and is resolved like the source diff's (resolve_range: the merge base for a

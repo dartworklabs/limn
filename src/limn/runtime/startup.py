@@ -327,7 +327,7 @@ def state_placement(state: Path, src: Path, served: Sequence[Path]) -> StateInMa
         in_state = in_state_folder(base, held)
     except OSError:
         return StateInManuscript(held, base) if held.is_relative_to(base) else None
-    if inside is None:
+    if not inside:
         return None
     for f in served:
         with contextlib.suppress(OSError, RuntimeError):

@@ -144,8 +144,8 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
             excl = []
             for d in BUILD_EXCLUDE_DIRS:
                 excl += ["--exclude", d + "/"]
-            if held is not None:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
-                excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in held) + "/"]
+            for parts in held:  # anchored at the transfer root: only that folder, never a same-named one elsewhere
+                excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in parts) + "/"]
             for rel in keep:  # anchored too: an excluded file is neither sent nor deleted
                 excl += ["--exclude", "/" + "/".join(_rsync_literal(part) for part in rel.split("/"))]
             r = subprocess.run(

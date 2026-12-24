@@ -14,7 +14,7 @@ tree_bounds resolves the tree's two folders once for a caller that judges many p
 and file_within are then tree_part and file_in_tree against those bounds - one rule, never a second copy of it.
 in_state_folder is the rule's state part for a caller that judges a path of its own (a recorded change, a picture, the
 startup): the state folder is told by the folder itself, never by how a path spells it. state_in_tree says at which
-place of the tree it stands, for what names it instead of asking path by path (a build copy, a Git pathspec).
+places of the tree it stands, for what names it instead of asking path by path (a build copy, a Git pathspec).
 
 tex_lines is how every line number is counted when a manuscript file is read; ManuscriptFile.read_bounded reads a
 small producer file (a document's verdict words) without ever holding more than its limit - read_file_bounded reads
@@ -33,6 +33,7 @@ import re
 import stat
 import tempfile
 import threading
+import unicodedata
 from collections.abc import Callable, Collection, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -209,7 +210,9 @@ class LeftOut:
 
     def holds(self, path: Path) -> bool:
         """Is path - below base, absolute, symlinks resolved - the state folder or a path in it? True too when the system
-        does not say what stands on the way. Asks for metadata only: one lstat a part of path from base on."""
+        does not say what stands on the way - except below a folder it lets nobody look into, in a tree the state folder
+        is not spelled in: no name there opens a file, whoever's it is, and the tree says so as of any path of its own.
+        Asks for metadata only: one lstat a part of path from base on."""
         if self.held.is_relative_to(self.base) and path.is_relative_to(self.held):
             return True
         below = len(path.parts) - len(self.base.parts)
@@ -217,13 +220,13 @@ class LeftOut:
             return self.folder is not None and any(
                 _standing_at(at) == self.folder for at in (path, *path.parents[: max(below, 0)])
             )
-        except OSError:
-            return True
+        except OSError as error:
+            return error.errno != errno.EACCES or self.held.is_relative_to(self.base)
 
 
 @dataclass(frozen=True)
 class StateInTree:
-    """The place in a manuscript tree where its state folder stands, for a caller that leaves it out by name."""
+    """A place in a manuscript tree where its state folder stands, for a caller that leaves it out by name."""
 
     base: Path  # the tree's root, symlinks resolved
     parts: tuple[str, ...]  # the folder's parts below base, as the run or the system names them; none when it is base
@@ -260,51 +263,82 @@ def _mounted_below(base: Path) -> list[Path]:
     return [at for at in map(Path, map(os.fsdecode, points)) if at != base and at.is_relative_to(base)]
 
 
-def state_in_tree(base: Path, held: Path) -> StateInTree | None:
-    """Where in the tree with root `base` the state folder `held` (both with symlinks resolved) stands: below base, or
-    base itself; None when it stands elsewhere, above base too - then it takes nothing away from the tree. The root, and
-    then each folder mounted below it, is looked for on the way up from held by what stands there, so a state folder
-    reached through another spelling of the root, or mounted into the tree from outside, is found. held need not exist.
-    Reads metadata and the system's list of mounts; OS errors propagate. A caller that asks about paths takes
-    in_state_folder, which reads no such list."""
-    if held.is_relative_to(base):
-        return StateInTree(base, held.relative_to(base).parts)
+def state_in_tree(base: Path, held: Path) -> tuple[StateInTree, ...]:
+    """Every place in the tree with root `base` where the state folder `held` (both with symlinks resolved) stands: below
+    base, or base itself; none when it stands elsewhere, above base too - then it takes nothing away from the tree. The
+    root, and then each folder mounted below it, is looked for on the way up from held by what stands there, so a state
+    folder reached through another spelling of the root, or mounted into the tree, from outside or from the tree itself,
+    is found at each place. held need not exist. Reads metadata and the system's list of mounts; OS errors propagate. A
+    caller that asks about paths takes in_state_folder, which reads no such list."""
+    found = [held.relative_to(base).parts] if held.is_relative_to(base) else []
     ways = [(_standing_at(above), above) for above in (held, *held.parents)]
-    for root in (base, *_mounted_below(base)):
+    for root in _mounted_below(base) if found else (base, *_mounted_below(base)):
         stands = _standing_at(root)
-        above = next((at for found, at in ways if found is not None and found == stands), None)
+        above = next((at for standing, at in ways if standing is not None and standing == stands), None)
         if above is not None:
-            return StateInTree(base, (root / held.relative_to(above)).relative_to(base).parts)
-    return None
+            found.append((root / held.relative_to(above)).relative_to(base).parts)
+    return tuple(StateInTree(base, parts) for parts in dict.fromkeys(found))
 
 
-def state_in_source(src: Path, state: Path) -> tuple[str, ...] | None:
-    """The parts of the state folder below the folder src, both with symlinks resolved, when it stands strictly inside
-    src (state_in_tree), named as src's folders list them - the names a walk or a copy of src meets, however the option
-    spelled them; None when it lies elsewhere or a path cannot be resolved (then it is not in src's walk). When the
-    system does not say what stands there, the spelling decides."""
+def state_in_source(src: Path, state: Path) -> tuple[tuple[str, ...], ...]:
+    """The parts of the state folder below the folder src, both with symlinks resolved, at each place where it stands
+    strictly inside src (state_in_tree), named as src's folders list them - the names a walk or a copy of src meets,
+    however the option spelled them; none when it lies elsewhere or a path cannot be resolved (then it is not in src's
+    walk). When the system does not say what stands there, the spelling decides."""
     try:
         base, held = src.resolve(), state.resolve()
     except (OSError, RuntimeError):
-        return None
+        return ()
     try:
-        inside = state_in_tree(base, held)
-        parts = () if inside is None else inside.listed_parts()
+        places = [inside.listed_parts() for inside in state_in_tree(base, held)]
     except OSError:
-        parts = held.relative_to(base).parts if held.is_relative_to(base) else ()
-    return parts or None
+        places = [held.relative_to(base).parts] if held.is_relative_to(base) else []
+    return tuple(parts for parts in dict.fromkeys(places) if parts)
 
 
-def state_names(base: Path, state: Path) -> tuple[str, ...]:
-    """The names, POSIX and relative to base (symlinks resolved), a commit of the tree may hold the state folder `state`
-    under: as its folders list it, as the run or the system names it (state_in_tree), and as state is spelled. None for
-    a folder outside base, and none for base itself, which holds no document (limn.runtime.startup.state_placement)."""
+@dataclass(frozen=True)
+class StateNames:
+    """The names a commit of the manuscript may hold the state folder under, for a reader of git, where no disk tells
+    which folder a name opens. Whether an accent or a syllable is composed never counts: each system writes its own way,
+    and git changes it on macOS."""
+
+    names: tuple[str, ...] = ()  # POSIX, relative to the folder they were asked for; none: it is not in there
+    any_case: bool = False  # the disk opens the folder in any letter case, so a commit may have it in another
+
+    def hold(self, name: str) -> bool:
+        """Is the POSIX path name - relative to the same folder - one of the names or below one? Pure."""
+        asked = self._compared(name)
+        return any(asked == held or asked.startswith(held + "/") for held in map(self._compared, self.names))
+
+    def _compared(self, name: str) -> str:
+        """name in the form two names are compared in."""
+        return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold() if self.any_case else name)
+
+
+NO_STATE_NAMES = StateNames()
+
+
+def state_names(base: Path, state: Path) -> StateNames:
+    """The names, relative to base (symlinks resolved), a commit of the tree may hold the state folder `state` under: as
+    its folders list it, as the run or the system names it (state_in_tree), and as state is spelled, in any letter case
+    unless the disk tells two folders apart by it. None for a folder outside base, and none for base itself, which holds
+    no document (limn.runtime.startup.state_placement)."""
     found = [state.relative_to(base).parts] if state.is_relative_to(base) else []
     with contextlib.suppress(OSError, RuntimeError):  # no telling what stands there: the spelling is what there is
-        inside = state_in_tree(base, state.resolve())
-        if inside is not None:
+        for inside in state_in_tree(base, state.resolve()):
             found += [inside.parts, inside.listed_parts()]
-    return tuple(dict.fromkeys("/".join(parts) for parts in found if parts))
+    names = tuple(dict.fromkeys("/".join(parts) for parts in found if parts))
+    return StateNames(names, any(_opens_in_any_case(base, name) for name in names))
+
+
+def _opens_in_any_case(base: Path, name: str) -> bool:
+    """Whether the folder at name below base also opens with the letter case of the name turned round. True as well when
+    the system does not tell or nothing stands there: a name too many is left out rather than one too few."""
+    try:
+        stands = _standing_at(base / name)
+        return stands is None or _standing_at(base / name.swapcase()) == stands
+    except OSError:
+        return True
 
 
 def in_state_folder(base: Path, held: Path) -> Callable[[Path], bool]:

@@ -9,11 +9,12 @@ Run: uv run pytest -q src/limn/revisions/tests/test_state_folder_revisions.py
 
 import json
 import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
 from limn.administration.serve_documents import make_docs
-from limn.platform.files import state_names
+from limn.platform.files import StateNames, state_names
 from limn.platform.git import run_git
 from limn.revisions import core as revisions, execution
 
@@ -102,8 +103,40 @@ class CommittedStateFolder(AccessBase):
     def test_the_state_folder_named_in_another_letter_case_is_left_out_too(self):
         """--state-dir spells the folder as the disk opens it, the commit as its folder lists it."""
         with another_name(self.state, "LIMN-State", listed=False) as other:
-            names = state_names(self.src.resolve(), other.parent.resolve() / other.name)
-        self.assertEqual(set(names), {"LIMN-State", "limn-state"})
+            set_config(state=other)
+            self.assert_left_out()
+            self.assertEqual(self.snapshot("cased"), {"main.tex", "table.txt"})
+
+    def test_a_folder_renamed_only_in_its_letter_case_is_left_out_of_older_commits(self):
+        """Nothing on the disk spells the name the commits have: git sees no change in such a rename. The disk opens the
+        folder by it, so it is the state folder's."""
+        renamed = self.src / "LIMN-State"
+        if not renamed.exists():
+            self.skipTest("the disk holds two folders under these names")
+        self.state.rename(renamed)
+        set_config(state=renamed)
+        self.assert_left_out()
+        self.assertEqual(self.snapshot("renamed"), {"main.tex", "table.txt"})
+
+    def test_a_folder_whose_name_git_composes_is_left_out(self):
+        """An accent or a Korean syllable may be one character in a commit and several on the disk, or the other way
+        round, by the system that wrote each. It is the same folder, in another letter case too."""
+        jamo, syllable = "\u1109\u1161\u11bc", "\uc0c1"
+        cases = ((jamo, syllable), (syllable, jamo), ("e\u0301tat x", "\u00c9TAT X"))
+        for n, (here, committed) in enumerate(cases):
+            with self.subTest(here=ascii(here)):
+                names = StateNames((here,), any_case=True)
+                self.git("checkout", "--quiet", "--orphan", "line%d" % n)
+                self.git("rm", "-rq", "--cached", ".")
+                self.git("config", "core.precomposeUnicode", "false")  # the names go in as given, on every system
+                blob = self.git("hash-object", "-w", "main.tex")
+                for path in (committed + "/notes.tex", "text.tex"):
+                    self.git("update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, path))
+                self.git("commit", "--quiet", "-m", "names")
+                self.git("config", "core.precomposeUnicode", "true")  # as `git init` sets it on macOS
+                listed = self.git("log", "--format=", "--name-only", "-z", "--", ".", *revisions.state_excludes(names))
+                self.assertEqual(listed.strip("\0\n"), "text.tex")
+                self.assertTrue(names.hold(committed + "/notes.tex"))
 
     def test_a_snapshot_leaves_the_state_folder_out(self):
         """Neither side of a comparison holds a file of it, whatever its suffix, as the build copy does not."""
@@ -123,7 +156,7 @@ class CommittedStateFolder(AccessBase):
         self.assertNotEqual(spec.key, plain)
         set_config(state=self.src.with_name("state-elsewhere"))
         elsewhere = self.spec(self.both)
-        self.assertEqual((elsewhere.key, elsewhere.left_out), (plain, ()))
+        self.assertEqual((elsewhere.key, elsewhere.left_out), (plain, StateNames()))
 
     def test_a_merge_that_brought_a_state_file_too_keeps_its_comparison(self):
         """No snapshot copies the folder, so a version of it no listed commit holds refuses no merge its PDF."""
@@ -154,9 +187,23 @@ class NamesOfAStateFolder(unittest.TestCase):
     def test_a_folder_that_is_gone_keeps_the_name_it_was_given(self):
         """The spelling of the run counts, whatever stands there; a folder elsewhere has no name."""
         base = Path("/manuscript-that-is-not-here")
-        self.assertEqual(state_names(base, base / "a" / "state"), ("a/state",))
+        self.assertEqual(state_names(base, base / "a" / "state").names, ("a/state",))
         for elsewhere in (base.with_name("state"), base, base.parent):
-            self.assertEqual(state_names(base, elsewhere), ())
+            self.assertEqual(state_names(base, elsewhere), StateNames())
+
+    def test_the_letter_case_counts_where_the_disk_tells_two_folders_apart_by_it(self):
+        """A folder State beside the state folder state is the manuscript's own where both can stand."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base / "state").mkdir()
+            one_folder = (base / "STATE").exists()
+            found = state_names(base, base / "state")
+        self.assertEqual(found, StateNames(("state",), any_case=one_folder))
+        self.assertTrue(found.hold("state/a.tex"))
+        self.assertEqual(found.hold("State/a.tex"), one_folder)
+        self.assertFalse(StateNames(("state",)).hold("State/a.tex"))
+        for other in ("state.tex", "states/a.tex", "a/state/b.tex"):
+            self.assertFalse(found.hold(other), other)
 
 
 if __name__ == "__main__":

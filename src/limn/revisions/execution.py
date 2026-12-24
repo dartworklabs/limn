@@ -186,7 +186,7 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
         return StepFailed("snapshot_read")
     entries: list[TreeFile] = []
     for row in tree.split(b"\0"):
-        if not row or core.in_folders(row.partition(b"\t")[2].decode("utf-8", "replace"), spec.left_out):
+        if not row or spec.left_out.hold(row.partition(b"\t")[2].decode("utf-8", "replace")):
             continue
         entry = parse_ls_tree_row(row, prefix)
         if isinstance(entry, DotNamedRow):

@@ -1339,7 +1339,7 @@ def iter_sources(
                 if _excluded_dir(e.name):
                     continue
                 parts = rel_parts + (e.name,)
-                if state_in_root is not None and parts == state_in_root:
+                if parts in state_in_root:
                     continue
                 yield from walk(Path(e.path), parts)
             elif e.is_file(follow_symlinks=False):
