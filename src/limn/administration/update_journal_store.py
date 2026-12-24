@@ -3,6 +3,7 @@
 import fcntl
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -89,25 +90,25 @@ class UpdateInProgress(RuntimeError):
     """Another updater currently holds the account lock."""
 
 
-@contextmanager
-def _exclusive(fd: int) -> Generator[int, None, None]:
-    """Hold the open file or folder locked, and close it at the end. UpdateInProgress when another updater holds it."""
+def _lock(fd: int) -> None:
+    """Lock the open file or folder until it is closed. UpdateInProgress when another updater holds it, any other OSError
+    when it cannot be locked at all."""
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise UpdateInProgress("another Limn update is running") from exc
-        yield fd
-    finally:
-        os.close(fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise UpdateInProgress("another Limn update is running") from exc
 
 
 @contextmanager
 def account_lock(state: Path) -> Generator[int, None, None]:
     """Lock the stable state directory across tool replacement and manual exec."""
     private_dir(state)
-    with _exclusive(os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)) as fd:
+    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _lock(fd)
         yield fd
+    finally:
+        os.close(fd)
 
 
 @contextmanager
@@ -127,16 +128,27 @@ def _account_lock_if_enabled() -> Generator[None, None, None]:
 @contextmanager
 def manual_update_lock() -> Generator[None, None, None]:
     """Keep a manual CLI exec exclusive with this account's other manual updates and with its timer. Two manual updates
-    go on side by side only where the config folder cannot take a lock file: without that folder no instance is restarted."""
+    go on side by side only where the config folder cannot take a lock file (without that folder no instance is restarted)
+    or its file system has no locks (a warning says so)."""
     # Not at the top: the recovery archive holds the update_* modules only, and never runs a manual update.
     from .instance_config_store import config_dir
 
     try:
-        file = os.open(config_dir() / ".update-lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        file = config_dir() / ".update-lock"
+        fd = os.open(file, os.O_WRONLY | os.O_CREAT, 0o600)
     except OSError:
         with _account_lock_if_enabled():
             yield
         return
-    with _exclusive(file) as fd, _account_lock_if_enabled():
-        os.set_inheritable(fd, True)
-        yield
+    try:
+        try:
+            _lock(fd)
+        except OSError as exc:
+            print(
+                f"limn: warning: {file} cannot be locked, so do not run another update: {exc.strerror}", file=sys.stderr
+            )
+        with _account_lock_if_enabled():
+            os.set_inheritable(fd, True)
+            yield
+    finally:
+        os.close(fd)

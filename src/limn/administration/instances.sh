@@ -1278,13 +1278,19 @@ detect_main() { main_detection_py one "$1"; }
 stat_fmt() { stat -c "$1" "$3" 2> /dev/null || stat -f "$2" "$3" 2> /dev/null; }
 
 # with_lock — keeps two commands from overlapping between what they read of the configs (the free ports, one instance's documents)
-# and what they write. Held until unlock or the end of the command.
+# and what they write. Held until unlock or the end of the command. Without flock, or on a file system that has no locks, the
+# command goes on without it.
 with_lock() {
-    local f="$CONFIG_DIR/.lock"
+    local f="$CONFIG_DIR/.lock" rc=0
     mkdir -p "$CONFIG_DIR" || die "could not create dir: $CONFIG_DIR"
     command -v flock > /dev/null 2>&1 || return 0
     { exec 9> "$f"; } 2> /dev/null || die "could not open the lock file: $f (no permission, or no room on the disk)"
-    flock -w 30 9 || die "another limn holds the lock: $f"
+    flock -w 30 9 || rc=$?
+    case $rc in
+        0) ;;
+        1) die "another limn holds the lock: $f" ;;
+        *) warn "$f cannot be locked, so run no second limn command that changes a config until this one ends" ;;
+    esac
 }
 unlock() { exec 9>&-; }
 

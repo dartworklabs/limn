@@ -1141,6 +1141,15 @@ if command -v flock > /dev/null 2>&1; then
     wait
     chk "remove waits for a doc add that is writing the config, so that it does not come back" \
         "[[ -e '$T/writing' && $rc -eq 0 && -z \$(ls '$T/src' '$T/config' | grep gone-t) ]]"
+    # flock on a file system that has no locks, such as some NFS mounts.
+    mkdir -p "$T/nolocks"
+    printf '#!/bin/sh\necho "flock: 9: No locks available" >&2\nexit 71\n' > "$T/nolocks/flock"
+    chmod +x "$T/nolocks/flock"
+    out=$(PATH="$T/nolocks:$PATH" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
+    rc=$?
+    chk "a config folder that takes no locks does not keep add from working, and is not taken for one another command holds" \
+        "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && grep -q 'warning: .*cannot be locked' <<< \"\$out\" && ! grep -q 'another limn' <<< \"\$out\""
+    "$PV" remove lock-t > /dev/null 2>&1
     mkdir -p "$T/badlock/.lock"
     out=$(LIMN_CONFIG_DIR="$T/badlock" LIMN_SOURCE_DIR="$T/badlock" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
     rc=$?

@@ -1,5 +1,7 @@
 """The account timer, isolated package swap and interrupted rollback."""
 
+import errno
+import fcntl
 import os
 import subprocess
 import sys
@@ -324,6 +326,21 @@ def test_two_manual_updates_exclude_each_other_without_the_timer(fake_account, m
         pytest.fail("second manual update during the first")
     with manual_update_lock():
         assert not state.exists()
+
+
+def test_a_manual_update_goes_on_where_the_config_folder_takes_no_locks(fake_account, monkeypatch, tmp_path):
+    """Some network file systems have none. Such an account could otherwise never update."""
+    from limn.administration.update_journal_store import manual_update_lock
+
+    def without_locks(_file, _operation):
+        """fcntl.flock on such a file system."""
+        raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+
+    monkeypatch.delenv("LIMN_CONFIG_DIR", raising=False)
+    (tmp_path / "config" / "limn").mkdir(parents=True)
+    monkeypatch.setattr(fcntl, "flock", without_locks)
+    with manual_update_lock():
+        pass
 
 
 def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, monkeypatch):
