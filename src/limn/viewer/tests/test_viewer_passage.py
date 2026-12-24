@@ -16,7 +16,15 @@ def passage():
     flow, selection, fold = helpers_js.module_texts(
         [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
     )
-    constants = ("PASSAGE_LIMIT", "SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER")
+    constants = (
+        "PASSAGE_LIMIT",
+        "SEARCH_BREAK",
+        "SEARCH_CJK",
+        "SEARCH_EDGE_POINTS",
+        "SEARCH_GUTTER",
+        "SEARCH_NUMBER",
+        "SEARCH_PITCH",
+    )
     source = [helpers_js.module_declaration(flow, name) for name in constants]
     source.extend(helpers_js.module_declaration(selection, name) for name in ("PARAGRAPH_INDENT", "passagePages"))
     for module in (flow, selection, fold):

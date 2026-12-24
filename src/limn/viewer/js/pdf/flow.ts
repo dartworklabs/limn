@@ -242,21 +242,62 @@ function searchNumbers(rows: SearchRowItem[][]): Set<SearchRowItem> {
 // crossed (headings, centred and short lines, table rows, \hfill lines, equations, captions, another column). Two lines
 // are consecutive lines of a paragraph when both are plain (searchLines), run the same way at the same font size, the
 // first reaches its column's right edge and starts at the column's left edge or an indent, and the second starts at the
-// left edge or an indent directly below - one line pitch of that font lower (1 to 1.5 font sizes). The column's edges
-// are the line's (searchEdges), within SEARCH_EDGE_POINTS; two lines are held to a column's measure only when both are
-// given the same one (col), and otherwise both to their blocks' edges (blk) - so the last line of one column does not
-// run into a page-wide line under it that starts in the other, and a page-wide caption still runs on into its short
-// last line; an indent is 1 to 2.5 font sizes in from the left edge - a paragraph's indented first line, or the margin
-// a list's lines stand at (\leftmargini is 2.5em in LaTeX's standard classes, so a list item's wrapped line stands 2.5
-// font sizes in, not at the edge). Between two such lines: a line that ends in a hyphen (-, U+2010 or a soft hyphen) is
-// hyphenated - HYPH, the hyphen may be typed or left out; one that ends in a dash (an en or em dash, folded to -) runs
-// on with no space - DASH, the dash must be typed; a Hangul or CJK character on either side - CJK, the break is a space
-// or nothing, as such text breaks inside a word; else - SPACE, a word space that a query must type, as TeX never breaks
-// a Latin word without a hyphen.
+// left edge or an indent directly below - one line pitch of that font lower (1 to 1.5 font sizes, or the wider pitch
+// the page sets that column at: searchWide). The column's edges are the line's (searchEdges), within
+// SEARCH_EDGE_POINTS; two lines are held to a column's measure only when both are given the same one (col), and
+// otherwise both to their blocks' edges (blk) - so the last line of one column does not run into a page-wide line under
+// it that starts in the other, and a page-wide caption still runs on into its short last line; an indent is 1 to 2.5
+// font sizes in from the left edge - a paragraph's indented first line, or the margin a list's lines stand at
+// (\leftmargini is 2.5em in LaTeX's standard classes, so a list item's wrapped line stands 2.5 font sizes in, not at
+// the edge). Between two such lines: a line that ends in a hyphen (-, U+2010 or a soft hyphen) is hyphenated - HYPH,
+// the hyphen may be typed or left out; one that ends in a dash (an en or em dash, folded to -) runs on with no space -
+// DASH, the dash must be typed; a Hangul or CJK character on either side - CJK, the break is a space or nothing, as
+// such text breaks inside a word; else - SPACE, a word space that a query must type, as TeX never breaks a Latin word
+// without a hyphen.
 const SEARCH_BREAK = Object.freeze({ SPACE: '\n', CJK: '\u0002', HYPH: '\u0003', DASH: '\u0004', HARD: '\u0005' });
 const SEARCH_CJK = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 // How near a column's edge a line ends or starts to count as reaching it, in PDF points.
 const SEARCH_EDGE_POINTS = 3;
+// The line pitches, in font sizes: up to JOIN is a line pitch on every page - TeX sets a line 1.2 apart, and 1.5 with a
+// Hangul font. A wider one, up to MOST, is a line pitch only in a column that shows it (searchWide), in pairs of lines
+// at least WIDTH long; pitches within SAME are one.
+const SEARCH_PITCH = Object.freeze({ JOIN: 1.5, MOST: 3, SAME: 0.02, WIDTH: 10 });
+/** A column whose lines stand further apart than SEARCH_PITCH.JOIN: their pitch in font sizes, and its right edge. It has
+ * no one left edge: a Hangul report sets each level of its list further in, at the same pitch and right edge. */
+interface SearchWide {
+  pitch: number;
+  r: number;
+}
+/** The columns a page sets at a pitch wider than SEARCH_PITCH.JOIN: a review copy at double spacing, a Word or Hangul
+ * document at its usual 160%. The gap alone does not tell a widely set paragraph from a heading over its text, a list
+ * or a table's rows, so the page has to show it: two lines that follow each other and start and end together, twice
+ * over at one pitch and one right edge. A paragraph shows that wherever three of its lines are full; one such pair says
+ * nothing. Pure. */
+function searchWide(lines: SearchLine[]): SearchWide[] {
+  const once: SearchWide[] = [],
+    columns: SearchWide[] = [],
+    near = (one: number, other: number) => Math.abs(one - other) <= SEARCH_EDGE_POINTS,
+    isIn = (seen: SearchWide[], { pitch, r }: SearchWide) =>
+      seen.some((pair) => Math.abs(pair.pitch - pitch) <= SEARCH_PITCH.SAME && near(pair.r, r));
+  lines.forEach((line, index) => {
+    const above = lines[index - 1]?.box,
+      { box } = line;
+    if (!above || !box || !lines[index - 1].plain || !line.plain || above.ang !== box.ang) return;
+    const pair = { pitch: (above.y - box.y) / above.size, r: box.x1 };
+    if (
+      pair.pitch <= SEARCH_PITCH.JOIN ||
+      pair.pitch > SEARCH_PITCH.MOST ||
+      Math.abs(above.size - box.size) > 0.1 ||
+      box.x1 - box.x0 < SEARCH_PITCH.WIDTH * box.size ||
+      !near(above.x0, box.x0) ||
+      !near(above.x1, pair.r) ||
+      isIn(columns, pair)
+    )
+      return;
+    (isIn(once, pair) ? columns : once).push(pair);
+  });
+  return columns;
+}
 // A page's blocks. Two lines are neighbours when they run the same way, overlap each other sideways and stand within
 // one line pitch of each other (1.5 font sizes of the larger - the pitch searchJoin allows, so every pair it could ever
 // join are neighbours); a block is a line with every line reachable from it through neighbours. A block is one column's
@@ -413,12 +454,16 @@ function searchEdges(
       : { l: edge, r: col[sideIndex], col: sideIndex, blk: edges };
   });
 }
-// The break between a line and the next one, with their column edges (searchEdges): a SEARCH_BREAK mark. Pure.
+// The break between a line and the next one, with their column edges (searchEdges) and the page's widely set columns
+// (searchWide): a SEARCH_BREAK mark. At a wide pitch a line has to reach the right edge of a column that shows it, not its
+// block's - there a block is one line, which always reaches its own edges - and the next one starts no more than an indent
+// further in or out: a paragraph's first line stands in from the rest, a list item's stands out. Pure.
 function searchJoin(
   line: SearchLine,
   next: SearchLine,
   lineEdges: { l: number; r: number; col?: number; blk?: { l: number; r: number } } | null,
   nextEdges: { l: number; r: number; col?: number; blk?: { l: number; r: number } } | null,
+  wide: SearchWide[] = [],
 ) {
   const lineBox = line.box,
     nextBox = next.box;
@@ -443,9 +488,16 @@ function searchJoin(
     pitch = lineBox.y - nextBox.y,
     starts = (x: number, edges: { l: number }, size: number) =>
       x - edges.l <= SEARCH_EDGE_POINTS || (x - edges.l >= size - rounding && x - edges.l <= 2.5 * size + rounding);
-  if (
+  if (pitch > SEARCH_PITCH.JOIN * lineBox.size + rounding) {
+    const reaches = wide.some(
+      (column) =>
+        Math.abs(pitch / lineBox.size - column.pitch) <= SEARCH_PITCH.SAME &&
+        Math.abs(column.r - lineBox.x1) <= SEARCH_EDGE_POINTS &&
+        nextBox.x1 - column.r <= SEARCH_EDGE_POINTS,
+    );
+    if (!reaches || Math.abs(nextBox.x0 - lineBox.x0) > 2.5 * lineBox.size + rounding) return SEARCH_BREAK.HARD;
+  } else if (
     pitch < lineBox.size - rounding ||
-    pitch > 1.5 * lineBox.size + rounding ||
     lineEdges.r - lineBox.x1 > SEARCH_EDGE_POINTS ||
     !starts(lineBox.x0, lineEdges, lineBox.size) ||
     !starts(nextBox.x0, nextEdges, nextBox.size)
@@ -467,7 +519,9 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
     order = [...text, ...indexes.filter((index) => lines[index].margin)],
-    edges = searchEdges(text.map((index) => lines[index])),
+    page = text.map((index) => lines[index]),
+    edges = searchEdges(page),
+    wide = searchWide(page),
     rows = new Array<SearchFlow['rows'][number]>(lines.length);
   let flow = '';
   order.forEach((index, place) => {
@@ -476,7 +530,7 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(lines[order[place - 1]], line, edges[place - 1], edges[place])
+          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide)
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;

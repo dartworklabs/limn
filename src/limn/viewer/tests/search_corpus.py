@@ -379,6 +379,11 @@ also carries ordinary running text of its own.
 # the numbers' distance from their text, so the right column's numbers stand over the ends of the left one's lines.
 NUMBERED = BODY.replace(r"\pagestyle{empty}", r"\usepackage{lineno}\linenumbers\pagestyle{empty}")
 
+# The same body at double spacing, as a journal asks a copy for review to be set (`\doublespacing` sets 10pt text at
+# this \linespread), on a taller text block that holds as many lines. Its paragraphs' lines stand as far apart as a
+# heading does from its text elsewhere, so the page itself has to show that they are one paragraph's.
+DOUBLE = BODY.replace(r"\textheight=220pt", r"\textheight=420pt\linespread{1.667}")
+
 
 # Each case: the document, the least number of lines each half of the first page's text area must hold (so that
 # page really is set in two columns), queries that must be found across a line break, queries that must find
@@ -420,6 +425,22 @@ CASES = (
         ),
         "absent": (
             # as in the first case: what stands between these is not the numbers alone
+            "where this class puts a bottom float. Table 1",
+            "Tidal observations of the harbour The keeper of the quay",
+        ),
+        "present": ("The gauge and its housing by the door",),
+    },
+    {
+        "name": "a two-column body at double spacing",
+        "tex": DOUBLE,
+        "rows": 8,
+        "spans": (
+            "sends the record on by the evening post, because the harbour trust",
+            "wants the tide logged before the boats are iced and the hull",
+            "the same gauge, which the keeper has read since the year the station",
+            "fill the first column and spill into the second, because a document",
+        ),
+        "absent": (
             "where this class puts a bottom float. Table 1",
             "Tidal observations of the harbour The keeper of the quay",
         ),
