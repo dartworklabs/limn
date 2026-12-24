@@ -22455,6 +22455,17 @@ function linkAction(
   if (isImagePath(reference.path)) return { open: 'asset', href: reference.path };
   return { open: null, href: plain.href, why: 'unregistered' };
 }
+// A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
+// percent codes markdown-it puts them in. A code that stands for a separator ('%23' in a file's name) stays, and an
+// address with a scheme or a host is shown as it is asked.
+function shownAddress(raw) {
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
+  try {
+    return decodeURI(raw);
+  } catch (error) {
+    return raw;
+  }
+}
 
 /** Draw a link according to the action allowed for its destination. */
 
@@ -22513,7 +22524,7 @@ function drawLink(href, context) {
   }
   // A link that does not open: a disabled link to assistive technology, reachable by Tab (the focus shows its
   // description, as a hover does), and a tap shows the description instead of picking the block (pickSelection).
-  const shown = markHiddenPlain(target.href),
+  const shown = markHiddenPlain(shownAddress(target.href)),
     inert = countedElement('span', context),
     tip =
       target.why === 'out'
@@ -22713,11 +22724,12 @@ function* drawImage(
     return box;
   }
   const fallback = countedElement('span', context),
-    shownSource = markHiddenPlain(raw);
+    address = shownAddress(raw),
+    shownSource = markHiddenPlain(address);
   fallback.className = 'md-img';
   fallback.append(translate('그림') + ': ');
   // the alt text is drawn text, as the paragraph's, its marked characters in their boxes, pausing as it does
-  yield* drawText(fallback, alt || raw, work, context);
+  yield* drawText(fallback, alt || address, work, context);
   fallback.dataset.tip =
     place.why === 'remote'
       ? translateTemplate('원격 그림은 불러오지 않습니다 · {src}', { src: shownSource })

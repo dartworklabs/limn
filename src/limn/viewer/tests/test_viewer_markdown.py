@@ -723,6 +723,26 @@ class HeadingLinks(MarkdownBase):
                 self.assertEqual(page.evaluate("id=>goToSlug(encodeURIComponent(id))", slug), at)
 
 
+class InertAddresses(MarkdownBase):
+    """What the tips of links and images that are not opened call their target."""
+
+    MD_TEXT = (
+        "# 노트\n\n[규정](부록/운영규정.txt) [밖](../상위/계획.md) [몫](할인%2350%25.txt)\n\n"
+        "![](../상위/배치도.png) ![표](부록/표.한글)\n"
+    )
+
+    def test_a_tip_names_the_path_as_it_is_written(self):
+        """A path of Hangul is read in Hangul, not in the percent codes markdown-it puts it in; a '#' that belongs to a
+        file's name keeps its code, as it would start a heading's name; an image without an alt text shows the same."""
+        page = self.open_md()
+        tips = page.evaluate("[...document.querySelectorAll('#md .md-rel,#md .md-img')].map(e=>e.dataset.tip)")
+        self.assertEqual(
+            [tip.split(" · ")[1] for tip in tips],
+            ["부록/운영규정.txt", "../상위/계획.md", "할인%2350%.txt", "../상위/배치도.png", "부록/표.한글"],
+        )
+        self.assertEqual(page.locator("#md .md-img").first.text_content(), "그림: ../상위/배치도.png")
+
+
 class Picking(MarkdownBase):
     """Picks, the ladder and the saved pin."""
 
