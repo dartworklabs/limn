@@ -2305,15 +2305,37 @@ class SearchFinds(SearchBase):
         return page
 
     def test_a_citation_shows_its_entry_alone_by_the_link_and_its_page_on_request(self):
-        """The card's window on the page holds every line of the cited entry and none of its neighbours, whichever scale
-        the manuscript is read at. It stands clear of the link and inside the window, on a phone too, and says the same
-        name to a screen reader. [쪽 보기] turns it into the page with the entry marked."""
+        """The card shows both lines of the cited entry with white paper all round and nothing of its neighbours,
+        whichever scale the manuscript is read at. It stands clear of the link and inside the window, on a phone too, and
+        says the same name to a screen reader. The reader can pull it larger, with its lines. [쪽 보기] turns it into the
+        page with the entry marked."""
         entries = [
             (72, 409, [("F1", "[1] Previous entry.")]),
             (72, 392, [("F1", "[2] Brown. A long article about tides,")]),
             (94, 377, [("F1", "waves and currents.")]),
             (72, 362, [("F1", "[3] Next entry.")]),
         ]
+        read = """(card, link) => {
+          const crop = card.querySelector('.ref-crop'), canvas = card.querySelector('canvas'),
+            box = card.getBoundingClientRect(), source = link.getBoundingClientRect(),
+            {width, height} = canvas, {data} = canvas.getContext('2d').getImageData(0, 0, width, height);
+          const lines = [];  // the inked bands: [top, bottom, left, right] in canvas pixels
+          for (let y = 0, last = -9; y < height; y++) {
+            const inked = [];
+            for (let x = 0; x < width; x++) if (data[4 * (y * width + x)] < 200) inked.push(x);
+            if (!inked.length) continue;
+            if (y - last > 2) lines.push([y, y, width, 0]);
+            const line = lines.at(-1);
+            line[1] = last = y;
+            line[2] = Math.min(line[2], inked[0]);
+            line[3] = Math.max(line[3], inked.at(-1));
+          }
+          return {lines, width, height, shown: canvas.getBoundingClientRect().width,
+            whole: crop.scrollWidth <= crop.clientWidth && crop.scrollHeight <= crop.clientHeight,
+            inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+            clear: box.top >= source.bottom || box.bottom <= source.top,
+            name: card.getAttribute('aria-label'), said: card.querySelector('.ref-head span').textContent};
+        }"""
         for name, device in {"desktop": DESKTOP, **PHONES}.items():
             with self.subTest(size=name):
                 page = self.reference_page(device, pages=[PAGES[0], entries, PAGES[2]])
@@ -2327,26 +2349,23 @@ class SearchFinds(SearchBase):
                     page.keyboard.press("Enter")
                     card = page.locator(".ref-preview.ref-card")
                     card.wait_for()
-                    got = card.evaluate(
-                        """(card, link) => {
-                      const crop = card.querySelector('.ref-crop').getBoundingClientRect(),
-                        paper = card.querySelector('canvas').getBoundingClientRect(), box = card.getBoundingClientRect(),
-                        source = link.getBoundingClientRect();
-                      return {
-                        left: 612 * (crop.left - paper.left) / paper.width, right: 612 * (crop.right - paper.left) / paper.width,
-                        top: 792 * (paper.bottom - crop.top) / paper.height, bottom: 792 * (paper.bottom - crop.bottom) / paper.height,
-                        inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
-                        clear: box.top >= source.bottom || box.bottom <= source.top,
-                        name: card.getAttribute('aria-label'), said: card.querySelector('.ref-head span').textContent};
-                    }""",
-                        link.element_handle(),
-                    )
-                    self.assertTrue(66 <= got["left"] <= 72, got)
-                    self.assertGreaterEqual(got["right"], 250)  # the longer of its two lines ends at 246
-                    self.assertTrue(392 + 7 <= got["top"] < 409, got)
-                    self.assertTrue(362 + 7 <= got["bottom"] <= 377, got)
-                    self.assertTrue(got["inside"] and got["clear"], got)
+                    got = card.evaluate(read, link.element_handle())
+                    self.assertEqual(len(got["lines"]), 2, got)
+                    first, second = got["lines"]
+                    # The entry's second line is set in by 22 of the first one's 174 points.
+                    self.assertAlmostEqual((second[2] - first[2]) / (first[3] - first[2]), 22 / 174, delta=0.02)
+                    self.assertGreater(min(first[0], first[2]), 0, got)
+                    self.assertLess(first[3], got["width"] - 1, got)
+                    self.assertLess(second[1], got["height"] - 1, got)
+                    self.assertTrue(got["whole"] and got["inside"] and got["clear"], got)
                     self.assertEqual([got["name"], got["said"]], ["참고문헌 [2] · 2쪽"] * 2)
+                    card.locator(".ref-head").focus()
+                    for _ in range(3):
+                        page.keyboard.press("Shift+ArrowDown")
+                    settle(page)
+                    larger = card.evaluate(read, link.element_handle())
+                    self.assertGreater(larger["shown"], 1.3 * got["shown"])
+                    self.assertTrue(larger["inside"], larger)
                     card.get_by_role("button", name="쪽 보기").click()
                     page.locator(".ref-preview:not(.ref-card) .ref-highlight").first.wait_for()
                     self.assertEqual(page.locator(".ref-preview").count(), 1)
@@ -2507,6 +2526,10 @@ class SearchFinds(SearchBase):
                 preview = page.locator(".ref-preview")
                 preview.locator("canvas").wait_for()
                 self.assertEqual(preview.locator(".ref-head span").inner_text(), title)
+                self.assertEqual(page.locator(".ref-preview.ref-card").count(), count)
+                if count:
+                    preview.get_by_role("button", name="쪽 보기").click()
+                    page.locator(".ref-preview:not(.ref-card) .ref-highlight").first.wait_for()
                 self.assertEqual(preview.locator(".ref-highlight").count(), count)
 
     def test_reference_preview_stays_on_the_reading_page(self):

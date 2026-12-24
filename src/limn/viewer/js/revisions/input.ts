@@ -1,9 +1,8 @@
 import { COMPARISON_PDF } from './state-pdf.ts';
 import { translateTemplate } from '../platform/i18n.ts';
-import { ZOOM_STEP } from '../pdf/view-pages.ts';
 import { VECTOR_PIXEL_CAP, releasePageData } from '../pdf/state-vector.ts';
 import { canvasBackingTarget } from '../pdf/view-draw.ts';
-import { wheelFactor } from '../pdf/input-zoom.ts';
+import { ZOOM_STEP, wheelFactor } from '../pdf/rules-zoom-step.ts';
 import { $ } from '../platform/dom.ts';
 import { DIFF_FORMAT } from '../app/rules-tables.ts';
 import { REVISION_VIEW, revisionCurrent } from './state.ts';

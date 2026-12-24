@@ -15322,6 +15322,529 @@ function destinationTarget(
   return second && Math.abs(rows[first.row].base - rows[second.row].base) < rows[first.row].size ? null : first;
 }
 
+/** How far one press or one turn of the wheel zooms. Pure. */
+
+const ZOOM_STEP = 1.2;
+
+// The factor for one wheel tick. One mouse-wheel notch (|deltaY| >= 50 pixels, or a line or page unit) gets the same
+// ZOOM_STEP as one button press; a trackpad pinch's finely divided deltaY is composed via exp(-deltaY/100) - the
+// inverse of the formula Chrome uses to turn pinch scale into wheel events, so it grows in proportion to how far the
+// fingers spread. deltaY is clamped to +-18 so a single event never exceeds one button press's worth (ZOOM_STEP ~
+// exp(0.18)).
+function wheelFactor(deltaY, mode) {
+  if (!deltaY) return 1;
+  if (mode === 1 || mode === 2 || Math.abs(deltaY) >= 50) return deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+  return Math.exp(-Math.max(-18, Math.min(18, deltaY)) / 100);
+}
+
+/** Zoom gestures over a reference's card: two fingers, Ctrl+wheel and a trackpad's pinch. */
+
+/** What a zoom to so many times the scale it began at does, with the gesture's middle at a point of the screen. */
+
+/** Hear zoom gestures over `area`. `grab` is called as one begins at a point of the screen. The browser's own zoom,
+ * which would enlarge the whole viewer, does not take part. */
+function watchCardZoom(area, grab) {
+  let pinch = null,
+    gesture = null;
+  const fingersOn = (event) =>
+    [...event.touches].filter(({ target }) => target instanceof Node && area.contains(target));
+  const pair = ([first, second]) => ({
+    spread: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1,
+    x: (first.clientX + second.clientX) / 2,
+    y: (first.clientY + second.clientY) / 2,
+  });
+  const begin = (event) => {
+    const fingers = fingersOn(event);
+    if (fingers.length !== 2) {
+      pinch = null;
+      return;
+    }
+    if (event.cancelable) event.preventDefault();
+    const { spread, x, y } = pair(fingers);
+    pinch = { spread, zoom: grab(x, y) };
+  };
+  area.addEventListener('touchstart', begin, { passive: false });
+  area.addEventListener(
+    'touchmove',
+    (event) => {
+      const fingers = fingersOn(event);
+      if (!pinch || fingers.length !== 2) return;
+      if (event.cancelable) event.preventDefault();
+      const { spread, x, y } = pair(fingers);
+      pinch.zoom(spread / pinch.spread, x, y);
+    },
+    { passive: false },
+  );
+  // A third finger's lift leaves two that zoom on from here; any other lift ends the pinch.
+  area.addEventListener('touchend', begin, { passive: false });
+  area.addEventListener('touchcancel', () => {
+    pinch = null;
+  });
+  area.addEventListener(
+    'wheel',
+    (event) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const { clientX, clientY } = event;
+      grab(clientX, clientY)(wheelFactor(event.deltaY, event.deltaMode), clientX, clientY);
+    },
+    { passive: false },
+  );
+  area.addEventListener(
+    'gesturestart',
+    (event) => {
+      event.preventDefault();
+      gesture = pinch ? null : grab(event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
+  area.addEventListener(
+    'gesturechange',
+    (event) => {
+      event.preventDefault();
+      if (event.scale > 0) gesture?.(event.scale, event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
+}
+
+/** How a reference's card and what it shows change size together (docs/handbook/viewer.md §PDF 참조 미리보기). Pure. */
+
+/** A width and a height: of a picture in points, of a window or a room in px. */
+/** A card's window on its picture, in px, and the picture's scale in px to a point. */
+/** The scales a picture is drawn at. */
+
+// px: a flatter window counts as this tall when it is pulled, and a narrower one as this wide. An equation's window is
+// one line, which a hand's shake would make half as large again.
+const STEADY = 96;
+const LEAST_WINDOW = Object.freeze({ width: 120, height: 48 }); // px, where a window shows a part of its picture
+
+function clamp(value, least, most) {
+  return Math.min(Math.max(value, least), Math.max(least, most));
+}
+
+/** Whether a window shows only a part of its picture, across and down. A rounded pixel is none. */
+function cutSides(picture, view) {
+  return {
+    across: picture.width * view.scale > view.width + 1,
+    down: picture.height * view.scale > view.height + 1,
+  };
+}
+
+/** The window on a picture at a scale: all of the picture, as far as there is room. */
+function viewAt(picture, scale, room) {
+  return {
+    scale,
+    width: Math.min(room.width, picture.width * scale),
+    height: Math.min(room.height, picture.height * scale),
+  };
+}
+
+/**
+ * A card whose corner was pulled `byX` and `byY` px from where it stood at `start`. The picture grows and shrinks with
+ * the window, and the window keeps to the picture's shape, so that nothing is cut and no paper is left over. Where there
+ * is no more room on one side, a pull on the other still enlarges the picture, which then scrolls. A side that shows only
+ * a part of the picture opens and closes at the same scale, up to the picture's end.
+ */
+function pulledView(
+  picture,
+  start,
+  byX,
+  byY,
+  room,
+  { least, most },
+) {
+  const cut = cutSides(picture, start);
+  const width = clamp(start.width + byX, Math.min(LEAST_WINDOW.width, start.width), room.width),
+    height = clamp(start.height + byY, Math.min(LEAST_WINDOW.height, start.height), room.height);
+  const across = cut.across ? 1 : 1 + (width - start.width) / Math.max(start.width, STEADY),
+    down = cut.down ? 1 : 1 + (height - start.height) / Math.max(start.height, STEADY);
+  // The further pull leads; pulls against each other make up for one another.
+  const turn =
+    across >= 1 && down >= 1
+      ? Math.max(across, down)
+      : across <= 1 && down <= 1
+        ? Math.min(across, down)
+        : across * down;
+  const filled = Math.max(cut.across ? width / picture.width : 0, cut.down ? height / picture.height : 0);
+  const view = viewAt(picture, clamp(Math.max(start.scale * turn, filled), least, most), room);
+  if (cut.across) view.width = Math.min(view.width, width);
+  if (cut.down) view.height = Math.min(view.height, height);
+  return view;
+}
+
+/** A card whose picture was zoomed to `factor` times its scale at `start`. The window grows with the picture while there
+ * is room; a side that already shows only a part keeps its size. */
+function zoomedView(picture, start, factor, room, { least, most }) {
+  const cut = cutSides(picture, start);
+  const view = viewAt(picture, clamp(start.scale * factor, least, most), room);
+  if (cut.across) view.width = Math.min(view.width, start.width);
+  if (cut.down) view.height = Math.min(view.height, start.height);
+  return view;
+}
+
+// The reference window lives in the uncovered manuscript rectangle. Each link starts
+// beside its source, regardless of how the reader arranged the previous preview.
+
+const gap = 8;
+function room() {
+  const area = popoverFreeArea();
+  return {
+    left: area.left + gap,
+    top: area.top + gap,
+    width: area.right - area.left - 2 * gap,
+    height: area.bottom - area.top - 2 * gap,
+  };
+}
+
+function bounded(box, area) {
+  const width = Math.min(area.width, box.width);
+  const height = Math.min(area.height, box.height);
+  return {
+    width,
+    height,
+    left: Math.max(area.left, Math.min(box.left, area.left + area.width - width)),
+    top: Math.max(area.top, Math.min(box.top, area.top + area.height - height)),
+  };
+}
+
+function place(panel, box) {
+  const { width, height, left, top } = box;
+  Object.assign(panel.style, { width: width + 'px', height: height + 'px', left: left + 'px', top: top + 'px' });
+}
+
+function positionReference(panel, source) {
+  const area = room(),
+    bounds = source.getBoundingClientRect();
+  const below = area.top + area.height - bounds.bottom - gap,
+    above = bounds.top - gap - area.top;
+  const width = Math.min(area.width, Math.max(760, area.width * 0.9));
+  const height = Math.min(area.height * 0.9, Math.max(above, below));
+  // For a link halfway down a column, the space beside it can show much more of the target.
+  const before = bounds.left - gap - area.left;
+  const after = area.left + area.width - bounds.right - gap;
+  const sideWidth = Math.min(width, Math.max(before, after));
+  const sideHeight = area.height * 0.9;
+  if (sideWidth >= Math.max(320, width * 0.68) && sideHeight >= 100 && sideWidth * sideHeight > width * height * 1.1) {
+    const left = after >= before ? bounds.right + gap : bounds.left - gap - sideWidth;
+    const top = bounds.top + (bounds.height - sideHeight) / 2;
+    place(panel, bounded({ left, top, width: sideWidth, height: sideHeight }, area));
+    return true;
+  }
+  if (width < 172 || height < 100) return false;
+  const left = Math.max(area.left, Math.min(bounds.left + (bounds.width - width) / 2, area.left + area.width - width));
+  place(panel, { width, height, left, top: below >= above ? bounds.bottom + gap : bounds.top - gap - height });
+  return true;
+}
+
+/** A small card by its link: under it, or over it where there is no room below. */
+function positionCard(panel, source) {
+  const area = room(),
+    bounds = source.getBoundingClientRect(),
+    width = panel.offsetWidth,
+    height = panel.offsetHeight;
+  const below = bounds.bottom + gap;
+  const top = below + height <= area.top + area.height ? below : bounds.top - gap - height;
+  const { left, top: at } = bounded({ left: bounds.left - 2 * gap, top, width, height }, area);
+  Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(at) + 'px' });
+}
+/** The most a card may take: the manuscript's uncovered width, and the taller of the rooms over and under its link. */
+function cardRoom(source) {
+  const area = room(),
+    bounds = source.getBoundingClientRect();
+  const below = area.top + area.height - bounds.bottom - gap,
+    above = bounds.top - gap - area.top;
+  return { width: area.width, height: Math.min(area.height, Math.max(above, below)) };
+}
+
+/** An icon button of a preview's title bar. */
+function referenceButton(label, icon, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn-ghost btn-icon';
+  button.setAttribute('aria-label', label);
+  setHtml(button, html`${lucideIcon(icon)}`);
+  button.addEventListener('click', action);
+  return button;
+}
+
+/** A card's title bar: what it shows, [쪽 보기] and [닫기]. */
+function cardHead(caption, showPage, close) {
+  const head = document.createElement('div'),
+    label = document.createElement('span');
+  head.className = 'ref-head';
+  label.textContent = caption;
+  const whole = document.createElement('button');
+  whole.type = 'button';
+  whole.className = 'btn-ghost btn-sm';
+  whole.textContent = translate('쪽 보기');
+  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
+  whole.addEventListener('click', showPage);
+  head.append(label, whole, referenceButton(translate('닫기'), 'x', close));
+  return head;
+}
+
+/** The part of a card that shows the page: a named region that takes the focus. */
+function cardCrop(caption) {
+  const crop = document.createElement('div');
+  crop.className = 'ref-crop';
+  crop.tabIndex = 0;
+  crop.setAttribute('role', 'region');
+  crop.setAttribute('aria-label', caption);
+  return crop;
+}
+
+/** Stand a preview at a place, or as near to it as the manuscript's uncovered area lets it. Its size stays. */
+function standAt(panel, { left, top, width, height }) {
+  const box = bounded({ left, top, width, height }, room());
+  Object.assign(panel.style, { left: box.left + 'px', top: box.top + 'px' });
+}
+
+/** How a preview answers the reader's hand. `grab` is called as its corner is taken and gives what a pull of so many px
+ * does from there; `moved` is told that the reader has put the preview elsewhere; while `isHeld` it stays as it is. */
+/** Let the reader move a preview by its title bar and size it by its corner, with a pointer or the arrow keys. */
+function bindFrameHandles(panel, head, { grab, moved, isHeld }) {
+  const grip = document.createElement('div');
+  grip.className = 'ref-resize';
+  grip.dataset.tip = translate('모서리를 끌어 크기 조절');
+  panel.append(grip);
+  head.tabIndex = 0;
+  head.setAttribute('role', 'group');
+  head.setAttribute('aria-label', translate('방향키로 이동, Shift와 방향키로 크기 조절'));
+  const lift = () => {
+    const { left, top, width, height } = panel.getBoundingClientRect();
+    return (byX, byY) => {
+      standAt(panel, { left: left + byX, top: top + byY, width, height });
+      moved?.();
+    };
+  };
+  head.addEventListener('keydown', (event) => {
+    if (event.target !== head || event.altKey || event.ctrlKey || event.metaKey || isHeld?.()) return;
+    const byX = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
+    const byY = event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0;
+    if (!byX && !byY) return;
+    event.preventDefault();
+    event.stopPropagation();
+    (event.shiftKey ? grab() : lift())(byX, byY);
+  });
+  for (const handle of [head, grip]) {
+    let drag = null;
+    handle.addEventListener('pointerdown', (event) => {
+      if (
+        isHeld?.() ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        (event.target instanceof Element && event.target.closest('button'))
+      )
+        return;
+      handle.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      drag = {
+        pointer: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        pull: handle === grip ? grab() : lift(),
+      };
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (drag?.pointer === event.pointerId) drag.pull(event.clientX - drag.x, event.clientY - drag.y);
+    });
+    handle.addEventListener('lostpointercapture', () => {
+      drag = null;
+    });
+  }
+}
+
+/** The page preview's frame: moved, sized by its corner within the manuscript's uncovered area, and maximized. */
+function bindReferenceFrame(
+  panel,
+  head,
+  expand,
+  refit,
+) {
+  let restore = null;
+  function update(box, area = room()) {
+    if (area.width <= 0 || area.height <= 0) return;
+    refit(() => place(panel, bounded(box, area)));
+  }
+  function toggleSize() {
+    const old = restore;
+    restore = old ? null : panel.getBoundingClientRect();
+    update(old ?? room());
+    panel.classList.toggle('ref-full', !!restore);
+    expand.dataset.tip = restore ? translate('이전 크기로 복원') : translate('미리보기 최대화');
+    expand.setAttribute('aria-label', expand.dataset.tip);
+  }
+  expand.addEventListener('click', toggleSize);
+  expand.dataset.tip = translate('미리보기 최대화');
+  const grab = () => {
+    const { left, top, width, height } = panel.getBoundingClientRect();
+    return (byX, byY) => {
+      // Only the grabbed corner moves, even when the pointer goes beyond the manuscript.
+      const area = room(),
+        right = area.left + area.width,
+        bottom = area.top + area.height;
+      if (right <= left || bottom <= top) return;
+      update(
+        {
+          left,
+          top,
+          width: Math.min(right - left, Math.max(Math.min(260, width), width + byX)),
+          height: Math.min(bottom - top, Math.max(Math.min(156, height), height + byY)),
+        },
+        area,
+      );
+    };
+  };
+  bindFrameHandles(panel, head, { grab, isHeld: () => !!restore });
+}
+
+/** A card by a reference's link: a window on one picture cut from the page, which grows and shrinks with the card. */
+
+/** What a card shows: a paper of its own, its size in points, the size of its type, and how it is drawn again at a
+ * density in canvas pixels to a point. */
+/** The widest a card opens, in px, and whether a picture whose type is then too small to read is shown whole at first,
+ * or at a size that can be read and scrolling. */
+
+const CARD_TEXT = 14, // px: the type size a card opens at, the interface's own reading size, where the picture fits
+  CARD_LEAST = 11, // px: type drawn smaller is hard to read
+  CARD_LARGEST = 3, // times CARD_TEXT, the largest the reader can make it
+  CARD_PAD = 12, // px round the window, --space-3
+  CARD_EDGES = 2 * CARD_PAD + 2, // px: the pads and the card's border
+  SHARPEN_REST = 150; // ms after the last change of size
+
+/** The most of a card's window as it opens by a link, in px, under a title bar `head` px tall. */
+function openingRoom(source, widest, head = 0) {
+  const { width, height } = cardRoom(source);
+  return { width: Math.min(widest, width) - CARD_EDGES, height: Math.max(120, height - head - CARD_EDGES) };
+}
+
+/** The scale that draws type of so many points at the size a card opens with. */
+function readingScale(type) {
+  return CARD_TEXT / type;
+}
+
+/**
+ * Show a picture in the card `panel` by its link. It opens whole where its type can be read. The reader moves the card
+ * by its title bar; pulling its corner, two fingers and Ctrl+wheel make the picture larger or smaller with the card. A
+ * button turns between the whole picture and one that can be read, where they differ.
+ */
+function drawCard(
+  panel,
+  source,
+  head,
+  caption,
+  picture,
+  { widest, whole: startsWhole },
+) {
+  const { paper, type } = picture;
+  const crop = cardCrop(caption);
+  crop.append(paper);
+  panel.classList.add('ref-card');
+  panel.removeAttribute('style');
+  panel.setAttribute('aria-label', caption);
+  panel.replaceChildren(head, crop);
+  document.body.append(panel);
+  const opening = openingRoom(source, widest, head.offsetHeight);
+  const reading = readingScale(type),
+    whole = Math.min(reading, opening.width / picture.width, opening.height / picture.height),
+    isLegible = whole * type >= CARD_LEAST;
+  const near = startsWhole
+    ? Math.max(reading, 1.5 * whole)
+    : Math.max(Math.min(reading, opening.width / picture.width), CARD_LEAST / type);
+  const range = { least: whole / 2, most: Math.max(near, CARD_LARGEST * reading) };
+  let view = viewAt(picture, isLegible || startsWhole ? whole : near, opening),
+    isPlaced = false,
+    rest = 0;
+  /** The most of the window on a card that the reader has taken in hand: all of the manuscript's uncovered area. */
+  const wholeRoom = () => {
+    const { width, height } = room();
+    return { width: width - CARD_EDGES, height: height - head.offsetHeight - CARD_EDGES };
+  };
+  /** Draw at a view, with the picture's point (x, y) at the window's top left corner. A card in the reader's hand stays
+   * where its top left corner is, or moves back as far as its new size needs; any other stands by its link. */
+  const show = (next, most, x, y, { left, top } = panel.getBoundingClientRect()) => {
+    view = next;
+    paper.style.width = picture.width * view.scale + 'px';
+    const cut = cutSides(picture, view);
+    // A window that shows a whole side has a pixel to spare: a rounded one would scroll.
+    const width = view.width + Number(!cut.across),
+      height = view.height + Number(!cut.down);
+    Object.assign(crop.style, {
+      width: width + 'px',
+      height: height + 'px',
+      overflowX: cut.across ? 'auto' : 'hidden',
+      overflowY: cut.down ? 'auto' : 'hidden',
+    });
+    // A scroll bar that takes room stands beside the picture. Where there is none for it, the side it covers scrolls.
+    const besideX = crop.offsetWidth - crop.clientWidth,
+      besideY = crop.offsetHeight - crop.clientHeight;
+    if (besideX) crop.style.width = Math.min(most.width, width + besideX) + 'px';
+    if (besideY) crop.style.height = Math.min(most.height, height + besideY) + 'px';
+    if (besideX && width + besideX > most.width) crop.style.overflowX = 'auto';
+    if (besideY && height + besideY > most.height) crop.style.overflowY = 'auto';
+    zoom.hidden = isLegible && !cut.across && !cut.down;
+    zoom.setAttribute('aria-label', isCut() ? translate('전체 보기') : translate('확대'));
+    setHtml(zoom, html`${lucideIcon(isCut() ? 'move-horizontal' : 'plus')}`);
+    if (isPlaced) standAt(panel, { left, top, width: panel.offsetWidth, height: panel.offsetHeight });
+    else positionCard(panel, source);
+    crop.scrollLeft = x * view.scale;
+    crop.scrollTop = y * view.scale;
+    clearTimeout(rest);
+    rest = window.setTimeout(() => {
+      if (panel.isConnected) picture.sharpen(view.scale * devicePixelRatio);
+    }, SHARPEN_REST);
+  };
+  const isCut = () => {
+    const { across, down } = cutSides(picture, view);
+    return across || down;
+  };
+  /** The picture's point at the window's top left corner. */
+  const corner = () => ({ x: crop.scrollLeft / view.scale, y: crop.scrollTop / view.scale });
+  const zoom = referenceButton('', 'plus', () => {
+    const { x, y } = corner(),
+      most = isPlaced ? wholeRoom() : opening;
+    const scale = isCut()
+      ? Math.max(whole, Math.min(view.width / picture.width, view.height / picture.height))
+      : Math.min(range.most, Math.max(near, 1.5 * view.scale));
+    show(viewAt(picture, scale, most), most, x, y);
+  });
+  head.querySelector('span')?.after(zoom);
+  show(view, opening, 0, 0);
+  bindFrameHandles(panel, head, {
+    moved: () => {
+      isPlaced = true;
+    },
+    grab: () => {
+      const start = view,
+        { x, y } = corner(),
+        from = panel.getBoundingClientRect(),
+        most = wholeRoom();
+      return (byX, byY) => {
+        isPlaced = true;
+        show(pulledView(picture, start, byX, byY, most, range), most, x, y, from);
+      };
+    },
+  });
+  watchCardZoom(crop, (fromX, fromY) => {
+    const start = view,
+      { x, y } = corner(),
+      from = panel.getBoundingClientRect(),
+      { left, top } = crop.getBoundingClientRect(),
+      most = wholeRoom();
+    // The picture's point under the fingers, which stays under them.
+    const heldX = x + (fromX - left) / start.scale,
+      heldY = y + (fromY - top) / start.scale;
+    return (factor, atX, atY) => {
+      isPlaced = true;
+      show(zoomedView(picture, start, factor, most, range), most, 0, 0, from);
+      const now = crop.getBoundingClientRect();
+      crop.scrollLeft = heldX * view.scale - (atX - now.left);
+      crop.scrollTop = heldY * view.scale - (atY - now.top);
+    };
+  });
+}
+
 /** Read what is drawn on a page from a small grid of its ink: the separate drawn parts, and where a stretch is blank. */
 
 /** A rectangle on the page as shown, in points from its top left. */
@@ -16038,210 +16561,18 @@ function objectExtent(
     : captionedExtent(layoutOf(rows, grid, targets, width, height), target);
 }
 
-// The reference window lives in the uncovered manuscript rectangle. Each link starts
-// beside its source, regardless of how the reader arranged the previous preview.
-
-const gap = 8;
-function room() {
-  const area = popoverFreeArea();
-  return {
-    left: area.left + gap,
-    top: area.top + gap,
-    width: area.right - area.left - 2 * gap,
-    height: area.bottom - area.top - 2 * gap,
-  };
-}
-
-function bounded(box, area) {
-  const width = Math.min(area.width, box.width);
-  const height = Math.min(area.height, box.height);
-  return {
-    width,
-    height,
-    left: Math.max(area.left, Math.min(box.left, area.left + area.width - width)),
-    top: Math.max(area.top, Math.min(box.top, area.top + area.height - height)),
-  };
-}
-
-function place(panel, box) {
-  const { width, height, left, top } = box;
-  Object.assign(panel.style, { width: width + 'px', height: height + 'px', left: left + 'px', top: top + 'px' });
-}
-
-function positionReference(panel, source) {
-  const area = room(),
-    bounds = source.getBoundingClientRect();
-  const below = area.top + area.height - bounds.bottom - gap,
-    above = bounds.top - gap - area.top;
-  const width = Math.min(area.width, Math.max(760, area.width * 0.9));
-  const height = Math.min(area.height * 0.9, Math.max(above, below));
-  // For a link halfway down a column, the space beside it can show much more of the target.
-  const before = bounds.left - gap - area.left;
-  const after = area.left + area.width - bounds.right - gap;
-  const sideWidth = Math.min(width, Math.max(before, after));
-  const sideHeight = area.height * 0.9;
-  if (sideWidth >= Math.max(320, width * 0.68) && sideHeight >= 100 && sideWidth * sideHeight > width * height * 1.1) {
-    const left = after >= before ? bounds.right + gap : bounds.left - gap - sideWidth;
-    const top = bounds.top + (bounds.height - sideHeight) / 2;
-    place(panel, bounded({ left, top, width: sideWidth, height: sideHeight }, area));
-    return true;
-  }
-  if (width < 172 || height < 100) return false;
-  const left = Math.max(area.left, Math.min(bounds.left + (bounds.width - width) / 2, area.left + area.width - width));
-  place(panel, { width, height, left, top: below >= above ? bounds.bottom + gap : bounds.top - gap - height });
-  return true;
-}
-
-/** A small card by its link: under it, or over it where there is no room below. */
-function positionCard(panel, source) {
-  const area = room(),
-    bounds = source.getBoundingClientRect(),
-    width = panel.offsetWidth,
-    height = panel.offsetHeight;
-  const below = bounds.bottom + gap;
-  const top = below + height <= area.top + area.height ? below : bounds.top - gap - height;
-  const { left, top: at } = bounded({ left: bounds.left - 2 * gap, top, width, height }, area);
-  Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(at) + 'px' });
-}
-/** The most a card may take: the manuscript's uncovered width, and the taller of the rooms over and under its link. */
-function cardRoom(source) {
-  const area = room(),
-    bounds = source.getBoundingClientRect();
-  const below = area.top + area.height - bounds.bottom - gap,
-    above = bounds.top - gap - area.top;
-  return { width: area.width, height: Math.min(area.height, Math.max(above, below)) };
-}
-
-/** An icon button of a preview's title bar. */
-function referenceButton(label, icon, action) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'btn-ghost btn-icon';
-  button.setAttribute('aria-label', label);
-  setHtml(button, html`${lucideIcon(icon)}`);
-  button.addEventListener('click', action);
-  return button;
-}
-
-/** A card's title bar: what it shows, [쪽 보기] and [닫기]. */
-function cardHead(caption, showPage, close) {
-  const head = document.createElement('div'),
-    label = document.createElement('span');
-  head.className = 'ref-head';
-  label.textContent = caption;
-  const whole = document.createElement('button');
-  whole.type = 'button';
-  whole.className = 'btn-ghost btn-sm';
-  whole.textContent = translate('쪽 보기');
-  whole.dataset.tip = translate('이 쪽을 큰 미리보기로 엽니다');
-  whole.addEventListener('click', showPage);
-  head.append(label, whole, referenceButton(translate('닫기'), 'x', close));
-  return head;
-}
-
-/** The part of a card that shows the page: a named region that takes the focus. */
-function cardCrop(caption) {
-  const crop = document.createElement('div');
-  crop.className = 'ref-crop';
-  crop.tabIndex = 0;
-  crop.setAttribute('role', 'region');
-  crop.setAttribute('aria-label', caption);
-  return crop;
-}
-
-function bindReferenceFrame(
-  panel,
-  head,
-  expand,
-  refit,
-) {
-  const grip = document.createElement('div');
-  grip.className = 'ref-resize';
-  grip.dataset.tip = translate('모서리를 끌어 크기 조절');
-  panel.append(grip);
-  let restore = null;
-  function update(box, area = room()) {
-    if (area.width <= 0 || area.height <= 0) return;
-    refit(() => place(panel, bounded(box, area)));
-  }
-  function toggleSize() {
-    const old = restore;
-    restore = old ? null : panel.getBoundingClientRect();
-    update(old ?? room());
-    panel.classList.toggle('ref-full', !!restore);
-    expand.dataset.tip = restore ? translate('이전 크기로 복원') : translate('미리보기 최대화');
-    expand.setAttribute('aria-label', expand.dataset.tip);
-  }
-  expand.addEventListener('click', toggleSize);
-  expand.dataset.tip = translate('미리보기 최대화');
-  head.tabIndex = 0;
-  head.setAttribute('role', 'group');
-  head.setAttribute('aria-label', translate('방향키로 이동, Shift와 방향키로 크기 조절'));
-  head.addEventListener('keydown', (event) => {
-    if (event.target !== head || event.altKey || event.ctrlKey || event.metaKey || restore) return;
-    const deltaX = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
-    const deltaY = event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0;
-    if (!deltaX && !deltaY) return;
-    event.preventDefault();
-    event.stopPropagation();
-    adjust(panel.getBoundingClientRect(), deltaX, deltaY, event.shiftKey);
-  });
-  function adjust(start, deltaX, deltaY, resize) {
-    const { left, top, width, height } = start;
-    const area = room();
-    if (!resize) {
-      place(panel, bounded({ left: left + deltaX, top: top + deltaY, width, height }, area));
-      return;
-    }
-    // Only the grabbed corner moves, even when the pointer goes beyond the manuscript.
-    const right = area.left + area.width;
-    const bottom = area.top + area.height;
-    if (right <= left || bottom <= top) return;
-    update(
-      {
-        left,
-        top,
-        width: Math.min(right - left, Math.max(Math.min(260, width), width + deltaX)),
-        height: Math.min(bottom - top, Math.max(Math.min(156, height), height + deltaY)),
-      },
-      area,
-    );
-  }
-  for (const handle of [head, grip]) {
-    let drag = null;
-    handle.addEventListener('pointerdown', (event) => {
-      if (
-        restore ||
-        event.button !== 0 ||
-        !event.isPrimary ||
-        (event.target instanceof Element && event.target.closest('button'))
-      )
-        return;
-      handle.setPointerCapture(event.pointerId);
-      event.preventDefault();
-      drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, box: panel.getBoundingClientRect() };
-    });
-    handle.addEventListener('pointermove', (event) => {
-      if (drag?.pointer === event.pointerId)
-        adjust(drag.box, event.clientX - drag.x, event.clientY - drag.y, handle === grip);
-    });
-    handle.addEventListener('lostpointercapture', () => {
-      drag = null;
-    });
-  }
-}
-
-/** Show the figure, table or equation a reference means: find it on its drawn page, mark its caption or number there, and
- * draw it alone in a card by the link. */
+/** Show what a reference means: find the figure, table or equation on its drawn page, mark its caption or number there, and
+ * cut it or a cited entry off the page for a card by the link. */
 
 /** What a link means: a kind of object, and the labels its text gives, if any. */
 /** An object found on its page, in points from the page's top left. `area` is null where its extent is not told, and
  * `size` is the type size of its caption or number. */
 
-const OBJECT_TEXT = 14, // px: the type size a card draws at, where the object fits
-  OBJECT_LEAST = 11, // px: a table or an equation is not drawn smaller; its card scrolls instead
-  OBJECT_WIDTH = 760, // px: the widest card
-  OBJECT_PAD = 12, // px round the object, --space-3
+/** A part of a page drawn on a canvas: the page's point at its top left, and its canvas pixels to a point. */
+/** Draws an area of the page again at a density, or gives null once the preview is gone. */
+/** An area to cut off a page: the lines marked in it, a stretch of paper left out of it, and its type size. */
+
+const OBJECT_WIDTH = 760, // px: the widest a card of an object opens
   OBJECT_EDGE = 1.5, // points cut round the object, for the soft edge of its outermost strokes
   INK_CELLS = 1_000_000,
   INK_LIGHT = 248; // of 255: the paper; a screen shot's pale ground is ink
@@ -16314,44 +16645,43 @@ function markObject(paper, { kind, area, marked }, width, height) {
   return { left: shown.left / width, top: shown.top / height, lead };
 }
 
-/** Copy an object off its drawn page onto a paper of its own, with its caption or number marked. An equation's blank
- * stretch is cut out where `folded`. */
-function cutObject(canvas, object, area, folded, pageWidth) {
-  const { blank, size, marked } = object;
-  const spans =
-    blank && folded
-      ? [
-          { from: area.left, to: blank.left + size },
-          { from: blank.right - size, to: area.right },
-        ]
-      : [{ from: area.left, to: area.right }];
+const PIECE_PIXELS = 4_000_000, // the largest canvas a card is drawn on
+  SHARPER = 1.2; // times the density it has: a smaller gain is not worth another drawing
+
+/** Cut an area off its drawn page onto a paper of its own. The paper is drawn anew from the page when its card is
+ * larger than what `part` holds. */
+function cutPicture(part, { area, marked, blank, size }, draw) {
+  const spans = blank
+    ? [
+        { from: area.left, to: blank.left + size },
+        { from: blank.right - size, to: area.right },
+      ]
+    : [{ from: area.left, to: area.right }];
   const width = spans.reduce((sum, { from, to }) => sum + to - from, 0),
-    height = area.bottom - area.top,
-    scale = canvas.width / pageWidth;
+    height = area.bottom - area.top;
   const paper = document.createElement('div'),
     piece = document.createElement('canvas');
   paper.className = 'ref-page';
-  piece.width = Math.max(1, Math.round(width * scale));
-  piece.height = Math.max(1, Math.round(height * scale));
-  const context = piece.getContext('2d', { alpha: false });
-  if (!context) return null;
-  context.fillStyle = 'white';
-  context.fillRect(0, 0, piece.width, piece.height);
   paper.append(piece);
+  const paint = ({ canvas, left, top, density }) => {
+    piece.width = Math.max(1, Math.round(width * density));
+    piece.height = Math.max(1, Math.round(height * density));
+    const context = piece.getContext('2d', { alpha: false });
+    if (!context) return false;
+    context.fillStyle = 'white';
+    context.fillRect(0, 0, piece.width, piece.height);
+    let start = 0;
+    for (const { from, to } of spans) {
+      const wide = (to - from) * density,
+        tall = height * density;
+      context.drawImage(canvas, (from - left) * density, (area.top - top) * density, wide, tall, start, 0, wide, tall);
+      start += wide;
+    }
+    return true;
+  };
+  if (!paint(part)) return null;
   let start = 0;
   for (const { from, to } of spans) {
-    const span = to - from;
-    context.drawImage(
-      canvas,
-      from * scale,
-      area.top * scale,
-      span * scale,
-      height * scale,
-      start * scale,
-      0,
-      span * scale,
-      height * scale,
-    );
     for (const line of marked) {
       const left = Math.max(from, line.left),
         right = Math.min(to, line.right);
@@ -16364,80 +16694,57 @@ function cutObject(canvas, object, area, folded, pageWidth) {
         height,
       );
     }
-    start += span;
+    start += to - from;
   }
-  return { paper, width, height };
+  let drawn = part.density,
+    turn = 0;
+  const sharpen = (wanted) => {
+    const density = Math.min(wanted, Math.sqrt(PIECE_PIXELS / ((area.right - area.left) * height)));
+    if (density < drawn * SHARPER) return;
+    const own = ++turn;
+    draw(area, density)
+      .then((sharper) => {
+        if (!sharper) return;
+        if (own === turn && paint(sharper)) drawn = density;
+        sharper.canvas.width = sharper.canvas.height = 0;
+      })
+      .catch(() => {}); // the drawing it has stays
+  };
+  return { paper, width, height, type: size, sharpen };
 }
 
-/**
- * Draw an object alone in the card `panel` by its link. It is drawn whole where its type can still be read. A table or
- * an equation that would be too small is drawn at a size that can be read and scrolls from its start; a figure is shown
- * whole. A button turns between the two. False where it cannot be drawn.
- */
+/** The part of the page that holds an area with some room round it, within the page. */
+function widened({ left, top, right, bottom }, by, page) {
+  return {
+    left: Math.max(0, left - by),
+    top: Math.max(0, top - by),
+    right: Math.min(page.width, right + by),
+    bottom: Math.min(page.height, bottom + by),
+  };
+}
+
+/** Show an object alone in the card `panel` by its link. A figure opens whole; a table or an equation that would be too
+ * small to read opens at a size that can be read. An equation's blank stretch is cut out where the card is narrow. False
+ * where the object cannot be cut out. */
 function drawObjectCard(
   panel,
   source,
   head,
   caption,
-  canvas,
+  part,
   object,
   page,
+  draw,
 ) {
   if (!object.area) return false;
-  const { size, kind } = object;
+  const { size, kind, marked } = object;
   // The margin round it is the card's own: a wider cut could take in a stroke of the line above.
-  const area = {
-    left: Math.max(0, object.area.left - OBJECT_EDGE),
-    top: Math.max(0, object.area.top - OBJECT_EDGE),
-    right: Math.min(page.width, object.area.right + OBJECT_EDGE),
-    bottom: Math.min(page.height, object.area.bottom + OBJECT_EDGE),
-  };
-  const room = cardRoom(source);
-  const most = Math.min(OBJECT_WIDTH, room.width) - 2 * OBJECT_PAD - 2;
-  const large = OBJECT_TEXT / size;
-  const cut = cutObject(canvas, object, area, (area.right - area.left) * large > most, page.width);
-  if (!cut) return false;
-  const { paper, width, height } = cut;
-  const crop = cardCrop(caption);
-  crop.append(paper);
-  panel.classList.add('ref-card', 'ref-object');
-  panel.removeAttribute('style');
-  panel.setAttribute('aria-label', caption);
-  panel.replaceChildren(head, crop);
-  document.body.append(panel);
-  const tall = Math.max(120, room.height - head.offsetHeight - 2 * OBJECT_PAD - 2);
-  const whole = Math.min(large, most / width, tall / height),
-    legible = whole * size >= OBJECT_LEAST;
-  const near =
-    kind === 'figure' ? Math.max(large, 1.5 * whole) : Math.max(Math.min(large, most / width), OBJECT_LEAST / size);
-  /** Draw at a scale, in a window no larger than the card's room. */
-  const show = (scale) => {
-    paper.style.width = width * scale + 'px';
-    Object.assign(crop.style, {
-      width: Math.min(most, width * scale) + 'px',
-      height: Math.min(tall, Math.ceil(height * scale) + 1) + 'px', // no scrolling over a rounded pixel
-    });
-    // A scroll bar that takes room would cover the end of each line.
-    const bar = crop.offsetWidth - crop.clientWidth;
-    if (bar) crop.style.width = Math.min(most, width * scale + bar) + 'px';
-    positionCard(panel, source);
-  };
-  if (legible) {
-    show(whole);
-    return true;
-  }
-  let zoomed = kind !== 'figure';
-  const zoom = referenceButton('', 'plus', () => {
-    zoomed = !zoomed;
-    update();
-  });
-  const update = () => {
-    zoom.setAttribute('aria-label', zoomed ? translate('전체 보기') : translate('확대'));
-    setHtml(zoom, html`${lucideIcon(zoomed ? 'move-horizontal' : 'plus')}`);
-    show(zoomed ? near : whole);
-  };
-  head.querySelector('span')?.after(zoom);
-  update();
+  const area = widened(object.area, OBJECT_EDGE, page);
+  const isNarrow = (area.right - area.left) * readingScale(size) > openingRoom(source, OBJECT_WIDTH).width;
+  const picture = cutPicture(part, { area, marked, blank: isNarrow ? object.blank : null, size }, draw);
+  if (!picture) return false;
+  panel.classList.add('ref-object');
+  drawCard(panel, source, head, caption, picture, { widest: OBJECT_WIDTH, whole: kind === 'figure' });
   return true;
 }
 
@@ -16497,17 +16804,16 @@ function cardTitle({ link }, caption) {
   return cardHead(caption, showPage, () => dismissReference(true));
 }
 
-const CARD_TEXT = 14, // px: the entry's type size in the card, the interface's own reading size
-  CARD_PAD = 12, // px round the entry
-  CARD_WIDTH = 560; // px: an entry set wider than this is drawn smaller, never cropped
-/** A cited entry needs its own lines, not the page round them: crop the drawn page to the entry and stand the card by
- * the link. Hovering a number then leaves the paragraph being read in view. */
+const CITATION_WIDTH = 560; // px: an entry set wider than this opens smaller, never cropped
+/** A cited entry needs its own lines, not the page round them: cut the drawn page to the entry and stand the card by the
+ * link. Hovering a number then leaves the paragraph being read in view. False where the entry cannot be cut out. */
 function drawCitationCard(
   current,
   view,
   boxes,
-  paper,
+  part,
   caption,
+  draw,
 ) {
   const { panel, link } = current;
   const size = Math.max(...boxes.map((box) => box.size));
@@ -16521,24 +16827,17 @@ function drawCitationCard(
       Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
       Math.min(...boxes.map((box) => box.y)) - size * 0.3,
     );
-  const most = Math.min(CARD_WIDTH, cardRoom(link.source).width) - 2 * CARD_PAD - 2;
-  const pageWidth = Math.min((CARD_TEXT / size) * view.width, most / (right - left)),
-    pageHeight = (pageWidth * view.height) / view.width;
-  const crop = cardCrop(caption);
-  Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
-  Object.assign(paper.style, {
-    width: pageWidth + 'px',
-    marginLeft: -left * pageWidth + 'px',
-    marginTop: -top * pageHeight + 'px',
-  });
-  crop.append(paper);
-  panel.classList.add('ref-card');
-  panel.removeAttribute('style');
-  panel.setAttribute('aria-label', caption);
-  panel.replaceChildren(cardTitle(current, caption), crop);
-  document.body.append(panel);
-  positionCard(panel, link.source);
-  focusReference(current);
+  const area = {
+    left: left * view.width,
+    top: top * view.height,
+    right: right * view.width,
+    bottom: bottom * view.height,
+  };
+  if (!(area.right > area.left && area.bottom > area.top)) return false;
+  const picture = cutPicture(part, { area, marked: [], blank: null, size }, draw);
+  if (!picture) return false;
+  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, { widest: CITATION_WIDTH, whole: true });
+  return true;
 }
 
 /** The page a link leads to and the point there in PDF units, or null for a destination that names none. LaTeX can give
@@ -16660,6 +16959,29 @@ async function drawReference(current) {
   }
   current.task = undefined;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
+  const part = { canvas, left: 0, top: 0, density: canvas.width / view.width };
+  /** Draw an area of the page again for a card the reader has made larger. */
+  async function drawAgain({ left, top, right, bottom }, density) {
+    const sharper = document.createElement('canvas');
+    sharper.width = Math.max(1, Math.round((right - left) * density));
+    sharper.height = Math.max(1, Math.round((bottom - top) * density));
+    const canvasContext = sharper.getContext('2d');
+    if (!canvasContext || preview !== current || doc !== VECTOR_PDF.doc) return null;
+    current.task?.cancel();
+    const task = page.render({
+      canvasContext,
+      viewport: page.getViewport({ scale: density, offsetX: -left * density, offsetY: -top * density }),
+      transform: [1, 0, 0, 1, 0, 0],
+    });
+    current.task = task;
+    try {
+      await task.promise;
+    } finally {
+      if (current.task === task) current.task = undefined;
+      releasePageData(page);
+    }
+    return preview === current ? { canvas: sharper, left, top, density } : null;
+  }
   const name = typeof destination === 'string' ? destination : undefined;
   const onPage = atX >= 0 && atX <= 1 && atY >= 0 && atY <= 1;
   const point = destination && place.exact && x !== null && y !== null && onPage ? { x, y } : null;
@@ -16674,7 +16996,10 @@ async function drawReference(current) {
     panel.setAttribute('aria-label', caption);
     body.setAttribute('role', 'region');
     body.setAttribute('aria-label', caption);
-    if (!current.whole && drawObjectCard(panel, source, cardTitle(current, caption), caption, canvas, object, view)) {
+    if (
+      !current.whole &&
+      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain)
+    ) {
       canvas.width = canvas.height = 0;
       focusReference(current);
       return;
@@ -16698,8 +17023,9 @@ async function drawReference(current) {
       body.setAttribute('role', 'region');
       body.setAttribute('aria-label', caption);
     }
-    if (!current.whole) {
-      drawCitationCard(current, view, citation.boxes, paper, label.textContent);
+    if (!current.whole && drawCitationCard(current, view, citation.boxes, part, label.textContent, drawAgain)) {
+      canvas.width = canvas.height = 0;
+      focusReference(current);
       return;
     }
   }
@@ -17806,8 +18132,7 @@ function buildDoc() {
 // fit-width (minimum 160px), widened to hold the print size so [100%] is always in reach - also for a page smaller than
 // 160px. Overflow scrolls horizontally only within the PDF area (#left).
 const ZOOM_MIN = 0.5,
-  ZOOM_MAX = 5,
-  ZOOM_STEP = 1.2;
+  ZOOM_MAX = 5;
 // The widest page's width limits [low, high] in px, for the fitted width fit and the print-size width actual. Not
 // rounded: a rounded limit would put the print size a fraction of a pixel out of reach. Pure.
 function widthBounds(fit, actual) {
@@ -19508,6 +19833,427 @@ function setComparisonDocument(pdf, summary) {
   COMPARISON_PDF.doc = pdf;
 }
 
+// ------------------------------------------------ The comparison PDF's zoom (docs/handbook/viewer.md §변경 보기)
+// The changes view's own page geometry, zoom and rendering: its ratio is the comparison's alone, and nothing here
+// writes the manuscript's zoom or any other preference. REVISION_ZOOM: the ratio, the fit width and pane height it was
+// laid out at, the generation stale work compares against (gen), the generation a paint runs for (busy), the frame a
+// paint waits on, whether a paint was asked for while one ran (repaint), the pages, the reading point kept across a
+// layout (anchor) and the reset of the gesture state (resetInput).
+const REVISION_ZOOM = {
+  ratio: 1,
+  fit: 0,
+  height: 0,
+  gen: 0,
+  busy: 0,
+  frame: 0,
+  repaint: false,
+  holdPaint: false,
+  pages: [],
+  anchor: null,
+  resetInput: () => {},
+};
+// Sets the revision view's zoom ratio, for another module that changes it (ADR-0042 D1).
+function setRevisionZoomRatio(value) {
+  REVISION_ZOOM.ratio = value;
+}
+
+/** Clamp a requested ratio, including non-finite input, to the comparison range. */
+function revisionRatio(ratio) {
+  return Number.isNaN(ratio) ? 1 : Math.max(0.5, Math.min(5, ratio));
+}
+
+/** Only a ready, visible comparison PDF owns PDF zoom input. */
+function revisionPdfActive() {
+  return (
+    document.body.classList.contains('revision-open') &&
+    REVISION_VIEW.format === DIFF_FORMAT.PDF &&
+    REVISION_ZOOM.pages.length > 0
+  );
+}
+
+/** Synchronize the comparison toolbar without touching manuscript controls. */
+function drawRevisionZoom() {
+  $('#revision-zoom').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
+  const ready = revisionPdfActive();
+  $('#revision-zoom-value').textContent = Math.round(REVISION_ZOOM.ratio * 100) + '%';
+  $('#revision-zoom-out').disabled = !ready || REVISION_ZOOM.ratio <= 0.5;
+  $('#revision-zoom-in').disabled = !ready || REVISION_ZOOM.ratio >= 5;
+  $('#revision-fit').disabled = !ready;
+}
+
+/** Cancel a page and release its pixel allocation on zoom, eviction or exit. */
+function dropRevisionPage(item) {
+  if (item.task) {
+    item.task.cancel();
+    COMPARISON_PDF.tasks.delete(item.task);
+    item.task = null;
+  }
+  if (item.canvas) {
+    item.canvas.width = item.canvas.height = 0;
+    item.canvas.remove();
+    item.canvas = null;
+  }
+  delete item.el.dataset.state;
+}
+
+/** Let go of a page out of reach: its canvas, and what PDF.js keeps of it. A zoom drops the canvas alone and draws again
+ * from what is kept. */
+function releaseRevisionPage(item) {
+  dropRevisionPage(item);
+  if (item.read) releasePageData(item.page);
+  item.read = false;
+}
+
+/** Invalidate asynchronous work and retained gesture anchors for a document visit. */
+function disposeRevisionZoom() {
+  ++REVISION_ZOOM.gen;
+  REVISION_ZOOM.resetInput();
+  REVISION_ZOOM.repaint = false;
+  if (REVISION_ZOOM.frame) {
+    cancelAnimationFrame(REVISION_ZOOM.frame);
+    REVISION_ZOOM.frame = 0;
+  }
+  REVISION_ZOOM.pages.forEach(dropRevisionPage);
+  REVISION_ZOOM.pages = [];
+  REVISION_ZOOM.anchor = null;
+  REVISION_ZOOM.fit = REVISION_ZOOM.height = 0;
+  drawRevisionZoom();
+}
+
+/** Remember the nearest page and fractional position under a viewport point. */
+function revisionAnchor(x, y) {
+  const box = $('#revision-pdf'),
+    boxRect = box.getBoundingClientRect();
+  x = x ?? boxRect.left + box.clientWidth / 2;
+  y = y ?? boxRect.top + box.clientHeight / 2;
+  let nearest = null,
+    distance = Infinity;
+  for (const item of REVISION_ZOOM.pages) {
+    const pageRect = item.el.getBoundingClientRect(),
+      gap = Math.max(pageRect.top - y, y - pageRect.bottom, 0);
+    if (gap < distance) {
+      nearest = item.el;
+      distance = gap;
+    }
+  }
+  if (!nearest) return null;
+  const pageRect = nearest.getBoundingClientRect();
+  return {
+    el: nearest,
+    fx: (x - pageRect.left) / pageRect.width,
+    fy: (y - pageRect.top) / pageRect.height,
+    x: x - boxRect.left,
+    y: y - boxRect.top,
+  };
+}
+
+/** Restore the same page point after layout, allowing ordinary edge clamping. */
+function restoreRevisionAnchor(anchor, x, y) {
+  if (!anchor || !anchor.el.isConnected) return;
+  const box = $('#revision-pdf'),
+    boxRect = box.getBoundingClientRect(),
+    pageRect = anchor.el.getBoundingClientRect();
+  box.scrollLeft += pageRect.left + pageRect.width * anchor.fx - (x ?? boxRect.left + anchor.x);
+  box.scrollTop += pageRect.top + pageRect.height * anchor.fy - (y ?? boxRect.top + anchor.y);
+}
+
+/** Measure usable width, excluding scroll-area padding and its scrollbar. */
+function revisionFitWidth() {
+  const box = $('#revision-pdf'),
+    style = getComputedStyle(box);
+  return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+}
+
+/** Move the retained reading point to the resized viewport's new center. */
+function resizeRevisionPdf() {
+  const box = $('#revision-pdf'),
+    anchor = REVISION_ZOOM.anchor ? { ...REVISION_ZOOM.anchor, x: box.clientWidth / 2, y: box.clientHeight / 2 } : null;
+  layoutRevisionPdf(anchor);
+}
+
+/** Release stale bitmaps and render visible pages at their current size. */
+function redrawRevisionPages() {
+  ++REVISION_ZOOM.gen;
+  REVISION_ZOOM.pages.forEach(dropRevisionPage);
+  scheduleRevisionPaint();
+}
+
+/** Resize pages in proportion to their paper widths and restore the anchor. During a pinch the existing bitmaps
+ * scale with the pages so the browser can keep delivering events to the canvases the fingers landed on. */
+function layoutRevisionPdf(anchor) {
+  if (!revisionPdfActive()) return;
+  const box = $('#revision-pdf'),
+    fit = revisionFitWidth();
+  if (fit <= 0) return;
+  REVISION_ZOOM.fit = fit;
+  REVISION_ZOOM.height = box.clientHeight;
+  const width = fit * REVISION_ZOOM.ratio,
+    group = box.firstElementChild,
+    widest = Math.max(...REVISION_ZOOM.pages.map((item) => item.base.width));
+  if (group instanceof HTMLElement) group.style.width = width + 'px';
+  for (const item of REVISION_ZOOM.pages) {
+    const pageWidth = (width * item.base.width) / widest;
+    item.el.style.width = pageWidth + 'px';
+    item.el.style.height = (pageWidth * item.base.height) / item.base.width + 'px';
+  }
+  restoreRevisionAnchor(anchor);
+  REVISION_ZOOM.anchor = revisionAnchor();
+  drawRevisionZoom();
+  if (!REVISION_ZOOM.holdPaint) redrawRevisionPages();
+}
+
+/** Zoom around a pointer, a touch midpoint or the viewport center. */
+function revisionZoomTo(ratio, x, y, anchor) {
+  if (!revisionPdfActive()) return;
+  const point = anchor || revisionAnchor(x, y);
+  REVISION_ZOOM.ratio = revisionRatio(ratio);
+  layoutRevisionPdf(point);
+  if (anchor) {
+    restoreRevisionAnchor(anchor, x, y);
+    REVISION_ZOOM.anchor = revisionAnchor();
+  }
+}
+
+/** Apply the same button step as the manuscript, or restore fit width. */
+function revisionZoom(action) {
+  revisionZoomTo(action === 'fit' ? 1 : REVISION_ZOOM.ratio * (action === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP));
+}
+
+/** Obtain page geometry without allocating canvases; abandon stale PDF visits. */
+async function mountRevisionPdf(pdf, seq, docKey, id) {
+  const generation = REVISION_ZOOM.gen,
+    pages = [];
+  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+    const page = await pdf.getPage(pageNumber);
+    if (generation !== REVISION_ZOOM.gen || !revisionCurrent(seq, docKey, id)) return;
+    const pageElement = document.createElement('div');
+    pageElement.className = 'revision-page';
+    pageElement.dataset.page = String(pageNumber);
+    pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
+    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
+  }
+  const group = document.createElement('div');
+  group.className = 'revision-pages';
+  for (const item of pages) group.append(item.el);
+  $('#revision-pdf').replaceChildren(group);
+  REVISION_ZOOM.pages = pages;
+  layoutRevisionPdf(null);
+  drawRevisionZoom();
+  if (REVISION_VIEW.target && REVISION_VIEW.target.page) {
+    pages[Math.min(REVISION_VIEW.target.page, pages.length) - 1]?.el.scrollIntoView({ block: 'start' });
+    drawPinGuide();
+  }
+  REVISION_ZOOM.anchor = revisionAnchor();
+  scheduleRevisionPaint();
+}
+
+/** Coalesce scroll/layout updates and release the pages outside a viewport margin. */
+function scheduleRevisionPaint() {
+  if (REVISION_ZOOM.frame || !revisionPdfActive()) return;
+  REVISION_ZOOM.frame = requestAnimationFrame(() => {
+    REVISION_ZOOM.frame = 0;
+    void paintRevisionPdf();
+  });
+}
+
+/** Render near pages serially with a pixel cap; canceled work never reports errors. */
+async function paintRevisionPdf() {
+  if (REVISION_ZOOM.holdPaint || !revisionPdfActive()) return;
+  if (REVISION_ZOOM.busy === REVISION_ZOOM.gen) {
+    REVISION_ZOOM.repaint = true;
+    return;
+  }
+  REVISION_ZOOM.repaint = false;
+  const generation = REVISION_ZOOM.gen;
+  REVISION_ZOOM.busy = generation;
+  try {
+    const box = $('#revision-pdf'),
+      boxRect = box.getBoundingClientRect(),
+      margin = box.clientHeight * 1.5;
+    const near = REVISION_ZOOM.pages.filter((item) => {
+      const pageRect = item.el.getBoundingClientRect();
+      const keep = pageRect.bottom >= boxRect.top - margin && pageRect.top <= boxRect.bottom + margin;
+      if (!keep) releaseRevisionPage(item);
+      return keep;
+    });
+    near.sort(
+      (left, right) =>
+        Math.abs(left.el.getBoundingClientRect().top - boxRect.top) -
+        Math.abs(right.el.getBoundingClientRect().top - boxRect.top),
+    );
+    for (const item of near) {
+      if (REVISION_ZOOM.holdPaint || generation !== REVISION_ZOOM.gen || !revisionPdfActive()) return;
+      if (item.canvas || item.el.dataset.state === 'error') continue;
+      const pageRect = item.el.getBoundingClientRect();
+      if (pageRect.bottom < boxRect.top - margin || pageRect.top > boxRect.bottom + margin) continue;
+      const canvas = document.createElement('canvas'),
+        width = item.el.clientWidth,
+        height = item.el.clientHeight;
+      const target = canvasBackingTarget(width, height, Math.min(2, devicePixelRatio || 1), VECTOR_PIXEL_CAP);
+      canvas.width = target.bw;
+      canvas.height = target.bh;
+      item.canvas = canvas;
+      item.el.append(canvas);
+      item.el.dataset.state = 'loading';
+      const viewport = item.page.getViewport({ scale: width / item.base.width });
+      const canvasContext = canvas.getContext('2d');
+      // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way.
+      if (!canvasContext) throw new Error('the comparison canvas has no 2D context');
+      item.read = true;
+      const task = item.page.render({
+        canvasContext,
+        viewport,
+        transform: [target.bw / width, 0, 0, target.bh / height, 0, 0],
+      });
+      item.task = task;
+      COMPARISON_PDF.tasks.add(task);
+      try {
+        await task.promise;
+        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) item.el.dataset.state = 'ready';
+      } catch (error) {
+        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) {
+          item.el.dataset.state = 'error';
+          $('#revision-info').hidden = true;
+          $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
+        }
+      } finally {
+        COMPARISON_PDF.tasks.delete(task);
+        if (item.task === task) item.task = null;
+      }
+    }
+  } catch (error) {
+    if (generation === REVISION_ZOOM.gen && revisionPdfActive()) {
+      $('#revision-info').hidden = true;
+      $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
+    }
+  } finally {
+    if (REVISION_ZOOM.busy === generation) {
+      REVISION_ZOOM.busy = 0;
+      if (REVISION_ZOOM.repaint) scheduleRevisionPaint();
+    }
+  }
+}
+
+/** Comparison input stays on its scroll area; detach gesture state on document exit. */
+(function revisionZoomInputs() {
+  const box = $('#revision-pdf');
+  let frame = 0,
+    pendingFactor = 1,
+    point = null;
+  let gesture = null;
+  let touch = null;
+  /** Apply the composed wheel gesture only to the current comparison. */
+  const flush = () => {
+    frame = 0;
+    const factor = pendingFactor,
+      wheelPoint = point;
+    pendingFactor = 1;
+    point = null;
+    if (wheelPoint) revisionZoomTo(REVISION_ZOOM.ratio * factor, wheelPoint[0], wheelPoint[1]);
+  };
+  REVISION_ZOOM.resetInput = () => {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    pendingFactor = 1;
+    point = null;
+    gesture = null;
+    touch = null;
+    REVISION_ZOOM.holdPaint = false;
+  };
+  box.addEventListener(
+    'wheel',
+    (event) => {
+      if (!revisionPdfActive() || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
+      point = [event.clientX, event.clientY];
+      if (!frame) frame = requestAnimationFrame(flush);
+    },
+    { passive: false },
+  );
+  box.addEventListener(
+    'gesturestart',
+    (event) => {
+      if (!revisionPdfActive()) return;
+      event.preventDefault();
+      gesture = { ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(event.clientX, event.clientY) };
+    },
+    { passive: false },
+  );
+  box.addEventListener(
+    'gesturechange',
+    (event) => {
+      if (!gesture || touch || !revisionPdfActive() || !(event.scale > 0)) return;
+      event.preventDefault();
+      revisionZoomTo(gesture.ratio * event.scale, event.clientX, event.clientY, gesture.anchor);
+    },
+    { passive: false },
+  );
+  box.addEventListener('gestureend', () => {
+    gesture = null;
+  });
+  /** Contacts on other controls do not participate in the comparison gesture. */
+  const pdfTouches = (event) =>
+    Array.from(event.touches).filter((finger) => finger.target instanceof Node && box.contains(finger.target));
+  /** Distance and midpoint of the two touches in viewport coordinates. */
+  const points = ([first, second]) => ({
+    distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1,
+    x: (first.clientX + second.clientX) / 2,
+    y: (first.clientY + second.clientY) / 2,
+  });
+  /** A finger landing or lifting can leave a new pair. Its current spread starts at the current zoom. */
+  const syncTouches = (event) => {
+    if (!revisionPdfActive()) return;
+    const fingers = pdfTouches(event);
+    if (fingers.length === 2) {
+      if (event.cancelable) event.preventDefault();
+      const pinch = points(fingers);
+      REVISION_ZOOM.holdPaint = true;
+      touch = { distance: pinch.distance, ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(pinch.x, pinch.y) };
+    } else {
+      touch = null;
+      if (!fingers.length && REVISION_ZOOM.holdPaint) {
+        REVISION_ZOOM.holdPaint = false;
+        redrawRevisionPages();
+      }
+    }
+  };
+  box.addEventListener('touchstart', syncTouches, { passive: false });
+  box.addEventListener('touchend', syncTouches, { passive: false });
+  box.addEventListener('touchcancel', syncTouches, { passive: false });
+  box.addEventListener(
+    'touchmove',
+    (event) => {
+      if (!touch || !revisionPdfActive()) return;
+      const fingers = pdfTouches(event);
+      if (fingers.length !== 2) return;
+      if (event.cancelable) event.preventDefault();
+      const pinch = points(fingers);
+      revisionZoomTo((touch.ratio * pinch.distance) / touch.distance, pinch.x, pinch.y, touch.anchor);
+    },
+    { passive: false },
+  );
+  box.addEventListener(
+    'scroll',
+    () => {
+      if (revisionPdfActive()) {
+        // A resize may clamp the scroll before its observer runs: the reading point read before stays until the layout
+        // handles it.
+        if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) <= 0.5 && box.clientHeight === REVISION_ZOOM.height)
+          REVISION_ZOOM.anchor = revisionAnchor();
+        scheduleRevisionPaint();
+      }
+    },
+    { passive: true },
+  );
+  const observer = new ResizeObserver(() => {
+    if (!revisionPdfActive()) return;
+    if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) > 0.5 || box.clientHeight !== REVISION_ZOOM.height)
+      resizeRevisionPdf();
+  });
+  observer.observe(box);
+})();
+
 // Sets and remembers the outline width (pinPrefs.outlineWidth), then re-fits; the phone has no outline.
 function setOutlineWidth(width) {
   if (BAND === LAYOUT_BAND.PHONE) return;
@@ -20946,626 +21692,6 @@ function selectionRoom() {
     bottom,
   };
 }
-
-// ------------------------------------------------ PDF-area-only zoom - docs/handbook/viewer.md §PDF 영역 전용 확대
-// Browser zoom would also enlarge the sidebar and tool bar, so zoom input over the PDF area is intercepted to change
-// only the pages' scale (PAGE_SCALE).
-// - Desktop: Ctrl(Cmd)+wheel over #left, anchored to the pointer. A trackpad pinch also arrives as a wheel event with
-//   ctrlKey set, in Chrome and Firefox.
-// - Safari trackpad pinch: gesturestart/gesturechange (the event's scale).
-// - Keyboard Ctrl(Cmd) + = / + / - / 0 -> zoom in/out/fit width (never intercepted while an input field has focus -
-//   see the key handler).
-// - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
-//   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
-//   A page in selection mode has touch-action:none, so it goes through the same path. Only fingers on #left count: a
-//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages, which scrolls them.
-// - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
-//   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
-//   there).
-// The zoom a key event asks for: 'in', 'out', 'fit' (fit width), or null for any other key.
-function zoomKey(event) {
-  const key = event.key,
-    code = event.code;
-  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') return 'in';
-  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') return 'out';
-  if (key === '0' || code === 'Digit0' || code === 'Numpad0') return 'fit';
-  return null;
-}
-// The factor for one wheel tick. One mouse-wheel notch (|deltaY| >= 50 pixels, or a line or page unit) gets the same
-// ZOOM_STEP as one button press; a trackpad pinch's finely divided deltaY is composed via exp(-deltaY/100) - the
-// inverse of the formula Chrome uses to turn pinch scale into wheel events, so it grows in proportion to how far the
-// fingers spread. deltaY is clamped to +-18 so a single event never exceeds one button press's worth (ZOOM_STEP ~
-// exp(0.18)).
-function wheelFactor(deltaY, mode) {
-  if (!deltaY) return 1;
-  if (mode === 1 || mode === 2 || Math.abs(deltaY) >= 50) return deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-  return Math.exp(-Math.max(-18, Math.min(18, deltaY)) / 100);
-}
-(function () {
-  const pdfArea = $('#left');
-  let pendingFactor = 1,
-    wheelPoint = null,
-    wheelFrame = 0,
-    gestureStart = null,
-    pinchStart = null;
-  const flush = () => {
-    wheelFrame = 0;
-    if (pendingFactor === 1 || !wheelPoint) return;
-    const factor = pendingFactor;
-    pendingFactor = 1;
-    zoomTo(PAGE_SCALE * factor, wheelPoint[0], wheelPoint[1]);
-  };
-  pdfArea.addEventListener(
-    'wheel',
-    (event) => {
-      if (!(event.ctrlKey || event.metaKey) || isMarkdownDoc()) return;
-      event.preventDefault(); // a Markdown document's text zooms with the browser
-      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
-      wheelPoint = [event.clientX, event.clientY];
-      if (!wheelFrame) wheelFrame = requestAnimationFrame(flush);
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'gesturestart',
-    (event) => {
-      if (isMarkdownDoc()) return;
-      event.preventDefault();
-      if (!pinchStart) gestureStart = { k: PAGE_SCALE };
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'gesturechange',
-    (event) => {
-      if (isMarkdownDoc()) return;
-      event.preventDefault();
-      if (gestureStart && !pinchStart && event.scale > 0)
-        zoomTo(gestureStart.k * event.scale, event.clientX, event.clientY);
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'gestureend',
-    (event) => {
-      gestureStart = null;
-      if (isMarkdownDoc()) return;
-      event.preventDefault();
-    },
-    { passive: false },
-  );
-  const midpointOf = (first, second) => [
-    (first.clientX + second.clientX) / 2,
-    (first.clientY + second.clientY) / 2,
-  ];
-  const fingerDistance = (first, second) =>
-    Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
-  // Whether each finger down, by its identifier, landed on the PDF area. It is noted as a finger lands: the element under
-  // a resting finger may leave the page meanwhile (the marks are drawn again under one on a pin's badge), and the finger
-  // is on the PDF as before. One whose own landing was not reported is told by what is under it at the next landing.
-  const landedOnPdf = new Map();
-  window.addEventListener(
-    'touchstart',
-    (event) => {
-      const before = new Map(landedOnPdf);
-      for (const finger of event.changedTouches) before.delete(finger.identifier); // an identifier comes back
-      landedOnPdf.clear();
-      for (const finger of event.touches) {
-        const onPdf = finger.target instanceof Node && pdfArea.contains(finger.target);
-        landedOnPdf.set(finger.identifier, before.get(finger.identifier) ?? onPdf);
-      }
-    },
-    { capture: true, passive: true },
-  );
-  // The fingers that landed on the PDF area and are still down.
-  const pdfFingers = (event) =>
-    Array.from(event.touches).filter((finger) => landedOnPdf.get(finger.identifier));
-  let pinchFrame = 0,
-    last = null;
-  // The one finger on the PDF area: where it landed or was last followed to, and whether the pages follow it from here.
-  let lone = null;
-  const LONE_SLOP = 20;
-  // Scrolls the pages with the one finger on them while another rests elsewhere, as the thumb that holds a tablet rests on
-  // the panel. Chromium takes the two for one gesture of two fingers, and the touch-action here lets it scroll nothing by
-  // that. A browser that scrolls each area by its own finger (Safari) has begun before the finger has moved LONE_SLOP px,
-  // and its moves cannot be cancelled from then on: those are left to it. In [선택] mode the finger draws.
-  const followLone = (event, finger) => {
-    if (!lone || lone.id !== finger.identifier || !event.cancelable || SELMODE || isMarkdownDoc()) return;
-    const byX = finger.clientX - lone.x,
-      byY = finger.clientY - lone.y;
-    if (!lone.followed && (event.touches.length < 2 || Math.hypot(byX, byY) < LONE_SLOP)) return;
-    event.preventDefault();
-    if (lone.followed) {
-      pdfArea.scrollLeft -= byX;
-      pdfArea.scrollTop -= byY;
-    }
-    lone = { id: lone.id, x: finger.clientX, y: finger.clientY, followed: true };
-  };
-  // A pinch by these two fingers starts from the spread and the scale of now.
-  const startPinch = (first, second) => {
-    const midpoint = midpointOf(first, second);
-    pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
-    last = { d: pinchStart.d, m: midpoint };
-  };
-  const apply = () => {
-    pinchFrame = 0;
-    if (!pinchStart || !last) return;
-    setScale((pinchStart.k * last.d) / pinchStart.d);
-    markZoomed();
-    zoomRestore(pinchStart.a, last.m[0], last.m[1]);
-  };
-  pdfArea.addEventListener(
-    'touchstart',
-    (event) => {
-      if (isMarkdownDoc()) {
-        pinchStart = null;
-        return;
-      }
-      const fingers = pdfFingers(event);
-      const [first] = fingers;
-      lone =
-        fingers.length === 1 ? { id: first.identifier, x: first.clientX, y: first.clientY, followed: false } : null;
-      if (fingers.length !== 2) {
-        if (fingers.length > 2) pinchStart = null;
-        return;
-      }
-      if (event.cancelable) event.preventDefault();
-      cancelDrag();
-      cancelLongPress();
-      startPinch(fingers[0], fingers[1]);
-    },
-    { passive: false },
-  );
-  pdfArea.addEventListener(
-    'touchmove',
-    (event) => {
-      const fingers = pdfFingers(event);
-      if (fingers.length === 1) followLone(event, fingers[0]);
-      if (!pinchStart || fingers.length !== 2) return;
-      if (event.cancelable) event.preventDefault();
-      const [first, second] = fingers;
-      last = { d: fingerDistance(first, second), m: midpointOf(first, second) };
-      if (!pinchFrame) pinchFrame = requestAnimationFrame(apply);
-    },
-    { passive: false },
-  );
-  // A finger lifts: with one left the pinch is over, and a third one's lift leaves two that zoom on.
-  const end = (event) => {
-    const fingers = pdfFingers(event);
-    if (!pinchStart && fingers.length === 2 && !isMarkdownDoc()) startPinch(fingers[0], fingers[1]);
-    if (pinchStart && fingers.length < 2) {
-      if (pinchFrame) {
-        cancelAnimationFrame(pinchFrame);
-        apply();
-      }
-      pinchStart = null;
-      last = null;
-    }
-  };
-  pdfArea.addEventListener('touchend', end);
-  pdfArea.addEventListener('touchcancel', end);
-})();
-
-// ------------------------------------------------ The comparison PDF's zoom (docs/handbook/viewer.md §변경 보기)
-// The changes view's own page geometry, zoom and rendering: its ratio is the comparison's alone, and nothing here
-// writes the manuscript's zoom or any other preference. REVISION_ZOOM: the ratio, the fit width and pane height it was
-// laid out at, the generation stale work compares against (gen), the generation a paint runs for (busy), the frame a
-// paint waits on, whether a paint was asked for while one ran (repaint), the pages, the reading point kept across a
-// layout (anchor) and the reset of the gesture state (resetInput).
-const REVISION_ZOOM = {
-  ratio: 1,
-  fit: 0,
-  height: 0,
-  gen: 0,
-  busy: 0,
-  frame: 0,
-  repaint: false,
-  holdPaint: false,
-  pages: [],
-  anchor: null,
-  resetInput: () => {},
-};
-// Sets the revision view's zoom ratio, for another module that changes it (ADR-0042 D1).
-function setRevisionZoomRatio(value) {
-  REVISION_ZOOM.ratio = value;
-}
-
-/** Clamp a requested ratio, including non-finite input, to the comparison range. */
-function revisionRatio(ratio) {
-  return Number.isNaN(ratio) ? 1 : Math.max(0.5, Math.min(5, ratio));
-}
-
-/** Only a ready, visible comparison PDF owns PDF zoom input. */
-function revisionPdfActive() {
-  return (
-    document.body.classList.contains('revision-open') &&
-    REVISION_VIEW.format === DIFF_FORMAT.PDF &&
-    REVISION_ZOOM.pages.length > 0
-  );
-}
-
-/** Synchronize the comparison toolbar without touching manuscript controls. */
-function drawRevisionZoom() {
-  $('#revision-zoom').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
-  const ready = revisionPdfActive();
-  $('#revision-zoom-value').textContent = Math.round(REVISION_ZOOM.ratio * 100) + '%';
-  $('#revision-zoom-out').disabled = !ready || REVISION_ZOOM.ratio <= 0.5;
-  $('#revision-zoom-in').disabled = !ready || REVISION_ZOOM.ratio >= 5;
-  $('#revision-fit').disabled = !ready;
-}
-
-/** Cancel a page and release its pixel allocation on zoom, eviction or exit. */
-function dropRevisionPage(item) {
-  if (item.task) {
-    item.task.cancel();
-    COMPARISON_PDF.tasks.delete(item.task);
-    item.task = null;
-  }
-  if (item.canvas) {
-    item.canvas.width = item.canvas.height = 0;
-    item.canvas.remove();
-    item.canvas = null;
-  }
-  delete item.el.dataset.state;
-}
-
-/** Let go of a page out of reach: its canvas, and what PDF.js keeps of it. A zoom drops the canvas alone and draws again
- * from what is kept. */
-function releaseRevisionPage(item) {
-  dropRevisionPage(item);
-  if (item.read) releasePageData(item.page);
-  item.read = false;
-}
-
-/** Invalidate asynchronous work and retained gesture anchors for a document visit. */
-function disposeRevisionZoom() {
-  ++REVISION_ZOOM.gen;
-  REVISION_ZOOM.resetInput();
-  REVISION_ZOOM.repaint = false;
-  if (REVISION_ZOOM.frame) {
-    cancelAnimationFrame(REVISION_ZOOM.frame);
-    REVISION_ZOOM.frame = 0;
-  }
-  REVISION_ZOOM.pages.forEach(dropRevisionPage);
-  REVISION_ZOOM.pages = [];
-  REVISION_ZOOM.anchor = null;
-  REVISION_ZOOM.fit = REVISION_ZOOM.height = 0;
-  drawRevisionZoom();
-}
-
-/** Remember the nearest page and fractional position under a viewport point. */
-function revisionAnchor(x, y) {
-  const box = $('#revision-pdf'),
-    boxRect = box.getBoundingClientRect();
-  x = x ?? boxRect.left + box.clientWidth / 2;
-  y = y ?? boxRect.top + box.clientHeight / 2;
-  let nearest = null,
-    distance = Infinity;
-  for (const item of REVISION_ZOOM.pages) {
-    const pageRect = item.el.getBoundingClientRect(),
-      gap = Math.max(pageRect.top - y, y - pageRect.bottom, 0);
-    if (gap < distance) {
-      nearest = item.el;
-      distance = gap;
-    }
-  }
-  if (!nearest) return null;
-  const pageRect = nearest.getBoundingClientRect();
-  return {
-    el: nearest,
-    fx: (x - pageRect.left) / pageRect.width,
-    fy: (y - pageRect.top) / pageRect.height,
-    x: x - boxRect.left,
-    y: y - boxRect.top,
-  };
-}
-
-/** Restore the same page point after layout, allowing ordinary edge clamping. */
-function restoreRevisionAnchor(anchor, x, y) {
-  if (!anchor || !anchor.el.isConnected) return;
-  const box = $('#revision-pdf'),
-    boxRect = box.getBoundingClientRect(),
-    pageRect = anchor.el.getBoundingClientRect();
-  box.scrollLeft += pageRect.left + pageRect.width * anchor.fx - (x ?? boxRect.left + anchor.x);
-  box.scrollTop += pageRect.top + pageRect.height * anchor.fy - (y ?? boxRect.top + anchor.y);
-}
-
-/** Measure usable width, excluding scroll-area padding and its scrollbar. */
-function revisionFitWidth() {
-  const box = $('#revision-pdf'),
-    style = getComputedStyle(box);
-  return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-}
-
-/** Move the retained reading point to the resized viewport's new center. */
-function resizeRevisionPdf() {
-  const box = $('#revision-pdf'),
-    anchor = REVISION_ZOOM.anchor ? { ...REVISION_ZOOM.anchor, x: box.clientWidth / 2, y: box.clientHeight / 2 } : null;
-  layoutRevisionPdf(anchor);
-}
-
-/** Release stale bitmaps and render visible pages at their current size. */
-function redrawRevisionPages() {
-  ++REVISION_ZOOM.gen;
-  REVISION_ZOOM.pages.forEach(dropRevisionPage);
-  scheduleRevisionPaint();
-}
-
-/** Resize pages in proportion to their paper widths and restore the anchor. During a pinch the existing bitmaps
- * scale with the pages so the browser can keep delivering events to the canvases the fingers landed on. */
-function layoutRevisionPdf(anchor) {
-  if (!revisionPdfActive()) return;
-  const box = $('#revision-pdf'),
-    fit = revisionFitWidth();
-  if (fit <= 0) return;
-  REVISION_ZOOM.fit = fit;
-  REVISION_ZOOM.height = box.clientHeight;
-  const width = fit * REVISION_ZOOM.ratio,
-    group = box.firstElementChild,
-    widest = Math.max(...REVISION_ZOOM.pages.map((item) => item.base.width));
-  if (group instanceof HTMLElement) group.style.width = width + 'px';
-  for (const item of REVISION_ZOOM.pages) {
-    const pageWidth = (width * item.base.width) / widest;
-    item.el.style.width = pageWidth + 'px';
-    item.el.style.height = (pageWidth * item.base.height) / item.base.width + 'px';
-  }
-  restoreRevisionAnchor(anchor);
-  REVISION_ZOOM.anchor = revisionAnchor();
-  drawRevisionZoom();
-  if (!REVISION_ZOOM.holdPaint) redrawRevisionPages();
-}
-
-/** Zoom around a pointer, a touch midpoint or the viewport center. */
-function revisionZoomTo(ratio, x, y, anchor) {
-  if (!revisionPdfActive()) return;
-  const point = anchor || revisionAnchor(x, y);
-  REVISION_ZOOM.ratio = revisionRatio(ratio);
-  layoutRevisionPdf(point);
-  if (anchor) {
-    restoreRevisionAnchor(anchor, x, y);
-    REVISION_ZOOM.anchor = revisionAnchor();
-  }
-}
-
-/** Apply the same button step as the manuscript, or restore fit width. */
-function revisionZoom(action) {
-  revisionZoomTo(action === 'fit' ? 1 : REVISION_ZOOM.ratio * (action === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP));
-}
-
-/** Obtain page geometry without allocating canvases; abandon stale PDF visits. */
-async function mountRevisionPdf(pdf, seq, docKey, id) {
-  const generation = REVISION_ZOOM.gen,
-    pages = [];
-  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-    const page = await pdf.getPage(pageNumber);
-    if (generation !== REVISION_ZOOM.gen || !revisionCurrent(seq, docKey, id)) return;
-    const pageElement = document.createElement('div');
-    pageElement.className = 'revision-page';
-    pageElement.dataset.page = String(pageNumber);
-    pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
-    pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
-  }
-  const group = document.createElement('div');
-  group.className = 'revision-pages';
-  for (const item of pages) group.append(item.el);
-  $('#revision-pdf').replaceChildren(group);
-  REVISION_ZOOM.pages = pages;
-  layoutRevisionPdf(null);
-  drawRevisionZoom();
-  if (REVISION_VIEW.target && REVISION_VIEW.target.page) {
-    pages[Math.min(REVISION_VIEW.target.page, pages.length) - 1]?.el.scrollIntoView({ block: 'start' });
-    drawPinGuide();
-  }
-  REVISION_ZOOM.anchor = revisionAnchor();
-  scheduleRevisionPaint();
-}
-
-/** Coalesce scroll/layout updates and release the pages outside a viewport margin. */
-function scheduleRevisionPaint() {
-  if (REVISION_ZOOM.frame || !revisionPdfActive()) return;
-  REVISION_ZOOM.frame = requestAnimationFrame(() => {
-    REVISION_ZOOM.frame = 0;
-    void paintRevisionPdf();
-  });
-}
-
-/** Render near pages serially with a pixel cap; canceled work never reports errors. */
-async function paintRevisionPdf() {
-  if (REVISION_ZOOM.holdPaint || !revisionPdfActive()) return;
-  if (REVISION_ZOOM.busy === REVISION_ZOOM.gen) {
-    REVISION_ZOOM.repaint = true;
-    return;
-  }
-  REVISION_ZOOM.repaint = false;
-  const generation = REVISION_ZOOM.gen;
-  REVISION_ZOOM.busy = generation;
-  try {
-    const box = $('#revision-pdf'),
-      boxRect = box.getBoundingClientRect(),
-      margin = box.clientHeight * 1.5;
-    const near = REVISION_ZOOM.pages.filter((item) => {
-      const pageRect = item.el.getBoundingClientRect();
-      const keep = pageRect.bottom >= boxRect.top - margin && pageRect.top <= boxRect.bottom + margin;
-      if (!keep) releaseRevisionPage(item);
-      return keep;
-    });
-    near.sort(
-      (left, right) =>
-        Math.abs(left.el.getBoundingClientRect().top - boxRect.top) -
-        Math.abs(right.el.getBoundingClientRect().top - boxRect.top),
-    );
-    for (const item of near) {
-      if (REVISION_ZOOM.holdPaint || generation !== REVISION_ZOOM.gen || !revisionPdfActive()) return;
-      if (item.canvas || item.el.dataset.state === 'error') continue;
-      const pageRect = item.el.getBoundingClientRect();
-      if (pageRect.bottom < boxRect.top - margin || pageRect.top > boxRect.bottom + margin) continue;
-      const canvas = document.createElement('canvas'),
-        width = item.el.clientWidth,
-        height = item.el.clientHeight;
-      const target = canvasBackingTarget(width, height, Math.min(2, devicePixelRatio || 1), VECTOR_PIXEL_CAP);
-      canvas.width = target.bw;
-      canvas.height = target.bh;
-      item.canvas = canvas;
-      item.el.append(canvas);
-      item.el.dataset.state = 'loading';
-      const viewport = item.page.getViewport({ scale: width / item.base.width });
-      const canvasContext = canvas.getContext('2d');
-      // PDF.js reads canvasContext.canvas, so it fails on a null context as well; this fails the same way.
-      if (!canvasContext) throw new Error('the comparison canvas has no 2D context');
-      item.read = true;
-      const task = item.page.render({
-        canvasContext,
-        viewport,
-        transform: [target.bw / width, 0, 0, target.bh / height, 0, 0],
-      });
-      item.task = task;
-      COMPARISON_PDF.tasks.add(task);
-      try {
-        await task.promise;
-        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) item.el.dataset.state = 'ready';
-      } catch (error) {
-        if (generation === REVISION_ZOOM.gen && item.canvas === canvas) {
-          item.el.dataset.state = 'error';
-          $('#revision-info').hidden = true;
-          $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
-        }
-      } finally {
-        COMPARISON_PDF.tasks.delete(task);
-        if (item.task === task) item.task = null;
-      }
-    }
-  } catch (error) {
-    if (generation === REVISION_ZOOM.gen && revisionPdfActive()) {
-      $('#revision-info').hidden = true;
-      $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
-    }
-  } finally {
-    if (REVISION_ZOOM.busy === generation) {
-      REVISION_ZOOM.busy = 0;
-      if (REVISION_ZOOM.repaint) scheduleRevisionPaint();
-    }
-  }
-}
-
-/** Comparison input stays on its scroll area; detach gesture state on document exit. */
-(function revisionZoomInputs() {
-  const box = $('#revision-pdf');
-  let frame = 0,
-    pendingFactor = 1,
-    point = null;
-  let gesture = null;
-  let touch = null;
-  /** Apply the composed wheel gesture only to the current comparison. */
-  const flush = () => {
-    frame = 0;
-    const factor = pendingFactor,
-      wheelPoint = point;
-    pendingFactor = 1;
-    point = null;
-    if (wheelPoint) revisionZoomTo(REVISION_ZOOM.ratio * factor, wheelPoint[0], wheelPoint[1]);
-  };
-  REVISION_ZOOM.resetInput = () => {
-    if (frame) cancelAnimationFrame(frame);
-    frame = 0;
-    pendingFactor = 1;
-    point = null;
-    gesture = null;
-    touch = null;
-    REVISION_ZOOM.holdPaint = false;
-  };
-  box.addEventListener(
-    'wheel',
-    (event) => {
-      if (!revisionPdfActive() || !(event.ctrlKey || event.metaKey)) return;
-      event.preventDefault();
-      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
-      point = [event.clientX, event.clientY];
-      if (!frame) frame = requestAnimationFrame(flush);
-    },
-    { passive: false },
-  );
-  box.addEventListener(
-    'gesturestart',
-    (event) => {
-      if (!revisionPdfActive()) return;
-      event.preventDefault();
-      gesture = { ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(event.clientX, event.clientY) };
-    },
-    { passive: false },
-  );
-  box.addEventListener(
-    'gesturechange',
-    (event) => {
-      if (!gesture || touch || !revisionPdfActive() || !(event.scale > 0)) return;
-      event.preventDefault();
-      revisionZoomTo(gesture.ratio * event.scale, event.clientX, event.clientY, gesture.anchor);
-    },
-    { passive: false },
-  );
-  box.addEventListener('gestureend', () => {
-    gesture = null;
-  });
-  /** Contacts on other controls do not participate in the comparison gesture. */
-  const pdfTouches = (event) =>
-    Array.from(event.touches).filter((finger) => finger.target instanceof Node && box.contains(finger.target));
-  /** Distance and midpoint of the two touches in viewport coordinates. */
-  const points = ([first, second]) => ({
-    distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1,
-    x: (first.clientX + second.clientX) / 2,
-    y: (first.clientY + second.clientY) / 2,
-  });
-  /** A finger landing or lifting can leave a new pair. Its current spread starts at the current zoom. */
-  const syncTouches = (event) => {
-    if (!revisionPdfActive()) return;
-    const fingers = pdfTouches(event);
-    if (fingers.length === 2) {
-      if (event.cancelable) event.preventDefault();
-      const pinch = points(fingers);
-      REVISION_ZOOM.holdPaint = true;
-      touch = { distance: pinch.distance, ratio: REVISION_ZOOM.ratio, anchor: revisionAnchor(pinch.x, pinch.y) };
-    } else {
-      touch = null;
-      if (!fingers.length && REVISION_ZOOM.holdPaint) {
-        REVISION_ZOOM.holdPaint = false;
-        redrawRevisionPages();
-      }
-    }
-  };
-  box.addEventListener('touchstart', syncTouches, { passive: false });
-  box.addEventListener('touchend', syncTouches, { passive: false });
-  box.addEventListener('touchcancel', syncTouches, { passive: false });
-  box.addEventListener(
-    'touchmove',
-    (event) => {
-      if (!touch || !revisionPdfActive()) return;
-      const fingers = pdfTouches(event);
-      if (fingers.length !== 2) return;
-      if (event.cancelable) event.preventDefault();
-      const pinch = points(fingers);
-      revisionZoomTo((touch.ratio * pinch.distance) / touch.distance, pinch.x, pinch.y, touch.anchor);
-    },
-    { passive: false },
-  );
-  box.addEventListener(
-    'scroll',
-    () => {
-      if (revisionPdfActive()) {
-        // A resize may clamp the scroll before its observer runs: the reading point read before stays until the layout
-        // handles it.
-        if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) <= 0.5 && box.clientHeight === REVISION_ZOOM.height)
-          REVISION_ZOOM.anchor = revisionAnchor();
-        scheduleRevisionPaint();
-      }
-    },
-    { passive: true },
-  );
-  const observer = new ResizeObserver(() => {
-    if (!revisionPdfActive()) return;
-    if (Math.abs(revisionFitWidth() - REVISION_ZOOM.fit) > 0.5 || box.clientHeight !== REVISION_ZOOM.height)
-      resizeRevisionPdf();
-  });
-  observer.observe(box);
-})();
 
 // ------------------------------------------------ The range ladder's levels
 // What a ladder's rung applies to: the composer's selection or an edit card.
@@ -43527,6 +43653,195 @@ function hasUnsavedDrafts() {
 function leaveReasonOffPage(page) {
   if (REASON_SESSION && REASON_SESSION.seen && REASON_SESSION.page !== page) leaveReason();
 }
+
+// ------------------------------------------------ PDF-area-only zoom - docs/handbook/viewer.md §PDF 영역 전용 확대
+// Browser zoom would also enlarge the sidebar and tool bar, so zoom input over the PDF area is intercepted to change
+// only the pages' scale (PAGE_SCALE).
+// - Desktop: Ctrl(Cmd)+wheel over #left, anchored to the pointer. A trackpad pinch also arrives as a wheel event with
+//   ctrlKey set, in Chrome and Firefox.
+// - Safari trackpad pinch: gesturestart/gesturechange (the event's scale).
+// - Keyboard Ctrl(Cmd) + = / + / - / 0 -> zoom in/out/fit width (never intercepted while an input field has focus -
+//   see the key handler).
+// - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
+//   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
+//   A page in selection mode has touch-action:none, so it goes through the same path. Only fingers on #left count: a
+//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages, which scrolls them.
+// - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
+//   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
+//   there).
+// The zoom a key event asks for: 'in', 'out', 'fit' (fit width), or null for any other key.
+function zoomKey(event) {
+  const key = event.key,
+    code = event.code;
+  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') return 'in';
+  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') return 'out';
+  if (key === '0' || code === 'Digit0' || code === 'Numpad0') return 'fit';
+  return null;
+}
+(function () {
+  const pdfArea = $('#left');
+  let pendingFactor = 1,
+    wheelPoint = null,
+    wheelFrame = 0,
+    gestureStart = null,
+    pinchStart = null;
+  const flush = () => {
+    wheelFrame = 0;
+    if (pendingFactor === 1 || !wheelPoint) return;
+    const factor = pendingFactor;
+    pendingFactor = 1;
+    zoomTo(PAGE_SCALE * factor, wheelPoint[0], wheelPoint[1]);
+  };
+  pdfArea.addEventListener(
+    'wheel',
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey) || isMarkdownDoc()) return;
+      event.preventDefault(); // a Markdown document's text zooms with the browser
+      pendingFactor *= wheelFactor(event.deltaY, event.deltaMode);
+      wheelPoint = [event.clientX, event.clientY];
+      if (!wheelFrame) wheelFrame = requestAnimationFrame(flush);
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'gesturestart',
+    (event) => {
+      if (isMarkdownDoc()) return;
+      event.preventDefault();
+      if (!pinchStart) gestureStart = { k: PAGE_SCALE };
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'gesturechange',
+    (event) => {
+      if (isMarkdownDoc()) return;
+      event.preventDefault();
+      if (gestureStart && !pinchStart && event.scale > 0)
+        zoomTo(gestureStart.k * event.scale, event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'gestureend',
+    (event) => {
+      gestureStart = null;
+      if (isMarkdownDoc()) return;
+      event.preventDefault();
+    },
+    { passive: false },
+  );
+  const midpointOf = (first, second) => [
+    (first.clientX + second.clientX) / 2,
+    (first.clientY + second.clientY) / 2,
+  ];
+  const fingerDistance = (first, second) =>
+    Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
+  // Whether each finger down, by its identifier, landed on the PDF area. It is noted as a finger lands: the element under
+  // a resting finger may leave the page meanwhile (the marks are drawn again under one on a pin's badge), and the finger
+  // is on the PDF as before. One whose own landing was not reported is told by what is under it at the next landing.
+  const landedOnPdf = new Map();
+  window.addEventListener(
+    'touchstart',
+    (event) => {
+      const before = new Map(landedOnPdf);
+      for (const finger of event.changedTouches) before.delete(finger.identifier); // an identifier comes back
+      landedOnPdf.clear();
+      for (const finger of event.touches) {
+        const onPdf = finger.target instanceof Node && pdfArea.contains(finger.target);
+        landedOnPdf.set(finger.identifier, before.get(finger.identifier) ?? onPdf);
+      }
+    },
+    { capture: true, passive: true },
+  );
+  // The fingers that landed on the PDF area and are still down.
+  const pdfFingers = (event) =>
+    Array.from(event.touches).filter((finger) => landedOnPdf.get(finger.identifier));
+  let pinchFrame = 0,
+    last = null;
+  // The one finger on the PDF area: where it landed or was last followed to, and whether the pages follow it from here.
+  let lone = null;
+  const LONE_SLOP = 20;
+  // Scrolls the pages with the one finger on them while another rests elsewhere, as the thumb that holds a tablet rests on
+  // the panel. Chromium takes the two for one gesture of two fingers, and the touch-action here lets it scroll nothing by
+  // that. A browser that scrolls each area by its own finger (Safari) has begun before the finger has moved LONE_SLOP px,
+  // and its moves cannot be cancelled from then on: those are left to it. In [선택] mode the finger draws.
+  const followLone = (event, finger) => {
+    if (!lone || lone.id !== finger.identifier || !event.cancelable || SELMODE || isMarkdownDoc()) return;
+    const byX = finger.clientX - lone.x,
+      byY = finger.clientY - lone.y;
+    if (!lone.followed && (event.touches.length < 2 || Math.hypot(byX, byY) < LONE_SLOP)) return;
+    event.preventDefault();
+    if (lone.followed) {
+      pdfArea.scrollLeft -= byX;
+      pdfArea.scrollTop -= byY;
+    }
+    lone = { id: lone.id, x: finger.clientX, y: finger.clientY, followed: true };
+  };
+  // A pinch by these two fingers starts from the spread and the scale of now.
+  const startPinch = (first, second) => {
+    const midpoint = midpointOf(first, second);
+    pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
+    last = { d: pinchStart.d, m: midpoint };
+  };
+  const apply = () => {
+    pinchFrame = 0;
+    if (!pinchStart || !last) return;
+    setScale((pinchStart.k * last.d) / pinchStart.d);
+    markZoomed();
+    zoomRestore(pinchStart.a, last.m[0], last.m[1]);
+  };
+  pdfArea.addEventListener(
+    'touchstart',
+    (event) => {
+      if (isMarkdownDoc()) {
+        pinchStart = null;
+        return;
+      }
+      const fingers = pdfFingers(event);
+      const [first] = fingers;
+      lone =
+        fingers.length === 1 ? { id: first.identifier, x: first.clientX, y: first.clientY, followed: false } : null;
+      if (fingers.length !== 2) {
+        if (fingers.length > 2) pinchStart = null;
+        return;
+      }
+      if (event.cancelable) event.preventDefault();
+      cancelDrag();
+      cancelLongPress();
+      startPinch(fingers[0], fingers[1]);
+    },
+    { passive: false },
+  );
+  pdfArea.addEventListener(
+    'touchmove',
+    (event) => {
+      const fingers = pdfFingers(event);
+      if (fingers.length === 1) followLone(event, fingers[0]);
+      if (!pinchStart || fingers.length !== 2) return;
+      if (event.cancelable) event.preventDefault();
+      const [first, second] = fingers;
+      last = { d: fingerDistance(first, second), m: midpointOf(first, second) };
+      if (!pinchFrame) pinchFrame = requestAnimationFrame(apply);
+    },
+    { passive: false },
+  );
+  // A finger lifts: with one left the pinch is over, and a third one's lift leaves two that zoom on.
+  const end = (event) => {
+    const fingers = pdfFingers(event);
+    if (!pinchStart && fingers.length === 2 && !isMarkdownDoc()) startPinch(fingers[0], fingers[1]);
+    if (pinchStart && fingers.length < 2) {
+      if (pinchFrame) {
+        cancelAnimationFrame(pinchFrame);
+        apply();
+      }
+      pinchStart = null;
+      last = null;
+    }
+  };
+  pdfArea.addEventListener('touchend', end);
+  pdfArea.addEventListener('touchcancel', end);
+})();
 
 /** Keep the reading position in sync with scrolling and interrupt heading jumps on user input. */
 
