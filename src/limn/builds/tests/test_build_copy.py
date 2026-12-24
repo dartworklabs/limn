@@ -6,6 +6,7 @@ reporting success, so a copy failure has to end the build before latexmk runs.
 Run: uv run pytest -q src/limn/builds/tests/test_build_copy.py
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -228,76 +229,33 @@ class StateFolderCopy(unittest.TestCase):
 
 
 class LinkedSourceCopy(unittest.TestCase):
-    """A manuscript may read shared files through symlinks (figs -> ../results/figs). The build folder lies elsewhere, so
-    a relative link copied as it stands would lead nowhere there."""
+    """The build runs in a copy, so that it never writes into the author's folders. A manuscript may hold relative links to
+    files and folders beside it (sections -> ../shared)."""
 
-    def setUp(self):
-        """paper/ with a file, a folder and a chain linked relatively out of it, and a link that stays inside."""
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.top = Path(tmp.name).resolve()
-        self.src = self.top / "repo" / "paper"
-        shared = self.top / "repo" / "results" / "figs"
-        shared.mkdir(parents=True)
-        (self.src / "sec").mkdir(parents=True)
-        (self.src / "main.tex").write_text("x\n", encoding="utf-8")
-        (self.top / "repo" / "refs.bib").write_text("shared bib\n", encoding="utf-8")
-        (shared / "a.txt").write_text("figure\n", encoding="utf-8")
-        (self.src / "sec" / "refs.bib").symlink_to("../../refs.bib")
-        (self.src / "figs").symlink_to("../results/figs", target_is_directory=True)
-        (self.src / "bib").symlink_to("sec/refs.bib")
-        (self.src / "main-link.tex").symlink_to("main.tex")
-        self.dest = self.top / "state" / "deeper" / "build"
-        self.dest.mkdir(parents=True)
-
-    def copy(self) -> None:
-        """Run the build's copy."""
-        build_engine.copy_manuscript(self.src, self.dest, self.top / "state")
-
-    def test_a_relative_link_out_of_the_manuscript_leads_to_its_file_in_the_copy(self):
-        """Every file the author's own latexmk reads through a link can be read in the copy too, at each copy."""
-        for how, rsync in (("rsync", shutil.which("rsync")), ("copytree", None)):
-            if how == "rsync" and rsync is None:
-                continue
-            with self.subTest(how=how), mock.patch.object(build.shutil, "which", return_value=rsync):
-                for _ in range(2):
-                    self.copy()
-                    self.assertEqual((self.dest / "sec" / "refs.bib").read_text(encoding="utf-8"), "shared bib\n")
-                    self.assertEqual((self.dest / "bib").read_text(encoding="utf-8"), "shared bib\n")
-                    self.assertEqual((self.dest / "figs" / "a.txt").read_text(encoding="utf-8"), "figure\n")
-
-    @unittest.skipUnless(shutil.which("rsync"), "only rsync keeps links")
-    def test_a_link_inside_the_manuscript_leads_to_the_copied_file(self):
-        """The build compiles its copy: a link between two manuscript files must not read the original behind it. A
-        link to a file that is not there stays broken and does not stop the build."""
-        (self.src / "gone.tex").symlink_to("../missing/gone.tex")
-        self.copy()
-        self.assertEqual((self.dest / "main-link.tex").resolve(), self.dest / "main.tex")
-        self.assertFalse((self.dest / "gone.tex").exists())
-
-    @unittest.skipUnless(shutil.which("rsync"), "only rsync keeps links")
-    def test_a_relative_link_into_the_state_folder_leads_to_none_of_it(self):
-        """The state folder (tokens.json, people.json) is never manuscript, wherever it stands: a link to it, to a file
-        of it or to a link that ends there reads nothing in the copy, while the other links out still work."""
-        inside = self.src / "limn-state"
-        for state in (self.top / "state", inside):
-            state.mkdir(exist_ok=True)
-            (state / "tokens.json").write_text("{}\n", encoding="utf-8")
-        (self.top / "repo" / "way").symlink_to("../state")
-        (self.src / "folder").symlink_to("../../state")
-        (self.src / "one.json").symlink_to("../../state/tokens.json")
-        (self.src / "chain").symlink_to("../way")
-        (self.src / "back").symlink_to("../paper/limn-state")
-        for state, names in (
-            (self.top / "state", ("folder/tokens.json", "one.json", "chain/tokens.json")),
-            (inside, ("back/tokens.json",)),
-        ):
-            build_engine.copy_manuscript(self.src, self.dest, state)
-            for name in names:
-                with self.subTest(state=state.name, link=name):
-                    self.assertTrue((self.src / name).exists())
-                    self.assertFalse((self.dest / name).exists())
-            self.assertEqual((self.dest / "figs" / "a.txt").read_text(encoding="utf-8"), "figure\n")
+    def test_nothing_is_written_through_a_relative_link_that_leaves_the_manuscript(self):
+        """\\include{sections/intro} writes sections/intro.aux next to the file it reads, a converted figure lands next to
+        its .eps, and TeX may open any file to write: none of it reaches a file or folder of the author's, also when the
+        link leads back into the manuscript."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "repo"
+            for name in ("shared/intro.tex", "paper/main.tex", "paper/real/one.tex", "refs.bib"):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(name, encoding="utf-8")
+            (repo / "paper" / "sections").symlink_to("../shared", target_is_directory=True)
+            (repo / "paper" / "back").symlink_to("../paper/real", target_is_directory=True)
+            (repo / "paper" / "refs.bib").symlink_to("../refs.bib")
+            for how, rsync in (("rsync", shutil.which("rsync")), ("copytree", None)):
+                if how == "rsync" and rsync is None:
+                    continue
+                dest = Path(tmp) / how / "deeper" / "build"
+                dest.mkdir(parents=True)
+                before = {name: (repo / name).read_text(encoding="utf-8") for name in tree(repo)}
+                with self.subTest(how=how), mock.patch.object(build.shutil, "which", return_value=rsync):
+                    build_engine.copy_manuscript(repo / "paper", dest, Path(tmp) / "state")
+                    for name in ("sections/intro.aux", "sections/intro.tex", "back/one.aux", "refs.bib"):
+                        with contextlib.suppress(FileNotFoundError):
+                            (dest / name).write_text("written by the build", encoding="utf-8")
+                    self.assertEqual({n: (repo / n).read_text(encoding="utf-8") for n in tree(repo)}, before)
 
 
 class StateFolderBuild(Base):
