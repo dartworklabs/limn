@@ -319,6 +319,35 @@ window.addEventListener(
   },
   true,
 );
+// The finger that leads on the PDF area while the first one on the screen rests elsewhere. The browser calls that first
+// finger the primary one wherever it is, so the thumb that holds a tablet, resting on the panel, would make every finger
+// on the pages a second one, which here means a pinch. The first to land on the area after it leads instead, until it
+// lifts. PRIMARY_AWAY = the primary finger landed off the area.
+let PRIMARY_AWAY = false,
+  LEAD: number | null = null;
+function leadsOnPdf(event: PointerEvent) {
+  return event.isPrimary || event.pointerId === LEAD;
+}
+window.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.pointerType !== 'touch') return;
+    const onPdf = event.target instanceof Node && $('#left').contains(event.target);
+    if (event.isPrimary) {
+      PRIMARY_AWAY = !onPdf;
+      LEAD = null;
+    } else if (PRIMARY_AWAY && onPdf && LEAD === null) LEAD = event.pointerId;
+  },
+  true,
+);
+for (const eventType of ['pointerup', 'pointercancel'] as const)
+  window.addEventListener(
+    eventType,
+    (event) => {
+      if (event.pointerId === LEAD) LEAD = null;
+    },
+    true,
+  );
 // A finger in [선택] mode that lands on a pin's number badge - its 44px press area reaches over the page's text - still
 // starts a box (DRAG.badge) once it moves: on a small page the badges' areas cover much of its left edge, where no drag
 // could start otherwise. A tap stays the badge's (its click), and so does a press that never passes TAP_SLOP, with the
@@ -328,11 +357,12 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
   const element = eventElement(event);
   if (!element) return;
   const badge = element.closest('.mark [data-act=mark-jump]'),
-    mouse = event.pointerType === 'mouse';
-  const move = badge instanceof HTMLElement && (mouse || (SELMODE && event.isPrimary)) ? badgeMove(badge, mouse) : null;
-  if (badge && !move && (mouse || !SELMODE || !event.isPrimary)) return;
+    mouse = event.pointerType === 'mouse',
+    leads = leadsOnPdf(event);
+  const move = badge instanceof HTMLElement && (mouse || (SELMODE && leads)) ? badgeMove(badge, mouse) : null;
+  if (badge && !move && (mouse || !SELMODE || !leads)) return;
   // A second finger is a pinch: the box being drawn is discarded.
-  if (!event.isPrimary) {
+  if (!leads) {
     cancelDrag();
     cancelLongPress();
     TAP = null;
@@ -604,7 +634,7 @@ function pressOutsideSelection(event: PointerEvent) {
 }
 $('#left').addEventListener('pointerdown', (event: PointerEvent) => {
   PRESS_OFF =
-    event.isPrimary && pressOutsideSelection(event)
+    leadsOnPdf(event) && pressOutsideSelection(event)
       ? {
           id: event.pointerId,
           mouse: event.pointerType === 'mouse',

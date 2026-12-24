@@ -59,6 +59,56 @@ class PinchFingers(SearchBase):
         settle(page)
         self.assertAlmostEqual(page.evaluate(WIDTH), width, delta=0.01)
 
+    def thumb_on_the_panel(self, page):
+        """Open the tablet's panel, zoom the pages past their area, and return the point of a thumb resting on the
+        panel."""
+        page.evaluate("setSide(true)")
+        page.evaluate("zoomTo(PAGE_SCALE * 2)")
+        settle(page)
+        panel = page.locator("#right").bounding_box()
+        return [1, panel["x"] + panel["width"] - 20, panel["y"] + panel["height"] - 60]
+
+    def test_a_finger_scrolls_the_pages_while_a_thumb_rests_on_the_panel(self):
+        """The pages go with the finger, both ways, as they do for one finger alone, and keep their size."""
+        page = self.view(OVERLAY)
+        thumb = self.thumb_on_the_panel(page)
+        touch, place = self.fingers(page), "[$('#left').scrollLeft, $('#left').scrollTop]"
+        width = page.evaluate(WIDTH)
+        touch("touchStart", thumb)
+        touch("touchStart", thumb, [2, 300, 450])
+        touch("touchMove", thumb, [2, 280, 400])  # the browser's own scroll would have begun by now
+        left, top = page.evaluate(place)
+        touch("touchMove", thumb, [2, 250, 330])
+        touch("touchMove", thumb, [2, 230, 250])
+        self.assertEqual(page.evaluate(place), [left + 50, top + 150])
+        touch("touchMove", thumb, [2, 230, 280])
+        self.assertEqual(page.evaluate(place), [left + 50, top + 120])
+        touch("touchEnd", [2, 230, 280])
+        touch("touchStart", thumb, [2, 400, 480])  # the finger lands elsewhere: the pages stay until it moves
+        touch("touchMove", thumb, [2, 402, 476])
+        self.assertEqual(page.evaluate(place), [left + 50, top + 120])
+        touch("touchEnd")
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(WIDTH), width, delta=0.01)
+        self.assertFalse(page.evaluate("!!COMPOSE.box"))
+
+    def test_a_long_press_picks_while_a_thumb_rests_on_the_panel(self):
+        """The finger that rests on a page picks its paragraph as it does alone; the one that lands on the page beside
+        it makes it a pinch, as ever."""
+        page = self.view(OVERLAY)
+        thumb = self.thumb_on_the_panel(page)
+        touch = self.fingers(page)
+        touch("touchStart", thumb)
+        touch("touchStart", thumb, [2, 200, 400])
+        self.assertTrue(page.evaluate("!!LONG_PRESS"))
+        touch("touchStart", thumb, [2, 200, 400], [3, 300, 400])
+        self.assertFalse(page.evaluate("!!LONG_PRESS"))
+        touch("touchEnd", [2, 200, 400], [3, 300, 400])
+        touch("touchStart", thumb, [2, 200, 400])
+        page.wait_for_function("!!COMPOSE.box")
+        touch("touchEnd")
+        settle(page)
+
     def test_a_pinch_goes_on_after_a_third_finger_lifts(self):
         """A third finger lands on the page and lifts while two are zooming: the two that stay zoom on from the spread
         they have."""

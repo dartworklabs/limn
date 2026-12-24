@@ -18412,6 +18412,35 @@ window.addEventListener(
   },
   true,
 );
+// The finger that leads on the PDF area while the first one on the screen rests elsewhere. The browser calls that first
+// finger the primary one wherever it is, so the thumb that holds a tablet, resting on the panel, would make every finger
+// on the pages a second one, which here means a pinch. The first to land on the area after it leads instead, until it
+// lifts. PRIMARY_AWAY = the primary finger landed off the area.
+let PRIMARY_AWAY = false,
+  LEAD = null;
+function leadsOnPdf(event) {
+  return event.isPrimary || event.pointerId === LEAD;
+}
+window.addEventListener(
+  'pointerdown',
+  (event) => {
+    if (event.pointerType !== 'touch') return;
+    const onPdf = event.target instanceof Node && $('#left').contains(event.target);
+    if (event.isPrimary) {
+      PRIMARY_AWAY = !onPdf;
+      LEAD = null;
+    } else if (PRIMARY_AWAY && onPdf && LEAD === null) LEAD = event.pointerId;
+  },
+  true,
+);
+for (const eventType of ['pointerup', 'pointercancel'])
+  window.addEventListener(
+    eventType,
+    (event) => {
+      if (event.pointerId === LEAD) LEAD = null;
+    },
+    true,
+  );
 // A finger in [선택] mode that lands on a pin's number badge - its 44px press area reaches over the page's text - still
 // starts a box (DRAG.badge) once it moves: on a small page the badges' areas cover much of its left edge, where no drag
 // could start otherwise. A tap stays the badge's (its click), and so does a press that never passes TAP_SLOP, with the
@@ -18421,11 +18450,12 @@ $('#doc').addEventListener('pointerdown', (event) => {
   const element = eventElement(event);
   if (!element) return;
   const badge = element.closest('.mark [data-act=mark-jump]'),
-    mouse = event.pointerType === 'mouse';
-  const move = badge instanceof HTMLElement && (mouse || (SELMODE && event.isPrimary)) ? badgeMove(badge, mouse) : null;
-  if (badge && !move && (mouse || !SELMODE || !event.isPrimary)) return;
+    mouse = event.pointerType === 'mouse',
+    leads = leadsOnPdf(event);
+  const move = badge instanceof HTMLElement && (mouse || (SELMODE && leads)) ? badgeMove(badge, mouse) : null;
+  if (badge && !move && (mouse || !SELMODE || !leads)) return;
   // A second finger is a pinch: the box being drawn is discarded.
-  if (!event.isPrimary) {
+  if (!leads) {
     cancelDrag();
     cancelLongPress();
     TAP = null;
@@ -18697,7 +18727,7 @@ function pressOutsideSelection(event) {
 }
 $('#left').addEventListener('pointerdown', (event) => {
   PRESS_OFF =
-    event.isPrimary && pressOutsideSelection(event)
+    leadsOnPdf(event) && pressOutsideSelection(event)
       ? {
           id: event.pointerId,
           mouse: event.pointerType === 'mouse',
@@ -18916,7 +18946,7 @@ function selectionRoom() {
 // - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
 //   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
 //   A page in selection mode has touch-action:none, so it goes through the same path. Only fingers on #left count: a
-//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages.
+//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages, which scrolls them.
 // - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
 //   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
 //   there).
@@ -19016,6 +19046,25 @@ function wheelFactor(deltaY, mode) {
     Array.from(event.touches).filter((finger) => landedOnPdf.has(finger.identifier));
   let pinchFrame = 0,
     last = null;
+  // The one finger on the PDF area: where it landed or was last followed to, and whether the pages follow it from here.
+  let lone = null;
+  const LONE_SLOP = 20;
+  // Scrolls the pages with the one finger on them while another rests elsewhere, as the thumb that holds a tablet rests on
+  // the panel. Chromium takes the two for one gesture of two fingers, and the touch-action here lets it scroll nothing by
+  // that. A browser that scrolls each area by its own finger (Safari) has begun before the finger has moved LONE_SLOP px,
+  // and its moves cannot be cancelled from then on: those are left to it. In [선택] mode the finger draws.
+  const followLone = (event, finger) => {
+    if (!lone || lone.id !== finger.identifier || !event.cancelable || SELMODE || isMarkdownDoc()) return;
+    const byX = finger.clientX - lone.x,
+      byY = finger.clientY - lone.y;
+    if (!lone.followed && (event.touches.length < 2 || Math.hypot(byX, byY) < LONE_SLOP)) return;
+    event.preventDefault();
+    if (lone.followed) {
+      pdfArea.scrollLeft -= byX;
+      pdfArea.scrollTop -= byY;
+    }
+    lone = { id: lone.id, x: finger.clientX, y: finger.clientY, followed: true };
+  };
   // A pinch by these two fingers starts from the spread and the scale of now.
   const startPinch = (first, second) => {
     const midpoint = midpointOf(first, second);
@@ -19037,6 +19086,9 @@ function wheelFactor(deltaY, mode) {
         return;
       }
       const fingers = pdfFingers(event);
+      const [first] = fingers;
+      lone =
+        fingers.length === 1 ? { id: first.identifier, x: first.clientX, y: first.clientY, followed: false } : null;
       if (fingers.length !== 2) {
         if (fingers.length > 2) pinchStart = null;
         return;
@@ -19052,6 +19104,7 @@ function wheelFactor(deltaY, mode) {
     'touchmove',
     (event) => {
       const fingers = pdfFingers(event);
+      if (fingers.length === 1) followLone(event, fingers[0]);
       if (!pinchStart || fingers.length !== 2) return;
       if (event.cancelable) event.preventDefault();
       const [first, second] = fingers;

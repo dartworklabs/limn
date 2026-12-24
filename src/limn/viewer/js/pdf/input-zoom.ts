@@ -9,11 +9,11 @@
 // - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
 //   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
 //   A page in selection mode has touch-action:none, so it goes through the same path. Only fingers on #left count: a
-//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages.
+//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages, which scrolls them.
 // - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
 //   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
 //   there).
-import { PAGE_SCALE } from '../app/state.ts';
+import { PAGE_SCALE, SELMODE } from '../app/state.ts';
 import { ZOOM_STEP, markZoomed, setScale, zoomAnchor, zoomRestore, zoomTo } from './view-pages.ts';
 import { cancelDrag, cancelLongPress } from './input-selection.ts';
 import { $ } from '../platform/dom.ts';
@@ -114,6 +114,25 @@ function wheelFactor(deltaY: number, mode: number) {
     Array.from(event.touches).filter((finger) => landedOnPdf.has(finger.identifier));
   let pinchFrame = 0,
     last: { d: number; m: number[] } | null = null;
+  // The one finger on the PDF area: where it landed or was last followed to, and whether the pages follow it from here.
+  let lone: { id: number; x: number; y: number; followed: boolean } | null = null;
+  const LONE_SLOP = 20;
+  // Scrolls the pages with the one finger on them while another rests elsewhere, as the thumb that holds a tablet rests on
+  // the panel. Chromium takes the two for one gesture of two fingers, and the touch-action here lets it scroll nothing by
+  // that. A browser that scrolls each area by its own finger (Safari) has begun before the finger has moved LONE_SLOP px,
+  // and its moves cannot be cancelled from then on: those are left to it. In [선택] mode the finger draws.
+  const followLone = (event: TouchEvent, finger: Touch) => {
+    if (!lone || lone.id !== finger.identifier || !event.cancelable || SELMODE || isMarkdownDoc()) return;
+    const byX = finger.clientX - lone.x,
+      byY = finger.clientY - lone.y;
+    if (!lone.followed && (event.touches.length < 2 || Math.hypot(byX, byY) < LONE_SLOP)) return;
+    event.preventDefault();
+    if (lone.followed) {
+      pdfArea.scrollLeft -= byX;
+      pdfArea.scrollTop -= byY;
+    }
+    lone = { id: lone.id, x: finger.clientX, y: finger.clientY, followed: true };
+  };
   // A pinch by these two fingers starts from the spread and the scale of now.
   const startPinch = (first: Touch, second: Touch) => {
     const midpoint = midpointOf(first, second);
@@ -135,6 +154,9 @@ function wheelFactor(deltaY: number, mode: number) {
         return;
       }
       const fingers = pdfFingers(event);
+      const [first] = fingers;
+      lone =
+        fingers.length === 1 ? { id: first.identifier, x: first.clientX, y: first.clientY, followed: false } : null;
       if (fingers.length !== 2) {
         if (fingers.length > 2) pinchStart = null;
         return;
@@ -150,6 +172,7 @@ function wheelFactor(deltaY: number, mode: number) {
     'touchmove',
     (event: TouchEvent) => {
       const fingers = pdfFingers(event);
+      if (fingers.length === 1) followLone(event, fingers[0]);
       if (!pinchStart || fingers.length !== 2) return;
       if (event.cancelable) event.preventDefault();
       const [first, second] = fingers;
