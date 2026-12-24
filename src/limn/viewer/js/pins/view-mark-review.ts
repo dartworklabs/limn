@@ -230,7 +230,8 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions, p
   );
   document.body.append(panel);
   const size = new ResizeObserver(placeMarkReview);
-  for (const target of [panel, $('#left'), $('#sel-mode')]) size.observe(target);
+  // The document's own size changes with a zoom that scrolls nothing, which moves the mark all the same.
+  for (const target of [panel, $('#left'), $('#doc'), $('#sel-mode')]) size.observe(target);
   signal.addEventListener('abort', () => size.disconnect());
   $('#left').addEventListener('scroll', placeMarkReview, { signal, passive: true });
   window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });

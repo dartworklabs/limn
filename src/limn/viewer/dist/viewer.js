@@ -14978,18 +14978,21 @@ let preview = null;
 let dwell = 0,
   leave = 0;
 
+/** Close the open preview and tell whether there was one. Its link takes the focus when restore asks for it, and when the
+ * preview held the focus: the focus would go with it to the document's start. */
 function dismissReference(restore = false) {
   clearTimeout(dwell);
   clearTimeout(leave);
   const old = preview;
   preview = null;
   if (!old) return false;
+  const held = old.panel.contains(document.activeElement);
   old.link.source.setAttribute('aria-expanded', 'false');
   old.task?.cancel();
   old.panel.remove();
   const canvas = old.panel.querySelector('canvas');
   if (canvas) canvas.width = canvas.height = 0;
-  if (restore) old.link.source.focus({ preventScroll: true });
+  if (restore || held) old.link.source.focus({ preventScroll: true });
   return true;
 }
 
@@ -16799,8 +16802,10 @@ function fitScale() {
 // (sizeLinesAtScale), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom). The section strip and the page
 // count are read again at the next frame: at the document's top a zoom brings another page under the reading line
 // without a scroll.
+// A new scale closes an open reference preview.
 function setScale(scale, save) {
-  const widest = widestPagePoints(),
+  const before = PAGE_SCALE,
+    widest = widestPagePoints(),
     bounds = widthBounds(fitWidth(), widest * POINT_PX);
   setPageScale(Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest);
   SCALE_UNBOUNDED = false;
@@ -16814,6 +16819,7 @@ function setScale(scale, save) {
     if (!META) return;
     saveScale();
   }
+  if (PAGE_SCALE !== before) dismissReference(); // its link moved, as at a scroll
   invalidateVectorDraws();
   drawZoom();
   if (META) updateSectionStripSoon();
@@ -35894,7 +35900,8 @@ function openMarkReview(id, keyboard, actions, piece) {
   );
   document.body.append(panel);
   const size = new ResizeObserver(placeMarkReview);
-  for (const target of [panel, $('#left'), $('#sel-mode')]) size.observe(target);
+  // The document's own size changes with a zoom that scrolls nothing, which moves the mark all the same.
+  for (const target of [panel, $('#left'), $('#doc'), $('#sel-mode')]) size.observe(target);
   signal.addEventListener('abort', () => size.disconnect());
   $('#left').addEventListener('scroll', placeMarkReview, { signal, passive: true });
   window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });

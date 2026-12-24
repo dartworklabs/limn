@@ -2433,6 +2433,39 @@ class SearchFinds(SearchBase):
         page.locator(".ref-card .ref-crop canvas").wait_for()
         self.assertFalse(page.evaluate(inside, ".ref-card"))
 
+    def test_a_zoom_that_scrolls_nothing_closes_the_card_whose_link_it_moved(self):
+        """A page that fits in the area scrolls nowhere as it is zoomed, and its link moves all the same: the card closes as
+        it does at a scroll, and a focus it held is the link's again. The scale set once more to what it is - a redraw -
+        moves no link and leaves the card."""
+        entries = [(72, 392, [("F1", "[2] Brown. A long article.")]), (72, 377, [("F1", "[3] Next entry.")])]
+        page = self.reference_page(pages=[PAGES[0], entries, *PAGES[2:]])
+        page.evaluate("()=>{setScale(1.3,false);document.querySelector('#left').scrollTop=0;}")
+        settle(page)
+        link = page.locator("#p1 .pdf-ref").first
+        link.focus()
+        page.keyboard.press("Enter")
+        card = page.locator(".ref-card .ref-crop canvas")
+        card.wait_for()
+        page.evaluate("()=>setScale(PAGE_SCALE,false)")
+        settle(page)
+        self.assertEqual(card.count(), 1)
+        self.assertTrue(page.evaluate("()=>!!document.activeElement.closest('.ref-card')"))
+        page.keyboard.press("Control+-")
+        settle(page)
+        self.assertEqual(page.evaluate("document.querySelector('#left').scrollTop"), 0)
+        self.assertEqual(page.locator(".ref-preview").count(), 0)
+        self.assertTrue(link.evaluate("e => e === document.activeElement"))
+        page.mouse.click(5, 5)
+        page.evaluate("()=>{setScale(1.3,false);document.querySelector('#left').scrollTop=0;}")
+        settle(page)
+        link.click()  # a press leaves the focus where it was, and so does the zoom that closes its card
+        card.wait_for()
+        held = page.evaluate("document.activeElement.tagName + '.' + document.activeElement.className")
+        page.keyboard.press("Control+-")
+        settle(page)
+        self.assertEqual(page.locator(".ref-preview").count(), 0)
+        self.assertEqual(page.evaluate("document.activeElement.tagName + '.' + document.activeElement.className"), held)
+
     def test_enter_on_a_citation_whose_card_a_hover_opened_moves_the_focus_into_it(self):
         """The card already shown for the pointer is kept by Enter, and the focus goes into it as for one Enter opened. A
         press that keeps it leaves the focus where it was."""
