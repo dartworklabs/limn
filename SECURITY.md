@@ -59,7 +59,8 @@ What the server does defend against:
   blocks or to the whole commit). So a folder replaced by a symlink after startup — to a dot-named folder, another
   folder or another repository — does not change which files they are.
   A request names a commit of the document's own history. Each row of that list is what git printed for one commit, so
-  nothing written in a commit's message or author adds a row to it.
+  nothing written in a commit's message or author adds a row to it. Two commits of different branches are compared
+  from their merge base, which git chooses, and only when its text of the document is in that history.
   With `images=1` a Markdown document's history also takes the commits that changed only its pictures, and only those
   whose text of the document is of a commit in that history.
 - Images a Markdown document shows: `GET /api/asset?doc=&path=` serves an image of the manuscript tree and nothing

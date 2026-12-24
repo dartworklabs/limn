@@ -143,6 +143,59 @@ class RevisionSource(AccessBase):
         self.assertEqual(code, 200, body)
         self.assertEqual(body["old"], body["new"])
 
+    def test_a_range_has_no_sides_when_both_its_lines_dropped_the_text_of_their_merge_base(self):
+        """Main's edit is in no row of the history: two branches merged it and kept their own text. It is the merge base
+        of what they wrote afterwards, and is not read as the old side."""
+        text = PLAN + "\nGamma line.\n\nDelta line.\n\nEpsilon line.\n\nZeta line.\n"  # edits far enough apart to merge
+        self.md.write_text(text, encoding="utf-8")
+        self.commit("a longer plan", "plan.md")
+        start = self.git("rev-parse", "HEAD")
+        self.md.write_text(text.replace("Intro.", "SECRET-ON-MAIN"), encoding="utf-8")
+        dropped = self.commit("main edit", "plan.md")
+        ends = []
+        for name, line in (("one", "Gamma line."), ("two", "Zeta line.")):
+            self.git("checkout", "--quiet", "-b", name, start)
+            self.git("merge", "--quiet", "--no-ff", "-s", "ours", "-m", "keep the text of " + name, dropped)
+            self.md.write_text(text.replace(line, line + " Again."), encoding="utf-8")
+            ends.append(self.commit(name, "plan.md"))
+        self.git("merge", "--quiet", "--no-ff", "-m", "merge one", "one")
+        self.git("checkout", "--quiet", "-B", "main")
+        rows = [row["id"] for row in self.call("GET", "/api/revisions?doc=nt")[1]["revisions"]]
+        self.assertTrue(set(ends).issubset(rows))
+        self.assertNotIn(dropped, rows)
+        self.assertEqual(self.git("merge-base", *ends), dropped)
+        for query in ("", "&images=1"):
+            code, body = self.sides(ends[1], base=ends[0] + query)
+            self.assertEqual((code, body.get("reason")), (404, "commit_not_recent"), body)
+
+    def test_a_range_from_a_merge_base_without_the_document_has_no_old_side(self):
+        """Main deleted the plan and two branches merged that, each keeping its own: where they parted there is no text
+        to give, so the range has its new side alone."""
+        text = PLAN + "\nGamma line.\n\nDelta line.\n\nEpsilon line.\n\nZeta line.\n"
+        self.md.write_text(text, encoding="utf-8")
+        start = self.commit("a longer plan", "plan.md")
+        self.md.unlink()
+        gone = self.commit("delete the plan", "plan.md")
+        ends = []
+        for name, line in (("one", "Gamma line."), ("two", "Zeta line.")):
+            self.git("checkout", "--quiet", "-b", name, start)
+            self.git("merge", "--quiet", "--no-ff", "-s", "ours", "-m", "keep the plan of " + name, gone)
+            self.md.write_text(text.replace(line, line + " Again."), encoding="utf-8")
+            ends.append(self.commit(name, "plan.md"))
+        self.git("checkout", "--quiet", "-B", "both")
+        # Both added the file as their merge base sees it, so the lines are joined by hand.
+        self.git("merge", "--quiet", "--no-ff", "--no-commit", "-s", "ours", "one")
+        both = text.replace("Gamma line.", "Gamma line. Again.").replace("Zeta line.", "Zeta line. Again.")
+        self.md.write_text(both, encoding="utf-8")
+        self.commit("merge one", "plan.md")
+        self.git("checkout", "--quiet", "-B", "main")
+        rows = [row["id"] for row in self.call("GET", "/api/revisions?doc=nt")[1]["revisions"]]
+        self.assertTrue(set(ends).issubset(rows))
+        self.assertNotIn(gone, rows)
+        code, body = self.sides(ends[1], base=ends[0])
+        self.assertEqual((code, body.get("merge_base"), body.get("old")), (200, gone, None), body)
+        self.assertIn("Zeta line. Again.", body["new"]["lines"])
+
     def test_a_merge_the_list_leaves_out_has_its_first_parent_as_the_old_side(self):
         """A branch merged while main left the file alone: the list names only its commit, the merge still has two sides."""
         self.git("checkout", "--quiet", "-b", "topic")
