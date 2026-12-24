@@ -268,10 +268,12 @@ class PinReader:
         out: list[Parsed] = []
         bad = []
         for (i, _, intact), parsed in zip(numbered, values, strict=True):
-            if isinstance(parsed, Broken) or not intact:
+            if isinstance(parsed, Broken):
                 bad.append(i)
-            if not isinstance(parsed, Broken):
-                out.append(parsed)
+                continue
+            out.append(parsed)
+            if not intact:
+                bad.append(i)
         if bad:
             diagnostics.emit(
                 "damaged pin file:" + str(path),
