@@ -1,6 +1,6 @@
 // Selection and search share the PDF text runs, character measurements and column boundaries.
 // Keep the original spelling: a folded unit is only a way to look up its printed cluster.
-import { SEARCH_BREAK, searchPieceBox, type SearchPage } from './flow.ts';
+import { SEARCH_BREAK, searchHeight, searchPieceBox, type SearchPage } from './flow.ts';
 
 type Passage = { quote: string; pieces: number[][] };
 interface PassageLine {
@@ -15,6 +15,11 @@ interface PassageLine {
 type PassageRun = { line: PassageLine; first: number; last: number };
 // The widest first-line or list indent in em, as searchJoin's.
 const PARAGRAPH_INDENT = 2.5;
+// The widest line pitch that joins two lines, in em, on a page set closer than that; and the widest a page's own usual
+// pitch may be. Word's double spacing is 2.3em in Times and 2.9em in a Hangul font.
+const PITCH_JOIN = 2.25;
+const PITCH_MAX = 3;
+const widestPitches = new WeakMap<SearchPage, number>();
 const passagePages = new WeakMap<SearchPage, (PassageLine | null)[]>();
 
 // Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
@@ -189,7 +194,7 @@ function textSize(page: SearchPage, { index }: PassageLine) {
   const letters = new Map<number, number>();
   for (const part of page.lines[index].parts) {
     const item = page.items[part.i],
-      size = Math.hypot(item.transform[2], item.transform[3]);
+      size = searchHeight(item.transform);
     letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
   }
   return [...letters].reduce((most, next) => (next[1] > most[1] ? next : most))[0];
@@ -200,13 +205,33 @@ function sameSize(page: SearchPage, one: PassageLine, other: PassageLine) {
   return Math.abs(textSize(page, one) - textSize(page, other)) <= 0.1;
 }
 
+// The widest line pitch, in em, that still joins two lines of a page: a page whose usual pitch is wider, a double-spaced
+// one, joins at its own. The usual pitch is the median of its consecutive lines', the lower of two.
+function widestPitch(page: SearchPage) {
+  const cached = widestPitches.get(page);
+  if (cached) return cached;
+  const lines = passageLines(page);
+  const pitches = lines.flatMap((line, index) => {
+    const next = lines[index + 1];
+    if (!line || !next) return [];
+    const pitch = (next.centre - line.centre) / Math.max(line.fontSize, next.fontSize);
+    return pitch >= 0.65 && pitch <= PITCH_MAX ? [pitch] : [];
+  });
+  pitches.sort((one, other) => one - other);
+  const widest = Math.max(PITCH_JOIN, (pitches[(pitches.length - 1) >> 1] ?? 0) * 1.1);
+  widestPitches.set(page, widest);
+  return widest;
+}
+
 // PDF.js may emit each row's neighbouring cells before returning to the same column. Search deliberately breaks there.
 // For a directed drag require comparable type and a single line pitch.
-function onePitch(previous: PassageLine, next: PassageLine) {
+function onePitch(page: SearchPage, previous: PassageLine, next: PassageLine) {
   const pitch = next.centre - previous.centre,
     fontSize = Math.max(previous.fontSize, next.fontSize);
   return (
-    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 && pitch >= fontSize * 0.65 && pitch <= fontSize * 2.25
+    Math.min(previous.fontSize, next.fontSize) >= fontSize * 0.8 &&
+    pitch >= fontSize * 0.65 &&
+    pitch <= fontSize * widestPitch(page)
   );
 }
 
@@ -219,7 +244,7 @@ function alignedRows(page: SearchPage, previous: PassageLine, next: PassageLine)
   if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
     return true;
   return (
-    onePitch(previous, next) &&
+    onePitch(page, previous, next) &&
     [0, 0.5, 1].some(
       (alignment) =>
         (Math.abs(x + alignment * span - (left + alignment * width)) * page.w) / page.h <=
@@ -233,7 +258,9 @@ function alignedRows(page: SearchPage, previous: PassageLine, next: PassageLine)
 function indentedRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
   const following =
     previous.index + 1 === next.index || (previous.index + 2 === next.index && marginNumber(page, next.index - 1));
-  return following && onePitch(previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next);
+  return (
+    following && onePitch(page, previous, next) && sameMargin(page, previous, next) && sameSize(page, previous, next)
+  );
 }
 
 function neighbouringRows(page: SearchPage, previous: PassageLine, next: PassageLine) {

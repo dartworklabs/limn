@@ -37,8 +37,9 @@ import { pageSelection } from './state-seams.ts';
 // per item with text the item's index i and where its text starts in the unfolded piece (from), the last character of
 // its own text (end: a line-final hyphen is told from a dash by it), whether its line is in one piece, and where it
 // stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up being +, size: font
-// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one - or null for text that
-// is skewed, mirrored or of mixed directions. Blank pieces are left out. Pure.
+// size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one and an italic made by
+// slanting an upright font as its upright line (SLANT_MAX) - or null for text that is skewed further, mirrored or of
+// mixed directions. Blank pieces are left out. Pure.
 function searchLines(items: PdfTextItem[]): SearchLine[] {
   const rows: SearchRowItem[][] = [];
   let row: SearchRowItem[] = [];
@@ -46,25 +47,19 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
     const runScale = Math.hypot(matrix[0], matrix[1]),
-      upScale = Math.hypot(matrix[2], matrix[3]),
-      ok =
-        runScale > 0 &&
-        upScale > 0 &&
-        matrix[0] * matrix[3] - matrix[1] * matrix[2] > 0 &&
-        Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= 1e-3 * runScale * upScale;
-    // The line's direction and its up.
+      size = searchHeight(matrix),
+      ok = size > 0 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= SLANT_MAX * runScale * size;
+    // The line's direction; its up is a quarter turn from it.
     const runX = ok ? matrix[0] / runScale : 1,
-      runY = ok ? matrix[1] / runScale : 0,
-      upX = ok ? matrix[2] / upScale : 0,
-      upY = ok ? matrix[3] / upScale : 1;
+      runY = ok ? matrix[1] / runScale : 0;
     row.push({
       i: index,
       it: item,
       ok,
       x: matrix[4] * runX + matrix[5] * runY,
       w: Number(item.width) || 0,
-      y: matrix[4] * upX + matrix[5] * upY,
-      size: upScale,
+      y: matrix[5] * runX - matrix[4] * runY,
+      size,
       ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
     });
     if (item.hasEOL) {
@@ -143,6 +138,16 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
     lines.push(...mine);
   });
   return lines;
+}
+// How far along its line, in heights, the top of a slanted letter may stand from its foot. A font without an italic is
+// slanted by a fifth to a third (Word and LibreOffice do it to every Hangul font); text skewed by more than half is a
+// drawing.
+const SLANT_MAX = 0.5;
+/** The font size of a text item's matrix: its height square to its line, however far its letters are slanted. 0 for a
+ * matrix without a direction, negative for mirrored text. Pure. */
+function searchHeight(matrix: number[]) {
+  const runScale = Math.hypot(matrix[0], matrix[1]);
+  return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
 }
 // How a line meets the next one in a page's flow (searchFlow), as the mark put between them. A query crosses a line's
 // end only between two consecutive lines of one wrapped paragraph, as TeX breaks a paragraph into lines; a false hit -
@@ -436,7 +441,8 @@ function searchWidth(room: number, full: number, min: number) {
 // viewportHeight viewport whose transform is viewportTransform: along the item's direction by the measured share of its
 // width (measure(text, family) in any unit - the item's own width scales it, as PDF.js's text layer does), across it
 // from the font's ascent to its descent (style; 0.8 and -0.2 when the font gives none, or gives an ascent that is not
-// above its descent: LibreOffice may write 0 for both). A turned item gives the bounding box of its turned run. Pure.
+// above its descent: LibreOffice may write 0 for both). A turned item gives the bounding box of its turned run, a slanted
+// one the box its letters would have upright. Pure.
 function searchBox(
   item: PdfTextItem,
   style: Partial<PdfTextStyle>,
@@ -458,7 +464,9 @@ function searchBox(
     viewportTransform[1] * matrix[4] + viewportTransform[3] * matrix[5] + viewportTransform[5],
   ];
   const run = Math.hypot(transformed[0], transformed[1]) || 1,
-    up = Math.hypot(transformed[2], transformed[3]) || 1,
+    slant = (transformed[0] * transformed[2] + transformed[1] * transformed[3]) / (run * run),
+    upright = [transformed[2] - slant * transformed[0], transformed[3] - slant * transformed[1]],
+    up = Math.hypot(upright[0], upright[1]) || 1,
     itemWidth = item.width * Math.hypot(viewportTransform[0], viewportTransform[1]),
     all = measure(item.str, family) || 1;
   const flat = style.ascent !== undefined && style.descent !== undefined && style.ascent <= style.descent,
@@ -477,8 +485,8 @@ function searchBox(
     (itemWidth * measure(item.str.slice(0, end), family)) / all,
   ])
     for (const across of [ascent * up, descent * up]) {
-      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * transformed[2]) / up);
-      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * transformed[3]) / up);
+      cornersX.push(transformed[4] + (along * transformed[0]) / run + (across * upright[0]) / up);
+      cornersY.push(transformed[5] + (along * transformed[1]) / run + (across * upright[1]) / up);
     }
   const x0 = Math.min(...cornersX),
     y0 = Math.min(...cornersY);
@@ -525,7 +533,7 @@ interface SearchPieceBox {
   ang: number;
 }
 // One piece of a line (searchLines): its folded text, the map back to its own text, the items it holds, its last
-// character, whether its line is in one piece, and its geometry (null for text that is skewed or mirrored).
+// character, whether its line is in one piece, and its geometry (null for text skewed past a slant, or mirrored).
 interface SearchLine {
   t: string;
   at: number[];
@@ -1484,6 +1492,7 @@ export {
   readTextPage,
   searchPattern,
   searchFind,
+  searchHeight,
   searchPieceBox,
   searchLines,
   searchFlow,
