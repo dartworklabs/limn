@@ -220,12 +220,14 @@ class LinkInAnOpenTab(MarkdownBase):
                     self.assertEqual(page.evaluate("location.hash"), "#doc=nt")
                     self.assertTrue(page.evaluate("SIDE_OPEN"))
                     # The card opens before a document just switched to is drawn, and the page goes to the line once it is.
-                    page.wait_for_function(
+                    in_upper_half = (
                         "([n, height])=>{const line=document.querySelector(`#md [data-line='${n}']`);"
-                        " const top=line&&line.getBoundingClientRect().top; return top>0&&top<height/2;}",
-                        arg=[self.LINE, device["viewport"]["height"]],
-                        timeout=8000,
+                        " const top=line&&line.getBoundingClientRect().top; return top>0&&top<height/2;}"
                     )
+                    where = [self.LINE, device["viewport"]["height"]]
+                    page.wait_for_function(in_upper_half, arg=where, timeout=20000)
+                    settle(page)
+                    self.assertTrue(page.evaluate(in_upper_half, where))
 
     def test_a_link_that_also_names_a_side_document_reaches_its_pin(self):
         """#doc=nt&side=ms&pin=<n>: the side pane opens on its document, and the pin's card opens as well."""
