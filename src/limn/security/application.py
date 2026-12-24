@@ -87,14 +87,26 @@ class SecurityApplication:
     load_people: Callable[[], list[people.Row] | people.PeopleUnreadable]
 
     def current_tokens(self) -> list[dict[str, Any]]:
-        """Refresh token facts whenever the file signature changes."""
-        config = self.settings()
-        return self.resources().tokens_cache.get(config.tokens_file, lambda: access.load_tokens(config.state), [])
+        """The tokens accepted now: re-read when the file changes. A file that cannot be used holds none and warns
+        once per breakage."""
+        resources, path = self.resources(), self.settings().tokens_file
+
+        def load() -> list[access.Json] | access.TokensUnreadable:
+            """Read the file and let the process's warning see the result."""
+            read = access.read_tokens(path)
+            resources.tokens_warning.note(read.reason if type(read) is access.TokensUnreadable else None)
+            return read
+
+        tokens = resources.tokens_cache.get(path, load, [], lambda read: type(read) is not access.TokensUnreadable)
+        return [] if type(tokens) is access.TokensUnreadable else tokens
 
     def people_roles(self) -> access.PeopleRoles:
         """Refresh role facts fail-closed after people-file edits or repairs."""
         return self.resources().roles_cache.get(
-            self.settings().people_file, lambda: access.people_roles_of(self.load_people()), {}
+            self.settings().people_file,
+            lambda: access.people_roles_of(self.load_people()),
+            {},
+            lambda roles: type(roles) is not people.PeopleUnreadable,
         )
 
     def access_file(self) -> AccessFile:
@@ -105,10 +117,11 @@ class SecurityApplication:
         def load() -> AccessFile:
             """Read the file and let the process's warning see the result."""
             read = read_access(path)
-            resources.access_warning.note(read)
+            resources.access_warning.note(read.reason)
             return read
 
-        return resources.access_cache.get(path, load, AccessFile("not-managed", None, None, None))
+        nothing = AccessFile("not-managed", None, None, None)
+        return resources.access_cache.get(path, load, nothing, lambda read: read.managed != "unusable")
 
     def managed_access(self) -> ManagedAccess:
         """Whether access.json hands admission to people.json now."""

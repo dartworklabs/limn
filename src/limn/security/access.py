@@ -12,7 +12,7 @@ would pass (docs/handbook/code-style-roadmap.md §R10). Status, reason code and 
 Nothing here reads the run settings or imports server.py. The composition root (server.py) passes:
 - AccessSettings: the run options identify/admit read, built from its C per call;
 - AccessLookups: the file-backed facts read at request time (tokens.json entries, people.json roles) and the one-time
-  loopback-agent warning. server.py owns the process's FileCache for each file and the WarnOnce. An unusable
+  loopback-agent warning. server.py owns the process's FileCache for each file and the warnings. An unusable
   people.json reaches here as PeopleUnreadable and grants nothing (person_role, is_member), as an unusable tokens.json
   accepts no token.
 The administration slice owns token and member state changes. This module interprets request-time tokens and roles;
@@ -36,7 +36,7 @@ from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import Message
 from pathlib import Path
-from typing import Any, Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, get_args
+from typing import Any, Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, final, get_args
 from urllib.parse import urlparse
 
 from limn.security.guidance import UNAUTHENTICATED, loopback_refused_text
@@ -155,22 +155,26 @@ class FileCache(Generic[T]):
 
     The key is the path together with that stat, so one cache follows a state folder that changes (tests, a
     restart). A missing file gives `empty` without calling load. A file that cannot be stat'ed still calls load, and
-    load decides what an unreadable file means. The owner (server.py) keeps one per file for the process. get() is
-    thread-safe, and a caller must not mutate the value it returns."""
+    load decides what an unreadable file means. A value that is not usable is not kept: the read behind it may have
+    failed for a reason that leaves no trace on the file (no file descriptor left), so the next get() loads again.
+    The owner (server.py) keeps one per file for the process. get() is thread-safe, and a caller must not mutate the
+    value it returns."""
 
     def __init__(self) -> None:
         """An empty cache: the first get() loads."""
         self._lock = threading.Lock()
         self._entry: tuple[tuple[str, object], T] | None = None
 
-    def get(self, path: Path, load: Callable[[], T], empty: T) -> T:
+    def get(self, path: Path, load: Callable[[], T], empty: T, usable: Callable[[T], bool] = lambda value: True) -> T:
         """The value for path: the cached one while path's stat key is unchanged, else load() (or empty when path
-        does not exist), which is then cached under the new key."""
+        does not exist), which is then cached under the new key if it is usable."""
         key = (str(path), _stat_key(path))
         with self._lock:
-            if self._entry is None or self._entry[0] != key:
-                self._entry = (key, load() if key[1] is not None else empty)
-            return self._entry[1]
+            if self._entry is not None and self._entry[0] == key:
+                return self._entry[1]
+            value = load() if key[1] is not None else empty
+            self._entry = (key, value) if usable(value) else None
+            return value
 
 
 def _stat_key(p: Path) -> object:
@@ -185,6 +189,27 @@ def _stat_key(p: Path) -> object:
     except OSError:
         return "unreadable"
     return (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_ctime_ns)
+
+
+@final
+class BreakageWarning:
+    """The stderr warning about one access file that cannot be used, printed once per breakage: the first read that
+    finds the file unusable warns, later ones stay quiet, and a good read re-arms it so a new breakage warns again.
+    The running server owns one per file for the process (RuntimeResources), like people_store.UnreadableWarning.
+    Thread-safe."""
+
+    def __init__(self, consequence: str) -> None:
+        """What holds until the file can be used again. The file is not known to be broken yet."""
+        self._consequence = consequence
+        self._lock = threading.Lock()
+        self._broken = False
+
+    def note(self, reason: str | None) -> None:
+        """Record what a read gave: None for a usable file, else why it is not, naming the file."""
+        with self._lock:
+            known, self._broken = self._broken, reason is not None
+        if reason is not None and not known:
+            print("warning: %s - %s" % (reason, self._consequence), file=sys.stderr)
 
 
 class WarnOnce:
@@ -939,25 +964,44 @@ def _valid_tokens(d: object) -> list[Json]:
     ]
 
 
-def load_tokens(state: Path, strict: bool = False) -> list[Json]:
-    """The token entries of <state>/tokens.json ([] if absent). An unreadable file - it cannot be read, is not UTF-8
-    JSON, or is nested past the parser's depth - warns on stderr and accepts no token.
-    strict=True (the CLI, before rewriting the file) raises ValueError on an unreadable or malformed file instead."""
-    p = Path(state) / "tokens.json"
+@final
+@dataclass(frozen=True)
+class TokensUnreadable:
+    """tokens.json exists but cannot be used: it cannot be read, is not UTF-8 JSON, or is not a Limn token file
+    ({"tokens": [...]}). `reason` names the file and why. No token is accepted from it, and nothing rewrites it."""
+
+    reason: str
+
+
+NO_TOKENS_ACCEPTED = "no agent token is accepted until it is fixed"  # what a TokensUnreadable means, for a warning
+
+
+def read_tokens(path: Path) -> list[Json] | TokensUnreadable:
+    """The token entries of the tokens.json at path ([] if absent), or TokensUnreadable."""
     try:
-        d = json.loads(p.read_text(encoding="utf-8"))
+        d = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.security.access_store and people_store read their files the same way).
     except (OSError, ValueError, RecursionError) as e:
-        if strict:
-            raise ValueError("cannot read %s: %s" % (p, e)) from e
-        print("warning: cannot read %s (%s) - no agent token is accepted until it is fixed" % (p, e), file=sys.stderr)
-        return []
-    if strict and not (isinstance(d, dict) and isinstance(d.get("tokens"), list)):
-        raise ValueError("%s is not a Limn token file" % p)
+        return TokensUnreadable("cannot read %s: %s" % (path, e))
+    holds_token_list = isinstance(d, dict) and isinstance(d.get("tokens"), list)
+    if not holds_token_list:
+        return TokensUnreadable("%s is not a Limn token file" % path)
     return _valid_tokens(d)
+
+
+def load_tokens(state: Path, strict: bool = False) -> list[Json]:
+    """The token entries of <state>/tokens.json (read_tokens), for a command. An unusable file warns on stderr and has
+    no entries. strict=True (before rewriting the file) raises ValueError on one instead."""
+    read = read_tokens(Path(state) / "tokens.json")
+    if type(read) is TokensUnreadable:
+        if strict:
+            raise ValueError(read.reason)
+        print("warning: %s - %s" % (read.reason, NO_TOKENS_ACCEPTED), file=sys.stderr)
+        return []
+    return read
 
 
 def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
