@@ -356,8 +356,8 @@ class OneFolderUnderTwoNames(unittest.TestCase):
             self.assertIsNone(tree_bounds(self.root, self.state))
 
     def test_a_folder_nobody_may_look_into_is_the_manuscripts_when_the_state_folder_is_elsewhere(self):
-        """No path below such a folder opens a file, of the state folder or of another: the tree says what it said of
-        it, a path of its own with no file there. With the state folder in the tree the path is refused."""
+        """No path below such a folder opens a file, of the state folder or of another: it is a path of the tree, so a pin
+        in it keeps its place. With the state folder in the tree the path is refused."""
         elsewhere = self.root.with_name("state")
         elsewhere.mkdir()
         closed = self.root / "closed"
@@ -367,9 +367,9 @@ class OneFolderUnderTwoNames(unittest.TestCase):
         self.addCleanup(closed.chmod, 0o755)
         if os.access(closed, os.X_OK):
             self.skipTest("the account looks into every folder")
-        self.assertIsInstance(file_in_tree(str(named), self.root, elsewhere), NotAFile)
+        self.assertEqual(tree_part(named, self.root, elsewhere), Path("closed/a.tex"))
         self.assertFalse(in_state_folder(self.root, elsewhere)(named))
-        self.assertIsInstance(file_in_tree(str(named), self.root, self.state), OutsideTree)
+        self.assertIsNone(tree_part(named, self.root, self.state))
 
     def test_a_dot_name_behind_a_character_some_disks_leave_out_is_a_dot_name(self):
         """HFS+ opens .git for a name that starts with a zero-width character or a byte order mark, too."""
