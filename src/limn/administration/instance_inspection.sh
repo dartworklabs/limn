@@ -3,6 +3,7 @@
 
 cmd_list() {
     local n state code
+    (($# == 0)) || die "unknown argument: $1"
     printf '%-14s %-16s %-6s %-6s %-9s %-5s %-4s %s\n' NAME LABEL LOCAL TAILNET STATUS PINS DOCS MANUSCRIPT
     for n in $(instances); do
         load "$n" || continue
@@ -18,6 +19,7 @@ cmd_list() {
 
 cmd_status() {
     local names n
+    (($# <= 1)) || die "unknown argument: $2"
     if [[ -n "${1:-}" ]]; then
         need_name "$1"
         names=$1
@@ -51,7 +53,7 @@ cmd_status() {
             unusable) say "  token file   $f (not usable, see the warning)" ;;
             *) say "  token file   none — agents here use a token file once the owner runs: limn token create $n --save" ;;
         esac
-        say "  tailnet      $(url_of "$C_TS_PORT")  (serve: $(ts_proxy_of "$C_TS_PORT" | grep . || echo none))"
+        say "  tailnet      $(url_of "$C_TS_PORT")  (serve: $(serve_state "$C_TS_PORT"))"
         if [[ -n "$C_DOCS" ]]; then
             say "  manuscript   $C_MANUSCRIPT"
             say "  docs         $(doc_count "$C_DOCS"): $(doc_keys "$C_DOCS")"
@@ -71,6 +73,7 @@ cmd_status() {
 
 cmd_url() {
     local n
+    (($# <= 1)) || die "unknown argument: $2"
     if [[ -n "${1:-}" ]]; then
         need_name "$1"
         load "$1" || die "no config found: $1"
@@ -87,6 +90,7 @@ cmd_url() {
 cmd_snippet() {
     local n=${1:-}
     need_name "$n"
+    (($# == 1)) || die "unknown argument: $2"
     load "$n" || die "no config found: $n"
     local url origin tokfile
     # The address agents are given is the one the claim entry names (claims_py address: the tailnet URL of an instance

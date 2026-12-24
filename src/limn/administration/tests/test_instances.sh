@@ -44,6 +44,15 @@ if [[ -z "$PY" ]]; then
     printf '  · no Python >= 3.10 found (set LIMN_TEST_PYTHON, or uv sync) — skipping (runs fine in CI)\n'
     exit 0
 fi
+# ends_in <seconds> <command...> — the command's exit status, or 124 (and it is killed) when it has not ended by then. macOS
+# has no timeout command.
+ends_in() {
+    "$PY" -c 'import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)' "$@"
+}
 # mode_of <file> — octal permission bits on GNU (Linux) and BSD (macOS) stat alike.
 mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
 
@@ -52,7 +61,9 @@ mkdir -p "$T/bin"
 # systemctl: logs each call. is-active reports inactive unless the unit is in STUB_ACTIVE (or is "failed" because it was
 # in STUB_DIES_ON_RESTART when restarted); restart fails for the units in STUB_RESTART_FAIL. The unit is the last argument.
 # With STUB_TAKEN_AT_START set, start finds the sockets of that file on the machine: another server got there first. With
-# STUB_DISABLE_FAILS set, disable fails, as it does also when no unit file is installed.
+# STUB_DISABLE_FAILS set, disable fails, as it does also when no unit file is installed. With STUB_STOPS set, a unit that is told
+# to stop is inactive from then on. STUB_STATE_NAME is the state of the units in STUB_ACTIVE when it is not active, and
+# STUB_ENABLED names the units that start at login.
 mkdir -p "$T/stub-state"
 cat > "$T/bin/systemctl" << 'STUB'
 #!/usr/bin/env bash
@@ -61,10 +72,17 @@ for u; do :; done
 case " $* " in
     *" is-active "*)
         [[ -e "$STUB_STATE/dead.$u" ]] && { echo failed; exit 3; }
-        for x in $STUB_ACTIVE; do [[ "$x" == "$u" ]] && { echo active; exit 0; }; done
+        [[ -e "$STUB_STATE/stopped.$u" ]] && { echo inactive; exit 3; }
+        for x in $STUB_ACTIVE; do [[ "$x" == "$u" ]] && { echo "${STUB_STATE_NAME:-active}"; exit 0; }; done
         echo inactive
         exit 3
         ;;
+    *" is-enabled "*)
+        for x in ${STUB_ENABLED:-}; do [[ "$x" == "$u" ]] && { echo enabled; exit 0; }; done
+        echo disabled
+        exit 1
+        ;;
+    *" stop "*) [[ -z "${STUB_STOPS:-}" ]] || : > "$STUB_STATE/stopped.$u" ;;
     *" restart "*)
         for x in $STUB_RESTART_FAIL; do [[ "$x" == "$u" ]] && exit 1; done
         for x in $STUB_DIES_ON_RESTART; do [[ "$x" == "$u" ]] && : > "$STUB_STATE/dead.$u"; done
@@ -218,12 +236,36 @@ echo "── 1. name validation ──"
 for bad in Bad serve -x 'a/b' 'a b' ''; do
     chk "rejects: '$bad'" "! '$PV' add '$bad' --manuscript '$ms' --no-start >/dev/null 2>&1"
 done
+# In this locale [a-z] takes accented letters too, where the machine has it.
+for args in "café --main main.tex" "ok1 --doc thèse=Text:main.tex"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    chk "rejects a letter outside a-z in any locale: add $args" \
+        "! LC_ALL=en_US.UTF-8 '$PV' add $args --manuscript '$ms' --no-start >/dev/null 2>&1 && [[ -z \$(ls '$T/src' 2>/dev/null) ]]"
+done
 chk "rejects a manuscript dir that doesn't exist" "! '$PV' add ok1 --manuscript '$T/none' --no-start >/dev/null 2>&1"
 chk "rejects a main .tex that doesn't exist" "! '$PV' add ok1 --manuscript '$ms' --main nope.tex --no-start >/dev/null 2>&1"
 chk "rejects a label containing \$ (so the config file can't become code)" "! '$PV' add ok1 --manuscript '$ms' --label 'a\$(id)' --no-start >/dev/null 2>&1"
 chk "rejects an accent that isn't #rrggbb" "! '$PV' add ok1 --manuscript '$ms' --accent red --no-start >/dev/null 2>&1"
 chk "rejects a --ui-lang other than ko|en" "! '$PV' add ok1 --manuscript '$ms' --ui-lang fr --no-start >/dev/null 2>&1"
+for args in "--port abc" "--ts-port abc" "--port 80" "--ts-port 65536" "--port 048010" "--ts-port 18446744073709570000"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$("$PV" add ok1 --manuscript "$ms" $args --no-start 2>&1)
+    rc=$?
+    chk "rejects $args, says why, and nothing else" \
+        "[[ $rc -eq 1 && \"\$out\" == 'limn: ${args% *} must be a port number from 1024 to 65535: ${args#* }' ]]"
+done
 chk "a rejected add leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
+
+echo "── 1b. an option at the end of the command without its value ──"
+for args in "add ok1 --manuscript" "add ok1 --manuscript $ms --label" "add ok1 --manuscript $ms --port" \
+    "add ok1 --manuscript $ms --doc" "update --ref" "update --from" "doc suggest --manuscript" "doc add ok1 --doc"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$(ends_in 20 "$PV" $args 2>&1)
+    rc=$?
+    chk "limn ${args/"$ms"/<dir>} ends at once and names the option" \
+        "[[ $rc -eq 1 ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
+done
+chk "an option without its value leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
 
 echo "── 2. add: config, link, automatic port assignment ──"
 out=$("$PV" add paper-a --manuscript "$ms" --label "Paper A" --accent '#1f77b4' --git-pull --no-start 2>&1)
@@ -237,6 +279,12 @@ chk "picks the first free pair (18008↔18108), avoiding the ledger/serve/LISTEN
 chk "wraps values containing whitespace in quotes" "grep -qx 'LABEL=\"Paper A\"' '$env_a'"
 chk "wraps values containing # in quotes too" "grep -qx 'ACCENT=\"#1f77b4\"' '$env_a'"
 chk "--git-pull → GIT_PULL=1" "grep -qx 'GIT_PULL=1' '$env_a'"
+named=$(sed -nE '1s#.* (https://github.com/dartworklabs/limn/blob/main/)([^ ]+)$#\2#p' "$env_a")
+missing=""
+while IFS= read -r key; do
+    grep -q "^|[^|]*\`$key\`" "$ROOT/$named" 2> /dev/null || missing="$missing $key"
+done < <(sed -nE 's/^([A-Z_]+)=.*/\1/p' "$env_a")
+chk "the config's first line names a document that explains every key in it" "[[ -n '$named' && -z '$missing' ]]"
 chk "the default state dir is DATA_ROOT/<name>" "grep -qx 'STATE_DIR=$T/data/paper-a' '$env_a'"
 chk "without LIMN_LEDGER_GEN the shared ledger file is left untouched" "cmp -s '$LIMN_LEDGER' '$T/ledger.orig'"
 chk "prints the AGENTS.md snippet" "grep -qF 'https://box.tail0000.ts.net:18008/pins.md' <<< \"\$out\" && grep -q 'git remote get-url origin' <<< \"\$out\" && grep -q '⏳' <<< \"\$out\""
@@ -260,6 +308,18 @@ for pair in \
 done
 chk "the snippet tells agents to compare origins without their user info" "grep -qF 'user@\` or \`user:password@' <<< \"\$out\""
 git -C "$ms" remote remove origin
+# The label the server would show for the same repository: its name, cut to 40 characters (limn.runtime.startup.run_label).
+for name in proceedings-of-the-example-society-2025-paper "논문 가나다라마바사아자차카타파하 가나다라마바사아자차카타파하 가나다라마바사아"; do
+    git -C "$ms" remote add origin "https://example.com/lab/$name.git"
+    want=$("$PY" -c 'import sys; print(sys.argv[1][:39] + "…")' "$name")
+    for loc in C en_US.UTF-8; do
+        LC_ALL=$loc "$PV" add long-l --manuscript "$ms" --no-start > "$T/long.out" 2>&1
+        chk "a repository name over 40 characters makes a cut label ($loc): $name" \
+            "[[ \$(sed -nE 's/^LABEL=\"?([^\"]*)\"?$/\1/p' '$T/src/long-l.env') == '$want' ]]"
+        "$PV" remove long-l > /dev/null 2>&1
+    done
+    git -C "$ms" remote remove origin
+done
 rm -rf "${ms:?}/.git"
 
 out=$("$PV" add paper-b --manuscript "$ms" --no-start 2>&1)
@@ -270,6 +330,50 @@ chk "the same name cannot be added again" "! '$PV' add paper-a --manuscript '$ms
 chk "another instance's port is rejected even if given explicitly" "! '$PV' add paper-c --manuscript '$ms' --port 18108 --ts-port 18010 --no-start >/dev/null 2>&1"
 chk "a port already used by serve is rejected even if given explicitly" "! '$PV' add paper-c --manuscript '$ms' --port 18110 --ts-port 18006 --no-start >/dev/null 2>&1"
 chk "rejects when the state dir collides" "! '$PV' add paper-c --manuscript '$ms' --state-dir '$T/data/paper-a' --no-start >/dev/null 2>&1"
+
+mkdir -p "$T/st/deep"
+ln -s "$T/st" "$T/st-link"
+"$PV" add st-t --manuscript "$ms" --state-dir "$T/st" --port 19150 --ts-port 19050 --no-start > /dev/null 2>&1
+for dir in "$T/st" "$T/st/" "$T/st/deep/.." "$T/st-link" "$T/none/../st" "$T/none/../st-link" "$T/st/none/a/../../."; do
+    out=$("$PV" add st-u --manuscript "$ms" --state-dir "$dir" --port 19151 --ts-port 19051 --no-start 2>&1)
+    rc=$?
+    chk "another instance's state dir is refused, written as ${dir#"$T/"}" "[[ $rc -eq 1 ]] && grep -q \"state dir collides with 'st-t'\" <<< \"\$out\""
+    "$PV" remove st-u > /dev/null 2>&1
+done
+"$PV" remove st-t > /dev/null 2>&1
+# A link to a folder that no server has made yet.
+ln -s st-later "$T/st-ahead"
+"$PV" add st-t --manuscript "$ms" --state-dir "$T/st-later" --port 19150 --ts-port 19050 --no-start > /dev/null 2>&1
+out=$("$PV" add st-u --manuscript "$ms" --state-dir "$T/st-ahead" --port 19151 --ts-port 19051 --no-start 2>&1)
+rc=$?
+chk "...also while that folder is missing and the state dir is a link to it" \
+    "[[ $rc -eq 1 ]] && grep -q \"state dir collides with 'st-t'\" <<< \"\$out\""
+"$PV" remove st-u > /dev/null 2>&1
+"$PV" remove st-t > /dev/null 2>&1
+ln -s st-round "$T/st-round"
+out=$("$PV" add st-u --manuscript "$ms" --state-dir "$T/st-round" --port 19151 --ts-port 19051 --no-start 2>&1)
+rc=$?
+chk "a state dir that is a link to itself is refused" "[[ $rc -eq 1 && ! -e '$T/src/st-u.env' ]] && grep -q 'could not enter the state dir' <<< \"\$out\""
+"$PV" remove st-u > /dev/null 2>&1
+
+# This tailscale notes when it is asked for the entries while limn holds its lock.
+mkdir -p "$T/locked"
+cat > "$T/locked/tailscale" << STUB
+#!/usr/bin/env bash
+[[ "\$*" != "serve status --json" ]] || flock -n "$T/config/.lock" true || echo held >> "$T/lock-held"
+exec "$T/bin/tailscale" "\$@"
+STUB
+chmod +x "$T/locked/tailscale"
+if command -v flock > /dev/null 2>&1; then
+    PATH="$T/locked:$PATH" "$PV" add asks-t --manuscript "$ms" --no-start > /dev/null 2>&1
+    chk "add asks tailscale before it takes the lock that remove and doc wait for" "[[ -f '$T/src/asks-t.env' && ! -e '$T/lock-held' ]]"
+    "$PV" remove asks-t > /dev/null 2>&1
+fi
+out=$(STUB_TS_HANG=1 ends_in 25 "$PV" add asks-t --manuscript "$ms" --no-start 2>&1)
+rc=$?
+chk "add does not wait for a tailscaled that never answers, and says what it does not know then" \
+    "[[ $rc -eq 0 && -f '$T/src/asks-t.env' ]] && grep -q 'warning: tailscale does not answer' <<< \"\$out\""
+"$PV" remove asks-t > /dev/null 2>&1
 
 echo "── 3. run: arguments from the config ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-a 2> "$T/run.err")
@@ -283,12 +387,38 @@ argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-b 2> /dev/null)
 chk "GIT_PULL=0 means no --git-pull" "! grep -qx -- '--git-pull' <<< \"\$argv\""
 sed -i.bak '/^PORT=/d' "$T/src/paper-b.env" && rm -f "$T/src/paper-b.env.bak"
 chk "run fails without PORT (never auto-pick)" "! LIMN_PRINT_ARGV=1 '$PV' run paper-b >/dev/null 2>&1"
+# An empty array is an unset variable to bash before 4.4 (macOS has 3.2), and EXTRA_ARGS of only spaces splits into one.
+"$PV" add blank-x --manuscript "$ms" --main main.tex --extra "  " --no-start > "$T/blank.out" 2>&1
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run blank-x 2>> "$T/blank.out")
+rc=$?
+chk "run and snippet take EXTRA_ARGS of only spaces" \
+    "[[ $rc -eq 0 ]] && grep -qx 'EXTRA_ARGS=\"  \"' '$T/src/blank-x.env' && grep -qx -- --port <<< \"\$argv\" && ! grep -q unbound '$T/blank.out' && '$PV' snippet blank-x >/dev/null 2>&1"
+"$PV" remove blank-x > /dev/null 2>&1
+# A port an older limn took: the server reads it as a decimal number, and so does every command.
+cp "$T/src/paper-b.env" "$T/paper-b.env"
+sed -e 's/^TS_PORT=.*/TS_PORT=021900/' "$T/paper-b.env" > "$T/src/paper-b.env"
+printf 'PORT=022000\n' >> "$T/src/paper-b.env"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-b 2> "$T/run.err")
+rc=$?
+chk "run takes a port written with a leading zero as the server reads it" "[[ $rc -eq 0 ]] && grep -A1 -x -- --port <<< \"\$argv\" | has -x 22000"
+chk "...and so do the tailnet address and the port reservation" \
+    "'$PV' url paper-b | has -F ':21900/' && ! '$PV' add paper-z --manuscript '$ms' --port 22000 --no-start >/dev/null 2>&1"
+cp "$T/paper-b.env" "$T/src/paper-b.env"
 printf 'PORT=18109\n' >> "$T/src/paper-b.env"
 
 echo "── 4. list·url ──"
 lst=$("$PV" list 2>&1)
 chk "list shows both instances and labels" "grep -qE '^paper-a +Paper A +18108 +18008' <<< \"\$lst\" && grep -qE '^paper-b +paper-b +18109 +18009' <<< \"\$lst\""
 chk "url prints the tailnet address" "[[ \$('$PV' url paper-a) == 'https://box.tail0000.ts.net:18008/' ]]"
+
+for args in "list paper-a" "ls --json" "status paper-a paper-b" "url paper-a paper-b" "snippet paper-a paper-b" \
+    "doc list paper-a paper-b" "version --json"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$("$PV" $args 2>&1)
+    rc=$?
+    chk "limn $args is refused, not answered as if the last word were not there" \
+        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
+done
 
 echo "── 5. remove ──"
 # fake paper-b's tailnet port as used by someone else → remove must not take it down.
@@ -313,6 +443,171 @@ json.dump(d,open(sys.argv[1],"w"))' "$STUB_SERVE"
 chk "takes down our own serve entry" "grep -q 'serve --https=18008 off' '$STUB_LOG' && ! grep -q '18108' '$STUB_SERVE'"
 chk "funnel was never called" "! grep -q funnel '$STUB_LOG'"
 
+# A link written by hand or by a dotfiles tool may name its source relative to the config folder, wherever limn is run.
+mkdir -p "$T/dots"
+"$PV" add rel-t --manuscript "$ms" --port 19141 --ts-port 19041 --no-start > /dev/null 2>&1
+mv "$T/src/rel-t.env" "$T/dots/rel-t.env"
+ln -sfn ../dots/rel-t.env "$T/config/rel-t.env"
+mkdir -p "$T/elsewhere/dots" "$T/elsewhere/cwd"
+echo keep > "$T/elsewhere/dots/rel-t.env"
+(cd "$T/elsewhere/cwd" && "$PV" remove rel-t > "$T/rel.out" 2>&1)
+chk "remove deletes the source a relative config link names, not a file of that name near the current folder" \
+    "[[ ! -e '$T/dots/rel-t.env' && ! -L '$T/config/rel-t.env' && \$(cat '$T/elsewhere/dots/rel-t.env') == keep ]]"
+
+echo "── 5b. stop and remove when systemd does not stop the unit ──"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+out=$("$PV" stop no-such 2>&1)
+rc=$?
+chk "stop of a name that has no config and no running unit says so" "[[ $rc -eq 1 ]] && grep -q 'no config found: no-such' <<< \"\$out\""
+out=$(STUB_ACTIVE=limn@no-such.service "$PV" stop no-such 2>&1)
+rc=$?
+chk "...but a unit that still runs without a config can be stopped" "[[ $rc -eq 0 ]] && grep -q 'limn@no-such.service stopped' <<< \"\$out\""
+for state in activating deactivating reloading; do
+    out=$(STUB_ACTIVE=limn@no-such.service STUB_STATE_NAME=$state "$PV" stop no-such 2>&1)
+    rc=$?
+    chk "...as can one that is $state" "[[ $rc -eq 0 ]] && grep -q 'limn@no-such.service stopped' <<< \"\$out\""
+done
+: > "$STUB_LOG"
+out=$(STUB_ENABLED=limn@no-such.service "$PV" stop no-such 2>&1)
+rc=$?
+chk "...and one that does not run but starts at login" "[[ $rc -eq 0 ]] && grep -q 'disable --now limn@no-such.service' '$STUB_LOG'"
+out=$(STUB_DISABLE_FAILS=1 "$PV" stop off-t 2>&1)
+rc=$?
+chk "stop succeeds when disable fails and nothing runs (no unit file is installed yet)" "[[ $rc -eq 0 ]] && grep -q 'stopped and disabled' <<< \"\$out\""
+out=$(STUB_DISABLE_FAILS=1 STUB_ACTIVE=limn@off-t.service "$PV" stop off-t 2>&1)
+rc=$?
+chk "stop fails when the unit goes on running" "[[ $rc -eq 1 ]] && grep -q 'limn@off-t.service is still active' <<< \"\$out\" && ! grep -q 'stopped and disabled' <<< \"\$out\""
+out=$(STUB_DISABLE_FAILS=1 STUB_ACTIVE=limn@off-t.service "$PV" remove off-t 2>&1)
+rc=$?
+chk "remove of an instance that goes on running fails and keeps its config and ports" \
+    "[[ $rc -eq 1 && -f '$T/src/off-t.env' && -L '$T/config/off-t.env' ]] && grep -q 'limn@off-t.service is still active' <<< \"\$out\" && ! grep -q 'freed the port' <<< \"\$out\""
+# Its unit file was deleted by hand, or the unit folder cannot be written: disable fails, and with it goes its --now.
+out=$(STUB_DISABLE_FAILS=1 STUB_STOPS=1 STUB_ACTIVE=limn@off-t.service "$PV" stop off-t 2>&1)
+rc=$?
+chk "a unit that disable leaves running is told to stop" "[[ $rc -eq 0 ]] && grep -q 'limn@off-t.service stopped' <<< \"\$out\""
+rm -f "$T"/stub-state/stopped.*
+out=$(STUB_DISABLE_FAILS=1 STUB_STOPS=1 STUB_ACTIVE=limn@off-t.service STUB_ENABLED=limn@off-t.service "$PV" stop off-t 2>&1)
+rc=$?
+chk "...and stop fails, and says so, when it is stopped but starts again at the next login" \
+    "[[ $rc -eq 1 ]] && grep -q 'limn@off-t.service is stopped, but .* starts again' <<< \"\$out\" && ! grep -q 'stopped and disabled' <<< \"\$out\""
+rm -f "$T"/stub-state/stopped.*
+out=$(STUB_DISABLE_FAILS=1 STUB_STOPS=1 STUB_ACTIVE=limn@off-t.service STUB_ENABLED=limn@off-t.service "$PV" remove off-t 2>&1)
+rc=$?
+chk "...which does not keep remove from deleting it: without its config the unit does not start" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: limn@off-t.service is stopped, but' <<< \"\$out\""
+rm -f "$T"/stub-state/stopped.*
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+for args in "remove off-t --dry-run" "remove off-t other" "stop off-t other"; do
+    : > "$STUB_LOG"
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$("$PV" $args 2>&1)
+    rc=$?
+    chk "limn $args is refused before anything is stopped or removed" \
+        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
+done
+# The folder of the config cannot be written: the file that reserves the ports is still there.
+chmod u-w "$T/src"
+out=$("$PV" remove off-t 2>&1)
+rc=$?
+chmod u+w "$T/src"
+chk "remove fails and names the config that it cannot delete, instead of saying that its ports are free" \
+    "[[ $rc -eq 1 && -f '$T/src/off-t.env' ]] && grep -qF 'could not delete $T/src/off-t.env' <<< \"\$out\" && ! grep -q 'freed the port' <<< \"\$out\""
+chk "...and finishes when it is run again after that" \
+    "'$PV' remove off-t > /dev/null 2>&1 && [[ ! -e '$T/src/off-t.env' && ! -L '$T/config/off-t.env' ]]"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+# The instance is gone once limn reads no config of it, also when a file of it is left behind.
+"$PV" remove off-t > /dev/null 2>&1
+mkdir -p "$T/repo"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+mv "$T/src/off-t.env" "$T/repo/off-t.env"
+ln -sfn "$T/repo/off-t.env" "$T/config/off-t.env"
+chmod u-w "$T/repo"
+out=$("$PV" remove off-t 2>&1)
+rc=$?
+chmod u+w "$T/repo"
+chk "remove succeeds when only the file that the config was a link to stays, and names it" \
+    "[[ $rc -eq 0 && ! -L '$T/config/off-t.env' && -f '$T/repo/off-t.env' ]] && grep -qF 'warning: could not delete $T/repo/off-t.env' <<< \"\$out\" && grep -q 'freed the port' <<< \"\$out\" && ! grep -q 'still there' <<< \"\$out\""
+for lock in kept missing; do
+    "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+    [[ $lock == kept ]] || rm -f "$T/config/.lock"
+    chmod u-w "$T/config"
+    out=$("$PV" remove off-t 2>&1)
+    rc=$?
+    chmod u+w "$T/config"
+    chk "...and when only its link stays, in a config folder that cannot be written (lock file $lock)" \
+        "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' && -L '$T/config/off-t.env' ]] && grep -qF 'warning: could not delete $T/config/off-t.env' <<< \"\$out\" && grep -q 'freed the port' <<< \"\$out\""
+    rm -f "$T/config/off-t.env"
+done
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+# systemctl without an answer, as over an SSH login that has no user manager.
+mkdir -p "$T/nobus"
+printf '#!/bin/sh\necho "Failed to connect to bus" >&2\nexit 1\n' > "$T/nobus/systemctl"
+chmod +x "$T/nobus/systemctl"
+out=$(PATH="$T/nobus:$PATH" "$PV" stop off-t 2>&1)
+rc=$?
+chk "stop fails when systemd does not answer" "[[ $rc -eq 1 ]] && grep -q 'does not say whether limn@off-t.service stopped' <<< \"\$out\""
+out=$(PATH="$T/nobus:$PATH" "$PV" remove off-t 2>&1)
+rc=$?
+chk "remove goes on then, with a warning in place of 'stopped'" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*does not say whether limn@off-t.service stopped' <<< \"\$out\" && ! grep -q 'stopped and disabled' <<< \"\$out\""
+
+# tailscaled is not running: its entries come back with it, so nothing may be said about them.
+mkdir -p "$T/notailscaled"
+printf '#!/bin/sh\necho "failed to connect to local tailscaled" >&2\nexit 1\n' > "$T/notailscaled/tailscale"
+chmod +x "$T/notailscaled/tailscale"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+chk "status says that no tailnet entry leads to the instance" "'$PV' status off-t | has -F '(serve: none)'"
+chk "...but not when tailscale does not answer, or not in time" \
+    "PATH='$T/notailscaled:$PATH' '$PV' status off-t 2>/dev/null | has -F '(serve: unknown, tailscale does not answer)' && STUB_TS_HANG=1 ends_in 25 '$PV' status off-t 2>/dev/null | has -F '(serve: unknown'"
+out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
+rc=$?
+chk "remove warns that the tailnet entry may still be there when tailscale does not answer" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*tailscale serve --https=19040 off' <<< \"\$out\" && ! grep -q 'not set' <<< \"\$out\""
+chk "...and that only the tailscale operator can take it down" "grep -q 'only the tailscale operator' <<< \"\$out\" && ! grep -q sudo <<< \"\$out\""
+chk "...and says nothing of a token file when there is none" "! grep -q token <<< \"\$out\""
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+out=$(STUB_TS_HANG=1 ends_in 25 "$PV" remove off-t 2>&1)
+rc=$?
+chk "...and does not wait for a tailscaled that never answers" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*tailscale serve --https=19040 off' <<< \"\$out\""
+# tailscaled stops answering while remove asks it: STUB_TS_HANGS_AT names the call from which on it does.
+mkdir -p "$T/stalls"
+cat > "$T/stalls/tailscale" << STUB
+#!/usr/bin/env bash
+[[ "\$*" != \$STUB_TS_HANGS_AT ]] || : > "$T/stalled"
+[[ ! -e "$T/stalled" ]] || exec sleep 60
+exec "$T/bin/tailscale" "\$@"
+STUB
+# timeout: the time limits of limn, cut to two seconds.
+printf '#!/bin/sh\nshift\nexec %s 2 "$@"\n' "$(command -v timeout || command -v gtimeout || echo false)" > "$T/stalls/timeout"
+chmod +x "$T/stalls/tailscale" "$T/stalls/timeout"
+if command -v timeout > /dev/null 2>&1 || command -v gtimeout > /dev/null 2>&1; then
+    "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+    tailscale serve --bg --https=19040 http://127.0.0.1:19140 > /dev/null
+    out=$(PATH="$T/stalls:$PATH" STUB_TS_HANGS_AT='serve --https=19040 off' ends_in 25 "$PV" remove off-t 2>&1)
+    rc=$?
+    rm -f "$T/stalled"
+    chk "...nor for one that stops answering when it is to take the entry down, which it does not call unset then" \
+        "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: failed to unserve(:19040)' <<< \"\$out\" && ! grep -q '19040 unset' <<< \"\$out\""
+    tailscale serve --https=19040 off
+fi
+printf '#!/bin/sh\n' > "$T/helper"
+chmod +x "$T/helper"
+printf 'limn_x\n' > "$T/config/off-t.token"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+out=$(PATH="$T/notailscaled:$PATH" LIMN_TAILNET_HELPER="$T/helper" "$PV" remove off-t 2>&1)
+chk "...or, where limn-tailnet is installed, how another account does" "grep -qF 'sudo $T/helper off 19040 19140' <<< \"\$out\""
+chk "remove names the token file it leaves behind" \
+    "[[ -f '$T/config/off-t.token' ]] && grep -qF 'token file was not deleted: $T/config/off-t.token' <<< \"\$out\""
+rm "$T/config/off-t.token"
+for auth in local trusted-proxy; do
+    "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --auth $auth --no-serve --no-start > /dev/null 2>&1
+    out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
+    rc=$?
+    chk "...and says nothing of it for AUTH=$auth, which limn never publishes" \
+        "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && ! grep -q tailscale <<< \"\$out\""
+done
+
 echo "── 6. update: reinstall through uv tool, restart running instances ──"
 : > "$STUB_LOG"
 out=$("$PV" update --ref v9.9.9 --dry-run 2>&1)
@@ -321,6 +616,26 @@ chk "update --dry-run shows the rollback command" "grep -qE 'limn update --ref v
 out=$(env -u LIMN_REPO "$PV" update --ref v9.9.9 --dry-run 2>&1)
 chk "update defaults to the public https source" "grep -qF 'uv tool install --force git+https://github.com/dartworklabs/limn@v9.9.9' <<< \"\$out\""
 chk "update --dry-run installs nothing" "! grep -q '^uv ' '$STUB_LOG'"
+git init -q "$T/tags"
+git -C "$T/tags" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+newest() { LIMN_REPO="git+file://$T/tags" "$PV" update --dry-run 2>&1 | sed -n 's/^(dry-run) install: .*@//p'; }
+for pair in "v9.9.9 v9.9.9" "v9.10.0-rc2 v9.10.0-rc2" "v9.10.0-rc10 v9.10.0-rc10" "v9.10.0 v9.10.0" "v9.9.10 v9.10.0" \
+    "v9.11.0rc1 v9.11.0rc1" "v9.11.0 v9.11.0"; do
+    git -C "$T/tags" tag "${pair% *}"
+    chk "update takes the highest tag, a release before its candidates: ${pair#* } once ${pair% *} is there" "[[ \$(newest) == '${pair#* }' ]]"
+done
+# An install under another Python version puts the package, and with it the unit template, in another folder.
+mkdir -p "$T/oldpkg" "$T/uvmove"
+cp "$ROOT/src/limn/administration/systemd/limn@.service" "$T/oldpkg/limn@.service"
+printf '#!/bin/sh\nrm -r "%s"\n' "$T/oldpkg" > "$T/uvmove/uv"
+chmod +x "$T/uvmove/uv"
+mkdir -p "$LIMN_USER_UNIT_DIR"
+printf '# limn:generated by an older version\n' > "$LIMN_USER_UNIT_DIR/limn@.service"
+out=$(LIMN_UV="$T/uvmove/uv" LIMN_UNIT_TEMPLATE="$T/oldpkg/limn@.service" "$PV" update --ref v9.9.9 2>&1)
+rc=$?
+chk "update refreshes the unit when the package moved to another folder" \
+    "[[ $rc -eq 0 ]] && grep -q '^ExecStart=' '$LIMN_USER_UNIT_DIR/limn@.service'"
+rm -f "$LIMN_USER_UNIT_DIR/limn@.service"
 ver=$("$PV" version)
 out=$("$PV" update --ref "v${ver#limn }" 2>&1)
 chk "update to the installed tag is a no-op" "grep -q '$(printf '%s' "${ver#limn }")' <<< \"\$out\" && ! grep -q '^uv ' '$STUB_LOG'"
@@ -331,6 +646,30 @@ chk "update refuses --ref with --from" "! '$PV' update --ref v1 --from x >/dev/n
 STUB_UV_RC=1 "$PV" update --ref v9.9.8 --no-restart > /dev/null 2> "$T/upd.err"
 chk "a failed install stops with an error" "[[ \$? -ne 0 ]] || grep -q . '$T/upd.err'"
 chk "update never touches state dirs" "[[ \$(cat '$T/data/paper-a/pins.jsonl' 2>/dev/null || echo keep) == keep ]]"
+
+rm -f "$LIMN_USER_UNIT_DIR/limn@.service"
+# systemd does not read the unit again: a restart would go on with the old one, and the next update writes no unit.
+mkdir -p "$T/noreload"
+printf '#!/bin/sh\ncase " $* " in *" daemon-reload "*) echo "Failed to reload daemon: Connection timed out" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$T/bin/systemctl" > "$T/noreload/systemctl"
+chmod +x "$T/noreload/systemctl"
+out=$(PATH="$T/noreload:$PATH" "$PV" update --ref v9.9.9 --no-restart 2>&1)
+chk "update says what to run when systemd does not take in the new unit" \
+    "grep -q 'warning: .*systemctl --user daemon-reload' <<< \"\$out\""
+# A git or uv that fetches with a password may start a daemon that keeps it for minutes (git credential-cache).
+mkdir -p "$T/keeps"
+for tool in git uv; do
+    printf '#!/usr/bin/env bash\nsleep 60 > /dev/null 2>&1 < /dev/null &\necho $! >> "%s"\necho "x refs/tags/v9.9.9"\n' "$T/keepers" > "$T/keeps/$tool"
+done
+chmod +x "$T/keeps/git" "$T/keeps/uv"
+for args in "" "--ref v9.9.8"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$(PATH="$T/keeps:$PATH" LIMN_UV="$T/keeps/uv" "$PV" update $args --no-restart 2>&1)
+    rc=$?
+    chk "update $args goes on while a daemon of the last one's git or uv still runs" \
+        "[[ $rc -eq 0 ]] && grep -q 'installing:' <<< \"\$out\" && ! grep -q 'another Limn update' <<< \"\$out\""
+done
+while IFS= read -r pid; do kill "$pid"; done < "$T/keepers"
 
 echo "── 6b. update: the exit status says whether the instances came back ──"
 # Three instances that were running before the update. run_upd runs `update --ref v9.9.9` with KEY=value stub settings and the
@@ -411,6 +750,17 @@ chk "update --help prints the shortcut, the restart rule and the exit codes, and
 for u in a b c; do "$PV" remove "upd-$u" > /dev/null 2>&1; done
 chk "the update tests' instances are gone again" "[[ -z \$(ls '$T'/src/upd-*.env 2>/dev/null) ]]"
 
+echo "── 6c. the wait for a server is as long as LIMN_WAIT says ──"
+# A server that takes the connection and does not answer: each try then lasts as long as curl waits.
+mkdir -p "$T/slowcurl"
+printf '#!/bin/sh\necho try >> "%s"\nsleep 3\nprintf 000\nexit 28\n' "$T/tries" > "$T/slowcurl/curl"
+chmod +x "$T/slowcurl/curl"
+"$PV" add slow-t --manuscript "$ms" --port 19142 --ts-port 19042 --no-start > /dev/null 2>&1
+out=$(PATH="$T/slowcurl:$PATH" LIMN_WAIT=3 "$PV" start slow-t --no-serve 2>&1)
+chk "a wait of 3 seconds ends after one try of 3 seconds, not after three" \
+    "[[ \$(grep -c try '$T/tries') -eq 1 ]] && grep -q 'not 200 yet' <<< \"\$out\""
+"$PV" remove slow-t > /dev/null 2>&1
+
 echo "── 7. unit template ──"
 U="$ROOT/src/limn/administration/systemd/limn@.service"
 chk "the template reads no EnvironmentFile (limn run reads the config)" "! grep -q '^EnvironmentFile' '$U'"
@@ -432,6 +782,22 @@ printf 'x\n' > "$T/user-units/limn@.service.foreign"
 cp "$T/user-units/limn@.service.foreign" "$R"
 chk "a unit file limn did not write is not overwritten" "! '$PV' start unit-t --no-serve >/dev/null 2>&1 && [[ \$(cat '$R') == x ]]"
 rm -f "$R" "$T/user-units/limn@.service.foreign"
+# A disk that is full, here a file size limit, must not leave an emptied unit: it has no marker, so every later command would
+# take it for a file limn did not write. The limit of 1 KiB is less than the unit and more than any <<< of the command, which
+# bash before 5.1 hands over in a temporary file.
+"$PV" start unit-t --no-serve > /dev/null 2>&1
+cp "$R" "$T/unit.before"
+out=$(trap '' XFSZ; ulimit -f 1; LIMN_UNIT_PATH="/opt/other/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve 2>&1)
+rc=$?
+chk "a unit that cannot be written ends the command and keeps the old one" \
+    "[[ $rc -eq 1 ]] && grep -qF 'could not write the unit: $R' <<< \"\$out\" && cmp -s '$R' '$T/unit.before'"
+out=$(trap '' XFSZ; ulimit -f 0; LIMN_UNIT_PATH="/opt/other/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve 2>&1)
+rc=$?
+chk "...nor does a disk without any room, which is not taken for a Python that is too old" \
+    "[[ $rc -eq 1 ]] && grep -qE 'could not write the unit: |cannot write a temporary file' <<< \"\$out\" && ! grep -q LIMN_PYTHON <<< \"\$out\" && cmp -s '$R' '$T/unit.before'"
+chk "...with nothing left beside it, and the next start writes it" \
+    "[[ -z \"\$(find '$T/user-units' -name 'limn@.service.*')\" ]] && LIMN_UNIT_PATH=/opt/other/bin:/usr/bin:/bin '$PV' start unit-t --no-serve > /dev/null 2>&1 && grep -qx 'Environment=PATH=/opt/other/bin:/usr/bin:/bin' '$R'"
+rm -f "$R" "$T/unit.before"
 # The unit's PATH outlives a shell that finds another pdflatex: `limn update` over a non-login SSH shell sees the
 # distribution's TeX, and taking that PATH switched rebuilds to a TeX without the journal classes.
 mkdir -p "$T/texlive/bin" "$T/distro/bin"
@@ -459,6 +825,56 @@ LIMN_UNIT_PATH="/opt/tex/bin:/usr/bin:/bin" "$PV" start unit-t --no-serve > /dev
 chk "LIMN_UNIT_PATH still replaces a kept PATH" "grep -qx 'Environment=PATH=/opt/tex/bin:/usr/bin:/bin' '$R'"
 rm -f "$R"
 rm -rf "${T:?}/texlive" "${T:?}/distro"
+# Paths a unit file needs written in another way (man systemd.syntax): a space splits a value, and % starts a specifier. The unit
+# reads back as the paths that were given.
+odd="$T/a b&c%i"
+mkdir -p "$odd/config" "$odd/tex"
+printf '#!/bin/sh\n' > "$odd/tex/pdflatex"
+chmod +x "$odd/tex/pdflatex"
+LIMN_CONFIG_DIR="$odd/config" LIMN_SOURCE_DIR="$odd/config" LIMN_UNIT_PATH="$odd/tex:/usr/bin:/bin" LIMN_BIN="$odd/limn" LIMN_PYTHON="$PY" \
+    LIMN_WAIT=1 bash "$ROOT/src/limn/administration/instances.sh" add odd-t --manuscript "$ms" --port 19160 --ts-port 19060 \
+    --no-serve > "$T/odd.out" 2>&1
+want=$(printf '%s\n' "ConditionPathExists=$T/a b&c%%i/config/%i.env" "Environment=\"LIMN_CONFIG_DIR=$T/a b&c%%i/config\"" \
+    "Environment=\"PATH=$T/a b&c%%i/tex:/usr/bin:/bin\"" "ExecStart=\"$T/a b&c%%i/limn\" run %i")
+chk "a unit holds paths with a space, & and % so that systemd reads them back" \
+    "[[ \"\$(grep -E '^(ConditionPathExists|Environment=\"?(LIMN_CONFIG_DIR|PATH)=|ExecStart)' '$R')\" == \"\$want\" ]]"
+: > "$STUB_LOG"
+out=$(env -u LIMN_UNIT_PATH PATH="$odd/tex:$PATH" LIMN_CONFIG_DIR="$odd/config" LIMN_SOURCE_DIR="$odd/config" LIMN_BIN="$odd/limn" \
+    LIMN_PYTHON="$PY" LIMN_WAIT=1 bash "$ROOT/src/limn/administration/instances.sh" start odd-t --no-serve 2>&1)
+chk "...and limn reads the unit's PATH back: the same one is neither replaced nor warned about" \
+    "! grep -q \"unit's PATH\" <<< \"\$out\" && ! grep -q daemon-reload '$STUB_LOG'"
+rm -rf "$odd" "$R"
+# A value of Environment= can hold quotes and backslashes too, escaped. The path of a condition is taken as it stands.
+odd="$T/a\"b'c\\d"
+mkdir -p "$odd/config" "$odd/tex"
+printf '#!/bin/sh\n' > "$odd/tex/pdflatex"
+chmod +x "$odd/tex/pdflatex"
+# odd_limn <arguments> — limn with the config folder in $odd.
+odd_limn() {
+    LIMN_CONFIG_DIR="$odd/config" LIMN_SOURCE_DIR="$odd/config" LIMN_BIN="${ODD_BIN:-$T/bin/limn}" LIMN_PYTHON="$PY" LIMN_WAIT=1 \
+        bash "$ROOT/src/limn/administration/instances.sh" "$@"
+}
+LIMN_UNIT_PATH="$odd/tex:/usr/bin:/bin" odd_limn add odd-t --manuscript "$ms" --port 19160 --ts-port 19060 --no-serve > "$T/odd.out" 2>&1
+cat > "$T/odd.want" << UNIT
+ConditionPathExists=$T/a"b'c\\d/config/%i.env
+Environment="LIMN_CONFIG_DIR=$T/a\\"b'c\\\\d/config"
+Environment="PATH=$T/a\\"b'c\\\\d/tex:/usr/bin:/bin"
+UNIT
+chk "a unit holds a config folder and a PATH with quotes and backslashes, escaped as systemd reads them" \
+    "grep -E '^(ConditionPathExists|Environment=\"?(LIMN_CONFIG_DIR|PATH)=)' '$R' | cmp -s - '$T/odd.want'"
+: > "$STUB_LOG"
+out=$(unset LIMN_UNIT_PATH; PATH="$odd/tex:$PATH" odd_limn start odd-t --no-serve 2>&1)
+chk "...and limn reads that PATH back as well" "! grep -q \"unit's PATH\" <<< \"\$out\" && ! grep -q daemon-reload '$STUB_LOG'"
+rm -f "$R"
+out=$(ODD_BIN="$odd/limn" odd_limn start odd-t --no-serve 2>&1)
+rc=$?
+chk "...but not a program there, which systemd does not start: the message names its path only" \
+    "[[ $rc -eq 1 && ! -e '$R' ]] && grep -qF \"cannot start a program\" <<< \"\$out\" && grep -qF \"\$odd/limn\" <<< \"\$out\" && ! grep -qF '/usr/bin' <<< \"\$out\""
+out=$(LIMN_UNIT_PATH=$'/opt/a\nb:/usr/bin' odd_limn start odd-t --no-serve 2>&1)
+rc=$?
+chk "a PATH with a line break is refused, and the message names the setting that changes it" \
+    "[[ $rc -eq 1 && ! -e '$R' ]] && grep -q 'LIMN_UNIT_PATH' <<< \"\$out\""
+rm -rf "$odd" "$R"
 
 echo "── 7b. ledger generator (optional) ──"
 cat > "$T/gen.sh" << 'GEN'
@@ -467,10 +883,25 @@ printf '18105 other-serve.service\n'
 for d in "${@:2}"; do for f in "$d"/*.env; do [[ -e "$f" ]] && sed -nE "s/^(TS_)?PORT=([0-9]+)$/\\2 limn@$(basename "$f" .env)/p" "$f"; done; done
 GEN
 chmod +x "$T/gen.sh"
+# A config that is only in the source dir (this machine has not started it yet) reserves its ports as well.
+printf 'PORT=19121\n' > "$T/src/paper-h.env"
 LIMN_LEDGER_GEN="$T/gen.sh" "$PV" add paper-g --manuscript "$ms" --port 19120 --ts-port 19020 --no-start > /dev/null 2>&1
 chk "with LIMN_LEDGER_GEN, add regenerates the ledger" "grep -qx '19120 limn@paper-g' '$LIMN_LEDGER' && grep -qx '18105 other-serve.service' '$LIMN_LEDGER'"
+chk "...from the configs of the source dir too, each port once" \
+    "[[ \$(grep -cx '19121 limn@paper-h' '$LIMN_LEDGER') == 1 && \$(grep -cx '19120 limn@paper-g' '$LIMN_LEDGER') == 1 ]]"
+rm "$T/src/paper-h.env"
 LIMN_LEDGER_GEN="$T/gen.sh" "$PV" remove paper-g > "$T/rm.out" 2>&1 || cat "$T/rm.out"
 chk "remove regenerates it without the instance" "! grep -q 'limn@paper-g' '$LIMN_LEDGER'"
+# A generator that takes <unit dir> <config dir> and nothing else.
+{ printf '#!/usr/bin/env bash\n[[ $# -eq 2 ]] || exit 2\n'; sed 1d "$T/gen.sh"; } > "$T/gen2.sh"
+chmod +x "$T/gen2.sh"
+printf 'PORT=19121\n' > "$T/src/paper-h.env"
+out=$(LIMN_LEDGER_GEN="$T/gen2.sh" "$PV" add paper-g --manuscript "$ms" --port 19120 --ts-port 19020 --no-start 2>&1)
+chk "a generator of exactly two arguments works too, and sees both config folders" \
+    "grep -qx '19120 limn@paper-g' '$LIMN_LEDGER' && grep -qx '19121 limn@paper-h' '$LIMN_LEDGER' && ! grep -q 'could not regenerate' <<< \"\$out\""
+rm "$T/src/paper-h.env"
+"$PV" remove paper-g > /dev/null 2>&1
+cp "$T/ledger.orig" "$LIMN_LEDGER"
 
 echo "── 8. multiple documents (DOCS=): add --doc validation ──"
 mkdir -p "$ms/submission/review_response" "$ms/submission/submission_ready" "$ms/wide/deep"
@@ -486,6 +917,7 @@ chk "--main and --doc together are rejected" \
     "! '$PV' add docs-x --manuscript '$ms' --main main.tex --doc 'rr=답변서:submission/review_response/review_response.tex' --no-start >/dev/null 2>&1"
 chk "rejects a format error (no '=')" "! '$PV' add docs-x --manuscript '$ms' --doc 'badspec' --no-start >/dev/null 2>&1"
 chk "rejects a format error (no ':')" "! '$PV' add docs-x --manuscript '$ms' --doc 'rr=답변서 없는콜론' --no-start >/dev/null 2>&1"
+chk "rejects a blank display name, which the server refuses" "! '$PV' add docs-x --manuscript '$ms' --doc 'rr= :main.tex' --no-start >/dev/null 2>&1"
 chk "rejects a key rule violation (uppercase)" "! '$PV' add docs-x --manuscript '$ms' --doc 'RR=답변서:submission/review_response/review_response.tex' --no-start >/dev/null 2>&1"
 chk "rejects a duplicate key" \
     "! '$PV' add docs-x --manuscript '$ms' --doc 'rr=답변서:submission/review_response/review_response.tex' --doc 'rr=중복:main.tex' --no-start >/dev/null 2>&1"
@@ -542,6 +974,13 @@ printf '{}\n' > "$ms/figs/out/figures.json"
 chk "rejects a figure map suffix in another case (.LIMNMAP.JSON is neither a map nor text)" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=그림:figs/out/Figures.LIMNMAP.JSON' --no-start >/dev/null 2>&1"
 chk "rejects a figure map that does not exist" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=그림:figs/out/none.limnmap.json' --no-start >/dev/null 2>&1"
 chk "the '::' form still rejects a view-only PDF" "! '$PV' add docs-x --manuscript '$ms' --doc 'x=제출본:submission::submission_ready/manuscript.pdf' --no-start >/dev/null 2>&1"
+printf 'x = 1\n' > "$ms/a;b.py"
+for d in 'x=A;B:main.tex' 'x=코드:a;b.py'; do
+    dout=$("$PV" add docs-x --manuscript "$ms" --doc "$d" --no-start 2>&1)
+    drc=$?
+    chk "--doc refuses $d (';' separates the documents of DOCS)" \
+        "[[ $drc -eq 1 ]] && grep -qF \"cannot contain ';'\" <<< \"\$dout\""
+done
 chk "a rejected --doc add leaves no config behind" "[[ ! -e '$T/src/docs-x.env' ]]"
 
 docs13=()
@@ -597,6 +1036,31 @@ chk "text documents (.txt, an upper-case .PY) are accepted as plain paths" "[[ $
 chk "DOCS keeps the text entries as given" "grep -qx 'DOCS=\"ms=본문:main.tex;tx=노트:readme.txt;py=그림 코드:Plot.PY\"' '$T/src/docs-tx.env'"
 "$PV" remove docs-tx > /dev/null 2>&1
 
+echo "── 8b. a name is measured in characters, whatever the locale ──"
+# Each Hangul syllable is three bytes: 20 of them are 60 bytes, and 40 characters are the limit.
+k20=가나다라마바사아자차카타파하거너더러머버
+"$PV" add loc-t --manuscript "$ms" --label "$k20$k20" --doc "ms=$k20$k20:main.tex" --no-serve --no-start > /dev/null 2>&1
+for loc in C POSIX en_US.UTF-8; do
+    argv=$(LC_ALL=$loc LIMN_PRINT_ARGV=1 "$PV" run loc-t 2> "$T/loc.err")
+    rc=$?
+    chk "run under LC_ALL=$loc takes a document name and a label of 40 Hangul syllables" \
+        "[[ $rc -eq 0 ]] && grep -qx 'ms=$k20$k20:main.tex' <<< \"\$argv\" && grep -qx '$k20$k20' <<< \"\$argv\""
+done
+# An ideographic space and a no-break space: white space to the server (str.split), but to bash only in some locales, if at all.
+for loc in C en_US.UTF-8; do
+    for blank in $'\xe3\x80\x80' $'\xc2\xa0'; do
+        out=$(LC_ALL=$loc "$PV" doc add loc-t --doc "b=$blank$blank:main.tex" 2>&1)
+        rc=$?
+        chk "doc add under LC_ALL=$loc refuses a name of only $(printf %q "$blank")" \
+            "[[ $rc -eq 1 && \"\$out\" == 'limn: --doc b: display name is empty' ]]"
+    done
+done
+chk "add under LC_ALL=C takes a label of 40 syllables" \
+    "LC_ALL=C '$PV' add loc-u --manuscript '$ms' --label '$k20$k20' --main main.tex --no-serve --no-start >/dev/null 2>&1"
+chk "...and refuses one of 41, as it does a document name" \
+    "! LC_ALL=C '$PV' add loc-v --manuscript '$ms' --label '$k20${k20}가' --main main.tex --no-start >/dev/null 2>&1 && ! LC_ALL=C '$PV' doc add loc-t --doc 'b=$k20${k20}가:main.tex' >/dev/null 2>&1"
+for n in loc-t loc-u; do "$PV" remove "$n" > /dev/null 2>&1; done
+
 echo "── 9. doc list/add/remove: single document ↔ multi-document switch ──"
 "$PV" add single-1 --manuscript "$ms" --main main.tex --no-serve --no-start > /dev/null 2>&1
 chk "doc list on a single-document instance reports MAIN" "'$PV' doc list single-1 | has 'single document (MAIN=main.tex)'"
@@ -614,6 +1078,8 @@ chk "the MAIN line disappears" "! grep -q '^MAIN=' '$env_single'"
 chk "without a restart, only a hint is printed" "grep -q 'a restart is required' <<< \"\$out\" && ! grep -q 'restart limn@single-1' '$STUB_LOG'"
 dl=$("$PV" doc list single-1 2>&1)
 chk "doc list shows both documents" "grep -qE '^main[[:space:]]' <<< \"\$dl\" && grep -qE '^rr[[:space:]]' <<< \"\$dl\" && grep -q 'submission/review_response/review_response.tex' <<< \"\$dl\""
+chk "doc add refuses a name with ';' and leaves a config that can still be read" \
+    "! '$PV' doc add single-1 --doc 'x=A;B:readme.md' >/dev/null 2>&1 && '$PV' doc list single-1 >/dev/null 2>&1"
 chk "doc add is rejected when it collides with an existing key" "! '$PV' doc add single-1 --doc 'rr=중복:main.tex' >/dev/null 2>&1"
 
 : > "$STUB_LOG"
@@ -630,6 +1096,147 @@ chk "removing a nonexistent key is rejected" "! '$PV' doc remove single-1 nope >
 "$PV" doc remove single-1 sub > /dev/null 2>&1
 chk "removing the last document is refused" "! '$PV' doc remove single-1 rr >/dev/null 2>&1"
 chk "refusing to remove the last document leaves DOCS unchanged" "grep -qx 'DOCS=rr=답변서:submission/review_response/review_response.tex' '$env_single'"
+
+out=$(STUB_DIES_ON_RESTART=limn@single-1.service "$PV" doc add single-1 --doc 'nt=노트:readme.md' --restart 2>&1)
+rc=$?
+chk "--restart fails when the unit fails, as limn start does" \
+    "[[ $rc -eq 1 ]] && grep -q 'the unit failed: journalctl --user -u limn@single-1.service' <<< \"\$out\""
+rm -f "$T"/stub-state/dead.*
+"$PV" doc remove single-1 nt > /dev/null 2>&1
+
+# Three documents whose files are gone (a renamed folder, say): each can be removed although the others are missing too.
+for i in 1 2 3; do
+    printf 'x\n' > "$ms/gone$i.txt"
+    "$PV" doc add single-1 --doc "g$i=사라짐:gone$i.txt" > /dev/null 2>&1
+done
+rm "$ms"/gone?.txt
+out=$("$PV" doc remove single-1 g1 2>&1)
+rc=$?
+chk "doc remove works while another document's file is missing, and names that file" \
+    "[[ $rc -eq 0 ]] && ! grep -q 'g1=' '$env_single' && grep -q 'warning: .*gone2.txt' <<< \"\$out\""
+chk "...and does not advise a restart, after which no server would run" "! grep -qE 'restart|limn st(op|art)' <<< \"\$out\""
+: > "$STUB_LOG"
+out=$("$PV" doc remove single-1 g2 --restart 2>&1)
+rc=$?
+chk "...but --restart leaves the running server alone when it could not start again, and fails" \
+    "[[ $rc -eq 1 ]] && ! grep -q 'g2=' '$env_single' && ! grep -q ' restart ' '$STUB_LOG' && grep -q 'not restarted.*gone3.txt' <<< \"\$out\""
+out=$("$PV" doc remove single-1 g3 2>&1)
+rc=$?
+chk "...and removing the last missing one says nothing of the kind" \
+    "[[ $rc -eq 0 ]] && ! grep -q 'warning' <<< \"\$out\" && grep -qx 'DOCS=rr=답변서:submission/review_response/review_response.tex' '$env_single'"
+
+echo "── 9b. a config is rewritten whole, by one command at a time ──"
+"$PV" add whole-t --manuscript "$ms" --label "Whole T" --main main.tex --port 19170 --ts-port 19070 --no-start > /dev/null 2>&1
+env_whole="$T/src/whole-t.env"
+cp "$env_whole" "$T/whole.before"
+# The header's date is asked for in the middle of the writing. This one kills the shell that writes the text, the child of the
+# command among its ancestors: its parent alone can be a shell in between, which bash 3.2 starts for the $(date). With
+# STUB_KILLS=all it kills the whole command at once, as a power cut would.
+mkdir -p "$T/killdate" "$T/slowdate"
+cat > "$T/killdate/date" << 'STUB'
+#!/bin/sh
+[ "$STUB_KILLS" != all ] || kill -9 0
+command=$(ps -o pgid= -p $$ | tr -d ' ')
+writer=$$
+while up=$(ps -o ppid= -p "$writer" | tr -d ' ') && [ -n "$up" ] && [ "$up" != "$command" ]; do writer=$up; done
+kill -9 "$writer"
+STUB
+# killed_by_date <writer|all> <limn arguments> — runs limn with that date, as the first process of its own group, by which the
+# stub knows it. 1 when limn failed or was killed, 0 when it did not.
+killed_by_date() {
+    STUB_KILLS=$1 PATH="$T/killdate:$PATH" "$PY" -c 'import subprocess, sys
+sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode != 0)' "$PV" "${@:2}"
+}
+# shellcheck disable=SC2016 # the stub's own variables
+printf '#!/bin/sh\nsleep 2\nexec /bin/date "$@"\n' > "$T/slowdate/date"
+chmod +x "$T/killdate/date" "$T/slowdate/date"
+for kills in writer all; do
+    killed_by_date "$kills" doc add whole-t --doc 'nt=노트:readme.md' > "$T/whole.out" 2>&1
+    rc=$?
+    chk "a doc add killed while it writes fails and leaves the config as it was ($kills)" \
+        "[[ $rc -ne 0 ]] && cmp -s '$env_whole' '$T/whole.before'"
+    chk "...and an add killed there leaves no half config ($kills)" \
+        "! killed_by_date $kills add whole-u --manuscript '$ms' --main main.tex --no-start >/dev/null 2>&1 && [[ ! -e '$T/src/whole-u.env' ]]"
+    # What a failed check leaves does not fail later ones: whole-u would hold a pair of the few ports there are.
+    cp "$T/whole.before" "$env_whole"
+    rm -f "$T/src/whole-u.env" "$T/config/whole-u.env"
+done
+chmod 640 "$env_whole"
+if command -v flock > /dev/null 2>&1; then
+    # Both read the config long before either writes it, unless the second waits for the first.
+    PATH="$T/slowdate:$PATH" "$PV" doc add whole-t --doc 'n1=하나:readme.md' > "$T/whole.1" 2>&1 &
+    PATH="$T/slowdate:$PATH" "$PV" doc add whole-t --doc 'n2=둘:readme.txt' > "$T/whole.2" 2>&1 &
+    wait
+    chk "two doc adds at once keep both documents" "grep -q ';n1=' '$env_whole' && grep -q ';n2=' '$env_whole'"
+    # A doc add that has read the config and writes it only once remove has deleted it - or, when remove waits for it, after 5 s.
+    "$PV" add gone-t --manuscript "$ms" --main main.tex --port 19171 --ts-port 19071 --no-start > /dev/null 2>&1
+    mkdir -p "$T/heldate"
+    printf '#!/bin/sh\n: > "%s"\nfor i in 1 2 3 4 5; do [ -e "%s" ] && sleep 1; done\nexec /bin/date "$@"\n' \
+        "$T/writing" "$T/src/gone-t.env" > "$T/heldate/date"
+    chmod +x "$T/heldate/date"
+    PATH="$T/heldate:$PATH" "$PV" doc add gone-t --doc 'n1=하나:readme.md' > "$T/gone.1" 2>&1 &
+    for _ in {1..200}; do [[ -e "$T/writing" ]] && break; sleep 0.1; done
+    "$PV" remove gone-t > "$T/gone.2" 2>&1
+    rc=$?
+    wait
+    chk "remove waits for a doc add that is writing the config, so that it does not come back" \
+        "[[ -e '$T/writing' && $rc -eq 0 && -z \$(ls '$T/src' '$T/config' | grep gone-t) ]]"
+    # flock on a file system that has no locks, such as some NFS mounts.
+    mkdir -p "$T/nolocks"
+    printf '#!/bin/sh\necho "flock: 9: No locks available" >&2\nexit 71\n' > "$T/nolocks/flock"
+    chmod +x "$T/nolocks/flock"
+    out=$(PATH="$T/nolocks:$PATH" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
+    rc=$?
+    chk "a config folder that takes no locks does not keep add from working, and is not taken for one another command holds" \
+        "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && grep -q 'warning: .*cannot be locked' <<< \"\$out\" && ! grep -q 'another limn' <<< \"\$out\""
+    "$PV" remove lock-t > /dev/null 2>&1
+    mkdir -p "$T/badlock/.lock"
+    out=$(LIMN_CONFIG_DIR="$T/badlock" LIMN_SOURCE_DIR="$T/badlock" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
+    rc=$?
+    chk "a lock file that cannot be opened is named, not taken for one another command holds" \
+        "[[ $rc -eq 1 && ! -e '$T/badlock/lock-t.env' ]] && grep -qF 'limn: could not open the lock file: $T/badlock/.lock' <<< \"\$out\" && ! grep -q 'another limn' <<< \"\$out\""
+    # The readiness check of --restart can last minutes. This one adds another document while it waits.
+    mkdir -p "$T/addcurl"
+    printf '#!/bin/sh\n[ -e "%s" ] || { : > "%s"; "%s" doc add whole-t --doc n4=D:readme.md > "%s" 2>&1; }\nprintf 200\n' \
+        "$T/added" "$T/added" "$PV" "$T/whole.4" > "$T/addcurl/curl"
+    chmod +x "$T/addcurl/curl"
+    out=$(PATH="$T/addcurl:$PATH" ends_in 25 "$PV" doc add whole-t --doc 'n3=셋:readme.md' --restart 2>&1)
+    rc=$?
+    chk "another command can change the config while --restart waits for the server" \
+        "[[ $rc -eq 0 && -e '$T/added' ]] && grep -q ';n3=.*;n4=' '$env_whole'"
+else
+    "$PV" doc add whole-t --doc 'n1=하나:readme.md' > /dev/null 2>&1
+    printf '  · no flock here — two commands at once not tested\n'
+fi
+chk "a rewritten config keeps its permissions and the link to its source" \
+    "[[ \$(mode_of '$env_whole') == 640 && -L '$T/config/whole-t.env' && -z \$(ls '$T/src' | grep -v '\.env\$') ]]"
+"$PV" remove whole-t > /dev/null 2>&1
+
+echo "── 9c. a document an older limn registered, which the rules refuse now ──"
+"$PV" add old-t --manuscript "$ms" --doc 'x=X:main.tex' --doc 'y=Text:main.tex' --port 19180 --ts-port 19080 --no-start > /dev/null 2>&1
+env_old="$T/src/old-t.env"
+sed 's/^DOCS=.*/DOCS="x= :main.tex;y=Text:main.tex"/' "$env_old" > "$T/old.env" && cat "$T/old.env" > "$env_old"
+out=$("$PV" doc list old-t 2>&1)
+rc=$?
+chk "doc list shows a document with a blank name, and the ones after it" \
+    "[[ $rc -eq 0 ]] && grep -qE '^x +main.tex$' <<< \"\$out\" && grep -qE '^y +Text +main.tex$' <<< \"\$out\""
+chk "status and snippet name its key with the others" \
+    "'$PV' status old-t 2>&1 | has -E '^  docs +2: x,y$' && '$PV' snippet old-t 2>&1 | has -F 'Docs: x,y'"
+out=$("$PV" run old-t 2>&1)
+rc=$?
+chk "run refuses it, as the server does, and names it" "[[ $rc -eq 1 && \"\$out\" == 'limn: --doc x: display name is empty' ]]"
+chk "doc add refuses another one" \
+    "! '$PV' doc add old-t --doc 'z=  :main.tex' > '$T/old.out' 2>&1 && grep -qx 'limn: --doc z: display name is empty' '$T/old.out'"
+cp "$env_old" "$T/old.env"
+out=$("$PV" doc remove old-t y 2>&1)
+rc=$?
+chk "a healthy document beside it can be removed, with a warning about the one that stays" \
+    "[[ $rc -eq 0 ]] && grep -qx 'DOCS=\"x= :main.tex\"' '$env_old' && grep -q 'warning: .*--doc x: display name is empty' <<< \"\$out\""
+cat "$T/old.env" > "$env_old"
+out=$("$PV" doc remove old-t x 2>&1)
+rc=$?
+chk "...and so can the one with the blank name" "[[ $rc -eq 0 ]] && grep -qx 'DOCS=y=Text:main.tex' '$env_old' && ! grep -q warning <<< \"\$out\""
+"$PV" remove old-t > /dev/null 2>&1
 
 echo "── 10. run with DOCS; MAIN/DOCS conflict; documents in list/status/snippet ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-1 2> "$T/docs-run.err")
@@ -1034,6 +1641,12 @@ else
     rc=$?
     chk "add also fails on a tie and leaves no config behind" "[[ $rc -ne 0 ]] && [[ ! -e '$T/src/git-equal.env' ]]"
     chk "add's failure message also shows the candidates and points to --doc" "grep -q 'x.tex' <<< \"\$out\" && grep -q 'y.tex' <<< \"\$out\" && grep -q -- '--doc' <<< \"\$out\""
+    # A .tex at the top of the folder is not the manuscript the round folder holds, so it does not settle the tie.
+    cp "$tie/manuscript/1st/x.tex" "$tie/slides.tex"
+    out=$("$PV" add git-equal --manuscript "$tie" --port 19104 --ts-port 19004 --no-serve --no-start 2>&1)
+    rc=$?
+    chk "...and it does not register a .tex outside the round folder in place of the two" \
+        "[[ $rc -ne 0 ]] && [[ ! -e '$T/src/git-equal.env' ]] && [[ \$(grep -c '^limn: ' <<< \"\$out\") -eq 1 ]]"
 fi
 
 echo "── 13. access control keys (v0.2): AUTH, AGENT_LOOPBACK, BIND, … → server flags ──"
