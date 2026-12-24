@@ -6216,6 +6216,7 @@ async function loadAccess() {
   }
   const view = ACCESS;
   if (!view) return false;
+  if (STALE) setNote(''); // it said why the lists were away
   setStale(false);
   // The transition's checks are rebuilt from the answer: whoever gets in today is checked, which is the state
   // the owner would keep and makes the default press a no-op. A row the owner has decided by hand is not
@@ -6235,7 +6236,7 @@ function openAccess() {
   if (!ACCESS) return;
   setTransitionOpen(false);
   setOffOpen(false);
-  setNote('');
+  if (!STALE) setNote(''); // with the lists away, the reason is all there is to read until the read below answers
   setResult(null);
   redraw();
   showSheet($('#access'));

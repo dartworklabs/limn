@@ -193,7 +193,6 @@ class AccessMembers(AccessScreenBase):
         stored = json.loads(ps.APP.C.people_file.read_text(encoding="utf-8"))["people"]
         self.assertNotIn(EDITOR["login"], [x["login"] for x in stored])
 
-
 class AccessTailnet(AccessScreenBase):
     """The tailnet section: who could be let in, and that the list is only part of the people."""
 
@@ -501,14 +500,14 @@ class AccessRefusals(AccessScreenBase):
     """What goes wrong after a press is told inside the dialog, and the screen never shows a world the server left."""
 
     MANAGED = True
-    fail = None  # the (method, path) the next request to answers with a 500, or None
+    fail_request = None  # the (method, path) the next request to answers with a 500, or None
     fail_reads = False
 
     def route(self, route):
-        """BrowserBase's routing, except that FAIL's request gets a 500 and, once fail_reads, so does GET /api/access."""
+        """BrowserBase's routing, except that FAIL_REQUEST gets a 500 and, once fail_reads, so does GET /api/access."""
         request = route.request
         path = urlparse(request.url).path
-        if (request.method, path) == self.fail:
+        if (request.method, path) == self.fail_request:
             return route.fulfill(status=500, content_type="application/json", body='{"error": "boom"}')
         if self.fail_reads and (request.method, path) == ("GET", "/api/access"):
             return route.abort()
@@ -527,7 +526,7 @@ class AccessRefusals(AccessScreenBase):
 
     def test_a_server_error_is_drawn_inside_the_dialog_too(self):
         """A 500 is no refusal; it still lands in the dialog (the status line stands under the modal), not as a banner."""
-        self.fail = ("POST", "/api/members/remove")
+        self.fail_request = ("POST", "/api/members/remove")
         page = self.open_screen()
         page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
         page.wait_for_selector("#access-body .acc-err")
@@ -685,6 +684,21 @@ class AccessRefusals(AccessScreenBase):
         page.click("#m-access")
         page.wait_for_selector("#access-body .acc-sec")
         self.assertEqual(self.count(page, self.row(EDITOR["login"])), 0)
+        self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
+
+    def test_a_reopened_dialog_says_why_there_is_no_list_until_it_is_read(self):
+        """The lists are off the screen since a read failed. Opened again, the dialog keeps saying so until its own read
+        answers, instead of standing empty."""
+        page = self.open_screen()
+        self.fail_reads = True
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        page.wait_for_selector("#access-body .acc-err")
+        self.fail_reads = False
+        held = self.hold_opening_read(page)
+        self.assertIn("다시 읽지 못했습니다", page.inner_text("#access-body"))
+        route, answer = held[0]
+        route.fulfill(**answer)
+        page.wait_for_selector("#access-body .acc-sec")
         self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
 
     def test_a_read_from_before_a_change_does_not_stand_in_for_the_failed_read_after_it(self):
