@@ -104,6 +104,10 @@ test('a plain line break in a label draws two lines, and any other tag or attrib
   for (const label of ['a<br onclick=go()>b', 'a<br/ >b', 'a<br//>b', 'a<br/><i>b</i>', 'a<b<br/>r>b', '[a]<br/>(b)']) {
     assert.deepEqual(await send({ code: `graph LR\nA["${label}"]` }), { error: 'unsupported' }, label);
   }
+  // Mermaid does not read a tag over two lines: the participant would be drawn as 'x<br'.
+  assert.deepEqual(await send({ code: 'sequenceDiagram\nparticipant A as x<br\n/>\nA->>B: y' }), {
+    error: 'unsupported',
+  });
 });
 
 test('the 16 KiB limit counts UTF-8 bytes and a short source cannot expand to more than 256 edges', async () => {

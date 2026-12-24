@@ -134,6 +134,22 @@ class Diagrams(MarkdownBase):
         self.assertEqual(chart.locator("text").first.locator("tspan").all_text_contents(), ["초안", "검토"])
         self.assertEqual(chart.get_attribute("aria-label"), "초안 검토 · 배포")
 
+    def test_the_drawings_name_reads_as_its_labels_do(self):
+        """A bold or slanted part of a word is no word of its own, in one line or in two; a title that breaks its line
+        with `<br/>` is read without the tag."""
+        for code, name in (
+            ('flowchart LR\nA["`검**토**중`"]', "검토중"),
+            ('flowchart LR\nA["`초안<br/>검**토**중`"] --> B[배포]', "초안 검토중 · 배포"),
+            ("flowchart LR\naccTitle: 초안<br/>검토\nA --> B", "초안 검토"),
+        ):
+            with self.subTest(code=code):
+                self.write("```mermaid\n%s\n```\n" % code)
+                page = self.open_md()
+                chart = page.locator("#md .md-diagram > svg")
+                chart.wait_for(timeout=12000)
+                self.assertEqual(chart.get_attribute("aria-label"), name)
+                page.context.close()
+
     def test_split_draws_its_own_copy_and_enlarging_does_not_create_a_pin(self):
         page = self.open_md()
         page.set_default_timeout(8000)
