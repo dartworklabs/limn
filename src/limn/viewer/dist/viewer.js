@@ -8340,7 +8340,8 @@ function beginRevisionComparison(id, base) {
   REVISION_VIEW.pdfCommit = '';
 }
 
-/** Replace the history page, retaining the expanded list on a repeat visit. */
+/** Replace the history page, retaining on a repeat visit the expanded list and the later pages read before: they follow
+ * the commit the new page ends in. */
 function setRevisionRows(
   rows,
   docKey,
@@ -8348,6 +8349,12 @@ function setRevisionRows(
   again,
   imagesLimited = false,
 ) {
+  const old = REVISION_VIEW.rows,
+    end = again && more ? old.findIndex((row) => row.id === rows[rows.length - 1].id) : -1;
+  if (end >= 0 && end < old.length - 1) {
+    rows = rows.concat(old.slice(end + 1));
+    more = REVISION_VIEW.more;
+  }
   REVISION_VIEW.imagesLimited = imagesLimited;
   REVISION_VIEW.rows = rows;
   REVISION_VIEW.rowsDoc = docKey || '';
@@ -25931,7 +25938,7 @@ async function loadRevisions() {
   const held =
     (kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet) ||
     (kept.mode === RANGE_MODE.ONE && !!target && kept.start === target.commit);
-  if (again && (held || rows.some((row) => row.id === kept.start))) {
+  if (again && (held || REVISION_VIEW.rows.some((row) => row.id === kept.start))) {
     if (
       (REVISION_VIEW.seenState === SEEN_STATE.OK || REVISION_VIEW.seenState === SEEN_STATE.PENDING) &&
       kept.mode !== RANGE_MODE.LAST

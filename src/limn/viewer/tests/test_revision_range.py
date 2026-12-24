@@ -731,6 +731,19 @@ class ReadAgain(PickerBase):
         self.new_build(page)
         self.assertEqual(self.shown(page)[0], self.long)
 
+    def test_a_commit_chosen_on_a_later_page_of_the_list_stays(self):
+        """[이전 커밋 더 보기] brought the commit read. A new build's list holds that page too, and the commit stays."""
+        for n in range(30):
+            self.rewrite("Paragraph %d of" % n, "Paragraph no. %d of" % n)
+            self.commit("Step %d" % n)
+        page = self.changes(self.open(0, **DESKTOP))
+        page.click("#revision-more")
+        page.click(f'.rc-row[data-commit="{self.long}"]')
+        self.new_build(page)
+        self.assertEqual(self.shown(page)[0], self.long)
+        self.assertEqual(page.locator("#revision-commits .rc-row").count(), 34)
+        self.assertFalse(page.locator("#revision-more").is_visible())
+
     def test_a_history_that_cannot_be_read_again_leaves_the_diff_and_says_so(self):
         """The failure is the list's: the diff stays, and the status line says what failed."""
         page = self.changes(self.open(0, **DESKTOP))

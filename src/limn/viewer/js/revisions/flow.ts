@@ -447,7 +447,7 @@ async function loadRevisions() {
   const held =
     (kept.mode === RANGE_MODE.FROM && !!kept.base && kept.endSet) ||
     (kept.mode === RANGE_MODE.ONE && !!target && kept.start === target.commit);
-  if (again && (held || rows.some((row) => row.id === kept.start))) {
+  if (again && (held || REVISION_VIEW.rows.some((row) => row.id === kept.start))) {
     if (
       (REVISION_VIEW.seenState === SEEN_STATE.OK || REVISION_VIEW.seenState === SEEN_STATE.PENDING) &&
       kept.mode !== RANGE_MODE.LAST
