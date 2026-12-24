@@ -452,6 +452,17 @@ class RangePicker(PickerBase):
         page.click("#view-manuscript")
         self.assertEqual(self.stored_seen(page), self.commits[-1])
 
+    def test_a_page_of_older_commits_that_does_not_come_is_said_and_can_be_asked_for_again(self):
+        """[이전 커밋 더 보기] with the server out of reach: the status line says so and its [다시 시도] reads the page."""
+        self.commit_more(34)
+        page = self.changes(self.open(0))
+        page.route("**/api/revisions?before=*", lambda route: route.abort(), times=1)
+        page.click("#revision-more")
+        page.get_by_text("변경사항 읽기 실패 — 서버에 닿지 않습니다").first.wait_for(timeout=5000)
+        self.assertEqual(page.locator("#revision-commits .rc-row").count(), 30)
+        page.get_by_role("button", name="다시 시도").first.click()
+        page.wait_for_function("document.querySelectorAll('#revision-commits .rc-row').length===42", timeout=5000)
+
     def test_a_record_the_history_no_longer_has_says_so(self):
         """A last-seen commit the server cannot find (rewritten history): the segment says so and cannot be pressed,
         the newest commit opens alone, and leaving then records the newest."""

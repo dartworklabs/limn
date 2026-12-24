@@ -26150,11 +26150,12 @@ async function moreRevisions() {
   }
   if (!REVISION_VIEW.more || !REVISION_VIEW.rows.length) return;
   expandRevisionRows();
-  if (await moreRows(DOC || '', REVISION_PAGE)) renderCommitList();
+  if (await moreRows(DOC || '', REVISION_PAGE, () => void moreRevisions())) renderCommitList();
 }
 // Reads the next page (up to limit rows) of document docKey's window onto REVISION_VIEW.rows; whether it did. Nothing
-// when the list is another document's or was replaced meanwhile.
-async function moreRows(docKey, limit) {
+// when the list is another document's or was replaced meanwhile. A person's press gives retry: its failure is said on
+// the status line, with that retry when the server was out of reach.
+async function moreRows(docKey, limit, retry) {
   if (!REVISION_VIEW.more || !REVISION_VIEW.rows.length) return false;
   const last = REVISION_VIEW.rows[REVISION_VIEW.rows.length - 1].id;
   let data;
@@ -26163,7 +26164,9 @@ async function moreRows(docKey, limit) {
       await api('GET /api/revisions', {
         query: revisionQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
         what: '변경사항 읽기',
-        silent: true,
+        where: NOTICE_HOST.LINE,
+        retry,
+        silent: !retry,
       })
     ).data;
   } catch (error) {
