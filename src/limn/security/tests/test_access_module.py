@@ -297,6 +297,26 @@ class Identify(RefusalCase):
         for value in ("", "Basic YTpi", "Bearer-Custom x", 'Digest username="a"'):
             self.assertEqual(self.identify({"Authorization": value, **ALICE}).via, "header", value)
 
+    def test_a_token_sent_in_any_way_but_bearer_is_401_and_not_the_person_or_the_local_agent(self):
+        """`Bearer` left out, joined to the token, in single quotes or behind another word: the agent that sent it is
+        told so, and is not taken for the person at that address or for the agent of this machine."""
+        with tempfile.TemporaryDirectory() as tmp:
+            _, issued = token_state.token_create(Path(tmp), "ci", lambda kind, fields: None)
+        for value in (
+            "%s",
+            "Bearer%s",
+            "Bearer%%20%s",
+            "'Bearer %s'",
+            "Token %s",
+            "token=%s",
+            "Authorization: Bearer %s",
+            "Bearer-%s",
+        ):
+            for who in (ALICE, {}):
+                with self.subTest(value=value, who=who):
+                    sent = {"Authorization": value % issued, **who}
+                    self.refused(self.identify, sent, code=401, reason="bad_bearer")
+
     def test_an_empty_or_repeated_bearer_header_is_401_not_no_token(self):
         """`Bearer` without a value, or two Bearer headers, are malformed - never read as an anonymous request."""
         for hdrs in ({"Authorization": "Bearer "}, [("Authorization", "Bearer a"), ("Authorization", "Bearer b")]):

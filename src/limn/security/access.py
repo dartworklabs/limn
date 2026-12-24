@@ -1019,12 +1019,16 @@ def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
 
 # The name of an Authorization scheme: the characters of a token in RFC 9110 (5.6.2).
 _SCHEME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+# A Limn token wherever it stands in a header value (limn.administration.token_state issues `limn_` and 43 of these
+# characters). Shorter ones are taken for a token too, cut in the copying.
+_LIMN_TOKEN_RE = re.compile(r"limn_[A-Za-z0-9_-]{16}")
 
 
 def bearer_of(headers: Message) -> str | None:
     """The token of an `Authorization: Bearer <token>` header, whatever stands between the two, None when there is no
-    Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header, and a value that
-    begins with no scheme at all, raise HTTPError 401 bad_bearer - they are never read as "no token"."""
+    Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header, a value that
+    begins with no scheme at all, and one that carries a Limn token in any other way raise HTTPError 401 bad_bearer -
+    they are never read as "no token"."""
     vals = [value.strip() for value in headers.get_all("Authorization") or []]
     if len(vals) > 1:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
@@ -1034,9 +1038,12 @@ def bearer_of(headers: Message) -> str | None:
     # characters (a header is read as Latin-1), and as a part of the scheme they would make the token another scheme's
     # and its bearer someone else.
     scheme = _SCHEME_RE.match(vals[0])
-    if scheme is not None and scheme[0].lower() != "bearer":
+    is_bearer = scheme is not None and scheme[0].lower() == "bearer"
+    # Another scheme's value is ignored, unless whoever wrote it meant a Limn token: `Bearer` left out, joined to the
+    # token or in single quotes is a scheme by its characters.
+    if scheme is not None and not is_bearer and _LIMN_TOKEN_RE.search(vals[0]) is None:
         return None
-    token = vals[0][scheme.end() :].strip() if scheme is not None else ""
+    token = vals[0][scheme.end() :].strip() if scheme is not None and is_bearer else ""
     if not token:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
     return token
