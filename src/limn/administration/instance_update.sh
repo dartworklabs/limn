@@ -40,8 +40,8 @@ cmd_update() {
     local ref="" from="" force=0 restart=1 dry=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --ref) ref=${2:-}; shift 2 ;;
-            --from) from=${2:-}; shift 2 ;;
+            --ref) need_value "$@"; ref=$2; shift 2 ;;
+            --from) need_value "$@"; from=$2; shift 2 ;;
             --force) force=1; shift ;;
             --no-restart) restart=0; shift ;;
             --dry-run | -n) dry=1; shift ;;

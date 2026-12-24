@@ -149,20 +149,20 @@ cmd_add() {
     local docs=() stage=auto auth="" ignore=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --manuscript) manuscript=${2:-}; shift 2 ;;
+            --manuscript) need_value "$@"; manuscript=$2; shift 2 ;;
             --ignore-claims) ignore=1; shift ;;
-            --auth) auth=${2:-}; shift 2 ;;
-            --main) main=${2:-}; shift 2 ;;
-            --doc) docs+=("${2:-}"); shift 2 ;;
-            --stage) stage=${2:-}; shift 2 ;;
-            --port) port=${2:-}; shift 2 ;;
-            --ts-port) ts=${2:-}; shift 2 ;;
+            --auth) need_value "$@"; auth=$2; shift 2 ;;
+            --main) need_value "$@"; main=$2; shift 2 ;;
+            --doc) need_value "$@"; docs+=("$2"); shift 2 ;;
+            --stage) need_value "$@"; stage=$2; shift 2 ;;
+            --port) need_value "$@"; port=$2; shift 2 ;;
+            --ts-port) need_value "$@"; ts=$2; shift 2 ;;
             --git-pull) gitpull=1; shift ;;
-            --label) label=${2:-}; shift 2 ;;
-            --accent) accent=${2:-}; shift 2 ;;
-            --ui-lang) ui_lang=${2:-}; shift 2 ;;
-            --state-dir) state=${2:-}; shift 2 ;;
-            --extra) extra_args=${2:-}; shift 2 ;;
+            --label) need_value "$@"; label=$2; shift 2 ;;
+            --accent) need_value "$@"; accent=$2; shift 2 ;;
+            --ui-lang) need_value "$@"; ui_lang=$2; shift 2 ;;
+            --state-dir) need_value "$@"; state=$2; shift 2 ;;
+            --extra) need_value "$@"; extra_args=$2; shift 2 ;;
             --no-serve) serve=0; shift ;;
             --no-start) start=0; serve=0; shift ;;
             *) die "unknown argument: $1" ;;

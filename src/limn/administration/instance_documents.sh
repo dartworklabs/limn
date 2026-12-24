@@ -602,8 +602,8 @@ cmd_doc_suggest() { # read-only — prints only the DOCS string that would be au
     local manuscript="" stage=auto
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --manuscript) manuscript=${2:-}; shift 2 ;;
-            --stage) stage=${2:-}; shift 2 ;;
+            --manuscript) need_value "$@"; manuscript=$2; shift 2 ;;
+            --stage) need_value "$@"; stage=$2; shift 2 ;;
             *) die "unknown argument: $1" ;;
         esac
     done
@@ -625,15 +625,17 @@ cmd_doc_add() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --doc)
-                newdocs+=("${2:-}")
-                doc_parse_kv "${2:-}"
+                need_value "$@"
+                newdocs+=("$2")
+                doc_parse_kv "$2"
                 last=$DOC_KEY
                 shift 2
                 ;;
             --build)
+                need_value "$@"
                 [[ -n "$last" ]] || die "--build <path> follows the --doc of the figure document it belongs to"
                 [[ "$built" != *" $last "* ]] || die "--doc $last: one --build per document"
-                newbuilds+=("$last=${2:-}")
+                newbuilds+=("$last=$2")
                 built="$built$last "
                 shift 2
                 ;;

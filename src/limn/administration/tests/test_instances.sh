@@ -44,6 +44,15 @@ if [[ -z "$PY" ]]; then
     printf '  · no Python >= 3.10 found (set LIMN_TEST_PYTHON, or uv sync) — skipping (runs fine in CI)\n'
     exit 0
 fi
+# ends_in <seconds> <command...> — the command's exit status, or 124 (and it is killed) when it has not ended by then. macOS
+# has no timeout command.
+ends_in() {
+    "$PY" -c 'import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)' "$@"
+}
 # mode_of <file> — octal permission bits on GNU (Linux) and BSD (macOS) stat alike.
 mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
 
@@ -224,6 +233,17 @@ chk "rejects a label containing \$ (so the config file can't become code)" "! '$
 chk "rejects an accent that isn't #rrggbb" "! '$PV' add ok1 --manuscript '$ms' --accent red --no-start >/dev/null 2>&1"
 chk "rejects a --ui-lang other than ko|en" "! '$PV' add ok1 --manuscript '$ms' --ui-lang fr --no-start >/dev/null 2>&1"
 chk "a rejected add leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
+
+echo "── 1b. an option at the end of the command without its value ──"
+for args in "add ok1 --manuscript" "add ok1 --manuscript $ms --label" "add ok1 --manuscript $ms --port" \
+    "add ok1 --manuscript $ms --doc" "update --ref" "update --from" "doc suggest --manuscript" "doc add ok1 --doc"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$(ends_in 20 "$PV" $args 2>&1)
+    rc=$?
+    chk "limn ${args/"$ms"/<dir>} ends at once and names the option" \
+        "[[ $rc -eq 1 ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
+done
+chk "an option without its value leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
 
 echo "── 2. add: config, link, automatic port assignment ──"
 out=$("$PV" add paper-a --manuscript "$ms" --label "Paper A" --accent '#1f77b4' --git-pull --no-start 2>&1)

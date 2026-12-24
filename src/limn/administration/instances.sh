@@ -195,6 +195,10 @@ die() {
 say() { printf '%s\n' "$*"; }
 warn() { printf 'limn: warning: %s\n' "$*" >&2; }
 
+# need_value <the arguments still to read> — dies when the option they start with is the last one, without its value. `shift 2`
+# would then remove nothing, and the loop that reads the options would never end.
+need_value() { (($# >= 2)) || die "$1 needs a value"; }
+
 unit_of() { printf 'limn@%s.service' "$1"; }
 
 # systemctl --user. SSH/non-login shells may not inherit the bus env vars even when the user
