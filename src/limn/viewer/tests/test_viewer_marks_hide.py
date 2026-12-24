@@ -15,7 +15,6 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_marks_hide.py
 
 import json
 import shutil
-import time
 import unittest
 from pathlib import Path
 
@@ -24,7 +23,7 @@ from limn.administration import serve_documents as startup_documents
 import helpers_js
 from helpers import add_pin, extract_js_fn, ps, run_node
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, press_marks_key, settle
 
 A = actor(ALICE)
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -127,14 +126,8 @@ class MarksHide(BrowserBase):
         return {m["pin"]: m["shown"] for m in page.evaluate(MARKS)}
 
     def tap(self, page):
-        """A short press of the marks key: 40 ms by the times its two events carry, which is what the viewer measures. Two
-        calls of Playwright's keyboard are as far apart as the machine makes them, and past MARKS_HOLD_MS that is a look."""
-        cdp, at = page.context.new_cdp_session(page), time.time()
-        key = {"key": "h", "code": "KeyH", "windowsVirtualKeyCode": 72}
-        down = {"type": "keyDown", "text": "h", "unmodifiedText": "h", **key, "timestamp": at}
-        cdp.send("Input.dispatchKeyEvent", down)
-        cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", **key, "timestamp": at + 0.04})
-        cdp.detach()
+        """A short press of the marks key, settled."""
+        press_marks_key(page)
         settle(page)
 
     def test_h_takes_the_marks_off_and_h_again_brings_them_back(self):
@@ -341,7 +334,7 @@ class MarksHideMarkdown(BrowserBase):
         read = """() => {const l = document.querySelector('#md .md-pin'), b = document.querySelector('#md .md-badges');
           return [getComputedStyle(l).backgroundColor !== 'rgba(0, 0, 0, 0)', getComputedStyle(b).visibility === 'visible'];}"""
         self.assertEqual(page.evaluate(read), [True, True])
-        page.keyboard.press("h")
+        press_marks_key(page)
         settle(page)
         self.assertEqual(page.evaluate(read), [False, False])
         page.locator("#md [data-line='5']").first.click()
@@ -352,6 +345,6 @@ class MarksHideMarkdown(BrowserBase):
             )
         )
         page.keyboard.press("Escape")
-        page.keyboard.press("h")
+        press_marks_key(page)
         settle(page)
         self.assertEqual(page.evaluate(read), [True, True])

@@ -723,12 +723,12 @@ FIRST_FRAME = """(y) => {window.__first = null; document.addEventListener('click
   const box = document.getElementById('p1').getBoundingClientRect();
   window.__first = {doc: DOC, stands: box.top + y * box.height - document.querySelector('#left').getBoundingClientRect().top};
 }), {capture: true, once: true});}"""
-# Records, for the next click: the document on screen and whether its page 1 stands at the first frame after its handlers,
-# told once that frame is drawn (a message posted in it is handled after its layout and paint).
+# Records, for the next click: the document on screen and whether its page 1 stands at the first frame after its handlers.
+# Once that frame is drawn (a message posted in it is handled after its layout and paint) the page stops in the debugger.
 CLICK_TO_FRAME = """() => {window.__paint = null;
   window.addEventListener('click', () => requestAnimationFrame(() => {
     const seen = {doc: DOC, page: !!document.getElementById('p1')}, drawn = new MessageChannel();
-    drawn.port1.onmessage = () => { window.__paint = seen; }; drawn.port2.postMessage(0);
+    drawn.port1.onmessage = () => { window.__paint = seen; debugger; }; drawn.port2.postMessage(0);
   }), {once: true});}"""
 
 # A card's [짝 자리 보기] by its pin's id, and how far under the PDF pane's top the reading depth stands (px): a third of
@@ -1656,8 +1656,9 @@ class PairSwitchLanding(PairDocsBase):
         frame paired than unpaired. A paired switch whose answer is still out and one whose answer a pointer on the link
         asked ahead are each held against an unpaired switch (no pair facts on the entries) from the same scroll of ms,
         with the pointer where the paired one's was. The work is the CPU time of the page's main thread from before the
-        click until the frame is drawn, and the medians of the paired ones stay within one frame (17ms) of theirs. A clock
-        would also count the wait for a busy machine's cores, which alone was more than a frame."""
+        click until the frame is drawn, where the page stops until it is read, and the medians of the paired ones stay
+        within one frame (17ms) of theirs. A clock would also count the wait for a busy machine's cores, which alone was
+        more than a frame."""
         page = self.view()
         self.cached(page)
         page.evaluate("clearInterval(LIGHT_TIMER)")
@@ -1670,6 +1671,15 @@ class PairSwitchLanding(PairDocsBase):
             metrics = cdp.send("Performance.getMetrics")["metrics"]
             return next(m["value"] for m in metrics if m["name"] == "TaskDuration") * 1000
 
+        frames = []  # the CPU time used at each first frame drawn
+
+        def frame_drawn(_):
+            """Read the CPU time while the page stands in the debugger, then let it go on."""
+            frames.append(cpu_ms())
+            cdp.send("Debugger.resume")
+
+        cdp.on("Debugger.paused", frame_drawn)
+        cdp.send("Debugger.enable")
         # Each paired switch after the unpaired one it is held against: whether it is paired and hovered first.
         modes = {
             "unpaired": (False, False),
@@ -1695,14 +1705,18 @@ class PairSwitchLanding(PairDocsBase):
                     if paired:
                         until(page, MEMO_FITS)
                     settle(page)
+                # The one switch that asks at the click gets its answer only after the frame was read.
+                release = self.hold(page, PLACE_GLOB) if paired and not hovered else None
                 page.evaluate(CLICK_TO_FRAME)
+                frames.clear()
                 before = cpu_ms()
                 page.click(EN_LINK)
-                until(page, "window.__paint!==null")
-                used = cpu_ms() - before
+                until(page, lambda: frames)
                 self.assertEqual(page.evaluate("window.__paint"), {"doc": "en", "page": True}, mode)
                 if round_index:  # the first round warms up
-                    work[mode].append(used)
+                    work[mode].append(frames[0] - before)
+                if release:
+                    release()
                 settle(page)
         median = {mode: round(statistics.median(got), 1) for mode, got in work.items()}
         print("first frame median CPU ms", median)

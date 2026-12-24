@@ -427,6 +427,18 @@ def ime_key_press(cdp, key, at=None, repeat=False, *, code=None, shift=False):
     cdp.send("Input.dispatchKeyEvent", ev if at is None else {**ev, "timestamp": at})
 
 
+def press_marks_key(page):
+    """A short press of the key that switches the pin marks (H): 40 ms by the times its two events carry, which is what the
+    viewer measures. Playwright lets go of a key only after the page took the press, so on a busy machine the two are as far
+    apart as the machine makes them, and past MARKS_HOLD_MS the press is a look."""
+    cdp, at = page.context.new_cdp_session(page), time.time()
+    key = {"key": "h", "code": "KeyH", "windowsVirtualKeyCode": 72}
+    down = {"type": "keyDown", "text": "h", "unmodifiedText": "h", **key, "timestamp": at}
+    cdp.send("Input.dispatchKeyEvent", down)
+    cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", **key, "timestamp": at + 0.04})
+    cdp.detach()
+
+
 # A macOS host, as far as the viewer and Chromium can tell from another one. The viewer reads the host from
 # navigator.platform (IS_MAC, src/limn/viewer/js/app/state.ts): MAC_PLATFORM is the init script that makes it MacIntel. Chromium
 # takes a key as macOS binds it when the key comes with the Cocoa command it is bound to there - what Playwright sends on a

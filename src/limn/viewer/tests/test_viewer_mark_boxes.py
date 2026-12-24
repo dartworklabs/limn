@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 from helpers import add_pin, extract_js_fn, js_i18n, js_markup, js_seams_wired, run_node
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, press_marks_key, settle
 
 A = actor(ALICE)
 PIN_SEAMS = "pins/state-seams.ts"
@@ -339,11 +339,11 @@ class MarkBoxesOnScreen(BrowserBase):
     def test_hiding_the_marks_hides_every_piece(self):
         """H takes every piece off, not only the one with the badge; H again brings them all back."""
         page = self.view()
-        page.keyboard.press("h")
+        press_marks_key(page)
         settle(page)
         self.assertEqual([mark["shown"] for mark in self.marks_of(page, self.piecewise)], [False, False])
         self.assertEqual(page.locator('.mark[data-pin="%d"]:visible' % self.piecewise).count(), 0)
-        page.keyboard.press("h")
+        press_marks_key(page)
         settle(page)
         self.assertEqual([mark["shown"] for mark in self.marks_of(page, self.piecewise)], [True, True])
 
