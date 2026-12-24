@@ -361,7 +361,9 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
                 extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),
@@ -398,7 +400,9 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
                 extract_js_fn("noteChanged"),
                 extract_js_fn("cardBaseline"),
@@ -437,7 +441,9 @@ class VisitLocalContinuations(unittest.TestCase):
                 "class HTMLTextAreaElement {}",
                 extract_js_fn("editFields"),
                 extract_js_fn("syncEditSaveButton"),
-                "class HTMLButtonElement {}",  # the save button's class (syncEditSaveButton checks it)
+                extract_js_fn("findMaybe"),
+                extract_js_fn("pinState"),
+                "class HTMLElement {}",  # the save button's class (syncEditSaveButton checks it)
                 extract_js_fn("isRefusal"),
                 extract_js_fn("noteChanged"),
                 extract_js_fn("saveEdit"),

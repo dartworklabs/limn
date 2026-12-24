@@ -3644,15 +3644,16 @@ document.addEventListener('visibilitychange', () => {
 // back for as long as the system lets a connection wait - a minute and more. Everything that tells "cut off" from
 // "connected" hangs on a request failing, so a request that only waited would leave the viewer connected and busy: the
 // light poll would count no failure, a drag's composer would not open, a save would not end and nothing would reach the
-// queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL the light poll, and
-// the question a send of the queue starts with READ a document read that has a stored answer to fall back on
-// (offline/flow.ts OFF_READS), or one that holds back the next of its kind (the build poll, the version check) PICK finding a selection's lines SAVE writing a new pin SEND a request of the queue's
-// send Requests without one (a rebuild, a revision's diff or build) may take as long as the server needs. API_OUT says
-// the last request that ended got no answer (or the worker answered this page from its copy because the network did
-// not, offlineAskDown). While it stands and a stored answer may serve (offlineMayServe), a document read with a stored
-// answer is answered from it without asking: a visit's first reads are made one after another, and each waiting out its
-// own request would draw the page a read's wait later, every time. The light poll always asks, and its answer - any
-// answer - takes API_OUT down.
+// queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL: the light poll, and
+// the question a send of the queue starts with. READ: a document read that has a stored answer to fall back on
+// (offline/flow.ts OFF_READS), or one that holds back the next of its kind (the build poll, the version check). PICK:
+// finding a selection's lines. SAVE: a write to a pin, to who comes in or to a pair's link. SEND: a request of the
+// queue's send. A document read and a pin's write have theirs without asking (requestApi). A request without one (a
+// rebuild, a revision's diff or build) may take as long as the server needs. API_OUT says the last request that ended
+// got no answer (or the worker answered this page from its copy because the network did not, offlineAskDown). While it
+// stands and a stored answer may serve (offlineMayServe), a document read with a stored answer is answered from it
+// without asking: a visit's first reads are made one after another, and each waiting out its own request would draw the
+// page a read's wait later, every time. The light poll always asks, and its answer - any answer - takes API_OUT down.
 // The copies kept for reading while cut off (offline/flow.ts): a document read's key, whether a stored answer may
 // serve, the stored answer, saying once how old it is, the connection back, keeping an answer. Platform knows no
 // feature, so this is a seam: js/main.ts registers it once, before boot() runs (no code that runs while the script loads
@@ -3752,7 +3753,8 @@ async function requestApi(
       return { status: kept.status, data: kept.data, cached: true };
     }
   }
-  const wait = options.wait || (read ? API_WAIT.READ : 0);
+  const pinWrite = endpoint.startsWith('POST /api/pin'); // POST /api/pin itself and all of /api/pins/{id}
+  const wait = options.wait || (read ? API_WAIT.READ : pinWrite ? API_WAIT.SAVE : 0);
   let timer = undefined;
   const controller = wait ? new AbortController() : null;
   if (controller) {
@@ -11293,6 +11295,7 @@ async function setLink(doc, linked) {
       what: '번역 짝 연결 바꾸기',
       expect: [403, 500, 503],
       source: PAIR_LINK_SOURCE,
+      wait: API_WAIT.SAVE,
     })
   ).data;
 }
@@ -35078,6 +35081,30 @@ async function readPassage(pin, place) {
   else sayUnknown();
 }
 
+// A write to a pin is given up without an answer after a save's wait (platform/api.ts API_WAIT.SAVE), and an answer can
+// be lost on the way back. The server may have done it all the same, and only the list read after it says so. The delete
+// has the same rule in its own order (flow-actions.ts dropPin), an edit and a reply find theirs in the pin they retry on.
+/**
+ * Read the lists again with reload after a write to pin id: act is the last part of its path and error what it failed
+ * with, null for one that was answered. Returns whether a write without an answer was done all the same - shown says,
+ * from the new lists, that the pin is as asked. Then its failure goes from the screen, and the lists did not announce
+ * the change as somebody else's. A refusal is an answer: it was not done.
+ */
+async function reloadAfterWrite(
+  id,
+  act,
+  error,
+  reload,
+  shown,
+) {
+  const lost = !!error && !isApiError(error);
+  if (lost) markMine(id);
+  await reload();
+  if (!lost || !shown()) return false;
+  sourceOk('POST /api/pins/' + id + '/' + act);
+  return true;
+}
+
 // [되살리기] (the Trash, a deleted pin's row, a background message): the pin is back as it was. Silent - its card is
 // there. Resolves with whether it was restored: a message whose action this is stays until then (noticeAct); a failure
 // says itself where it can be seen (bannerNote: the status line while the panel is closed). settled runs once the
@@ -35087,7 +35114,9 @@ async function restoreDroppedPin(
   reload,
   settled,
 ) {
-  let ok = false;
+  let ok = false,
+    failure = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 되살림', { id }));
   try {
     await api('POST /api/pins/{id}/restore', {
       id,
@@ -35099,11 +35128,14 @@ async function restoreDroppedPin(
     });
     ok = true;
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 되살림', { id }));
-  } catch (error) {}
+    said();
+  } catch (error) {
+    failure = error;
+  }
   if (settled) settled();
-  await reload();
-  return ok;
+  const done = await reloadAfterWrite(id, 'restore', failure, reload, () => !!findAnyPin(id));
+  if (done) said();
+  return ok || done;
 }
 
 // ------------------------------------------------ The pin list's scroll
@@ -38212,8 +38244,26 @@ async function closePin(id, original) {
     await loadPins();
     return;
   }
-  const first = original || { baseRev: record?.rev ?? 0, login: META?.me?.login },
+  const first = original || { baseRev: record?.rev ?? 0, login: META?.me?.login, offered: new Set() },
     attempt = { ...first, baseRev: await sendWaitingReplies(id, first.baseRev) };
+  let failure = null;
+  /** Say once that the pin is closed, on `revision`, with the undo that opens that revision again. */
+  const said = (state, revision) => {
+    if (attempt.offered.has(revision)) return;
+    attempt.offered.add(revision);
+    markMine(id);
+    undoNote(
+      NOTICE_PLACE.ROW,
+      translateTemplate(
+        state === PIN_STATE.REVIEW
+          ? '핀 #{id} 검토 대기로 보냄 — 이 화면에 신원이 없어(로컬) 에이전트가 닫은 것으로 칩니다'
+          : '핀 #{id} 완료',
+        { id },
+      ),
+      { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
+      { pin: id, sec: 'open', prev: cardBefore, rec: record },
+    );
+  };
   try {
     const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
@@ -38229,21 +38279,16 @@ async function closePin(id, original) {
     } else {
       const revision = closeRevision(id, data.pin, attempt);
       if (revision === undefined) return closeConflict();
-      markMine(id);
-      undoNote(
-        NOTICE_PLACE.ROW,
-        translateTemplate(
-          data.state === PIN_STATE.REVIEW
-            ? '핀 #{id} 검토 대기로 보냄 — 이 화면에 신원이 없어(로컬) 에이전트가 닫은 것으로 칩니다'
-            : '핀 #{id} 완료',
-          { id },
-        ),
-        { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
-        { pin: id, sec: 'open', prev: cardBefore, rec: record },
-      );
+      said(data.state, revision);
     }
-  } catch (error) {}
-  await loadPins();
+  } catch (error) {
+    failure = error;
+  }
+  const closed = () => closeRevision(id, findAnyPin(id), attempt),
+    done = await reloadAfterWrite(id, 'close', failure, loadPins, () => closed() !== undefined),
+    now = findAnyPin(id),
+    revision = closed();
+  if (done && now && revision !== undefined) said(pinState(now), revision);
 }
 // The warning for a confirm answered 409 'conflict', chosen by the pin that 409 carries: still awaiting review means it
 // was closed again - look at the new result, then confirm; any other state (a person closed it straight to done) has
@@ -38304,6 +38349,7 @@ function confirmPin(id, guide, anchor) {
   marks();
   const pendingConfirm = deferred(
     async (leaving) => {
+      let failure = null;
       try {
         // A reply written before the confirm goes first. A page that is being left has already sent it, and cannot wait.
         if (!leaving) await sendWaitingReplies(id, 0);
@@ -38335,10 +38381,14 @@ function confirmPin(id, guide, anchor) {
           );
         else markMine(id);
       } catch (error) {
+        failure = error;
       } finally {
         CONFIRMING.delete(id);
         CONFIRMING_PIN.delete(id);
-        await loadPins();
+        await reloadAfterWrite(id, 'confirm', failure, loadPins, () => {
+          const now = findAnyPin(id);
+          return !!now && pinState(now) === PIN_STATE.DONE;
+        });
       }
     },
     // The undo puts the pin back as the latest list has it (CONFIRMING_PIN, which applyPinLists keeps or drops): still
@@ -38373,7 +38423,10 @@ function confirmPin(id, guide, anchor) {
 }
 /** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
 async function reopenPin(id, revision) {
-  let ok = false;
+  let ok = false,
+    sent = false,
+    failure = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
   try {
     const { data } = await api('GET /api/pins/{id}', {
       id,
@@ -38391,6 +38444,7 @@ async function reopenPin(id, revision) {
       await closeConflict();
       return false;
     }
+    sent = true;
     const { status, data: reopened } = await api('POST /api/pins/{id}/reopen', {
       id,
       body: { base_rev: revision },
@@ -38410,10 +38464,16 @@ async function reopenPin(id, revision) {
     }
     ok = true;
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
-  } catch (error) {}
-  await loadPins();
-  return ok;
+    said();
+  } catch (error) {
+    if (sent) failure = error;
+  }
+  const done = await reloadAfterWrite(id, 'reopen', failure, loadPins, () => {
+    const now = findAnyPin(id);
+    return !!now && now.rev === revision + 1 && pinState(now) === PIN_STATE.OPEN;
+  });
+  if (done) said();
+  return ok || done;
 }
 // [삭제] (a verdict pin's card: [지우기]) takes the pin off the list at once (no confirmation) and leaves a row in its
 // place with [되돌리기] for NOTICE_MS; it waits in the Trash. A failure puts the card back. undoSave = the save chip's
@@ -38446,7 +38506,6 @@ async function dropPin(
       id,
       what: (options && options.what) || '삭제',
       where: (options && options.where) || NOTICE_HOST.LIST,
-      wait: API_WAIT.SAVE, // the pin is off the lists for as long as the answer is awaited
       retry:
         again ||
         (() => {
@@ -38503,6 +38562,7 @@ function purgePin(id) {
   drawPins();
   const pendingPurge = deferred(
     async () => {
+      let failure = null;
       try {
         await api('POST /api/pins/{id}/purge', {
           id,
@@ -38510,9 +38570,11 @@ function purgePin(id) {
           where: NOTICE_HOST.TRASH,
           keepalive: true,
         });
-      } catch (error) {}
+      } catch (error) {
+        failure = error;
+      }
       PURGING.delete(id);
-      await loadPins();
+      await reloadAfterWrite(id, 'purge', failure, loadPins, () => !DROPPED.some((dropped) => dropped.id === id));
     },
     () => {
       PURGING.delete(id);
@@ -38576,6 +38638,8 @@ async function trashRestore(id) {
 }
 // [풀기]: the in-progress mark goes. Silent - the badge goes with it.
 async function unclaimPin(id) {
+  let failure = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 처리 중 표시를 풀었습니다', { id }));
   try {
     await api('POST /api/pins/{id}/unclaim', {
       id,
@@ -38584,9 +38648,15 @@ async function unclaimPin(id) {
       retry: () => unclaimPin(id),
     });
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 처리 중 표시를 풀었습니다', { id }));
-  } catch (error) {}
-  await loadPins();
+    said();
+  } catch (error) {
+    failure = error;
+  }
+  const done = await reloadAfterWrite(id, 'unclaim', failure, loadPins, () => {
+    const now = findAnyPin(id);
+    return !!now && !claimActive(now);
+  });
+  if (done) said();
 }
 
 // ------------------------ Browser notifications (docs/handbook/viewer.md §브라우저 알림) - only while the tab is alive
@@ -41832,7 +41902,6 @@ async function fenceLostWrites(
       intent: 'reason-fence',
       silent: true,
       expect: [409],
-      wait: API_WAIT.SAVE,
       body: { note: String(pin.note || ''), base_rev: typeof pin.rev === 'number' ? pin.rev : 0 },
     });
     if (status !== 409) return { fenced: true };
@@ -42045,7 +42114,7 @@ async function writeReason(session, text, said) {
     return false;
   } // changed since it was read: never sent
   // silent: sayReasonFailed says a failure, with its target
-  const options = { id: session.id, intent: 'reason', silent: true, wait: API_WAIT.SAVE };
+  const options = { id: session.id, intent: 'reason', silent: true };
   let sent = null; // the write out now, while its answer is awaited
   try {
     for (let round = 1; ; round++) {
@@ -42743,7 +42812,7 @@ async function clearReason() {
     target = reasonTargetName(session),
     word = verdictLabel(session.key),
     url = '/api/pins/' + session.id + '/edit',
-    options = { id: session.id, intent: 'reason', silent: true, expect: [409], wait: API_WAIT.SAVE };
+    options = { id: session.id, intent: 'reason', silent: true, expect: [409] };
   const go = async () => {
     try {
       if (session.clearTried) {
@@ -42821,7 +42890,6 @@ async function undoClearReason(id, old) {
         intent: 'reason',
         what: '이유 되돌리기',
         where: NOTICE_HOST.LINE,
-        wait: API_WAIT.SAVE,
       });
       ok = true;
     }
@@ -44033,7 +44101,6 @@ async function savePin(verdict) {
       save: true,
       source: SAVE_SOURCE,
       expect: [409],
-      wait: API_WAIT.SAVE,
       quietUnreached: true,
     };
     try {
@@ -50132,7 +50199,6 @@ async function savePageVerdict(
           body: { ...body, idem },
           what: '판정 저장',
           silent: true,
-          wait: API_WAIT.SAVE,
         });
         if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
         data = sent.data;
@@ -51617,14 +51683,12 @@ function sendOneConfirm({ pin, shown }) {
         : { out: CONFIRM_OUTCOME.REFUSED, why: translate('닫기 기록을 식별할 수 없습니다') },
     );
   }
-  const stop = new AbortController(),
-    bound = setTimeout(() => stop.abort(), CONFIRM_SEND_MS);
   return api('POST /api/pins/{id}/confirm', {
     id: pin.id,
     silent: true,
     expect: [409],
     keepalive: true,
-    signal: stop.signal,
+    wait: CONFIRM_SEND_MS,
     body,
   })
     .then(
@@ -51632,7 +51696,6 @@ function sendOneConfirm({ pin, shown }) {
       (error) => confirmOutcome(null, isApiError(error) ? error : null),
     )
     .then((outcome) => {
-      clearTimeout(bound);
       CONFIRMING.delete(pin.id);
       CONFIRMING_PIN.delete(pin.id);
       if (outcome.out === CONFIRM_OUTCOME.OK) markMine(pin.id);
@@ -51981,7 +52044,6 @@ function sendReply() {
           what: '답글',
           silent: true,
           keepalive: true,
-          wait: API_WAIT.SAVE,
         })
       ).data; // null where the answer was cut off
     } catch (error) {
@@ -52425,9 +52487,9 @@ async function saveEdit() {
         card.pinEl = pin.el || null;
         card.orig = cardBaseline(pin, hints);
         card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
-        card.noteOnly = !!pin.done;
-        reopened = unsent && !pin.done;
-        if (unsent && pin.done) suggestKept(card.id);
+        card.noteOnly = pinState(pin) !== PIN_STATE.OPEN;
+        reopened = unsent && !card.noteOnly;
+        if (unsent && card.noteOnly) suggestKept(card.id);
       }
     }
     quietNote(translateTemplate('핀 #{id} 수정됨', { id: card.id }));

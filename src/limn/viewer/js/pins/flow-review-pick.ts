@@ -281,14 +281,12 @@ function sendOneConfirm({ pin, shown }: ReviewChoice): Promise<{ out: string; wh
         : { out: CONFIRM_OUTCOME.REFUSED, why: translate('닫기 기록을 식별할 수 없습니다') },
     );
   }
-  const stop = new AbortController(),
-    bound = setTimeout(() => stop.abort(), CONFIRM_SEND_MS);
   return api('POST /api/pins/{id}/confirm', {
     id: pin.id,
     silent: true,
     expect: [409],
     keepalive: true,
-    signal: stop.signal,
+    wait: CONFIRM_SEND_MS,
     body,
   })
     .then(
@@ -296,7 +294,6 @@ function sendOneConfirm({ pin, shown }: ReviewChoice): Promise<{ out: string; wh
       (error) => confirmOutcome(null, isApiError(error) ? error : null),
     )
     .then((outcome) => {
-      clearTimeout(bound);
       CONFIRMING.delete(pin.id);
       CONFIRMING_PIN.delete(pin.id);
       if (outcome.out === CONFIRM_OUTCOME.OK) markMine(pin.id);

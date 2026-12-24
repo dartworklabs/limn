@@ -21,6 +21,7 @@ import { assigneeOf, isQuestion } from './view-card-parts.ts';
 import { drawPins, jumpPin, loadPins } from './flow-list.ts';
 import { mentionHints, mentionPreview } from '../composer/input-mentions.ts';
 import { NOTICE_HOST, NOTICE_KIND } from '../platform/tables.ts';
+import { pinState } from '../app/rules-pins.ts';
 import { REQUEST_KIND, PIN_STATE } from '../app/rules-tables.ts';
 import { verdictOf } from '../app/rules-pins.ts';
 import { peopleName } from '../app/state-people.ts';
@@ -372,9 +373,9 @@ async function saveEdit() {
         card.pinEl = pin.el || null;
         card.orig = cardBaseline(pin, hints);
         card.sg.had = pin.suggest ? { base: pin.suggest.base, text: pin.suggest.text } : null;
-        card.noteOnly = !!pin.done;
-        reopened = unsent && !pin.done;
-        if (unsent && pin.done) suggestKept(card.id);
+        card.noteOnly = pinState(pin) !== PIN_STATE.OPEN;
+        reopened = unsent && !card.noteOnly;
+        if (unsent && card.noteOnly) suggestKept(card.id);
       }
     }
     quietNote(translateTemplate('핀 #{id} 수정됨', { id: card.id }));

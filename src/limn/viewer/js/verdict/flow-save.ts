@@ -453,7 +453,6 @@ async function savePageVerdict(
           body: { ...body, idem },
           what: '판정 저장',
           silent: true,
-          wait: API_WAIT.SAVE,
         });
         if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
         data = sent.data;
