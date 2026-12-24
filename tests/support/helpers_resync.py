@@ -595,6 +595,7 @@ SUGGESTIONS = [
     ("fresh", "untouched"),
     ("own", "applied"),
     ("own", "untouched"),
+    ("end", "applied"),
     ("end", "untouched"),
     ("end", "broken"),
     ("signed", "untouched"),
