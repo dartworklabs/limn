@@ -179,7 +179,7 @@ import { watchReadingScroll } from './markdown/input-navigation.ts';
 import { goToAnchor, goToDocLink } from './markdown/flow-links.ts';
 import { toggleHtmlRun } from './markdown/view-html.ts';
 import { MARKDOWN_VIEW } from './markdown/state.ts';
-import { buildMarkdownDoc } from './markdown/view.ts';
+import { buildMarkdownDoc, retryMarkdownParser } from './markdown/view.ts';
 import { checkTreeImages } from './markdown/flow-image-refresh.ts';
 import { lineLeaves, readingAnchor, keepReadingSpot, goToHeading } from './markdown/view-reading.ts';
 import { markdownPositionLabel, showMarkdownHint, updateMarkdownStrip } from './markdown/view-outline.ts';
@@ -416,6 +416,7 @@ setPageNavigation({
 setMarkdownSurface({
   reading: () => MARKDOWN_VIEW,
   build: buildMarkdownDoc,
+  retryParser: retryMarkdownParser,
   checkTreeImages,
   readingAnchor,
   positionLabel: markdownPositionLabel,

@@ -450,7 +450,8 @@ class DrawingTheLines(unittest.TestCase):
         got = run_lines(
             r"""
             let DOC='a',SWITCHSEQ=1,COLUMN_OBSERVER=null;
-            const MARKDOWN_VIEW={want:null,shown:'a',spot:null}; function recordDrawnSource(){}
+            const MARKDOWN_VIEW={want:null,shown:'a',spot:null,lines:['x'],drawnLines:['x']}; function recordDrawnSource(){}
+            function refreshMovedSpot(){} function keepReadingSpot(){} function keepOpenSources(){} function openChosenSource(){}
             const DOCROOT={replaceChildren(){LOG.push(['replace']);}}; function $(){return DOCROOT;}
             function isColumnShown(){return true;} function readingAnchor(){return null;}
             function prepareDiagrams(){} function preparePictures(){}
@@ -466,7 +467,7 @@ class DrawingTheLines(unittest.TestCase):
             extract_js_fn("finishPendingHeading"),
             extract_js_fn("prepareMarkdownColumn"),
             extract_js_fn("showDocumentNode"),
-            "showDocumentNode({dataset:{}}); console.log(JSON.stringify(LOG));",
+            "showDocumentNode({dataset:{},classList:{contains(){return false;}}}); console.log(JSON.stringify(LOG));",
         )
         self.assertEqual(
             got,

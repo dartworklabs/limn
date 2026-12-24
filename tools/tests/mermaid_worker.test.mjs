@@ -26,6 +26,7 @@ async function send(...requests) {
     const exited = once(worker, 'exit', { signal: AbortSignal.timeout(5000) });
     worker.postMessage(requests);
     assert.deepEqual(await exited, [0]);
+    assert.deepEqual(replies.shift(), { ready: true });
     assert.equal(replies.length, 1);
     return replies[0];
   } finally {

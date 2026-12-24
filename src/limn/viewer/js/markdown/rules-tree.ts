@@ -108,5 +108,16 @@ function linkAction(
   if (isImagePath(reference.path)) return { open: 'asset', href: reference.path };
   return { open: null, href: plain.href, why: 'unregistered' };
 }
+// A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
+// percent codes markdown-it puts them in. A code that stands for a separator ('%23' in a file's name) stays, and an
+// address with a scheme or a host is shown as it is asked.
+function shownAddress(raw: string) {
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
+  try {
+    return decodeURI(raw);
+  } catch (error) {
+    return raw;
+  }
+}
 
-export { linkAction, assetUrl, imageSource };
+export { linkAction, assetUrl, imageSource, shownAddress };

@@ -660,6 +660,35 @@ class SideSource(SplitBase):
         page.evaluate("pollLightOnce()")
         page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'", timeout=10000)
 
+    def test_text_added_above_leaves_the_same_text_at_the_top(self):
+        """Lines are added above the pane's reading place, once with the note in the pane and once with another document
+        there instead: the paragraph at the top is still the one that was there, though its line has another number."""
+        top = """(() => {
+          const body = document.querySelector('#split-body'), y = body.getBoundingClientRect().top + 1;
+          return [...body.querySelectorAll('[data-line]')].find(e => e.getBoundingClientRect().bottom > y).textContent;
+        })()"""
+        page = self.view()
+        self.open_split(page, "nt")
+        self.side_scroll(page, 900)
+        read = page.evaluate(top)
+        self.assertEqual(NOTE.count(read), 1, read)
+        for count, away in ((1, False), (2, True)):
+            with self.subTest(away=away):
+                if away:
+                    self.choose(page, "rv")
+                self.note.write_text("새 글\n\n" * 15 * count + NOTE, encoding="utf-8")
+                later = time.time() + 5 * count
+                os.utime(self.note, (later, later))
+                page.evaluate("pollLightOnce()")
+                if away:
+                    self.choose(page, "nt")
+                page.wait_for_function(
+                    "n => document.querySelector('#split-body').textContent.split('새 글').length === n + 1",
+                    arg=15 * count,
+                )
+                settle(page)
+                self.assertEqual(page.evaluate(top), read)
+
     def test_the_side_keeps_its_spots_apart_from_the_main_pane(self):
         page = self.view()
         main = page.evaluate("sessionStorage.getItem('pinDocView')")

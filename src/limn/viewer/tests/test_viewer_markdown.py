@@ -700,6 +700,67 @@ class Security(MarkdownBase):
         page.wait_for_function("document.querySelector('#section-current').textContent==='코드와 인용'", timeout=5000)
 
 
+class HeadingLinks(MarkdownBase):
+    """Links inside a document, by the names GitHub gives its headings."""
+
+    HEADINGS = {
+        '<a name="install"></a>Install it': "install-it",
+        "Setup <sub>beta</sub> notes": "setup-beta-notes",
+        "हिन्दी शीर्षक": "हिन्दी-शीर्षक",
+        "Café": "café",
+        "Build ![상태](https://ci.example/badge.svg)": "build-",
+        "![로고](missing.png) Limn": "-limn",
+        "`a_b` and **c.d**": "a_b-and-cd",
+    }
+    MD_TEXT = "# 노트\n\n" + "".join("## %s\n\n본문\n\n" % h for h in HEADINGS)
+
+    def test_a_heading_is_found_by_githubs_name_for_it(self):
+        """A heading's name is its text alone, as GitHub reads it: a raw HTML tag and an image give nothing to it, and a
+        combining mark is part of its word. A link by that name goes to the heading."""
+        page = self.open_md()
+        for at, (heading, slug) in enumerate(self.HEADINGS.items(), start=1):
+            with self.subTest(heading=heading):
+                self.assertEqual(page.evaluate("id=>goToSlug(encodeURIComponent(id))", slug), at)
+
+
+class ByteOrderMark(MarkdownBase):
+    """A file saved with a byte-order mark before its first character, as Windows editors do."""
+
+    def test_the_first_line_is_read_as_markdown(self):
+        """The mark is no part of the first line's text: a heading there is a heading, in the outline too, a list is a list
+        and a fence a code block, each on line 1."""
+        page = self.open_md()
+        for text, kind in (("# 제목\n\n본문\n", "h1"), ("- 하나\n- 둘\n", "li"), ("```\nx\n```\n", "pre")):
+            with self.subTest(kind=kind):
+                self.write("\ufeff" + text)
+                self.redraw(page)
+                self.assertEqual(
+                    page.evaluate("k=>document.querySelector('#md '+k)?.closest('[data-lo]').dataset.lo", kind), "1"
+                )
+                if kind == "h1":
+                    self.assertEqual(page.evaluate("MARKDOWN_VIEW.heads.map(h=>h.title)"), ["제목"])
+
+
+class InertAddresses(MarkdownBase):
+    """What the tips of links and images that are not opened call their target."""
+
+    MD_TEXT = (
+        "# 노트\n\n[규정](부록/운영규정.txt) [밖](../상위/계획.md) [몫](할인%2350%25.txt)\n\n"
+        "![](../상위/배치도.png) ![표](부록/표.한글)\n"
+    )
+
+    def test_a_tip_names_the_path_as_it_is_written(self):
+        """A path of Hangul is read in Hangul, not in the percent codes markdown-it puts it in; a '#' that belongs to a
+        file's name keeps its code, as it would start a heading's name; an image without an alt text shows the same."""
+        page = self.open_md()
+        tips = page.evaluate("[...document.querySelectorAll('#md .md-rel,#md .md-img')].map(e=>e.dataset.tip)")
+        self.assertEqual(
+            [tip.split(" · ")[1] for tip in tips],
+            ["부록/운영규정.txt", "../상위/계획.md", "할인%2350%.txt", "../상위/배치도.png", "부록/표.한글"],
+        )
+        self.assertEqual(page.locator("#md .md-img").first.text_content(), "그림: ../상위/배치도.png")
+
+
 class Picking(MarkdownBase):
     """Picks, the ladder and the saved pin."""
 
@@ -1326,6 +1387,41 @@ class Redrawing(MarkdownBase):
         )
         self.assertLessEqual(abs(page.evaluate("readingLine()") - before), 1)
 
+    def test_a_failed_read_leaves_the_reading_place_for_the_next_drawing(self):
+        """The source changes, one read of it fails and the notice stands in for the document, then a read answers: the
+        document comes back at the place it was read at, not at its start. The same when the changes view is opened and
+        closed over the notice."""
+        page = self.open_md(viewport={"width": 1440, "height": 500})
+        place = "(e=>e.getBoundingClientRect().top-$('#left').getBoundingClientRect().top)(document.querySelector('#md pre'))"
+        page.evaluate("$('#left').scrollTop+=%s" % place)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(place), 0, delta=1)
+        failing = []
+
+        def source(route):
+            if failing:
+                route.abort()
+            else:
+                route.fallback()
+
+        page.route("**/api/source*", source)
+        for view in (False, True):
+            with self.subTest(changes_view=view):
+                failing.append(True)
+                self.write(FIXTURE + "\n%s 끝\n" % view)
+                page.evaluate("pollLightOnce()")
+                until(page, "!!document.querySelector('#md.md-note')")
+                if view:
+                    page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+                    settle(page)
+                    page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
+                    settle(page)
+                failing.clear()
+                page.evaluate("pollLightOnce()")
+                until(page, DRAWN + "&&document.querySelector('#md').textContent.includes('%s 끝')" % view)
+                settle(page)
+                self.assertAlmostEqual(page.evaluate(place), 0, delta=1)
+
     def test_a_read_that_failed_is_asked_again_on_the_next_poll(self):
         """An edit whose source read fails once (the request aborted) leaves the notice; once reads answer again, the next
         light polls read and draw the new text - a read that failed does not count as the source read at that time."""
@@ -1675,6 +1771,22 @@ class Limits(MarkdownBase):
         )
         self.hang = False
 
+    def test_a_parser_that_is_slow_to_arrive_still_draws_the_document(self):
+        """The parser's module comes later than MARKDOWN_LIMITS.ms, over a slow connection: the document waits for it and is
+        drawn. The limit is on the parse; the time its code takes to arrive says nothing about the document."""
+        page = self.open(0)
+        held = []
+        page.route("**/vendor/markdown-it/**", lambda route: held.append(route))
+        page.evaluate(
+            "stopMarkdownParse(null); MARKDOWN_WORKER&&MARKDOWN_WORKER.terminate(); MARKDOWN_WORKER=null; setShownDocument(''); buildMarkdownDoc(); 0"
+        )
+        page.wait_for_timeout(page.evaluate("MARKDOWN_LIMITS.ms") + 300)
+        self.assertEqual(len(held), 1)
+        held[0].fallback()
+        page.wait_for_function(DRAWN, timeout=15000)
+        self.assertIsNone(page.evaluate("MARKDOWN_VIEW.limit"))
+        self.assertEqual(page.evaluate("document.querySelector('#md h1').textContent"), "처음")
+
     def test_a_parser_that_does_not_load_shows_the_lines(self):
         """The module failing to load (404) leaves the line view with its own head line."""
         page = self.open(0)
@@ -1684,6 +1796,26 @@ class Limits(MarkdownBase):
         )
         page.wait_for_function("MARKDOWN_VIEW.limit==='load'&&" + DRAWN, timeout=15000)
         self.assertIn("파서를 불러오지 못해", page.evaluate("document.querySelector('#md .md-limit').textContent"))
+
+    def test_a_document_shown_as_lines_is_drawn_once_the_parser_loads(self):
+        """The parser's module failed to load and the document stands as its lines. While it still fails, a light poll leaves
+        those lines as they are; once it loads, the next one draws the document, its source unchanged."""
+        page = self.open(0)
+        page.route("**/vendor/markdown-it/**", lambda route: route.fulfill(status=404, body=b"no"))
+        page.evaluate(
+            "stopMarkdownParse(null); MARKDOWN_WORKER&&MARKDOWN_WORKER.terminate(); MARKDOWN_WORKER=null; buildMarkdownDoc()"
+        )
+        page.wait_for_function("MARKDOWN_VIEW.limit==='load'&&" + DRAWN, timeout=15000)
+        page.evaluate("window.__lines=document.querySelector('#md')")
+        with page.expect_request("**/vendor/markdown-it/**", timeout=15000):
+            page.evaluate("pollLightOnce()")
+        page.wait_for_function("!MARKDOWN_JOB", timeout=15000)
+        settle(page)
+        self.assertTrue(page.evaluate("document.querySelector('#md')===window.__lines"))
+        page.unroute("**/vendor/markdown-it/**")
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("MARKDOWN_VIEW.limit===null&&" + DRAWN, timeout=15000)
+        self.assertEqual(page.evaluate("document.querySelector('#md h1').textContent"), "처음")
 
     def test_the_byte_limit_is_a_notice_with_the_size(self):
         """A source of 1 MiB is drawn (or shown as lines); 1 MiB + 1 byte is the server's 413, said in the document's place
@@ -2372,6 +2504,121 @@ class ReadingSpot(MarkdownBase):
         page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
         settle(page)
         self.assertAlmostEqual(page.evaluate(TOP_LINE), 247, delta=1)
+
+
+class ReadingPlaceOnRedraw(MarkdownBase):
+    """The source edited while it is read: the text at the top of the document area is still at the top once it is drawn
+    again."""
+
+    FENCE = 81
+    MD_TEXT = "".join("문단 %d\n\n" % n for n in range(40)) + "```\ncode\n```\n\n" + "뒤 문단\n\n" * 60
+    TOP_TEXT = (  # the text of the first line that shows at the top of the document area
+        "(()=>{const t=$('#left').getBoundingClientRect().top+1;"
+        "return [...document.querySelectorAll('#md [data-line]')].find(e=>e.getBoundingClientRect().bottom>t).textContent.trim();})()"
+    )
+
+    def edit(self, page, text, mark):
+        """Write text to the source, and wait until the document that holds mark is drawn from it."""
+        self.write(text)
+        page.evaluate("pollLightOnce()")
+        until(page, DRAWN + "&&document.querySelector('#md').textContent.includes(%s)" % json.dumps(mark))
+        settle(page)
+
+    def test_the_top_of_a_code_block_stays_at_the_top(self):
+        """A code block's box starts on its fence, a line no text on screen carries. With the pane's top inside the box's
+        upper edge, a paragraph above that grows leaves the box where it was."""
+        page = self.open_md()
+        at = "document.querySelector('#md pre').getBoundingClientRect().top-$('#left').getBoundingClientRect().top"
+        page.evaluate("$('#left').scrollTop+=%s+3" % at)
+        settle(page)
+        self.assertEqual(page.evaluate("readingAnchor().line"), self.FENCE)
+        self.edit(page, self.MD_TEXT.replace("문단 1\n", "길어진 문단 " * 200 + "\n", 1), "길어진 문단")
+        self.assertAlmostEqual(page.evaluate(at), -3, delta=1)
+
+    def test_text_added_or_removed_above_leaves_the_same_text_at_the_top(self):
+        """Lines added above the reading place, then taken out again, change the number of every line below them. The
+        paragraph at the top stays the one that was there; the place is not the line number, which now names other text.
+        The same while the changes view hides the document."""
+        longer = "새 글\n\n" * 10 + self.MD_TEXT
+        for hidden in (False, True):
+            with self.subTest(hidden=hidden):
+                self.write(self.MD_TEXT)
+                page = self.open_md()
+                page.evaluate("$('#left').scrollTop+=$(\"#md [data-line='61']\").getBoundingClientRect().top-100")
+                settle(page)
+                read = page.evaluate(self.TOP_TEXT)
+                self.assertRegex(read, r"^문단 (2|3)\d$")
+                for text, count in ((longer, 10), (self.MD_TEXT, 0)):
+                    if hidden:
+                        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+                        settle(page)
+                    self.write(text)
+                    page.evaluate("pollLightOnce()")
+                    until(
+                        page,
+                        DRAWN + "&&document.querySelector('#md').textContent.split('새 글').length===%d" % (count + 1),
+                    )
+                    if hidden:
+                        page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
+                    settle(page)
+                    self.assertEqual(page.evaluate(self.TOP_TEXT), read)
+
+    def test_a_document_edited_while_another_is_open_returns_to_the_same_text(self):
+        """Lines are added above the reading place while the reader is in another document. On the way back the document
+        opens at the paragraph it was left at, whatever line that is now."""
+        page = self.open_md()
+        page.evaluate("$('#left').scrollTop+=$(\"#md [data-line='61']\").getBoundingClientRect().top-100")
+        settle(page)
+        read = page.evaluate(self.TOP_TEXT)
+        self.assertRegex(read, r"^문단 (2|3)\d$")
+        page.evaluate("switchDoc('ms')")
+        until(page, "DOC==='ms'")
+        self.write("새 글\n\n" * 10 + self.MD_TEXT)
+        page.evaluate("switchDoc('nt')")
+        until(page, DRAWN + "&&document.querySelector('#md').textContent.includes('새 글')")
+        settle(page)
+        self.assertEqual(page.evaluate(self.TOP_TEXT), read)
+
+    def test_a_document_left_at_its_top_opens_at_its_top(self):
+        """A document left far down opens there again; left at its very top, it opens at the top, after a switch to another
+        document and back as after a reload - not at the place it was left at before."""
+        page = self.open_md()
+
+        def there_and_back():
+            page.evaluate("switchDoc('ms')")
+            until(page, "DOC==='ms'")
+            page.evaluate("switchDoc('nt')")
+            page.wait_for_function(DRAWN, timeout=20000)
+            settle(page)
+
+        page.evaluate("$('#left').scrollTop=1000")
+        settle(page)
+        there_and_back()
+        self.assertAlmostEqual(page.evaluate("$('#left').scrollTop"), 1000, delta=2)
+        page.evaluate("$('#left').scrollTop=0")
+        settle(page)
+        there_and_back()
+        self.assertEqual(page.evaluate("$('#left').scrollTop"), 0)
+        page.reload()
+        page.wait_for_function(DRAWN, timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate("$('#left').scrollTop"), 0)
+
+    def test_a_reload_in_the_changes_view_keeps_the_reading_place(self):
+        """The page loaded again while the changes view hides the document: back on the text it is read at the line it was
+        read at. A hidden document has no line at its top to read the place off."""
+        page = self.open_md()
+        page.evaluate("$('#left').scrollTop+=$(\"#md [data-line='61']\").getBoundingClientRect().top-100")
+        settle(page)
+        read = page.evaluate("readingAnchor().line")
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        settle(page)
+        page.reload()
+        page.wait_for_function("typeof MARKDOWN_VIEW!=='undefined'&&MARKDOWN_VIEW.shown===DOC", timeout=20000)
+        page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
+        page.wait_for_function(DRAWN, timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate("readingAnchor().line"), read)
 
 
 class Accessibility(MarkdownBase):

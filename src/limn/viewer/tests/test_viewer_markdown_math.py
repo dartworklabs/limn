@@ -7,6 +7,7 @@ Math class refuses the bundle and holds the undrawn side of the same document (A
   stood - one that the worker cut at a source line end is put back together and drawn once, in the line it starts in,
   carrying the lines it covers; the formulas that are not drawn keep every character - one KaTeX refuses and one with a
   character that hides or reorders text (D2);
+- HeadingWithMath: a heading with a drawn formula is named by its source TeX, and found by a link;
 - Lines: the drawn document names every source line that has text, the display math is one block over its lines, and a
   formula over a line end covers both of them, so the drawing changed nothing a pin is saved by (D3);
 - Quote: a drag over a line with drawn math, a drag cutting into the middle of a drawn formula, a tap on a drawn display
@@ -218,6 +219,24 @@ class Drawn(MathBase):
         self.assertEqual(got["overflow"], "auto")
         self.assertEqual(got["mathml"], "none")
         self.assertTrue(got["fits"])
+
+
+class HeadingWithMath(MathBase):
+    """A heading that holds a formula, in the lists that name it."""
+
+    MD_TEXT = "# 노트\n\n[에너지로](#energy-emc2-law)\n\n" + "문단\n\n" * 60 + "## Energy $E=mc^2$ law\n\n본문\n"
+
+    def test_the_heading_is_named_by_its_source_tex_and_its_link_finds_it(self):
+        """The outline and the strip name the heading as its source writes it, the formula once and as TeX - not as the
+        glyphs, the MathML and the annotation KaTeX writes for one formula - and a link by GitHub's name for that heading
+        goes to it."""
+        page = self.open_md()
+        self.assertEqual(page.evaluate(BOXES)[0][0], "$E=mc^2$")
+        self.assertEqual(page.evaluate("OUTLINE_ENTRIES.map(e=>e.title)"), ["노트", "Energy $E=mc^2$ law"])
+        page.evaluate("document.querySelector('#md .md-anchor').click()")
+        page.wait_for_function(
+            "document.querySelector('#section-current').textContent==='Energy $E=mc^2$ law'", timeout=5000
+        )
 
 
 class Lines(MathBase):

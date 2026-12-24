@@ -5,7 +5,7 @@
 // goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
 // address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
 import { preparePictures } from '../markdown/view-figures.ts';
-import { prepareDiagrams } from '../markdown/view-diagrams.ts';
+import { keepOpenSources, prepareDiagrams } from '../markdown/view-diagrams.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { DOC, DOCS, LAYOUT, SIDE_OPEN, showsSourceLines } from '../app/state.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
@@ -28,6 +28,7 @@ import {
   loadSideSpots,
   nextSplitVisit,
   setSplitDoc,
+  setSplitLines,
   setSplitMeta,
   setSplitOpen,
   setSplitShare,
@@ -119,10 +120,13 @@ async function drawSideDoc(doc: string, visit: number) {
         return;
       }
       const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
-        root = await buildSideSource(doc, answer.lines.map(String), text, live);
+        lines = answer.lines.map(String),
+        root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
+      keepOpenSources(body, root, SPLIT.lines, lines);
       body.replaceChildren(root);
+      setSplitLines(lines);
       preparePictures(root);
       prepareDiagrams(root);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
@@ -241,22 +245,17 @@ function chooseSideDoc(doc: string) {
 function asKeptView(spot: SideSpot): KeptView {
   return typeof spot.page === 'number'
     ? { page: spot.page, frac: spot.frac, lay: null }
-    : { line: spot.line, off: spot.off, lay: LAYOUT };
+    : { line: spot.line, off: spot.off, lines: spot.lines, lay: LAYOUT };
 }
 // The main pane's reading spot now, as a side spot. While the pane shows: its top page and how far into it, or the
-// line at its top (a Markdown or text document's top while no line stands above the pane's top). While the changes
-// view hides it: the spot it keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot). Null for none (the
+// line at its top (line 0 at a Markdown or text document's very top). While the changes view hides it: the spot it
+// keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot, readingAnchor). Null for none (the
 // document not drawn yet).
 function mainSpotNow(): SideSpot | null {
   const shown = $('#left').getClientRects().length > 0;
   if (isMarkdownDoc()) {
-    if (!shown) {
-      const spot = MARKDOWN_VIEW.spot;
-      return spot && spot.doc === DOC ? { line: spot.line, off: 0 } : null;
-    }
-    if (MARKDOWN_VIEW.shown !== DOC) return null;
-    const anchor = readingAnchor();
-    return anchor ? { line: anchor.line, off: anchor.off } : { line: 0, off: 0 };
+    const anchor = MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null;
+    return anchor && { line: anchor.line, off: anchor.off, lines: anchor.lines };
   }
   const anchor = shown ? topAnchor() : keptSpot();
   return anchor ? { page: anchor.page, frac: anchor.frac } : null;
@@ -320,7 +319,7 @@ function swapSpots(sideHere: SideSpot | null, mainHere: SideSpot | null) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+        restoreReadingAnchor(sideHere);
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')
