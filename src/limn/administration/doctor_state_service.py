@@ -141,7 +141,9 @@ def state_for(document: Candidate, manuscript: Path, in_use: Collection[Path]) -
 def access_kept(folder: Path) -> KeptAccess | AccessUnusable:
     """Whom the people.json and access.json in a state folder let in. A login without `@` is an account of this
     machine, which no other device signs in with. A people.json that cannot be used lets nobody in from another
-    device."""
+    device. A folder that is not there is one the server still makes, not one whose drive is away."""
+    if not (folder.exists() or folder.is_symlink()):
+        return KeptAccess((), listed_only=False)
     access = read_access(folder / ACCESS_FILE)
     if access.managed == "unusable":
         return AccessUnusable(folder / ACCESS_FILE)

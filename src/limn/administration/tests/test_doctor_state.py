@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from limn.administration.doctor_scan_service import kind_of
-from limn.administration.doctor_state_service import state_for
-from limn.administration.doctor_values import Candidate, StateFolder
+from limn.administration.doctor_state_service import access_kept, state_for
+from limn.administration.doctor_values import AccessUnusable, Candidate, KeptAccess, StateFolder
 from limn.runtime.startup import state_dir
 
 MAIN = "\\documentclass{article}\n%s\n"
@@ -150,3 +150,17 @@ def test_a_folder_that_does_not_exist_yet_may_be_taken_already(paper: Path) -> N
     third = usual(paper, 3)
     assert asked(paper, "notes.md", (usual(paper, 2),)) == ("main", StateFolder(third, kept, holds_pins=False))
     assert asked(paper, "notes.md", (kept, usual(paper, 2)))[1].folder == third
+
+
+def test_a_folder_that_no_server_made_yet_lets_in_nobody_and_refuses_nobody(paper: Path) -> None:
+    """The first look at a manuscript. A running server takes a folder that is gone for a drive that is not mounted and
+    closes the document; here the folder is only still to be made."""
+    folder = usual(paper)
+    assert access_kept(folder) == KeptAccess((), listed_only=False)
+    folder.mkdir(parents=True)
+    assert access_kept(folder) == KeptAccess((), listed_only=False)
+    (folder / "access.json").symlink_to(paper / "away" / "access.json")
+    assert access_kept(folder) == AccessUnusable(folder / "access.json")
+    link = paper / "pins"
+    link.symlink_to(paper / "away")
+    assert access_kept(link) == AccessUnusable(link / "access.json")
