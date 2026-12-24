@@ -42,7 +42,7 @@ import {
   frameHost,
   closeTopLayer,
 } from './flow.ts';
-import { $, eventElement, findElement, namesButtons, releaseLost } from '../platform/dom.ts';
+import { $, eventElement, findElement, namesButtons, releaseLost, withModifier } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { watchBackLayer } from './flow-back.ts';
 import { dragSample, dragSpeed } from './rules-release.ts';
@@ -173,7 +173,7 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
     if (!action) return;
     event.preventDefault();
@@ -248,7 +248,7 @@ function letHandleGo(handle: HTMLElement, event: PointerEvent, cancel: (event: P
     handle.addEventListener('pointercancel', end);
   }
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const bounds = outlineBounds(),
       width = Math.round($('#outline').getBoundingClientRect().width);
     const next = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: bounds.min, End: bounds.max }[event.key];
@@ -433,7 +433,7 @@ function dragSheetTo(height: number) {
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
-    if (LAYOUT !== LAYOUT_MODE.NARROW) return;
+    if (LAYOUT !== LAYOUT_MODE.NARROW || withModifier(event)) return;
     const fraction = sheetFraction();
     if (event.key === 'ArrowUp') {
       event.preventDefault();

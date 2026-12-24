@@ -819,6 +819,11 @@ function namesButtons(press) {
 function releaseLost(named, move) {
   return named && !move.buttons;
 }
+// Whether a key is held with Alt, Ctrl or ⌘: another key than the one alone, which a control that answers the plain key
+// leaves to the browser (Alt+← is its Back) or to the viewer's own shortcuts.
+function withModifier(event) {
+  return event.altKey || event.ctrlKey || event.metaKey;
+}
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
 // The first element under scope that matches selector, which the code needs there and of that class: none, or one of
@@ -17821,7 +17826,7 @@ function letHandleGo(handle, event, cancel) {
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
     if (!action) return;
     event.preventDefault();
@@ -17896,7 +17901,7 @@ function letHandleGo(handle, event, cancel) {
     handle.addEventListener('pointercancel', end);
   }
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT === LAYOUT_MODE.NARROW) return;
+    if (LAYOUT === LAYOUT_MODE.NARROW || withModifier(event)) return;
     const bounds = outlineBounds(),
       width = Math.round($('#outline').getBoundingClientRect().width);
     const next = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: bounds.min, End: bounds.max }[event.key];
@@ -18064,7 +18069,7 @@ function dragSheetTo(height) {
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   grip.addEventListener('keydown', (event) => {
-    if (LAYOUT !== LAYOUT_MODE.NARROW) return;
+    if (LAYOUT !== LAYOUT_MODE.NARROW || withModifier(event)) return;
     const fraction = sheetFraction();
     if (event.key === 'ArrowUp') {
       event.preventDefault();
@@ -54404,6 +54409,7 @@ function listenToSplitGrip() {
   });
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event) => {
+    if (withModifier(event)) return;
     const row = SPLIT.orient === SPLIT_ORIENT.ROW,
       less = row ? 'ArrowRight' : 'ArrowDown',
       more = row ? 'ArrowLeft' : 'ArrowUp',

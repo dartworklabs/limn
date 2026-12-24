@@ -26,6 +26,11 @@ function namesButtons(press: PointerEvent) {
 function releaseLost(named: boolean, move: PointerEvent) {
   return named && !move.buttons;
 }
+// Whether a key is held with Alt, Ctrl or ⌘: another key than the one alone, which a control that answers the plain key
+// leaves to the browser (Alt+← is its Back) or to the viewer's own shortcuts.
+function withModifier(event: KeyboardEvent) {
+  return event.altKey || event.ctrlKey || event.metaKey;
+}
 // A DOM class as instanceof takes it (HTMLElement, HTMLInputElement, ...): what findElement, findMaybe and findAll check the
 // elements they give against.
 interface ElementClass<Found extends Element> {
@@ -160,4 +165,5 @@ export {
   isTabStop,
   namesButtons,
   releaseLost,
+  withModifier,
 };
