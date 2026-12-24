@@ -4,7 +4,7 @@ import { DOC, captureVisit, currentVisit, META } from '../app/state.ts';
 import { viewerBlocked, verdictLabel } from '../documents/state.ts';
 import { PINS_APPLIED_SEQ, loadPins } from '../pins/flow-list.ts';
 import { CONFIRMING } from '../pins/state.ts';
-import { api, API_WAIT, isApiError } from '../platform/api.ts';
+import { api, isApiError } from '../platform/api.ts';
 import { findMaybe, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, josa, translate, errText, TIP_TEXT } from '../platform/i18n.ts';
 import { lineNote, announce, sourceOk } from '../platform/notices.ts';
@@ -584,7 +584,7 @@ async function clearReason() {
     target = reasonTargetName(session),
     word = verdictLabel(session.key),
     url = '/api/pins/' + session.id + '/edit',
-    options = { id: session.id, intent: 'reason', silent: true, expect: [409] as const, wait: API_WAIT.SAVE };
+    options = { id: session.id, intent: 'reason', silent: true, expect: [409] as const };
   const go = async () => {
     try {
       if (session.clearTried) {
@@ -662,7 +662,6 @@ async function undoClearReason(id: number, old: string): Promise<boolean> {
         intent: 'reason',
         what: '이유 되돌리기',
         where: NOTICE_HOST.LINE,
-        wait: API_WAIT.SAVE,
       });
       ok = true;
     }

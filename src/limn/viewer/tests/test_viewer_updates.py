@@ -453,7 +453,7 @@ class PureRules(unittest.TestCase):
 GROUP_FNS = [
     "splitMessage", "noticeDupe", "noticeDot", "makeNotice", "lineNote", "endNotice", "noticeText", "armNotice", "noticeHeld",
     "lineHeld", "holdLine", "releaseLine", "lineHoverOut", "lineVisible", "noticeAct", "noticeClose", "noticeFocusBack",
-    "sourceEntry", "sourceOk", "isUndo", "lineCap", "sameWords", "noticeDots", "holdsDot", "groupNote", "regroup",
+    "sourceEntry", "sourceOk", "isUndo", "lineCap", "sameWords", "saidAgain", "noticeDots", "holdsDot", "groupNote", "regroup",
     "digestBegin", "digestSoon", "digestHold", "digestEnd", "digestBrief", "digestLine", "digestNote", "digestReplay",
     "digestTake", "newsSlot", "keysHeld", "noticeLess", "keptNews", "reviewNewsWithout", "digestClosed", "newsDupe", "foldedNews",
     "foldedLess", "digestRetitle", "foldedGone", "digestDots", "reviewPins", "reviewNewsStale", "dropStaleReview",

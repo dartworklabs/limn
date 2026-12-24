@@ -31,7 +31,7 @@ import {
 } from './view-reply.ts';
 import { findElement } from '../platform/dom.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
-import { API_OUT, API_WAIT, api, copyText, isApiError } from '../platform/api.ts';
+import { API_OUT, api, copyText, isApiError } from '../platform/api.ts';
 import { bannerNote, deferred, deferredNote, lineNote, sourceOk } from '../platform/notices.ts';
 import { setSide } from '../layout/flow.ts';
 import { afterPins, drawPins, loadPins, loadServerPins, serverPinsCurrent } from './flow-list.ts';
@@ -304,7 +304,6 @@ function sendReply() {
           what: '답글',
           silent: true,
           keepalive: true,
-          wait: API_WAIT.SAVE,
         })
       ).data; // null where the answer was cut off
     } catch (error) {

@@ -453,7 +453,6 @@ async function savePageVerdict(
           body: { ...body, idem },
           what: '판정 저장',
           silent: true,
-          wait: API_WAIT.SAVE,
         });
         if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
         data = sent.data;
@@ -525,7 +524,8 @@ async function savePageVerdict(
       unanswered = !x || !x.status || x.status >= 500;
     // The list may have shown the verdict while the answer was still waited for: nothing failed.
     const current = currentVerdictOn(context.doc, page);
-    if (!saved && unanswered && attempt && current && showsSavedVerdict(attempt, current)) listed = current.id;
+    if (!saved && unanswered && sameLogin() && attempt && current && showsSavedVerdict(attempt, current))
+      listed = current.id;
     if (!saved && !listed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
@@ -533,18 +533,19 @@ async function savePageVerdict(
     SAVING_LINES.delete(slot);
     SAVED_LINES.delete(slot);
     KEY_SAVE_OUT.delete(slot);
-    if (saved) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
-    // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
-    // (the list still being read) or the list shows the verdict, else, the save failed, its text kept as the page's
-    // draft.
     const verdictId = saved ? got : listed;
+    if (verdictId) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
+    // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
+    // (the list still being read), else, the save failed, its text kept as the page's draft. A verdict that only the
+    // list shows takes every reason of the line now, as an answer would have had it (above).
     const waitingPopover =
       here() &&
       REASON_SESSION &&
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && verdictId) followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
+    if (verdictId && here() && (listed || waitingPopover))
+      followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
     const kept = !verdictId && here() ? keepUnboundReason(page) : null;
     // one moved away from meanwhile: written on this verdict wherever the person is now
     const left = settleDetachedReason(slot, verdictId, key);
@@ -557,14 +558,14 @@ async function savePageVerdict(
         '#doc .pv[data-page="' + page + '"] [data-act="pv-reason-open"]',
         HTMLElement,
       );
-      if (!reasonOpen || !saved) refocusLineWord(page, key);
+      if (!reasonOpen || !verdictId) refocusLineWord(page, key);
       else if (!focusLine(page)) searchToPage(); // the line holds it back: Enter opens the reason from the pages too
       // never left on nothing: the line's own control
-      if (saved && document.activeElement === document.body && !focusLine(page)) searchToPage();
+      if (verdictId && document.activeElement === document.body && !focusLine(page)) searchToPage();
       // The focus the save moved there raises no description box: the press's own description of the pressed word
       // stands over the words for a few seconds (showPressedHint), and on a one-row line the two boxes would overlap. A
       // focus the person moves raises it.
-      if (saved) hideTip();
+      if (verdictId) hideTip();
     }
     const next = NEXT_PRESS.get(slot);
     NEXT_PRESS.delete(slot);

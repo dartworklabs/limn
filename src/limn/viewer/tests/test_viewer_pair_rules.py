@@ -603,7 +603,7 @@ class PairState(unittest.TestCase):
             "console.log(JSON.stringify(calls));})();"
         )
         names = ["withDocQuery", "askPlaceAtPoint", "askPlaceOfLines", "readPair", "setLink"]
-        calls = self.served(names, ["LAG_PAGE_ROWS", "PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
+        calls = self.served(names, ["LAG_PAGE_ROWS", "PAIR_LINK_SOURCE", "API_WAIT"], "var DOC='ms';" + body)
         assert calls == [
             ["GET /api/pair-place", "?page=2&x=0.25&y=0.5&pdf_build=pages-1&doc=ms", None],
             ["GET /api/pair-place", "?file=kr%2Fmain.tex&lo=3&hi=4&doc=ms", None],
@@ -646,7 +646,9 @@ class PairState(unittest.TestCase):
             "return {status:403,data:{error:'x'}};}"
             "(async()=>{const data=await setLink('ms',true);console.log(JSON.stringify([seen,data]));})();"
         )
-        (expect, source), data = self.served(["withDocQuery", "setLink"], ["PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
+        (expect, source), data = self.served(
+            ["withDocQuery", "setLink"], ["PAIR_LINK_SOURCE", "API_WAIT"], "var DOC='ms';" + body
+        )
         assert sorted(expect) == [403, 500, 503]
         assert source == "pair-link"
         assert data == {"error": "x"}

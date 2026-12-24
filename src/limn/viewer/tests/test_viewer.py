@@ -3591,9 +3591,12 @@ class FrontendFigure(unittest.TestCase):
                             % (json.dumps(kind), json.dumps(kind)),
                             JS_UPDATE_STUBS,
                             "const CHECKED=[]; function checkDocUpdate(k,ctx){CHECKED.push([k,!!ctx.mine]);} function rendersInBrowser(){return false;}"
-                            " function splitPane(){return {docsNoted(){}};}"
+                            " function splitPane(){return {docsNoted(){}};} function sourceOk(){}"
                             " function forgetPlace(){} function touchPair(){} function refreshPair(){}",
-                            *[extract_js_fn(n) for n in ("buildsFromSource", "pollBuildOnce", "noteOtherDocs")],
+                            *[
+                                extract_js_fn(n)
+                                for n in ("buildsFromSource", "buildFailureSource", "pollBuildOnce", "noteOtherDocs")
+                            ],
                             r"""
                         (async()=>{
                           BUILD.asked=true; REPLY={data:{state:'ok',seq:1,elapsed_s:3}}; await pollBuildOnce();
@@ -4987,7 +4990,7 @@ class FrontendThread(unittest.TestCase):
         send = extract_js_fn("sendReply")
         # one path; the server decides - and silent, as the reply box's own error line says a failed send (one alert)
         self.assertIn(
-            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,wait:API_WAIT.SAVE,})"),
+            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,})"),
             sq(send),
         )
         self.assertIn(

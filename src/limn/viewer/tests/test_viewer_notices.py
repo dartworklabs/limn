@@ -457,6 +457,22 @@ class NoticeFlows(BrowserBase):
         self.assertEqual(self.answer(held[0].request)["status"], 200)
         return held[0]
 
+    def lose_close_and_hold_lists(self, page, button, url):
+        """Apply the close once and lose its answer, with the list read after it held: that list would show the pin
+        closed and end the failure (pins/flow-unanswered.ts). Returns what lets the list go, once [다시 시도] is pressed."""
+        held, let_go = [], []
+        page.route("**/api/pins?**", lambda route: route.fallback() if let_go else held.append(route))
+        self.hold_successful_close(page, button, url).abort()
+        until(page, lambda: page.evaluate("true") and held)
+
+        def release():
+            """Answer the held list and every later one."""
+            let_go.append(True)
+            for route in held:
+                route.fallback()
+
+        return release
+
     def test_close_and_retry_keep_the_revision_seen_before_another_person_claimed_the_pin(self):
         """An unseen claim blocks the first close. A claim on a reopened pin also blocks a lost close's retry."""
         for retry in (False, True):
@@ -520,24 +536,26 @@ class NoticeFlows(BrowserBase):
         if case == "other login":
             ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, BOB_ACTOR, "close", pid), CloseRequest())
         else:
-            held = self.hold_successful_close(page, button, url)
-            if case != "original":
+            retry = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
+            if case == "original":
+                release = self.lose_close_and_hold_lists(page, button, url)
+            else:
+                held = self.hold_successful_close(page, button, url)
                 ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, A, "reopen", pid))
                 ps.APP.pin_claims.claim_pin(pid, post_authority(store, BOB_ACTOR, "claim", pid), 30)
-            held.abort()
-            button = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
-            page.wait_for_selector(button)
-            if case == "original":
-                page.wait_for_function("DONE_ALL.length===1")
-            else:
+                held.abort()
+                page.wait_for_selector(retry)
                 page.wait_for_function("OPEN_ALL[0]?.claimed_by")
                 if case == "reclosed by me":
                     ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, A, "close", pid), CloseRequest())
                 else:
                     self.agent_close(pid)
+            button = retry
         before = find_record(ps.APP.snapshot_pins(), pid)
         with page.expect_response(url) as answer:
             page.click(button)
+        if case == "original":
+            release()
         settle(page)
         self.assertEqual(answer.value.status, 200)
         self.assertEqual(answer.value.request.post_data_json, {"base_rev": rev})
@@ -569,10 +587,12 @@ class NoticeFlows(BrowserBase):
         button = '#pins .pin[data-id="%d"] [data-act=close]' % pid
         url = "**/api/pins/%d" % pid
         if case == "retried and refreshed":
-            self.hold_successful_close(page, button, url + "/close").abort()
+            release = self.lose_close_and_hold_lists(page, button, url + "/close")
             button = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
         with page.expect_response(url + "/close") as answer:
             page.click(button)
+        if case == "retried and refreshed":
+            release()
         settle(page)
         self.assertEqual(answer.value.status, 200)
         closed = answer.value.json()["pin"]

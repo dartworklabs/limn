@@ -244,7 +244,7 @@ let LINES_ON=true;
 """
 NOTICE_FNS = [
     "splitMessage", "noticeDupe", "noticeDot", "makeNotice", "lineNote", "endNotice", "noticeText", "armNotice",
-    "noticeHeld", "lineHeld", "holdLine", "releaseLine", "lineHoverOut", "lineVisible", "sourceEntry", "sameWords",
+    "noticeHeld", "lineHeld", "holdLine", "releaseLine", "lineHoverOut", "lineVisible", "sourceEntry", "sameWords", "saidAgain",
     "lineCap", "digestHold", "noticeDots", "holdsDot", "newsDupe", "foldedNews", "gatheredDupe", "gatheredLess",
     "dotHeld", "newsSlot", "isUndo", "noticeFocusBack", "syncSaveButton", "dropStaleReview", "reviewNewsStale",
     "foldedGone", "gatheredGone", "regroup", "focusedElement", "findClosest",

@@ -2,7 +2,7 @@ import { verdictOf } from '../app/rules-pins.ts';
 import { DOC } from '../app/state.ts';
 import { verdictLabel, viewerBlocked } from '../documents/state.ts';
 import { loadPins, gotoPinRef } from '../pins/flow-list.ts';
-import { api, API_WAIT, isApiError } from '../platform/api.ts';
+import { api, isApiError } from '../platform/api.ts';
 import { findMaybe, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, translate, errText } from '../platform/i18n.ts';
 import { announce, endNotice, lineNote, noticeText, quietNote, sourceEntry, sourceOk } from '../platform/notices.ts';
@@ -219,7 +219,6 @@ async function fenceLostWrites(
       intent: 'reason-fence',
       silent: true,
       expect: [409],
-      wait: API_WAIT.SAVE,
       body: { note: String(pin.note || ''), base_rev: typeof pin.rev === 'number' ? pin.rev : 0 },
     });
     if (status !== 409) return { fenced: true };
@@ -432,7 +431,7 @@ async function writeReason(session: ReasonSession, text: string, said: boolean):
     return false;
   } // changed since it was read: never sent
   // silent: sayReasonFailed says a failure, with its target
-  const options = { id: session.id, intent: 'reason', silent: true, wait: API_WAIT.SAVE };
+  const options = { id: session.id, intent: 'reason', silent: true };
   let sent: ReasonTry | null = null; // the write out now, while its answer is awaited
   try {
     for (let round = 1; ; round++) {

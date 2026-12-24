@@ -350,7 +350,6 @@ async function savePin(verdict?: string) {
       save: true,
       source: SAVE_SOURCE,
       expect: [409] as const,
-      wait: API_WAIT.SAVE,
       quietUnreached: true,
     };
     try {

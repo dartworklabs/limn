@@ -16,6 +16,11 @@ from helpers_browser import settle
 AT = """() => {const e = document.activeElement, card = e.closest('#list [data-id]');
   return [e.dataset.act || e.tagName, card ? Number(card.dataset.id) : e.dataset.sec || null];}"""
 
+# In the open editor: the focused control's action, its place among those that do the same, and its words.
+CONTROL = """() => {const e = document.activeElement, act = e.dataset.act, form = e.closest('.edit');
+  return [act || e.tagName, form && act ? [...form.querySelectorAll('[data-act="' + act + '"]')].indexOf(e) : -1,
+    e.textContent];}"""
+
 
 class CardKeyboard(TimelineFixture):
     """The focus after a card's action by keyboard, and after the same by mouse."""
@@ -94,6 +99,29 @@ class CardKeyboard(TimelineFixture):
         page.wait_for_function("!EDITOR.current")
         settle(page)
         self.assertEqual(page.evaluate(AT), ["edit", pid])
+
+    def test_a_list_drawn_anew_leaves_the_focus_in_the_open_editor(self):
+        """The list is read again - a poll, another person's change - while the focus is on a control of the open editor
+        that is drawn with it, a range or a line of the excerpt: the focus is on the same one after, not on the number of
+        the card behind it, pressed by keyboard or by mouse."""
+        pid = self.pin()
+        page = self.show(1)
+        self.press(page, pid, "edit")
+        for act in ("level", "xp-to"):
+            for hand in ("key", "pointer"):
+                with self.subTest(control=act, hand=hand):
+                    control = page.locator('#pins .edit [data-act="%s"]' % act).last
+                    if hand == "pointer":
+                        page.locator("#pins .edit .e-note").click()
+                    else:
+                        page.keyboard.press("Tab")
+                    control.focus()
+                    before = page.evaluate(CONTROL)
+                    self.assertEqual(before[0], act)
+                    page.evaluate("document.activeElement.old = true; drawPins()")
+                    settle(page)
+                    self.assertFalse(page.evaluate("!!document.activeElement.old"), "the control was not drawn anew")
+                    self.assertEqual(page.evaluate(CONTROL), before)
 
     def test_a_closed_reply_box_gives_the_focus_to_the_button_that_opened_it(self):
         """[답글] closed by Escape and by [취소], on an open card and on a done row: the focus is on its [답글]."""
