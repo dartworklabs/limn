@@ -106,10 +106,6 @@ class SettleWaitsForPdfJs(BrowserBase):
     def test_settle_does_not_return_while_the_import_is_out(self):
         """With the module held the boot goes on to its end (booted), and settle() does not answer; with it let go it does,
         and the viewer has PDF.js."""
-        from playwright.sync_api import (
-            TimeoutError as PlaywrightTimeout,  # as helpers_browser: only where a browser runs
-        )
-
         held = []
         context = self.browser.new_context()
         self.addCleanup(context.close)
@@ -118,7 +114,7 @@ class SettleWaitsForPdfJs(BrowserBase):
         page.route("**/*", lambda r: held.append(r) if "/pdf.min.mjs" in r.request.url else self.route(r))
         page.goto("http://viewer.test/?lang=ko")
         page.wait_for_function(booted(0), timeout=20000)
-        with self.assertRaises(PlaywrightTimeout):
+        with self.assertRaisesRegex(AssertionError, '"pdfjs":true'):
             settle(page, timeout=1000)
         self.assertEqual(len(held), 1)
         self.route(held[0])

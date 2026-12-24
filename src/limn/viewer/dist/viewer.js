@@ -27274,6 +27274,12 @@ const RANGE_BOXES = new WeakMap();
 // answer came or while it was coming - because there it is the build now shown that has not answered, and asking is how
 // its pieces arrive (answeredElsewhere, takeRangeBoxes).
 const RANGE_ELSEWHERE = new WeakMap();
+// The ranges whose question is out, each under the build that was on screen when it was sent, with the visit that sent
+// it. A redraw that comes before the answer (the excerpt's lines arriving, a build's news) leaves such a range alone: the
+// answer redraws the panel when it comes, and a second question would only make the server measure the whole ladder
+// again. When the question fails instead, the redraw it kept from asking is made up for (isAwaited). An answer to another
+// visit is dropped (stillOwns), so its question does not count as one.
+const RANGE_ASKED = new WeakMap();
 // What build and lines an answer is held under. Pure.
 function rangeKey(build, first, last) {
   return build + ' ' + first + ':' + last;
@@ -27363,6 +27369,14 @@ function answeredElsewhere(owner, shown) {
   const noted = RANGE_ELSEWHERE.get(owner);
   return !!noted && noted.has(rangeKey(shown, owner.lo, owner.hi));
 }
+// Whether this visit has asked about the owner's chosen lines for the build whose pages are up, with no answer yet; the
+// question is then awaited by whoever asks this.
+function awaitsAnswer(owner, shown) {
+  const question = RANGE_ASKED.get(owner)?.get(rangeKey(shown, owner.lo, owner.hi));
+  if (!question || !currentVisit(question.visit)) return false;
+  question.isAwaited = true;
+  return true;
+}
 // A pending box follows the lines its owner has chosen, and moves only onto an answer. Lines nothing has
 // answered about are asked of the snippet route - which answers every rung of the ladder round them at once - and the
 // box is left as it stands until that comes: putting it back on the dragged rectangle for the length of a request
@@ -27392,7 +27406,7 @@ function followRange(selection, box, after, context = false) {
   const shown = shownBuild(),
     pieces = rangeBoxes(selection, shown);
   if (!pieces) {
-    if (!answeredElsewhere(selection, shown)) refetchSnip(selection, after);
+    if (!answeredElsewhere(selection, shown) && !awaitsAnswer(selection, shown)) refetchSnip(selection, after);
     return;
   }
   const owner = rangeRole(selection) === 'repick' ? 'repick' : 'compose';
@@ -27423,10 +27437,21 @@ const SNIPPET_TIMERS = new Map();
 function refetchSnip(owner, after) {
   const visit = captureVisit(),
     role = rangeRole(owner),
-    composing = role !== 'edit';
+    composing = role !== 'edit',
+    { lo: first, hi: last } = owner;
   clearTimeout(SNIPPET_TIMERS.get(role));
   const wait = setTimeout(async () => {
     const asked = shownBuild(); // the build the pages show as this goes out, which an answer naming none is held under
+    // the lines have changed while this waited: the redraw that changed them has asked, or had no need to (followRange)
+    if (composing && (owner.lo !== first || owner.hi !== last)) return;
+    if (composing && awaitsAnswer(owner, asked)) return; // changed and changed back, and the first question is out
+    const range = rangeKey(asked, owner.lo, owner.hi),
+      question = { visit, isAwaited: false },
+      out = RANGE_ASKED.get(owner) || new Map(),
+      ended = () => {
+        if (out.get(range) === question) out.delete(range); // not one a later visit has sent since
+      };
+    if (composing) RANGE_ASKED.set(owner, out.set(range, question));
     try {
       const { data } = await api('GET /api/snippet', {
         query: withDocQuery(
@@ -27441,6 +27466,7 @@ function refetchSnip(owner, after) {
         ),
         what: '원문 읽기',
       });
+      ended(); // before the redraw below, which may ask about the lines this answer left out
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
         // the manuscript changed since the pick: asked again before the pages move, this would be answered the same
         if (!sameVersion(owner, data)) {
@@ -27451,7 +27477,10 @@ function refetchSnip(owner, after) {
         if (composing) takeRangeBoxes(owner, data, asked, shownBuild());
         after();
       }
-    } catch (error) {}
+    } catch (error) {
+      ended();
+      if (question.isAwaited && stillOwns(owner, role, visit)) after(); // the redraw asks again
+    }
   }, 250);
   SNIPPET_TIMERS.set(role, wait);
 }
