@@ -517,16 +517,16 @@ def test_a_request_that_trickles_in_is_given_up(http_app, monkeypatch, part):
 def test_the_wait_for_the_next_request_does_not_count_against_it(http_app, monkeypatch):
     """A kept connection may be idle for the socket's time limit; the request that then begins has a limit of its own,
     although both together last longer than one."""
-    patient_for(monkeypatch, 3, 1 << 16)
+    patient_for(monkeypatch, 5, 1 << 16)
     asked = req("GET", "/api/version", headers=ALICE)
     listener = composition.listen(http_app.web)
     assert not isinstance(listener, StartupRefused)
     address = listener.server_address[:2]
     with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
         assert response(client, asked)[0] == 200
-        time.sleep(1.8)
+        time.sleep(2.8)
         client.sendall(asked[:20])
-        time.sleep(1.8)
+        time.sleep(2.8)
         assert response(client, asked[20:])[0] == 200
     assert not run.errors
 

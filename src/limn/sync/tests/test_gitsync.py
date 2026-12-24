@@ -399,6 +399,7 @@ class SharedPull(unittest.TestCase):
     def test_one_document_pulls_every_time_and_records_nothing(self):
         """Unshared: each call runs the pull; the share is untouched."""
         share, runs = PullShare(), []
+        self.assertIs(share.clock, time.time)  # the clock that goes on while the computer sleeps
         run = lambda: runs.append(1) or UpToDate(A)  # noqa: E731
         self.assertEqual(repo_pull(share, False, run), repo_pull(share, False, run))
         self.assertEqual(len(runs), 2)
