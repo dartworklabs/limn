@@ -40000,9 +40000,8 @@ const JUST_SAVED = new Map();
 
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
 // line, until the next press on that line, another document or build, or a list that shows the verdict it was for
-// (endSaveError). The document and build it was for come with it, and the status line's message about it.
-const LINE_SAVE_ERROR =
-  new Map();
+// (endSaveError). The document and build it was for come with it, and the status line's messages about it.
+const LINE_SAVE_ERROR = new Map();
 
 const CANCEL_HOLD = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
 
@@ -42344,15 +42343,15 @@ function leaveReason() {
 
 // The save on line `slot` answered - verdict pin id, or 0 when it failed: a popover moved away from while it was out is
 // bound to that verdict and its text written there, on the document it was typed on, as moving on writes (said in one
-// line); a failed save leaves the text as the page's draft ('초안 있음'), said. (Its text written meanwhile on a
-// verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
+// line); a failed save leaves the text as the page's draft ('초안 있음'), said, and that message is returned. (Its text
+// written meanwhile on a verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
 function settleDetachedReason(slot, id, key) {
   const session = DETACHED_SESSIONS.get(slot);
-  if (!session) return;
+  if (!session) return null;
   DETACHED_SESSIONS.delete(slot);
-  if (!session.text.trim()) return;
-  if (!id) {
-    lineNote(
+  if (!session.text.trim()) return null;
+  if (!id)
+    return lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: reasonTargetName(session),
       }),
@@ -42360,11 +42359,10 @@ function settleDetachedReason(slot, id, key) {
       null,
       { literal: true },
     );
-    return;
-  }
   moveDraft(session.doc, 'p' + session.page, id);
   Object.assign(session, { id, key, base: '', mode: 'add', rev: -1, saveWhenBound: false, listed: false });
   commitReason(session, session.text.trim(), true);
+  return null;
 }
 
 // Verdict pin id's reason is being written by a popover the person moved on from, and is asked for again on page
@@ -42484,16 +42482,17 @@ function openPendingReason(page) {
 // 있음'), said in one line, and the popover closes. As when a verdict is taken back while its reason is typed
 // (keepLostReason): when the field had the focus its line's draft mark takes it and the keys pressed next are not
 // verdict keys (KEY_GUARD) - a digit typed on would save a verdict; a focus elsewhere (the search, the composer) stays
-// where it is.
+// where it is. The message is returned, null when none was needed.
 function keepUnboundReason(page) {
   const session = REASON_SESSION;
-  if (!session || session.id || session.page !== page || session.doc !== DOC) return;
+  if (!session || session.id || session.page !== page || session.doc !== DOC) return null;
   const pop = document.querySelector('#doc .pv-pop'),
     had = !!pop && pop.contains(document.activeElement);
   setReasonSession(null);
+  let notice = null;
   if (session.text.trim()) {
     putDraft(session.doc, 'p' + page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
+    notice = lineNote(
       translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
         target: pageTargetShort(page),
       }),
@@ -42503,9 +42502,10 @@ function keepUnboundReason(page) {
     );
   }
   verdictLineRenderer().drawPageVerdicts();
-  if (!had) return;
+  if (!had) return notice;
   setKeyGuard(true);
   if (!focusLine(page)) searchToPage();
+  return notice;
 }
 
 // [그 위에 쓰기] in a popover that shows a newer note: the person has read it and puts their text over it - a replace,
@@ -48745,7 +48745,7 @@ function showsSavedVerdict(press, current) {
 function endSaveError(page) {
   const failure = LINE_SAVE_ERROR.get(page);
   LINE_SAVE_ERROR.delete(page);
-  if (failure?.notice) endNotice(failure.notice, true);
+  failure?.notices.forEach((notice) => endNotice(notice, true));
 }
 
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
@@ -49844,7 +49844,8 @@ async function savePageVerdict(
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
   const fail = (text, notice) => {
-    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notice });
+    if (here())
+      LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notices: notice ? [notice] : [] });
   };
   // Said on the status line with what it was for, result first, and under the pressed line.
   const failed = (why) => {
@@ -49903,7 +49904,8 @@ async function savePageVerdict(
   };
   let saved = false,
     hasServerList = false,
-    got = 0;
+    got = 0,
+    listed = 0; // the verdict the list shows for a save whose answer was lost (showsSavedVerdict)
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
   // so Enter there opens it - on the pressed word Enter would take the verdict back - unless the person put the focus
@@ -50083,8 +50085,9 @@ async function savePageVerdict(
     const x = isApiError(error) ? error : null,
       unanswered = !x || !x.status || x.status >= 500;
     // The list may have shown the verdict while the answer was still waited for: nothing failed.
-    const landed = unanswered && !!attempt && showsSavedVerdict(attempt, currentVerdictOn(context.doc, page));
-    if (!saved && !landed && sameLogin())
+    const current = currentVerdictOn(context.doc, page);
+    if (!saved && unanswered && attempt && current && showsSavedVerdict(attempt, current)) listed = current.id;
+    if (!saved && !listed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);
@@ -50093,17 +50096,21 @@ async function savePageVerdict(
     KEY_SAVE_OUT.delete(slot);
     if (saved) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
-    // (the list still being read), else, the save failed, its text kept as the page's draft.
+    // (the list still being read) or the list shows the verdict, else, the save failed, its text kept as the page's
+    // draft.
+    const verdictId = saved ? got : listed;
     const waitingPopover =
       here() &&
       REASON_SESSION &&
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId, openBefore);
-    else if (!saved && here()) keepUnboundReason(page);
+    if (waitingPopover && verdictId) followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
+    const kept = !verdictId && here() ? keepUnboundReason(page) : null;
     // one moved away from meanwhile: written on this verdict wherever the person is now
-    settleDetachedReason(slot, saved ? got : 0, key);
+    const left = settleDetachedReason(slot, verdictId, key);
+    // What they said of the failure goes with it (endSaveError).
+    if (here()) for (const notice of [kept, left]) if (notice) LINE_SAVE_ERROR.get(page)?.notices.push(notice);
     drawPageVerdicts();
     if (sameLogin() && currentVisit(visit) && byKeyboard && !away) {
       const reasonOpen = findMaybe(

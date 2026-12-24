@@ -283,7 +283,8 @@ async function savePageVerdict(
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
   const fail = (text: string, notice: Notice | null) => {
-    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notice });
+    if (here())
+      LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notices: notice ? [notice] : [] });
   };
   // Said on the status line with what it was for, result first, and under the pressed line.
   const failed = (why: string) => {
@@ -342,7 +343,8 @@ async function savePageVerdict(
   };
   let saved = false,
     hasServerList = false,
-    got = 0;
+    got = 0,
+    listed = 0; // the verdict the list shows for a save whose answer was lost (showsSavedVerdict)
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
   // so Enter there opens it - on the pressed word Enter would take the verdict back - unless the person put the focus
@@ -522,8 +524,9 @@ async function savePageVerdict(
     const x = isApiError(error) ? error : null,
       unanswered = !x || !x.status || x.status >= 500;
     // The list may have shown the verdict while the answer was still waited for: nothing failed.
-    const landed = unanswered && !!attempt && showsSavedVerdict(attempt, currentVerdictOn(context.doc, page));
-    if (!saved && !landed && sameLogin())
+    const current = currentVerdictOn(context.doc, page);
+    if (!saved && unanswered && attempt && current && showsSavedVerdict(attempt, current)) listed = current.id;
+    if (!saved && !listed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);
@@ -532,17 +535,21 @@ async function savePageVerdict(
     KEY_SAVE_OUT.delete(slot);
     if (saved) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
-    // (the list still being read), else, the save failed, its text kept as the page's draft.
+    // (the list still being read) or the list shows the verdict, else, the save failed, its text kept as the page's
+    // draft.
+    const verdictId = saved ? got : listed;
     const waitingPopover =
       here() &&
       REASON_SESSION &&
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId, openBefore);
-    else if (!saved && here()) keepUnboundReason(page);
+    if (waitingPopover && verdictId) followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
+    const kept = !verdictId && here() ? keepUnboundReason(page) : null;
     // one moved away from meanwhile: written on this verdict wherever the person is now
-    settleDetachedReason(slot, saved ? got : 0, key);
+    const left = settleDetachedReason(slot, verdictId, key);
+    // What they said of the failure goes with it (endSaveError).
+    if (here()) for (const notice of [kept, left]) if (notice) LINE_SAVE_ERROR.get(page)?.notices.push(notice);
     drawPageVerdicts();
     if (sameLogin() && currentVisit(visit) && byKeyboard && !away) {
       const reasonOpen = findMaybe(

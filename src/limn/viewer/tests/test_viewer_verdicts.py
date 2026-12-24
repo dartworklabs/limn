@@ -8012,6 +8012,8 @@ DRAFTS = """()=>{const o={}; for(let i=0;i<sessionStorage.length;i++){const k=se
 # said that a verdict was taken back elsewhere.
 REASON_OPEN = '#doc .pv[data-page="%d"] [data-act="pv-reason-open"]'
 TAKEN_BACK = "()=>LINE.some(n=>n.title.includes('다른 곳에서 거둬졌습니다'))"
+# The messages on the status line, shown or behind another, that say a verdict's save failed.
+FAILED_SAVES = "()=>LINE.map(n=>n.title).filter(t=>t.startsWith('판정 저장 실패'))"
 KEY_MARKS = "n=>document.querySelectorAll('#doc .pv[data-page=\"'+n+'\"] button[data-kn]').length"
 
 
@@ -9841,6 +9843,76 @@ class PageVerdictRetry(VerdictBase):
                 page.context.close()
                 self.call("POST", "/api/pins/%d/drop" % saved, {})
                 self.call("POST", "/api/pins/%d/purge" % saved, {})
+
+    def type_for_a_save(self, page):
+        """1 on page 1 with its save held, Enter, '이유' typed; the server saves the pin and its answer is still out.
+        The held request and the saved pin's number."""
+        page.evaluate(NO_POLL)
+        self.held = []
+        page.keyboard.press("1")
+        page.wait_for_function("SAVING_LINES.size===1")
+        page.keyboard.press("Enter")
+        page.keyboard.type("이유")
+        (save,) = self.take_held(page)
+        self.forward(_Swallowed(save))
+        (saved,) = self.pins()
+        return save, saved
+
+    def lose_save(self, page, save):
+        """The held save's answer, and the lookup's by its key, are lost on the network."""
+        self.held = []
+        save.abort()
+        (lookup,) = self.take_held(page)
+        lookup.abort()
+        until(page, "SAVING_LINES.size===0")
+        settle(page)
+
+    def assert_reason_saved(self, page, saved):
+        """No failed save is said, on the status line or page 1's, and pin `saved` is the one verdict, with '이유'."""
+        page.wait_for_function("OPEN_ALL.some(p=>p.note==='이유')", timeout=10000)
+        self.assertEqual({pid: (p["verdict"], p["note"]) for pid, p in self.pins().items()}, {saved: ("채택", "이유")})
+        self.assertEqual(page.evaluate(FAILED_SAVES), [])
+        self.assertNotIn("저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+
+    def test_a_popover_waiting_for_a_save_that_landed_is_that_verdicts(self):
+        """The list shows 채택 while its reason is typed and its save waited for; then the answer and the lookup's are lost.
+        Nothing failed: the popover stays with its text and the focus, for that verdict, and Enter writes the reason."""
+        page = self.on("fig")
+        save, saved = self.type_for_a_save(page)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.lose_save(page, save)
+        self.assertEqual(page.evaluate(FAILED_SAVES), [])
+        pop = page.evaluate(POP, 1)
+        self.assertEqual((pop["value"], pop["focused"]), ("이유", True))
+        self.assertIn("#%d" % saved, pop["to"])
+        page.keyboard.press("Enter")
+        self.assert_reason_saved(page, saved)
+
+    def test_a_reason_moved_on_from_is_written_on_the_verdict_that_landed(self):
+        """As above, but the person has gone on to page 2 before the answers are lost: '이유' is written on the verdict the
+        list shows, as it is when the save answers."""
+        page = self.on("fig")
+        save, saved = self.type_for_a_save(page)
+        page.evaluate(SCROLL, [2, "top"])
+        page.wait_for_function("()=>!REASON_SESSION&&!document.querySelector('#doc .pv-pop')")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.lose_save(page, save)
+        self.assert_reason_saved(page, saved)
+
+    def test_a_failure_said_with_its_reason_goes_once_the_list_shows_the_verdict(self):
+        """The answers are lost before the list is read: the save is said to have failed and '이유' is the page's draft.
+        The list then shows 채택: neither message stays, and the draft opens on that verdict."""
+        page = self.on("fig")
+        save, saved = self.type_for_a_save(page)
+        self.lose_save(page, save)
+        self.assertEqual(len(page.evaluate(FAILED_SAVES)), 2)
+        self.assertTrue(page.evaluate("loadPins()"))
+        settle(page)
+        self.assertEqual(page.evaluate(FAILED_SAVES), [])
+        page.locator(REASON_OPEN % 1).click()
+        self.assertEqual(page.evaluate(POP, 1)["value"], "이유")
+        page.keyboard.press("Enter")
+        self.assert_reason_saved(page, saved)
 
     def test_another_persons_verdict_does_not_end_a_failure(self):
         """채택 is lost before the server sees it, and Bob's 채택 on the page comes with the list: the person's own was not

@@ -196,7 +196,7 @@ function showsSavedVerdict(press: PageSaveKey, current: Pin | null | undefined):
 function endSaveError(page: number) {
   const failure = LINE_SAVE_ERROR.get(page);
   LINE_SAVE_ERROR.delete(page);
-  if (failure?.notice) endNotice(failure.notice, true);
+  failure?.notices.forEach((notice) => endNotice(notice, true));
 }
 
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
