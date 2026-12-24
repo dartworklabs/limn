@@ -26,8 +26,9 @@ class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
     to date within the seconds it is given and reports the local publication for a figure. ticks is a clock that never
     goes back; with refresh_budget it bounds a close's refresh. build_timeout (--build-timeout, seconds) is added to
-    that bound for a document with a build command. git runs the pulls, git_until the watch's long fetch. command_due says whether a figure document's build command is due
-    (the builds' command_due: its last run was for another commit than the one checked out); by default none is."""
+    that bound for a document with a build command. git runs the pulls, git_until the watch's long fetch. command_due
+    says whether a figure document's build command is due (the builds' command_due: its last run was for another commit
+    than the one checked out); by default none is."""
 
     manuscript: Path
     enabled: bool

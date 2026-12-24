@@ -45,8 +45,8 @@ class UpToDate:
 @dataclass(frozen=True)
 class PullSkipped:
     """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream (or one the
-    remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, or a history that cannot
-    fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable)."""
+    remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, or a
+    history that cannot fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable)."""
 
     reason: SkipReason
     head: str | None

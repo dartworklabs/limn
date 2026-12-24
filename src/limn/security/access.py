@@ -1017,21 +1017,29 @@ def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
     return hit
 
 
+# The name of an Authorization scheme: the characters of a token in RFC 9110 (5.6.2).
+_SCHEME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
 def bearer_of(headers: Message) -> str | None:
-    """The token of an `Authorization: Bearer <token>` header, whatever blank stands between the two, None when there
-    is no Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header raises
-    HTTPError 401 bad_bearer - it is never read as "no token"."""
-    vals = headers.get_all("Authorization") or []
+    """The token of an `Authorization: Bearer <token>` header, whatever stands between the two, None when there is no
+    Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header, and a value that
+    begins with no scheme at all, raise HTTPError 401 bad_bearer - they are never read as "no token"."""
+    vals = [value.strip() for value in headers.get_all("Authorization") or []]
     if len(vals) > 1:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    # Any blank ends the scheme: a tab read as part of it would make the token another scheme's, and its bearer
-    # someone else.
-    parts = vals[0].split(None, 1) if vals else []
-    if not parts or parts[0].lower() != "bearer":
+    if not vals or not vals[0]:
         return None
-    if len(parts) != 2:
+    # The scheme ends where its characters do, not at a blank: a pasted no-break space reaches the server as two other
+    # characters (a header is read as Latin-1), and as a part of the scheme they would make the token another scheme's
+    # and its bearer someone else.
+    scheme = _SCHEME_RE.match(vals[0])
+    if scheme is not None and scheme[0].lower() != "bearer":
+        return None
+    token = vals[0][scheme.end() :].strip() if scheme is not None else ""
+    if not token:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    return parts[1].strip()
+    return token
 
 
 # ---------------------------------------------------------------- people.json roles and members
