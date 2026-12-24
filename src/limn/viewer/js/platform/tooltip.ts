@@ -192,10 +192,11 @@ function hoverTip(event: MouseEvent) {
   const target = eventElement(event);
   const element = target ? findClosest(target, '[data-tip]', HTMLElement) : null;
   // Opening a panel can send mouseover for a new control under a stationary pointer.
-  // Dismiss the covered description and wait for intentional motion within the new control.
+  // Dismiss the covered description and wait for intentional motion within the new control. The description the
+  // keyboard's focus shows is not the pointer's: what appears under a resting mouse leaves it.
   if (MOUSE_AT && event.type === 'mouseover' && event.clientX === MOUSE_AT[0] && event.clientY === MOUSE_AT[1]) {
     if (element === armedTipElement) return;
-    hideTip();
+    if (!keyInput() || !armedTipElement?.contains(document.activeElement)) hideTip();
     waitForMotion = !!element;
     return;
   }

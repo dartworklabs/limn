@@ -22,7 +22,7 @@ import unittest
 
 from helpers import add_pin, extract_js_fn, ps, run_node
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 
 HANGUL = re.compile(r"[가-힣]")
 DESK = {"viewport": {"width": 1440, "height": 900}}
@@ -31,6 +31,14 @@ COACH_SEEN = "try{localStorage.setItem('pinPrefs',JSON.stringify({coach:{touch:1
 # The box as shown: hidden or not, its text, the focused control and that control's explanation.
 BOX = """() => {const t = document.getElementById('tip'), f = document.activeElement;
   return {shown: !t.hidden, text: t.textContent, focus: f && (f.id || f.className), tip: f && f.dataset ? f.dataset.tip : null};}"""
+
+# Puts a control with a description of its own under a mouse that rests at (300, 300).
+CONTROL_AT_300 = """() => {
+  const b = document.createElement('button');
+  b.style.cssText = 'position:fixed;left:280px;top:280px;width:80px;height:48px;z-index:500';
+  b.dataset.tip = 'New control';
+  document.body.append(b);
+}"""
 
 
 def ax(page, selector):
@@ -175,19 +183,47 @@ class TipHover(TipBase):
     def test_moving_within_the_new_control_shows_its_description(self):
         page = self.view()
         page.mouse.move(300, 300)
-        page.evaluate(
-            """() => {
-              const b = document.createElement('button');
-              b.style.cssText = 'position:fixed;left:280px;top:280px;width:80px;height:48px;z-index:500';
-              b.dataset.tip = 'New control';
-              document.body.append(b);
-            }"""
-        )
+        page.evaluate(CONTROL_AT_300)
         settle(page)
         self.assertFalse(page.is_visible("#tip"))
         page.mouse.move(304, 300)
         page.wait_for_selector("#tip:visible")
         self.assertEqual(page.inner_text("#tip"), "New control")
+
+
+class RestingMouse(TipBase):
+    """What appears under a mouse that rests is no hover: it takes no description from the keyboard's focus."""
+
+    def test_the_focus_keeps_its_description_when_a_control_appears_under_a_resting_mouse(self):
+        """The mouse rests on the pages and Tab reaches [축소], whose box shows. A control appears under the mouse, for
+        which the browser sends a mouseover of its own: the box stays. Once the mouse moves on the new control, that
+        one's description shows."""
+        page = self.view()
+        page.mouse.move(300, 300)
+        page.locator("#btn-zoom-out").focus()
+        page.keyboard.press("Shift+Tab")
+        page.keyboard.press("Tab")
+        until(page, "!TIP.hidden")
+        focused = page.get_attribute("#btn-zoom-out", "data-tip")
+        page.evaluate("()=>{window.OVER=0; document.addEventListener('mouseover',()=>OVER++);}")
+        page.evaluate(CONTROL_AT_300)
+        until(page, "OVER>0")
+        settle(page)
+        self.assertEqual(page.evaluate(BOX), {"shown": True, "text": focused, "focus": "btn-zoom-out", "tip": focused})
+        page.mouse.move(304, 300)
+        until(page, "!TIP.hidden&&TIP.textContent==='New control'")
+
+
+class RestingMouseWebKit(RestingMouse):
+    """The same in Safari's engine."""
+
+    BROWSER_ENGINE = "webkit"
+
+
+class RestingMouseFirefox(RestingMouse):
+    """The same in Firefox."""
+
+    BROWSER_ENGINE = "firefox"
 
 
 class TipKeyboard(TipBase):
