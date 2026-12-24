@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/collaboration/tests/test_people.py
 """
 
 import ast
+import contextlib
 import io
 import json
 import os
@@ -418,6 +419,21 @@ class PeopleOnTheServer(Base):
         with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
             ps.APP.notices.emit_events([{"type": "mention", "pin": 1, "to": ["x"]}])
         self.assertFalse(ps.APP.C.events_file.exists())
+
+    def add_request(self):
+        """The bytes of Bob's request for a new pin on main.tex."""
+        body = json.dumps({"file": str(self.main), "lo": 4, "hi": 5}).encode()
+        return req("POST", "/api/pin", body, {**self.HS, "Content-Type": "application/json"})
+
+    def test_a_failure_to_record_a_person_never_sends_a_second_answer(self):
+        """people.json holds a name no file can hold as UTF-8, so it cannot be written again. The pin was saved and
+        answered: a 500 after that answer would be read as the answer to the connection's next request."""
+        odd = {"login": "odd@example.com", "name": "\ud800"}
+        ps.APP.C.people_file.write_text(json.dumps({"version": 1, "people": [odd]}), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            out = self.talk(self.add_request())
+        self.assertEqual((split_resp(out)[0], out.count(b"HTTP/1.1 ")), (200, 1), out)
+        self.assertIn("UnicodeEncodeError", err.getvalue())
 
     def test_reads_do_not_register_people_and_api_merges_pin_actors(self):
         """ADR-0027: only stored people and pin actors become candidates."""

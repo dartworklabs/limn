@@ -155,6 +155,8 @@ class Handler(BaseHTTPRequestHandler):
     _page_policy: str | None = None
     # whether the request may still have body bytes nobody read: _read_raw refused it (reset per request)
     _unread: bool = False
+    # whether an answer's headers have been sent for this request (reset per request)
+    _answered: bool = False
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's parameter name
         """No access log: requests carry identities and pin text, and the server prints what it needs itself."""
@@ -274,6 +276,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(page_csp.HEADER, fixed.csp if fixed else policy or page_csp.FRAME_ONLY)
         if fixed:
             self.send_header("Cross-Origin-Resource-Policy", fixed.resource_policy)
+        self._answered = True
         super().end_headers()
 
     def _path_policy(self) -> PathPolicy | None:
@@ -469,10 +472,12 @@ class Handler(BaseHTTPRequestHandler):
         every refused outcome), a dropped connection silently, anything else as a 500 with the traceback on stderr and
         the body internal_error_body chooses for this request's admitted principal - none until _guard admits one,
         so a failure while identifying gets the fixed sentence, and a keep-alive connection's earlier request never
-        lends its principal. A browser opening / gets an HTML page instead of JSON. An admitted request's
+        lends its principal. A failure after the answer has begun only closes the connection: a second answer would be
+        read as the next request's. A browser opening / gets an HTML page instead of JSON. An admitted request's
         activity ends after sending even a refusal or failure, before waiting for the next request."""
         self._admitted = None
         self._unread = False
+        self._answered = False
         work = ExitStack()
         try:
             with reading() if self.command in ("GET", "HEAD") else nullcontext():
@@ -487,6 +492,9 @@ class Handler(BaseHTTPRequestHandler):
             frames = traceback.extract_tb(e.__traceback__)
             cause = repr((type(e).__name__, [(f.filename, f.lineno) for f in frames]))
             diagnostics.emit(cause, traceback.format_exc)
+            if self._answered:
+                self.close_connection = True
+                return
             try:
                 self._json(internal_error_body(self._admitted, e), 500)
             except OSError:
