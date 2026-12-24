@@ -21683,6 +21683,20 @@ function renderDiagram(code) {
   });
 }
 
+// What the last programs came to, newest last: the drawing, or that there is none to draw. A document drawn again - an
+// edit elsewhere in it, a return to it - has its unchanged diagrams at once, in the height they had.
+const known = new Map();
+const KNOWN_PROGRAMS = 32;
+function rememberDiagram(program, result) {
+  if ('error' in result && (result.error === 'timeout' || result.error === 'unavailable')) return; // may go well next time
+  known.delete(program);
+  known.set(program, result);
+  for (const oldest of known.keys()) {
+    if (known.size <= KNOWN_PROGRAMS) break;
+    known.delete(oldest);
+  }
+}
+
 function diagramPanel(svg) {
   const graphic = diagramSvg(svg);
   if (!graphic) return null;
@@ -21712,7 +21726,8 @@ function renderFailure(pre, reason = 'unsupported') {
 
 // Detach, rather than copy, the source while the figure is visible. Its original line nodes and
 // comparison marks come back intact, and no hidden lines enter the reading-position search.
-function showDiagram(pre, code, body) {
+// isRead: the block stands in a document that is being read, whose reading place and pin marks follow the change.
+function showDiagram(pre, code, body, isRead) {
   const tools = document.createElement('span'),
     label = document.createElement('span');
   tools.className = 'md-diagram-tools';
@@ -21730,8 +21745,8 @@ function showDiagram(pre, code, body) {
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
   pre.prepend(tools);
   const program = code.textContent || '';
-  function change(drawn) {
-    const here = !!pre.closest('#md');
+  function change(drawn, isRead = true) {
+    const here = isRead && !!pre.closest('#md');
     if (here) refreshMovedSpot();
     if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
     diagram.setAttribute('aria-pressed', String(drawn));
@@ -21749,7 +21764,7 @@ function showDiagram(pre, code, body) {
     }
   }
   sourceViews.set(pre, () => change(false));
-  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'));
+  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'), isRead);
 }
 
 // A jump to a line within a program must reveal that line even while its worker is starting.
@@ -21763,25 +21778,54 @@ function revealDiagramSource(root, low, high) {
   }
 }
 
-async function drawDiagram(pre) {
+// The programs of a fence: its own, or both versions of it in a comparison. None when a character that hides or reorders
+// text is in it: its source stays, where the character shows in its box.
+function programsOf(pre) {
   const code = pre.querySelector('code');
-  if (!code) return;
-  const programs = compared.get(pre) || [code.textContent || ''];
-  const body = document.createElement('span');
-  body.className = 'md-diagram-body';
-  if (code.querySelector('.cc')) return renderFailure(pre);
+  if (!code || code.querySelector('.cc')) return [];
+  return compared.get(pre) || [code.textContent || ''];
+}
+async function drawDiagram(pre) {
+  const programs = programsOf(pre),
+    results = [];
   for (const program of programs) {
     if (!pre.isConnected) return;
-    const reply = await renderDiagram(program);
-    if (!pre.isConnected) return;
-    if ('error' in reply) return renderFailure(pre, reply.error);
-    const panel = diagramPanel(reply.svg);
+    const result = known.get(program) ?? (await renderDiagram(program));
+    rememberDiagram(program, result);
+    results.push(result);
+    if ('error' in result) break;
+  }
+  if (pre.isConnected) placeDiagram(pre, results, true);
+}
+// Draws a fence whose programs are all known while its document is being put on the page, before anyone reads it. false:
+// a renderer has to be asked (drawDiagram).
+function placeKnownDiagram(pre) {
+  const programs = programsOf(pre),
+    results = [];
+  for (const program of programs) {
+    const result = known.get(program);
+    if (!result) return false;
+    results.push(result);
+  }
+  if (results.length) placeDiagram(pre, results, false);
+  return results.length > 0;
+}
+// Puts what a fence's programs came to in the block: the drawings, or why there is none above the source.
+function placeDiagram(pre, results, isRead) {
+  const code = pre.querySelector('code');
+  if (!code) return;
+  if (!results.length) return renderFailure(pre);
+  const body = document.createElement('span');
+  body.className = 'md-diagram-body';
+  for (const result of results) {
+    if ('error' in result) return renderFailure(pre, result.error);
+    const panel = diagramPanel(result.svg);
     if (!panel) return renderFailure(pre);
     body.append(panel);
   }
   const [before, after] = findAll(body, '.md-diagram', HTMLElement);
   if (after) pairFigures(before, after);
-  showDiagram(pre, code, body);
+  showDiagram(pre, code, body, isRead);
 }
 
 let drawing = false;
@@ -21820,7 +21864,7 @@ function prepareDiagrams(root) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
   observers.get(surface)?.disconnect();
   observers.delete(surface);
-  const blocks = findAll(root, fence, HTMLElement);
+  const blocks = findAll(root, fence, HTMLElement).filter((pre) => !placeKnownDiagram(pre));
   if (!blocks.length) return;
   const observer = new IntersectionObserver(
     (entries) => {
@@ -23184,15 +23228,24 @@ function chosenPlace(chosen, first, last) {
   const before = chosenFrom.get(pick);
   return before && isSettled ? carriedLines(before, MARKDOWN_VIEW.lines, first, last) : null;
 }
+// The lines of the drawing the chosen ones stand on (chosenPlace). Null when nothing is chosen in this document's text.
+function chosenLines(chosen) {
+  if (!chosen || !isMarkdownDoc() || chosen.file !== MARKDOWN_VIEW.file || isRegion(chosen)) return null;
+  return chosen.lo && chosen.hi ? chosenPlace(chosen, chosen.lo, chosen.hi) : null;
+}
+// A document about to be shown keeps the source of a diagram open where lines of its program are chosen: under the
+// drawing they would not be seen.
+function openChosenSource(node) {
+  const place = chosenLines(shownChoice());
+  if (place) revealDiagramSource(node, place.lo, place.hi);
+}
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(chosen) {
   $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
-  const low = chosen && chosen.lo,
-    high = chosen && chosen.hi;
+  const place = chosenLines(chosen);
   let passage = null;
-  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
-    const place = chosenPlace(chosen, low, high);
-    const leaves = place ? lineLeaves(place.lo, place.hi) : [];
+  if (place) {
+    const leaves = lineLeaves(place.lo, place.hi);
     const pick = COMPOSE.current;
     if (
       chosen === pick &&
@@ -42642,6 +42695,7 @@ function showDocumentNode(node) {
   $('#doc').replaceChildren(node);
   recordDrawnSource(isNotice);
   preparePictures(node);
+  openChosenSource(node);
   prepareDiagrams(node);
   setShownDocument(DOC);
   fitWideFormulas();

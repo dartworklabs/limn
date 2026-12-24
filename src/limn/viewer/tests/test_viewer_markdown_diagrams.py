@@ -1,9 +1,11 @@
 """Mermaid stays attached to the Markdown source in the real viewer."""
 
+import json
+
 from limn.viewer.tests.test_viewer_markdown import DRAWN, MarkdownBase
 from limn.viewer.tests.test_viewer_md_compare import OneNote
 
-from helpers_browser import settle
+from helpers_browser import settle, until
 
 FLOW = """# 배포 순서
 
@@ -210,6 +212,54 @@ class DiagramPlace(MarkdownBase):
         settle(page)
         page.locator("#md .md-diagram > svg").wait_for(state="attached", timeout=15000)
         self.assertGreater(page.evaluate(self.BELOW), 50)
+
+    def edit(self, page, text):
+        """Write text to the source and wait until it is drawn."""
+        self.write(text)
+        page.evaluate("pollLightOnce()")
+        until(page, DRAWN + "&&MARKDOWN_VIEW.lines.join('\\n')===%s" % json.dumps(text.removesuffix("\n")))
+        settle(page)
+
+    def test_an_edit_elsewhere_leaves_the_reader_inside_the_diagram(self):
+        """Edits of another paragraph while the top of the area is inside a diagram: the unchanged diagram stands there at
+        once, without a renderer started for it again, and the reader stays as far into it as before - it does not shrink
+        to its code and grow back, moving on at every edit."""
+        page = self.open_md()
+        started = []
+        page.on("request", lambda request: started.append(request.url) if "/vendor/mermaid/" in request.url else None)
+        page.evaluate("document.querySelector('#md pre').scrollIntoView()")
+        page.locator("#md .md-diagram > svg").wait_for(timeout=15000)
+        page.evaluate("$('#left').scrollTop+=60-%s" % self.ABOVE)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(self.ABOVE), 60, delta=1)
+        drawn = len(started)
+        for n in (1, 2, 3):
+            self.edit(page, self.MD_TEXT.replace("앞 문단 1\n", "앞 문단 1 고침 %d\n" % n))
+            self.assertEqual(page.locator("#md .md-diagram > svg").count(), 1)
+            self.assertAlmostEqual(page.evaluate(self.ABOVE), 60, delta=1)
+        self.assertEqual(len(started), drawn)
+
+    def test_a_line_chosen_in_the_program_stays_in_view_after_an_edit(self):
+        """A line of the program is chosen for a pin, and another paragraph is edited: the block still shows its source,
+        with the chosen line marked, and not the drawing over it."""
+        page = self.open_md()
+        page.evaluate("document.querySelector('#md pre').scrollIntoView()")
+        page.locator("#md .md-diagram > svg").wait_for(timeout=15000)
+        page.locator("#md .md-source").click()
+        line = self.MD_TEXT.split("\n").index("flowchart LR") + 2
+        page.evaluate(
+            """n => {
+              const line = document.querySelector(`#md [data-line="${n}"]`), text = line.firstChild;
+              getSelection().setBaseAndExtent(text, text.data.indexOf("검토"), text, text.data.indexOf("검토") + 2);
+              line.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+            }""",
+            line,
+        )
+        page.wait_for_function("COMPOSE.current?.quote === '검토'")
+        self.assertEqual(page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi]"), [line, line])
+        self.edit(page, self.MD_TEXT.replace("앞 문단 1\n", "앞 문단 1 고침\n"))
+        self.assertTrue(page.locator("#md pre code").is_visible())
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#md .md-sel')].map(e=>+e.dataset.line)"), [line])
 
 
 class DiagramChanges(OneNote):

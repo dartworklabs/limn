@@ -42,7 +42,7 @@ import {
 } from './view-reading.ts';
 import { drawOutline, updateMarkdownStrip } from './view-outline.ts';
 import { relevelForLineView } from './flow-pick.ts';
-import { markChosenLines, shownChoice, finishPendingPinJump, drawPinMarks } from './view-marks.ts';
+import { markChosenLines, openChosenSource, shownChoice, finishPendingPinJump, drawPinMarks } from './view-marks.ts';
 import { finishPendingHeading } from './flow-links.ts';
 
 let MARKDOWN_DRAW_WAITING = false;
@@ -209,6 +209,7 @@ function showDocumentNode(node: HTMLElement) {
   $('#doc').replaceChildren(node);
   recordDrawnSource(isNotice);
   preparePictures(node);
+  openChosenSource(node);
   prepareDiagrams(node);
   setShownDocument(DOC);
   fitWideFormulas();
