@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .command_help_parse import command_help as command_help
     from .demo_service import run_demo as run_demo
+    from .doctor_application import cmd_doctor as cmd_doctor
     from .document_claims_service import startup_claims as startup_claims
     from .instance_config_store import CliError as CliError
     from .members import cmd_member as cmd_member
@@ -32,6 +33,7 @@ __all__ = [
     "doc_start_line",
     "CliError",
     "cmd_auto_update",
+    "cmd_doctor",
     "command_help",
     "manual_update_lock",
     "cmd_member",
@@ -55,6 +57,7 @@ _EXPORTS = {
     "run_demo": ("demo_service", "run_demo"),
     "command_help": ("command_help_parse", "command_help"),
     "cmd_auto_update": ("update_schedule_service", "cmd_auto_update"),
+    "cmd_doctor": ("doctor_application", "cmd_doctor"),
     "manual_update_lock": ("update_journal_store", "manual_update_lock"),
     "doc_awaiting_map_line": ("serve_documents", "doc_awaiting_map_line"),
     "doc_start_line": ("serve_documents", "doc_start_line"),
