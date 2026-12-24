@@ -8694,6 +8694,8 @@ function updateStaleBadge(meta) {
   badge.textContent = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
   rebuildButton.classList.add('btn-default');
 }
+// Why main sync did not happen, in words, by the reason that the server names (limn.sync.rules: every SkipReason and
+// FailReason, and the reasons of the statuses that no pull answers).
 const SYNC_REASON = {
   not_git: 'Git 저장소가 아닙니다',
   no_upstream: 'main 업스트림이 없습니다',
@@ -8703,6 +8705,9 @@ const SYNC_REASON = {
   fetch_failed: '원격을 확인하지 못했습니다',
   fetch_timeout: '원격 확인 시간이 초과됐습니다',
   status_failed: '로컬 수정 상태를 읽지 못했습니다',
+  merge_timeout: '받은 main을 합치는 시간이 초과됐습니다',
+  locked: 'Git 저장소가 잠겨 있습니다(index.lock)',
+  merge_failed: '받은 main을 원고 폴더에 합치지 못했습니다',
   unexpected: '동기화 중 오류가 났습니다',
   building: '다른 PDF 빌드가 진행 중입니다',
   build_failed: '새 원고의 PDF 빌드가 실패했습니다',
