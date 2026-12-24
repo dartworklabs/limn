@@ -630,7 +630,8 @@ class ManuscriptRevisions(Base):
         self.assertLessEqual(sum(p.is_dir() for p in root.iterdir()), revisions.REVISION_CACHE_KEEP)
 
     def test_corrupt_revision_cache_is_a_miss(self):
-        """A status file that holds anything but a finished comparison is as good as none: the PDF can be made again."""
+        """A status file that holds anything but a finished comparison is as good as none: the PDF can be made again. The
+        deep one is what json refuses with RecursionError up to Python 3.13, within the size that is read at all."""
         spec = revision_spec(self.latest)
         root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
         jobdir = root / spec.key
