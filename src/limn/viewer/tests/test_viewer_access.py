@@ -637,9 +637,9 @@ class AccessRefusals(AccessScreenBase):
         self.assertFalse(page.is_checked('input[data-acc-check="%s"]' % NEW_EDITOR["login"]))
         self.assertTrue(page.is_checked('input[data-acc-check="%s"]' % LATE_EDITOR["login"]))
 
-    def test_a_read_from_before_a_change_does_not_undo_it_on_screen(self):
-        """Opening the dialog reads the store, and a member can be removed while that answer is still on its way."""
-        page = self.open_screen()
+    def hold_opening_read(self, page):
+        """Open the dialog again with the answer of its read kept back, taken from the store as it is now; the list
+        holding that one route and its answer. Later reads are answered as usual."""
         held = []
 
         def late(route):
@@ -653,6 +653,12 @@ class AccessRefusals(AccessScreenBase):
         page.click("#btn-settings")
         page.click("#m-access")
         until(page, lambda: page.evaluate("1") and held)
+        return held
+
+    def test_a_read_from_before_a_change_does_not_undo_it_on_screen(self):
+        """Opening the dialog reads the store, and a member can be removed while that answer is still on its way."""
+        page = self.open_screen()
+        held = self.hold_opening_read(page)
         page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
         gone = "s => !document.querySelector(s)"
         page.wait_for_function(gone, arg=self.row(EDITOR["login"]))
@@ -680,6 +686,21 @@ class AccessRefusals(AccessScreenBase):
         page.wait_for_selector("#access-body .acc-sec")
         self.assertEqual(self.count(page, self.row(EDITOR["login"])), 0)
         self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
+
+    def test_a_read_from_before_a_change_does_not_stand_in_for_the_failed_read_after_it(self):
+        """A member is removed while the opening read is on its way, and the read after the change fails. The answer from
+        before the change arrives last: it draws no list with the removed member and does not take the message away."""
+        page = self.open_screen()
+        held = self.hold_opening_read(page)
+        self.fail_reads = True
+        page.click(self.row(EDITOR["login"]) + ' [data-act="access-remove"]')
+        page.wait_for_selector("#access-body .acc-err")
+        route, answer = held[0]
+        route.fulfill(**answer)
+        settle(page)
+        self.assertEqual(self.count(page, self.row(EDITOR["login"])), 0)
+        self.assertEqual(self.count(page, "#access-body .acc-row, #access-body .acc-sec"), 0)
+        self.assertIn("바뀌었지만", page.inner_text("#access-body .acc-err"))
 
     def test_a_switch_whose_read_back_fails_does_not_offer_the_switch_again(self):
         """The switch went through; the read after it fails: no transition columns, no band, the server's result shown."""

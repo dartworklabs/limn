@@ -65,13 +65,19 @@ function failed(what: string, error: unknown) {
   setNote(what + ' — ' + why);
   redraw();
 }
-// The reads of GET /api/access as they were sent, and the last sent one the screen was drawn from.
+// The reads of GET /api/access as they were sent, and the oldest of them that may still be drawn: the one the screen was
+// last drawn from, or the first one sent after a change that went through.
 let readsSent = 0,
-  readDrawn = 0;
+  readFrom = 0;
+/** A change went through: a read sent before it may hold what the store held before it, so none of those is drawn. */
+function dropEarlierReads() {
+  readFrom = readsSent + 1;
+}
 /** Reads GET /api/access and draws the screen; the entry stays away until it answers, and for anyone but an owner
  * nothing is read. While the dialog is open a failed read is told inside it (and the screen is marked stale); before
- * that it is the status line's. A read that comes back after a later one was drawn is dropped: it may be from before a
- * change the screen shows. Answers whether the screen shows this read or a later one. */
+ * that it is the status line's. A read that comes back after a later one was drawn, or that was sent before a change that
+ * went through, is dropped: what the screen shows or says is newer. Answers false when the screen may now be behind the
+ * store: this read failed, or nobody but an owner may read it. */
 async function loadAccess() {
   if (!isOwner()) return false;
   const dialogOpen = $('#access').open;
@@ -79,11 +85,11 @@ async function loadAccess() {
     read = ++readsSent;
   try {
     const answer = await api('GET /api/access', { what, where: NOTICE_HOST.LINE, silent: dialogOpen });
-    if (read < readDrawn) return true;
-    readDrawn = read;
+    if (read < readFrom) return true;
+    readFrom = read;
     setAccess(answer.data);
   } catch (error) {
-    if (read < readDrawn) return true;
+    if (read < readFrom) return true;
     if (dialogOpen) {
       setStale(true);
       failed(what, error);
@@ -153,6 +159,7 @@ async function sendMember(
     failed(what, error);
     return;
   }
+  dropEarlierReads();
   if (done) done(); // what a change that went through leaves behind (the typed login) is cleared
   if (!(await loadAccess())) afterWriteUnread(what);
 }
@@ -192,6 +199,7 @@ async function applyManaged() {
       refused(what, answer.data);
       return;
     }
+    dropEarlierReads();
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed }); // what the screen says next is the server's count, not the preview's
   } catch (error) {
@@ -224,6 +232,7 @@ async function applyOff() {
       refused(what, answer.data);
       return;
     }
+    dropEarlierReads();
     TOUCHED.clear(); // the choices were used; the next screen starts from what the server now holds
     setResult({ done: answer.data, previewed });
   } catch (error) {
