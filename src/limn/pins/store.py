@@ -31,6 +31,7 @@ files (sync), the pins.md renderer (render) and, for a keeping reader, the run's
 lock and holds no state of its own, so a store or reader value is cheap to make per call.
 """
 
+import codecs
 import contextlib
 import json
 import re
@@ -263,11 +264,12 @@ class PinReader:
         """(what each readable line of a JSONL file parses to, damaged line numbers); a missing file is ([], []). Takes
         no lock.
 
-        Lines end at LF only, as dump_jsonl writes them. A line that is not JSON, or that parse calls Broken, is
-        skipped with a warning on stderr and its number returned - one bad record must not turn every request into a
-        500. A line holding bytes that are not UTF-8 is read with U+FFFD in their place, so its pin stays, but it is
-        numbered too: a rewrite would lose those bytes, and a caller that rewrites keeps the original file when lines
-        are numbered. Blank lines are ignored: those whose text is only white space, U+00A0, U+0085 and U+3000 included.
+        Lines end at LF only, as dump_jsonl writes them; a byte order mark that an editor put before the first is no
+        part of it. A line that is not JSON, or that parse calls Broken, is skipped with a warning on stderr and its
+        number returned - one bad record must not turn every request into a 500. A line holding bytes that are not
+        UTF-8 is read with U+FFFD in their place, so its pin stays, but it is numbered too: a rewrite would lose those
+        bytes, and a caller that rewrites keeps the original file when lines are numbered. Blank lines are ignored:
+        those whose text is only white space, U+00A0, U+0085 and U+3000 included.
 
         With kept, a line whose text was in the last read through it is answered with the value kept for it instead
         of being parsed (KeptLines.values), and what is kept becomes this read's lines - none for a missing file.
@@ -279,7 +281,7 @@ class PinReader:
             return line_value(line, parse)
 
         try:
-            stored = path.read_bytes().split(b"\n")
+            stored = path.read_bytes().removeprefix(codecs.BOM_UTF8).split(b"\n")
         except FileNotFoundError:
             if kept is not None:
                 kept.values((), fresh)

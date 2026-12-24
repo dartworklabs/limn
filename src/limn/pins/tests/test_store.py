@@ -338,6 +338,20 @@ class CorruptLineTest(StoreBase):
         self.store.files.pins_jsonl.write_bytes(b'{"id": 1}\n\xa0\n')  # U+00A0 as Latin-1 writes it
         self.assertEqual(self.read(), ([{"id": 1}], [2]))
 
+    def test_a_byte_order_mark_does_not_cost_the_first_pin(self):
+        """A Windows editor may save a pin file with a UTF-8 byte order mark and CRLF line ends: every line is read,
+        nothing counts as damaged, and the next write leaves the mark out."""
+        saved = '\ufeff{"id": 1, "note": "메모"}\r\n{"id": 2}\r\n'.encode()
+        rows = [{"id": 1, "note": "메모"}, {"id": 2}]
+        self.store.files.pins_jsonl.write_bytes(saved)
+        self.store.files.dropped.write_bytes(saved)
+        self.assertEqual(self.read(), (rows, []))
+        dropped, trash_bad = self.store.read_dropped()
+        self.assertEqual((records(dropped), trash_bad), (rows, []))
+        self.store.transact(self.add(3))
+        self.assertEqual(self.store.files.pins_jsonl.read_text(encoding="utf-8"), dump_jsonl([*rows, {"id": 3}]))
+        self.assertEqual(list(self.state.glob("*.corrupt-*.bak")), [])
+
     def test_missing_file_reads_empty(self):
         """No pins.jsonl yet is an empty store, not an error."""
         self.assertEqual(self.read(), ([], []))
