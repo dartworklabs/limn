@@ -38942,6 +38942,10 @@ function pageLineSlot(page, doc) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES = new Map();
 
+// The verdict pin a save out on a line has made (pageLineSlot), while the list is still read again: the line's kept
+// draft is that pin's already, and a reason popover opened now is for it (openPendingReason).
+const SAVED_LINES = new Map();
+
 /** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
 
 /** Keep a write retryable until a newer verdict appears on the line, even if the write itself answered. */
@@ -40952,7 +40956,9 @@ function openReason(page, focus) {
 // Enter while page `page`'s save is still out (a fast typist: a key, then Enter at once): the Enter is the intent to
 // write, so the popover opens now with the focus, bound to that pending verdict (id 0) - every key after it is text in
 // the field, digits included, never a verdict key - and takes the verdict's number when the save answers
-// (followSaveWithReason). A save that fails leaves the text as the page's draft (keepUnboundReason).
+// (followSaveWithReason). Once it has answered and only the list is still out, the popover is that verdict's from the
+// start (SAVED_LINES), with the draft that moved to it. A save that fails leaves the text as the page's draft
+// (keepUnboundReason).
 function openPendingReason(page) {
   const slot = pageLineSlot(page),
     key = SAVING_LINES.get(slot) || '';
@@ -40963,10 +40969,11 @@ function openPendingReason(page) {
   leaveReason();
   const det = DETACHED_SESSIONS.get(slot);
   DETACHED_SESSIONS.delete(slot); // moved away from earlier: the same popover, with its Enter
-  const draft = getDraft(DOC, 'p' + page),
+  const id = SAVED_LINES.get(slot) || 0,
+    draft = getDraft(DOC, id || 'p' + page),
     session = det
       ? Object.assign(det, { visit: captureVisit(), seen: readingPageWithLine() === page })
-      : createReasonSession(page, 0, key, draft ? draft.text : '', '', -1, 'add');
+      : createReasonSession(page, id, key, draft ? draft.text : '', '', -1, 'add');
   if (!det && draft) session.via = draft.from;
   setReasonSession(session);
   setKeyGuard(false);
@@ -48476,6 +48483,7 @@ async function savePageVerdict(
     const { id } = result;
     saved = true;
     got = id;
+    SAVED_LINES.set(slot, id);
     sourceOk('page-verdict');
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
     const chip = undoNote(
@@ -48504,6 +48512,7 @@ async function savePageVerdict(
   } finally {
     document.removeEventListener('focusin', moved);
     SAVING_LINES.delete(slot);
+    SAVED_LINES.delete(slot);
     KEY_SAVE_OUT.delete(slot);
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
     // (the list still being read), else, the save failed, its text kept as the page's draft.

@@ -14,6 +14,10 @@ function pageLineSlot(page: number, doc?: string | null) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES: Map<string, string> = new Map();
 
+// The verdict pin a save out on a line has made (pageLineSlot), while the list is still read again: the line's kept
+// draft is that pin's already, and a reason popover opened now is for it (openPendingReason).
+const SAVED_LINES: Map<string, number> = new Map();
+
 /** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
 interface PageSaveKey {
   readonly visit: Visit;
@@ -84,6 +88,7 @@ export {
   NEXT_PRESS,
   PAGE_SAVE_KEYS,
   READING_LINE_PAGE,
+  SAVED_LINES,
   SAVING_LINES,
   TAKEN_BACK_HOLD,
   pageLineSlot,

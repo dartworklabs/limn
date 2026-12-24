@@ -25,7 +25,7 @@ import {
 } from './state-drafts.ts';
 import type { ReasonDraft } from './state-drafts.ts';
 import { verdictLineRenderer } from './state-line-renderer.ts';
-import { pageLineSlot, SAVING_LINES } from './state-lines.ts';
+import { pageLineSlot, SAVED_LINES, SAVING_LINES } from './state-lines.ts';
 import { rebaseOnLanded, replacesWholeNote } from './state-reason-edit.ts';
 import type { ReasonSession } from './state-reason.ts';
 import {
@@ -409,7 +409,9 @@ function openReason(page: number, focus: boolean) {
 // Enter while page `page`'s save is still out (a fast typist: a key, then Enter at once): the Enter is the intent to
 // write, so the popover opens now with the focus, bound to that pending verdict (id 0) - every key after it is text in
 // the field, digits included, never a verdict key - and takes the verdict's number when the save answers
-// (followSaveWithReason). A save that fails leaves the text as the page's draft (keepUnboundReason).
+// (followSaveWithReason). Once it has answered and only the list is still out, the popover is that verdict's from the
+// start (SAVED_LINES), with the draft that moved to it. A save that fails leaves the text as the page's draft
+// (keepUnboundReason).
 function openPendingReason(page: number) {
   const slot = pageLineSlot(page),
     key = SAVING_LINES.get(slot) || '';
@@ -420,10 +422,11 @@ function openPendingReason(page: number) {
   leaveReason();
   const det = DETACHED_SESSIONS.get(slot);
   DETACHED_SESSIONS.delete(slot); // moved away from earlier: the same popover, with its Enter
-  const draft = getDraft(DOC, 'p' + page),
+  const id = SAVED_LINES.get(slot) || 0,
+    draft = getDraft(DOC, id || 'p' + page),
     session = det
       ? Object.assign(det, { visit: captureVisit(), seen: readingPageWithLine() === page })
-      : createReasonSession(page, 0, key, draft ? draft.text : '', '', -1, 'add');
+      : createReasonSession(page, id, key, draft ? draft.text : '', '', -1, 'add');
   if (!det && draft) session.via = draft.from;
   setReasonSession(session);
   setKeyGuard(false);

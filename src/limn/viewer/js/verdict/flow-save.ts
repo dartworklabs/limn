@@ -35,6 +35,7 @@ import {
 import {
   type PagePress,
   type PageSaveKey,
+  SAVED_LINES,
   SAVING_LINES,
   pageLineSlot,
   NEXT_PRESS,
@@ -475,6 +476,7 @@ async function savePageVerdict(
     const { id } = result;
     saved = true;
     got = id;
+    SAVED_LINES.set(slot, id);
     sourceOk('page-verdict');
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
     const chip = undoNote(
@@ -503,6 +505,7 @@ async function savePageVerdict(
   } finally {
     document.removeEventListener('focusin', moved);
     SAVING_LINES.delete(slot);
+    SAVED_LINES.delete(slot);
     KEY_SAVE_OUT.delete(slot);
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
     // (the list still being read), else, the save failed, its text kept as the page's draft.

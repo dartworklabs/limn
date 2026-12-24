@@ -6745,6 +6745,31 @@ class ReasonDrafts(VerdictBase):
         self.assertEqual(len(page.evaluate(DRAFTS)["fig:%d" % pid]), 2100)
         self.assertEqual(self.pins()[pid]["note"], "밥의 메모")
 
+    def test_a_folded_reason_is_in_the_popover_opened_while_the_list_is_read_after_a_save(self):
+        """'먼저 쓴 이유' folded away on 채택, then 2 and Enter: 보류 is saved, and Enter comes while the list is still read
+        again. The popover holds the reason, which moved to 보류 with the save, and what is typed goes on from it. It
+        opened empty, and the first letter typed took the place of the kept reason for good."""
+        page = self.on("fig")
+        self.keyed(page, "먼저 쓴 이유")
+        page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
+        settle(page)
+        self.held_list = []
+        page.keyboard.press("2")
+        held = self.take_held_list(page)
+        page.keyboard.press("Enter")
+        field = page.locator('#doc .pv[data-page="1"] .pv-reason')
+        field.wait_for()
+        page.keyboard.type(" 더")
+        for route in held:
+            self.forward(route)
+        settle(page)
+        two = max(self.pins())
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % two: "먼저 쓴 이유 더"})
+        self.assertEqual(field.input_value(), "먼저 쓴 이유 더")
+        page.keyboard.press("Enter")
+        settle(page)
+        self.assertEqual(self.pins()[two]["note"], "먼저 쓴 이유 더")
+
     def test_a_verdict_restored_from_the_trash_is_no_longer_one_taken_back(self):
         """A verdict taken back with [판정 취소] and brought back with the Trash's [되살리기] is a verdict like any other
         again: a refused reason is said on the status line, and what was typed when Bob deletes it becomes the page's
