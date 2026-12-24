@@ -726,6 +726,43 @@ class AccessRefusals(AccessScreenBase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
 
+    def test_a_double_press_takes_out_one_member(self):
+        """In a list long enough to scroll, the next member's row moves up under the pointer as soon as the first one is
+        out. The second press of a double click lands on its [빼기] and takes nobody out."""
+        crowd = [{"login": "m%02d@example.com" % n, "name": "Member %02d" % n, "role": "editor"} for n in range(18)]
+        self.write_people([OWNER, *crowd])
+        page = self.open_screen()
+        self.press_twice(page, self.row("m03@example.com") + ' [data-act="access-remove"]', "m04@example.com")
+        self.assertEqual(self.count(page, self.row("m03@example.com")), 0)
+        self.assertEqual(self.count(page, self.row("m04@example.com") + ' [data-act="access-remove"]'), 1)
+
+    def test_a_double_press_admits_one_person(self):
+        """Letting one person in adds a row above the tailnet's people, so another one's [들이기] comes under the pointer.
+        The second press of a double click lands there and lets nobody in."""
+        people = [TailnetUser("t%02d@example.com" % n, "Person %02d" % n, None) for n in range(18)]
+        self.TAILNET = TailnetDirectory(tuple(people), True, None)
+        page = self.open_screen()
+        control = self.row("t09@example.com") + ' [data-act="access-admit"]'
+        page.locator(control).scroll_into_view_if_needed()
+        self.press_twice(page, control, "t08@example.com")
+        self.assertEqual(self.count(page, self.row("t09@example.com") + ' [data-act="access-remove"]'), 1)
+        self.assertEqual(self.count(page, self.row("t08@example.com") + ' [data-act="access-admit"]'), 1)
+
+    def press_twice(self, page, control, neighbour):
+        """Double-click control at one spot, the second press once the row of neighbour has moved under the pointer."""
+        box = page.locator(control).bounding_box()
+        spot = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.move(*spot)
+        page.mouse.down(click_count=1)
+        page.mouse.up(click_count=1)
+        page.wait_for_function(
+            "([x, y, login]) => document.elementFromPoint(x, y)?.closest('button')?.dataset.login === login",
+            arg=[*spot, neighbour],
+        )
+        page.mouse.down(click_count=2)
+        page.mouse.up(click_count=2)
+        settle(page)
+
     def test_a_read_from_before_a_change_does_not_stand_in_for_the_failed_read_after_it(self):
         """A member is removed while the opening read is on its way, and the read after the change fails. The answer from
         before the change arrives last: it draws no list with the removed member and does not take the message away."""

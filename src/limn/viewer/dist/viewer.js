@@ -6374,8 +6374,10 @@ async function applyOff() {
   setOffOpen(false);
   if (!(await loadAccess())) afterWriteUnread(what);
 }
-/** Every action of the access screen, by its data-act; answers whether it was one of them. */
-function accessAction(act, control) {
+/** Every action of the access screen, by its data-act; answers whether it was one of them. presses is the click's place
+ * in a row of quick ones at the same spot (event.detail; 0 from the keyboard). The rows move as soon as a person is let
+ * in or taken out, so the second press of a double click lands on another person's button: it changes nobody. */
+function accessAction(act, control, presses) {
   const login = control.dataset.login || '',
     role = control.dataset.role || '';
   switch (act) {
@@ -6397,9 +6399,11 @@ function accessAction(act, control) {
       redraw();
       return true;
     case 'access-remove':
+      if (presses > 1) return true;
       sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
       return true;
     case 'access-admit': {
+      if (presses > 1) return true;
       // the name the tailnet gave (none when it gave none), so the member row reads it; the role is the one its own
       // chooser holds
       const user = ACCESS && ACCESS.tailnet.users.find((one) => one.login === login);
@@ -53690,7 +53694,7 @@ document.addEventListener('click', (event) => {
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
   if (control.dataset.close && control.closest('#nav-sheet')) $('#nav-sheet').close();
-  if (accessAction(control.dataset.act, control)) return; // the owner's access screen (access/flow.ts)
+  if (accessAction(control.dataset.act, control, event.detail)) return; // the owner's access screen (access/flow.ts)
   switch (control.dataset.act) {
     case 'side':
       toggleSide();

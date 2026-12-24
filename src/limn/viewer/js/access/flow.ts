@@ -258,8 +258,10 @@ async function applyOff() {
   setOffOpen(false);
   if (!(await loadAccess())) afterWriteUnread(what);
 }
-/** Every action of the access screen, by its data-act; answers whether it was one of them. */
-function accessAction(act: string | undefined, control: HTMLElement) {
+/** Every action of the access screen, by its data-act; answers whether it was one of them. presses is the click's place
+ * in a row of quick ones at the same spot (event.detail; 0 from the keyboard). The rows move as soon as a person is let
+ * in or taken out, so the second press of a double click lands on another person's button: it changes nobody. */
+function accessAction(act: string | undefined, control: HTMLElement, presses: number) {
   const login = control.dataset.login || '',
     role = control.dataset.role || '';
   switch (act) {
@@ -281,9 +283,11 @@ function accessAction(act: string | undefined, control: HTMLElement) {
       redraw();
       return true;
     case 'access-remove':
+      if (presses > 1) return true;
       sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
       return true;
     case 'access-admit': {
+      if (presses > 1) return true;
       // the name the tailnet gave (none when it gave none), so the member row reads it; the role is the one its own
       // chooser holds
       const user = ACCESS && ACCESS.tailnet.users.find((one) => one.login === login);
