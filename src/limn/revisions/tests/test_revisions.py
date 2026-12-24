@@ -1750,6 +1750,7 @@ class MergeCommitPins(AccessBase):
         self.assertNotIn(merge, [row["id"] for row in rows])
         self.assertTrue(revisions.folder_in_history(repo, "ms", rows, merge, cache))
         self.assertFalse(revisions.folder_in_history(repo, ".", rows, merge, cache))
+        self.assertTrue(revisions.folder_in_history(repo, ".", rows, merge, cache, alone=True))  # it is the HEAD
 
     def test_a_merge_is_judged_at_the_head_its_window_was_read_at(self):
         """HEAD is on another commit for a moment while the answer is worked out, and back: the merge is refused neither
