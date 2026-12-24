@@ -275,6 +275,30 @@ class LinkedSourceCopy(unittest.TestCase):
         self.assertEqual((self.dest / "main-link.tex").resolve(), self.dest / "main.tex")
         self.assertFalse((self.dest / "gone.tex").exists())
 
+    @unittest.skipUnless(shutil.which("rsync"), "only rsync keeps links")
+    def test_a_relative_link_into_the_state_folder_leads_to_none_of_it(self):
+        """The state folder (tokens.json, people.json) is never manuscript, wherever it stands: a link to it, to a file
+        of it or to a link that ends there reads nothing in the copy, while the other links out still work."""
+        inside = self.src / "limn-state"
+        for state in (self.top / "state", inside):
+            state.mkdir(exist_ok=True)
+            (state / "tokens.json").write_text("{}\n", encoding="utf-8")
+        (self.top / "repo" / "way").symlink_to("../state")
+        (self.src / "folder").symlink_to("../../state")
+        (self.src / "one.json").symlink_to("../../state/tokens.json")
+        (self.src / "chain").symlink_to("../way")
+        (self.src / "back").symlink_to("../paper/limn-state")
+        for state, names in (
+            (self.top / "state", ("folder/tokens.json", "one.json", "chain/tokens.json")),
+            (inside, ("back/tokens.json",)),
+        ):
+            build_engine.copy_manuscript(self.src, self.dest, state)
+            for name in names:
+                with self.subTest(state=state.name, link=name):
+                    self.assertTrue((self.src / name).exists())
+                    self.assertFalse((self.dest / name).exists())
+            self.assertEqual((self.dest / "figs" / "a.txt").read_text(encoding="utf-8"), "figure\n")
+
 
 class StateFolderBuild(Base):
     """compile_tex hands the run's state folder to the copy: a build of an instance whose --state-dir lies inside the
