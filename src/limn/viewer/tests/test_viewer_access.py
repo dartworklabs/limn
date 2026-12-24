@@ -334,6 +334,19 @@ class AccessUnmanaged(AccessScreenBase):
         page.wait_for_selector(self.row("carol@example.com") + ' [data-role="editor"][aria-checked="true"]')
         self.assertEqual(self.count(page, "#access-body .acc-result"), 0)  # the next change clears it
 
+    def test_a_double_press_reports_what_the_switch_did(self):
+        """The second press of a double click finds the instance switched already and would report that nobody was let
+        in, over the person the first one admitted. It is not sent."""
+        set_config(allow=frozenset({OWNER["login"], EDITOR["login"]}))
+        page = self.open_screen()
+        page.click('[data-act="access-manage"]')
+        page.check('input[data-acc-check="carol@example.com"]')
+        page.dblclick('[data-act="access-manage-apply"]')
+        page.wait_for_selector("#access-body .acc-result")
+        settle(page)
+        result = page.inner_text("#access-body .acc-result").replace("\n", " ")
+        self.assertIn("서버가 새로 들어오게 한 사람: carol@example.com", result)
+
     def test_cancel_returns_to_the_lists(self):
         """[취소] leaves the transition and draws the lists again, with the band."""
         page = self.open_screen()
@@ -699,6 +712,18 @@ class AccessRefusals(AccessScreenBase):
         route, answer = held[0]
         route.fulfill(**answer)
         page.wait_for_selector("#access-body .acc-sec")
+        self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
+
+    def test_a_double_press_admits_once(self):
+        """The second press of a double click asks for what the first is asking already: it is not sent, and its refusal
+        (409 already_member) is not told over the admission that went through."""
+        page = self.open_screen()
+        sent = []
+        page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/api/members/add") else None)
+        page.dblclick(self.row("erin@example.com") + ' [data-act="access-admit"]')
+        page.wait_for_selector(self.row("erin@example.com") + ' [data-act="access-remove"]')
+        settle(page)
+        self.assertEqual(len(sent), 1)
         self.assertEqual(self.count(page, "#access-body .acc-err"), 0)
 
     def test_a_read_from_before_a_change_does_not_stand_in_for_the_failed_read_after_it(self):

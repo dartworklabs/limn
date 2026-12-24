@@ -142,13 +142,27 @@ function afterWriteUnread(what: string) {
   setNote(what + ' — ' + translate('바뀌었지만 목록을 다시 읽지 못했습니다'));
   redraw();
 }
-/** Sends one member change and reads the screen again, so the rows show what the store now holds. */
-async function sendMember(
-  endpoint: 'POST /api/members/add' | 'POST /api/members/role' | 'POST /api/members/remove',
-  body: Record<string, unknown>,
-  what: string,
-  done?: () => void,
-) {
+/** The changes on their way, each by what it asks for, until the lists read after it are drawn. */
+const SENDING = new Set<string>();
+/** Runs send for a change unless the same one is on its way already: the second press of a double click (or of a held
+ * Enter) asks for what the first is asking, and its answer - "already a member", or nobody newly let in - would be told
+ * over the first one's. */
+async function sendOnce(change: string, send: () => Promise<void>) {
+  if (SENDING.has(change)) return;
+  SENDING.add(change);
+  try {
+    await send();
+  } finally {
+    SENDING.delete(change);
+  }
+}
+type MemberEndpoint = 'POST /api/members/add' | 'POST /api/members/role' | 'POST /api/members/remove';
+/** Sends one member change, once (sendOnce). */
+function sendMember(endpoint: MemberEndpoint, body: Record<string, unknown>, what: string, done?: () => void) {
+  void sendOnce(endpoint + ' ' + JSON.stringify(body), () => changeMember(endpoint, body, what, done));
+}
+/** The change itself: sends it and reads the screen again, so the rows show what the store now holds. */
+async function changeMember(endpoint: MemberEndpoint, body: Record<string, unknown>, what: string, done?: () => void) {
   setNote('');
   setResult(null);
   try {
@@ -173,7 +187,7 @@ function addTyped() {
     if (field) field.focus();
     return;
   }
-  void sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
+  sendMember('POST /api/members/add', { login, role: TYPED_ROLE }, translate('멤버 들이기'), () => {
     if (field) field.value = ''; // the draw that follows reads the field, so it is emptied first
     setTypedLogin('');
   });
@@ -256,7 +270,7 @@ function accessAction(act: string | undefined, control: HTMLElement) {
       $('#access').close();
       return true;
     case 'access-role':
-      void sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
+      sendMember('POST /api/members/role', { login, role }, translate('역할 바꾸기'));
       return true;
     case 'access-pick':
       PICKED_ROLE.set(login, role);
@@ -267,13 +281,13 @@ function accessAction(act: string | undefined, control: HTMLElement) {
       redraw();
       return true;
     case 'access-remove':
-      void sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
+      sendMember('POST /api/members/remove', { login }, translate('멤버 빼기'));
       return true;
     case 'access-admit': {
       // the name the tailnet gave (none when it gave none), so the member row reads it; the role is the one its own
       // chooser holds
       const user = ACCESS && ACCESS.tailnet.users.find((one) => one.login === login);
-      void sendMember(
+      sendMember(
         'POST /api/members/add',
         { login, role: pickedRole(login), ...(user && user.name ? { name: user.name } : {}) },
         translate('멤버 들이기'),
@@ -292,7 +306,7 @@ function accessAction(act: string | undefined, control: HTMLElement) {
       redraw();
       return true;
     case 'access-manage-apply':
-      void applyManaged();
+      void sendOnce(act, applyManaged);
       return true;
     case 'access-off':
       setOffOpen(true);
@@ -303,7 +317,7 @@ function accessAction(act: string | undefined, control: HTMLElement) {
       redraw();
       return true;
     case 'access-off-apply':
-      void applyOff();
+      void sendOnce(act, applyOff);
       return true;
     case undefined: // the control matched [data-act], so the attribute is there
     default:
