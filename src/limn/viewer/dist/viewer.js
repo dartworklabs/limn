@@ -18198,11 +18198,18 @@ function boxOnFrac(box, frac) {
     height: frac[3] * 100 + '%',
   });
 }
+// Ends the drag under way without a selection: its box goes, and a re-place it turned on ends.
 function cancelDrag() {
   if (DRAG && DRAG.box) DRAG.box.remove();
   if (DRAG) badgeDragUndo(DRAG);
   setMovingPin(null);
   DRAG = null;
+}
+// Whether the drag under way can no longer end in a selection: its release never came (a menu or a dialog of the system
+// took it: a mouse that moves with its button up), or its page left the screen (a build with another page count,
+// another document), where no point of the page can be measured. The caller cancels it.
+function dragLost(drag, event) {
+  return !drag.pg.isConnected || (drag.mouse && event.type === 'pointermove' && !(event.buttons & 1));
 }
 function cancelLongPress() {
   if (LONG_PRESS) {
@@ -18360,6 +18367,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
   if (!(pageElement instanceof HTMLElement)) return;
   if (mouse && event.button !== 0) return;
   if (mouse || SELMODE) {
+    if (DRAG) cancelDrag(); // its release never came
     if (!REPICK && !move) dragPage(Number(pageElement.dataset.page));
     const [startX, startY] = fracAt(pageElement, event.clientX, event.clientY);
     DRAG = {
@@ -18392,7 +18400,8 @@ $('#doc').addEventListener('pointerdown', (event) => {
     t: setTimeout(() => {
       const longPress = LONG_PRESS;
       LONG_PRESS = null;
-      if (longPress) {
+      // A page that left the screen under the finger has no place to pick.
+      if (longPress?.pg.isConnected) {
         LONG_PRESS_PICKED = longPress.id;
         quickPick(longPress.pg, longPress.cx, longPress.cy);
       }
@@ -18437,6 +18446,7 @@ function strokeAt(drag, x, y) {
   return choice;
 }
 window.addEventListener('pointermove', (event) => {
+  if (DRAG && event.pointerId === DRAG.id && dragLost(DRAG, event)) cancelDrag();
   if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
     LONG_PRESS &&
@@ -18525,6 +18535,10 @@ window.addEventListener('pointerup', (event) => {
   )
     clickOffNow(off.box);
   if (!DRAG || event.pointerId !== DRAG.id) return;
+  if (dragLost(DRAG, event)) {
+    cancelDrag();
+    return;
+  }
   const drag = DRAG;
   DRAG = null;
   setMovingPin(null); // the hand is off the badge: the pin stands at its own strength again, moved or not
