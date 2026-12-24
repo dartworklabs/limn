@@ -94,14 +94,6 @@ def _log_lines(log: Path) -> Iterator[str]:
 OUTPUT_END = 4 * 1024 * 1024  # bytes kept of each end of a build's output; an ordinary one is shorter
 
 
-def _ends_text(head: bytes, tail: bytes, dropped: int) -> str:
-    """The text of an output that starts with head and ends with tail, a line telling of the `dropped` bytes between
-    them when there are any. Bytes that are not UTF-8 are replaced, and every line end reads as a line feed."""
-    gap = "\n[… %d바이트를 줄였습니다 …]\n" % dropped if dropped else ""
-    text = head.decode("utf-8", "replace") + gap + tail.decode("utf-8", "replace")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
 @final
 class _Output:
     """What a command prints, as it arrives. A manuscript stuck in a printing loop writes many MB a second until the
@@ -143,9 +135,13 @@ class _Output:
         return left > 0
 
     def text(self) -> str:
-        """What is kept of it (_ends_text)."""
-        tail = bytes(self._tail[-OUTPUT_END:])
-        return _ends_text(bytes(self._head), tail, self._size - len(self._head) - len(tail))
+        """What is kept of it, a line telling of the bytes dropped between the two ends when there are any. Bytes that are
+        not UTF-8 are replaced, and every line end reads as a line feed."""
+        tail = self._tail[-OUTPUT_END:]
+        dropped = self._size - len(self._head) - len(tail)
+        gap = ("\n[… %d바이트를 줄였습니다 …]\n" % dropped).encode() if dropped else b""
+        text = (self._head + gap + tail).decode("utf-8", "replace")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def run_logged(

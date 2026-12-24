@@ -321,6 +321,13 @@ class RunawayOutput(unittest.TestCase):
         (rc, out, _), _ = self.run_code(code, 60)
         self.assertEqual((rc, out), (0, ("가나다" * 9 + "\n") * 20000))
 
+    def test_no_character_of_an_output_kept_whole_is_broken(self):
+        """Where the first half of what is kept ends in the middle of a character, nothing is dropped, so it reads whole."""
+        for lead in range(3):
+            code = "import sys\nsys.stdout.buffer.write(b'x' * %d + '가'.encode() * 1500000)\n" % lead
+            (_, out, _), _ = self.run_code(code, 60)
+            self.assertTrue(out == "x" * lead + "가" * 1500000, lead)
+
     def build_with_log(self, script: str) -> tuple[object, float]:
         """compile_tex's outcome when latexmk fails after the shell script `script` has written main.log, and the memory
         it took."""
