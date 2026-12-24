@@ -8,13 +8,14 @@ import tracemalloc
 import zipfile
 import zlib
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from hypothesis import given, settings, strategies as st
 
 from limn.platform import paragraph_parts as parts, zip_parts
 from limn.platform.docx_colours import NO_PARAGRAPH, colour_of, number_of
-from limn.platform.docx_marking import marked_copy
+from limn.platform.docx_marking import marked_copy, shown_copy
 from limn.platform.docx_text import read_parts
 from limn.platform.hwp_text import record_text
 from limn.platform.paragraph_parts import Box, Cell, Inside, Note, Place, Unreadable
@@ -42,6 +43,7 @@ BOUND = (
     "<w:sdtContent>{}</w:sdtContent></w:sdt>"
 )
 PLAIN = "<w:sdt><w:sdtPr><w:comboBox><w:listItem w:value='a'/></w:comboBox></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"
+WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
 def write(name: str, outline: list) -> bytes:
@@ -481,6 +483,57 @@ class TestMarkedCopy:
         copy = marked_copy(docx("가", extra={"word/header1.xml": header}))
         with zipfile.ZipFile(io.BytesIO(copy)) as archive:
             assert b'w:val="%06X"' % NO_PARAGRAPH in archive.read("word/header1.xml")
+
+
+class TestShownCopy:
+    """The copy of a Word document that people see printed."""
+
+    START: ClassVar[bytes] = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+
+    @staticmethod
+    def field(instruction: str) -> str:
+        """The runs of a field, with the text Word left in it."""
+        mark, run = '<w:r><w:fldChar w:fldCharType="%s"/></w:r>', "<w:r><w:instrText>%s</w:instrText></w:r>"
+        text = "<w:r><w:t>30</w:t></w:r>"
+        return mark % "begin" + run % instruction + mark % "separate" + text + mark % "end"
+
+    def test_a_page_number_in_a_control_of_a_footer_is_a_field_of_the_page(self) -> None:
+        """LibreOffice 7.3 prints `PAGE \\* MERGEFORMAT30` for it, on every page, while the control stands round it. The
+        field stays whole, in a footer as in the body and in a note."""
+        paragraph = "<w:p>%s</w:p>" % self.field(r"PAGE \* MERGEFORMAT")
+        footer = '<w:ftr xmlns:w="%s">%%s</w:ftr>' % WORD_NAMESPACE
+        raw = docx(Para(("x",), (Footnote(["주"]),)), extra={"word/footer1.xml": footer % PLAIN.format(paragraph)})
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            body, notes = (archive.read("word/%s.xml" % name).decode() for name in ("document", "footnotes"))
+        assert "<w:p>" in body and "<w:p>" in notes
+        for name, part in (("document", body), ("footnotes", notes)):
+            first = part.index("<w:p>")
+            changed = part[:first] + PLAIN.format(paragraph) + part[first:]
+            raw = replaced(raw, "word/%s.xml" % name, part.encode(), changed.encode())
+        with zipfile.ZipFile(io.BytesIO(shown_copy(raw))) as archive:
+            assert archive.read("word/footer1.xml").decode() == footer % paragraph
+            assert archive.read("word/document.xml").decode() == body.replace("<w:p>", paragraph + "<w:p>", 1)
+            assert archive.read("word/footnotes.xml").decode() == notes.replace("<w:p>", paragraph + "<w:p>", 1)
+
+    def test_what_is_no_control_stays_as_it_is(self) -> None:
+        """People see a tracked insertion and a link in the colours LibreOffice gives them, and no colour of Limn's."""
+        kept = '<w:ins w:id="1" w:author="A"><w:r><w:t>가</w:t></w:r></w:ins>'
+        kept += '<w:hyperlink w:anchor="a"><w:r><w:t>나</w:t></w:r></w:hyperlink>'
+        body = "<w:p>%s%s</w:p>" % (kept, PLAIN.format("<w:r><w:t>다</w:t></w:r>"))
+        copy = shown_copy(replaced(docx("x"), "word/document.xml", self.START, body.encode()))
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            assert "<w:p>%s<w:r><w:t>다</w:t></w:r></w:p>" % kept in archive.read("word/document.xml").decode()
+
+    def test_a_control_bound_to_a_value_kept_elsewhere_stays(self) -> None:
+        """LibreOffice prints the value, as Word does, and the text in the control may be an old one."""
+        body = "<w:p>%s</w:p>" % BOUND.format("<w:r><w:t>옛 제목</w:t></w:r>")
+        raw = replaced(docx("x"), "word/document.xml", self.START, body.encode())
+        assert shown_copy(raw) == raw
+
+    def test_a_document_without_controls_is_the_file_itself(self) -> None:
+        """Nothing is packed again for the many documents that have none."""
+        raw = docx("sdt 가", Para(("나",), (Footnote(["다"]),)))
+        assert shown_copy(raw) is raw
 
 
 def test_the_answer_is_kept_by_content_and_not_shared(tmp_path: Path) -> None:

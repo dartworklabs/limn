@@ -22,7 +22,7 @@ from limn.builds.office_container_service import (
 )
 from limn.builds.office_parse import MapResult, coloured_pieces, encode_map, map_hwp, map_word, page_sections
 from limn.builds.typst_parse import MAP_LIMIT
-from limn.platform.docx_marking import marked_copy
+from limn.platform.docx_marking import marked_copy, shown_copy
 from limn.platform.files import read_below
 from limn.platform.paragraph_parts import Paragraph
 from limn.platform.paragraphs import read_paragraphs
@@ -132,7 +132,7 @@ class _Drawing:
             shutil.copyfile(self._copy, self._work / "document.hwp")
             self._take_pages()
         else:
-            shutil.copyfile(self._copy, self._work / "clean.docx")
+            (self._work / "clean.docx").write_bytes(shown_copy(self._raw))
             (self._work / "marked.docx").write_bytes(marked_copy(self._raw))
         status, log, late = self._tools.run(
             SCRIPT, [self._kind, FOLDER, str(self._seconds)], self._work, self._seconds + 10

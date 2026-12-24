@@ -48,15 +48,8 @@ def read_parts(raw: bytes) -> list[tuple[bytes, list[XmlParagraph]]]:
         raise Unreadable("the document has a password or is an old .doc file: save it as .docx without a password")
     meter = Meter()
     package = Package(raw, meter)
-    main = _related(package, "", ("officeDocument",)).get("officeDocument")
-    if main is None:
-        raise Unreadable("not a Word document: it names no main part")
-    notes = _related(package, main, NOTE_PARTS)
     out: list[tuple[bytes, list[XmlParagraph]]] = []
-    for kind in ("officeDocument", *NOTE_PARTS):
-        name = main if kind == "officeDocument" else notes.get(kind)
-        if name is None:
-            continue
+    for name in body_parts(package):
         part = package.read(name)
         walker = _Part(part, name, meter, len(out))
         walk(part, walker)
@@ -66,6 +59,15 @@ def read_parts(raw: bytes) -> list[tuple[bytes, list[XmlParagraph]]]:
     if not out[0][1]:
         raise Unreadable("the document has no body")
     return out
+
+
+def body_parts(package: Package) -> list[str]:
+    """The names of the main part and, behind it, of the notes parts there are. Unreadable when there is no main part."""
+    main = _related(package, "", ("officeDocument",)).get("officeDocument")
+    if main is None:
+        raise Unreadable("not a Word document: it names no main part")
+    notes = _related(package, main, NOTE_PARTS)
+    return [main, *(notes[kind] for kind in NOTE_PARTS if kind in notes)]
 
 
 def margin_parts(package: Package) -> list[str]:
