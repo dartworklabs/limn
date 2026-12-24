@@ -1229,11 +1229,11 @@ stat_fmt() { stat -c "$1" "$3" 2> /dev/null || stat -f "$2" "$3" 2> /dev/null; }
 # with_lock — keeps two commands from overlapping between what they read of the configs (the free ports, one instance's documents)
 # and what they write. Held until unlock or the end of the command.
 with_lock() {
-    mkdir -p "$CONFIG_DIR"
-    if command -v flock > /dev/null 2>&1; then
-        exec 9> "$CONFIG_DIR/.lock"
-        flock -w 30 9 || die "another limn holds the lock: $CONFIG_DIR/.lock"
-    fi
+    local f="$CONFIG_DIR/.lock"
+    mkdir -p "$CONFIG_DIR" || die "could not create dir: $CONFIG_DIR"
+    command -v flock > /dev/null 2>&1 || return 0
+    { exec 9> "$f"; } 2> /dev/null || die "could not open the lock file: $f (no permission, or no room on the disk)"
+    flock -w 30 9 || die "another limn holds the lock: $f"
 }
 unlock() { exec 9>&-; }
 

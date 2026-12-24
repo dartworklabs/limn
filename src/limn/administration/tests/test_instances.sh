@@ -916,6 +916,11 @@ if command -v flock > /dev/null 2>&1; then
     wait
     chk "remove waits for a doc add that is writing the config, so that it does not come back" \
         "[[ -e '$T/writing' && $rc -eq 0 && -z \$(ls '$T/src' '$T/config' | grep gone-t) ]]"
+    mkdir -p "$T/badlock/.lock"
+    out=$(LIMN_CONFIG_DIR="$T/badlock" LIMN_SOURCE_DIR="$T/badlock" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
+    rc=$?
+    chk "a lock file that cannot be opened is named, not taken for one another command holds" \
+        "[[ $rc -eq 1 && ! -e '$T/badlock/lock-t.env' ]] && grep -qF 'limn: could not open the lock file: $T/badlock/.lock' <<< \"\$out\" && ! grep -q 'another limn' <<< \"\$out\""
     # The readiness check of --restart can last minutes. This one adds another document while it waits.
     mkdir -p "$T/addcurl"
     printf '#!/bin/sh\n[ -e "%s" ] || { : > "%s"; "%s" doc add whole-t --doc n4=D:readme.md > "%s" 2>&1; }\nprintf 200\n' \
