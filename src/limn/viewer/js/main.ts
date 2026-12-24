@@ -1600,6 +1600,7 @@ async function openFirstDocument(): Promise<boolean> {
     } catch (error) {
       if (isApiError(error) && error.status < 500) return false;
     }
+    dropLeftLayer(); // no layer is up while the page waits for its document
     await new Promise<void>((resolve) => {
       const heard = new AbortController(),
         timer = setTimeout(() => again(), FIRST_META_AGAIN_MS);

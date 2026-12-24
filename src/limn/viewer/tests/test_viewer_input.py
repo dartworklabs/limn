@@ -1280,6 +1280,54 @@ class DraftPersistence(ViewerBase):
         page.go_back()
         self.assertEqual(page.url, "about:blank")
 
+    def test_a_sheet_that_comes_back_late_with_its_draft_takes_one_back(self):
+        """Phone, history fallback: read again with a draft in the open sheet while the server is away. Once it answers,
+        the draft and its sheet are back: the first back closes the sheet and the second leaves Limn."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        self.long_press_pick(self.cdp(page), page)
+        page.tap("[data-act=pop-more]")
+        page.locator("#note").fill("서버를 기다린 메모")
+        page.wait_for_function(DRAFT_SAVED, arg="서버를 기다린 메모")
+        page.route("**/api/meta*", lambda route: route.fulfill(status=502, body="away"))
+        page.reload()
+        page.wait_for_function("LINE.length>0")
+        settle(page)
+        page.unroute("**/api/meta*")
+        page.evaluate("()=>{window.dispatchEvent(new Event('online'));}")  # asked again at once
+        page.wait_for_function(BOOTED, timeout=20000)
+        settle(page)
+        self.assertEqual(self.restored(page)[2], "서버를 기다린 메모")
+        self.assertTrue(page.evaluate("SIDE_OPEN&&BACK.kind==='history'"))
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN")
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
+    def test_the_document_on_screen_opens_again_after_a_reload_the_server_missed(self):
+        """Phone, history fallback: the sheet was opened on the manuscript and the figures were chosen from it, then the
+        page is read again while the server is away. The entry under the sheet still names the manuscript; the figures
+        are what opens once the server answers, and the first back leaves Limn."""
+        helpers_figure.viewer_docs(ps.APP, ps.APP.C.src)
+        self.addCleanup(ps.APP.set_docs, None)
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER)
+        page.evaluate("setSide(true)")
+        page.wait_for_function("!!(history.state&&history.state.limnLayer)")
+        page.evaluate("switchDoc('fig',{keepMode:true})")
+        page.evaluate("savePrefs({lastDoc:'ms'})")  # another tab of this browser looked at the manuscript since
+        self.assertEqual(page.evaluate("[location.hash,!!history.state.limnLayer]"), ["#doc=fig", True])
+        away = re.compile(r"/api/(meta|docs)")
+        page.route(away, lambda route: route.fulfill(status=502, body="away"))
+        page.reload()
+        page.wait_for_function("LINE.length>0&&!(history.state&&history.state.limnLayer)")
+        self.assertEqual(page.evaluate("location.hash"), "#doc=fig")
+        page.unroute(away)
+        page.evaluate("()=>{window.dispatchEvent(new Event('online'));}")  # asked again at once
+        page.wait_for_function(BOOTED, timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate("[DOC,location.hash]"), ["fig", "#doc=fig"])
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
     def test_discard_on_the_restore_message_clears_the_draft_after_its_undo_window(self):
         """[버리기] goes through the usual discard (with its own undo); once that undo is gone nothing is kept."""
         page = self.view(DESK)
