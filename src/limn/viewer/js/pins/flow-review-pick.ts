@@ -28,6 +28,7 @@ import { $, findMaybe } from '../platform/dom.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { CONFIRMING, CONFIRMING_PIN, markMine } from './state.ts';
+import { sendWaitingReplies } from './state-unsent.ts';
 import { listReview } from './view-list-sections.ts';
 import { foundIn } from './view-find.ts';
 
@@ -154,8 +155,8 @@ function confirmTicked() {
   drawPins();
   marks();
   const pendingConfirm = deferred(
-    () => {
-      sendConfirms(items);
+    (leaving) => {
+      sendConfirms(items, leaving);
     },
     () => undoConfirms(items, where),
   );
@@ -302,13 +303,19 @@ function sendOneConfirm({ pin, shown }: ReviewChoice): Promise<{ out: string; wh
       return outcome;
     });
 }
-// Sends the confirms of items all at once (sendOneConfirm: every request starts in this call, so a page being closed
-// sends them all) and, once each is answered or given up, says what came of them: all done is said quietly; anything
+// Sends the confirms of items all at once (sendOneConfirm: none waits for another's answer) and, once each is answered or given up, says what came of them: all done is said quietly; anything
 // refused is one banner on top of the review section that names each pin with why (confirmsBanner). The list is read
 // again alongside, not before: a read the network holds would keep the banner and its [다시 시도] unsaid.
-/** Start every request before yielding and offer retry only for choices without an answer. */
-async function sendConfirms(items: ReviewChoice[]) {
-  const outs = await Promise.all(items.map(sendOneConfirm));
+/** Send each confirm after the replies this person wrote to its pin before it, whatever the others wait for, and offer
+ * retry only for choices without an answer. A page that is being left has sent those replies already and cannot wait:
+ * every request starts before this yields. */
+async function sendConfirms(items: ReviewChoice[], leaving = false) {
+  const outs = await Promise.all(
+    items.map(async (item) => {
+      if (!leaving) await sendWaitingReplies(item.pin.id, 0);
+      return sendOneConfirm(item);
+    }),
+  );
   loadPins();
   const said = confirmsBanner(items.map((item, index) => ({ id: item.pin.id, ...outs[index] })));
   if (!said) {
