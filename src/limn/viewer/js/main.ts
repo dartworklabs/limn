@@ -1364,9 +1364,12 @@ document.addEventListener('keydown', (event) => {
         target.tagName === 'INPUT' ||
         target.tagName === 'SELECT' ||
         target.isContentEditable);
-  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser inside an input
-  // field.
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !inField && !isMarkdownDoc()) {
+  // The page's shortcuts are for the page: never inside an input field, nor behind an open dialog, which covers the page
+  // until it is closed (every dialog here is modal).
+  const onPage = !inField && !document.querySelector('dialog[open]');
+  // Ctrl(Cmd) + = / - / 0 zooms/fits just the PDF page instead of the browser zoom. Left to the browser off the page:
+  // it enlarges a dialog's text.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && onPage && !isMarkdownDoc()) {
     const zoomAction = zoomKey(event); // a Markdown document's text zooms with the browser
     if (zoomAction) {
       if (document.body.classList.contains('revision-open')) {
@@ -1378,9 +1381,8 @@ document.addEventListener('keydown', (event) => {
     }
   }
   // Document switching (multiple documents): Ctrl+PgUp/PgDn is previous/next, Alt+1...9 is that index (event.code -
-  // Option+digit on Mac produces a different character). The selector uses default keyboard handling. Global shortcuts
-  // are never used inside an input field.
-  if (multiDoc() && !inField) {
+  // Option+digit on Mac produces a different character). The selector uses default keyboard handling.
+  if (multiDoc() && onPage) {
     if (event.ctrlKey && !event.altKey && !event.metaKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
       event.preventDefault();
       closePageList(false);
@@ -1399,12 +1401,11 @@ document.addEventListener('keydown', (event) => {
       return;
     }
   }
-  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이) - not
-  // inside a text field.
+  // Ctrl(Cmd)+\ opens and collapses the pin panel at every width (docs/handbook/viewer.md §패널 폭과 시트 높이).
   if (
     (event.ctrlKey || event.metaKey) &&
     !event.altKey &&
-    !inField &&
+    onPage &&
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
