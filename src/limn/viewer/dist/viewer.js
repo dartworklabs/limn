@@ -52567,8 +52567,8 @@ let SIDE_READING = null,
   SIDE_DRAWN = null;
 // Whether the pane has booted (bootSplit): before, the address's side document is the one to keep (sideDoc).
 let BOOTED = false;
-// Whether a swap is waiting on the main pane's switch: [⇄] pressed again meanwhile does nothing, so the view the first
-// lent is never taken for the side document's own.
+// Whether a swap is waiting for the main pane to show its document: [⇄] pressed again meanwhile does nothing, so the view
+// the first lent is never taken for the side document's own.
 let SWAPPING = false;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
 // it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
@@ -52762,7 +52762,9 @@ function mainSpotNow() {
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
 // the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
 // view the main pane kept for the side's document too (unless a view was kept for it since); a document chosen in the
-// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. One document in both panes: the two spots trade.
+// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. The
+// pane takes its document as the main pane draws its own, not when switchDoc ends: that waits for the latest meta of a
+// document whose kept one it has drawn. One document in both panes: the two spots trade.
 async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
@@ -52779,23 +52781,27 @@ async function swapPanes() {
     lent = sideHere ? asKeptView(sideHere) : null;
   if (lent) keepView(side, lent);
   SWAPPING = true;
-  let switched = false;
+  let arrived = false;
   try {
-    switched = await switchDoc(side);
+    await switchDoc(side, {
+      arrive: () => {
+        arrived = true;
+        SWAPPING = false;
+        if (SPLIT.turn !== turn) return; // moved on since: what the person did stays
+        savePrefs({ splitDoc: main });
+        void openSideDoc(main, mainHere);
+      },
+    });
   } finally {
-    SWAPPING = false;
-  }
-  if (!switched) {
-    // nothing kept a view of the side document since: the one lent goes back
-    if (lent && keptView(side) === lent) {
-      if (before) keepView(side, before);
-      else forgetView(side);
+    if (!arrived) {
+      SWAPPING = false;
+      // nothing kept a view of the side document since: the one lent goes back
+      if (lent && keptView(side) === lent) {
+        if (before) keepView(side, before);
+        else forgetView(side);
+      }
     }
-    return;
   }
-  if (DOC !== side || !SPLIT.open || SPLIT.turn !== turn) return; // moved on since: what the person did stays
-  savePrefs({ splitDoc: main });
-  await openSideDoc(main, mainHere);
 }
 // One document in both panes: the main pane goes to the side's spot and the side to the main's. While the changes view
 // hides the main pane, only the side moves: the main pane's way back stays its own.

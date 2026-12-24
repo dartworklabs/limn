@@ -868,6 +868,20 @@ class Swap(SplitBase):
         kept = page.evaluate("new Map(JSON.parse(sessionStorage.getItem('pinDocView') || '[]')).get('rv')")
         self.assertEqual(kept["page"], 2, "the swap put back rv's older view over the one kept since")
 
+    def test_a_swap_back_does_not_wait_for_the_latest_meta(self):
+        """A document the main pane has shown is drawn from its kept meta, and its latest meta is read behind it. The
+        side pane takes the document left as the main one is drawn, not when that read ends."""
+        page = self.view()
+        self.open_split(page, "rv")
+        page.click("#split-swap")
+        page.wait_for_function("DOC==='rv' && SPLIT.doc==='ms'")
+        self.wait_drawn(page)
+        held = self.hold(page, "/api/meta", "ms")
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
+        self.release(held)
+
     def test_the_changes_view_hides_the_split_and_returns_both_documents(self):
         """Changes use the full document area. Returning restores both panes and the manuscript's reading spot."""
         page = self.view()
