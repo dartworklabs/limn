@@ -17,6 +17,7 @@ process gets:
   change the patches and history rows Limn reads.
 
 run_git() is the one call for commands whose whole output is read; open_git() starts one whose output is streamed;
+git_until() runs one that may take minutes and has to end with the server;
 git_command() and git_env() are for limn.revisions.core' bounded reader, which runs git and the comparison-build sandbox
 through the same pipe loop. Credential helpers configured in git keep working; only prompts are off.
 
@@ -29,11 +30,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from limn.platform.effects import is_reading
-from limn.platform.process import end_group
+from limn.platform.process import end_group, ends_with_limn
 
 GIT_TIMEOUT = 30  # seconds - one git call (a history read, a diff, a --git-pull fetch)
 
@@ -159,6 +162,34 @@ def read_git(args: Sequence[str], cwd: Path | str, timeout: float) -> tuple[int 
         return r.returncode, r.stdout, r.stderr
     except (subprocess.TimeoutExpired, OSError):
         return None, "", ""
+
+
+def git_until(stop: threading.Event, args: Sequence[str], cwd: Path | str, timeout: float) -> int | None:
+    """Run `git <args>` in cwd, for as long as timeout seconds, for a caller that is told to stop by `stop`: its exit
+    status, or None when it ran out of time, could not start, or `stop` was set first. git is then killed with every
+    process it started, and it does not outlive Limn either (limn.platform.process.ends_with_limn). What it prints is
+    discarded."""
+    try:
+        with ends_with_limn(
+            lambda: subprocess.Popen(
+                git_command(args),
+                cwd=str(cwd),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=git_env(),
+                start_new_session=True,
+                text=True,
+            )
+        ) as process:
+            deadline = time.monotonic() + timeout
+            while process.poll() is None:
+                if time.monotonic() >= deadline or stop.wait(0.2):
+                    end_group(process)
+                    return None
+            return process.returncode
+    except OSError:
+        return None
 
 
 def open_git(args: Sequence[str], cwd: Path | str) -> subprocess.Popen[bytes]:

@@ -71,7 +71,7 @@ from limn.pins import (
     range_boxes,
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
-from limn.platform.git import git as _git
+from limn.platform.git import git as _git, git_until
 from limn.platform.process import end_running
 from limn.platform.readiness import start_readiness
 from limn.platform.tailnet import read_directory as read_tailnet_directory
@@ -356,6 +356,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             built_head=builds.published_head,
             refresh_now=builds.commands.refresh_now,
             git=_git,
+            git_until=git_until,
             build_timeout=settings().timeout,
         )
     )

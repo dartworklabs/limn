@@ -17,6 +17,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -236,6 +237,16 @@ class Write(unittest.TestCase):
         )
         record(self.book, {"login": "a@example.com", "name": "A"}, 0.0, "owner", "editor")
         self.assertEqual(self.rows()[0]["role"], "viewer")
+
+    def test_a_clock_set_back_does_not_stop_the_record(self):
+        """A record from a time that has not come yet - the clock ran ahead and was put right - says nothing about the
+        last ten minutes: the next change is written, at its own time, and the one after it waits as ever."""
+        actor = {"login": "a@example.com", "name": "A"}
+        ahead, right = 100_000.0, 1_000.0
+        self.assertTrue(record(self.book, actor, ahead, None, "editor"))
+        self.assertTrue(record(self.book, actor, right, None, "editor"))
+        self.assertEqual(self.rows()[0]["last_seen"], datetime.fromtimestamp(right).strftime("%Y-%m-%d %H:%M:%S"))
+        self.assertFalse(record(self.book, actor, right + 1, None, "editor"))
 
     def test_a_failed_write_returns_false_and_is_not_memoised(self):
         """people.json that cannot be replaced (a directory) is a warning and False; the next call tries again."""

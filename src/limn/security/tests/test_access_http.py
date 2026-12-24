@@ -264,6 +264,21 @@ class AccessHttp(AccessBase):
         code, d = self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)
         self.assertEqual((code, d), (200, {"ok": True, "member": None}))
 
+    def test_a_member_written_twice_is_changed_and_removed_for_good(self):
+        """A people.json edited by hand names bob twice: a viewer role takes his changes away at once, and once removed
+        he no longer gets in."""
+        self.manage()
+        path = ps.APP.C.state / "people.json"
+        people = json.loads(path.read_text(encoding="utf-8"))
+        (bob,) = [x for x in people["people"] if x["login"] == "bob@example.com"]
+        people["people"].append(dict(bob, role="editor"))
+        path.write_text(json.dumps(people), encoding="utf-8")
+        code, d = self.call("POST", "/api/members/role", {"login": "bob@example.com", "role": "viewer"}, ALICE)
+        self.assertEqual((code, d["member"]["role"]), (200, "viewer"))
+        self.assertEqual(self.call("POST", "/api/pin", {"file": str(self.main), "lo": 4, "hi": 5}, BOB)[0], 403)
+        self.assertEqual(self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)[0], 200)
+        self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[0], 403)
+
     def test_member_add_of_a_member_or_a_bad_login_is_refused(self):
         """409 already_member for a login people.json holds, 400 bad_login for one no person could have."""
         self.manage()
