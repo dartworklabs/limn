@@ -246,14 +246,14 @@ function searchNumbers(rows: SearchRowItem[][]): Set<SearchRowItem> {
 // the page sets that column at: searchWide). The column's edges are the line's (searchEdges), within
 // SEARCH_EDGE_POINTS; two lines are held to a column's measure only when both are given the same one (col), and
 // otherwise both to their blocks' edges (blk) - so the last line of one column does not run into a page-wide line under
-// it that starts in the other, and a page-wide caption still runs on into its short last line; an indent is 1 to 2.5
-// font sizes in from the left edge - a paragraph's indented first line, or the margin a list's lines stand at
-// (\leftmargini is 2.5em in LaTeX's standard classes, so a list item's wrapped line stands 2.5 font sizes in, not at
-// the edge). Between two such lines: a line that ends in a hyphen (-, U+2010 or a soft hyphen) is hyphenated - HYPH,
-// the hyphen may be typed or left out; one that ends in a dash (an en or em dash, folded to -) runs on with no space -
-// DASH, the dash must be typed; a Hangul or CJK character on either side - CJK, the break is a space or nothing, as
-// such text breaks inside a word; else - SPACE, a word space that a query must type, as TeX never breaks a Latin word
-// without a hyphen.
+// it that starts in the other, and a page-wide caption still runs on into its short last line; an indent is 0.9 to 2.5
+// font sizes in from the left edge - a paragraph's indented first line, or the margin a list's lines stand at:
+// \leftmargini is 2.5em in LaTeX's standard classes, and an itemize list on its own has its bullets for a left edge,
+// with its wrapped lines a bullet and a \labelsep in - 0.98em at 12pt. Between two such lines: a line that ends in a
+// hyphen (-, U+2010 or a soft hyphen) is hyphenated - HYPH, the hyphen may be typed or left out; one that ends in a
+// dash (an en or em dash, folded to -) runs on with no space - DASH, the dash must be typed; a Hangul or CJK character
+// on either side - CJK, the break is a space or nothing, as such text breaks inside a word; else - SPACE, a word space
+// that a query must type, as TeX never breaks a Latin word without a hyphen.
 const SEARCH_BREAK = Object.freeze({ SPACE: '\n', CJK: '\u0002', HYPH: '\u0003', DASH: '\u0004', HARD: '\u0005' });
 const SEARCH_CJK = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 // How near a column's edge a line ends or starts to count as reaching it, in PDF points.
@@ -487,7 +487,8 @@ function searchJoin(
   const rounding = 0.01,
     pitch = lineBox.y - nextBox.y,
     starts = (x: number, edges: { l: number }, size: number) =>
-      x - edges.l <= SEARCH_EDGE_POINTS || (x - edges.l >= size - rounding && x - edges.l <= 2.5 * size + rounding);
+      x - edges.l <= SEARCH_EDGE_POINTS ||
+      (x - edges.l >= 0.9 * size - rounding && x - edges.l <= 2.5 * size + rounding);
   if (pitch > SEARCH_PITCH.JOIN * lineBox.size + rounding) {
     const reaches = wide.some(
       (column) =>

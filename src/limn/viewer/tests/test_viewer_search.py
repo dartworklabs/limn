@@ -602,8 +602,9 @@ class SearchLogic(unittest.TestCase):
         return dict(zip(queries, [len(h) for h in self.found(lines, queries)], strict=True))
 
     def test_pdf_rounding_at_indent_limits(self):
-        """The PDF can round an em down or a list indent up. A genuinely different indent still breaks the match."""
-        for indent, expected in [(9.94, 0), (9.96, 1), (24.91, 1), (24.93, 0)]:
+        """The PDF can round an indent at either limit, 0.9 and 2.5 font sizes. A genuinely different indent still breaks
+        the match."""
+        for indent, expected in [(8.94, 0), (8.96, 1), (24.91, 1), (24.93, 0)]:
             with self.subTest(indent=indent):
                 lines = [
                     ("first", 306.604 + indent, 557.659, 714.642, 9.9626),
@@ -695,6 +696,23 @@ class SearchLogic(unittest.TestCase):
         for name, (lines, want) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.counts(lines, ["one beta"])["one beta"], want)
+
+    def test_a_bullet_items_first_line_runs_on_into_its_second(self):
+        """An itemize list stands in a block of its own, whose left edge is its bullets: an item's wrapped lines start a
+        bullet and a \\labelsep further in, which is 1 font size at 10pt, 0.999 at 11pt and 0.975 at 12pt - as measured in
+        what pdfLaTeX sets. A phrase runs from an item's first line into its second at every size, and still not from a
+        full last line into a line that starts half a font size in."""
+        for size, hang in ((9.963, 9.963), (10.909, 10.9), (11.955, 11.66)):
+            pitch = 1.2 * size
+            lines = [
+                ("- the gauge is", 72, 500, 700, size),
+                ("read twice a", 72 + hang, 500, 700 - pitch, size),
+                ("day", 72 + hang, 120, 700 - 2 * pitch, size),
+            ]
+            with self.subTest(size=size):
+                self.assertEqual(self.counts(lines, ["is read", "a day"]), {"is read": 1, "a day": 1})
+        off = [("alpha one", 72, 500, 700), ("beta", 78, 300, 686)]
+        self.assertEqual(self.counts(off, ["one beta"]), {"one beta": 0})
 
     def test_a_paragraph_set_wide_is_read_on_over_its_line_ends(self):
         """A review copy at double spacing, or a Hangul report at 160%, sets every line of a paragraph as far apart as
