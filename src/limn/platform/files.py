@@ -177,6 +177,21 @@ def _standing_at(path: Path) -> FolderIdentity | None:
     return FolderIdentity(found.st_dev, found.st_ino)
 
 
+def _stands_in(path: Path, folder: Path, there: FolderIdentity | None) -> bool:
+    """Is path - absolute, symlinks resolved - the folder or a path in it: spelled below it, or with what stands at the
+    folder (there) on its way? One lstat a part of path; OS errors propagate."""
+    if path.is_relative_to(folder):
+        return True
+    return there is not None and any(_standing_at(at) == there for at in (path, *path.parents))
+
+
+def in_folder(folder: Path) -> Callable[[Path], bool]:
+    """Whether a path - absolute, symlinks resolved, as folder is - is folder or in it, under whatever name the disk opens
+    it by. OS errors propagate from this call and from the question, for a caller that must stop rather than guess."""
+    there = _standing_at(folder)
+    return lambda path: _stands_in(path, folder, there)
+
+
 @dataclass(frozen=True)
 class StateInTree:
     """A state folder that stands in a manuscript tree, or is the tree's root: what the tree rule leaves out.
@@ -194,12 +209,8 @@ class StateInTree:
     def holds(self, path: Path) -> bool:
         """Is path - absolute, symlinks resolved - the state folder or a path in it? True too when the system does not say
         what stands on the way. Asks for metadata only: one lstat a part of path."""
-        if path.is_relative_to(self.held):
-            return True
-        if self.folder is None:
-            return False
         try:
-            return any(_standing_at(at) == self.folder for at in (path, *path.parents))
+            return _stands_in(path, self.held, self.folder)
         except OSError:
             return True
 

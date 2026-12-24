@@ -167,6 +167,43 @@ class StateFolderCopy(unittest.TestCase):
                     self.assertEqual(tree(dest), {"main.tex", "sub/limn-state/keep.tex"})
                     (self.src / name).unlink()
 
+    def test_a_link_out_of_the_document_folder_into_the_state_folder_copies_none_of_it(self):
+        """A document in a sub-folder of the manuscript, and a state folder beside it or outside the manuscript: the
+        state folder is not in the copied folder, but links of the document lead there."""
+        for state in (self.state_at("limn-state"), self.state_at("../state")):
+            with self.subTest(state=state.name):
+                paper = Path(tempfile.mkdtemp(dir=self.src))
+                (paper / "main.tex").write_text("x\n", encoding="utf-8")
+                (paper / "figs").symlink_to(state)
+                (paper / "t.json").symlink_to(state / "tokens.json")
+                dest = Path(self.tmp.name) / ("build-" + state.name)
+                with mock.patch.object(build.shutil, "which", return_value=None):
+                    build_engine.copy_manuscript(paper, dest, state)
+                self.assertEqual(tree(dest), {"main.tex"})
+
+    def test_a_state_folder_that_holds_the_manuscript_takes_nothing_from_the_copy(self):
+        """--state-dir may be a folder above the manuscript; the manuscript's files are copied all the same."""
+        for how, files in self.copies(self.src.parent, Path(self.tmp.name) / "build"):
+            self.assertEqual(files, {"main.tex", "sub/limn-state/keep.tex"}, how)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_file_the_system_does_not_answer_for_stops_the_copy(self):
+        """A manuscript folder that lists its files but does not let them be looked at: the copy fails, and never ends
+        without them, wherever the state folder stands."""
+        closed = self.src / "sub" / "limn-state"
+        states = (self.state_at("limn-state"), self.state_at("../state"))
+        closed.chmod(0o444)
+        try:
+            for state in states:
+                with (
+                    self.subTest(state=str(state.relative_to(self.src.parent))),
+                    mock.patch.object(build.shutil, "which", return_value=None),
+                    self.assertRaises(build_engine.ManuscriptCopyError),
+                ):
+                    build_engine.copy_manuscript(self.src, Path(self.tmp.name) / "build", state)
+        finally:
+            closed.chmod(0o755)
+
     def test_a_state_folder_the_system_does_not_answer_for_is_not_copied(self):
         """The system refuses to say which folder stands there: the copy with rsync leaves out the name the run gave, and
         the copy that follows links stops instead of guessing."""
