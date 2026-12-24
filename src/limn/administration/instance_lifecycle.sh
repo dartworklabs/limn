@@ -81,6 +81,14 @@ cmd_run() {
 # unit_enabled <unit> — does the unit start by itself, at boot or login?
 unit_enabled() { [[ "$(sysu is-enabled "$1" 2> /dev/null)" == enabled* ]]; }
 
+# unit_is_on <unit> — is there anything to stop: does the unit run, start, stop, or come up by itself?
+unit_is_on() {
+    case "$(sysu is-active "$1" 2> /dev/null)" in
+        active | activating | deactivating | reloading) return 0 ;;
+    esac
+    unit_enabled "$1"
+}
+
 # stop_unit <name> — stops and disables the instance's unit. Fails with the reason in STOP_WHY: 1 when it goes on running, 2 when
 # systemd does not answer (no user manager), so that nothing is known, 3 when it stopped but starts again at the next boot or login.
 stop_unit() {
@@ -350,8 +358,8 @@ cmd_stop() {
     local n=${1:-}
     need_name "$n"
     (($# == 1)) || die "unknown argument: $2"
-    # A unit that runs on after its config was deleted by hand can still be stopped.
-    load "$n" || [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" == active ]] || die "no config found: $n"
+    # A unit left behind when its config was deleted by hand can still be stopped.
+    load "$n" || unit_is_on "$(unit_of "$n")" || die "no config found: $n"
     stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
     say "$(unit_of "$n") stopped and disabled (config, port reservation, and serve entry stay as-is — turn back on: limn start $n)"
 }

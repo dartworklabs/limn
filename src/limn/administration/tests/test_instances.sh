@@ -403,6 +403,15 @@ chk "stop of a name that has no config and no running unit says so" "[[ $rc -eq 
 out=$(STUB_ACTIVE=limn@no-such.service "$PV" stop no-such 2>&1)
 rc=$?
 chk "...but a unit that still runs without a config can be stopped" "[[ $rc -eq 0 ]] && grep -q 'limn@no-such.service stopped' <<< \"\$out\""
+for state in activating deactivating reloading; do
+    out=$(STUB_ACTIVE=limn@no-such.service STUB_STATE_NAME=$state "$PV" stop no-such 2>&1)
+    rc=$?
+    chk "...as can one that is $state" "[[ $rc -eq 0 ]] && grep -q 'limn@no-such.service stopped' <<< \"\$out\""
+done
+: > "$STUB_LOG"
+out=$(STUB_ENABLED=limn@no-such.service "$PV" stop no-such 2>&1)
+rc=$?
+chk "...and one that does not run but starts at login" "[[ $rc -eq 0 ]] && grep -q 'disable --now limn@no-such.service' '$STUB_LOG'"
 out=$(STUB_DISABLE_FAILS=1 "$PV" stop off-t 2>&1)
 rc=$?
 chk "stop succeeds when disable fails and nothing runs (no unit file is installed yet)" "[[ $rc -eq 0 ]] && grep -q 'stopped and disabled' <<< \"\$out\""
