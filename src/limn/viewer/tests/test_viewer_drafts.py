@@ -13,6 +13,7 @@ from helpers_access import ALICE
 from helpers_browser import BrowserBase, settle
 
 DESK = {"viewport": {"width": 1440, "height": 900}}
+PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
 NO_SELECTION = "COMPOSE.current===null&&!COMPOSE.picking&&document.querySelector('#composer').hidden"
 # The note, whether the composer is open, and the titles of the messages standing.
 SCREEN = "() => [$('#note').value, !$('#composer').hidden, LINE.map(n => n.title)]"
@@ -118,3 +119,60 @@ class DraftsOfTwoDocuments(TwoDocuments):
         page.wait_for_function("!COMPOSE.saving&&" + NO_SELECTION, timeout=8000)
         settle(page)
         self.assertNotIn(RESTORED, page.evaluate(SCREEN)[2])
+
+
+class WritingWhileADocumentOpens(TwoDocuments):
+    """The document on screen stays in use until the next one's answer comes; what is written in it meanwhile is kept."""
+
+    def leave(self, page):
+        """Switch to the reply and hold its answer; returns the held requests."""
+        held = []
+        page.route("**/api/meta?doc=rr*", lambda route: held.append(route))
+        page.evaluate("() => {window.switched = switchDoc('rr');}")
+        page.wait_for_function("switchPending('rr')")
+        return held
+
+    def arrive(self, page, held):
+        """Let the reply's answer through and wait until the switch has ended."""
+        page.unroute("**/api/meta?doc=rr*")
+        for route in held:
+            route.fallback()
+        page.evaluate("window.switched")
+        settle(page)
+
+    def test_a_note_written_meanwhile_is_there_on_the_way_back(self):
+        """On a slow connection a person goes on picking and writing until the other document opens."""
+        for name, device in (("desktop", DESK), ("phone", PHONE)):
+            with self.subTest(device=name):
+                page = self.open(0, **device)
+                held = self.leave(page)
+                self.write(page, "기다리는 동안 쓴 메모")
+                self.arrive(page, held)
+                self.assertEqual([page.evaluate("DOC"), *page.evaluate(SCREEN)[:2]], ["rr", "", False])
+                self.go(page, "ms")
+                self.assertEqual(page.evaluate(SCREEN)[:2], ["기다리는 동안 쓴 메모", True])
+                page.context.close()
+
+    def test_a_pin_saved_meanwhile_leaves_no_note_behind(self):
+        """A note left with the switch is picked up again and saved while the other document is still on its way: it is a
+        pin, and does not come back as a draft."""
+        page = self.open(0, **DESK)
+        self.write(page, "쓰다 만 메모")
+        held = self.leave(page)
+        self.write(page, "기다리며 저장한 메모")
+        page.evaluate("savePin()")
+        page.wait_for_function("!COMPOSE.saving&&" + NO_SELECTION, timeout=8000)
+        self.arrive(page, held)
+        self.go(page, "ms")
+        self.assertEqual(page.evaluate(SCREEN)[:2], ["", False])
+        self.assertEqual([pin.record["note"] for pin in ps.APP.snapshot_pins()], ["기다리며 저장한 메모"])
+
+    def test_the_note_left_with_the_switch_keeps_its_selection(self):
+        """A note already written when the switch began, untouched meanwhile, comes back with the place it was picked."""
+        page = self.open(0, **DESK)
+        self.write(page, "먼저 쓴 메모")
+        held = self.leave(page)
+        page.evaluate("syncDraft()")  # as when the page hides meanwhile
+        self.arrive(page, held)
+        self.go(page, "ms")
+        self.assertEqual(page.evaluate(SCREEN)[:2], ["먼저 쓴 메모", True])

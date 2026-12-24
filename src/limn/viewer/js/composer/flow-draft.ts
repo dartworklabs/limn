@@ -21,6 +21,7 @@ interface HeldDraft {
 interface DraftState {
   timer: ReturnType<typeof setTimeout> | 0;
   ready: boolean;
+  parked: boolean;
   holds: Map<string | null, HeldDraft>;
   key: string | null;
   origin: { key: string | null; value: string | null; current: ComposerSelection | null } | null;
@@ -28,6 +29,7 @@ interface DraftState {
 const DRAFT: DraftState = {
   timer: 0,
   ready: false,
+  parked: false,
   holds: new Map(),
   key: null,
   origin: null,
@@ -102,9 +104,20 @@ function draftRecord() {
     sg: suggestCopy(SUGGEST_DRAFT),
   };
 }
-// Every edit schedules a write (no-op until the boot restore has run, so booting never overwrites the stored draft).
+// Whether a draft may be written now: not before the boot restore has run (booting never overwrites the stored draft),
+// nor between a document's parked draft and the next document. That one may take its time to answer and the document
+// left stays in use until then: a pick there now was made since (the switch ends the parked draft's own), and writing
+// goes on for it.
+function draftReady() {
+  if (DRAFT.parked && (COMPOSE.current || COMPOSE.picking)) {
+    DRAFT.parked = false;
+    DRAFT.ready = true;
+  }
+  return DRAFT.ready;
+}
+// Every edit schedules a write.
 function saveDraftSoon() {
-  if (!DRAFT.ready) return;
+  if (!draftReady()) return;
   clearTimeout(DRAFT.timer);
   DRAFT.timer = setTimeout(syncDraft, 300);
 }
@@ -112,7 +125,7 @@ function saveDraftSoon() {
 function syncDraft() {
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
-  if (!DRAFT.ready || !META) return;
+  if (!draftReady() || !META) return;
   const record = draftRecord();
   if (record) {
     const key = draftKey(META.label, record.doc);
@@ -168,6 +181,7 @@ function openStoredDraft() {
   DRAFT.origin = null;
   DRAFT.key = stored ? key : null;
   DRAFT.ready = true;
+  DRAFT.parked = false;
   return { key, raw, stored };
 }
 // Keep the identity of a restored selection so a late save can recognize it.
@@ -175,13 +189,14 @@ function rememberRestoredDraft(key: string | null, value: string | null, current
   DRAFT.origin = { key, value, current };
 }
 // Finish one document's draft before a switch; later debounce and pagehide callbacks must not write it under the next
-// document.
+// document. Called again once the next document has answered, for what was picked and written meanwhile (draftReady).
 function parkDraft() {
   syncDraft();
   endTopic(NOTICE_TOPIC.DRAFT); // about the document left; said again when it is back
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
   DRAFT.ready = false;
+  DRAFT.parked = true;
   DRAFT.key = null;
   DRAFT.origin = null;
 }
