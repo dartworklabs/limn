@@ -1534,7 +1534,42 @@ class MergeCommitPins(AccessBase):
 
         with mock.patch.object(revisions, "git", slow):
             self.refused("commit=" + merge, "diff_unreadable")
+            self.refused("pin=%d" % self.closed("alpha", merge), "diff_unreadable")
         self.shown("commit=" + merge)
+
+    def test_a_history_git_could_not_list_says_nothing_about_a_commit(self):
+        """When HEAD or the list of commits cannot be read, a commit of the list and a merge outside it are refused as
+        unreadable, alone, as a range and for a pin, and so is the PDF. The next request asks git again."""
+        merge = self.two_pins_merged()
+        pin = self.closed("alpha", merge)
+        ask, run = revisions.git, revisions.git_exec
+
+        def no_head(args, *rest):
+            """git, which cannot tell HEAD in time."""
+            return (None, "", "") if args[0] == "rev-parse" else ask(args, *rest)
+
+        def no_log(args, *rest):
+            """git, whose log times out."""
+            return revisions.StepFailed("timeout") if args[0] == "log" else run(args, *rest)
+
+        for name, slow in (("git", no_head), ("git_exec", no_log)):
+            with self.subTest(name), mock.patch.object(revisions, name, slow):
+                for commit in (merge, self.later):
+                    self.refused("commit=" + commit, "diff_unreadable")
+                    self.has_no_pdf(commit, "diff_unreadable")
+                self.refused("pin=%d" % pin, "diff_unreadable")
+                self.refused("commit=%s&base=%s" % (self.later, self.later), "diff_unreadable")
+        self.has_pdf(merge)
+        self.shown("pin=%d" % pin)
+
+    def test_a_repository_without_a_commit_has_an_empty_window(self):
+        """No commit yet is an answer, a folder git cannot read is none: the first has no rows, the second none to tell."""
+        cache = revisions.WindowCache()
+        with tempfile.TemporaryDirectory() as made:
+            folder = Path(made)
+            self.assertIsNone(cache.rows(folder, ["a.tex"]))
+            subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
+            self.assertEqual(cache.rows(folder, ["a.tex"]), [])
 
     def test_a_pin_alone_needs_a_reference_and_a_document(self):
         """No reference is 404 commit_not_recent, an unknown pin 404 pin_not_in_doc, neither pin nor commit 400 - nor an

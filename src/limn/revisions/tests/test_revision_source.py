@@ -235,6 +235,23 @@ class RevisionSource(AccessBase):
         self.assertEqual((code, body.get("reason")), (404, "diff_unreadable"), body)
         self.assertEqual(self.sides(merge)[0], 200)
 
+    def test_a_parent_git_could_not_read_is_no_first_commit(self):
+        """base and old are null for the first commit only: a commit whose parents could not be read is refused as
+        unreadable, not shown as if it had made the document."""
+        told = self.sides(self.c["markdown edit"])
+        self.assertIsNotNone(told[1]["base"])
+        real = revisions.git
+
+        def slow(args, *rest):
+            """git, which cannot list a commit's parents."""
+            return (None, "", "") if "--parents" in args else real(args, *rest)
+
+        with mock.patch.object(revisions, "git", slow):
+            code, body = self.sides(self.c["markdown edit"])
+        self.assertEqual((code, body.get("reason")), (404, "diff_unreadable"), body)
+        self.assertEqual(self.sides(self.c["markdown edit"]), told)
+        self.assertIsNone(self.sides(self.c["initial"])[1]["base"])
+
     def test_a_merge_that_dropped_an_unlisted_edit_has_no_sides(self):
         """The old side would be an edit of main the list does not hold: neither its text nor the merge is read."""
         text = self.md.read_text(encoding="utf-8")
