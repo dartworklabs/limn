@@ -39539,7 +39539,8 @@ function rebaseOnLanded(session, pin) {
 // did not), said in the popover. escArm: the first Esc (or [닫기]) with text was pressed - 'key' or 'btn' - and the
 // next one drops the draft. saved: the text the session has written; tried: its writes that failed without an answer
 // that says they did not land (they may have), each with the rev it was sent against and what it made of the note
-// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). id 0: the
+// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). failed: why the
+// last write or [지우기] failed, as the popover says it (popoverState), '' from the next one's start. id 0: the
 // popover was opened by Enter while its verdict's save was still out (openPendingReason) - the text waits for the
 // verdict's number (followSaveWithReason binds it), and an Enter in it meanwhile saves once it has one (saveWhenBound).
 // onto: the verdict its line changed to while its write was out - that write's outcome is said and settled by
@@ -41368,12 +41369,14 @@ function targetNameOn(doc, page, id) {
 }
 
 // ---------------- The popover and the line's reason
-// What the popover says of its draft: '저장 중…' while it writes, '저장됨' with a check when its text is the saved
-// reason, '저장 안 됨' when it is not written yet, nothing when empty.
+// What the popover says of its draft: '저장 중…' while it writes, nothing when empty, why its last write or [지우기]
+// failed ('저장 실패 · 서버에 닿지 않습니다') until the next one, '저장됨' with a check when its text is the saved reason,
+// '저장 안 됨' when it is not written yet.
 function popoverState(session) {
   if (session.writing || session.saveWhenBound) return { text: translate('저장 중…'), cls: 'busy' };
   const text = session.text.trim();
   if (!text) return { text: '', cls: '' };
+  if (session.failed) return { text: session.failed, cls: 'err' };
   return text === session.saved || text === session.base.trim()
     ? { text: translate('저장됨'), cls: 'ok' }
     : { text: translate('저장 안 됨'), cls: 'warn' };
@@ -41397,7 +41400,8 @@ function popoverHint(session, focused) {
 // saved reason), [접기] (a draft, not while it is being written: the popover folds to the line's '초안 있음'), [닫기],
 // [저장]. When a write found the note changed elsewhere, a row above the field shows that note whole (scrolling when
 // long) with [메모 보기] and [그 위에 쓰기]. The keys' line is always there (aria-describedby never points at nothing),
-// empty when there is nothing to say. The field is drawn empty; its text is put in after drawing (fillReasonField),
+// empty when there is nothing to say. The state is read out as it changes, but not a failure: the status line's alert has
+// just read that one (lineNote). The field is drawn empty; its text is put in after drawing (fillReasonField),
 // never as markup a redraw could put back under the caret or an input method.
 function reasonPopoverHtml(page) {
   const session = isReasonOpenOn(page) && canVerdict() ? REASON_SESSION : null;
@@ -41431,7 +41435,7 @@ function reasonPopoverHtml(page) {
 <textarea class="pv-reason" rows="1" maxlength="4000" autocomplete="off" enterkeyhint="done" data-id="s${session.sid}" data-pin="${session.id}"${session.writing ? html` readonly aria-busy="true"` : ''} \
 placeholder="${translate('이유 (선택)')}" aria-label="${translateTemplate('{who} (선택)', { who })}"${describedBy}></textarea>\
 <div class="pv-pop-f"><span class="pv-pop-to" id="pv-pop-to-${session.sid}" translate="no">${who}${moved ? html`<span class="pv-pop-from"> · ${moved}</span>` : ''}</span>\
-<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}" aria-live="polite">${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
+<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}"${state.cls === 'err' ? '' : html` aria-live="polite"`}>${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
 <span class="pv-pop-acts">${
     replacesWholeNote(session) && session.base.trim()
       ? html`<button type="button" class="btn-ghost btn-sm pv-pop-clear hit" data-act="pv-reason-clear" \
@@ -41570,6 +41574,7 @@ function commitReason(session, text, said) {
     const key = reasonDraftKey(session.doc, session.id),
       kin = waitForKinWrites(session);
     let sent = text;
+    session.failed = '';
     const go =
       kin || session.via.some((part) => part.tried.length)
         ? (kin || Promise.resolve())
@@ -41705,6 +41710,7 @@ async function fenceLostWrites(
       intent: 'reason-fence',
       silent: true,
       expect: [409],
+      wait: API_WAIT.SAVE,
       body: { note: String(pin.note || ''), base_rev: typeof pin.rev === 'number' ? pin.rev : 0 },
     });
     if (status !== 409) return { fenced: true };
@@ -41882,8 +41888,8 @@ function retryReason(session) {
 // changed since it was read is not written over theirs (keepConflict). A pin that is gone takes nothing. said: the
 // status line says it was saved (moving on, a draft that moved to a new verdict), with the verdict it went to. Each 409
 // - the pin changed since it was read - brings the pin as it is, and the edit is made again from it, up to
-// CONFLICT_RETRIES times. A write whose answer is lost (or a 5xx) is kept with what it made of the note (the session's
-// tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
+// CONFLICT_RETRIES times. A write whose answer is lost - also one given up after a save's wait (API_WAIT.SAVE) - or a 5xx
+// is kept with what it made of the note (the session's tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
 // was written.
 const CONFLICT_RETRIES = 3;
 
@@ -41917,7 +41923,7 @@ async function writeReason(session, text, said) {
     return false;
   } // changed since it was read: never sent
   // silent: sayReasonFailed says a failure, with its target
-  const options = { id: session.id, intent: 'reason', silent: true };
+  const options = { id: session.id, intent: 'reason', silent: true, wait: API_WAIT.SAVE };
   let sent = null; // the write out now, while its answer is awaited
   try {
     for (let round = 1; ; round++) {
@@ -41988,8 +41994,8 @@ async function writeReason(session, text, said) {
 // meanwhile is (draftsMovedOff); unless the server refused it (a 4xx would refuse again) or it is too long (why: said
 // before sending) the message offers [다시 시도], which writes the session's draft (retryReason). Stays until [x] or
 // its action (STICKY), or until a write elsewhere puts its text on another verdict (RETRY_NOTICES, takeWrittenText). (A
-// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The reason for a
-// pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
+// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The popover says it
+// too (noteReasonFailure). The reason for a pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
 function sayReasonFailed(session, text, error, why0) {
   const statusCode = error && typeof error.status === 'number' ? error.status : 0,
     again = !why0 && (!statusCode || statusCode >= 500);
@@ -42006,16 +42012,30 @@ function sayReasonFailed(session, text, error, why0) {
     (statusCode
       ? (error && error.data && errText(error.data)) || 'HTTP ' + statusCode
       : translate('서버에 닿지 않습니다'));
-  const notice = lineNote(
+  const notice = noteReasonFailure(
+    session,
+    translateTemplate('저장 실패 · {why}', { why }),
     translateTemplate('이유 저장 실패 · {why} — {target}', { why, target: reasonTargetName(session) }),
-    NOTICE_KIND.ERR,
     again ? { label: '다시 시도', fn: () => retryReason(session) } : null,
-    { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
   );
   if (again && notice) RETRY_NOTICES.set(session, notice);
   else RETRY_NOTICES.delete(session);
   if (REASON_SESSION !== session && session.doc === DOC) verdictLineRenderer().drawPageVerdicts();
 } // the line marks the draft it keeps
+
+// Says a failed write or [지우기] of a session's reason: `state` in its popover, until its next one (the session's failed,
+// popoverState) - a phone hides the status line while the field has the focus -, and `line` on the status line with
+// `act`, in place of the last failure of that pin's reason. Read out once, by the line's alert - also when the same
+// words stand there already, which lineNote keeps without a word: the person pressed again and waits to hear of it.
+// Returns the line's message.
+function noteReasonFailure(session, state, line, act) {
+  session.failed = state;
+  const source = 'POST /api/pins/' + session.id + '/edit reason',
+    standing = sourceEntry(source),
+    notice = lineNote(line, NOTICE_KIND.ERR, act, { source, literal: true });
+  if (notice && notice === standing) announce(noticeText(notice), true);
+  return notice;
+}
 
 // A replace found the note changed elsewhere since it was read (the newer pin): nothing is written over it. The draft
 // is kept, the popover - when open - shows the newer note whole and offers [그 위에 쓰기] (writeOverNewer); every
@@ -42103,6 +42123,7 @@ function createReasonSession(
     saved: null,
     tried: [],
     clearTried: false,
+    failed: '',
     escArm: '',
   };
 }
@@ -42584,8 +42605,9 @@ function foldReason() {
 // [지우기]: the saved reason goes - the note emptied against the rev the popover read it at - and the status line
 // offers [되돌리기], which writes it back. The popover and its draft stay until the server says it is done. A [지우기]
 // whose answer was lost may have landed: the next one reads the note first, and an empty note is the clear done. A
-// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx), and a
-// note changed elsewhere meanwhile is not cleared (keepConflict).
+// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx -, and the
+// popover in its state), and a note changed elsewhere meanwhile is not cleared (keepConflict). A request is given up
+// after a save's wait (API_WAIT.SAVE).
 async function clearReason() {
   const session = REASON_SESSION;
   if (!session || session.writing || viewerBlocked() || !replacesWholeNote(session)) return;
@@ -42597,7 +42619,7 @@ async function clearReason() {
     target = reasonTargetName(session),
     word = verdictLabel(session.key),
     url = '/api/pins/' + session.id + '/edit',
-    options = { id: session.id, intent: 'reason', silent: true, expect: [409] };
+    options = { id: session.id, intent: 'reason', silent: true, expect: [409], wait: API_WAIT.SAVE };
   const go = async () => {
     try {
       if (session.clearTried) {
@@ -42622,12 +42644,11 @@ async function clearReason() {
       const x = isApiError(error) ? error : null,
         statusCode = x ? x.status : 0;
       if (!statusCode) session.clearTried = true;
-      lineNote(
-        translateTemplate('이유 지우기 실패 · {why} — {target}', {
-          why: x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다'),
-          target,
-        }),
-        NOTICE_KIND.ERR,
+      const why = x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다');
+      noteReasonFailure(
+        session,
+        translateTemplate('지우기 실패 · {why}', { why }),
+        translateTemplate('이유 지우기 실패 · {why} — {target}', { why, target }),
         !statusCode || statusCode >= 500
           ? {
               label: '다시 시도',
@@ -42636,11 +42657,11 @@ async function clearReason() {
               },
             }
           : null,
-        { source: 'POST ' + url + ' reason', literal: true },
       );
       return 'fail';
     }
   };
+  session.failed = '';
   const clearing = go();
   session.writing = clearing.then((x) => x === 'ok');
   keepDraft(session);
@@ -42676,6 +42697,7 @@ async function undoClearReason(id, old) {
         intent: 'reason',
         what: '이유 되돌리기',
         where: NOTICE_HOST.LINE,
+        wait: API_WAIT.SAVE,
       });
       ok = true;
     }
@@ -49031,6 +49053,7 @@ function followSaveWithReason(
       saved: null,
       tried: [],
       clearTried: false,
+      failed: '',
       listed: false,
       escArm: '',
     });

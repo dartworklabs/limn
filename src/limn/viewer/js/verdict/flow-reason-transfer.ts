@@ -99,6 +99,7 @@ function followSaveWithReason(
       saved: null,
       tried: [],
       clearTried: false,
+      failed: '',
       listed: false,
       escArm: '',
     });

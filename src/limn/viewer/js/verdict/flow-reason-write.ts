@@ -2,10 +2,10 @@ import { verdictOf } from '../app/rules-pins.ts';
 import { DOC } from '../app/state.ts';
 import { verdictLabel, viewerBlocked } from '../documents/state.ts';
 import { loadPins, gotoPinRef } from '../pins/flow-list.ts';
-import { api, isApiError } from '../platform/api.ts';
+import { api, API_WAIT, isApiError } from '../platform/api.ts';
 import { findMaybe, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, translate, errText } from '../platform/i18n.ts';
-import { endNotice, lineNote, sourceOk, quietNote } from '../platform/notices.ts';
+import { announce, endNotice, lineNote, noticeText, quietNote, sourceEntry, sourceOk } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import type { ReasonTry, ReasonPart } from './state-drafts.ts';
 import {
@@ -83,6 +83,7 @@ function commitReason(session: ReasonSession, text: string, said: boolean): Prom
     const key = reasonDraftKey(session.doc, session.id),
       kin = waitForKinWrites(session);
     let sent = text;
+    session.failed = '';
     const go =
       kin || session.via.some((part) => part.tried.length)
         ? (kin || Promise.resolve())
@@ -218,6 +219,7 @@ async function fenceLostWrites(
       intent: 'reason-fence',
       silent: true,
       expect: [409],
+      wait: API_WAIT.SAVE,
       body: { note: String(pin.note || ''), base_rev: typeof pin.rev === 'number' ? pin.rev : 0 },
     });
     if (status !== 409) return { fenced: true };
@@ -395,8 +397,8 @@ function retryReason(session: ReasonSession) {
 // changed since it was read is not written over theirs (keepConflict). A pin that is gone takes nothing. said: the
 // status line says it was saved (moving on, a draft that moved to a new verdict), with the verdict it went to. Each 409
 // - the pin changed since it was read - brings the pin as it is, and the edit is made again from it, up to
-// CONFLICT_RETRIES times. A write whose answer is lost (or a 5xx) is kept with what it made of the note (the session's
-// tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
+// CONFLICT_RETRIES times. A write whose answer is lost - also one given up after a save's wait (API_WAIT.SAVE) - or a 5xx
+// is kept with what it made of the note (the session's tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
 // was written.
 const CONFLICT_RETRIES = 3;
 
@@ -430,7 +432,7 @@ async function writeReason(session: ReasonSession, text: string, said: boolean):
     return false;
   } // changed since it was read: never sent
   // silent: sayReasonFailed says a failure, with its target
-  const options = { id: session.id, intent: 'reason', silent: true };
+  const options = { id: session.id, intent: 'reason', silent: true, wait: API_WAIT.SAVE };
   let sent: ReasonTry | null = null; // the write out now, while its answer is awaited
   try {
     for (let round = 1; ; round++) {
@@ -501,8 +503,8 @@ async function writeReason(session: ReasonSession, text: string, said: boolean):
 // meanwhile is (draftsMovedOff); unless the server refused it (a 4xx would refuse again) or it is too long (why: said
 // before sending) the message offers [다시 시도], which writes the session's draft (retryReason). Stays until [x] or
 // its action (STICKY), or until a write elsewhere puts its text on another verdict (RETRY_NOTICES, takeWrittenText). (A
-// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The reason for a
-// pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
+// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The popover says it
+// too (noteReasonFailure). The reason for a pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
 function sayReasonFailed(session: ReasonSession, text: string, error: ApiError | null, why0?: string) {
   const statusCode = error && typeof error.status === 'number' ? error.status : 0,
     again = !why0 && (!statusCode || statusCode >= 500);
@@ -519,16 +521,30 @@ function sayReasonFailed(session: ReasonSession, text: string, error: ApiError |
     (statusCode
       ? (error && error.data && errText(error.data)) || 'HTTP ' + statusCode
       : translate('서버에 닿지 않습니다'));
-  const notice = lineNote(
+  const notice = noteReasonFailure(
+    session,
+    translateTemplate('저장 실패 · {why}', { why }),
     translateTemplate('이유 저장 실패 · {why} — {target}', { why, target: reasonTargetName(session) }),
-    NOTICE_KIND.ERR,
     again ? { label: '다시 시도', fn: () => retryReason(session) } : null,
-    { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
   );
   if (again && notice) RETRY_NOTICES.set(session, notice);
   else RETRY_NOTICES.delete(session);
   if (REASON_SESSION !== session && session.doc === DOC) verdictLineRenderer().drawPageVerdicts();
 } // the line marks the draft it keeps
+
+// Says a failed write or [지우기] of a session's reason: `state` in its popover, until its next one (the session's failed,
+// popoverState) - a phone hides the status line while the field has the focus -, and `line` on the status line with
+// `act`, in place of the last failure of that pin's reason. Read out once, by the line's alert - also when the same
+// words stand there already, which lineNote keeps without a word: the person pressed again and waits to hear of it.
+// Returns the line's message.
+function noteReasonFailure(session: ReasonSession, state: string, line: string, act: NoticeAct | null): Notice | null {
+  session.failed = state;
+  const source = 'POST /api/pins/' + session.id + '/edit reason',
+    standing = sourceEntry(source),
+    notice = lineNote(line, NOTICE_KIND.ERR, act, { source, literal: true });
+  if (notice && notice === standing) announce(noticeText(notice), true);
+  return notice;
+}
 
 // A replace found the note changed elsewhere since it was read (the newer pin): nothing is written over it. The draft
 // is kept, the popover - when open - shows the newer note whole and offers [그 위에 쓰기] (writeOverNewer); every
@@ -583,4 +599,13 @@ function followLanded(session: ReasonSession) {
   }
 }
 
-export { REASON_WRITES, RETRY_NOTICES, commitReason, followLanded, keepConflict, saySavedOn, takeWrittenText };
+export {
+  REASON_WRITES,
+  RETRY_NOTICES,
+  commitReason,
+  followLanded,
+  keepConflict,
+  noteReasonFailure,
+  saySavedOn,
+  takeWrittenText,
+};

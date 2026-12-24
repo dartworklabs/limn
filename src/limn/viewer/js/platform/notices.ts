@@ -1819,6 +1819,7 @@ export {
   noticeSeen,
   offersIn,
   placeChips,
+  noticeText,
   quietNote,
   settleChip,
   sourceEntry,
