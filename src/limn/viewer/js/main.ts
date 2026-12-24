@@ -1402,6 +1402,12 @@ document.addEventListener('keydown', (event) => {
     toggleSide();
     return;
   }
+  // A save key held down is one press: while the place is still being found the next press takes the queued save back
+  // (composer/view-save.ts), and the key's repeats would do that. Enter repeats on [핀 저장] as clicks.
+  if (event.key === 'Enter' && event.repeat && target && target.closest('#btn-save,[data-act="pop-save"]')) {
+    event.preventDefault();
+    return;
+  }
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     if (
       target &&
@@ -1411,7 +1417,7 @@ document.addEventListener('keydown', (event) => {
         (target.closest && target.closest('#composer') && !$('#composer').hidden && !inField))
     ) {
       event.preventDefault();
-      if (!viewerBlocked()) savePin();
+      if (!event.repeat && !viewerBlocked()) savePin();
     } else if (
       target &&
       target.classList &&
