@@ -1167,7 +1167,8 @@ def _applied(text: str, nlines: Sequence[str], span: LineSpan, prev: Previous) -
     however few words they share with the lines they replaced. That holds only of a text that this edit put in. It must
     stand at one place, as it is or wrapped anew (_reflowed), between the nearest lines the diff paired above and below
     the range; where else the file says it - a heading or a table's cell often does - tells nothing. No line of the range
-    may stand on beside it (LineDiff.kept): then the text was written next to the pin's lines, not for them. And where
+    may be paired with one beside it, also where the file says that line elsewhere too, as cells of a table do: then the
+    text was written next to the pin's lines, not for them. And where
     prev says the text already - in the middle of a line or over other lines too - it must be all that stands between
     those two: the pin's lines may hold it, and parting or filling them leaves it on lines of its own beside the rest of
     them. What is not told here the diff judges. An empty text deletes the lines and leaves nothing to follow."""
@@ -1183,10 +1184,7 @@ def _applied(text: str, nlines: Sequence[str], span: LineSpan, prev: Previous) -
     if place is None or place == "ambiguous":
         return None
     first, last = above + place[0], above + place[1]
-    beside = any(
-        prev.diff.kept(i) and (pair := pairs[i]) is not None and not first <= pair <= last
-        for i in range(span.lo - 1, span.hi)
-    )
+    beside = any((pair := pairs[i]) is not None and not first <= pair <= last for i in range(span.lo - 1, span.hi))
     alone = not any(nlines[above + 1 : first]) and not any(nlines[last + 1 : below])
     return (first + 1, last + 1) if not beside and (alone or joined not in prev.passage) else None
 

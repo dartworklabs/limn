@@ -1565,6 +1565,14 @@ class SuggestionApplied(unittest.TestCase):
         now = [*PARAGRAPHS[:2], REWRITTEN, *PARAGRAPHS[2:]]
         self.assertEqual(self.after(now), (4, 4, "moved +1"))
 
+    def test_a_suggestion_put_in_on_another_cell_of_the_same_value_does_not_take_the_pin(self):
+        """A table with a cell on each line, in which the pinned value stands in other rows too. The save adds a row and
+        gives the suggested value to one of those others, the pin's cell standing as it was: the pin stays on its cell,
+        though its line occurs twice in the file."""
+        before = ["Material", "Value", "steel", "4.1", "brick", "TBD", "glass", "TBD"]
+        now = ["Material", "Value", "timber", "4.3", "steel", "4.1", "brick", "TBD", "4.3", "glass", "TBD"]
+        self.assertEqual(self.saved(before, (6, 6), "4.3", [now], before), (8, 8, "moved +2"))
+
     def test_text_put_in_past_another_paragraph_does_not_take_the_pin(self):
         """The suggested line was written behind the closing paragraph and the pinned one is gone: the text is not
         where the pin's lines were, at this save or a later one."""

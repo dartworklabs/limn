@@ -659,6 +659,48 @@ def run_suggestions(
     return tally
 
 
+# What one save does with the suggested text of a pinned cell (run_cells): puts it in that cell, puts it on a line of its
+# own behind a cell nearby while the pinned one stands, or gives it to another cell of the same value.
+CELL_OPS = ["applied", "added", "another"]
+
+
+def run_cells(sync: Sync, documents: int, op: str, seed0: int) -> collections.Counter[str]:
+    """A live server and one save: documents tables with a cell on each line, a name and a value in turn, as Word and
+    Hangul documents and tables turned into text have them. The values are few, so the pinned one stands in other rows
+    as well. op (CELL_OPS) happens to the value the pin suggests, and up to two rows come in anywhere. The pin
+    classified."""
+    tally: collections.Counter[str] = collections.Counter()
+    names, values = ["steel", "brick", "glass", "timber"], ["TBD", "4.1", "4.2", "n/a"]
+    for c in range(documents):
+        corpus = Corpus.seeded(seed0 + c)
+        rng = corpus.rng
+        cells = [
+            Line(rng.choice(kind), corpus.new_id(), 0) for _ in range(rng.randint(3, 6)) for kind in (names, values)
+        ]
+        at = 2 * rng.randrange(len(cells) // 2) + 1
+        pinned, text = cells[at], rng.choice([value for value in ["4.3", *values] if value != cells[at].text])
+        lines = [cell.text for cell in cells]
+        record: dict[str, object] = {"id": 1, "file": PATH, "lo": at + 1, "hi": at + 1, "synced_at": 1, "rev": 0}
+        record["anchor"] = anchor_of(lines, at + 1, at + 1)
+        record["suggest"] = {"base": pinned.text, "text": text}
+        now = list(cells)
+        others = [i for i in range(1, len(cells), 2) if i != at and cells[i].text == pinned.text]
+        if op == "applied":
+            now[at] = Line(text, pinned.lid, 0)
+        elif op == "another" and others:
+            changed = min(others, key=lambda i: abs(i - at))
+            now[changed] = Line(text, cells[changed].lid, 0)
+        else:
+            now.insert(max(0, at + rng.randint(-1, 3)), Line(text, corpus.new_id(), 0))
+        for _ in range(rng.randint(0, 2)):
+            row = [Line(rng.choice(kind), corpus.new_id(), 0) for kind in (names, values)]
+            place = 2 * rng.randint(0, len(now) // 2)
+            now[place:place] = row
+        chain = Chain(corpus, now, 2, [record], [TruePin(frozenset([pinned.lid]), "")], [False], {1: lines})
+        tally.update(chain.sync(sync, True))
+    return tally
+
+
 def _change_words(corpus: Corpus, line: Line) -> Line:
     """The line with one in ten of its words replaced, one at least."""
     words = line.text.split(" ")

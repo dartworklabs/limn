@@ -28,6 +28,7 @@ from limn.pins.model import parse_pin
 import helpers_resync
 from helpers_resync import (
     ALIKE_OPS,
+    CELL_OPS,
     PARAGRAPH_OPS,
     PATH,
     SUGGESTIONS,
@@ -37,6 +38,7 @@ from helpers_resync import (
     Line,
     classify,
     run_alike,
+    run_cells,
     run_live,
     run_paragraphs,
     run_restart,
@@ -68,7 +70,13 @@ SUGGESTED_DOCUMENTS = 200
 # What a live server follows without a miss, though the document said all but the first text before, and says the second
 # one at two places now.
 SUGGESTED_FOLLOWED = (("fresh", "applied"), ("elsewhere", "applied"), ("end", "applied"), ("signed", "broken"))
-SUGGESTED_BROKEN_EXACT = 0.8  # the rest keep all but a few words that were parted from a line
+# What one save of a table of few values may do to the pin of a cell that suggests another value, by what it did with that
+# value (run_cells): the greatest share (%) on another line, and the least on its own. What is left of the first are rows
+# that nothing tells apart: a copy of the pinned row came in beside it.
+SUGGESTED_CELLS = 2_000
+SUGGESTED_CELL_WRONG = {"applied": 6, "added": 1, "another": 2}
+SUGGESTED_CELL_EXACT = {"applied": 79, "added": 57, "another": 64}
+SUGGESTED_BROKEN_EXACT = 84  # % whole; the rest keep all but a few words that were parted from a line
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
 APART_EXACT = {5: 39, 20: 83, 60: 93}
@@ -238,6 +246,17 @@ def test_a_suggested_text_takes_its_pin_nowhere_but_where_it_was_put_in(text, fi
         assert tally["exact"] == sum(tally.values())
     if keep and first == "broken":
         assert share(tally, "exact") >= SUGGESTED_BROKEN_EXACT
+
+
+@pytest.mark.parametrize("op", CELL_OPS)
+def test_a_suggested_value_takes_the_pin_of_a_cell_only_where_that_cell_got_it(op):
+    """One save of a table with a cell on each line, whose few values stand in many rows. The pin of a cell that got the
+    value it suggests stays on it. Where that value was added on a line of its own or given to another cell, the pinned
+    one standing as it was, the pin does not go to it."""
+    tally = run_cells(sync_now, SUGGESTED_CELLS, op, SEED)
+    print("\nsuggested cell %-8s" % op, table(tally))
+    assert share(tally, "wrong", "near") <= SUGGESTED_CELL_WRONG[op]
+    assert share(tally, "exact") >= SUGGESTED_CELL_EXACT[op]
 
 
 @pytest.mark.parametrize("size", TABLES)
