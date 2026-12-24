@@ -9,7 +9,8 @@ StartupRefused instead of ending the process - server.serve() is the one place t
   trusted-proxy or an explicit --i-know-this-is-insecure; the deprecated headerless loopback agent only under tailscale
   on a loopback bind. access_log_lines() is the startup log about the result.
 - Documents: administration/serve_documents.py owns --doc and --main selection and builds document values.
-  This module still owns the state folder (state_dir, state_placement) and people.json permissions.
+  This module still owns the state folder (state_dir, state_placement), what a killed run left in it
+  (drop_unfinished_writes) and people.json permissions.
 - The port: a free one (free_port), whether --port can be listened on (probe_port), and the one line for one that
   cannot (listen_refusal).
 - The instance label and accent (default_label, clean_label, run_label, run_accent), and the startup summary.
@@ -35,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from limn.platform.files import in_state_folder, state_in_tree
+from limn.platform.files import in_state_folder, state_in_tree, store_lock, unfinished_writes
 from limn.platform.git import run_git
 from limn.platform.text import truncate_quote
 from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
@@ -351,6 +352,30 @@ def state_placement(state: Path, src: Path, served: Sequence[Path]) -> StateInMa
                     "manuscript (the default) or a folder of its own." % (held, f)
                 )
     return StateInManuscript(held, base)
+
+
+def drop_unfinished_writes(state: Path, folders: Sequence[Path]) -> None:
+    """Remove what a killed run was still writing in folders (the state folder and its documents' folders): nothing
+    reads those files, they hold logins and pin notes - also of pins deleted for good since - and each kill adds more.
+
+    The caller holds the state folder (.serve.lock) and has started no thread, so the only other writers are
+    `limn member` and `limn token`. They write under the people and tokens locks: what was listed before both locks
+    are held and is still there after is nobody's. Nothing to remove takes no lock. Says on stderr how many it
+    removed; what cannot be listed, locked or removed is a warning there, never a refused start."""
+    try:
+        left = [path for folder in dict.fromkeys(folders) for path in unfinished_writes(folder)]
+        if not left:
+            return
+        with store_lock(state, "people"), store_lock(state, "tokens"):
+            for path in left:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+    except OSError as error:
+        print("warning: could not remove what a killed run left in %s: %s" % (state, error), file=sys.stderr)
+        return
+    print("state: removed %d unfinished write(s) of a killed run from %s" % (len(left), state), file=sys.stderr)
 
 
 def tighten_state_perms(people_file: Path) -> None:

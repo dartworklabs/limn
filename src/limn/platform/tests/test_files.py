@@ -3,6 +3,8 @@ guard (vendor_file) answer only a file of its folder with an admitted suffix."""
 
 import errno
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -155,6 +157,41 @@ def library(root: Path) -> Path:
     (base / "out.css").symlink_to(root / "secret.css")
     (base / "record.css").symlink_to(base / "README.md")
     return base
+
+
+class UnfinishedWrites(unittest.TestCase):
+    """unfinished_writes names what a killed writer left in a folder, and nothing else that lies there."""
+
+    KILLED_WRITER = """
+import os, sys
+from pathlib import Path
+from limn.platform import files
+os.replace = lambda *_: os._exit(9)
+folder = Path(sys.argv[1])
+if sys.argv[2] == "one":
+    files.atomic_write(folder / "people.json", "new")
+files.replace_files({folder / "pins.jsonl": b"new", folder / "pins.md": b"new"})
+"""
+
+    def test_the_files_of_killed_writers_are_named_and_no_others(self):
+        """Processes that end right before their replacement leave one temporary file (atomic_write) and one working
+        folder (replace_files): exactly those two are named. State files, a lock, a link and names that only
+        resemble a temporary one are not, and a folder that is not there has none."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            kept = ["people.json", ".people.lock", "pins.jsonl", "a.tmp1.2", ".a.tmp1", ".b.tmp1.2x", ".tmp1.2"]
+            for name in kept:
+                (folder / name).write_text("kept", encoding="utf-8")
+            (folder / ".maintenance-notes").mkdir()
+            (folder / ".link.tmp1.2").symlink_to(folder / "pins.jsonl")
+            before = set(folder.iterdir())
+            for write in ("one", "set"):
+                ended = subprocess.run([sys.executable, "-c", self.KILLED_WRITER, tmp, write], timeout=60, check=False)
+                self.assertEqual(ended.returncode, 9)
+            left = set(folder.iterdir()) - before
+            self.assertEqual(sorted(path.is_dir() for path in left), [False, True])
+            self.assertEqual(set(files.unfinished_writes(folder)), left)
+            self.assertEqual(files.unfinished_writes(folder / "missing"), ())
 
 
 class VendorLeafNames(unittest.TestCase):

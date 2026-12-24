@@ -478,7 +478,8 @@ def single_document(config: RunConfig) -> Doc:
 
 
 def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) -> StartupRefused | None:
-    """Initialize pin files, builds and watches before rendering markdown and tightening state permissions. The
+    """Initialize pin files, builds and watches before rendering markdown and tightening state permissions. What a
+    killed run left half written goes first, while this run has no other thread (startup.drop_unfinished_writes). The
     watches are the file-document watch (with --doc), the manuscript watch, the remote watch (with --git-pull) and the
     pin upkeep. The pin records' folders written through another path to the manuscript are translated right after
     the pin sequence, before the first thread starts and long before the server listens
@@ -489,6 +490,7 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     # Before any build can start: the locks each document's writers hold fence the state folder when the run stops
     # (RuntimeResources.stop), even when a later step of this startup fails.
     environment.RT.write_fences.extend(fence for doc in environment.docs for fence in doc.write_fences())
+    startup.drop_unfinished_writes(environment.C.state, [environment.C.state, *(doc.dir for doc in environment.docs)])
     app.pins.startup.initialize_sequence()
     app.pins.startup.learn_record_folders()
     for doc in environment.docs:

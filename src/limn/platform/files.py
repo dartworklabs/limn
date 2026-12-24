@@ -3,7 +3,8 @@
 atomic_write serves every writer of the state directory (pins, people, tokens, build history): a reader - another
 request, another process, an agent reading pins.md - must only ever see the old file or the new one, never a
 half-written file. What gets written is the caller's business. store_lock serialises one read-modify-write of a
-state file across processes (the server and the `limn member` / `limn token` commands).
+state file across processes (the server and the `limn member` / `limn token` commands). A killed process leaves the
+file it was still writing beside the real one; unfinished_writes names those, for the start that removes them.
 
 tree_part is the one rule for what belongs to the manuscript tree (under the root, symlinks resolved, under no
 dot-named part such as .git or .env, and not in the state folder when --state-dir puts it inside the manuscript).
@@ -43,6 +44,11 @@ from typing import TypeAlias
 from limn.platform.effects import require_writer
 
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
+# How the files that are not in place yet are named: atomic_write's (.<name>.tmp<process>.<thread>) and the working
+# folder of replace_files (this start, then tempfile's eight characters).
+UNFINISHED_FILE_RE = re.compile(r"\..+\.tmp[0-9]+\.[0-9]+", re.DOTALL)
+WORKING_FOLDER = ".maintenance-"
+WORKING_FOLDER_RE = re.compile(re.escape(WORKING_FOLDER) + "[a-z0-9_]{8}")
 
 
 def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
@@ -74,6 +80,23 @@ def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def unfinished_writes(folder: Path) -> tuple[Path, ...]:
+    """What atomic_write and replace_files have not finished directly in folder: their temporary files and working
+    folders, by name and kind, never a link. A write that is still running has one too, so only a caller that keeps
+    every writer of the folder out may take one for what a killed process left. A folder that is not there has none;
+    one that cannot be listed raises OSError."""
+    try:
+        with os.scandir(folder) as entries:
+            return tuple(
+                Path(entry.path)
+                for entry in entries
+                if (UNFINISHED_FILE_RE.fullmatch(entry.name) and entry.is_file(follow_symlinks=False))
+                or (WORKING_FOLDER_RE.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False))
+            )
+    except FileNotFoundError:
+        return ()
 
 
 def is_away(path: Path) -> bool:
@@ -819,13 +842,13 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
     Callers hold their resource lock. Hard links retain originals until the whole pass succeeds, or copies with their
     mode and times where the file system gives no hard link. This is rollback for I/O failures, not a multi-file crash
     transaction; after a crash the next pass converges. A kill may leave the working folder (.maintenance-*) behind;
-    nothing reads one.
+    nothing reads one, and the next start removes it (unfinished_writes).
     """
     require_writer()
     if not replacements:
         return
     first = next(iter(replacements))
-    with tempfile.TemporaryDirectory(prefix=".maintenance-", dir=first.parent) as folder:
+    with tempfile.TemporaryDirectory(prefix=WORKING_FOLDER, dir=first.parent) as folder:
         temporary = Path(folder)
         backups: dict[Path, Path | None] = {}
         staged: dict[Path, Path] = {}
