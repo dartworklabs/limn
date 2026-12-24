@@ -113,12 +113,23 @@ struct Fragment {
     rect: Bounds,
 }
 
+/// The share of the lower of two boxes that must overlap for them to stand on one row. A box is 1.17 em high whatever
+/// the ink, so rows set closer than that overlap at their edges, while the parts of a formula in running text overlap
+/// by two fifths or more. In a displayed formula, a fraction, the limits of a sum or the rows of a matrix may stand
+/// further apart: such a formula has several boxes, though it is one source line.
+const SAME_ROW: f64 = 0.35;
+
+/// Add a glyph's or an image's box to the last fragment when it continues that row, else start a fragment with it.
 fn group(fragments: &mut Vec<Fragment>, rect: Bounds) {
     if let Some(last) = fragments.last_mut() {
         let [left, top, right, bottom] = last.rect;
         let gap = (rect[0] - right).max(left - rect[2]);
         let overlap = bottom.min(rect[3]) - top.max(rect[1]);
-        if overlap > 0. && gap <= (bottom - top).max(rect[3] - rect[1]) {
+        let (tall, low) = (
+            (bottom - top).max(rect[3] - rect[1]),
+            (bottom - top).min(rect[3] - rect[1]),
+        );
+        if overlap > low * SAME_ROW && gap <= tall {
             last.rect = [
                 left.min(rect[0]),
                 top.min(rect[1]),
@@ -364,5 +375,39 @@ mod tests {
         }
         assert_eq!(fragments.len(), 3);
         assert_eq!(fragments[0].rect, [0., 0., 2., 1.]);
+    }
+
+    /// At `leading: 0.5em`, which the IEEE template sets, the glyph boxes of consecutive rows overlap by a few
+    /// hundredths of an em. A source line wrapped over two rows is still two fragments: one box over both would cover
+    /// the words of the next source line, which starts on the second row.
+    #[test]
+    fn rows_set_tightly_stay_separate_fragments() {
+        let mut fragments = Vec::new();
+        for rect in [
+            [0., 0., 100., 11.7],
+            [0., 11.6, 10., 23.3],
+            [10., 11.6, 20., 23.3],
+        ] {
+            group(&mut fragments, rect);
+        }
+        let rects: Vec<_> = fragments.iter().map(|f| f.rect).collect();
+        assert_eq!(rects, [[0., 0., 100., 11.7], [0., 11.6, 20., 23.3]]);
+    }
+
+    /// In running text, a superscript and the parts of a fraction are raised or lowered against the text beside them and
+    /// belong to its row: such a formula is one box.
+    #[test]
+    fn a_formula_in_running_text_stays_one_fragment() {
+        let mut fragments = Vec::new();
+        for rect in [
+            [0., 0., 5., 11.7],
+            [5., -1., 9., 7.2],
+            [10., -6.8, 15., 4.9],
+            [10., 6.8, 15., 18.5],
+            [16., 0., 20., 11.7],
+        ] {
+            group(&mut fragments, rect);
+        }
+        assert_eq!(fragments.len(), 1);
     }
 }

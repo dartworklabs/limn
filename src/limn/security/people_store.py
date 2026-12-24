@@ -20,13 +20,14 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeAlias, TypeVar, final
 
-from limn.platform.files import atomic_write, store_lock
+from limn.platform.files import atomic_write, store_lock, text_if_there
 from limn.runtime.paths import PEOPLE_FILE as PEOPLE_FILE
 from limn.security.values import LOGIN_MAX, NAME_MAX, ROLES, ManagedAccess, is_role, role_value, valid_login
 
@@ -73,13 +74,14 @@ class PeopleUnreadable:
 
 def load_people(path: Path) -> list[Row] | PeopleUnreadable:
     """The valid entries of the people.json at path (valid_people); [] when the file does not exist (nobody recorded
-    yet); PeopleUnreadable when it exists but cannot be used - it cannot be read, is not UTF-8 JSON, is nested past
-    the parser's depth, or is not a people file. An entry that is not a person is dropped as before; only a file that
-    is not a people file as a whole is unreadable."""
+    yet); PeopleUnreadable when it exists but cannot be used - it cannot be read (a link to a file that is away
+    included), is not UTF-8 JSON, is nested past the parser's depth, or is not a people file. An entry that is not a
+    person is dropped as before; only a file that is not a people file as a whole is unreadable."""
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
+        text = text_if_there(path)
+        if text is None:
+            return []
+        d = json.loads(text)
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.platform.tailnet reads a status body the same way).
     except (OSError, ValueError, RecursionError) as e:
@@ -367,7 +369,9 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
     """@-tag candidates {login: {login,name,pic?,last_seen?}} - from people.json rows plus flat actor facts.
     The caller's owner extracts actors; this function never interprets their records. An actor is skipped when it is not a dict with a
     non-empty string login or when is_agent says it is an agent. The first entry seen for a login sets its name; a
-    later one only fills a missing pic, and a people.json last_seen is kept. Pure: the caller reads the rows."""
+    later one only fills a missing pic, and a people.json last_seen is kept. A name comes with its letters composed
+    (NFC), whatever form it is stored in, so that what is typed after an '@' matches it. Pure: the caller reads the
+    rows."""
     out: dict[str, Row] = {}
 
     def add(a: object, seen: object = None) -> None:
@@ -384,6 +388,8 @@ def known_people(people: Iterable[Row], actors: Iterable[Row], is_agent: Callabl
         add(x, x.get("last_seen"))
     for actor in actors:
         add(actor)
+    for person in out.values():
+        person["name"] = unicodedata.normalize("NFC", f"{person['name']}")
     return out
 
 

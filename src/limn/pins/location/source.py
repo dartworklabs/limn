@@ -6,17 +6,19 @@ import re
 import subprocess
 import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import pairwise
 from math import isfinite
 from pathlib import Path
-from typing import TypeAlias
+from typing import TypeAlias, TypeVar
 
 from limn.pins.location.mapping import (
     ENV_BOX_LIMIT,
     ENV_TOK_RE,
     FORWARD_LINES_MAX,
+    LINE_GAP,
     TOKEN_RE,
     Box,
     BuiltRange,
@@ -36,30 +38,57 @@ from limn.pins.location.mapping import (
 )
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
-from limn.platform.pdf import page_report
+from limn.platform.pdf import page_report, special_pages
 from limn.platform.tool_route import run_text_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
+# SyncTeX runs at one time for one answer: as many as a TeX container keeps sessions open for (builds.tex_sessions_service).
+SYNCTEX_WORKERS = 4
+# SyncTeX runs at one time in this process, whoever asks (_synctex): room for a second answer beside a long one, and no
+# more for a dozen drags at once, each run being a process that reads the record of the whole build.
+SYNCTEX_PROCESSES = 8
+_synctex_turns = threading.BoundedSemaphore(SYNCTEX_PROCESSES)
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # A word token printed wholly in capitals: a class or font may print so a word the manuscript writes otherwise (acmart's
 # author names and section headings, amsart's title, a running head).
 CAPITALS_RE = re.compile(r"[A-Z]{4,}")
-# One word of `pdftotext -bbox`, its box in points from the page's top left.
-WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
+# One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
+WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
+
+
+Asked = TypeVar("Asked")
+Told = TypeVar("Told")
 
 
 # ---------------------------------------------------------------- Reverse mapping 1: SyncTeX
 
 
+def each(ask: Callable[[Asked], Told], items: Sequence[Asked]) -> list[Told]:
+    """What ask answers for each of items, in their order, SYNCTEX_WORKERS of them asked at one time. Every start of
+    SyncTeX reads the record of the whole build, so the starts for one answer do not wait for each other. ask must be
+    safe to call from several threads; the first of items it raises for raises here, once those running are done."""
+    if len(items) < 2:
+        return [ask(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(SYNCTEX_WORKERS, len(items))) as pool:
+        return list(pool.map(ask, items))
+
+
+def _synctex(*asked: str) -> str | None:
+    """What SyncTeX prints when asked so, or None when it is missing or runs out of its 10 s. At most SYNCTEX_PROCESSES
+    run at one time: a call waits for its turn first, which is not part of the 10 s. A turn is held for one run alone
+    and nothing is asked during it, so every turn ends and no two calls wait for each other."""
+    with _synctex_turns:
+        try:
+            return run_text_tool(["synctex", *asked], 10).stdout
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return None
+
+
 def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | None:
     """The (input file, line) SyncTeX gives for one point of a page (in points), or None when it gives none, is
     missing or times out (10 s)."""
-    try:
-        out = run_text_tool(
-            ["synctex", "edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf)],
-            10,
-        ).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    out = _synctex("edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf))
+    if out is None:
         return None
     inp = line = None
     for ln in out.splitlines():
@@ -89,19 +118,10 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     whole answer stops being JSON and the viewer's JSON.parse throws, which loses every pin of that read and not only
     this box. TeX dimensions are bounded, so the real tool prints no such record - and every other number on this
     wire is guarded the same way (limn.platform.values.wire_value for a stored one)."""
-    try:
-        out = run_text_tool(
-            [
-                "synctex",
-                "view",
-                "-i",
-                f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}",
-                "-o",
-                str(pdf),
-            ],
-            10,
-        ).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    out = _synctex(
+        "view", "-i", f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}", "-o", str(pdf)
+    )
+    if out is None:
         return []
     records: list[dict[str, str]] = []
     for ln in out.splitlines():
@@ -162,48 +182,34 @@ def rendered_turn(geometry: PageGeometry | None, page: int, size: tuple[float, f
     width, height = size
     if angle in (90, 270):
         width, height = height, width
-    return TurnedPage(PageFrame(width, height, angle), turn.body)
-
-
-# Page information follows arbitrary PDF metadata. Later, real page records override earlier namesakes.
-_PAGE_ROTATION = re.compile(rb"^Page +([0-9]{1,10}) rot:[ \t]+(-?\d+)[ \t]*\r?$", re.MULTILINE)
-_MEDIA_BOX = re.compile(rb"^Page +([0-9]{1,10}) MediaBox:[ \t]+([^\r\n]+)", re.MULTILINE)
+    return replace(turn, paper=replace(turn.paper, width=width, height=height))
 
 
 def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
-    """Only turned pages need geometry. For /Rotate 90 resolve the landscape body on its first use."""
-    angles = {int(row[1]): row[2] for row in _PAGE_ROTATION.finditer(report)}
-    if not any(angle in (b"90", b"180", b"270") for angle in angles.values()):
-        return None
-    papers: dict[int, PageFrame] = {}
-    for row in _MEDIA_BOX.finditer(report):
-        page = int(row[1])
-        angle = angles.get(page)
-        if angle not in (b"90", b"180", b"270"):
-            continue
-        try:
-            x0, y0, x1, y1 = map(float, row[2].split())
-        except ValueError:
-            continue
-        width, height = x1 - x0, y1 - y0
-        if isfinite(width) and isfinite(height) and width > 0 and height > 0:
-            # SyncTeX uses the same top-left anchor as on upright pages. MediaBox does not give TeX's shipout height.
-            papers[page] = PageFrame(width, height, 90 if angle == b"90" else 180 if angle == b"180" else 270)
+    """Only turned pages, and pages whose CropBox leaves a part of the paper out, need geometry (special_pages). For
+    /Rotate 90 resolve the landscape body on its first use."""
+    papers: dict[int, TurnedPage] = {}
+    for page, boxes in special_pages(report).items():
+        x0, y0, x1, y1 = boxes.paper
+        left, bottom, right, top = boxes.shown
+        # SyncTeX measures from the paper's top left corner, on a turned page as on an upright one, and so from outside
+        # the displayed page by what is cut off there. MediaBox does not give TeX's shipout height.
+        west, north, east, south = left - x0, y1 - top, x1 - right, bottom - y0
+        cut = {0: (west, north), 90: (south, west), 180: (east, south), 270: (north, east)}[boxes.turn]
+        papers[page] = TurnedPage(PageFrame(right - left, top - bottom, boxes.turn, -west, -north), cut=cut)
     if not papers:
         return None
 
     @lru_cache(maxsize=256)
     def read(page: int) -> TurnedPage | None:
-        """Resolve only a queried rotated page, sharing its frame among picks, snippets and stored marks."""
-        paper = papers.get(page)
-        if paper is None:
-            return None
-        if paper.rotation != 90:
-            return TurnedPage(paper)
+        """Resolve only a queried page, sharing its frame among picks, snippets and stored marks."""
+        turn = papers.get(page)
+        if turn is None or turn.paper.rotation != 90:
+            return turn
         # The page margin belongs to the output routine. Ask for its boxes on this specific sheet.
         origin = synctex_edit(pdf, page, 0, 0)
         rows = [] if origin is None else synctex_view(pdf, origin[0], origin[1], page_hint=page)
-        return TurnedPage(paper, _landscape_body(rows, page))
+        return replace(turn, body=_landscape_body(rows, page))
 
     return read
 
@@ -222,7 +228,7 @@ def _pdf_key(pdf: Path) -> _PdfKey | None:
 
 @dataclass
 class PageGeometryCache:
-    """One run's last 16 PDF versions; an entry of None records a successful report with no turned pages."""
+    """One run's last 16 PDF versions; None records a successful report with no turned and no cropped page."""
 
     _entries: dict[_PdfKey, PageGeometry | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -287,16 +293,10 @@ def by_synctex(
     nx = max(2, min(5, int(w / 40) + 2))
     ny = max(2, min(6, int(h / 14) + 2))
     answers = {} if answers is None else answers
-    hits = []
-    for i in range(nx):
-        for j in range(ny):
-            at = (x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny)
-            if at not in answers:
-                answers[at] = synctex_edit(pdf, page, *at)
-            r = answers[at]
-            if r:
-                hits.append(r)
-    return synctex_range(hits)
+    samples = [(x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny) for i in range(nx) for j in range(ny)]
+    places = [at for at in dict.fromkeys(samples) if at not in answers]
+    answers.update(zip(places, each(lambda at: synctex_edit(pdf, page, *at), places), strict=True))
+    return synctex_range([hit for at in samples if (hit := answers[at])])
 
 
 def middle_lines(answers: PointAnswers, name: str) -> list[int]:
@@ -576,8 +576,8 @@ def boxes_for_range(
             distinct.update(dict.fromkeys(read(pdf, alias, line)))
         return list(distinct)
 
-    first = occurrences(asked[0])
-    rest = [row for line in asked[1:] for row in occurrences(line)]
+    first, *later = each(occurrences, asked)
+    rest = [row for rows in later for row in rows]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
     turned = {p: rendered_turn(geometry, p, size) for p, size in sizes.items()} if geometry is not None else {}
@@ -639,7 +639,10 @@ def boxes_for_range(
             )
         ):
             continue
-        kept.setdefault((p, plane), []).append((p, x + plane.dx, y + plane.dy, w, h))
+        x, y = x + plane.dx, y + plane.dy
+        # A line the CropBox cuts off is on no part of the displayed page.
+        if x < plane.width and x + w > 0 and y < plane.height and y + h > 0:
+            kept.setdefault((p, plane), []).append((p, x, y, w, h))
     pieces: list[MarkPiece] = []
     for (page, plane), here in kept.items():
         pad = range_pad(here)
@@ -664,6 +667,17 @@ class PageWord:
     right: float
     bottom: float
     text: str
+
+
+def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple[PageWord, ...]:
+    """The words of the whole paper, as pdftotext places them, put on the page as displayed (turned, as rendered_turn
+    answers it): moved by what is cut off, those wholly in a part cut off left out. A word the edge cuts stays whole."""
+    if turned is None:
+        return words
+    left, top = turned.cut
+    width, height = turned.shown_size
+    moved = (PageWord(w.left - left, w.top - top, w.right - left, w.bottom - top, w.text) for w in words)
+    return tuple(w for w in moved if w.left < width and w.right > 0 and w.top < height and w.bottom > 0)
 
 
 def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
@@ -707,19 +721,27 @@ def held_words(
 
 
 def named_lines(
-    pdf: Path, page: int, answers: PointAnswers, name: str, lines: Mapping[int, str], held: Sequence[PageWord]
+    pdf: Path,
+    page: int,
+    answers: PointAnswers,
+    name: str,
+    lines: Mapping[int, str],
+    held: Sequence[PageWord],
+    ranged: tuple[int, int] | None = None,
 ) -> set[int]:
     """The lines of the input file name that SyncTeX names for what a box prints, empty when it does not say what the
     box begins or ends on; answers is what it answered at each of the box's points (by_synctex), lines the file's lines
-    in the range those give, by number, and held the words the box holds (held_words).
+    by number, held the words the box holds (held_words), and ranged the range the points give, whose pictures are read
+    (first and last line; None for all of lines).
 
     A point tells when it is level with a held word and between the outermost of those at that height: SyncTeX names
     white space for the text or the display on one side of it, not for what the box is around. SyncTeX is asked at the
     middle of the box's highest and lowest word as well, where no point level with them told, so a short line at the
     edge of the box tells too. The points of a wide box are far apart and miss a narrow table beside another, so it is
-    asked at the middle of the first and the last word from the left as well, where no point as far out told. A line
-    that sets nothing (sets_nothing) tells nothing there: SyncTeX names the side of a display by its \\begin line or the
-    blank line below it too.
+    asked at the middle of the first and the last word from the left as well, where no point as far out told. So it is
+    at the first word of the highest row and the last of the lowest, where the text the box holds begins and ends: a
+    paragraph of the box may print one word there, between its points. A line that sets nothing (sets_nothing) tells
+    nothing at these words: SyncTeX names the side of a display by its \\begin line or the blank line below it too.
 
     A picture may print no word. SyncTeX names a line that draws it (drawing_lines) for the white space around it as
     well, beside a display next to it and in the gap between the two. So a point named so tells only where the box goes
@@ -738,7 +760,8 @@ def named_lines(
     hits = {at: hit for at, hit in answers.items() if hit is not None and hit != blank}
     told = {at: hit for at, hit in hits.items() if _in_print(*at, held)}
     edges = [w for w in held if not w.text.isdigit()] or held
-    for word in (min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)):
+    highest, lowest = min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)
+    for word in (highest, lowest):
         if not any(word.top <= y <= word.bottom for _, y in told):
             at, hit = _at_middle(pdf, page, word)
             if hit is None or hit == blank:
@@ -747,11 +770,40 @@ def named_lines(
     first, last = min(edges, key=lambda w: w.left), max(edges, key=lambda w: w.right)
     missed = [first] if all(x > first.right for x, _ in told) else []
     missed += [last] if all(x < last.left for x, _ in told) else []
-    for at, hit in [_at_middle(pdf, page, word) for word in missed]:
+    ends = min(_level(edges, highest), key=lambda w: w.left), max(_level(edges, lowest), key=lambda w: w.right)
+    missed += [w for w in ends if not any(w.left <= x <= w.right and w.top <= y <= w.bottom for x, y in told)]
+    for at, hit in each(lambda word: _at_middle(pdf, page, word), list(dict.fromkeys(missed))):
         if hit is not None and hit != blank and not sets_nothing(lines.get(hit[1], "")):
             told[at] = hit
-    into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(lines), edges)
+    near = lines if ranged is None else {n: lines[n] for n in range(ranged[0], ranged[1] + 1) if n in lines}
+    into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(near), edges)
     return {line for file, line in told.values() if file == name} | into
+
+
+def lines_apart(
+    pdf: Path,
+    page: int,
+    answers: PointAnswers,
+    name: str,
+    ranged: tuple[int, int],
+    held: Callable[[], Sequence[PageWord]],
+) -> list[int]:
+    """The lines of the input file name, in order, that a box's points name in its print far from ranged, the first and
+    last line of its range: farther than LINE_GAP, the other column of the page or a float's text. A point in white
+    space tells nothing, and neither does the line of the page's blank places (named_lines). held reads the words the box
+    holds; it is asked, and SyncTeX for the blank places, only when a point is so far off."""
+    first, last = ranged[0] - LINE_GAP, ranged[1] + LINE_GAP
+    far = {at: hit for at, hit in answers.items() if hit and hit[0] == name and not first <= hit[1] <= last}
+    if not far:
+        return []
+    words = held()
+    told = {hit for at, hit in far.items() if _in_print(*at, words)}
+    return sorted(line for _, line in told - {synctex_edit(pdf, page, 0.0, 0.0)}) if told else []
+
+
+def _level(words: Sequence[PageWord], beside: PageWord) -> list[PageWord]:
+    """The words printed in the row of beside, one of them: those whose middle is level with it."""
+    return [w for w in words if beside.top <= (w.top + w.bottom) / 2 <= beside.bottom]
 
 
 def _pictures(hits: Collection[tuple[float, int]], pictures: Collection[int], words: Sequence[PageWord]) -> set[int]:
@@ -777,15 +829,22 @@ def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
 
 @dataclass
 class PageWordsCache:
-    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry. A point of
+    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry, as they stand
+    on the whole paper. A point of
     GET /api/pair-place is traced at up to nine probe points of one page, and each probe that prints nothing reads the
     page's words: without the cache, nine starts of pdftotext on the whole page (#612)."""
 
     _entries: dict[tuple[_PdfKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def read(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
-        """page's words in pdftotext's order: kept ones, else read with `pdftotext -bbox` (15 s). A read that times
+    def read(self, pdf: Path, page: int, turned: TurnedPage | None) -> tuple[PageWord, ...]:
+        """The words of page as it is displayed (shown_words; turned as rendered_turn answers it, so None only for a page
+        that is neither turned nor cropped), in pdftotext's order. pdftotext measures the whole paper:
+        its -cropbox is missing before Poppler 21.03, and cuts a word at the edge of the crop."""
+        return shown_words(self._on_paper(pdf, page), turned)
+
+    def _on_paper(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
+        """page's words on the whole paper: kept ones, else read with `pdftotext -bbox` (15 s). A read that times
         out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
         and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
         lock, so another page is not kept waiting; two threads reading one page at once both run it."""
@@ -814,8 +873,20 @@ class PageWordsCache:
         return words
 
 
-def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float, words: PageWordsCache) -> str:
+def region_text(
+    pdf: Path,
+    page: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    words: PageWordsCache,
+    turned: TurnedPage | None = None,
+) -> str:
     """The characters printed inside the selection rectangle, "" when pdftotext is missing or times out (15 s).
+
+    The rectangle is on the page as displayed. pdftotext measures its crop on the whole paper, so on a page with a
+    smaller CropBox the crop is moved by what is cut off (turned, as rendered_turn answers it).
 
     pdftotext's crop takes a word only when the word's lower part lies inside the rectangle, so a drag along a line of
     text, a few points high, or one over the top of a line, gets nothing: 8 pt over the top of a 9.3 pt word gave "". Such
@@ -824,10 +895,11 @@ def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float
     the crop of its one-point square gives a letter at most, the one whose foot is in it, and the point reads the word
     it lies in (#612)."""
     if x1 > x0 or y1 > y0:
-        cropped = cropped_text(pdf, page, x0, y0, x1, y1).strip()
+        left, top = (0, 0) if turned is None else turned.cut
+        cropped = cropped_text(pdf, page, x0 + left, y0 + top, x1 + left, y1 + top).strip()
         if cropped:
             return cropped
-    return touched_text(words.read(pdf, page), x0, y0, x1, y1)
+    return touched_text(words.read(pdf, page, turned), x0, y0, x1, y1)
 
 
 def cropped_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> str:

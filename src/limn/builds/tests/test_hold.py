@@ -111,6 +111,22 @@ class Retention(AccessBase):
             [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)],
         )
 
+    def test_a_slimming_cut_short_loses_no_page_size(self):
+        """A server that stops after the sizes were recorded and before every image was removed leaves some images: the
+        build still answers every page's size, and the next commit removes the rest without recording fewer pages."""
+        holds.set_hold(self.D, B1, 7, "alice@example.com")
+        d = self.D.dir / B1
+        whole = [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)]
+        left = d / "page-2.png"
+        image = left.read_bytes()
+        build.slim_pages(d)
+        left.write_bytes(image)  # as it stands when the process ends between the two removals
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+        self.commit(B2)
+        self.commit(B3)
+        self.assertFalse(left.exists())
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+
     def test_a_hold_is_written_under_the_documents_own_lock_which_fences_its_state_folder(self):
         """set_hold asks for the document's holds lock and waits while it is held, and that lock is among the ones a
         stopping run takes before it lets the state folder go (Doc.write_fences), so a hold request still running
@@ -139,6 +155,20 @@ class Retention(AccessBase):
         self.commit(B2)
         self.commit(B3)
         self.assertFalse((self.D.dir / B1).exists())
+        self.assertEqual(self.stored_holds(), {})
+
+    def test_a_damaged_hold_file_or_size_record_stops_no_build(self):
+        """JSON nested deeper than Python follows is damage like any other: no build is held by it, a slimmed build has no
+        known page sizes, and new pages are still published. How deep that is depends on Python and its stack: 30,000
+        levels up to 3.13, under 100,000 in 3.14. Only the size record can be that long, so holds.json has the fewer: past
+        HOLDS_MAX_BYTES it would not be read at all."""
+        build.slim_pages(self.D.dir / B1)
+        (self.D.dir / B1 / build.SLIM_NAME).write_text("[" * 200_000, encoding="utf-8")
+        self.assertEqual(build.page_sizes(self.D.dir / B1, 72), [])
+        (self.D.dir / holds.HOLDS_NAME).write_text("[" * 30_000, encoding="utf-8")
+        self.commit(B2)
+        self.assertEqual(build.cur_pages(self.D).name, B2)
+        self.assertTrue((self.D.dir / "built_at.txt").exists())
         self.assertEqual(self.stored_holds(), {})
 
     def test_the_ninth_hold_drops_the_one_expiring_soonest(self):

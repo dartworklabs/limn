@@ -50,7 +50,7 @@ class BuildOnScreen(Protocol):
 
     @property
     def stale(self) -> bool:
-        """Whether the manuscript is newer than that build by more than two seconds."""
+        """Whether the manuscript was saved after the version that build compiled."""
         ...
 
     @property

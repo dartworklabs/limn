@@ -105,6 +105,11 @@ class _Removals:
         after = self._earliest[file][started] if started < len(blocks) else self._count
         return before, after
 
+    def places(self, changed: Changed) -> frozenset[tuple[int, int]]:
+        """Every two source blocks that lines changed removed were read between (read_between), each pair once."""
+        found = (self.read_between(file, k) for file, k in changed.removed_after)
+        return frozenset(place for place in found if place is not None)
+
 
 @dataclass(frozen=True)
 class _Ask:
@@ -308,28 +313,21 @@ def _block_touched(block: Block, changed: Changed) -> bool:
         return True
     if any((block.file, LineNo(n)) in changed.lines for n in range(block.lo, block.hi + 1)):
         return True
-    if any(f == block.file and block.lo <= k < block.hi for f, k in changed.removed_after):
+    if any((block.file, LineNo(k)) in changed.removed_after for k in range(block.lo, block.hi)):
         return True
-    return any(f == block.file and k in (block.hi, block.lo - 1) for f, k in changed.removed_in_text)
+    return any((block.file, LineNo(k)) in changed.removed_in_text for k in (block.lo - 1, block.hi))
 
 
-def _in_gap(gap: _Gap, removals: _Removals, file: FileRel, k: LineNo) -> bool:
-    """Whether lines removed after line k of file may have been read where an empty source side stands: the blocks
-    they were read between (_Removals) leave room for the stretch between the side's neighbours. A removal beside an
-    include line may have been read before or after the included file, so it counts for a gap in either."""
-    around = removals.read_between(file, k)
-    return around is not None and around[0] < gap.after and around[1] > gap.last
-
-
-def _gap_touched(gap: _Gap, changed: Changed, removals: _Removals) -> bool:
-    """Whether lines were removed where an empty source side stands (_in_gap)."""
-    return any(_in_gap(gap, removals, f, k) for f, k in changed.removed_after)
-
-
-def _touched(alignment: Alignment, ask: _Ask, changed: Changed, removals: _Removals) -> bool:
-    """Whether changed changes the source side of ask's bundle: its blocks, or for an empty side its gap."""
-    if ask.gap is not None:
-        return _gap_touched(ask.gap, changed, removals)
+def _touched(
+    alignment: Alignment, ask: _Ask, changed: Changed, removed: Mapping[Base, frozenset[tuple[int, int]]]
+) -> bool:
+    """Whether changed changes the source side of ask's bundle: a block of it, or for an empty side the gap where it
+    stands. removed is what the lines removed since each base a gap is measured from were read between
+    (_Removals.places): a place that leaves room for the stretch between the gap's neighbours may be in it, so a
+    removal beside an include line, read before or after the included file, counts for a gap in either."""
+    gap = ask.gap
+    if gap is not None:
+        return any(before < gap.after and after > gap.last for before, after in removed[ask.base])
     return any(_block_touched(alignment.source[i], changed) for i in alignment.bundles[ask.at].source)
 
 
@@ -364,16 +362,17 @@ def lag_rows(alignment: Alignment, facts: LagFacts) -> tuple[LagRow, ...]:
     reading order - an empty source side at the place it stands. A base commit the facts lack is a defect of the
     caller (bases_wanted names every one)."""
     rows: list[tuple[tuple[int, int], LagRow]] = []
+    asks = _asks(alignment, facts.blame, facts.rank)
+    since: dict[Base, Changed] = {**facts.since_base, Worktree(): facts.uncommitted_source}
     removals = _Removals(alignment.source)
-    for ask in _asks(alignment, facts.blame, facts.rank):
+    removed = {base: removals.places(since[base]) for base in {ask.base for ask in asks if ask.gap is not None}}
+    for ask in asks:
+        if not _touched(alignment, ask, since[ask.base], removed):
+            continue
         match ask.base:
             case Worktree():
-                if not _touched(alignment, ask, facts.uncommitted_source, removals):
-                    continue
                 rows.append((ask.order, _row(alignment, ask, "unsure", None)))
             case str() as commit:
-                if not _touched(alignment, ask, facts.since_base[commit], removals):
-                    continue
                 rows.append((ask.order, _row(alignment, ask, ask.why, facts.commits.get(commit))))
     rows.sort(key=lambda item: item[0])
     return tuple(row for _order, row in rows)

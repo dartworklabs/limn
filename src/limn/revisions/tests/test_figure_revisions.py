@@ -151,6 +151,16 @@ class FigureHistory(AccessBase):
         code, body = self.call("GET", "/api/revisions?doc=fig")
         self.assertEqual((code, body["overlay"]["build"], body["overlay"]["prev_build"]), (200, BUILD1, BUILD0))
 
+    def test_the_previous_build_is_the_one_shown_before_when_the_clock_went_back(self):
+        """Folders are named by the local time. When that goes back between two builds, as at the end of summer time, the
+        newer build has the older name; the one it replaced is still the previous build."""
+        for name in (BUILD1, BUILD0):
+            write_build(self.fig, name, b2_map())
+            artifacts.record_build(self.fig, {"state": "ok"}, {"build": name, "src_mtime": None, "src_hash": None})
+        self.assertLess(BUILD0, BUILD1)
+        code, body = self.call("GET", "/api/revisions?doc=fig")
+        self.assertEqual((code, body["overlay"]["build"], body["overlay"]["prev_build"]), (200, BUILD0, BUILD1))
+
     def test_a_figure_folder_reached_through_a_symlink_has_the_same_history(self):
         """The same figure folder served through a symlinked path (as macOS's /var/folders is one to /private/var):
         git answers the repository's resolved path, and the history and the source diff are still those of the files

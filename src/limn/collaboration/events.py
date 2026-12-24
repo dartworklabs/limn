@@ -18,6 +18,7 @@ The module knows no run arguments, no HTTP and no server.
 """
 
 import json
+import os
 import sys
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -129,20 +130,21 @@ class EventLog:
     stamp: Callable[[], str]
 
     def read(self) -> tuple[list[Row], Signature | None]:
-        """(event list, file signature); ([], None) when the file cannot be stat'ed. Since polling reads this often,
-        the cache is used when mtime/size are unchanged. Lines end at LF only: emit() writes U+0085, U+2028 and U+2029
+        """(event list, file signature); ([], None) when the file is missing or cannot be read. Since polling reads
+        this often, the cache is used when mtime/size are unchanged. Lines end at LF only: emit() writes U+0085, U+2028 and U+2029
         in a notice's text as they are. Lines that are not JSON objects with an integer seq are skipped. Returns a new
         list each time (the records themselves are shared with the cache)."""
         try:
             st = self.path.stat()
+            sig = (str(self.path), st.st_mtime_ns, st.st_size)
+            c = self.cache.get("v")
+            if c and c[0] == sig:
+                return list(c[1]), sig
+            text = self.path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return [], None
-        sig = (str(self.path), st.st_mtime_ns, st.st_size)
-        c = self.cache.get("v")
-        if c and c[0] == sig:
-            return list(c[1]), sig
         rows = []
-        for line in self.path.read_text(encoding="utf-8", errors="replace").split("\n"):
+        for line in text.split("\n"):
             try:
                 e = json.loads(line)
             except ValueError:
@@ -157,12 +159,16 @@ class EventLog:
         part untouched - append-only). seq starts from the file's last seq+1; each record gets seq, at (the stamp at
         that moment) and ts (the clock read once, rounded to milliseconds), on a copy of the caller's event. Only the
         newest `keep` records stay. Called only after the pin write has committed (prevents phantom events). A failure
-        is just a warning - the pin change already went through and caller-owned events remain unstamped."""
+        is just a warning - the pin change already went through and caller-owned events remain unstamped - and so is a
+        file that is there but cannot be read, which is left as it is."""
         batch = [dict(e) for e in events or [] if e]
         if not batch:
             return
         with self.lock:
-            rows, _ = self.read()
+            rows, signature = self.read()
+            if signature is None and os.path.exists(self.path):  # replacing it would lose its records and its seq
+                print("warning: cannot read events.jsonl - a notice was not recorded", file=sys.stderr)
+                return
             seq = last_seq(rows)
             now = self.now()
             for e in batch:

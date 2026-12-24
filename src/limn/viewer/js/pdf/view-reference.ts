@@ -4,6 +4,7 @@ import { translate, translateTemplate } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { $, eventElement, findMaybe } from '../platform/dom.ts';
 import { readTextPage } from './flow.ts';
+import { viewportPoint } from './rules-geometry.ts';
 import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
 import { bindReferenceFrame, cardRoom, positionCard, positionReference } from './view-reference-frame.ts';
@@ -42,15 +43,10 @@ function leaveReference() {
   if (!preview?.fixed) leave = window.setTimeout(() => dismissReference(), 300);
 }
 
-function referencePoint(view: PdfViewport, x: number, y: number) {
-  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
-  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
-}
-
 /** Position a link or its highlight in page fractions. Skip invalid and fully clipped rectangles. */
 function placeReferenceBox(element: HTMLElement, view: PdfViewport, [x, y, endX, endY]: number[]) {
-  const [startLeft, startTop] = referencePoint(view, x, y),
-    [endLeft, endTop] = referencePoint(view, endX, endY);
+  const [startLeft, startTop] = viewportPoint(view, x, y),
+    [endLeft, endTop] = viewportPoint(view, endX, endY);
   if (![startLeft, startTop, endLeft, endTop].every(Number.isFinite)) return false;
   const left = Math.max(0, Math.min(startLeft, endLeft)),
     top = Math.max(0, Math.min(startTop, endTop));
@@ -128,12 +124,12 @@ function drawCitationCard(
 ) {
   const { panel, link } = current;
   const size = Math.max(...boxes.map((box) => box.size));
-  const [left, top] = referencePoint(
+  const [left, top] = viewportPoint(
       view,
       Math.min(...boxes.map((box) => box.x0)) - size * 0.1,
       Math.max(...boxes.map((box) => box.y)) + size * 0.92,
     ),
-    [right, bottom] = referencePoint(
+    [right, bottom] = viewportPoint(
       view,
       Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
       Math.min(...boxes.map((box) => box.y)) - size * 0.3,
@@ -196,7 +192,7 @@ async function drawReference(current: Preview) {
   const kind = target[1]?.name;
   const x = target[2],
     y = kind === 'FitH' || kind === 'FitBH' ? target[2] : kind === 'FitR' ? target[5] : target[3];
-  const [atX, atY] = referencePoint(
+  const [atX, atY] = viewportPoint(
     view,
     typeof x === 'number' && kind === 'XYZ' ? x : 0,
     typeof y === 'number' ? y : 0,

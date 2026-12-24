@@ -9,6 +9,21 @@ from urllib.parse import parse_qsl
 
 from limn.web.errors import InputRejected
 
+# A request's header block: fields, each `name:value` and the lines that continue it (a leading space or tab), then the
+# empty line. A line ends in CRLF or LF, and a CR anywhere else is no part of one.
+_HEADER_BLOCK = re.compile(rb"(?:[!-9;-~]+:[^\r\n]*\r?\n(?:[ \t][^\r\n]*\r?\n)*)*\r?\n")
+
+
+def header_block(raw: bytes) -> bool:
+    """Whether raw, the bytes from the request line's end through the header block's, is a whole header block.
+
+    The header parser is a mail parser and repairs what it is given: it stops at a line without a name or a colon and at
+    a lone CR it takes for the empty line, and it drops a first line that continues nothing, a line that starts with
+    `From ` or a colon. It reads a block cut off by the end of the connection as a complete one. Each hides headers the
+    client sent without a common sign on the result, so the bytes are what has to be recognized. In a block this accepts
+    the parser returns every line."""
+    return _HEADER_BLOCK.fullmatch(raw) is not None
+
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Build one JSON object, rejecting repeated decoded keys at any nesting depth."""

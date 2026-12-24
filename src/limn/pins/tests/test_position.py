@@ -8,10 +8,13 @@ Run: uv run pytest -q src/limn/pins/tests/test_position.py
 """
 
 import ast
+import itertools
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from hypothesis import given, strategies as st
 
 from limn.builds.queries import position_basis
 from limn.pins.location import position
@@ -23,6 +26,7 @@ from limn.pins.model import LineSpan, OpenPin, parse_pin
 POSITION_PY = Path(position.__file__)
 PURE_IMPORTS = {
     "__future__",
+    "bisect",
     "collections.abc",
     "dataclasses",
     "datetime",
@@ -169,6 +173,40 @@ class Overlap(unittest.TestCase):
                 6: [{"id": 9, "rel": "contains"}, {"id": 2, "rel": "inside"}],
             },
         )
+
+    @given(
+        st.lists(
+            st.tuples(st.integers(1, 30), st.integers(1, 12), st.integers(0, 9), st.sampled_from("ab")), max_size=25
+        )
+    )
+    def test_every_pair_is_judged_as_if_each_were_compared_with_each(self, drawn):
+        """For any pins - ids in any order and even repeated (a hand-edited file), nested, touching and equal ranges,
+        two files - the answer is what comparing all pairs gives, file by file and in the pins' order, entry order
+        included."""
+        pins = parsed({"id": pid, "file": f, "lo": lo, "hi": lo + more} for pid, lo, more, f in drawn)
+        expected = {pin.core.pid: [] for pin in pins}
+        files = dict.fromkeys(stored_file(pin) for pin in pins)
+        for a, b in (
+            pair for f in files for pair in itertools.combinations(pins, 2) if {*map(stored_file, pair)} == {f}
+        ):
+            (x, p), (y, q) = ((pin.core.pid, pin.core.place) for pin in (a, b))
+            rel = position.range_rel(p.lo, p.hi, q.lo, q.hi)
+            if rel is None:
+                continue
+            if (p.lo, p.hi) == (q.lo, q.hi):
+                rel = "contains" if x < y else "inside"
+            expected[x].append({"id": y, "rel": rel})
+            expected[y].append({"id": x, "rel": {"inside": "contains", "contains": "inside"}.get(rel, rel)})
+        self.assertEqual(position.overlaps_by_id(pins, stored_file), expected)
+
+    def test_many_pins_apart_are_judged_in_time_in_proportion_to_their_number(self):
+        """10,000 open pins of one file, each on lines of its own, are fifty million pairs: a pin is compared only with
+        the pins that start before it ends, not with every other."""
+        pins = parsed({"id": i, "file": "a", "lo": 3 * i, "hi": 3 * i + 1} for i in range(1, 10_001))
+        started = time.process_time()  # a busy machine lengthens the wait, not the work
+        rel = position.overlaps_by_id(pins, stored_file)
+        self.assertLess(time.process_time() - started, 1.0)
+        self.assertEqual(sum(map(len, rel.values())), 0)
 
     def test_selection_relation_names_equal_separately(self):
         """A new selection has no id, so an identical range is "equal"; the others are as between pins."""
@@ -352,6 +390,18 @@ class DiffFollow(unittest.TestCase):
         """The middle paragraph cut and pasted after the closing paragraph: found where it arrived."""
         now = DOC[:9] + DOC[11:] + [MIDDLE]
         self.assertEqual(position.follow_by_diff(DOC, now, 10, 10), (len(now), len(now)))
+
+    def test_a_figure_that_changes_places_with_another_is_followed(self):
+        """Alpha and beta change places. The lines every figure holds stay paired where they were, so the diff sees two
+        figures replaced in place, but each stands whole in one other place: its pin goes there."""
+        now = DOC[:3] + BETA + DOC[8:11] + ALPHA + DOC[16:]
+        self.assertEqual(position.follow_by_diff(DOC, now, 12, 16), (4, 8))
+        self.assertEqual(position.follow_by_diff(DOC, now, 4, 8), (12, 16))
+
+    def test_a_figure_moved_beside_a_copy_of_itself_is_lost(self):
+        """Beta moved to two places at once: nothing tells which of the copies is the pin's."""
+        now = DOC[:3] + BETA + DOC[8:11] + ALPHA + DOC[16:] + ["", *BETA]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 12, 16))
 
     def test_a_block_that_already_had_a_twin_is_not_relocated(self):
         """The middle paragraph also stood after the closing one; deleting the pinned one leaves the twin, which is

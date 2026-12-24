@@ -416,6 +416,109 @@ def test_a_box_around_the_text_beside_a_display_stays_on_the_text():
         assert t.lo <= 1 <= t.hi, printed
 
 
+def test_a_line_named_only_for_white_space_is_not_the_drags():
+    """SyncTeX names the gap between two printed lines, or the end of a short one, by something else that TeX set near it:
+    the picture of a figure at the top of the column, a caption, a paragraph further off. When it names none of what the
+    box prints for such a line at the end of its range (named), the answer leaves that line out, and the default is the
+    dragged paragraph and not the figure. Without the drag's own lines (named empty) the range stays as it came."""
+    lines = (
+        "\\begin{figure}[t]",
+        "\\includegraphics[width=\\linewidth]{zones}",
+        "\\caption{Zones of the test building.}",
+        "\\end{figure}",
+        "",
+        "Valve positions follow the supply temperature of the loop.",
+        "",
+        "The loop is drained in the spring, and valve seats of the test building are ground.",
+        "",
+    )
+    printed = "Valve positions follow the"
+    for synctex, named in (((2, 6), (6,)), ((6, 8), (6,)), ((2, 8), (6,)), ((3, 6), (6,))):
+        t = boxed(lines, synctex, named, printed, tw=weights("Valve", "positions"))
+        assert (t.via, t.raw_lo, t.raw_hi, t.lo, t.hi) == ("synctex", 6, 6, 6, 6), (synctex, named)
+    t = boxed(lines, (2, 6), (), printed, tw=weights("Valve", "positions"))
+    assert (t.raw_lo, t.raw_hi) == (2, 6)
+
+
+def test_a_line_named_for_white_space_stays_when_it_holds_a_dragged_word_no_other_line_does():
+    """The points of a box may miss a line it does hold. A word the drag printed that is on that line alone keeps it."""
+    lines = ("Pumps start at dawn.", "", "Valves close at noon.")
+    for named in ((1,), (3,)):
+        t = boxed(lines, (1, 3), named, "Pumps start at dawn. Valves close at noon.", tw=weights("Pumps", "Valves"))
+        assert (t.raw_lo, t.raw_hi) == (1, 3), named
+
+
+def test_a_line_that_repeats_the_words_of_the_lines_named_stays_while_the_drag_printed_it():
+    """A line named for white space goes when the lines named print its words, not when the drag printed them once more
+    than those do; a line below or above it that is named keeps it, and so does a blank line named, which stands for the
+    last word of the paragraph above it."""
+    lines = (
+        "The tank feeds the pump of the plant.",
+        "",
+        "The pump feeds the tank.",
+        "",
+        "Meters of the plant are read twice.",
+    )
+    above, middle, below = lines[0], lines[2], lines[4]
+    for synctex, named, printed in (
+        ((1, 3), (1,), f"{above} {middle}"),
+        ((1, 3), (3,), f"{above} {middle}"),
+        ((1, 5), (1, 5), f"{above} {below}"),
+        ((1, 5), (2, 3, 5), f"plant. {middle} {below}"),
+    ):
+        t = boxed(lines, synctex, named, printed)
+        assert (t.raw_lo, t.raw_hi) == synctex, (named, printed)
+    t = boxed(lines, (1, 3), (1,), above)
+    assert (t.raw_lo, t.raw_hi) == (1, 1)
+
+
+def test_a_named_line_stays_where_the_lines_named_for_white_space_beyond_it_go():
+    """The box ends on the first words of a line whose words recur above, and SyncTeX names the gap below it by the
+    picture there. The picture goes; the line named stays, though its other words were not dragged."""
+    lines = (
+        "The tank feeds the pump of the plant.",
+        "The pump returns the water of the tank.",
+        "",
+        "The tank and the pump stand in the yard.",
+        "",
+        "\\includegraphics{yard}",
+    )
+    t = boxed(lines, (1, 6), (1, 2, 4), "of the plant. the water of the tank. The tank", tw=weights("water"))
+    assert (t.raw_lo, t.raw_hi) == (1, 4)
+
+
+def test_a_box_from_a_float_down_over_the_text_defaults_to_all_of_it():
+    """A box from a figure down over the paragraphs below it, whose lines SyncTeX names for what the box prints: the
+    default holds the paragraphs with the figure, not the figure alone, which has a few of the words. So it does while
+    the text adds as much as would place a drag on its own. It is the figure while the text adds less, or while nothing
+    says that the box prints a line outside it."""
+    lines = (
+        "\\begin{figure}[t]",
+        "\\includegraphics{loop}\\caption{The pump and its valve.}",
+        "\\end{figure}",
+        "",
+        "Zones are heated from the floor in winter.",
+        "",
+        "Seats of the building are ground every spring.",
+        "",
+        "Nothing of this was dragged.",
+    )
+    words = ("pump", "valve", "Zones", "heated", "floor", "winter", "Seats", "building", "ground", "spring")
+    t = boxed(lines, (2, 7), (2, 5, 7), " ".join(words), tw=weights(*words))
+    assert (t.raw_lo, t.raw_hi) == (2, 7)
+    assert (t.default_level, t.kind, t.lo, t.hi) == ("para", "paragraph", 1, 7)
+    assert t.score == 1.0
+    t = boxed(lines, (2, 7), (), " ".join(words), tw=weights(*words))
+    assert (t.default_level, t.lo, t.hi) == ("env", 1, 3)
+    even = ("pump", "valve", "Zones", "heated")
+    t = boxed(lines, (2, 5), (2, 5), " ".join(even), tw=weights(*even))
+    assert (t.default_level, t.lo, t.hi) == ("para", 1, 5)
+    longer = (lines[0], "\\includegraphics{loop}\\caption{The pump, its valve, a motor and the gauge.}", *lines[2:])
+    most = ("pump", "valve", "motor", "gauge", "Zones")
+    t = boxed(longer, (2, 5), (2, 5), " ".join(most), tw=weights(*most))
+    assert (t.default_level, t.lo, t.hi) == ("env", 1, 3)
+
+
 def test_a_box_around_a_picture_of_symbols_stays_on_it():
     """A box around a picture or an algorithm that prints only symbols, reaching the table or the equation under it, comes
     back with the lines of both. The \\end line below does not take the box, whatever package draws the picture."""
@@ -2745,16 +2848,16 @@ class RealDisplays(unittest.TestCase):
         sy = source.by_synctex(self.pdf, page, *box, answers=answers)
         assert sy is not None
         text = source.region_text(self.pdf, page, *box, self.page_words)
-        held = source.held_words(self.page_words.read(self.pdf, page), *box)
-        ranged = dict(enumerate(self.lines[sy[1] - 1 : sy[2]], sy[1]))
+        held = source.held_words(self.page_words.read(self.pdf, page, None), *box)
+        named = source.named_lines(self.pdf, page, answers, sy[0], dict(enumerate(self.lines, 1)), held, (sy[1], sy[2]))
         key = ("d", 1, 1)
         t = mapping.trace_range(
             self.cache.weights(text, self.lines, key),
             self.lines,
-            (sy[1], sy[2]),
+            mapping.reaching(sy[1], sy[2], named),
             (*ENVS, "gather"),
             mapping.printed_words(text, self.cache.spellings(text, self.lines, key)),
-            named=source.named_lines(self.pdf, page, answers, sy[0], ranged, held),
+            named=named,
         )
         assert t is not None
         return t
@@ -2762,7 +2865,7 @@ class RealDisplays(unittest.TestCase):
     def around(self, page: int, over: str, under: str) -> tuple[source.PageWord, source.PageWord, list[float]]:
         """The first printed word over and the first printed word under on a page, and the box (left, top, right, bottom)
         around the ink between their lines."""
-        words = self.page_words.read(self.pdf, page)
+        words = self.page_words.read(self.pdf, page, None)
         above, below = (next(w for w in words if w.text == text) for text in (over, under))
         ink = [w for w in words if w.top > above.bottom - 1.0 and w.bottom < below.top + 1.0]
         corners = [min(w.left for w in ink), min(w.top for w in ink), max(w.right for w in ink)]
@@ -2813,6 +2916,64 @@ class RealDisplays(unittest.TestCase):
                     self.assertTrue(t.lo <= line <= t.hi, (t.lo, t.hi, t.raw_lo, t.raw_hi))
 
     @needs_tex("pdflatex", "synctex", "pdftotext")
+    def test_a_box_around_a_line_of_text_is_not_on_the_figure_of_the_column_beside_it(self):
+        """The boxes of check_columns on a pdfLaTeX build, whose SyncTeX names the gaps between the lines of the right
+        column by the picture in the left one."""
+        self.build(COLUMNS_DOC)
+        self.check_columns()
+
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_a_box_around_a_line_of_text_is_not_on_the_figure_of_the_column_beside_it_in_lualatex(self):
+        """The boxes of check_columns on a LuaLaTeX build."""
+        self.build(COLUMNS_DOC, "lualatex")
+        self.check_columns()
+
+    def check_columns(self) -> None:
+        """A box around each printed line of the right column of COLUMNS_DOC's first page, drawn four points larger than
+        the line as a hand draws it: the answer is the line's paragraph and none of the figure."""
+        rows: dict[int, list[source.PageWord]] = {}
+        for word in self.page_words.read(self.pdf, 1, None):
+            if word.left > 306 and word.text.rstrip(".").lower() in COLUMN_WORDS:
+                rows.setdefault(round(word.bottom), []).append(word)
+        self.assertGreater(len(rows), 20)
+        for foot, row in sorted(rows.items()):
+            with self.subTest(foot=foot, text=row[0].text):
+                left, right = min(w.left for w in row) - 4, max(w.right for w in row) + 4
+                t = self.answer(1, (left, min(w.top for w in row) - 4, right, max(w.bottom for w in row) + 4))
+                self.assertGreaterEqual(t.lo, 12, (t.raw_lo, t.raw_hi))
+
+    @needs_tex("pdflatex", "synctex", "pdftotext")
+    def test_a_box_from_a_paragraph_over_the_block_below_it_holds_the_block(self):
+        """The boxes of check_whole_blocks on a pdfLaTeX build."""
+        self.build(WHOLE_BLOCKS_DOC)
+        self.check_whole_blocks()
+
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_a_box_from_a_paragraph_over_the_block_below_it_holds_the_block_in_lualatex(self):
+        """The boxes of check_whole_blocks on a LuaLaTeX build."""
+        self.build(WHOLE_BLOCKS_DOC, "lualatex")
+        self.check_whole_blocks()
+
+    def check_whole_blocks(self) -> None:
+        """A box from the first word of each paragraph of WHOLE_BLOCKS_DOC to the foot of the block below it is answered
+        with both, though the paragraph holds every word the block prints and SyncTeX names the block by its \\end line
+        alone; one around the paragraph is answered without the block."""
+        for number, name, block in ((1, "One", "verbatim"), (2, "Two", "plan")):
+            first = next(k for k, line in enumerate(self.lines, start=1) if line.startswith(name + "Start."))
+            last = self.lines.index("\\end{%s}" % block) + 1
+            words = self.page_words.read(self.pdf, number, None)
+            start, below = (next(w for w in words if w.text == name + edge) for edge in ("Start.", "End."))
+            ink = [w for w in words if start.top - 1.0 < w.top and w.bottom < below.top + 1.0]
+            text = [w for w in ink if w.bottom < start.top + 26.0]
+            for pad in (1.0, 3.0):
+                for held, lo, hi in ((ink, first, last - 1), (text, first, first + 1)):
+                    with self.subTest(block=block, pad=pad, hi=hi):
+                        left, right = min(w.left for w in held) - pad, max(w.right for w in held) + pad
+                        t = self.answer(number, (left, start.top - pad, right, max(w.bottom for w in held) + pad))
+                        self.assertEqual(t.lo, lo, (t.raw_lo, t.raw_hi))
+                        self.assertTrue(hi <= t.hi <= (last if held is ink else hi + 1), (t.hi, t.raw_lo, t.raw_hi))
+
+    @needs_tex("pdflatex", "synctex", "pdftotext")
     def test_a_box_stays_on_its_display_when_an_equation_of_the_next_page_put_the_page_out(self):
         """SyncTeX names the blank places of BREAK_DOC's first page, among them the space around the symbols of its
         display, by the \\end line of the equation that no longer fitted on it: the box around the display is answered
@@ -2849,7 +3010,7 @@ class RealDisplays(unittest.TestCase):
             for name in ("picture", "sum", "left", "right", "index")
         }
         above, below, (_, _, _, foot) = self.around(1, "AboveOne.", "BelowOne")
-        words = self.page_words.read(self.pdf, 1)
+        words = self.page_words.read(self.pdf, 1, None)
         sign = next(w for w in words if w.text == "=")
         with self.subTest("a picture and the equation under it"):
             t = self.answer(1, (126.0, above.bottom + 4.0, 486.0, foot + 2.0))
@@ -2859,7 +3020,7 @@ class RealDisplays(unittest.TestCase):
             t = self.answer(1, (200.0, sign.top - 3.0, 486.0, foot + 2.0))
             self.assertEqual((t.lo, t.hi), lines_of["sum"])
         above, below, (left, top, right, bottom) = self.around(2, "AboveTwo.", "BelowTwo")
-        middle = next(w for w in self.page_words.read(self.pdf, 2) if w.text == "\u03b3").left - 12.0
+        middle = next(w for w in self.page_words.read(self.pdf, 2, None) if w.text == "\u03b3").left - 12.0
         for reach in (0.0, 60.0, 130.0):
             with self.subTest("two tables", reach=reach):
                 t = self.answer(2, (left - reach, top - 1.0, right + reach, bottom + 1.0))
@@ -3047,6 +3208,58 @@ BelowSeven and what follows explain how the methods differ in practice.
 \begin{thebibliography}{9}
 \bibitem[Fan(2021)]{fan} A source.
 \end{thebibliography}
+\end{document}
+"""
+
+# A figure in the left column of a page (lines 6-10) and two paragraphs of one long line each, under it and in the right
+# column beside it (lines 12 and 14).
+COLUMN_WORDS = ("amber", "basalt", "cedar", "delta", "ember", "fjord", "garnet", "harbor", "indigo", "juniper", "kelp")
+COLUMN_TEXTS = [
+    " ".join(" ".join(COLUMN_WORDS[(k * 7 + i * 4) % 11] for i in range(14)).capitalize() + "." for k in part)
+    for part in (range(30), range(40, 70))
+]
+COLUMNS_DOC = r"""\documentclass[10pt,twocolumn]{article}
+\usepackage{graphicx}
+\begin{document}
+\section{Zones}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.7\linewidth,height=42mm]{example-image-a}
+  \caption{Outline of the test building.}
+\end{figure}
+
+%s
+
+%s
+\end{document}
+""" % tuple(COLUMN_TEXTS)
+
+# Paragraphs that say the words of the block below them, which TeX reads whole and SyncTeX names by its \end line: a
+# listing, and a drawing in an environment the author defined.
+WHOLE_BLOCKS_DOC = r"""\documentclass{article}
+\usepackage{tikz}
+\NewDocumentEnvironment{plan}{+b}{\begin{center}\begin{tikzpicture}#1\end{tikzpicture}\end{center}}{}
+\begin{document}
+OneStart. The function load reads the file and returns the table, which train then uses
+to fit the model that the last line gives back.
+
+\begin{verbatim}
+table = load(file)
+model = train(table)
+\end{verbatim}
+
+OneEnd. What follows is another paragraph about the season.
+\clearpage
+TwoStart. The supply tank feeds the heating pump, and the return meter reads what the pump
+gives back to the tank.
+
+\begin{plan}
+  \node[draw] (a) {supply tank};
+  \node[draw] (b) at (4,0) {heating pump};
+\end{plan}
+
+TwoEnd. What follows is another paragraph about the season.
 \end{document}
 """
 

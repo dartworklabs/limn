@@ -1123,7 +1123,7 @@ def built_page(test: unittest.TestCase, D: Doc) -> BuiltPage:
     pages = limn_build.cur_pages(D)
     context = ps.APP.location_service.context()
     pdf = context.builds.publication(D, pages.name, context.state).pdf
-    return BuiltPage(pages.name, pick_source.PageWordsCache().read(pdf, 1))
+    return BuiltPage(pages.name, pick_source.PageWordsCache().read(pdf, 1, None))
 
 
 class RealSplitManuscript(Base):
@@ -1143,7 +1143,7 @@ class RealSplitManuscript(Base):
             pages = limn_build.cur_pages(self.D)
             context = ps.APP.location_service.context()
             pdf = context.builds.publication(self.D, pages.name, context.state).pdf
-            words = pick_source.PageWordsCache().read(pdf, 1)
+            words = pick_source.PageWordsCache().read(pdf, 1, None)
             found = {name: next(w for w in words if w.text == name) for name in ("System", "2020", "19.48")}
             named = pick_source.by_synctex(
                 pdf, 1, found["2020"].left, found["2020"].top, found["2020"].right, found["2020"].bottom

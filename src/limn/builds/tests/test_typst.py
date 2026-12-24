@@ -1,8 +1,11 @@
 """The offline Typst boundary, publication lifecycle and HTTP pin contract."""
 
 import json
+import os
 import shutil
+import signal
 import subprocess
+import sys
 import threading
 import unittest
 from contextlib import contextmanager
@@ -75,6 +78,30 @@ class Typst(Base):
         self.assertEqual(result.src_hash, artifacts.doc_fingerprint(self.doc, ps.APP.C.state))
         self.assertFalse((self.src / "paper.pdf").exists())
 
+    def test_the_copy_a_killed_build_left_goes_with_the_next_build(self):
+        """The copy may be hundreds of MB, and a server that was killed cannot remove it itself."""
+        paths = ps.APP.C.paths
+        code = (
+            "import os, signal, sys\nfrom pathlib import Path\nfrom limn.builds import artifacts, engine\n"
+            "from limn.runtime.documents import Doc, RunPaths\nsrc, main, state = map(Path, sys.argv[1:])\n"
+            "doc = Doc('paper', 'Typst', 'typst', src, src / 'paper.typ', paths=RunPaths(src, main, state))\n"
+            "engine.shutil.which = lambda name: '/bin/limn-typst'\n"
+            "engine.run_logged = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)\n"
+            "engine.compile_typst(doc, artifacts.BuildConfig(state, 150, 5), None, lambda signature: None)\n"
+        )
+        killed = subprocess.run(
+            [sys.executable, "-c", code, str(paths.src), str(paths.main), str(paths.state)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(killed.returncode, -signal.SIGKILL, killed.stderr)
+        self.assertEqual(len([p for p in self.doc.dir.iterdir() if p.is_dir()]), 1)
+        with patch("limn.builds.engine.shutil.which", return_value=None):
+            self.assertIsInstance(self.builds.build_all(self.doc), BuildFailed)
+        self.assertEqual([p for p in self.doc.dir.iterdir() if p.is_dir()], [])
+
     def test_same_typst_files_in_different_roots_have_distinct_fingerprints(self):
         """The input names and file bytes alone cannot tell the two registered trees apart."""
         hashes = set()
@@ -141,6 +168,30 @@ class Typst(Base):
         scan = engine._typst_snapshot(self.doc, self.src / "other", dest)
         self.assertEqual(set(scan), {"paper.typ", "section.typ"})
         self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_snapshot_omits_a_file_whose_name_is_not_utf8(self):
+        """A figure unpacked from an archive with EUC-KR names is one no Typst source can name. The helper stops on such a
+        name, so it is left out and the document still builds."""
+        with open(os.fsencode(self.src) + b"/\xb1\xd7\xb8\xb2.png", "wb") as figure:
+            figure.write(b"png")
+        dest = self.src.parent / "copy"
+        scan = engine._typst_snapshot(self.doc, ps.APP.C.state, dest)
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"})
+        self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_a_file_no_typst_source_can_name_never_makes_the_manuscript_look_modified(self):
+        """No build reads such a file, so one saved later is no edit: it neither marks the PDF on screen as older than the
+        manuscript, which no rebuild could clear, nor has the watch build again."""
+        saved = max(f.stat().st_mtime for f in (self.doc.main, self.section))
+        watched = engine.typst_signature(self.doc, ps.APP.C.state)
+        folder = os.fsencode(self.src)
+        os.mkdir(folder + b"/a\\b")
+        for name in (b"/\xb1\xd7\xb8\xb2.png", b"/a\\c.png", b"/a\\b/d.typ"):
+            with open(folder + name, "wb") as stray:
+                stray.write(b"x")
+            os.utime(folder + name, (saved + 3600, saved + 3600))
+        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(engine.typst_signature(self.doc, ps.APP.C.state), watched)
 
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""

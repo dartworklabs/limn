@@ -552,6 +552,26 @@ class LongOutline(OutlineBase):
                 got = page.evaluate(LISTS)["#outline-items"]
                 self.assertEqual((got["rows"], got["note"] is not None), (rows, cut > 0))
 
+    def test_an_entry_stands_where_its_page_shows_it(self):
+        """A bookmark names a height from the PDF's origin. Where a page shows only its CropBox, the origin is cut off and
+        the page is lower; on a page turned by a quarter the bookmark's left edge is its height on the screen."""
+        tree = [("A", 0, []), ("B", 0, []), ("C", 0, [])]  # 560, 520 and 480 pt high, 20 pt from the left
+        cases = (
+            (b"/MediaBox [0 0 420 595]", [(595 - y) / 595 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 0 420 595] /CropBox [10 95 410 575]", [(575 - y) / 480 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 100 420 595]", [(595 - y) / 495 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 0 420 595] /Rotate 90", [20 / 420] * 3),
+        )
+        for attributes, expected in cases:
+            with self.subTest(attributes):
+                self.rv.main.write_bytes(outline_pdf(2, tree, attributes))
+                helpers_figure.viewer_build(self.rv, helpers_figure.BUILD1)
+                page = self.on("rv")
+                page.wait_for_function("OUTLINE_ENTRIES.length===3", timeout=30000)
+                got = page.evaluate("OUTLINE_ENTRIES.map(entry => entry.frac)")
+                for at, want in zip(got, expected, strict=True):
+                    self.assertAlmostEqual(at, want, places=4, msg=got)
+
     def test_the_strip_and_the_filter_stay_fast_at_the_cap(self):
         """With CAP entries the section strip's lookup, a section change and a filter keystroke each read a few fields an
         entry, counted, so a busy machine does not change the answer as it did a stopwatch's. The bounds are about twice the

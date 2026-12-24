@@ -10,7 +10,7 @@ themselves are described in docs/handbook/domain.md.
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
@@ -62,14 +62,19 @@ def comment_marker(path: str) -> str:
 
 
 def strip_comment(line: str) -> str:
-    """The line without its trailing LaTeX comment; an escaped \\% stays."""
-    return re.sub(r"(?<!\\)%.*", "", line)
+    """The line without its trailing LaTeX comment. A \\% is printed and stays; the % after a \\\\, which ends a row or a
+    line, starts a comment."""
+    return re.sub(r"(?<!\\)((?:\\\\)*)%.*", r"\1", line) if "%" in line else line
 
 
 # ---------------------------------------------------------------- Reverse mapping: picking lines
 
 
-def densest(values: list[int], gap: int = 30) -> list[int]:
+# Lines of a file farther apart than this, as SyncTeX names them for one box, are two places of it (densest, reaching).
+LINE_GAP = 30
+
+
+def densest(values: list[int], gap: int = LINE_GAP) -> list[int]:
     """Breaks at large gaps and keeps only the densest cluster.
 
     synctex returns the node *closest* to the query coordinate, so even a point inside the selection
@@ -90,13 +95,28 @@ def synctex_range(hits: Sequence[tuple[str, int]]) -> tuple[str, int, int] | Non
     """Choose the file hit by the most sampled PDF points and its densest cluster of source lines.
 
     None means no point mapped to a source. Callers sample points and run SyncTeX; this function only
-    judges its answers. A tie between files has no ranking guarantee, as in the original selection rule.
+    judges its answers. Of files hit by as many points the one hit first, in the order of hits, is chosen: the same
+    points get the same file in every run.
     """
     if not hits:
         return None
-    best = max({file for file, _ in hits}, key=lambda file: sum(1 for hit_file, _ in hits if hit_file == file))
+    best = max(
+        dict.fromkeys(file for file, _ in hits), key=lambda file: sum(1 for hit_file, _ in hits if hit_file == file)
+    )
     lines = densest(sorted(line for file, line in hits if file == best))
     return best, lines[0], lines[-1]
+
+
+def reaching(lo: int, hi: int, named: Collection[int]) -> tuple[int, int]:
+    """The range lo..hi of a drag's points (synctex_range) with the lines named for what the box prints that stand near
+    it, within LINE_GAP of it or of one another. The points of a box can miss the one row of a paragraph or an item at
+    its edge, which a word there names (source.named_lines). A line farther off is another place of the page - the
+    other column, a footnote - and one range cannot hold both."""
+    for line in sorted((k for k in named if k < lo), reverse=True):
+        lo = line if lo - line <= LINE_GAP else lo
+    for line in sorted(k for k in named if k > hi):
+        hi = line if line - hi <= LINE_GAP else hi
+    return lo, hi
 
 
 @dataclass(frozen=True)
@@ -533,16 +553,19 @@ def score_range(
 
 
 def one_word_will_do(tw: TokenWeights, lines: Sequence[str], near: int | None) -> bool:
-    """Whether one word may place a drag: SyncTeX named a line without text (near; a word of the title it names by
-    \\end{frontmatter}) and the word is on exactly one line of the file. A line of text is an answer to weigh, and a word found
-    there or not says too little to overrule it, so a drag on the wrong file keeps its warning."""
-    return (
-        len(tw) == 1
-        and near is not None
-        and 0 < near <= len(lines)
-        and WITHOUT_TEXT_RE.fullmatch(lines[near - 1]) is not None
-        and sum(1 for line in lines if tw[0][0] in line) == 1
-    )
+    """Whether one word may place a drag: SyncTeX named a line that prints no word of its own (near, prints_no_word; it
+    names a word of the title by \\maketitle or \\end{frontmatter}), and the word is on exactly one line of the file and
+    there neither in a command's name nor in a key (keyless). A \\begin line does not count: it prints nothing that is
+    written elsewhere, but TeX often reads one when it puts a page out, and SyncTeX then names a table of another file by
+    it. A line of text is an answer to weigh, and a word found there or not says too little to overrule it, so a drag on
+    the wrong file keeps its warning."""
+    if len(tw) != 1 or near is None or not 0 < near <= len(lines) or not prints_no_word(lines, near, near):
+        return False
+    if "\\begin{" in strip_comment(lines[near - 1]):
+        return False
+    word = tw[0][0]
+    holding = [line for line in lines if word in line]
+    return len(holding) == 1 and word in COMMAND_RE.sub(" ", keyless(holding[0]))
 
 
 def by_text(tw: TokenWeights, lines: Sequence[str], near: int | None = None) -> tuple[int, int, float] | None:
@@ -980,6 +1003,9 @@ MATH_ENV_RE = re.compile(r"\\(begin|end)\s*\{\s*" + MATH_ENVS + r"\*?\s*\}")
 TABLE_ENVS = r"(?:(?:x|xl|super|long)?tabular[xy]?|longtable|(?:long)?tabu|(?:long|tall)?tblr|NiceTabularX?|array)"
 BODY_ENV_RE = re.compile(r"(?:" + DISPLAY_ENVS + r"|IEEEeqnarray(?:box)?|" + TABLE_ENVS + r")\*?")
 BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]*")
+# The \end line of an environment TeX reads whole and sets there, so that SyncTeX names it for each word of the
+# environment (last_words_above): a beamer frame, a verbatim block, a display or a table.
+WHOLE_END_RE = re.compile(r"\s*\\end\{\s*(?:frame|verbatim\*?|" + BODY_ENV_RE.pattern + r")\s*\}\s*")
 # A space of a given height or width, whose length is no text: \vspace{-1mm}.
 SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
@@ -1458,6 +1484,43 @@ def ends_body(line: str) -> bool:
     return end is not None and BARE_RE.fullmatch(printable(SPACE_RE.sub(" ", code[end.end() :]))) is not None
 
 
+def last_words_above(lines: Sequence[str], number: int, text: str) -> int | None:
+    """The line (1-based) above line number of a file whose last words are all a drag printed (text), where SyncTeX names
+    line number alone for the drag and that line does not hold them; None where the line above, comments left out, ends
+    with other words, or the drag printed none.
+
+    TeX sets a paragraph's last printed line when it reads what ends the paragraph - a blank line, the next \\item, a
+    formula's \\begin, an environment's \\end - and one word alone on that line has nothing beside it that SyncTeX could
+    name instead. The \\end line of an environment TeX reads whole is left as it is (WHOLE_END_RE), as it stands for all
+    the environment prints (rung_ladder)."""
+    said = _printed(text)
+    if not said or not 1 <= number <= len(lines) or WHOLE_END_RE.fullmatch(strip_comment(lines[number - 1])):
+        return None
+    if set(said) <= set(_printed(printable(lines[number - 1]))):
+        return None
+    above = number - 1
+    while above and lines[above - 1].strip() and not strip_comment(lines[above - 1]).strip():
+        above -= 1
+    return above if above and _printed(printable(lines[above - 1]))[-len(said) :] == said else None
+
+
+def _printed(text: str) -> list[str]:
+    """The words and numbers of a text in order, in lower case, the shortest too."""
+    return [word.group().lower() for word in re.finditer(r"[^\W_]+", text)]
+
+
+def leaves_paragraph(lines: Iterable[str]) -> bool:
+    """Whether source lines that follow each other may hold more than the text of one paragraph: an \\item, a heading,
+    either end of an environment, or a line that prints no text of its own (BARE_RE: a blank one, a picture)."""
+    return any(
+        ITEM_RE.match(line)
+        or SECTION_RE.match(line)
+        or ENV_TOK_RE.search(line)
+        or BARE_RE.fullmatch(printable(strip_options(line)))
+        for line in lines
+    )
+
+
 def dragged_body(
     printed: Mapping[str, int],
     lines: Sequence[str],
@@ -1512,6 +1575,7 @@ def drop_closing_lines(
     lines: Sequence[str],
     lo: int,
     hi: int,
+    named: Collection[int] = (),
 ) -> tuple[int, int]:
     """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
 
@@ -1522,6 +1586,14 @@ def drop_closing_lines(
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
 
     The lines beside a display or a table that the drag is on go before this is asked (dragged_body).
+
+    named is the lines SyncTeX names for what the box prints (limn.pins.location.source.named_lines), empty when that
+    is not known. An end line that is not one of them, while the rest of the range holds one, was named for white space:
+    the gap between two printed lines or the end of a short one, which SyncTeX names by whatever TeX set near it, a
+    picture at the top of the column among them. It goes, unless a line beyond it is one of them - the last line of a
+    block that TeX read whole is named for all of the block, a verbatim's \\end - or it holds a word the drag printed
+    more often than the lines of the rest print it for sure - the points of a box may miss a line it holds. It is asked
+    of the lines that what follows leaves, which holds for the ends of a range whose named lines are not known as well.
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
@@ -1680,13 +1752,34 @@ def drop_closing_lines(
         rest_words = held(rest)
         return any(w in printed and rest_words.get(w, 0) < printed[w] for w in above)
 
+    def prints_none(i: int, rest: range) -> bool:
+        """Whether line i, an end of the range left, prints nothing of the drag's (bare) and is none of the lines that
+        never go (stays). A last line in math is where the drag went on; a first line may be where SyncTeX names a drag
+        below it for."""
+        return bare(i) and not stays(i) and not (i >= rest.stop and in_math(i))
+
+    def beside(i: int, rest: range) -> bool:
+        """Whether line i, an end of the range left, was named for white space alone: SyncTeX names a line of rest for
+        what the box prints but neither line i nor one beyond it, and the lines of rest print every word of line i that
+        the drag printed, as often as it did."""
+        if ends_above(i, rest):
+            return False
+        if prints_none(i, rest):
+            return True
+        if not any(j in named for j in rest):
+            return False
+        first, last = min(named), max(named)
+        if first <= i <= last or (i == first - 1 and not lines[i].strip()):
+            return False  # a blank line is named for the last word of the paragraph above it
+        rest_words = held(rest)
+        return all(rest_words.get(w, 0) >= printed[w] for w in loose[i - lo] if w in printed)
+
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
         k = i - lo
         if stays(i) or ends_above(i, rest):
             return False
-        # A last line in math is where the drag went on; a first line may be where SyncTeX names a drag below it for.
-        if bare(i) and not (i >= rest.stop and in_math(i)):
+        if prints_none(i, rest):
             return True
         mine = [w for w in loose[k] if w in printed]
         if i < rest.start and any(w in printed for w in firm[k]):
@@ -1694,14 +1787,21 @@ def drop_closing_lines(
         accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)
         return foreign[k] and accounted and any(drags[j - lo] for j in rest)
 
-    a, b = lo, hi
-    while a < b:
-        if goes(b, range(a, b)):
-            b -= 1
-        elif goes(a, range(a + 1, b + 1)):
-            a += 1
-        else:
-            break
+    def without(a: int, b: int, gone: Callable[[int, range], bool]) -> tuple[int, int]:
+        """a..b without the lines at its ends that are gone while the rest stays; one line is left at least."""
+        while a < b:
+            if gone(b, range(a, b)):
+                b -= 1
+            elif gone(a, range(a + 1, b + 1)):
+                a += 1
+            else:
+                break
+        return a, b
+
+    a, b = without(lo, hi, goes)
+    # The named lines only take more off what is left: a line SyncTeX names stays where it would without them.
+    if named:
+        a, b = without(a, b, beside)
     if a > 1 and not lines[a - 1].strip() and ends_above(a, range(a + 1, b + 1)):
         a -= 1
     return a, b
@@ -1711,19 +1811,21 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
     """Expands the selected lines to the enclosing environment named in envs (--float-envs) or paragraph boundary. Used to determine the default level.
 
     An environment must be closed by a \\end of the same name - without matching the name, the selection
-    leaks into an adjacent float (observed: selecting one table pulled in 109 lines)."""
+    leaks into an adjacent float (observed: selecting one table pulled in 109 lines). A \\begin or \\end in a comment
+    opens and closes nothing."""
     n = len(lines)
     if not n:
         return lo, hi, "none"
+    code = [strip_comment(line) for line in lines]
     lo, hi = max(1, min(lo, n)), max(lo, min(hi, n))
     alt = "|".join(re.escape(e) for e in envs)
     b_re = re.compile(r"\\begin\{(" + alt + r")(\*?)\}")
     e_re = re.compile(r"\\end\{(" + alt + r")(\*?)\}")
 
     for i in range(lo - 1, -1, -1):
-        if e_re.search(lines[i]) and i < lo - 1:
+        if e_re.search(code[i]) and i < lo - 1:
             break
-        m = b_re.search(lines[i])
+        m = b_re.search(code[i])
         if not m:
             continue
         env = m.group(1) + m.group(2)
@@ -1731,9 +1833,9 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
         opens = re.compile(r"\\begin\{" + re.escape(env) + r"\}")
         depth = 0
         for j in range(i + 1, n):
-            if opens.search(lines[j]):
+            if opens.search(code[j]):
                 depth += 1
-            if close.search(lines[j]):
+            if close.search(code[j]):
                 if depth:
                     depth -= 1
                     continue
@@ -2001,13 +2103,17 @@ def holding_default(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequen
     return para, "paragraph" if para["level"] == "para" else kind
 
 
+_END_ALONE_RE = re.compile(r"\s*\\end\{[^{}]*\}\s*")
+
+
 def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> tuple[list[Level], Level, str]:
     """The range ladder as values: every rung, the default rung, and the kind.
 
     The rungs are the dragged line / the paragraph (trailing comments excluded) / the enclosing environments,
     innermost to outermost, up to 3 levels. envs are the float environments (--float-envs) a selection expands to by
     default. In a list the paragraph rung never runs past the items the drag is on (item_bounds), and it is the default
-    there, the list being the environment rung above it.
+    there, the list being the environment rung above it. A drag on an environment's \\end line alone defaults to that
+    environment: TeX sets one it reads whole (a beamer frame) at that line, which tells none of its paragraphs.
 
     Snippets are included up front so the client can switch levels without a server round trip. There is no
     section level - that would easily produce hundred-line ranges, against the "hand over only a line range" principle."""
@@ -2102,6 +2208,8 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
                 break
         if default is None:
             default = next((lv for lv in levels if lv["level"].startswith("env")), None)
+    elif encl and raw_lo == raw_hi and _END_ALONE_RE.fullmatch(strip_comment(lines[raw_lo - 1])):
+        default, kind = find_level(levels, "env"), "block"
     if default is None:
         default = find_level(levels, "para")
         kind = "paragraph"
@@ -2132,7 +2240,8 @@ class Traced:
     names the winner's and the loser's first lines when both paths scored within SPLIT_MARGIN and the loser's line lies
     outside the chosen range - the two paths point at different places. When the text path won and no such loser is
     named, split names the text answer's first line and another place outside the chosen range that holds the drag's
-    words about as well (text_rival): the words point at two places. by_macro says that part of score is the text of
+    words about as well (text_rival): the words point at two places. The caller, which knows the page, names
+    a far place the box prints as well (resolve._beside_far). by_macro says that part of score is the text of
     macros the range calls (MacroCalls), which prints alike wherever they are called (stands_beside)."""
 
     via: Via
@@ -2596,6 +2705,20 @@ def _with_words(lines: Sequence[str], words: Mapping[int, str]) -> list[str]:
     return [strip_comment(line) + " " + words[n] if n in words else line for n, line in enumerate(lines, 1)]
 
 
+def goes_beyond(tw: TokenWeights, lines: Sequence[str], named: Collection[int], default: tuple[int, int]) -> bool:
+    """Whether a box goes on out of default, the lines (1-based, inclusive) of its answer's default rung: SyncTeX names
+    lines outside it for what the box prints (named), and those hold more of the drag's words tw than it does, or as much
+    beside it as would place a drag on its own (WEAK_SCORE) - the second of two minipages set side by side."""
+    outside = [line for line in named if not default[0] <= line <= default[1]]
+    if not outside:
+        return False
+    first, last = min(outside), max(outside)
+    inside = score_range(tw, lines, *default)
+    if inside < score_range(tw, lines, first, last):
+        return True
+    return score_range(tw, lines, min(first, default[0]), max(last, default[1])) - inside >= WEAK_SCORE
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],
@@ -2622,7 +2745,8 @@ def trace_range(
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
     named, for that, is the lines SyncTeX names for what the drag prints (named_lines); without it a box around a
-    display of symbols may be answered with the text beside it.
+    display of symbols may be answered with the text beside it, and one around a line of text with the figure in the
+    column beside it.
 
     A line of SyncTeX's range that calls a macro is weighed with the text called gives it as well as its own
     (macro_calls). drop_closing_lines judges a line of running text with it too, and one of a display or a table that the
@@ -2646,7 +2770,9 @@ def trace_range(
         printing = [*called.prose.values(), *called.alone.values(), *set(body.values())]
         telling = [(t, w) for t, w in tw if sum(t in text for text in printing) <= 1]
         whole = _with_words(lines, prints) if prints else lines
-        trimmed = drop_closing_lines(telling, words, whole, first, last)
+        # SyncTeX names the text beside a display or a table by its \end line too: there named tells of the body alone.
+        by_body = any(BODY_END_RE.match(strip_comment(line)) for line in lines[max(0, synctex[0] - 1) : synctex[1]])
+        trimmed = drop_closing_lines(telling, words, whole, first, last, () if by_body else named)
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
     codes: list[str] = []
@@ -2691,8 +2817,11 @@ def trace_range(
     # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
     # paragraph that line ended (drop_closing_lines); that may only add the line. Where that line closes an environment,
     # the environment's rung would be the default without the lines below it, so the paragraph rung, which holds every
-    # line of the range, is the default, as on main.
-    if via == "synctex" and synctex and raw_lo < synctex[0]:
+    # line of the range, is the default, as on main. So it is where the box goes on out of the environment its range begins
+    # in (goes_beyond).
+    rung: tuple[int, int] = (lad["lo"], lad["hi"])
+    beyond = goes_beyond(tw, texts, [line for line in named if raw_lo <= line <= raw_hi], rung)
+    if via == "synctex" and synctex and (raw_lo < synctex[0] or beyond):
         default, kind = holding_default(lines, raw_lo, raw_hi, envs)
         lad["default_level"], lad["lo"], lad["hi"], lad["kind"] = default["level"], default["lo"], default["hi"], kind
     lo, hi = lad["lo"], lad["hi"]

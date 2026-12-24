@@ -96,7 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, wait, skill, token and member run
     here in Python; every other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
     that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
-    of `token` / `member` is one `limn: ...` line on stderr and status 1."""
+    of `token` / `member` is one `limn: ...` line on stderr and status 1. Ctrl+C ends serve and wait with status 130."""
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
     if (usage := command_help(args)) is not None:
@@ -106,10 +106,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("limn %s" % __version__)
         return 0
     if cmd == "serve":
-        from limn import server
+        try:
+            from limn import server
 
-        sys.argv = ["limn serve", *args[1:]]
-        server.main()
+            sys.argv = ["limn serve", *args[1:]]
+            server.main()
+        except KeyboardInterrupt:  # how a person ends it; what it had open is closed by now
+            return 130
         return 0
     if cmd == "demo":
         from limn import server

@@ -2,11 +2,13 @@
 
 import http.client
 import json
+import select
 import socket
+import struct
 import sys
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
 
 import pytest
@@ -275,6 +277,28 @@ def test_default_legacy_dispatch_failure_still_continues_serving(http_app, monke
     assert not run.errors
 
 
+@pytest.mark.parametrize(
+    "sent, answers",
+    [(b"", 0), (b"GET /api/ver", 0), (req("GET", "/api/pins", headers=ALICE), 1)],
+    ids=["before a request", "inside a request line", "on an idle keep-alive socket"],
+)
+def test_a_connection_the_client_resets_is_dropped_silently(http_app, capfd, sent, answers):
+    """A browser or proxy that resets its socket between or inside requests ends that connection and nothing else:
+    no traceback reaches the server's stderr, and the connection's capacity comes back."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run:
+        with socket.create_connection(address, timeout=2) as client:
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends a reset
+            client.sendall(sent)
+            for _ in range(answers):
+                assert response(client, b"")[0] == 200
+        assert recovered_request(address)[0] == 200
+    assert not run.errors
+    assert capfd.readouterr().err == ""
+
+
 def test_keepalive_rechecks_viewer_role_and_closes_a_fully_framed_refusal(http_app):
     """A proxy's reused editor socket gives a viewer no write authority, and the refused body cannot become a request."""
     state = http_app.environment.C.state
@@ -390,6 +414,136 @@ def test_admitted_tcp_internal_error_keeps_role_specific_detail(http_app, monkey
         status, _, body = response(client, req("GET", path, headers={**identity, "Connection": "close"}))
         assert (status, body) == (500, {"error": "서버 내부 오류" + detail, "reason": "internal"})
         assert_transport_closed(client)
+    assert not run.errors
+
+
+@pytest.mark.parametrize(
+    ("chunked", "status", "reason"), [(False, 413, "body_too_large"), (True, 400, "transfer_encoding")]
+)
+def test_a_refusal_reaches_a_client_still_sending_its_body(http_app, chunked, status, reason):
+    """A client that sends its whole body before it reads - urllib, http.client, fetch in Node - gets the refusal of a
+    body the server does not read, not a broken connection."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    part = b" " * (1 << 16)
+    body = iter([part] * 256) if chunked else part * 256
+    with running_listener(listener) as run:
+        with closing(http.client.HTTPConnection(*listener.server_address[:2], timeout=CLIENT_SECONDS)) as client:
+            client.request("POST", "/api/pin", body, {**ALICE, "Content-Type": "application/json"})
+            with client.getresponse() as answer:
+                assert (answer.status, json.loads(answer.read())["reason"]) == (status, reason)
+        assert recovered_request(listener.server_address[:2])[0] == 200
+    assert not run.errors
+
+
+@pytest.mark.parametrize("silent", [False, True], ids=["keeps sending", "goes silent"])
+def test_a_refused_body_that_never_ends_is_given_up(http_app, monkeypatch, silent):
+    """After refusing a body it does not read, the server waits for the client no longer than the socket's time limit -
+    30 seconds, as the Handbook states it - whether bytes keep coming or none do, and then the connection's capacity
+    comes back."""
+    assert composition.Handler.timeout == 30
+
+    class ShortPatience(composition.Handler):
+        """The server's transport with a one-second limit."""
+
+        timeout = 1
+
+    monkeypatch.setattr(composition, "Handler", ShortPatience)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        head = req("POST", "/api/pin", headers={**ALICE, "Content-Length": "9" * 20})
+        assert response(client, head)[2]["reason"] == "body_too_large"
+        if not silent:
+            deadline = time.monotonic() + CLIENT_SECONDS
+            with pytest.raises(ConnectionError):
+                while time.monotonic() < deadline:
+                    client.sendall(b"x")
+                    time.sleep(0.05)
+        assert recovered_request(address)[0] == 200
+    assert not run.errors
+
+
+@pytest.mark.parametrize("body", [b"", b"{"], ids=["no body", "body read"])
+def test_a_refused_request_that_was_read_whole_frees_its_connection_at_once(http_app, body):
+    """Nothing of such a request is left to discard, so the server closes the connection with the refusal: a client that
+    keeps its end open takes no capacity."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        path = "/api/pin" if body else "/api/none"
+        refused = response(client, req("POST", path, body, {**ALICE, "Content-Type": "application/json"}))
+        assert refused[2]["reason"] == ("bad_json" if body else "not_found")
+        assert recovered_request(address)[0] == 200
+    assert not run.errors
+
+
+def patient_for(monkeypatch, seconds, rate):
+    """Make the server's transport wait `seconds` where it waits 30, and serve clients of `rate` bytes per second."""
+
+    class Patience(composition.Handler):
+        """The server's transport with the test's limits."""
+
+        timeout = seconds
+        slowest_rate = rate
+
+    monkeypatch.setattr(composition, "Handler", Patience)
+
+
+@pytest.mark.parametrize("part", ["request line", "headers", "body"])
+def test_a_request_that_trickles_in_is_given_up(http_app, monkeypatch, part):
+    """A client that sends a byte before each wait of the socket runs out does not keep its connection for as long as
+    it likes: a request line, a header block and a body each have a time limit as a whole. The connection closes
+    without an answer, and its capacity comes back."""
+    patient_for(monkeypatch, 1, 1 << 16)
+    whole = req("GET", "/api/version", b" " * 80, {**ALICE, "X-Filler": "x" * 80})
+    at = {"request line": 0, "headers": whole.index(b"X-Filler"), "body": len(whole) - 80}[part]
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        client.sendall(whole[:at])
+        rest = [whole[i : i + 1] for i in range(at, len(whole))]
+        while rest and not select.select([client], [], [], 0.2)[0]:
+            client.sendall(rest.pop(0))
+        assert rest, "The server read a request that took as long as its client liked"
+        assert_transport_closed(client)
+        assert recovered_request(address)[0] == 200
+    assert not run.errors
+
+
+def test_the_wait_for_the_next_request_does_not_count_against_it(http_app, monkeypatch):
+    """A kept connection may be idle for the socket's time limit; the request that then begins has a limit of its own,
+    although both together last longer than one."""
+    patient_for(monkeypatch, 5, 1 << 16)
+    asked = req("GET", "/api/version", headers=ALICE)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        assert response(client, asked)[0] == 200
+        time.sleep(2.8)
+        client.sendall(asked[:20])
+        time.sleep(2.8)
+        assert response(client, asked[20:])[0] == 200
+    assert not run.errors
+
+
+def test_a_slow_body_that_keeps_up_is_read_whole(http_app, monkeypatch):
+    """A body has the time the slowest rate served gives its size, beyond the socket's time limit."""
+    patient_for(monkeypatch, 2, 20)
+    whole = req("GET", "/api/version", b" " * 80, ALICE)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run, socket.create_connection(address, timeout=CLIENT_SECONDS) as client:
+        client.sendall(whole[:-80])
+        for i in range(0, 80, 8):
+            time.sleep(0.3)
+            client.sendall(whole[-80:][i : i + 8])
+        assert response(client, b"")[0] == 200
     assert not run.errors
 
 
@@ -550,6 +704,72 @@ def test_an_answer_being_sent_holds_no_computation_slot(http_app, monkeypatch, h
             assert response(client, b"")[0] == status
             finished(client)
         assert (free_slots(), free_answers()) == (4, ANSWERS)
+    assert not run.errors
+
+
+def test_an_answer_on_a_kept_connection_leaves_at_once(http_app):
+    """The body of an answer does not wait for the client's receipt of its headers, which a client with nothing to say
+    sends 40 ms late: every short answer after a connection's first would take that long. The fastest of them counts,
+    so that a busy machine cannot fail this."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    with running_listener(listener) as run, socket.create_connection(listener.server_address[:2], timeout=2) as client:
+        times = []
+        for _ in range(10):
+            asked = time.monotonic()
+            assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
+            times.append(time.monotonic() - asked)
+        assert min(times[1:]) < 0.03
+    assert not run.errors
+
+
+@pytest.mark.parametrize(
+    ("stalls", "rate"),
+    [(False, 1 << 16), (False, 1 << 40), (True, 1 << 16)],
+    ids=["keeps up", "reads too slowly", "stops reading"],
+)
+def test_the_send_time_limit_follows_the_size_of_the_answer(http_app, monkeypatch, stalls, rate):
+    """A reader that keeps up with the slowest rate served gets the whole answer however long that lasts - a long PDF
+    over a slow link takes minutes. One that takes nothing for the socket's time limit is cut off, and so is one that
+    keeps taking bytes below that rate: neither holds its answer slot for as long as it likes."""
+
+    class ShortPatience(composition.Handler):
+        """The server's transport with a one-second limit and a small send buffer, so the client paces the send."""
+
+        timeout = 1
+        slowest_rate = rate
+
+        def setup(self):
+            """Shrink the kernel's part before the first answer."""
+            super().setup()
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 16)
+
+    monkeypatch.setattr(composition, "Handler", ShortPatience)
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    assert at_rest() == (4, ANSWERS)
+    with running_listener(listener) as run, socket.socket() as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
+        client.settimeout(CLIENT_SECONDS)
+        client.connect(listener.server_address[:2])
+        started = time.monotonic()  # before the server can start its own count, however long this client is paused
+        client.sendall(req("GET", "/viewer.js", headers={**ALICE, "Connection": "close"}))
+        with http.client.HTTPResponse(client) as result:
+            result.begin()
+            size = int(result.getheader("Content-Length"))
+            if stalls:
+                assert at_rest() == (4, ANSWERS)
+                with pytest.raises((http.client.IncompleteRead, ConnectionResetError)):
+                    result.read()
+            else:
+                got = 0
+                with suppress(http.client.IncompleteRead, ConnectionResetError):
+                    while part := result.read(size // 30):
+                        got += len(part)
+                        time.sleep(0.1)
+                assert time.monotonic() - started > ShortPatience.timeout
+                assert (got == size) is (rate == 1 << 16)
+                assert at_rest() == (4, ANSWERS)
     assert not run.errors
 
 

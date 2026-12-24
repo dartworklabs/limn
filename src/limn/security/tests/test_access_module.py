@@ -134,7 +134,14 @@ class ModuleBoundary(unittest.TestCase):
             {n for n in self.imported(PEOPLE_PY) if n.startswith("limn")},
             {"limn.platform.files", "limn.runtime.paths", "limn.security.values"},
         )
-        self.assertNotIn("limn.platform.files", self.imported(ACCESS_PY))
+        # access.py only reads: of the file helpers it takes the one that tells a missing file from one that is away.
+        names = {
+            alias.name
+            for node in ast.walk(ast.parse(ACCESS_PY.read_text(encoding="utf-8")))
+            if isinstance(node, ast.ImportFrom) and node.module == "limn.platform.files"
+            for alias in node.names
+        }
+        self.assertEqual(names, {"is_away"})
         # member_state.py is the CLI's thin face: the lock and the atomic write live in limn.security.people_store alone.
         self.assertNotIn("limn.platform.files", self.imported(Path(member_state.__file__)))
         self.assertIn("limn.security.people_store", self.imported(Path(member_state.__file__)))
@@ -682,23 +689,23 @@ class Caches(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
-    def test_a_missing_file_is_empty_without_loading_and_a_change_reloads(self):
-        """Missing -> empty (load not called); written -> loaded once; rewritten -> loaded again."""
+    def test_each_version_of_a_file_is_loaded_once_and_its_absence_is_one(self):
+        """The loader says what a missing file means; the file written, rewritten and deleted is loaded once each."""
         cache, p, loads = access.FileCache(), self.dir / "tokens.json", []
 
         def load():
             """Read the file, counting reads."""
             loads.append(1)
-            return p.read_text(encoding="utf-8")
+            return p.read_text(encoding="utf-8") if p.exists() else "nothing"
 
-        self.assertEqual(cache.get(p, load, "empty"), "empty")
+        self.assertEqual((cache.get(p, load), cache.get(p, load)), ("nothing", "nothing"))
         p.write_text("one", encoding="utf-8")
-        self.assertEqual((cache.get(p, load, "empty"), cache.get(p, load, "empty")), ("one", "one"))
+        self.assertEqual((cache.get(p, load), cache.get(p, load)), ("one", "one"))
         p.write_text("second", encoding="utf-8")
-        self.assertEqual(cache.get(p, load, "empty"), "second")
-        self.assertEqual(len(loads), 2)
+        self.assertEqual(cache.get(p, load), "second")
         p.unlink()
-        self.assertEqual(cache.get(p, load, "empty"), "empty")  # a revoked-by-deletion file accepts nothing
+        self.assertEqual(cache.get(p, load), "nothing")  # a revoked-by-deletion file accepts nothing
+        self.assertEqual(len(loads), 4)
 
     def test_a_mode_change_alone_reloads(self):
         """chmod changes neither mtime nor size, yet decides whether the file can be read: a file made readable
@@ -711,11 +718,11 @@ class Caches(unittest.TestCase):
             loads.append(1)
             return len(loads)
 
-        self.assertEqual(cache.get(p, load, 0), 1)
+        self.assertEqual(cache.get(p, load), 1)
         p.chmod(0o000)
-        self.assertEqual(cache.get(p, load, 0), 2)
+        self.assertEqual(cache.get(p, load), 2)
         p.chmod(0o600)
-        self.assertEqual(cache.get(p, load, 0), 3)
+        self.assertEqual(cache.get(p, load), 3)
 
     def test_the_key_includes_the_path_so_two_state_folders_never_share(self):
         """The same cache over another state folder's file loads that file, and switching back loads A's again -
@@ -729,16 +736,16 @@ class Caches(unittest.TestCase):
             """A loader that reads p's current text."""
             return lambda: p.read_text(encoding="utf-8")
 
-        self.assertEqual(cache.get(a, read(a), ""), "A")
-        self.assertEqual(cache.get(b, read(b), ""), "B")
-        self.assertEqual(cache.get(a, read(a), ""), "A")
+        self.assertEqual(cache.get(a, read(a)), "A")
+        self.assertEqual(cache.get(b, read(b)), "B")
+        self.assertEqual(cache.get(a, read(a)), "A")
         b.unlink()
-        self.assertEqual(cache.get(b, read(b), "none"), "none")
-        self.assertEqual(cache.get(a, read(a), "none"), "A")
+        self.assertEqual(cache.get(b, lambda: "none"), "none")
+        self.assertEqual(cache.get(a, read(a)), "A")
 
     def test_a_file_that_cannot_be_statted_still_loads_and_fails_closed(self):
-        """A stat error other than a missing file ("unreadable") never serves the old value or the empty default: it
-        calls load, and the token loader then accepts no token (and the role lookup would see no one)."""
+        """A file that cannot be stat'ed never serves the old value: it calls load each time, whatever load gave,
+        since nothing tells one version of it from the next. The token loader then accepts no token."""
         state = self.dir / "state"
         state.mkdir()
         (state / "tokens.json").write_text(
@@ -746,7 +753,7 @@ class Caches(unittest.TestCase):
         )
         cache = access.FileCache()
         path = state / "tokens.json"
-        self.assertEqual(len(cache.get(path, lambda: access.load_tokens(state), [])), 1)
+        self.assertEqual(len(cache.get(path, lambda: access.load_tokens(state))), 1)
         loads = []
 
         def load():
@@ -759,8 +766,8 @@ class Caches(unittest.TestCase):
             mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")),
             mock.patch("sys.stderr", io.StringIO()) as err,
         ):
-            self.assertEqual(cache.get(path, load, [{"stale": True}]), [])
-        self.assertEqual(loads, [1])
+            self.assertEqual((cache.get(path, load), cache.get(path, load)), ([], []))
+        self.assertEqual(loads, [1, 1])
         self.assertIn("no agent token is accepted", err.getvalue())
 
     def test_an_unreadable_token_file_accepts_no_token(self):

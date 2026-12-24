@@ -9,7 +9,8 @@ StartupRefused instead of ending the process - server.serve() is the one place t
   trusted-proxy or an explicit --i-know-this-is-insecure; the deprecated headerless loopback agent only under tailscale
   on a loopback bind. access_log_lines() is the startup log about the result.
 - Documents: administration/serve_documents.py owns --doc and --main selection and builds document values.
-  This module still owns the state folder (state_dir, state_placement) and people.json permissions.
+  This module still owns the state folder (state_dir, state_placement), what a killed run left in it
+  (drop_unfinished_writes) and people.json permissions.
 - The port: a free one (free_port), whether --port can be listened on (probe_port), and the one line for one that
   cannot (listen_refusal).
 - The instance label and accent (default_label, clean_label, run_label, run_accent), and the startup summary.
@@ -30,12 +31,12 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from limn.platform.files import in_state_folder, state_in_tree
+from limn.platform.files import in_state_folder, state_in_tree, store_lock, unfinished_writes
 from limn.platform.git import run_git
 from limn.platform.text import truncate_quote
 from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
@@ -94,6 +95,11 @@ class StartupRefused(NamedTuple):
 
     message: str
     status: int = 1
+
+
+class PortTaken(StartupRefused):
+    """The refusal of a port another process listens on - the one a run that chose the port itself answers by taking
+    the next free one."""
 
 
 # ---------------------------------------------------------------- access (docs/adr/0002-access-control.md)
@@ -255,15 +261,15 @@ def port_in_use_message(bind: str, port: int) -> str:
 
 
 def listen_refusal(bind: str, port: int, e: OSError) -> StartupRefused:
-    """The one line for a port that cannot be listened on: taken (EADDRINUSE), or the OS's reason."""
+    """The one line for a port that cannot be listened on: taken (EADDRINUSE, a PortTaken), or the OS's reason."""
     if e.errno == errno.EADDRINUSE:
-        return StartupRefused(port_in_use_message(bind, port))
+        return PortTaken(port_in_use_message(bind, port))
     return StartupRefused("limn serve: cannot listen on %s port %d: %s" % (bind, port, e.strerror or e))
 
 
 def probe_port(bind: str, port: int) -> StartupRefused | None:
-    """Refuses (one line, exit 1) when --port is taken - before a build that can take minutes, and instead of the
-    Errno 98 traceback the server constructor would print (observed in the v0.2.0 QA)."""
+    """Refuses (one line, exit 1) when --port is taken or is no port number - before a build that can take minutes, and
+    instead of the traceback the server constructor would print (observed in the v0.2.0 QA)."""
     fam = socket.AF_INET6 if ":" in bind else socket.AF_INET
     s = socket.socket(fam, socket.SOCK_STREAM)
     try:
@@ -271,6 +277,8 @@ def probe_port(bind: str, port: int) -> StartupRefused | None:
         s.bind((bind, port))
     except OSError as e:
         return listen_refusal(bind, port, e)
+    except OverflowError:
+        return StartupRefused("limn serve: --port takes a number from 1 to 65535: %d" % port)
     finally:
         s.close()
     return None
@@ -284,12 +292,23 @@ def state_slug(src: Path) -> str:
     return "%s-%s" % (src.name, hashlib.sha1(str(src).encode()).hexdigest()[:8])
 
 
+def data_home(environment: Mapping[str, str]) -> Path:
+    """$XDG_DATA_HOME, or ~/.local/share when it is unset or empty, as instances.sh takes it. An empty one taken as a
+    path is the current folder, so the pins would be somewhere else at each start."""
+    return Path(environment.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+
+
 def state_dir(state_dir_arg: str | None, src: Path, data_home: Path) -> Path:
-    """The state folder: --state-dir (resolved), else <data_home>/limn/serve/<state_slug(src)>, where data_home is
-    $XDG_DATA_HOME or ~/.local/share. Only decides; the caller creates it."""
+    """The state folder: --state-dir (resolved), else <data_home>/limn/serve/<state_slug(src)>. Only decides; the
+    caller creates it."""
     return (
         Path(state_dir_arg).expanduser().resolve() if state_dir_arg else data_home / "limn" / "serve" / state_slug(src)
     )
+
+
+def state_refusal(state: Path, e: OSError) -> StartupRefused:
+    """The one line for a state folder that cannot be made or written: its path and the OS's reason."""
+    return StartupRefused("limn serve: cannot use the state folder %s: %s" % (state, e.strerror or e))
 
 
 @dataclass(frozen=True)
@@ -338,6 +357,45 @@ def state_placement(state: Path, src: Path, served: Sequence[Path]) -> StateInMa
                     "manuscript (the default) or a folder of its own." % (held, f)
                 )
     return StateInManuscript(held, base)
+
+
+def drop_unfinished_writes(state: Path, folders: Sequence[Path]) -> None:
+    """Remove what a killed run was still writing in folders (the state folder and its documents' folders): nothing
+    reads those files, they hold logins and pin notes - also of pins deleted for good since - and each kill adds more.
+
+    The caller holds the state folder (.serve.lock) and has started no thread, so the only other writers are
+    `limn member` and `limn token`. They write under the people and tokens locks: what was listed before both locks
+    are held and is still there after is nobody's. Nothing to remove takes no lock. Says on stderr how many it
+    removed; what cannot be listed, locked or removed is a warning there, never a refused start, and keeps nothing else
+    from being removed."""
+    left: list[Path] = []
+    failed: list[OSError] = []
+    for folder in dict.fromkeys(folders):
+        try:
+            left += unfinished_writes(folder)
+        except OSError as error:
+            failed.append(error)
+    removed = 0
+    if left:
+        try:
+            with store_lock(state, "people"), store_lock(state, "tokens"):
+                for path in left:
+                    try:
+                        if path.is_dir():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink()
+                        removed += 1
+                    except FileNotFoundError:
+                        pass  # the command that wrote it has put it in place
+                    except OSError as error:
+                        failed.append(error)
+        except OSError as error:
+            failed.append(error)
+    if removed:
+        print("state: removed %d unfinished write(s) of a killed run from %s" % (removed, state), file=sys.stderr)
+    for error in failed:
+        print("warning: could not remove what a killed run left in %s: %s" % (state, error), file=sys.stderr)
 
 
 def tighten_state_perms(people_file: Path) -> None:

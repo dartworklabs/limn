@@ -66,7 +66,7 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
             return True
         if D.withheld_pages is not None and build.last_build_failed(D):
             return False
-        return not build.page_list(build.cur_pages(D), dpi)
+        return not build.has_images_at(build.cur_pages(D), dpi)
     return not no_build or not has_pages(D, dpi)
 
 

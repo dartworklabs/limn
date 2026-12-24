@@ -32,6 +32,11 @@ from limn.pins.revision import valid_changes
 from limn.pins.suggestion import is_suggest_record
 from limn.platform.values import is_int, is_num
 
+# How many levels below a stored record its values may lie. Answers copy and encode a record recursively, and values
+# about 950 levels down end that in a RecursionError for every request that lists the pins. What Limn stores lies a
+# handful of levels down.
+MAX_NESTING = 100
+
 
 @dataclass(frozen=True)
 class Broken:
@@ -68,8 +73,11 @@ def fits_record(
     frac instead of file/lo/hi; a figure pin's `el`, when present, has its element shape
     (limn.pins.element.is_element_record), and a suggested edit's `suggest` its {base, text} shape
     (limn.pins.suggestion.is_suggest_record). All strings, including unknown nested keys and values, must encode
-    as UTF-8 so the accepted row can be served and rewritten. Never raises and never changes r."""
-    if not isinstance(r, dict) or not is_int(r.get("id")) or not _utf8_strings(r):
+    as UTF-8, and no value may lie more than MAX_NESTING levels down, so the accepted row can be served and rewritten.
+    Never raises and never changes r."""
+    if not _servable(r):
+        return False
+    if not isinstance(r, dict) or not is_int(r.get("id")):
         return False
     if r.get("doc") is not None and not (isinstance(r["doc"], str) and is_doc_key(r["doc"])):
         return False
@@ -138,25 +146,40 @@ def fits_record(
     return fr is None or (isinstance(fr, list) and len(fr) == 4 and all(is_num(x) for x in fr))
 
 
-def _utf8_strings(value: object) -> bool:
-    """Whether every string in a JSON-decoded value encodes as UTF-8, including unknown object keys.
+def _servable(value: object) -> bool:
+    """Whether a JSON-decoded value can go into an answer and back into the file: every string in it, unknown object
+    keys included, encodes as UTF-8 (a lone surrogate is refused rather than repaired), and no value or key in it lies
+    more than MAX_NESTING levels below it.
 
-    Walk lists and objects without recursion or modifying them; lone surrogates are refused rather than repaired.
-    """
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, str):
-            try:
-                item.encode("utf-8")
-            except UnicodeEncodeError:
-                return False
-        elif isinstance(item, dict):
-            pending.extend(item)
-            pending.extend(item.values())
-        elif isinstance(item, list):
-            pending.extend(item)
-    return True
+    Walks it level by level, without recursion - the depth is what it checks - and changes nothing."""
+    level = [value]
+    for _ in range(MAX_NESTING + 1):
+        inner: list[object] = []
+        for item in level:
+            if isinstance(item, str):
+                try:
+                    item.encode("utf-8")
+                except UnicodeEncodeError:
+                    return False
+            elif _is_object(item):
+                inner.extend(item)
+                inner.extend(item.values())
+            elif _is_list(item):
+                inner.extend(item)
+        if not inner:
+            return True
+        level = inner
+    return False
+
+
+def _is_object(v: object) -> TypeGuard[dict[str, object]]:
+    """A JSON object as json.loads gives it."""
+    return isinstance(v, dict)
+
+
+def _is_list(v: object) -> TypeGuard[list[object]]:
+    """A JSON array as json.loads gives it."""
+    return isinstance(v, list)
 
 
 def _is_str_list(v: object) -> TypeGuard[list[str]]:

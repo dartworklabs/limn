@@ -28,7 +28,7 @@ from limn.pins.store import dump_jsonl
 from limn.pins.trash.rules import AlreadyLive, NotInTrash
 from limn.platform.files import atomic_write
 
-from helpers import ApplicationFixture, Base, blank_png, minimal_pdf, ps, set_config, trash_records
+from helpers import ApplicationFixture, blank_png, minimal_pdf, ps, set_config, trash_records
 from helpers_access import ALICE, BOB, CAROL, CLEAR_BODY, DAVE, TS_HOST, AccessBase, actor, token_create
 from helpers_authority import post_authority
 
@@ -87,8 +87,10 @@ class TrashApi(AccessBase):
         self.assertNotIn("expires_ts", trash_records()[0])  # computed, never stored
 
     def test_iso_timestamps_with_an_offset_expire_too(self):
+        """An ISO dropped_at with an offset is a readable age, so the entry expires like any other."""
         self.put_dropped(71, None, dropped_at="2026-01-01T10:00:00+09:00")
-        self.assertEqual(ps.APP.pin_trash.purge_trash(), 1)
+        ps.APP.assembly.pins.startup.maintain()
+        self.assertEqual(self.dropped_file(), [])
 
     def test_unreadable_trash_lines_are_kept_in_a_backup(self):
         """A later drop saves unreadable original Trash bytes before replacing the file."""
@@ -100,15 +102,15 @@ class TrashApi(AccessBase):
         self.assertIn("{not json", baks[0].read_text(encoding="utf-8"))
 
     def test_a_failing_purge_never_stops_the_server(self):
-        """A failed retention write warns without advancing the clock, so the next read retries it."""
-        from unittest import mock
-
+        """A retention pass that cannot write warns and leaves the Trash as it is; the next pass purges the entry."""
         self.put_dropped(72, 40)
-        ps.APP.RT.trash_checked[0] = 0
-        with mock.patch.object(limn_store, "atomic_write", side_effect=OSError("read-only")):  # the Trash writer's
-            self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 0)
-        self.assertEqual(ps.APP.RT.trash_checked[0], 0)
-        self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 1)
+        output = io.StringIO()
+        with redirect_stderr(output), mock.patch.object(limn_store, "replace_files", side_effect=OSError("read-only")):
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertIn("warning: pin maintenance failed: read-only", output.getvalue())
+        self.assertNotIn("trash: purged", output.getvalue())
+        self.assertEqual([r["id"] for r in self.dropped_file()], [72])
+        ps.APP.assembly.pins.startup.maintain()
         self.assertEqual(self.dropped_file(), [])
 
     def test_someone_elses_delete_notifies_the_author(self):
@@ -148,11 +150,10 @@ class TrashApi(AccessBase):
         ids = sorted(r["id"] for r in ps.APP.pin_listing.dropped_payload())
         self.assertEqual(ids, [51, 52])  # a read never shows an expired pin...
         self.assertEqual(sorted(r["id"] for r in self.dropped_file()), [50, 51, 52])  # ...and never writes
-        self.assertEqual(ps.APP.pin_trash.purge_trash(), 1)
+        ps.APP.assembly.pins.startup.maintain()
         self.assertEqual(sorted(r["id"] for r in self.dropped_file()), [51, 52])
-        self.assertEqual(
-            ps.APP.pin_trash.purge_trash(now=time.time() + 2 * 86400), 1
-        )  # two days later #51 is 31 days old
+        with mock.patch.object(ps.time, "time", return_value=time.time() + 2 * 86400):  # #51 is 31 days old then
+            ps.APP.assembly.pins.startup.maintain()
         self.assertEqual([r["id"] for r in self.dropped_file()], [52])
 
     def test_a_drop_purges_expired_pins(self):
@@ -311,7 +312,7 @@ class TrashRecovery(AccessBase):
 
         output = io.StringIO()
         with redirect_stderr(output):
-            self.assertEqual(ps.APP.pin_trash.purge_trash(), 0)
+            ps.APP.assembly.pins.startup.maintain()
         self.assertNotIn("trash: purged", output.getvalue())
         self.assertIn("trash: reconciled 1 live shadow(s)", output.getvalue())
         self.assertEqual(self.dropped_file(), [])
@@ -321,16 +322,20 @@ class TrashRecovery(AccessBase):
         self.assertIsNotNone(self.pin(pid))
 
     def test_cleanup_counts_expiry_separately_from_live_shadows(self):
-        """Retention count and log exclude even an expired copy of a still-live pin."""
+        """A pass logs how many entries it deleted for their age and, apart, how many copies of live pins - an expired
+        copy of a still-live pin among them - and logs nothing when the Trash had nothing to give up."""
         pid = self.pin_id(ALICE)
         self.put_dropped(pid, 31)
         self.put_dropped(900, 31)
         output = io.StringIO()
         with redirect_stderr(output):
-            self.assertEqual(ps.APP.pin_trash.purge_trash(), 1)
-        self.assertIn("trash: purged 1 pin(s)", output.getvalue())
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertIn("trash: purged 1 pin(s) deleted more than 30 days ago", output.getvalue())
         self.assertIn("trash: reconciled 1 live shadow(s)", output.getvalue())
         self.assertEqual(self.dropped_file(), [])
+        with redirect_stderr(io.StringIO()) as quiet:
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertNotIn("trash:", quiet.getvalue())
 
     def test_startup_ignores_trash_read_error(self):
         """A cleanup read error warns and does not prevent startup from rendering live pins."""
@@ -344,15 +349,14 @@ class TrashRecovery(AccessBase):
             self.assertIn("warning: pin maintenance failed:", output.getvalue())
             self.assertRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
 
-    def test_failed_cleanup_retries_without_waiting_an_hour(self):
-        """A failed Trash read leaves the last successful check time so the next read can retry."""
+    def test_failed_cleanup_retries_at_the_next_pass(self):
+        """A failed Trash read changes nothing, and the next pass removes the copy of the live pin."""
         pid = self.pin_id(ALICE)
         self.put_dropped(pid, 31)
-        ps.APP.RT.trash_checked[0] = 0
         with mock.patch.object(limn_store.PinStore, "read_dropped", side_effect=OSError("unreadable")):
-            self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 0)
-        self.assertEqual(ps.APP.RT.trash_checked[0], 0)
-        self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 0)
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertEqual([r["id"] for r in self.dropped_file()], [pid])
+        ps.APP.assembly.pins.startup.maintain()
         self.assertEqual(self.dropped_file(), [])
 
     def test_drop_and_restore_render_before_the_first_file_replacement(self):
@@ -493,7 +497,7 @@ class TrashRecovery(AccessBase):
 
 
 class LazyTrashExpiry(AccessBase):
-    """A long-running server drops expired Trash entries during normal reads, at most once an hour, never on a light poll."""
+    """A long-running server drops expired Trash entries in its upkeep passes; no read removes one."""
 
     def setUp(self):
         super().setUp()
@@ -513,8 +517,8 @@ class LazyTrashExpiry(AccessBase):
     def ids(self):
         return sorted(r["id"] for r in trash_records())
 
-    def test_hourly_purge_on_reads_with_a_fake_clock(self):
-        """Normal reads prune once per hour while light polls leave the Trash file alone."""
+    def test_only_an_upkeep_pass_purges_with_a_fake_clock(self):
+        """Neither a light poll nor a list read removes an expired entry; every pass does, however recent the last."""
         from unittest import mock
 
         t0 = time.time()
@@ -527,7 +531,7 @@ class LazyTrashExpiry(AccessBase):
             ps.APP.assembly.pins.startup.maintain()
             self.assertEqual(self.ids(), [])
             self.put_dropped(81, t0 - 31 * 86400)
-            self.call("GET", "/api/pins?all=1")  # within the hour: no second check
+            self.call("GET", "/api/pins?all=1")
             self.assertEqual(self.ids(), [81])
         with mock.patch.object(ps.time, "time", return_value=t0 + 3601):
             self.call("GET", "/pins.md")
@@ -548,14 +552,6 @@ class LazyTrashExpiry(AccessBase):
             self.assertEqual(self.ids(), [82])
             ps.APP.assembly.pins.startup.maintain()
             self.assertEqual(self.ids(), [])
-
-
-class TrashClockStart(Base):
-    """Startup Trash cleanup starts the hourly retention clock."""
-
-    def test_startup_purge_starts_the_hourly_clock(self):
-        ps.APP.pin_trash.purge_trash()
-        self.assertGreater(ps.APP.RT.trash_checked[0], time.time() - 5)
 
 
 # ---------------------------------------------------------------- POST /api/clear: owner only, a confirmation phrase, a backup (v0.2.1 QA B)

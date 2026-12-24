@@ -80,6 +80,15 @@ def split_target(
     return state, pos, ns
 
 
+def missing_note(state: Path) -> str:
+    """What the answer that something is not in the state folder adds when the folder itself is not there, "" when it
+    is: `limn token create` and `limn member add` make the folder, so its absence is no error, but the reader may have
+    a drive to mount."""
+    if state.is_dir():
+        return ""
+    return " - that folder is not there: the instance was never started, or the drive it is on is not mounted"
+
+
 def cli_audit(state: Path) -> Callable[[str, Mapping[str, Any]], bool]:
     """The audit sink of `limn token` / `limn member` on state (AuditSink): each change becomes one
     audit.jsonl line (limn.security.audit) as the OS account running the command (os_actor), via "cli", stamped with the clock
