@@ -2080,6 +2080,7 @@ function makeNotice(fields) {
     place: fields.place || NOTICE_PLACE.LINE,
     host: fields.host || '',
     pin: fields.pin == null ? null : fields.pin,
+    kept: fields.kept == null ? null : fields.kept,
     sec: fields.sec || '',
     prev: fields.prev == null ? null : fields.prev,
     rec: fields.rec || null,
@@ -3359,6 +3360,8 @@ function drawChips(focus) {
       return;
     }
     const anchor =
+      // a pin kept while cut off has no number yet: its own dotted mark (offline/view.ts)
+      (notice.kept !== null && findMaybe(document, '.qmark[data-qid="' + notice.kept + '"]', HTMLElement)) ||
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
       findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement) ||
@@ -3511,6 +3514,13 @@ function settleChip(notice) {
   notice.pending = false;
   drawChips();
 }
+/** The offline queue now holds the records `held`: the undo of keeping any other ends, on its mark or on the status
+ * line. That record was sent or was dropped in the list, where its own undo stands. A pressed one waits for its answer. */
+function endKeptOffers(held) {
+  NOTICES.forEach((notice) => {
+    if (notice.kept !== null && !held.has(notice.kept) && !notice.busy) endNotice(notice, true);
+  });
+}
 // Moves an undo whose place left the screen to the status line, with the same action, what it holds (gone) and life; a
 // TIMER one gets a window of its own there. A pressed one (busy: its request is out) does not move - it is offered
 // nowhere else, and goes when the request is answered (noticeAct); the place it left was its own doing (a save's chip
@@ -3530,6 +3540,7 @@ function offerToLine(notice) {
     literal: true,
     undo: true,
     quiet: true,
+    kept: notice.kept,
   }); // said when it came: not again as it moves
   DEFERRED.forEach((send) => {
     if (send.note === notice) send.note = moved;
@@ -44105,7 +44116,7 @@ function restoreDraft() {
 // panel. A queued pin is not on the server yet, so it is drawn apart from a saved pin's mark: a dotted frame with no
 // number (it has none yet), its badge a clock - or, held back because its place could not be found again, a warning
 // triangle in the warning colour. The panel's section lists every record with its place, words, note and state, and two
-// actions: [버리기] (its undo on the status line, since the row is gone) and [다시 찍기] (the record leaves the queue
+// actions: [버리기] (its undo in the row's place) and [다시 찍기] (the record leaves the queue
 // and its note waits in the composer for the next drag, the draft's own behaviour, composer/flow-draft.ts). Nothing
 // here writes to the server.
 /** A record just dropped ([버리기]) or taken back ([다시 찍기], redo: its note text is in the composer), standing as
@@ -44205,6 +44216,7 @@ function offUiClip(text, limit) {
  * @param all every queued record, oldest first (offline/flow.ts offAll) */
 function offlineUiSync(all) {
   OFFUI.all = Array.isArray(all) ? all : [];
+  endKeptOffers(new Set(OFFUI.all.map((rec) => rec.id)));
   offUiDraw();
 }
 // The view of the queue for the document and build on screen.
@@ -44214,8 +44226,10 @@ function offUiView() {
 }
 // Draws the marks and the panel's section for the document and build on screen.
 function offUiDraw() {
-  const rows = offUiView();
+  const rows = offUiView(),
+    focused = noticeFocus();
   offUiMarks(rows);
+  drawChips(focused); // the undo of a pin just kept stood on a mark that was drawn anew
   offUiList(rows);
 }
 
@@ -45858,9 +45872,11 @@ async function offlineQueueSave(
     return false;
   }
   await offlineSync();
-  lineNote(
-    translateTemplate('쌓아 둠 · 오프라인 핀 {n}개 — 연결되면 반영합니다', { n: OFF.n }),
-    NOTICE_KIND.OK,
+  // On the mark just drawn, as a saved pin's undo; a pin with no mark on a page has it by its lines, or on the status
+  // line, which already says that kept pins go out later.
+  undoNote(
+    NOTICE_PLACE.CHIP,
+    translate('핀을 쌓아 두었습니다'),
     {
       label: '되돌리기',
       tip: TIP_TEXT.undo,
@@ -45882,11 +45898,18 @@ async function offlineQueueSave(
         return found === 'taken';
       },
     },
-    { literal: true, undo: true, life: NOTICE_LIFE.TIMER },
+    { kept: id, label: translate('쌓아 둠'), anchor: rec.lines ? underPickedLines() : undefined },
   );
   // A selection picked while cut off is kept even once the connection is back (it still has no lines).
   offlineSendAdded();
   return true;
+}
+/** The place right under the lines picked in the Markdown or text document on screen, for a message about them; none
+ * when no line is picked there. */
+function underPickedLines() {
+  const lines = $$('#md .md-sel').map((line) => line.getBoundingClientRect());
+  const last = lines[lines.length - 1];
+  return last && new DOMRect(last.left, last.bottom + 4, last.width, 0);
 }
 /** Send a record just put into the queue. While connected there is nothing to wait for: it goes out now, rather than
  * sitting there until the next reconnect or reload - or after the send that is running, which read the queue before the

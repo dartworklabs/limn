@@ -1554,6 +1554,24 @@ class SourceChangedSincePick(MarkdownBase):
             [["끊긴 동안", "\n".join(self.paragraph)]],
         )
 
+    def test_a_line_pin_kept_while_cut_off_offers_its_undo_by_its_lines(self):
+        """A kept line pin has no mark on the document yet. Its [되돌리기] stands right under the lines it was made on,
+        inside the document's area, not only in the status line's list; a press takes the pin back out of the queue."""
+        page = self.open_md()
+        self.pick_line(page, 4)
+        lines = page.locator("#md .md-sel").last.bounding_box()
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()", timeout=10000)
+        page.fill("#note", "끊긴 동안")
+        page.click("#btn-save")
+        undo = page.locator("#sel-mode>.nt-chip [data-act=notice-act]")
+        undo.wait_for(state="visible", timeout=12000)
+        top = undo.bounding_box()["y"]
+        self.assertTrue(0 <= top - (lines["y"] + lines["height"]) <= 40, (top, lines))
+        undo.click()
+        page.wait_for_function("OFF.n===0", timeout=8000)
+        self.assertEqual(page.evaluate("[...NOTICES.values()].filter(notice=>notice.undo).length"), 0)
+
 
 class Limits(MarkdownBase):
     """Each limit fixture gives a drawn document or the plain source-line view, in time, under the element limit, with every

@@ -4,13 +4,13 @@
 // panel. A queued pin is not on the server yet, so it is drawn apart from a saved pin's mark: a dotted frame with no
 // number (it has none yet), its badge a clock - or, held back because its place could not be found again, a warning
 // triangle in the warning colour. The panel's section lists every record with its place, words, note and state, and two
-// actions: [버리기] (its undo on the status line, since the row is gone) and [다시 찍기] (the record leaves the queue
+// actions: [버리기] (its undo in the row's place) and [다시 찍기] (the record leaves the queue
 // and its note waits in the composer for the next drag, the draft's own behaviour, composer/flow-draft.ts). Nothing
 // here writes to the server.
 import { DEFAULT_DOC, DOC, META, scrollMotion } from '../app/state.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
-import { noticeIcon } from '../platform/notices.ts';
+import { drawChips, endKeptOffers, noticeFocus, noticeIcon } from '../platform/notices.ts';
 import { setSide } from '../layout/flow.ts';
 import type { QueuedPin } from './flow.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
@@ -129,6 +129,7 @@ function offUiClip(text: unknown, limit: number): string {
  * @param all every queued record, oldest first (offline/flow.ts offAll) */
 function offlineUiSync(all: QueuedPin[]) {
   OFFUI.all = Array.isArray(all) ? all : [];
+  endKeptOffers(new Set(OFFUI.all.map((rec) => rec.id)));
   offUiDraw();
 }
 // The view of the queue for the document and build on screen.
@@ -138,8 +139,10 @@ function offUiView() {
 }
 // Draws the marks and the panel's section for the document and build on screen.
 function offUiDraw() {
-  const rows = offUiView();
+  const rows = offUiView(),
+    focused = noticeFocus();
   offUiMarks(rows);
+  drawChips(focused); // the undo of a pin just kept stood on a mark that was drawn anew
   offUiList(rows);
 }
 

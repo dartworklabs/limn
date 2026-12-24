@@ -166,6 +166,7 @@ interface Notice {
   place: string;
   host: string;
   pin: number | null;
+  kept: number | null; // the offline queue's record an undo takes back (offline/flow.ts), which has no pin number yet
   sec: string;
   prev: number | null;
   rec: Pin | null;

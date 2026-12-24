@@ -200,6 +200,7 @@ function makeNotice(fields: Partial<Notice> & { msg: string }): Notice {
     place: fields.place || NOTICE_PLACE.LINE,
     host: fields.host || '',
     pin: fields.pin == null ? null : fields.pin,
+    kept: fields.kept == null ? null : fields.kept,
     sec: fields.sec || '',
     prev: fields.prev == null ? null : fields.prev,
     rec: fields.rec || null,
@@ -1505,6 +1506,8 @@ function drawChips(focus?: HTMLElement | null) {
       return;
     }
     const anchor =
+      // a pin kept while cut off has no number yet: its own dotted mark (offline/view.ts)
+      (notice.kept !== null && findMaybe(document, '.qmark[data-qid="' + notice.kept + '"]', HTMLElement)) ||
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
       findMaybe(document, '#doc .pv[data-pin="' + notice.pin + '"]', HTMLElement) ||
@@ -1657,6 +1660,13 @@ function settleChip(notice: Notice | null) {
   notice.pending = false;
   drawChips();
 }
+/** The offline queue now holds the records `held`: the undo of keeping any other ends, on its mark or on the status
+ * line. That record was sent or was dropped in the list, where its own undo stands. A pressed one waits for its answer. */
+function endKeptOffers(held: ReadonlySet<number>) {
+  NOTICES.forEach((notice) => {
+    if (notice.kept !== null && !held.has(notice.kept) && !notice.busy) endNotice(notice, true);
+  });
+}
 // Moves an undo whose place left the screen to the status line, with the same action, what it holds (gone) and life; a
 // TIMER one gets a window of its own there. A pressed one (busy: its request is out) does not move - it is offered
 // nowhere else, and goes when the request is answered (noticeAct); the place it left was its own doing (a save's chip
@@ -1676,6 +1686,7 @@ function offerToLine(notice: Notice) {
     literal: true,
     undo: true,
     quiet: true,
+    kept: notice.kept,
   }); // said when it came: not again as it moves
   DEFERRED.forEach((send) => {
     if (send.note === notice) send.note = moved;
@@ -1783,6 +1794,7 @@ export {
   drawnBefore,
   dropStaleReview,
   endFailedSaves,
+  endKeptOffers,
   endNotice,
   endTopic,
   changesDeferred,

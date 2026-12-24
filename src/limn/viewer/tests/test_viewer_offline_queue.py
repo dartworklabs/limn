@@ -65,6 +65,7 @@ function errText(d){return d&&d.error?String(d.error):'';}
 function translate(s){return s;}
 function translateTemplate(s,p){return s.replace(/\{(\w+)\}/g,function(_,k){return String(p[k]);});}
 function lineNote(msg,kind){NOTES.push({msg:msg,kind:kind}); return {n:NOTES.length};}
+function undoNote(place,msg,act){NOTES.push({msg:msg,kind:'ok',act:!!act}); return {n:NOTES.length};}   // the undo of a kept pin (read in the real viewer, test_viewer_offline_ui)
 var WRITTEN=[];
 function loadPins(){LOADS++; OPEN_ALL=OPEN_ALL.concat(WRITTEN.splice(0,WRITTEN.length)); return Promise.resolve(true);}
 // The stubbed server: ANSWERS maps a call to its answer or to the error it throws.
