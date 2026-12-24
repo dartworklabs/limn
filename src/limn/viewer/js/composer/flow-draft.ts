@@ -4,7 +4,8 @@
 // document), so leaving the page - a reload, the back gesture past the sheet - never loses it, and this tab's next boot
 // restores it (restoreDraft). Saving clears it; a discard clears it once its undo window is over (DRAFT.holds has that
 // document's undo). Only this tab sees it. The tab owns the debounce timer and the active document's draft key; a
-// discard's undo holds its own document's key.
+// discard's undo holds its own document's key. A draft the storage refuses (it is full, or the browser blocks it) is
+// kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does.
 import { DOC, KIND_NEW, META, COMPOSE } from '../app/state.ts';
 import { NOTICES } from '../platform/notices.ts';
 import { ASSIGN_NEW } from './state-assignee.ts';
@@ -30,13 +31,38 @@ const DRAFT: DraftState = {
   key: null,
   origin: null,
 };
+// The drafts sessionStorage refused, by key: newer than what it may still hold under that key.
+const UNSTORED = new Map<string, string>();
+// The draft kept under key as it was written, or null.
+function readDraft(key: string): string | null {
+  const unstored = UNSTORED.get(key);
+  if (unstored !== undefined) return unstored;
+  try {
+    return sessionStorage.getItem(key);
+  } catch (error) {
+    return null;
+  }
+}
+// Keeps value under key. An earlier version the storage took stays there when it refuses this one: a reload then
+// brings back that much.
+function writeDraft(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value);
+    UNSTORED.delete(key);
+  } catch (error) {
+    UNSTORED.set(key, value);
+  }
+}
+// Drops the draft kept under key.
+function removeDraft(key: string) {
+  UNSTORED.delete(key);
+  try {
+    sessionStorage.removeItem(key);
+  } catch (error) {}
+}
 // Keep a discarded draft until its undo (note, on the status line) leaves, unless a newer draft replaced it first.
 function holdDraftUntil(note: Notice) {
-  let value: string | null = null;
-  try {
-    if (DRAFT.key) value = sessionStorage.getItem(DRAFT.key);
-  } catch (error) {}
-  const held = { note, key: DRAFT.key, value };
+  const held = { note, key: DRAFT.key, value: DRAFT.key ? readDraft(DRAFT.key) : null };
   if (held.key) DRAFT.holds.set(held.key, held);
   note.gone = () => {
     if (!held.key || DRAFT.holds.get(held.key) !== held) return;
@@ -45,13 +71,9 @@ function holdDraftUntil(note: Notice) {
       syncDraft();
       return;
     } // a restored or newer active draft wins, even with identical bytes
-    if (held.key && held.value) {
-      try {
-        if (sessionStorage.getItem(held.key) === held.value) {
-          sessionStorage.removeItem(held.key);
-          if (DRAFT.key === held.key) DRAFT.key = null;
-        }
-      } catch (error) {}
+    if (held.value && readDraft(held.key) === held.value) {
+      removeDraft(held.key);
+      if (DRAFT.key === held.key) DRAFT.key = null;
     }
   };
 }
@@ -91,29 +113,22 @@ function syncDraft() {
   DRAFT.timer = 0;
   if (!DRAFT.ready || !META) return;
   const record = draftRecord();
-  try {
-    if (record) {
-      const key = draftKey(META.label, record.doc);
-      DRAFT.holds.delete(key); // a newer draft replaces a discarded one
-      sessionStorage.setItem(key, JSON.stringify(record));
-      DRAFT.key = key;
-      return;
-    }
-    const held = DRAFT.holds.get(DRAFT.key);
-    if (held && NOTICES.has(held.note.n)) return;
-    if (DRAFT.key) sessionStorage.removeItem(DRAFT.key);
-    DRAFT.key = null;
-  } catch (error) {}
+  if (record) {
+    const key = draftKey(META.label, record.doc);
+    DRAFT.holds.delete(key); // a newer draft replaces a discarded one
+    writeDraft(key, JSON.stringify(record));
+    DRAFT.key = key;
+    return;
+  }
+  const held = DRAFT.holds.get(DRAFT.key);
+  if (held && NOTICES.has(held.note.n)) return;
+  if (DRAFT.key) removeDraft(DRAFT.key);
+  DRAFT.key = null;
 }
 // Bind an in-flight pin save to the exact stored draft it sent; later documents and selections own their own records.
 function savedDraftSnapshot() {
   syncDraft();
-  if (!DRAFT.key) return null;
-  try {
-    return { doc: DOC, key: DRAFT.key, value: sessionStorage.getItem(DRAFT.key) };
-  } catch (error) {
-    return null;
-  }
+  return DRAFT.key ? { doc: DOC, key: DRAFT.key, value: readDraft(DRAFT.key) } : null;
 }
 // A returned visit may clear the original draft only while its restored selection and every unsaved field still match
 // the submitted record.
@@ -131,27 +146,19 @@ function restoredDraftOwns(snapshot: ReturnType<typeof savedDraftSnapshot>) {
   )
     return false;
   const record = draftRecord();
-  if (!record || JSON.stringify(record) !== snapshot.value) return false;
-  try {
-    return sessionStorage.getItem(snapshot.key) === snapshot.value;
-  } catch (error) {
-    return false;
-  }
+  return !!record && JSON.stringify(record) === snapshot.value && readDraft(snapshot.key) === snapshot.value;
 }
 // A successful save may discard its parked draft only while that record is unchanged and its document is away.
 function clearSavedDraft(snapshot: ReturnType<typeof savedDraftSnapshot>) {
   if (!snapshot || !snapshot.value || DOC === snapshot.doc) return;
-  try {
-    if (sessionStorage.getItem(snapshot.key) === snapshot.value) sessionStorage.removeItem(snapshot.key);
-  } catch (error) {}
+  if (readDraft(snapshot.key) === snapshot.value) removeDraft(snapshot.key);
 }
 // Open the current document's stored record and track subsequent edits under its key.
 function openStoredDraft() {
-  let stored: unknown = null,
-    raw: string | null = null;
-  const key = META ? draftKey(META.label, DOC) : null;
+  let stored: unknown = null;
+  const key = META ? draftKey(META.label, DOC) : null,
+    raw = key ? readDraft(key) : null;
   try {
-    raw = key ? sessionStorage.getItem(key) : null;
     stored = JSON.parse(raw || 'null');
   } catch (error) {
     stored = null;

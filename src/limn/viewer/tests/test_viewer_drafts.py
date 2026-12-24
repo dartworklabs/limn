@@ -1,0 +1,94 @@
+"""A composer draft across documents and in a browser whose storage refuses it.
+
+Handbook §패널 정리 (쓰던 초안은 탭에 남는다). The draft of one document over a reload of the page is in
+``test_viewer_input.DraftPersistence``; here a person writes in one document, goes to another and comes back.
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_drafts.py
+"""
+
+from limn.administration import serve_documents as startup_documents
+
+from helpers import blank_png, ps
+from helpers_access import ALICE
+from helpers_browser import BrowserBase, settle
+
+DESK = {"viewport": {"width": 1440, "height": 900}}
+NO_SELECTION = "COMPOSE.current===null&&!COMPOSE.picking&&document.querySelector('#composer').hidden"
+# The note, whether the composer is open, and the titles of the messages standing.
+SCREEN = "() => [$('#note').value, !$('#composer').hidden, LINE.map(n => n.title)]"
+
+
+class TwoDocuments(BrowserBase):
+    """The manuscript and a reply letter in one instance, each with a build on screen (holds no test)."""
+
+    WHO = ALICE
+
+    def setUp(self):
+        """BrowserBase's instance with a second LaTeX document beside the manuscript."""
+        super().setUp()
+        src = ps.APP.C.src
+        (src / "reply.tex").write_text(self.main.read_text(encoding="utf-8"), encoding="utf-8")
+        ps.APP.set_docs(startup_documents.make_docs(["ms=본문:main.tex", "rr=답변서:reply.tex"], src, ps.APP.C.paths))
+        self.addCleanup(ps.APP.set_docs, None)
+        for doc in ps.APP.docs:
+            pages = doc.dir / "pages-20260925100000"
+            pages.mkdir(parents=True, exist_ok=True)
+            for number in (1, 2):
+                (pages / ("page-%d.png" % number)).write_bytes(blank_png(1275, 1650))
+            (doc.dir / "pages.cur").write_text(pages.name)
+            (doc.dir / "built_at.txt").write_text("2026-09-25 10:00:00")
+            (doc.dir / "head.txt").write_text("abc1234")
+
+    def write(self, page, note):
+        """Pick lines on page 1 and type note into the composer."""
+        self.open_composer(page)
+        page.evaluate(
+            "note => {$('#note').value = note; $('#note').dispatchEvent(new Event('input',{bubbles:true}));}", note
+        )
+
+    def go(self, page, doc):
+        """Switch to doc as the keyboard and an address do, without a press on the page, and wait for it."""
+        self.assertTrue(page.evaluate("doc => switchDoc(doc)", doc))
+        settle(page)
+
+
+class DraftsOfTwoDocuments(TwoDocuments):
+    """What a person wrote in one document is there when they come back to it."""
+
+    def test_a_note_comes_back_in_a_browser_whose_storage_refuses_it(self):
+        """With the tab's storage full or blocked the note is kept while the page is open: another document and back, and
+        it is there with its selection; once saved it does not come back."""
+        for refusal in ("setItem", "getItem,setItem,removeItem"):
+            with self.subTest(refuses=refusal):
+                page = self.open(0, **DESK)
+                page.evaluate(
+                    "names => names.split(',').forEach(name => {Storage.prototype[name] = "
+                    "() => {throw new DOMException('no room', 'QuotaExceededError');};})",
+                    refusal,
+                )
+                before = len(ps.APP.snapshot_pins())
+                self.write(page, "저장소가 막혀도 남는 메모")
+                self.go(page, "rr")
+                self.assertEqual(page.evaluate(SCREEN), ["", False, []])
+                self.go(page, "ms")
+                self.assertEqual(page.evaluate(SCREEN)[:2], ["저장소가 막혀도 남는 메모", True])
+                page.evaluate("savePin()")
+                page.wait_for_function("!COMPOSE.saving&&" + NO_SELECTION, timeout=8000)
+                self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                self.go(page, "rr")
+                self.go(page, "ms")
+                self.assertEqual(page.evaluate(SCREEN)[:2], ["", False])
+                page.context.close()
+
+    def test_a_newer_note_the_storage_refuses_is_the_one_that_comes_back(self):
+        """The storage takes the first words and is full for the rest: what comes back is the whole note."""
+        page = self.open(0, **DESK)
+        self.write(page, "처음")
+        page.evaluate("syncDraft()")
+        page.evaluate(
+            "() => {Storage.prototype.setItem = () => {throw new DOMException('no room', 'QuotaExceededError');};}"
+        )
+        page.evaluate("() => {$('#note').value = '처음부터 끝까지'; $('#note').dispatchEvent(new Event('input'));}")
+        self.go(page, "rr")
+        self.go(page, "ms")
+        self.assertEqual(page.evaluate(SCREEN)[:2], ["처음부터 끝까지", True])
