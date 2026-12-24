@@ -25692,6 +25692,7 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
 let HISTORY_READ = 0; // the last read of the commit list: an earlier one's answer is dropped
+let SOURCE_READ = ''; // the source diff on its way (visit and comparison): its tab pressed again waits for that one
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
@@ -26555,7 +26556,10 @@ function scrollOverlayTo(page) {
   });
 }
 async function loadRevisionSource(id, seq, docKey) {
-  const out = $('#revision-diff');
+  const asked = seq + ' ' + revisionKey(),
+    out = $('#revision-diff');
+  if (SOURCE_READ === asked) return;
+  SOURCE_READ = asked;
   out.textContent = '소스 변경 내용을 읽는 중입니다.';
   $('#revision-file-row').hidden = true;
   const pinTarget = revisionPinFor(id),
@@ -26634,6 +26638,8 @@ async function loadRevisionSource(id, seq, docKey) {
         } else drawRange();
       }
     }
+  } finally {
+    if (SOURCE_READ === asked) SOURCE_READ = '';
   }
 }
 // A range's summary on the status line (its source diff): the two ends, the commits and files in it, the merge base

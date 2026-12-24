@@ -17,7 +17,7 @@ from limn.revisions import core as revisions, execution as revision_execution
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import add_pin, extract_js_fn, jreq, ps, run_node
-from helpers_browser import BrowserBase, clock_still, nothing_follows, until
+from helpers_browser import BrowserBase, clock_still, nothing_follows, settle, until
 
 PHONE = {"viewport": {"width": 411, "height": 908}, "is_mobile": True, "has_touch": True}
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -717,6 +717,26 @@ class PinFiles(LongManuscript):
         for choice, lines, says in (("전체 파일", opened, claim), ("intro.tex", [], ""), ("main.tex", opened, claim)):
             menu.select_option(label=choice)
             self.assertEqual((marked.all_inner_texts(), guide.inner_text()), (lines, says), choice)
+
+    def test_a_file_chosen_stays_when_the_diffs_tab_was_pressed_twice_while_it_was_read(self):
+        """[소스 diff], away and back over a slow connection asks for the diff once: no later answer undoes the choice."""
+        (self.main.parent / "intro.tex").write_text("".join("Intro %d.\n" % n for n in range(60)), encoding="utf-8")
+        self.rewrite("Paragraph forty of", "Paragraph 40th of")
+        self.git("add", "intro.tex")
+        self.commit("Two files")
+        page = self.changes(self.open(0, **DESKTOP))
+        held = []
+        page.route("**/api/revision-diff?*", lambda route: held.append(route))
+        for tab in ("source", "pdf", "source"):
+            page.click(f"#revision-{tab}-tab")
+        until(page, lambda: held)
+        held.pop(0).fallback()
+        page.locator("#revision-file").select_option(label="intro.tex")
+        for route in held:
+            route.fallback()
+        settle(page)
+        self.assertEqual(page.locator("#revision-file option:checked").inner_text(), "intro.tex")
+        self.assertEqual(page.locator("#revision-diff .rd-file").all_inner_texts(), ["intro.tex"])
 
 
 class ReadAgain(LongManuscript):
