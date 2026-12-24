@@ -48,17 +48,22 @@ from limn.platform.paragraphs import keep_lines, kept_lines, paragraph_lines
 
 SETTLED_NS = 2_000_000_000  # an identity older than this tells versions apart on a file system with a coarse clock
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
-# How the files that are not in place yet are named: atomic_write's (.<name>.tmp<process>.<thread>) and the working
+# How the files that are not in place yet are named: staged_write's (.<name>.tmp<process>.<thread>) and the working
 # folder of replace_files (this start, then tempfile's eight characters).
 UNFINISHED_FILE_RE = re.compile(r"\..+\.tmp[0-9]+\.[0-9]+", re.DOTALL)
 WORKING_FOLDER = ".maintenance-"
 WORKING_FOLDER_RE = re.compile(re.escape(WORKING_FOLDER) + "[a-z0-9_]{8}")
 
 
-def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
-    """Write to a temp file in the same directory, then os.replace - readers only ever see the old file or the new one.
-    With mode (e.g. 0o600 for tokens.json) the temp file is created with that mode, so the content is never readable by
-    others, even briefly. A failed write or replacement leaves the old file and removes the partial temp file."""
+@contextlib.contextmanager
+def staged_write(path: Path, text: str, mode: int | None = None) -> Generator[Callable[[], None], None, None]:
+    """Write text to a temporary file beside path and hand over the step that puts it in path's place (os.replace, so
+    readers only ever see the old file or the new one). What needs room on the disk has then succeeded before the
+    caller changes anything else; the step itself needs none.
+
+    With mode (e.g. 0o600 for tokens.json) the temporary file is created with that mode, so the content is never
+    readable by others, even briefly. A failed write leaves the old file, and the temporary file is gone when the block
+    ends, whether or not the step was taken."""
     require_writer()
     tmp = path.with_name(".%s.tmp%d.%d" % (path.name, os.getpid(), threading.get_ident()))
     try:
@@ -79,15 +84,21 @@ def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
+        yield lambda: os.replace(tmp, path)
+    finally:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
-        raise
+
+
+def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
+    """Replace the file at path with text, created with mode when one is given (staged_write): readers only ever see
+    the old file or the new one. A failed write or replacement leaves the old file and no temporary file."""
+    with staged_write(path, text, mode) as put_in_place:
+        put_in_place()
 
 
 def unfinished_writes(folder: Path) -> tuple[Path, ...]:
-    """What atomic_write and replace_files have not finished directly in folder: their temporary files and working
+    """What staged_write and replace_files have not finished directly in folder: their temporary files and working
     folders, by name and kind, never a link. A write that is still running has one too, so only a caller that keeps
     every writer of the folder out may take one for what a killed process left. A folder that is not there has none;
     one that cannot be listed raises OSError."""
