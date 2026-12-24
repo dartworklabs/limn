@@ -18,6 +18,7 @@ from limn.security.access import LOCAL_ACTOR
 
 from helpers import add_pin, extract_js_fn, jreq, ps, run_node
 from helpers_browser import BrowserBase, clock_still, nothing_follows, settle, until
+from helpers_focus import FOCUS_RING
 
 PHONE = {"viewport": {"width": 411, "height": 908}, "is_mobile": True, "has_touch": True}
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -476,6 +477,18 @@ class RangePicker(PickerBase):
         page.keyboard.press("Enter")
         page.wait_for_function("document.querySelectorAll('#revision-commits .rc-row').length===72")
         self.assertEqual(page.evaluate(focused), ["", self.commits[-61]])
+
+    def test_the_lists_rows_keep_their_focus_rings(self):
+        """The history scrolls and cuts what passes its sides, and its rows and [이전 커밋 더 보기] fill its width: each
+        draws its ring inside itself, whole, on the first row, the last and the button below them."""
+        self.commit_more(34)
+        page = self.changes(self.open(0))
+        for target in ("button.rc-row >> nth=0", "button.rc-row >> nth=-1", "#revision-more"):
+            page.locator("#revision-commits " + target).focus()
+            page.keyboard.press("Shift")
+            got = page.evaluate(FOCUS_RING)
+            self.assertEqual((got["style"], got["colour"]), ("solid", got["ring"]), (target, got))
+            self.assertEqual(got["ringPast"], [0, 0, 0, 0], (target, got))
 
     def test_a_record_the_history_no_longer_has_says_so(self):
         """A last-seen commit the server cannot find (rewritten history): the segment says so and cannot be pressed,
