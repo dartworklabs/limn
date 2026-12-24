@@ -382,6 +382,10 @@ setNoticeFocus({
   pageLinesOn: () => !!pageVerdictsOn(),
   readingLinePage: () => READING_LINE_PAGE,
   focusLine,
+  focusCard(id) {
+    focusCard(id);
+    return !!document.activeElement?.closest('#list .pin.card[data-id="' + id + '"]');
+  },
   isReasonField,
 });
 setNoticeComposer({ saveButtonLabel, drawSaveFailure });

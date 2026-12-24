@@ -2498,7 +2498,8 @@ function dotHeld(dot) {
 
 // Read before a message goes. A button of it with the focus goes with it, and what is returned, called once it has
 // gone, finds the focus a place: on a document with page lines the line of the page the button was on (a chip's) or the
-// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. Called
+// reading page's, else the pages - never nothing, so Tab goes on from there and not from the top of the page. A row in a
+// card's place gives it to that card, which its [되돌리기] brought back, when it was pressed by keyboard. Called
 // where nothing took the focus meanwhile; a press with a reason being typed leaves it in its field (noticeAct). With a
 // card's editor or reply open it is left out of the pages: there a digit is the pages' verdict key (verdictKey shuts
 // them for a focus outside the pages), and a person in the middle of a reply did not ask for that. anyDoc: on a
@@ -2508,10 +2509,12 @@ function noticeFocusBack(notice, anyDoc) {
   const focused = focusedElement();
   const own = !!focused && !!focused.closest('[data-act^="notice-"][data-n="' + notice.n + '"]');
   const line = own && focused ? findClosest(focused, '#doc .pv', HTMLElement) : null,
-    page = line ? Number(line.dataset.page) || 0 : 0;
+    page = line ? Number(line.dataset.page) || 0 : 0,
+    pin = notice.place === NOTICE_PLACE.ROW && document.documentElement.dataset.input !== 'pointer' ? notice.pin : null;
   return () => {
     const nowFocused = document.activeElement;
     if (!own || (nowFocused && nowFocused !== document.body) || focusAfterNotice().fieldOpen()) return;
+    if (pin != null && focusAfterNotice().focusCard(pin)) return;
     const lines = focusAfterNotice().pageLinesOn();
     if (lines ? !focusAfterNotice().focusLine(page || focusAfterNotice().readingLinePage()) : anyDoc) searchToPage();
   };
@@ -54506,6 +54509,10 @@ setNoticeFocus({
   pageLinesOn: () => !!pageVerdictsOn(),
   readingLinePage: () => READING_LINE_PAGE,
   focusLine,
+  focusCard(id) {
+    focusCard(id);
+    return !!document.activeElement?.closest('#list .pin.card[data-id="' + id + '"]');
+  },
   isReasonField,
 });
 setNoticeComposer({ saveButtonLabel, drawSaveFailure });

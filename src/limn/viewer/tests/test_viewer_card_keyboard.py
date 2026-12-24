@@ -149,3 +149,30 @@ class CardKeyboard(TimelineFixture):
                 settle(page)
                 self.assertEqual(page.evaluate(AT), ["BODY", None])
         self.assertEqual(page.evaluate("OPEN_ALL.map(p=>p.id)"), [second])
+
+    def test_an_undo_pressed_in_the_list_gives_the_focus_to_the_card_that_comes_back(self):
+        """[되돌리기] on the row that stands in a card's place, after [삭제], [완료] and [확인], by keyboard: the focus is on
+        the number of the card that is back. By mouse it is on no other control."""
+        for act, section in (("drop", "open"), ("close", "open"), ("confirm", "review")):
+            for key in (True, False):
+                with self.subTest(act=act, keyboard=key):
+                    self.tearDown()
+                    self.setUp()
+                    pid, other = self.pin(), self.pin()
+                    if section == "review":
+                        self.close(pid)
+                        self.close(other)
+                    page = self.show(0 if section == "review" else 2)
+                    page.locator("#sheet-tabs [data-sec=%s]" % section).click()
+                    settle(page)
+                    self.press(page, pid, act)
+                    undo = page.locator("#list .nt-row [data-act=notice-act]")
+                    undo.wait_for()
+                    if key:
+                        undo.focus()
+                        page.keyboard.press("Enter")
+                    else:
+                        undo.click()
+                    page.locator('#list .pin.card[data-id="%d"]' % pid).wait_for()
+                    settle(page)
+                    self.assertEqual(page.evaluate(AT), ["view", pid] if key else ["BODY", None])
