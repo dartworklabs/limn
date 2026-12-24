@@ -1240,6 +1240,27 @@ class PairSide(PairDocsBase):
         held_through(away_and_back)
         self.assertEqual(len(self.place_requests()), 4)
 
+    def test_a_press_after_the_side_document_changed_asks_for_itself(self):
+        """The first press's answer is still out when another document is chosen in the head and the partner again: that
+        answer will be dropped, so a new press asks its own and moves the side pane. The late answer changes nothing."""
+        page = self.opened()
+        release = self.hold(page, PLACE_GLOB)
+        page.click(SIDE_PAIR)
+        until(page, "document.querySelector('#split-pair').getAttribute('aria-busy') === 'true'")
+        for doc in ("nt", "en"):
+            page.select_option("#split-doc", doc)
+            page.wait_for_function(
+                "doc => SPLIT.doc === doc && SPLIT.meta && !!document.querySelector('#split-body .sp-pg img')", arg=doc
+            )
+        page.click(SIDE_PAIR)
+        until(page, "%s > 0" % SIDE_FLASHING)
+        side_scroll = page.evaluate(SIDE_SCROLL)
+        release()
+        settle(page)
+        self.assertEqual(page.evaluate(SIDE_SCROLL), side_scroll)
+        self.assertEqual(len(self.place_requests()), 2)
+        self.assertIsNone(self.side(page)["busy"])
+
     def test_none_and_place_error_stay_and_say_why(self):
         """A level none answer and one whose arriving side is not printed (to.place_error) leave the side pane where it
         is and say why on the status line; an answer measured on another build than the one the side pane shows leaves

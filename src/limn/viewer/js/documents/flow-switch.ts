@@ -648,14 +648,17 @@ window.addEventListener('popstate', () => {
 window.addEventListener('hashchange', followHash);
 // Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
 // side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
-// with the side document the pane shows. A link to a pin is left to the pins' own listener, which opens the pin's
-// document itself (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before
-// that listener reads it.
+// with the side document the pane shows. With its document on screen already no switch writes it, and an entry from
+// before the pane opened, or a side document that is none of the instance's, would leave the address without the one
+// shown. A link to a pin is left to the pins' own listener, which opens the pin's document itself
+// (pins/flow-notification.ts openPinFromLink): written at once, the address would lose its pin before that listener
+// reads it.
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
   if (hashPin()) return;
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
+  if (doc && doc === DOC) setHash(DOC);
+  else if (doc && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.

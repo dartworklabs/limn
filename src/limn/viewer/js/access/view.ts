@@ -6,7 +6,8 @@
 // Everything is drawn from the last GET /api/access answer (access/state.ts ACCESS); nothing here sends a request.
 import { Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
-import { $, findMaybe } from '../platform/dom.ts';
+import { $, findAll, findMaybe } from '../platform/dom.ts';
+import { roveSegment } from '../platform/segments.ts';
 import { META } from '../app/state.ts';
 import { ROLE } from '../app/rules-tables.ts';
 import {
@@ -471,13 +472,15 @@ function drawShell(view: AccessView) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
-/** Draws the screen from the last answer; nothing to draw before the first read. */
+/** Draws the screen from the last answer, each role control as one Tab stop; nothing to draw before the first read. */
 function drawAccess() {
   const view = ACCESS;
   if (!view) return;
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
-  if (body) setHtml(body, screenBody(view));
+  if (!body) return;
+  setHtml(body, screenBody(view));
+  findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 
 export { drawAccess };

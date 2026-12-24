@@ -670,7 +670,7 @@ document.addEventListener('click', (event) => {
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
   if (control.dataset.close && control.closest('#nav-sheet')) $('#nav-sheet').close();
-  if (accessAction(control.dataset.act, control)) return; // the owner's access screen (access/flow.ts)
+  if (accessAction(control.dataset.act, control, event.detail)) return; // the owner's access screen (access/flow.ts)
   switch (control.dataset.act) {
     case 'side':
       toggleSide();
@@ -1611,8 +1611,9 @@ async function boot() {
   buildDoc();
   if (!hadWidth) autoFitWidth();
   bootVector();
-  const pinsLoaded = await loadPins();
+  // Before the pins are waited for: a Markdown document may be drawn by then, and another document may be on screen.
   restoreView(view);
+  const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();

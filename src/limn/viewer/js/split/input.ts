@@ -135,12 +135,13 @@ function listenToSplit() {
   });
   launch.observe($('#grip'));
   launch.observe($('#pdf-center'));
+  // Closed or behind the changes view the pane has no width. Showing it again is a change even at the width it had.
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;
-    if (!now || now === width) return;
+    if (now === width) return;
     width = now;
-    sideResized();
+    if (now) sideResized();
   }).observe($('#split-body'));
 }
 

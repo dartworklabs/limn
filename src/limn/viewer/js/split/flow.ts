@@ -15,7 +15,7 @@ import { $ } from '../platform/dom.ts';
 import { docInfo, isMarkdownDoc } from '../documents/state.ts';
 import { linkedPartner } from '../documents/rules-pair.ts';
 import { drawTabHints, hashSide, multiDoc, setSideHash } from '../documents/view-tabs.ts';
-import { forgetView, keepView, keptView, saveView, switchDoc } from '../documents/flow-switch.ts';
+import { forgetView, keepView, keptView, saveView, switchDoc, switchPending } from '../documents/flow-switch.ts';
 import type { KeptView } from '../documents/flow-switch.ts';
 import { keptSpot } from '../documents/flow-rebuild.ts';
 import { foldOutlineForSplit, relayout, restoreAnchor, setSide, topAnchor } from '../layout/flow.ts';
@@ -50,6 +50,7 @@ import {
   placePageSpot,
   readPageSpot,
   refitSidePages,
+  retrySidePictures,
   zoomSidePages,
 } from './view-pages.ts';
 import { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse } from './view-source.ts';
@@ -63,15 +64,19 @@ let SIDE_READING: string | null = null,
   SIDE_DRAWN: string | null = null;
 // Whether the pane has booted (bootSplit): before, the address's side document is the one to keep (sideDoc).
 let BOOTED = false;
-// Whether a swap is waiting on the main pane's switch: [⇄] pressed again meanwhile does nothing, so the view the first
-// lent is never taken for the side document's own.
-let SWAPPING = false;
+// The swap waiting for the main pane to show its document, or null: that document, the pane's turn it was pressed in and
+// what takes the view it lent back. [⇄] pressed again meanwhile does nothing. Once the person has moved on - another
+// document in either pane, a step through the history - it hands nothing over any more: a new press takes its loan back
+// first, so that the lent view is never taken for the document's own.
+let SWAPPING: { side: string; turn: number; takeBack: () => void } | null = null;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
 // it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
-// a redraw or a close would take that for the person's spot).
+// a redraw or a close would take that for the person's spot). Behind the changes view nothing in the pane can be
+// measured, and the spot is the one it had as it was covered.
 function currentSideSpot(): SideSpot | null {
   if (!SPLIT.doc) return null;
   const body = $('#split-body');
+  if (!body.getClientRects().length) return sideSpot(SPLIT.doc);
   if (drawnFromSource(SPLIT.doc)) return body.querySelector('.sp-md') ? readLineSpot() : null;
   return SPLIT.meta && body.querySelector('.sp-pg') ? readPageSpot() : null;
 }
@@ -93,10 +98,12 @@ function noteStamp(doc: string) {
     source = drawnFromSource(doc);
   return entry ? sideStamp(doc, source, source ? entry.src_mtime : entry.pages_build) : null;
 }
-/** Retire the previous visit's search, then draw the document at its latest reading spot if the
- * visit is still current. A failure leaves an explanation in place of the pages. */
-async function drawSideDoc(doc: string, visit: number, at: () => SideSpot | null) {
+/** Retire the previous visit's search, then draw the document if the visit is still current: at the pane's spot as the
+ * drawing goes in, or - with a notice in its place - at the one kept for the document (sideSpot). A failure leaves an
+ * explanation in place of the pages. */
+async function drawSideDoc(doc: string, visit: number) {
   const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
+    at = () => currentSideSpot() || sideSpot(doc),
     body = $('#split-body'),
     asked = noteStamp(doc);
   SIDE_READING = asked;
@@ -143,9 +150,11 @@ async function drawSideDoc(doc: string, visit: number, at: () => SideSpot | null
     if (SPLIT.visit === visit) SIDE_READING = null;
   }
 }
-/** Show doc at spot, preserving the departing document's place and stopping its pending parse. */
-function openSideDoc(doc: string, spot: SideSpot | null) {
+/** Show doc at spot, or without one where the pane last had it, preserving the departing document's place and stopping
+ * its pending parse. The spot is kept at once, so a first read that fails or gives way to a newer build does not lose it. */
+function openSideDoc(doc: string, spot: SideSpot | null = null) {
   keepCurrentSideSpot();
+  if (spot) keepSideSpot(doc, spot);
   stopSideParse();
   setSplitDoc(doc);
   drawTabHints();
@@ -159,7 +168,7 @@ function openSideDoc(doc: string, spot: SideSpot | null) {
   $('#split-page').textContent = '';
   setSideHash(doc);
   SIDE_DRAWN = null;
-  return drawSideDoc(doc, SPLIT.visit, () => spot);
+  return drawSideDoc(doc, SPLIT.visit);
 }
 // The document the pane showed last on this device, kept in pinPrefs.splitDoc.
 function rememberedSideDoc() {
@@ -189,7 +198,7 @@ function openSplit(doc?: string | null) {
   relayout();
   restoreAnchor(anchor);
   savePrefs({ splitDoc: side });
-  void openSideDoc(side, sideSpot(side));
+  void openSideDoc(side);
 }
 /** Keep both reading spots, stop side search and parsing, and return focus inside the pane to the split control. */
 function closeSplit() {
@@ -225,7 +234,7 @@ function toggleSplit() {
 function chooseSideDoc(doc: string) {
   if (!SPLIT.open || !docInfo(doc) || doc === SPLIT.doc) return;
   savePrefs({ splitDoc: doc });
-  void openSideDoc(doc, sideSpot(doc));
+  void openSideDoc(doc);
 }
 // A side spot as the main pane keeps a view (KeptView): a page spot without a scale, so the main pane fits the page
 // to its own width; a line spot in the layout on screen.
@@ -256,7 +265,9 @@ function mainSpotNow(): SideSpot | null {
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
 // the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
 // view the main pane kept for the side's document too (unless a view was kept for it since); a document chosen in the
-// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. One document in both panes: the two spots trade.
+// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. The
+// pane takes its document as the main pane draws its own, not when switchDoc ends: that waits for the latest meta of a
+// document whose kept one it has drawn. One document in both panes: the two spots trade.
 async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
@@ -267,29 +278,40 @@ async function swapPanes() {
     swapSpots(sideHere, mainHere);
     return;
   }
-  if (SWAPPING) return;
+  if (SWAPPING) {
+    if (SWAPPING.turn === SPLIT.turn && switchPending(SWAPPING.side)) return;
+    SWAPPING.takeBack();
+  }
   const before = keptView(side),
     turn = SPLIT.turn,
-    lent = sideHere ? asKeptView(sideHere) : null;
-  if (lent) keepView(side, lent);
-  SWAPPING = true;
-  let switched = false;
-  try {
-    switched = await switchDoc(side);
-  } finally {
-    SWAPPING = false;
-  }
-  if (!switched) {
-    // nothing kept a view of the side document since: the one lent goes back
-    if (lent && keptView(side) === lent) {
+    lent = sideHere ? asKeptView(sideHere) : null,
+    takeBack = () => {
+      if (!lent || keptView(side) !== lent) return; // a view kept since stays
       if (before) keepView(side, before);
       else forgetView(side);
+    },
+    swap = { side, turn, takeBack };
+  if (lent) keepView(side, lent);
+  SWAPPING = swap;
+  let arrived = false;
+  try {
+    await switchDoc(side, {
+      arrive: () => {
+        arrived = true;
+        SWAPPING = null;
+        if (SPLIT.turn !== turn) return; // moved on since: what the person did stays
+        savePrefs({ splitDoc: main });
+        void openSideDoc(main, mainHere);
+      },
+      // [다시 시도] is this press again, or the document alone once the pane shows another
+      retry: () => void (SPLIT.turn === turn ? swapPanes() : switchDoc(side)),
+    });
+  } finally {
+    if (!arrived) {
+      if (SWAPPING === swap) SWAPPING = null;
+      takeBack();
     }
-    return;
   }
-  if (DOC !== side || !SPLIT.open || SPLIT.turn !== turn) return; // moved on since: what the person did stays
-  savePrefs({ splitDoc: main });
-  await openSideDoc(main, mainHere);
 }
 // One document in both panes: the main pane goes to the side's spot and the side to the main's. While the changes view
 // hides the main pane, only the side moves: the main pane's way back stays its own.
@@ -320,16 +342,17 @@ function followMainPane() {
   if (SPLIT.open && SPLIT.doc && drawSplitPair()) fitSplitHead();
 }
 // The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
-// the side document is read again - drawn at the pane's spot as the drawing goes in, or, where a notice stands in its
-// place, at the spot kept before it (sideSpot) - once its build or source is not the one the pane shows (a read that
-// failed shows none), unless it is being read already.
+// the side document is read again (drawSideDoc) once its build or source is not the one the pane shows (a read that
+// failed shows none), unless it is being read already. For the one it shows, only the page pictures that did not come
+// are asked for again.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
   followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
-  if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
-  void drawSideDoc(doc, nextSplitVisit(), () => currentSideSpot() || sideSpot(doc));
+  if (stamp === null || stamp === SIDE_READING) return;
+  if (stamp === SIDE_DRAWN) retrySidePictures();
+  else void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.
@@ -342,18 +365,15 @@ function shownSideDoc() {
 function standSplitPanes() {
   if (multiDoc()) applyOrientation();
 }
-// The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
-// reflowed already, goes back to the line it was at.
+// The pane's width changed, or the changes view uncovered it, maybe with a drawing made meanwhile: a PDF document's pages
+// fit again; a document drawn from its source, which reflowed already, goes back to its line. Either stands at the kept
+// spot, which every scroll keeps.
 function sideResized() {
   if (!SPLIT.open || !SPLIT.doc) return;
   fitSplitHead();
-  if (!drawnFromSource(SPLIT.doc)) {
-    refitSidePages();
-    drawSidePage();
-    return;
-  }
   const spot = sideSpot(SPLIT.doc);
-  if (spot && typeof spot.line === 'number') placeLineSpot(spot);
+  if (!drawnFromSource(SPLIT.doc)) refitSidePages(spot && typeof spot.page === 'number' ? spot : null);
+  else if (spot && typeof spot.line === 'number') placeLineSpot(spot);
 }
 // The pane scrolled: its page indicator and its kept spot follow.
 function sideScrolled() {
