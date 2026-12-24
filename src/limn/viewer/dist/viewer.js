@@ -20260,8 +20260,9 @@ function countedTagElement(tag, context) {
 // - inside its box (hiddenBox), so no line reads in another order than its source; a box is two elements against
 // MARKDOWN_LIMITS.elements (markedBox) and one unit of work (isPauseDue). A string with none of them, nearly every one,
 // is one text node after one native test (isPlainText). The byte-order mark that starts the file is kept as on the text
-// surface (isKeptInSequence's first): line 1 is then a paragraph (the mark is no indent, no '#', no '<'), so the mark
-// is the first text drawn (the render context's bom). A marked character's box, counted on the draw's render context.
+// surface (isKeptInSequence's first) where a paragraph or the front matter opens the document: it is then the first
+// text drawn (the render context's bom). Any other first block is read without it (md-parse.mjs parseMarked). A marked
+// character's box, counted on the draw's render context.
 function markedBox(character, context) {
   if ((context.els += 2) > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
   context.marked++;
@@ -23764,7 +23765,9 @@ function* renderTokens(
   context,
 ) {
   const renderer = makeRenderer(root, context),
-    work = { n: 0 };
+    work = { n: 0 },
+    opening = tokens[0]?.type;
+  if (opening !== 'paragraph_open' && opening !== 'front_matter') context.bom = false; // the mark is in no text drawn
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     let last = i;

@@ -58,7 +58,9 @@ function* renderTokens(
   context: RenderContext,
 ): Generator<void, void, void> {
   const renderer = makeRenderer(root, context),
-    work = { n: 0 };
+    work = { n: 0 },
+    opening = tokens[0]?.type;
+  if (opening !== 'paragraph_open' && opening !== 'front_matter') context.bom = false; // the mark is in no text drawn
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     let last = i;

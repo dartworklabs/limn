@@ -723,6 +723,24 @@ class HeadingLinks(MarkdownBase):
                 self.assertEqual(page.evaluate("id=>goToSlug(encodeURIComponent(id))", slug), at)
 
 
+class ByteOrderMark(MarkdownBase):
+    """A file saved with a byte-order mark before its first character, as Windows editors do."""
+
+    def test_the_first_line_is_read_as_markdown(self):
+        """The mark is no part of the first line's text: a heading there is a heading, in the outline too, a list is a list
+        and a fence a code block, each on line 1."""
+        page = self.open_md()
+        for text, kind in (("# 제목\n\n본문\n", "h1"), ("- 하나\n- 둘\n", "li"), ("```\nx\n```\n", "pre")):
+            with self.subTest(kind=kind):
+                self.write("\ufeff" + text)
+                self.redraw(page)
+                self.assertEqual(
+                    page.evaluate("k=>document.querySelector('#md '+k)?.closest('[data-lo]').dataset.lo", kind), "1"
+                )
+                if kind == "h1":
+                    self.assertEqual(page.evaluate("MARKDOWN_VIEW.heads.map(h=>h.title)"), ["제목"])
+
+
 class InertAddresses(MarkdownBase):
     """What the tips of links and images that are not opened call their target."""
 
