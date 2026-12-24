@@ -80,7 +80,8 @@ class RefreshWatched(unittest.TestCase):
     def up_to_date_git(self, args, cwd, timeout=30.0):
         """A repository on main tracking origin/main whose fetch brings nothing new: the pull ends UpToDate."""
         self.log.append(("git", args[2] if args[0] == "-C" else args[0]))
-        answers = {"--show-toplevel": "/srv/paper", "--abbrev-ref": "origin/main", "symbolic-ref": "main"}
+        answers = {"--show-toplevel": "/srv/paper", "--abbrev-ref": "origin/main"}
+        answers["for-each-ref"] = "* origin refs/heads/main"
         for key, answer in answers.items():
             if key in args:
                 return 0, answer, ""

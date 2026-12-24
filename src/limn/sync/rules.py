@@ -103,10 +103,19 @@ def fetch_failure(rc: int | None, head: str | None) -> PullFailed | None:
     return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head)
 
 
-def tracks_main(rc: int | None, branch: str, upstream: str) -> bool:
-    """True when the checkout is on branch main (`git symbolic-ref --short HEAD`) and its upstream is some remote's main
-    (`*/main`); the watch fast-forwards nothing else."""
-    return rc == 0 and branch.strip() == "main" and upstream.strip().endswith("/main")
+# What tracks_main reads about branch main: `*` when it is checked out, its upstream's remote (`.` for a local branch) and
+# the upstream's name on that remote. The short name `origin/feature/main` cannot tell the last two apart.
+MAIN_TRACKING = "--format=%(HEAD) %(upstream:remotename) %(upstream:remoteref)"
+
+
+def tracks_main(rc: int | None, out: str) -> bool:
+    """True when the checkout is on branch main and its upstream is some remote's main, from `git for-each-ref
+    MAIN_TRACKING refs/heads/main`; the watch fast-forwards nothing else."""
+    match out.split():
+        case ["*", remote, "refs/heads/main"]:
+            return rc == 0 and remote != "."
+        case _:
+            return False
 
 
 def is_dirty(porcelain: str) -> bool:

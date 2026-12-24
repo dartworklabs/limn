@@ -151,6 +151,29 @@ class RealRepository(unittest.TestCase):
         self._run(["git", "push", "--quiet", "-u", "origin", "feature"], d)
         self.assertEqual(pull(d, True, gitrun.git), PullSkipped("not_main", self._head(d)))
 
+    def test_main_only_skips_main_that_follows_another_branch(self):
+        """The upstream has to be a remote's main itself: a remote branch or a local one whose name only ends in /main
+        is another branch, and the watch leaves the checkout where it is."""
+        d = self._clone("follows")
+        self._run(["git", "checkout", "--quiet", "-b", "local/main"], d)
+        self._run(["git", "commit", "--quiet", "--allow-empty", "-m", "ahead"], d)
+        self._run(["git", "push", "--quiet", "origin", "local/main:feature/main"], d)
+        self._run(["git", "checkout", "--quiet", "main"], d)
+        before = self._head(d)
+        for upstream in ("origin/feature/main", "local/main"):
+            with self.subTest(upstream=upstream):
+                self._run(["git", "branch", "--quiet", "-u", upstream], d)
+                self.assertEqual(pull(d, True, gitrun.git), PullSkipped("not_main", before))
+                self.assertEqual(self._head(d), before)
+
+    def test_main_only_pulls_from_a_remote_whose_name_holds_a_slash(self):
+        """team/origin's main is a remote's main."""
+        d = self._clone("named")
+        self._run(["git", "remote", "rename", "origin", "team/origin"], d)
+        before = self._head(d)
+        after = self._push_change("named2")
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(before, after))
+
     def test_main_only_pulls_main(self):
         """On main tracking origin/main the watch fast-forwards like a build's pull."""
         d = self._clone("c9")

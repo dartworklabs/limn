@@ -145,7 +145,7 @@ Python의 비공개 이름은 런타임 접근을 봉인하지 않는다. 검사
 
 ### 5. 원본 원고는 서버가 고치지 않는다
 
-빌드는 사본에서 하고, `--git-pull`은 `--ff-only`만 한다. 원격 main 자동 확인은 `main`이 `*/main`을 따를 때만 당기고, 재빌드의 pull은 지금 브랜치의 업스트림으로 당긴다. rebase나 merge 커밋을 대신 만들지 않는다. git 호출은 모두 `limn/platform/git.py`를 거친다. 셸 없이 인자 목록으로, stdin과 제어 터미널 없이, `GIT_TERMINAL_PROMPT=0`과 서버의 `GIT_*` 변수를 뺀 환경에서, 시간 제한을 두고 돈다. 시간을 넘기면 git이 띄운 프로세스 그룹 전체를 끝낸다(`limn/platform/process.py`). 사용자 입력은 인자에 끼워 넣지 않는다. 상세는 [build-sync.md](build-sync.md) §git 프로세스다.
+빌드는 사본에서 하고, `--git-pull`은 `--ff-only`만 한다. 원격 main 자동 확인은 `main`이 원격의 `main`을 따를 때만 당기고, 재빌드의 pull은 지금 브랜치의 업스트림으로 당긴다. rebase나 merge 커밋을 대신 만들지 않는다. git 호출은 모두 `limn/platform/git.py`를 거친다. 셸 없이 인자 목록으로, stdin과 제어 터미널 없이, `GIT_TERMINAL_PROMPT=0`과 서버의 `GIT_*` 변수를 뺀 환경에서, 시간 제한을 두고 돈다. 시간을 넘기면 git이 띄운 프로세스 그룹 전체를 끝낸다(`limn/platform/process.py`). 사용자 입력은 인자에 끼워 넣지 않는다. 상세는 [build-sync.md](build-sync.md) §git 프로세스다.
 
 ### 6. 옛 상태 디렉터리는 쓰기 마이그레이션 없이 읽는다
 

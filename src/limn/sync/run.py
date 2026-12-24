@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar
 
 from limn.sync.rules import (
+    MAIN_TRACKING,
     Building,
     Built,
     DocProgress,
@@ -111,9 +112,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> fetch (error:fetch_failed|fetch_timeout) -> check the
-    upstream (skipped:no_upstream) -> with main_only, check branch main tracking */main (skipped:not_main) -> check for
-    a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged,
-    error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
+    upstream (skipped:no_upstream) -> with main_only, check that main is checked out and tracks a remote's main
+    (skipped:not_main) -> check for a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge
+    (error:merge_timeout, skipped:diverged, error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not
     track, ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull
     that moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing. git runs with list arguments (no shell); nothing from a request reaches them."""
@@ -127,12 +128,12 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     failed = fetch_failure(rc, head)
     if failed is not None:
         return failed
-    rc, upstream, _ = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
+    rc, _, _ = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
     if rc != 0:
         return PullSkipped("no_upstream", head)
     if main_only:
-        rc, branch, _ = git(["-C", root, "symbolic-ref", "--quiet", "--short", "HEAD"], root)
-        if not tracks_main(rc, branch, upstream):
+        rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
+        if not tracks_main(rc, tracking):
             return PullSkipped("not_main", head)
     status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]
     rc, porcelain, _ = git(["-C", root, *status], root)
