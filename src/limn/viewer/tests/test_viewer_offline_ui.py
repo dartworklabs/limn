@@ -507,6 +507,22 @@ class QueuedPinsScreen(BrowserBase):
         self.assertIn("이미 보낸 핀이라 되돌리지 못했습니다", page.evaluate("LINE.map(n=>n.title).join('|')"))
         self.assertEqual(page.evaluate("async()=>{await loadPins(); return OPEN_ALL.map(p=>p.note)}"), ["이미 보낸 핀"])
 
+    def test_the_undo_of_a_kept_pin_already_discarded_does_not_say_it_was_sent(self):
+        """The person keeps a pin while cut off, discards it in the list and then presses the status line's [되돌리기],
+        which still stands. Nothing was ever sent: the line says the pin is no longer in the list, not that it is on the
+        server to be deleted there."""
+        page = self.view()
+        page.context.set_offline(True)
+        page.wait_for_function("offlineNow()")
+        self.assertTrue(self.keep(page, "버린 핀"))
+        page.click("#queue-rows [data-q=drop]")
+        page.wait_for_function("OFF.n===0")
+        page.evaluate("noticeAct(LINE.find(n=>n.undo).n)")
+        page.wait_for_function("!LINE.some(n=>n.undo)")
+        said = page.evaluate("LINE.map(n=>n.title).join('|')")
+        self.assertNotIn("이미 보낸 핀", said)
+        self.assertIn("쌓인 핀 목록에 이미 없어 되돌리지 못했습니다", said)
+
     def test_a_record_put_back_after_the_connection_returned_is_sent(self):
         """A kept pin is discarded while cut off, and its row's [되돌리기] is pressed once the connection is back. The
         send that the reconnection started found an empty queue, so the undo itself sends the pin."""

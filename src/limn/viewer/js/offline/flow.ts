@@ -78,13 +78,15 @@ const OFF_READS: ApiEndpoint[] = [
 // build's hold per holder (meta's hold_holder); me: this browser's name among those holders, once read or made
 // (offHolderId).
 // n, held: the records queued and those of them that lost their place; flushing: a send of the queue is running; late: a
-// pin was kept since that send read the queue;
+// pin was kept since that send read the queue; sent: the records whose pins this visit's sends found on the server or
+// wrote there;
 // prep: [오프라인으로 받기] is running; saidStale: the stored reads' age was said this visit; db: the opened store.
 interface OfflineState {
   n: number;
   held: number;
   flushing: boolean;
   late: boolean;
+  sent: Set<number>;
   prep: boolean;
   saidStale: boolean;
   boot: boolean;
@@ -107,6 +109,7 @@ const OFF: OfflineState = {
   held: 0,
   flushing: false,
   late: false,
+  sent: new Set(),
   prep: false,
   saidStale: false,
   boot: true,
@@ -382,20 +385,26 @@ function offPut(rec: QueuedPin) {
   return offQueue('readwrite', (store) => store.put(rec));
 }
 /** Take a record back out of the queue unless its write was tried: its pin is then on the server or may be. Looked up
- * and dropped in one transaction, so it is never dropped while its write goes out. Answers whether it was taken back. */
-async function offTakeBack(id: number): Promise<boolean> {
-  let taken = false;
+ * and dropped in one transaction, so it is never dropped while its write goes out. Answers 'taken'; 'sent' when its
+ * write was tried; or 'gone' when the queue does not hold it and this visit did not send it: it was discarded or taken
+ * back in the list, or another tab of this browser dealt with it. */
+async function offTakeBack(id: number): Promise<'taken' | 'sent' | 'gone'> {
+  let found: 'taken' | 'sent' | 'gone' = OFF.sent.has(id) ? 'sent' : 'gone';
   await offQueue('readwrite', (store) => {
     const request = store.openCursor(id);
     request.addEventListener('success', () => {
       const record: unknown = request.result?.value;
-      if (!request.result || !isRecord(record) || record.sent) return;
-      taken = true;
+      if (!request.result || !isRecord(record)) return;
+      if (record.sent) {
+        found = 'sent';
+        return;
+      }
+      found = 'taken';
       request.result.delete();
     });
     return request;
   });
-  return taken;
+  return found;
 }
 // Drops a record from the queue.
 function offDel(id: number) {
@@ -1609,13 +1618,18 @@ async function offlineQueueSave(
       tip: TIP_TEXT.undo,
       wait: true,
       fn: async () => {
-        const taken = await offTakeBack(id);
+        const found = await offTakeBack(id);
         await offlineSync();
-        if (!taken)
-          lineNote('이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요', NOTICE_KIND.WARN, null, {
-            life: NOTICE_LIFE.CLICK,
-          });
-        return taken;
+        if (found !== 'taken')
+          lineNote(
+            found === 'sent'
+              ? '이미 보낸 핀이라 되돌리지 못했습니다 — 목록에서 버리거나 삭제하세요'
+              : '쌓인 핀 목록에 이미 없어 되돌리지 못했습니다',
+            NOTICE_KIND.WARN,
+            null,
+            { life: NOTICE_LIFE.CLICK },
+          );
+        return found === 'taken';
       },
     },
     { literal: true, undo: true, life: NOTICE_LIFE.TIMER },
@@ -1844,6 +1858,14 @@ async function offlineFlush() {
   }
   const saved: number[] = [],
     claimed = new Set(await offWrote());
+  // The pin of a record is on the server: noted as one this queue wrote, and the record leaves the queue.
+  const landed = async (rec: QueuedPin, id: number) => {
+    claimed.add(id);
+    await offWroteAdd(id);
+    saved.push(id);
+    OFF.sent.add(rec.id);
+    await offDel(rec.id);
+  };
   let held = 0,
     failed = 0;
   try {
@@ -1866,10 +1888,7 @@ async function offlineFlush() {
           continue;
         }
         if (!isRefusal(answer)) {
-          claimed.add(answer.id);
-          await offWroteAdd(answer.id);
-          saved.push(answer.id);
-          await offDel(rec.id);
+          await landed(rec, answer.id);
           continue;
         }
         // Only an explicit idem_unknown allows another placement and a fresh send.
@@ -1955,10 +1974,7 @@ async function offlineFlush() {
             failed++;
             continue;
           }
-          claimed.add(data.id);
-          await offWroteAdd(data.id);
-          saved.push(data.id);
-          await offDel(rec.id);
+          await landed(rec, data.id);
         } catch (error) {
           const refused = isApiError(error) ? error : null,
             status = refused ? refused.status : 0;
@@ -1978,10 +1994,7 @@ async function offlineFlush() {
         // Its pin number, not the record's.
         const was = offlineLanded(rec, place, claimed);
         if (was) {
-          claimed.add(was);
-          await offWroteAdd(was);
-          saved.push(was);
-          await offDel(rec.id);
+          await landed(rec, was);
           continue;
         }
       }
@@ -2008,10 +2021,7 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        claimed.add(data.id);
-        await offWroteAdd(data.id);
-        saved.push(data.id);
-        await offDel(rec.id);
+        await landed(rec, data.id);
       } catch (error) {
         const refused = isApiError(error) ? error : null;
         const status = refused ? refused.status : 0;
@@ -2026,10 +2036,7 @@ async function offlineFlush() {
         await loadPins();
         const late = offlineLanded(rec, place, claimed);
         if (late) {
-          claimed.add(late);
-          await offWroteAdd(late);
-          saved.push(late);
-          await offDel(rec.id);
+          await landed(rec, late);
           continue;
         }
         failed++;
