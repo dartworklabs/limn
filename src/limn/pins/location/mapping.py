@@ -1566,8 +1566,10 @@ def drop_closing_lines(
     named is the lines SyncTeX names for what the box prints (limn.pins.location.source.named_lines), empty when that
     is not known. An end line that is not one of them, while the rest of the range holds one, was named for white space:
     the gap between two printed lines or the end of a short one, which SyncTeX names by whatever TeX set near it, a
-    picture at the top of the column among them. It goes, unless it holds a word the drag printed that no line of the
-    rest prints for sure - the points of a box may miss a line it holds. What follows judges the other lines.
+    picture at the top of the column among them. It goes, unless a line beyond it is one of them - the last line of a
+    block that TeX read whole is named for all of the block, a verbatim's \\end - or it holds a word the drag printed
+    more often than the lines of the rest print it for sure - the points of a box may miss a line it holds. It is asked
+    of the lines that what follows leaves, which holds for the ends of a range whose named lines are not known as well.
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
@@ -1726,24 +1728,34 @@ def drop_closing_lines(
         rest_words = held(rest)
         return any(w in printed and rest_words.get(w, 0) < printed[w] for w in above)
 
+    def prints_none(i: int, rest: range) -> bool:
+        """Whether line i, an end of the range left, prints nothing of the drag's (bare) and is none of the lines that
+        never go (stays). A last line in math is where the drag went on; a first line may be where SyncTeX names a drag
+        below it for."""
+        return bare(i) and not stays(i) and not (i >= rest.stop and in_math(i))
+
     def beside(i: int, rest: range) -> bool:
-        """Whether SyncTeX names a line of rest and not line i for what the box prints, and the lines of rest print
-        every word of line i that the drag printed."""
-        if i in named or not any(j in named for j in rest):
+        """Whether line i, an end of the range left, was named for white space alone: SyncTeX names a line of rest for
+        what the box prints but neither line i nor one beyond it, and the lines of rest print every word of line i that
+        the drag printed, as often as it did."""
+        if ends_above(i, rest):
             return False
-        return all(any(w in sure[j - lo] for j in rest) for w in loose[i - lo] if w in printed)
+        if prints_none(i, rest):
+            return True
+        if not any(j in named for j in rest):
+            return False
+        first, last = min(named), max(named)
+        if first <= i <= last or (i == first - 1 and not lines[i].strip()):
+            return False  # a blank line is named for the last word of the paragraph above it
+        rest_words = held(rest)
+        return all(rest_words.get(w, 0) >= printed[w] for w in loose[i - lo] if w in printed)
 
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
         k = i - lo
-        if ends_above(i, rest):
+        if stays(i) or ends_above(i, rest):
             return False
-        if beside(i, rest):
-            return True
-        if stays(i):
-            return False
-        # A last line in math is where the drag went on; a first line may be where SyncTeX names a drag below it for.
-        if bare(i) and not (i >= rest.stop and in_math(i)):
+        if prints_none(i, rest):
             return True
         mine = [w for w in loose[k] if w in printed]
         if i < rest.start and any(w in printed for w in firm[k]):
@@ -1751,14 +1763,21 @@ def drop_closing_lines(
         accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)
         return foreign[k] and accounted and any(drags[j - lo] for j in rest)
 
-    a, b = lo, hi
-    while a < b:
-        if goes(b, range(a, b)):
-            b -= 1
-        elif goes(a, range(a + 1, b + 1)):
-            a += 1
-        else:
-            break
+    def without(a: int, b: int, gone: Callable[[int, range], bool]) -> tuple[int, int]:
+        """a..b without the lines at its ends that are gone while the rest stays; one line is left at least."""
+        while a < b:
+            if gone(b, range(a, b)):
+                b -= 1
+            elif gone(a, range(a + 1, b + 1)):
+                a += 1
+            else:
+                break
+        return a, b
+
+    a, b = without(lo, hi, goes)
+    # The named lines only take more off what is left: a line SyncTeX names stays where it would without them.
+    if named:
+        a, b = without(a, b, beside)
     if a > 1 and not lines[a - 1].strip() and ends_above(a, range(a + 1, b + 1)):
         a -= 1
     return a, b
