@@ -70,12 +70,14 @@ def mention_hits(
     if "@" not in text or not people:
         return []
     toks, hint_set = mention_tokens(people), set(hints or ())
+    # What one tag can need: the longest candidate and the character after it. Lower case never has fewer characters.
+    reach = max((len(tok) for tok, _ in toks), default=0) + 1
     found = []
     for i, ch in enumerate(text):
         if ch != "@" or (i > 0 and (text[i - 1].isalnum() or text[i - 1] in "._-")):
             continue
         # Cut first: a letter can lower-case to two, which would shift every index after it.
-        rest = text[i + 1 :].lower()
+        rest = text[i + 1 : i + 1 + reach].lower()
         for tok, logins in toks:
             if not rest.startswith(tok):
                 continue

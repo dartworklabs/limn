@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/collaboration/tests/test_mentions.py
 """
 
 import ast
+import time
 import unittest
 from pathlib import Path
 
@@ -105,6 +106,20 @@ class Resolve(unittest.TestCase):
         """Whatever a note says before a space and '@Alice Kim', the tag names Alice - also after a letter whose lower
         case is longer than itself (Turkish 'İ' becomes two characters), which must not shift where the tag is read."""
         self.assertEqual(resolve_mentions(before + " @Alice Kim", PEOPLE), [A])
+
+    def test_a_letter_right_after_the_longest_candidate_still_makes_another_word(self):
+        """'@Alexandrab' is not Alexandra, though no candidate is longer than that name: the letter after a name is
+        always looked at."""
+        people = {"qq@x.io": {"login": "qq@x.io", "name": "Alexandra"}}
+        self.assertEqual(resolve_mentions("@Alexandrab", people), [])
+        self.assertEqual(resolve_mentions("@Alexandra b", people), ["qq@x.io"])
+
+    def test_a_long_text_full_of_at_signs_is_read_in_time_in_proportion_to_its_length(self):
+        """200,000 '@' signs, a fifth of what one request may carry, are read quickly: each one looks at no more text
+        than the longest candidate needs, not at everything after it."""
+        started = time.process_time()  # a busy machine lengthens the wait, not the work
+        self.assertEqual(mention_hits("@" * 200_000, PEOPLE), [])
+        self.assertLess(time.process_time() - started, 2.0)
 
     def test_no_people_or_no_at_sign_resolves_nothing(self):
         """Without candidates or without '@' there is nothing to resolve."""

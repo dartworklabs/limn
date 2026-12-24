@@ -222,12 +222,15 @@ function mentionResolve(
   text = String(text || '');
   const tokens = mentionTokens(people),
     order = [...hints],
-    hinted = new Set(order);
+    hinted = new Set(order),
+    // What one tag can need: the longest candidate and the character after it.
+    reach = Math.max(0, ...tokens.map((token) => token.t.length)) + 1;
   const hit: string[] = [],
     bad: string[] = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@' || mentionAfterWord(text, i)) continue;
-    const rest = text.slice(i + 1).toLowerCase(); // cut first: a letter can lower-case to two
+    // Cut first: a letter can lower-case to two, which would shift every index after it.
+    const rest = text.slice(i + 1, i + 1 + reach).toLowerCase();
     let got: string[] | null = null;
     for (const token of tokens) {
       if (!rest.startsWith(token.t)) continue;

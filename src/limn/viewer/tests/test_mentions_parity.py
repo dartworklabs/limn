@@ -89,6 +89,8 @@ CORPUS = [
     ("double space in a name", [{"login": "bp@example.com", "name": "Bo  Park"}], "@Bo 와 @bo  park", []),
     ("a letter before @ that lower-cases to two", TEAM, "İstanbul 자료 @Alice", []),
     ("a name that lower-cases longer", [{"login": "ip@example.com", "name": "İpek"}], "@İpek 봐", []),
+    ("a letter right after the longest candidate", [{"login": "qq@x.io", "name": "Alexandra"}], "@Alexandrab", []),
+    ("a name that lower-cases longer, then a letter", [{"login": "i@b.co", "name": "İİİİİİa"}], "@İİİİİİab", []),
     # nothing to find
     ("empty text", TEAM, "", []),
     ("no @", TEAM, "그냥 메모", []),
