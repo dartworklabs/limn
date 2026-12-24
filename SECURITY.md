@@ -60,6 +60,8 @@ What the server does defend against:
   folder or another repository — does not change which files they are.
   A request names a commit of the document's own history. Each row of that list is what git printed for one commit, so
   nothing written in a commit's message or author adds a row to it.
+  With `images=1` a Markdown document's history also takes the commits that changed only its pictures, and only those
+  whose text of the document is of a commit in that history.
 - Images a Markdown document shows: `GET /api/asset?doc=&path=` serves an image of the manuscript tree and nothing
   else ([ADR-0030](docs/adr/0030-markdown-tree-images-and-document-links.md), Korean). It takes only a normalized
   path relative to `--manuscript` with an image suffix (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`): a leading `/`, a

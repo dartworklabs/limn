@@ -381,7 +381,12 @@ class WindowCache:
         if rows is None:
             return []
         if images is not None:
-            rows = _with_pictures(rows, images.recent(repo, head, _LOG_FORMAT))
+            source = {_row_id(row) for row in rows}
+            recent = images.recent(repo, head, paths, source)
+            pictures = _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source])
+            if pictures is None:
+                images.limited = True
+            rows = _with_pictures(rows, recent, {_row_id(row): row for row in pictures or []})
             if images.limited:
                 return rows
         with self._lock:
@@ -455,19 +460,17 @@ class ImageWindow:
         return (ordered + [sha for sha in ids if sha not in ordered])[:REVISION_HISTORY_MAX], len(pictures)
 
 
-def _with_pictures(source: list[Json], recent: Sequence[tuple[str, bool]]) -> list[Json]:
-    """Insert proved picture changes in Git topology order and preserve all older source history."""
+def _with_pictures(source: list[Json], recent: Sequence[tuple[str, bool]], pictures: Mapping[str, Json]) -> list[Json]:
+    """Insert proved picture changes (ImageReads.recent), whose rows by commit id are pictures, in Git topology order
+    and preserve all older source history."""
     remaining = {_row_id(row): row for row in source}
     rows: list[Json] = []
-    for header, referenced in recent:
-        candidate = parse_log_row(header)
-        if candidate is None:
-            continue
-        original = remaining.pop(_row_id(candidate), None)
+    for sha, referenced in recent:
+        original = remaining.pop(sha, None)
         if original is not None:
             rows.append(original)
-        elif referenced:
-            rows.append({**candidate, "images_only": True})
+        elif referenced and sha in pictures:
+            rows.append({**pictures[sha], "images_only": True})
     return [*rows, *remaining.values()]
 
 
@@ -758,16 +761,27 @@ def parse_log_row(line: str) -> Json | None:
 
 
 def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
-    """The count most recent commits of the pathspec paths in repo as history rows (parse_log_row), in ancestry order
+    """The count most recent commits of the pathspec paths in repo as history rows (_read_rows), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
-    None when git fails. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one
-    byte a commit cannot hold, so no text of a commit starts a row, whatever line ends are in it. The texts are asked
-    for in UTF-8 and a byte that is not is replaced, whatever the repository's own settings of git log. When git prints
-    more than HISTORY_ROWS_MAX bytes, the rows are read again without subject and author: which commits the history has
-    does not depend on what is written in one of them. Rows that do not parse are left out."""
-    cmd = ["log", "-%d" % count, "--topo-order", "--no-show-signature", "--encoding=UTF-8", "-z"]
+    None when git fails."""
+    return _read_rows(repo, ["-%d" % count, "--topo-order"], [head, "--", *paths])
+
+
+def _commit_rows(repo: Path, ids: Sequence[str]) -> list[Json] | None:
+    """The commits ids, and none of their ancestors, as history rows (_read_rows), or None when git fails."""
+    return _read_rows(repo, ["--no-walk=unsorted"], [*ids, "--"]) if ids else []
+
+
+def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> list[Json] | None:
+    """What `git log` with options lists for commits (revisions, then a pathspec) as rows (parse_log_row), or None when
+    git fails. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one byte a
+    commit cannot hold, so no text of a commit starts a row, whatever line ends are in it. The texts are asked for in
+    UTF-8 and a byte that is not is replaced, whatever the repository's own settings of git log. When git prints more
+    than HISTORY_ROWS_MAX bytes, the rows are read again without subject and author: which commits the history has does
+    not depend on what is written in one of them. Rows that do not parse are left out."""
+    cmd = ["log", *options, "--no-show-signature", "--encoding=UTF-8", "-z"]
     for log_format in (_LOG_FORMAT, _LOG_FORMAT_NO_TEXTS):
-        match git_exec([*cmd, log_format, head, "--", *paths], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX):
+        match git_exec([*cmd, log_format, *commits], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX):
             case (code, data, _):
                 rows = map(parse_log_row, data.decode("utf-8", "replace").split("\0"))
                 return [row for row in rows if row is not None] if code == 0 else None

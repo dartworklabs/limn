@@ -410,7 +410,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 
 그림 문서는 `/api/revision-diff` 가 위 범위의 diff를 준다(스크립트·지도의 텍스트 diff, PDF는 바이너리 한 줄). 그림 문서에는 비교 PDF가 없다. 그래서 `/api/revision-build`·`/api/revision-pdf` 는 이력이 없는 문서처럼 `404 commit_not_recent` 이고, git이나 latexdiff를 부르지 않는다. 비교는 뷰어가 `overlay` 의 두 빌드를 겹쳐 보인다.
 
-**Markdown 그림 이력.** `/api/revisions`, `/api/revision-source`, `/api/revision-diff`에 `images=1`을 붙이면 Markdown의 원문 이력에 최근 Git 커밋 100개에서 찾은 그림 변경을 합친다. 첫 부모와 원문이 같고 이 원고가 참조한 그림 파일을 고친 행에는 `images_only:true`가 붙는다. 범위와 양끝도 이 이력에서 검사한다. 소스 diff에는 계속 원문 한 파일만 들어간다. Git 읽기나 참조 한도 때문에 이력이 일부 빠질 수 있으면 목록에 `images_limited:true`를 준다.
+**Markdown 그림 이력.** `/api/revisions`, `/api/revision-source`, `/api/revision-diff`에 `images=1`을 붙이면 Markdown의 원문 이력에 최근 Git 커밋 100개에서 찾은 그림 변경을 합친다. 첫 부모와 원문이 같고 이 원고가 참조한 그림 파일을 고친 행에는 `images_only:true`가 붙는다. 그 커밋의 원문을 만든 커밋이 원문 이력 창에 있을 때만 행이 된다. 그림 변경을 열면 그 커밋의 원문도 보이기 때문이다. 병합이 버린 원문 곁에서 그림만 바꾼 커밋은 목록에 없고, `commit`이나 `base`로 이름 붙여도 `404`다. 범위와 양끝도 이 이력에서 검사한다. 소스 diff에는 계속 원문 한 파일만 들어간다. Git 읽기나 참조 한도 때문에 이력이 일부 빠질 수 있으면 목록에 `images_limited:true`를 준다.
 
 `revision-source`의 각 판에는 `images:[{ref,line,path,oid,status}]`를 더한다. 순번과 원문 줄은 1부터 세고, 경로는 원고 트리 기준이며 객체 ID는 없으면 `null`이다. 상태는 `ok`·`file_not_found`·`asset_too_large`·`asset_unreadable`이다. 한 줄의 정적 상대 경로 그림 표기만 확인한다. 코드·주석·HTML·참조식 등 문맥이 모호하면 제외한다. 판마다 경로 64개와 등장 1,024곳까지이며 한도에 걸린 판은 `images_limited:true`로 표시한다.
 

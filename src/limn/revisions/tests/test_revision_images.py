@@ -3,6 +3,7 @@
 import json
 import shutil
 from pathlib import Path
+from unittest import mock
 
 from hypothesis import given, strategies as st
 
@@ -10,6 +11,7 @@ from limn.documents.assets import ASSET_MAX_BYTES, ASSET_POLICY
 from limn.platform.files import in_state_folder
 from limn.platform.git import run_git
 from limn.revisions.image_parse import references
+from limn.revisions.image_service import ImageReads
 from limn.runtime.documents import Doc
 
 from helpers import ps, req, split_resp
@@ -254,6 +256,76 @@ class RevisionImages(AccessBase):
         self.assertEqual(self.image(self.swap)[0], 404)
         self.assertEqual([row["id"] for row in self.read("revisions")[1]["revisions"]], [self.first])
         self.assertEqual(self.image(self.first)[2], A)
+
+    def test_a_picture_change_is_listed_only_with_a_text_of_the_history(self):
+        """A picture change shows the document's text of its commit too, so it is listed, and may be named, only where
+        that text is of a commit of the text history. A change of the picture alone on a line whose text a merge left
+        out is not listed; one on the line the merge kept is, also as the merge that brought it."""
+        self.git("checkout", "-qb", "topic", self.first)
+        self.md.write_text(SOURCE + "Kept.\n", encoding="utf-8")
+        kept = self.commit("text of the topic")
+        self.git("checkout", "-q", "main")
+        self.md.write_text(SOURCE + "Left out.\n", encoding="utf-8")
+        left_out = self.commit("text left out")
+        self.pic.write_bytes(A)
+        with_it = self.commit("picture beside the text left out")
+        self.other.write_bytes(B)
+        self.commit("nothing of the document")
+        self.pic.write_bytes(B)
+        again = self.commit("picture beside it again")
+        self.git("merge", "-q", "--no-commit", "-s", "ours", "topic")
+        self.git("checkout", "topic", "--", "notes/plan.md")
+        self.commit("merge that keeps the text of the topic")
+        self.git("checkout", "-qb", "chart")
+        self.pic.write_bytes(A)
+        chart = self.commit("chart of a branch")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge the chart", "chart")
+        merged = self.git("rev-parse", "HEAD")
+        listed = [row["id"] for row in self.read("revisions")[1]["revisions"]]
+        self.assertEqual(listed, [merged, chart, kept, self.swap, self.first])
+        for commit in (left_out, with_it, again):
+            for route in ("revision-source", "revision-diff"):
+                with self.subTest(route=route, commit=commit):
+                    self.assertEqual(self.read(route, commit)[0], 404)
+                    self.assertEqual(self.read(route, kept, "&base=" + commit)[0], 404)
+            self.assertEqual(self.image(commit)[0], 404)
+        self.assertEqual(self.read("revision-source", chart)[1]["new"]["lines"][-1], "Kept.")
+
+    def test_merged_picture_branches_share_one_look_for_their_text(self):
+        """Where a text comes from is asked of the whole history below a commit. Branches with the same text ask it once
+        together, not once each: the time limit of a request is for every picture. So it is for branches that start
+        before the last one was merged, and for branches of more than one commit."""
+        start = self.first
+        for n in range(4):
+            self.git("checkout", "-qb", "chart%d" % n, start)
+            for picture in (A, B, A):
+                self.pic.write_bytes(picture + b"<!-- %d -->" % n)
+                self.commit("chart %d" % n)
+            self.git("checkout", "-q", "main")
+            start = self.git("rev-parse", "HEAD")
+            self.git("merge", "-q", "--no-ff", "-X", "theirs", "-m", "merge %d" % n, "chart%d" % n)
+        with mock.patch.object(ImageReads, "_text_of", autospec=True, side_effect=ImageReads._text_of) as asked:
+            body = self.read("revisions", extra="&limit=50")[1]
+        pictures = [row["subject"] for row in body["revisions"] if row.get("images_only")]
+        expected = ["chart %d" % n for n in range(4)] * 3 + ["merge %d" % n for n in range(4)] + ["chart only"]
+        self.assertEqual(sorted(pictures), sorted(expected))
+        self.assertNotIn("images_limited", body)
+        self.assertEqual(asked.call_count, 1)
+
+    def test_a_message_past_every_bound_takes_no_picture_change_away(self):
+        """Which commits changed a picture is read without a word of theirs. A message longer than all that is read of
+        them - of a commit listed, or of one that has nothing to do with the document - leaves the list as it is, and
+        the row of the one listed has its subject cut as any other."""
+        message = self.src.parent / "message"
+        message.write_text("\u200b" * 1_500_000, encoding="utf-8")
+        ids = [row["id"] for row in self.read("revisions")[1]["revisions"]]
+        for picture in (self.pic, self.other):
+            picture.write_bytes(A if picture == self.pic else B)
+            self.git("commit", "-qa", "-F", str(message))
+        body = self.read("revisions")[1]
+        self.assertEqual([row["id"] for row in body["revisions"]], [self.git("rev-parse", "HEAD^"), *ids])
+        self.assertEqual((body["revisions"][0]["subject"], "images_limited" in body), ("\u200b" * 180, False))
 
     def test_distinct_path_limit_keeps_repeated_occurrences_and_reports_truncation(self):
         """At most 64 unique paths qualify even when some are absent, and duplicates still have distinct ordinals."""
