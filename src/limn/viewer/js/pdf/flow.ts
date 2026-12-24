@@ -265,32 +265,36 @@ const SEARCH_EDGE_POINTS = 3;
 // the body. Returns each line's block, numbered from 0 in the order the lines come, and -1 for a line without geometry.
 // Pure.
 function searchBlocks(lines: SearchLine[]): number[] {
-  // -2: in no block yet.
-  const blockOf: number[] = lines.map((line) => (line.box ? -2 : -1));
-  let blockCount = 0;
-  lines.forEach((line, index) => {
-    if (blockOf[index] !== -2) return;
-    const block = blockCount++,
-      queue = [index];
-    blockOf[index] = block;
-    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-      const currentBox = lines[next].box;
-      if (!currentBox) continue; // only a line with a box is ever in no block yet (-2), so queued
-      lines.forEach((otherLine, otherIndex) => {
-        const otherBox = otherLine.box;
-        if (blockOf[otherIndex] !== -2 || !otherBox || otherBox.ang !== currentBox.ang) return;
-        if (
-          otherBox.x0 < currentBox.x1 &&
-          otherBox.x1 > currentBox.x0 &&
-          Math.abs(otherBox.y - currentBox.y) <= 1.5 * Math.max(currentBox.size, otherBox.size) + 0.01
-        ) {
-          blockOf[otherIndex] = block;
-          queue.push(otherIndex);
-        }
-      });
-    }
+  // Each line's way to the line that stands for its block, the block's line of the least number.
+  const leader = lines.map((_, index) => index),
+    leaderOf = (index: number) => {
+      while (leader[index] !== index) index = leader[index] = leader[leader[index]];
+      return index;
+    },
+    // A line has only to look as far up and down as its own size reaches: a larger neighbour finds it from there. So a
+    // figure of thousands of letters costs the few beside each, not all of them for every one.
+    placed = lines.flatMap(({ box }, index) => (box ? [{ box, index }] : []));
+  placed.sort((one, other) => one.box.ang - other.box.ang || one.box.y - other.box.y);
+  placed.forEach(({ box, index }, place) => {
+    const reach = 1.5 * box.size + 0.01;
+    for (const direction of [-1, 1])
+      for (let at = place + direction; at >= 0 && at < placed.length; at += direction) {
+        const other = placed[at];
+        if (other.box.ang !== box.ang || Math.abs(other.box.y - box.y) > reach) break;
+        if (other.box.x0 >= box.x1 || other.box.x1 <= box.x0) continue;
+        const one = leaderOf(index),
+          two = leaderOf(other.index);
+        leader[Math.max(one, two)] = Math.min(one, two);
+      }
   });
-  return blockOf;
+  const numbers = new Map<number, number>();
+  return lines.map((line, index) => {
+    if (!line.box) return -1;
+    const first = leaderOf(index),
+      block = numbers.get(first) ?? numbers.size;
+    numbers.set(first, block);
+    return block;
+  });
 }
 // searchGutter's thresholds, in PDF points and fractions.
 const SEARCH_GUTTER = Object.freeze({ MIN: 8, MIDDLE: 0.2, SIDE: 0.25, BAR: 0.1 });
@@ -1022,15 +1026,21 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// The most text a page may hold for a drag to follow it. Reading a page and each step of a drag over it cost by the
+// text item, and a page of this many still answers a step well within a frame.
+const PASSAGE_LIMIT = Object.freeze({ ITEMS: 8192, LETTERS: 65536 });
 // Read-only measurement shared by quote recovery and interactive search.
 async function readTextPage(doc: PdfDocument, number: number, bounded = false): Promise<SearchPage> {
   const { items, styles, vp: viewport } = await pageText(doc, number);
   // Dragging can happen on every page, including plots made of thousands of labels.
   // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
-  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+  if (
+    bounded &&
+    (items.length > PASSAGE_LIMIT.ITEMS ||
+      items.reduce((count, item) => count + item.str.length, 0) > PASSAGE_LIMIT.LETTERS)
+  )
     throw new RangeError('Too many text items to select');
   const lines = searchLines(items);
-  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
   return {
     items,
     styles,
@@ -1599,6 +1609,7 @@ function watchSearchDismissal() {
 }
 
 export {
+  PASSAGE_LIMIT,
   SEARCH_BREAK,
   createPageSearch,
   listenToPageSearch,

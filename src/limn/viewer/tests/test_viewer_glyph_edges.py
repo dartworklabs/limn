@@ -74,7 +74,7 @@ def glyphs():
         [JS / "pdf/flow.ts", JS / "pdf/view-passage.ts", JS / "platform/text-fold.ts", JS / "pdf/rules-glyphs.ts"]
     )
     wanted = (
-        (flow, ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER")),
+        (flow, ("PASSAGE_LIMIT", "SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER")),
         (selection, ("PARAGRAPH_INDENT", "passagePages")),
         (rules, ("IDENTITY", "SAME_SPOT", "SAME_END")),
     )

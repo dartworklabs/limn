@@ -32,6 +32,7 @@ import tempfile
 import unicodedata
 import unittest
 from pathlib import Path
+from random import Random
 from urllib.parse import parse_qs, urlsplit
 
 from hypothesis import given, settings, strategies as st
@@ -752,6 +753,74 @@ class SearchLogic(unittest.TestCase):
         ]
         js = consts("SEARCH_GUTTER") + "\n" + fns("searchGutter") + "\nconsole.log(JSON.stringify(searchGutter(%s)));"
         return node_json(self, js % json.dumps(lines))
+
+    def test_a_block_is_every_line_reached_from_neighbour_to_neighbour(self):
+        """A page's blocks are what its definition says: two lines that run the same way, overlap sideways and stand
+        within one and a half sizes of the larger are neighbours, and a block is all that neighbours reach, numbered in the
+        order the lines come. Held against that definition, followed here line by line, on random crowded pages of mixed
+        sizes, with lines set sideways and lines without geometry among them."""
+        random = Random(664)
+
+        def line():
+            """A random line's box, or None for one without geometry."""
+            x0 = random.randrange(60)
+            sizes = {
+                "y": random.randrange(60),
+                "size": random.choice([4, 10, 24]),
+                "ang": random.choice([0] * 9 + [90]),
+            }
+            return None if random.random() < 0.05 else {"x0": x0, "x1": x0 + random.randrange(1, 25), **sizes}
+
+        def neighbours(one, other):
+            """The definition of two neighbouring lines."""
+            return (
+                one["ang"] == other["ang"]
+                and one["x0"] < other["x1"]
+                and other["x0"] < one["x1"]
+                and abs(one["y"] - other["y"]) <= 1.5 * max(one["size"], other["size"]) + 0.01
+            )
+
+        def blocks(boxes):
+            """Each line's block, by walking from neighbour to neighbour."""
+            block, count = [-1] * len(boxes), 0
+            for first, box in enumerate(boxes):
+                if box is None or block[first] >= 0:
+                    continue
+                block[first], waiting = count, [first]
+                while waiting:
+                    here = boxes[waiting.pop()]
+                    for index, other in enumerate(boxes):
+                        if other and block[index] < 0 and neighbours(here, other):
+                            block[index] = count
+                            waiting.append(index)
+                count += 1
+            return block
+
+        pages = [[line() for _ in range(random.randrange(1, 40))] for _ in range(300)]
+        js = fns("searchBlocks") + (
+            "\nconsole.log(JSON.stringify(%s.map(p=>searchBlocks(p.map(box=>({box}))))));" % json.dumps(pages)
+        )
+        self.assertEqual(node_json(self, js), [blocks(page) for page in pages])
+
+    def test_the_work_for_a_page_grows_with_its_letters_not_with_their_square(self):
+        """A plot can put twenty thousand labels on a page. Four times the labels, as densely set, take about four times
+        the work to put in blocks - counted in how often a label's height on the page is read, which no clock disturbs."""
+        js = (
+            fns("searchBlocks")
+            + """
+        const reads = count => {
+          let read = 0;
+          const label = i => {
+            const height = Math.floor(i / 50) * 3;
+            return {box: {x0: (i % 50) * 9, x1: (i % 50) * 9 + 4, size: 4, ang: 0, get y() { read++; return height; }}};
+          };
+          searchBlocks(Array.from({length: count}, (_, i) => label(i)));
+          return read;
+        };
+        console.log(JSON.stringify([reads(1000), reads(4000)]));"""
+        )
+        small, large = node_json(self, js)
+        self.assertLess(large, 6 * small)
 
     def test_the_gutter_is_the_white_band_between_two_columns_of_one_page(self):
         """Full lines in two columns, the left x 72-290 and the right x 322-540: the gutter is the band between them,
@@ -3142,9 +3211,9 @@ class DraggedLetters(SearchBase):
             self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
         return super().route(route)
 
-    def paper(self):
-        """The viewer with PARAGRAPH_LINES as its first page."""
-        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([list(PARAGRAPH_LINES), *PAGES[1:]]))
+    def paper(self, lines=PARAGRAPH_LINES):
+        """The viewer with these lines as its first page."""
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([list(lines), *PAGES[1:]]))
         page = self.view()
         page.set_default_timeout(5000)
         return page
@@ -3181,6 +3250,15 @@ class DraggedLetters(SearchBase):
             "It is so. It is. So it is. We will fill it. Moss grows on the north wall and stays. "
             "Then the wind turns and the tide falls.",
         )
+
+    def test_the_text_beside_a_figure_of_hundreds_of_labels_is_quoted(self):
+        """The page holds a plot of 600 labels under its paragraphs. A drag over the text above follows it as on any other
+        page."""
+        labels = [(72 + 22 * (k % 20), 510 - 15 * (k // 20), [("F1", str(k % 10))]) for k in range(600)]
+        page = self.paper([*PARAGRAPH_LINES, *labels])
+        self.drag(page, (201, 136), (255, 136.2))
+        self.assertGreater(page.evaluate("dragPage(1).page.lines.length"), 600)
+        self.assertEqual(page.evaluate("COMPOSE.current.quote"), "We will fill it.")
 
     def test_late_glyphs_replace_the_estimate_and_keep_older_quotes(self):
         """A page whose drawing is slow to read answers with estimated letters, then with the drawn ones. A pin saved

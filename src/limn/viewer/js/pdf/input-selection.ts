@@ -25,8 +25,9 @@ import {
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate } from '../platform/i18n.ts';
 import { SWALLOW_CLICK, setSwallowClick } from '../platform/tooltip.ts';
-import { dragPage, initialChoice, selectMode } from './view-quote.ts';
+import { dragPage, followedText, initialChoice, selectMode } from './view-quote.ts';
 import type { DragChoice, Stroke } from './view-quote.ts';
+import type { SearchPage } from './flow.ts';
 import { passageSeed, passageTextAt } from './view-passage.ts';
 import { fitScale, zoomTo } from './view-pages.ts';
 import { $, eventElement, namesButtons, releaseLost } from '../platform/dom.ts';
@@ -436,8 +437,14 @@ function hoverCursor(event: PointerEvent) {
     });
 }
 // Keep the last readable endpoint across gutters, other cells and page margins.
-// The raw pointer is still needed for the tools and an explicit area choice.
-function strokeAt(drag: NonNullable<typeof DRAG>, x: number, y: number) {
+// The raw pointer is still needed for the tools and an explicit area choice. `read` is followedText while the pointer
+// moves, which is all a step draws, and initialChoice on release.
+function strokeAt<Read extends Pick<DragChoice, 'text' | 'held'>>(
+  drag: NonNullable<typeof DRAG>,
+  x: number,
+  y: number,
+  read: (page: SearchPage, frac: number[], downhill: boolean, last?: Stroke) => Read,
+) {
   const number = Number(drag.pg.dataset.page);
   const page = !REPICK && dragPage(number)?.page;
   if (!page) return;
@@ -448,7 +455,7 @@ function strokeAt(drag: NonNullable<typeof DRAG>, x: number, y: number) {
   }
   const frac = dragRect(number, startX, startY, x, y);
   const downhill = (x - startX) * (y - startY) >= 0;
-  const choice = initialChoice(page, frac, downhill, drag.lastText);
+  const choice = read(page, frac, downhill, drag.lastText);
   if (choice.text && !choice.held) drag.lastText = { frac, downhill };
   return choice;
 }
@@ -485,7 +492,7 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const text = strokeAt(DRAG, x, y)?.text;
+  const text = strokeAt(DRAG, x, y, followedText)?.text;
   if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
@@ -570,7 +577,7 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
-  const choice = strokeAt(drag, x, y);
+  const choice = strokeAt(drag, x, y, initialChoice);
   if (drag.mouse) hoverCursor(event);
   drag.box.classList.remove('reading');
   // Too small for a box: a click.

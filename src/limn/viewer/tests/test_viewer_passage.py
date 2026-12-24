@@ -16,7 +16,7 @@ def passage():
     flow, selection, fold = helpers_js.module_texts(
         [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
     )
-    constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER")
+    constants = ("PASSAGE_LIMIT", "SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_NUMBER")
     source = [helpers_js.module_declaration(flow, name) for name in constants]
     source.extend(helpers_js.module_declaration(selection, name) for name in ("PARAGRAPH_INDENT", "passagePages"))
     for module in (flow, selection, fold):
@@ -37,7 +37,8 @@ def passage():
     script = "\n".join(source)
 
     def select(expression):
-        return json.loads(run_node(script + "\nconsole.log(JSON.stringify(" + expression + "));"))
+        show = "\nPromise.resolve(" + expression + ").then(value => console.log(JSON.stringify(value)));"
+        return json.loads(run_node(script + show))
 
     return select
 
@@ -320,3 +321,33 @@ def test_numbers_in_the_right_margin_stay_out_of_a_drag(passage):
       return [quote(.22, .14, .5, .24), quote(.22, .14, .05, .12), quote(.82, .16, .06, .12)];
     })()""")
     assert result == ["ABCDEFGHIJK kl MNOPQRST", "ABCDEFGHIJK kl", "118 119"]
+
+
+def test_the_letters_of_a_large_figure_leave_the_text_beside_it_selectable(passage):
+    """A plot of thousands of labels stands on many a page with ordinary text. A drag over that text follows it, and one
+    from the text into the labels follows none of them."""
+    result = passage("""(() => {
+      const labels = Array.from({length: 3000}, (_, i) => run('7', 10 + (i % 50) * 1.6, 50 - Math.floor(i / 50) * .8));
+      const p = page(run('ABCDEFGHIJ', 10, 82), run('klmnopqrst', 10, 70), ...labels);
+      return [p.lines.length, ...[[.22, .14, .26, .14], [.22, .14, .26, .6]]
+        .map(frac => passageChoices(p, frac, true).text?.quote ?? null)];
+    })()""")
+    assert result == [3002, "CDEFGHIJ klmnopqr", None]
+
+
+def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(passage):
+    """A page of 8192 text items or 65536 letters is read for a drag, and one item or letter more is refused before its
+    lines are built. The search reads every page, whatever its size."""
+    result = passage("""(() => {
+      const labels = count => Array.from({length: count}, (_, i) => run('7', 10 + (i % 90) * 8, 9 * Math.floor(i / 90)));
+      const holding = items => ({getPage: async () => ({
+        getTextContent: async () => ({items, styles: {}}),
+        getViewport: () => ({transform: [1, 0, 0, -1, 0, 100], width: 100, height: 100}),
+      })});
+      const read = (items, bounded) => readTextPage(holding(items), 1, bounded)
+        .then(page => page.lines.length, error => error.name);
+      const long = count => [run('a'.repeat(count), 10, 82)];
+      return Promise.all([read(labels(8192), true), read(labels(8193), true), read(labels(8193), false),
+        read(long(65536), true), read(long(65537), true), read(long(65537), false)]);
+    })()""")
+    assert result == [8192, "RangeError", 8193, 1, "RangeError", 1]

@@ -7,7 +7,7 @@ import { isFrac, isPiece } from './rules-geometry.ts';
 import { searchFold } from '../platform/text-fold.ts';
 import { readTextPage, searchFind, searchPattern, searchPieceBox } from './flow.ts';
 import { readGlyphPage } from './flow-glyphs.ts';
-import { passageChoices, type Passage } from './view-passage.ts';
+import { passageChoices, passageInside, passageText, type Passage } from './view-passage.ts';
 import type { SearchPage } from './flow.ts';
 
 type TextSelection = Pick<Pin, 'lo' | 'hi' | 'kind' | 'via' | 'quote' | 'frac' | 'pdf_build' | 'el'> & {
@@ -145,13 +145,21 @@ function passageQuote(passage: Passage) {
 function dragChoice(selection: ComposerSelection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
+/** The text a stroke follows, or the text it last followed (held) where it has left the text. */
+function followedText(
+  page: SearchPage,
+  frac: number[],
+  downhill: boolean,
+  last?: Stroke,
+): Pick<DragChoice, 'text' | 'held'> {
+  const text = passageText(page, frac, downhill);
+  if (text || !last) return { text };
+  const held = passageText(page, last.frac, last.downhill);
+  return held ? { text: held, held: { text: last, area: { frac, downhill } } } : { text };
+}
 function initialChoice(page: SearchPage, frac: number[], downhill: boolean, last?: Stroke): DragChoice {
-  const { text, inside } = passageChoices(page, frac, downhill);
-  if (!text && last) {
-    const held = passageChoices(page, last.frac, last.downhill).text;
-    if (held) return { text: held, inside, mode: 'text', held: { text: last, area: { frac, downhill } } };
-  }
-  return { text, inside, mode: text ? 'text' : 'area' };
+  const followed = followedText(page, frac, downhill, last);
+  return { ...followed, inside: passageInside(page, frac), mode: followed.text ? 'text' : 'area' };
 }
 function selectMode(choice: DragChoice, mode: string | undefined) {
   if (mode !== 'area' && mode !== 'text' && mode !== 'inside') return false;
@@ -419,6 +427,7 @@ export {
   readMarkedPage,
   dragPage,
   prepareDrag,
+  followedText,
   initialChoice,
   selectMode,
   dragChoice,

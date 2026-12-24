@@ -12332,32 +12332,36 @@ const SEARCH_EDGE_POINTS = 3;
 // the body. Returns each line's block, numbered from 0 in the order the lines come, and -1 for a line without geometry.
 // Pure.
 function searchBlocks(lines) {
-  // -2: in no block yet.
-  const blockOf = lines.map((line) => (line.box ? -2 : -1));
-  let blockCount = 0;
-  lines.forEach((line, index) => {
-    if (blockOf[index] !== -2) return;
-    const block = blockCount++,
-      queue = [index];
-    blockOf[index] = block;
-    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-      const currentBox = lines[next].box;
-      if (!currentBox) continue; // only a line with a box is ever in no block yet (-2), so queued
-      lines.forEach((otherLine, otherIndex) => {
-        const otherBox = otherLine.box;
-        if (blockOf[otherIndex] !== -2 || !otherBox || otherBox.ang !== currentBox.ang) return;
-        if (
-          otherBox.x0 < currentBox.x1 &&
-          otherBox.x1 > currentBox.x0 &&
-          Math.abs(otherBox.y - currentBox.y) <= 1.5 * Math.max(currentBox.size, otherBox.size) + 0.01
-        ) {
-          blockOf[otherIndex] = block;
-          queue.push(otherIndex);
-        }
-      });
-    }
+  // Each line's way to the line that stands for its block, the block's line of the least number.
+  const leader = lines.map((_, index) => index),
+    leaderOf = (index) => {
+      while (leader[index] !== index) index = leader[index] = leader[leader[index]];
+      return index;
+    },
+    // A line has only to look as far up and down as its own size reaches: a larger neighbour finds it from there. So a
+    // figure of thousands of letters costs the few beside each, not all of them for every one.
+    placed = lines.flatMap(({ box }, index) => (box ? [{ box, index }] : []));
+  placed.sort((one, other) => one.box.ang - other.box.ang || one.box.y - other.box.y);
+  placed.forEach(({ box, index }, place) => {
+    const reach = 1.5 * box.size + 0.01;
+    for (const direction of [-1, 1])
+      for (let at = place + direction; at >= 0 && at < placed.length; at += direction) {
+        const other = placed[at];
+        if (other.box.ang !== box.ang || Math.abs(other.box.y - box.y) > reach) break;
+        if (other.box.x0 >= box.x1 || other.box.x1 <= box.x0) continue;
+        const one = leaderOf(index),
+          two = leaderOf(other.index);
+        leader[Math.max(one, two)] = Math.min(one, two);
+      }
   });
-  return blockOf;
+  const numbers = new Map();
+  return lines.map((line, index) => {
+    if (!line.box) return -1;
+    const first = leaderOf(index),
+      block = numbers.get(first) ?? numbers.size;
+    numbers.set(first, block);
+    return block;
+  });
 }
 // searchGutter's thresholds, in PDF points and fractions.
 const SEARCH_GUTTER = Object.freeze({ MIN: 8, MIDDLE: 0.2, SIDE: 0.25, BAR: 0.1 });
@@ -13005,15 +13009,21 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// The most text a page may hold for a drag to follow it. Reading a page and each step of a drag over it cost by the
+// text item, and a page of this many still answers a step well within a frame.
+const PASSAGE_LIMIT = Object.freeze({ ITEMS: 8192, LETTERS: 65536 });
 // Read-only measurement shared by quote recovery and interactive search.
 async function readTextPage(doc, number, bounded = false) {
   const { items, styles, vp: viewport } = await pageText(doc, number);
   // Dragging can happen on every page, including plots made of thousands of labels.
   // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
-  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+  if (
+    bounded &&
+    (items.length > PASSAGE_LIMIT.ITEMS ||
+      items.reduce((count, item) => count + item.str.length, 0) > PASSAGE_LIMIT.LETTERS)
+  )
     throw new RangeError('Too many text items to select');
   const lines = searchLines(items);
-  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
   return {
     items,
     styles,
@@ -13857,12 +13867,13 @@ async function readGlyphPage(
 const PARAGRAPH_INDENT = 2.5;
 const passagePages = new WeakMap();
 
-// Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
-// pointer cannot measure cheaply remains selectable as an area.
+// Stay bounded on outlined lettering and malformed text layers. A page or line the pointer cannot measure cheaply
+// remains selectable as an area. What a page costs, once and for each step of a drag, grows with its text items
+// (PASSAGE_LIMIT), so the lines need no limit of their own.
 function passageLines(page) {
   const cached = passagePages.get(page);
   if (cached) return cached;
-  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536) return [];
+  if (page.items.length > PASSAGE_LIMIT.ITEMS || page.flow.t.length > PASSAGE_LIMIT.LETTERS) return [];
   const lines = page.lines.map((line, index) => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
     // Binary search requires left-to-right advances on the displayed page.
@@ -14077,24 +14088,24 @@ function passageRows(page, lines, first, last) {
   if (first === last) return [first];
   if (first.centre >= last.centre) return [];
   const { margin } = page.lines[first.index];
-  const between = lines
+  const left = Math.max(first.bounds[0], last.bounds[0]),
+    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  const shares = (line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left;
+  // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
+  // the column, and the two ends themselves may not share one.
+  const oneMargin = sameMargin(page, first, last);
+  // Only the rows that count are put in order: a figure has thousands of letters beside them.
+  const rows = lines
     .filter(
       (line) =>
         !!line &&
         line.centre >= first.centre &&
         line.centre <= last.centre &&
-        (page.lines[line.index].margin === margin || line === last),
+        (line === first ||
+          line === last ||
+          (page.lines[line.index].margin === margin && (shares(line) || (oneMargin && sameMargin(page, line, first))))),
     )
     .sort((previous, next) => previous.centre - next.centre);
-  const left = Math.max(first.bounds[0], last.bounds[0]),
-    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
-  // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
-  // the column, and the two ends themselves may not share one.
-  const oneMargin = sameMargin(page, first, last);
-  const rows = between.filter(
-    (line) => line === first || line === last || shared.includes(line) || (oneMargin && sameMargin(page, line, first)),
-  );
   if (
     (oneMargin || right > left) &&
     rows.every(
@@ -14103,6 +14114,7 @@ function passageRows(page, lines, first, last) {
   )
     return rows;
   if (right <= left) return [];
+  const shared = rows.filter(shares);
   return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
@@ -14127,23 +14139,27 @@ function passageFrom(page, runs) {
   return { quote: text.join(' ').replace(/\s+/g, ' ').trim(), pieces };
 }
 
-function passageChoices(page, frac, downhill) {
-  const [left, top, width, height] = frac,
-    right = left + width,
-    bottom = top + height;
-  const lines = passageLines(page);
+// The text from the letter under one end of a drag to the letter under the other, or null when no text joins them. It is
+// all a moving drag needs, at every step.
+function passageText(page, [left, top, width, height], downhill) {
+  const right = left + width;
   const start = passagePoint(page, downhill ? left : right, top);
-  const end = passagePoint(page, downhill ? right : left, bottom);
-  const stream = [],
-    inside = [];
-  if (start && end) {
-    for (const line of passageRows(page, lines, start.line, end.line)) {
-      const from = line === start.line ? start.position : 0;
-      const to = line === end.line ? end.position : line.units.length - 1;
-      stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
-    }
-  }
-  for (const line of lines) {
+  const end = start && passagePoint(page, downhill ? right : left, top + height);
+  if (!start || !end) return null;
+  const runs = passageRows(page, passageLines(page), start.line, end.line).map((line) => {
+    const from = line === start.line ? start.position : 0;
+    const to = line === end.line ? end.position : line.units.length - 1;
+    return { line, first: Math.min(from, to), last: Math.max(from, to) };
+  });
+  return passageFrom(page, runs);
+}
+
+// The letters whose centres are in a rectangle, or null when it holds none.
+function passageInside(page, [left, top, width, height]) {
+  const right = left + width,
+    bottom = top + height;
+  const inside = [];
+  for (const line of passageLines(page)) {
     if (!line) continue;
     const [x, y, span, depth] = line.bounds;
     if (x > right || x + span < left || y > bottom || y + depth < top) continue;
@@ -14167,7 +14183,12 @@ function passageChoices(page, frac, downhill) {
     }
     if (begin <= last) inside.push({ line, first: begin, last });
   }
-  return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
+  return passageFrom(page, inside);
+}
+
+// What a finished drag can stand for: the text it follows and the letters inside its rectangle.
+function passageChoices(page, frac, downhill) {
+  return { text: passageText(page, frac, downhill), inside: passageInside(page, frac) };
 }
 
 // A drag is the reader's selection. The source range remains the editor's context.
@@ -14288,13 +14309,21 @@ function passageQuote(passage) {
 function dragChoice(selection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
+/** The text a stroke follows, or the text it last followed (held) where it has left the text. */
+function followedText(
+  page,
+  frac,
+  downhill,
+  last,
+) {
+  const text = passageText(page, frac, downhill);
+  if (text || !last) return { text };
+  const held = passageText(page, last.frac, last.downhill);
+  return held ? { text: held, held: { text: last, area: { frac, downhill } } } : { text };
+}
 function initialChoice(page, frac, downhill, last) {
-  const { text, inside } = passageChoices(page, frac, downhill);
-  if (!text && last) {
-    const held = passageChoices(page, last.frac, last.downhill).text;
-    if (held) return { text: held, inside, mode: 'text', held: { text: last, area: { frac, downhill } } };
-  }
-  return { text, inside, mode: text ? 'text' : 'area' };
+  const followed = followedText(page, frac, downhill, last);
+  return { ...followed, inside: passageInside(page, frac), mode: followed.text ? 'text' : 'area' };
 }
 function selectMode(choice, mode) {
   if (mode !== 'area' && mode !== 'text' && mode !== 'inside') return false;
@@ -18662,8 +18691,14 @@ function hoverCursor(event) {
     });
 }
 // Keep the last readable endpoint across gutters, other cells and page margins.
-// The raw pointer is still needed for the tools and an explicit area choice.
-function strokeAt(drag, x, y) {
+// The raw pointer is still needed for the tools and an explicit area choice. `read` is followedText while the pointer
+// moves, which is all a step draws, and initialChoice on release.
+function strokeAt(
+  drag,
+  x,
+  y,
+  read,
+) {
   const number = Number(drag.pg.dataset.page);
   const page = !REPICK && dragPage(number)?.page;
   if (!page) return;
@@ -18674,7 +18709,7 @@ function strokeAt(drag, x, y) {
   }
   const frac = dragRect(number, startX, startY, x, y);
   const downhill = (x - startX) * (y - startY) >= 0;
-  const choice = initialChoice(page, frac, downhill, drag.lastText);
+  const choice = read(page, frac, downhill, drag.lastText);
   if (choice.text && !choice.held) drag.lastText = { frac, downhill };
   return choice;
 }
@@ -18711,7 +18746,7 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const text = strokeAt(DRAG, x, y)?.text;
+  const text = strokeAt(DRAG, x, y, followedText)?.text;
   if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
@@ -18796,7 +18831,7 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
-  const choice = strokeAt(drag, x, y);
+  const choice = strokeAt(drag, x, y, initialChoice);
   if (drag.mouse) hoverCursor(event);
   drag.box.classList.remove('reading');
   // Too small for a box: a click.

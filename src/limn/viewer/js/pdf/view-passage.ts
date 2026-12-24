@@ -1,6 +1,6 @@
 // Selection and search share the PDF text runs, character measurements and column boundaries.
 // Keep the original spelling: a folded unit is only a way to look up its printed cluster.
-import { SEARCH_BREAK, searchPieceBox, type SearchPage } from './flow.ts';
+import { PASSAGE_LIMIT, SEARCH_BREAK, searchPieceBox, type SearchPage } from './flow.ts';
 
 type Passage = { quote: string; pieces: number[][] };
 interface PassageLine {
@@ -17,12 +17,13 @@ type PassageRun = { line: PassageLine; first: number; last: number };
 const PARAGRAPH_INDENT = 2.5;
 const passagePages = new WeakMap<SearchPage, (PassageLine | null)[]>();
 
-// Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
-// pointer cannot measure cheaply remains selectable as an area.
+// Stay bounded on outlined lettering and malformed text layers. A page or line the pointer cannot measure cheaply
+// remains selectable as an area. What a page costs, once and for each step of a drag, grows with its text items
+// (PASSAGE_LIMIT), so the lines need no limit of their own.
 function passageLines(page: SearchPage) {
   const cached = passagePages.get(page);
   if (cached) return cached;
-  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536) return [];
+  if (page.items.length > PASSAGE_LIMIT.ITEMS || page.flow.t.length > PASSAGE_LIMIT.LETTERS) return [];
   const lines = page.lines.map((line, index): PassageLine | null => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
     // Binary search requires left-to-right advances on the displayed page.
@@ -238,24 +239,24 @@ function passageRows(page: SearchPage, lines: (PassageLine | null)[], first: Pas
   if (first === last) return [first];
   if (first.centre >= last.centre) return [];
   const { margin } = page.lines[first.index];
-  const between = lines
+  const left = Math.max(first.bounds[0], last.bounds[0]),
+    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  const shares = (line: PassageLine) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left;
+  // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
+  // the column, and the two ends themselves may not share one.
+  const oneMargin = sameMargin(page, first, last);
+  // Only the rows that count are put in order: a figure has thousands of letters beside them.
+  const rows = lines
     .filter(
       (line): line is PassageLine =>
         !!line &&
         line.centre >= first.centre &&
         line.centre <= last.centre &&
-        (page.lines[line.index].margin === margin || line === last),
+        (line === first ||
+          line === last ||
+          (page.lines[line.index].margin === margin && (shares(line) || (oneMargin && sameMargin(page, line, first))))),
     )
     .sort((previous, next) => previous.centre - next.centre);
-  const left = Math.max(first.bounds[0], last.bounds[0]),
-    right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
-  const shared = between.filter((line) => line.bounds[0] < right && line.bounds[0] + line.bounds[2] > left);
-  // Paragraphs in one type size: a line that ends before the other end's indent shares its margin, not a stretch of
-  // the column, and the two ends themselves may not share one.
-  const oneMargin = sameMargin(page, first, last);
-  const rows = between.filter(
-    (line) => line === first || line === last || shared.includes(line) || (oneMargin && sameMargin(page, line, first)),
-  );
   if (
     (oneMargin || right > left) &&
     rows.every(
@@ -264,6 +265,7 @@ function passageRows(page: SearchPage, lines: (PassageLine | null)[], first: Pas
   )
     return rows;
   if (right <= left) return [];
+  const shared = rows.filter(shares);
   return shared.every((line, order) => !order || alignedRows(page, shared[order - 1], line)) ? shared : [];
 }
 
@@ -288,23 +290,27 @@ function passageFrom(page: SearchPage, runs: PassageRun[]): Passage | null {
   return { quote: text.join(' ').replace(/\s+/g, ' ').trim(), pieces };
 }
 
-function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
-  const [left, top, width, height] = frac,
-    right = left + width,
-    bottom = top + height;
-  const lines = passageLines(page);
+// The text from the letter under one end of a drag to the letter under the other, or null when no text joins them. It is
+// all a moving drag needs, at every step.
+function passageText(page: SearchPage, [left, top, width, height]: number[], downhill: boolean): Passage | null {
+  const right = left + width;
   const start = passagePoint(page, downhill ? left : right, top);
-  const end = passagePoint(page, downhill ? right : left, bottom);
-  const stream: PassageRun[] = [],
-    inside: PassageRun[] = [];
-  if (start && end) {
-    for (const line of passageRows(page, lines, start.line, end.line)) {
-      const from = line === start.line ? start.position : 0;
-      const to = line === end.line ? end.position : line.units.length - 1;
-      stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
-    }
-  }
-  for (const line of lines) {
+  const end = start && passagePoint(page, downhill ? right : left, top + height);
+  if (!start || !end) return null;
+  const runs = passageRows(page, passageLines(page), start.line, end.line).map((line): PassageRun => {
+    const from = line === start.line ? start.position : 0;
+    const to = line === end.line ? end.position : line.units.length - 1;
+    return { line, first: Math.min(from, to), last: Math.max(from, to) };
+  });
+  return passageFrom(page, runs);
+}
+
+// The letters whose centres are in a rectangle, or null when it holds none.
+function passageInside(page: SearchPage, [left, top, width, height]: number[]): Passage | null {
+  const right = left + width,
+    bottom = top + height;
+  const inside: PassageRun[] = [];
+  for (const line of passageLines(page)) {
     if (!line) continue;
     const [x, y, span, depth] = line.bounds;
     if (x > right || x + span < left || y > bottom || y + depth < top) continue;
@@ -328,7 +334,12 @@ function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
     }
     if (begin <= last) inside.push({ line, first: begin, last });
   }
-  return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
+  return passageFrom(page, inside);
 }
-export { passageChoices, passageSeed, passageTextAt };
+
+// What a finished drag can stand for: the text it follows and the letters inside its rectangle.
+function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
+  return { text: passageText(page, frac, downhill), inside: passageInside(page, frac) };
+}
+export { passageChoices, passageInside, passageSeed, passageText, passageTextAt };
 export type { Passage };
