@@ -12,4 +12,10 @@ function isFrac(box: unknown): box is number[] {
 function isPiece(piece: MarkPiece) {
   return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
 }
-export { isFrac, isPiece };
+// Where a point of a PDF page (x, y in its own units, y up) is on the page as it is shown, as fractions of its width and
+// height from the top left: view is the page's viewport at any scale, which knows its crop, its origin and its turn.
+function viewportPoint(view: PdfViewport, x: number, y: number) {
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
+  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
+}
+export { isFrac, isPiece, viewportPoint };

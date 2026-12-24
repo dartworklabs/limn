@@ -86,8 +86,10 @@ class ReadingGit(unittest.TestCase):
     """What each git answer means for the pull."""
 
     def test_repo_top_needs_success_and_a_path(self):
-        """The stripped root on success; None when git refused, could not run, or printed nothing."""
+        """The root as git names it on success, a space at its end included; None when git refused, could not run, or
+        printed nothing."""
         self.assertEqual(repo_top(0, "/r/repo\n"), "/r/repo")
+        self.assertEqual(repo_top(0, "/r/repo \n"), "/r/repo ")
         self.assertIsNone(repo_top(128, "fatal"))
         self.assertIsNone(repo_top(None, ""))
         self.assertIsNone(repo_top(0, "  \n"))

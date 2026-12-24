@@ -22,10 +22,11 @@ class Mark(NamedTuple):
 
 
 def valid_name(name: object) -> TypeGuard[str]:
-    """Only relative, visible snapshot names may cross the helper boundary."""
+    """Only relative, visible snapshot names may cross the helper boundary. The helper reads names as UTF-8 and stops on
+    any other, so a name with raw bytes, which os.fsdecode gives as lone surrogates, is not one either."""
     return (
         isinstance(name, str)
-        and not any(c in name for c in "\0\r\n\\")
+        and not any(c in "\0\r\n\\" or "\ud800" <= c <= "\udfff" for c in name)
         and all(part and not part.startswith(".") for part in name.split("/"))
     )
 

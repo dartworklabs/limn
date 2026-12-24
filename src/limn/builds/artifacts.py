@@ -26,6 +26,7 @@ from limn.builds import built_source, source_parse, typst_parse
 from limn.builds.completion import render_progress
 from limn.builds.contracts import MarkPieces
 from limn.builds.figure_map import MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
+from limn.builds.png import INCH_M
 from limn.builds.values import (
     BUILD_STATES as BUILD_STATES,
     AbortKind as AbortKind,
@@ -287,9 +288,11 @@ def previous_build(names: Iterable[str], current: str) -> str | None:
 
 
 def previous_pages(D: BuildDoc) -> Path | None:
-    """The page directory of the build D showed before the one on screen (previous_build over D's folder), or None
-    when it is not kept or there was none. A slimmed held directory (is_slimmed) is never the previous build: it kept
-    only its reverse-mapping material, not its page images. Lists D.dir and checks each candidate for the marker."""
+    """The page directory of the build D showed before the one on screen, or None when it is not kept or there was none:
+    the last build the history lists before that one, and by the names (previous_build) when it lists none of those kept.
+    The names follow the local clock, which may go back between two builds. A slimmed held directory (is_slimmed) is
+    never the previous build: it kept only its reverse-mapping material, not its page images. Lists D.dir and checks
+    each candidate for the marker."""
     try:
         names = [
             entry.name
@@ -298,7 +301,10 @@ def previous_pages(D: BuildDoc) -> Path | None:
         ]
     except OSError:
         return None
-    name = previous_build(names, cur_pages(D).name)
+    current = cur_pages(D).name
+    recorded = source_parse.build_names(load_builds(D))
+    before = recorded[: recorded.index(current)] if current in recorded else []
+    name = next((n for n in reversed(before) if n in names), None) or previous_build(names, current)
     return None if name is None else D.dir / name
 
 
@@ -316,35 +322,34 @@ def is_slimmed(pdir: Path) -> bool:
 
 def slim_pages(pdir: Path) -> None:
     """Slim page directory pdir: record each page image's pixel size in SLIM_NAME, then delete page-*.png. Everything
-    else in the directory stays. Already slimmed sizes are kept when no image is left to measure. An image that cannot
-    be measured is left out of the record, as page_list leaves it out."""
+    else in the directory stays. The record is written once, while every image is there: a slimming cut short left some
+    images, and only removing them is left to do. An image that cannot be measured is left out of the record, as
+    page_list leaves it out."""
     images = sorted(pdir.glob("page-*.png"))
-    if not images and is_slimmed(pdir):
-        return
-    sizes = []
-    for p in images:
-        try:
-            w, h = png_size(p)
-        except (OSError, struct.error):
-            continue
-        sizes.append({"name": p.name, "w": w, "h": h})
-    atomic_write(pdir / SLIM_NAME, json.dumps({"pages": sizes}))
+    if not is_slimmed(pdir):
+        sizes: list[Json] = []
+        for p in images:
+            try:
+                w, h = png_size(p)
+            except (OSError, struct.error):
+                continue
+            sizes.append({"name": p.name, "w": w, "h": h})
+        atomic_write(pdir / SLIM_NAME, json.dumps({"pages": sizes}))
     for p in images:
         with contextlib.suppress(OSError):
             p.unlink()
 
 
 def page_sizes(pdir: Path, dpi: int) -> list[dict[str, Any]]:
-    """The pages of pdir as page_list gives them ({name, pt_w, pt_h}); for a slimmed directory with no image left, the
-    sizes SLIM_NAME recorded, converted at dpi the way page_list converts an image. Used where a request resolves
-    against a named build (pick, a pin's page check), never for what the screen shows."""
-    pages = page_list(pdir, dpi)
-    if pages or not is_slimmed(pdir):
-        return pages
+    """The pages of pdir as page_list gives them ({name, pt_w, pt_h}); for a slimmed directory, whatever images it still
+    has, the sizes SLIM_NAME recorded, converted at dpi the way page_list converts an image. Used where a request
+    resolves against a named build (pick, a pin's page check), never for what the screen shows."""
+    if not is_slimmed(pdir):
+        return page_list(pdir, dpi)
     try:
         rec = json.loads((pdir / SLIM_NAME).read_text(encoding="utf-8"))
         rows = rec["pages"] if isinstance(rec, dict) and isinstance(rec.get("pages"), list) else []
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     out = []
     for row in rows:
@@ -572,41 +577,55 @@ class RangeBoxCache:
             return len(self._entries)
 
 
-def png_size(path: Path) -> tuple[int, int]:
-    """(width, height) in pixels from a PNG's IHDR chunk (bytes 16-24). Raises OSError when the file cannot be read and
-    struct.error when it is shorter than a PNG header."""
+def _png_head(path: Path) -> tuple[int, int, int | None]:
+    """(width, height) in pixels from a PNG's IHDR chunk (bytes 16-24) and the dpi it was drawn at, from the pHYs chunk
+    right behind it (limn.builds.png.png_from_ppm truncates it to pixels per metre), None without one there. Raises
+    OSError when the file cannot be read and struct.error when it is shorter than a PNG header."""
     with path.open("rb") as fh:
-        w, h = struct.unpack(">II", fh.read(24)[16:24])
-    return w, h
+        head = fh.read(50)
+    w, h = struct.unpack(">II", head[16:24])
+    if head[37:41] != b"pHYs" or head[49:] != b"\x01":  # 1: the unit is the metre
+        return w, h, None
+    return w, h, round(int.from_bytes(head[41:45], "big") * INCH_M) or None
+
+
+def png_size(path: Path) -> tuple[int, int]:
+    """(width, height) in pixels of a PNG. Raises as _png_head does."""
+    return _png_head(path)[:2]
 
 
 @dataclass(frozen=True)
 class FolderPages:
     """What one look at a page folder found: `count`, how many page-*.png names it holds, and `sized`, the
     (name, width, height in pixels) of every one whose size could be read, in name order. An image that cannot be
-    read is counted and not sized, so count can exceed len(sized). Nothing here can be changed after it is made."""
+    read is counted and not sized, so count can exceed len(sized). `dpi` is what the images say they were drawn at - one
+    render draws all of them - or None when they do not. Nothing here can be changed after it is made."""
 
     count: int
     sized: tuple[tuple[str, int, int], ...]
+    dpi: int | None = None
 
     def rows(self, dpi: int) -> list[dict[str, str | float]]:
-        """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at. A new list of new
-        dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
-        return [{"name": name, "pt_w": w * 72.0 / dpi, "pt_h": h * 72.0 / dpi} for name, w, h in self.sized]
+        """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at: their own, which an
+        earlier run with another --dpi may have chosen, and the dpi given (the run's) when they name none. A new list
+        of new dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
+        at = self.dpi or dpi
+        return [{"name": name, "pt_w": w * 72.0 / at, "pt_h": h * 72.0 / at} for name, w, h in self.sized]
 
 
 def read_folder_pages(pdir: Path) -> FolderPages:
-    """The page images of page directory pdir: one listing, then each image's header (png_size). A missing directory
+    """The page images of page directory pdir: one listing, then each image's header (_png_head). A missing directory
     has no pages. An image that cannot be read (OSError) or is shorter than a PNG header is counted and not sized."""
     names = sorted(pdir.glob("page-*.png"))
     sized: list[tuple[str, int, int]] = []
+    dpi = None
     for p in names:
         try:
-            w, h = png_size(p)
+            w, h, dpi = _png_head(p)
         except (OSError, struct.error):
             continue
         sized.append((p.name, w, h))
-    return FolderPages(len(names), tuple(sized))
+    return FolderPages(len(names), tuple(sized), dpi)
 
 
 def count_folder_pages(pdir: Path) -> int:
@@ -616,8 +635,14 @@ def count_folder_pages(pdir: Path) -> int:
 
 def page_list(pdir: Path, dpi: int) -> list[dict[str, Any]]:
     """The page images of page directory pdir in name order as {name, pt_w, pt_h}: sizes in points at the dpi they
-    were rendered at. An unreadable image is left out; a missing directory has no pages."""
+    were rendered at (FolderPages.rows). An unreadable image is left out; a missing directory has no pages."""
     return read_folder_pages(pdir).rows(dpi)
+
+
+def has_images_at(pdir: Path, dpi: int) -> bool:
+    """Whether page directory pdir has page images and they do not say they were drawn at another dpi."""
+    pages = read_folder_pages(pdir)
+    return bool(pages.sized) and pages.dpi in (None, dpi)
 
 
 # Page rows kept per run, summed over the folders. A row is a page's name and two integers - about 200 bytes with
@@ -640,7 +665,7 @@ class PageFolderCache:
     name is never given to another build (engine._new_build_name), and while it is on screen nothing writes to it.
     The same rule lets a browser keep /pages/<build>/<page> for a year (docs/handbook/api.md). So an entry is what a
     fresh read of the folder would give and a warm cache answers what a cold one does. Sizes are kept in pixels and
-    turned into points at the dpi asked for, so the dpi is not part of the key either.
+    turned into points at the dpi of the images or the one asked for, so the dpi is not part of the key either.
 
     A read is kept only when all three hold, and is answered either way:
 
@@ -743,6 +768,16 @@ def build_ref_mtime(D: BuildDoc, name: str, shown: Path | None = None) -> float 
         return None
 
 
+MTIME_NOISE_S = 0.001  # built_src_mtime.txt keeps a baseline to the microsecond, and a float may round
+
+
+def _edited_after(mtime: float, ref: float | None) -> float:
+    """Seconds between a build's baseline ref and a manuscript mtime saved after it; 0.0 for the version the build
+    compiled (within MTIME_NOISE_S), for an older one and without a baseline. Two saves may lie a fraction of a second
+    apart, and a build that copied the first lacks the second: any later mtime is an edit."""
+    return mtime - ref if ref is not None and mtime - ref > MTIME_NOISE_S else 0.0
+
+
 def source_newer(D: BuildDoc, state_dir: Path, name: str | None = None) -> float:
     """If the manuscript is newer than that build (default: the build currently on screen), returns the difference in seconds; otherwise 0.0.
 
@@ -757,7 +792,7 @@ def source_newer(D: BuildDoc, state_dir: Path, name: str | None = None) -> float
     ref = build_ref_mtime(D, name or cur_pages(D).name)
     if ref is None:
         return 0.0
-    return max(0.0, src_mtime(D, state_dir, build=name) - ref)
+    return _edited_after(src_mtime(D, state_dir, build=name), ref)
 
 
 def shown_source_newer(D: BuildDoc, pages: Path, mtime: float) -> float:
@@ -767,10 +802,7 @@ def shown_source_newer(D: BuildDoc, pages: Path, mtime: float) -> float:
     the staleness a summary reports is judged on the very value it reports as src_mtime. Read a second time, the
     mtime could be another measurement - the manuscript watch stores one every second - and one answer would say
     "not modified since" beside a stale build, or the reverse."""
-    ref = build_ref_mtime(D, pages.name, pages)
-    if ref is None:
-        return 0.0
-    return max(0.0, mtime - ref)
+    return _edited_after(mtime, build_ref_mtime(D, pages.name, pages))
 
 
 def migrate_pages(D: BuildDoc) -> None:
@@ -1317,7 +1349,8 @@ def iter_sources(
     src_mtime (badge / stale-PDF warning) and source_fingerprint (build fingerprint) look at the same list -
     if they saw different files, mismatches like "badge is off but estimation is on" would appear. Dot (.)
     directories, build artifacts / directories the build rsync excludes (BUILD_OUTDIRS), the state directory
-    (state_dir) when placed inside the manuscript, and the root's main PDF are all excluded. So are the files another
+    (state_dir) when placed inside the manuscript, and the root's main PDF are all excluded; for a Typst document, so are
+    the names its helper cannot take (typst_parse.valid_name), which no source of it can read. So are the files another
     document owns (D.apart, set_apart) - unless the build read them (reads, build_inputs(D)) or keep_apart is
     True, which the build asks for to hash everything once and choose after latexmk has said what it read. The paths of
     D.apart are relative to the build root, so the list is the same over D.src and over the build copy D.build."""
@@ -1345,12 +1378,13 @@ def iter_sources(
             elif e.is_file(follow_symlinks=False):
                 if e.name == main_pdf and rel_parts == main_at:
                     continue
-                if D.uses_typst and e.name.startswith("."):
-                    continue
                 if os.path.splitext(e.name)[1].lower() in extensions:
+                    rel = "/".join(rel_parts + (e.name,))
+                    if D.uses_typst and not typst_parse.valid_name(rel):
+                        continue
                     if set_apart(apart, rel_parts + (e.name,), reads):
                         continue
-                    yield "/".join(rel_parts + (e.name,)), e
+                    yield rel, e
 
     yield from walk(root, ())
 
@@ -1376,20 +1410,17 @@ class ScannedSource(NamedTuple):
     mtime: float
 
 
-COPY_MTIME_SLACK = 1.0  # seconds: how far a copy's mtime may be from its source's and still be the same file
-
-
 def source_mtime_of(path: Path, copied: float) -> float:
-    """The mtime of the plain file at `path` (in the source tree) when it agrees with `copied`, the mtime of its copy, to
-    within COPY_MTIME_SLACK; else `copied`. Some copy tools (the rsync of macOS) keep mtimes in whole seconds, so a copy
+    """The mtime of the plain file at `path` (in the source tree) when `copied`, the mtime of its copy, is that mtime cut
+    to a whole second; else `copied`. Some copy tools (the rsync of macOS) keep mtimes in whole seconds, so a copy
     can be up to a second older than its source, and a baseline taken from the copy would leave the source newer than the
-    build that compiled it. A file that differs by more than that has been written since the copy, a missing file or a
-    link is not the copied file: the copy's mtime, the one that belongs to the bytes hashed, stands."""
+    build that compiled it. A file with any other mtime has been written since the copy, however soon after it, and a
+    missing file or a link is not the copied file: the copy's mtime, the one that belongs to the bytes hashed, stands."""
     try:
         st = os.lstat(path)
     except OSError:
         return copied
-    if stat.S_ISREG(st.st_mode) and abs(st.st_mtime - copied) < COPY_MTIME_SLACK:
+    if stat.S_ISREG(st.st_mode) and copied == st.st_mtime // 1:
         return st.st_mtime
     return copied
 
@@ -1468,6 +1499,26 @@ def read_in_scan(scan: Mapping[str, ScannedSource], recorded: frozenset[str]) ->
     epstopdf conversion, a generated figure) was not in the manuscript the build compiled, so it is not one of the
     build's sources however the recorder file lists it."""
     return frozenset(rel for rel in recorded if rel in scan)
+
+
+def newest_copied(D: BuildDoc, scan: Mapping[str, ScannedSource], state_dir: Path, measured: float) -> float:
+    """The mtime of the manuscript a build's copy holds: `measured`, taken right before the copy, or the newest mtime in
+    `scan` (the copy's, made with keep_apart=True and mtimes_from) when a file was saved between the two. A second file
+    may have been written in that moment after its own copy, with an mtime not newer than that one; raising the
+    baseline would hide its edit, so then `measured` stands and the document reads as modified. The files another
+    document owns are left out: newest_read_apart counts those the build read."""
+    own = without_apart(D, scan, NO_INPUTS)
+    newest = max((f.mtime for f in own.values()), default=0.0)
+    if newest <= measured:
+        return measured
+    for rel, e in iter_sources(D, D.src, state_dir, NO_INPUTS):
+        try:
+            saved = e.stat().st_mtime
+        except OSError:
+            continue
+        if measured < saved <= newest and (rel not in own or own[rel].mtime != saved):
+            return measured
+    return newest
 
 
 def newest_read_apart(D: BuildDoc, scan: Mapping[str, ScannedSource], reads: frozenset[str]) -> float:

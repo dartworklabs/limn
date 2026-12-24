@@ -139,6 +139,14 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, False, gitrun.git), Pulled(before, after))
         self.assertEqual(self._head(d), after)
 
+    def test_a_folder_name_ending_in_a_space_is_pulled_itself(self):
+        """Another repository beside it bears the same name without the space: that one is left alone."""
+        beside, d = self._clone("paper"), self._clone("paper ")
+        before = self._head(d)
+        after = self._push_change("c2")
+        self.assertEqual(pull(d, False, gitrun.git), Pulled(before, after))
+        self.assertEqual((self._head(d), self._head(beside)), (after, before))
+
     def test_up_to_date_when_no_new_commits(self):
         """Nothing new upstream: UpToDate at HEAD."""
         d = self._clone("c3")

@@ -514,7 +514,7 @@ class WatchedPoll(Fixture):
     def test_one_summary_reports_one_measurement_when_the_watch_stores_in_the_middle_of_it(self):
         """The manuscript is edited and the watch stores the new mtime while a summary is under way. The summary's
         src_mtime and stale_build still come from one measurement: stale_build is true exactly when the src_mtime it
-        reports is more than 2 seconds newer than the build's baseline. Were the manuscript's mtime read a second
+        reports is newer than the build's baseline. Were the manuscript's mtime read a second
         time for the staleness, that read would see the watch's newer value - here the edit lands right before any
         second read of the summary."""
         baseline = self.ms.main.stat().st_mtime
@@ -533,7 +533,7 @@ class WatchedPoll(Fixture):
         with self.at(101):
             self.clock.on_steady = look
             brief = self.q.summary(self.ms, self.state, 150).brief
-        self.assertEqual(brief["stale_build"], brief["src_mtime"] - baseline > 2)
+        self.assertEqual(brief["stale_build"], brief["src_mtime"] > baseline)
 
     def test_a_watched_poll_answers_what_an_unwatched_one_does(self):
         """The body of a poll that read the watch's values is the body of a poll that measured the manuscripts."""

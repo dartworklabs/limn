@@ -85,8 +85,8 @@ def pull_record(outcome: PullOutcome) -> Json:
 def repo_top(rc: int | None, out: str) -> str | None:
     """The repository root from `git rev-parse --show-toplevel`, or None when the folder is not in a repository (or git
     could not run: rc None)."""
-    top = out.strip()
-    return top if rc == 0 and top else None
+    top = out.removesuffix("\n")  # and no more: a folder's name may end in a space
+    return top if rc == 0 and top.strip() else None
 
 
 def head_of(rc: int | None, out: str) -> str | None:

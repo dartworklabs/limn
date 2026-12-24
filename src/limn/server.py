@@ -71,6 +71,7 @@ from limn.pins import (
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
 from limn.platform.git import git as _git
+from limn.platform.process import end_running
 from limn.platform.readiness import start_readiness
 from limn.platform.tailnet import read_directory as read_tailnet_directory
 from limn.revisions import (
@@ -670,6 +671,13 @@ def _terminate(_signum: int, _frame: object) -> None:
     raise SystemExit(0)
 
 
+def _end_tools(signum: int, _frame: object) -> None:
+    """End the tools of running builds, which the signal does not reach, and then this process as the signal does."""
+    end_running()
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
 def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
     """The composition root: start() creates the application, prepares its documents, pin store and builds, starts the
     watch threads and opens the server. Then call listening with the server's port and serve until stopped. At the end
@@ -715,7 +723,11 @@ def serve(args: argparse.Namespace, listening: Callable[[int], None]) -> None:
 
 def main() -> None:
     """`limn serve`: parse the command line of this process, serve until stopped, and once the server listens bring the
-    agent skills installed for this account to its version."""
+    agent skills installed for this account to its version. SIGTERM and a closed terminal end the tools of a running
+    build as well, unless the caller had the signal ignored (nohup)."""
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(name) is signal.SIG_DFL:
+            signal.signal(name, _end_tools)
     serve(build_arg_parser().parse_args(), lambda _port: refresh_installed_skills())
 
 

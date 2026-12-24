@@ -163,7 +163,7 @@ def revision_cached(spec: RevisionSpec, root: Path) -> CachedComparison:
         if state == "error":
             return FailedComparison(_without_meta(data))
         return IdleComparison()
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return IdleComparison()
 
 

@@ -11936,6 +11936,12 @@ function isFrac(box) {
 function isPiece(piece) {
   return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
 }
+// Where a point of a PDF page (x, y in its own units, y up) is on the page as it is shown, as fractions of its width and
+// height from the top left: view is the page's viewport at any scale, which knows its crop, its origin and its turn.
+function viewportPoint(view, x, y) {
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
+  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
+}
 
 /** Text as the viewer's finds compare it, with the way back to the text it came from (the page search, the pin list's
  * find, a quote looked up again on a page). */
@@ -14635,15 +14641,10 @@ function leaveReference() {
   if (!preview?.fixed) leave = window.setTimeout(() => dismissReference(), 300);
 }
 
-function referencePoint(view, x, y) {
-  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
-  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
-}
-
 /** Position a link or its highlight in page fractions. Skip invalid and fully clipped rectangles. */
 function placeReferenceBox(element, view, [x, y, endX, endY]) {
-  const [startLeft, startTop] = referencePoint(view, x, y),
-    [endLeft, endTop] = referencePoint(view, endX, endY);
+  const [startLeft, startTop] = viewportPoint(view, x, y),
+    [endLeft, endTop] = viewportPoint(view, endX, endY);
   if (![startLeft, startTop, endLeft, endTop].every(Number.isFinite)) return false;
   const left = Math.max(0, Math.min(startLeft, endLeft)),
     top = Math.max(0, Math.min(startTop, endTop));
@@ -14721,12 +14722,12 @@ function drawCitationCard(
 ) {
   const { panel, link } = current;
   const size = Math.max(...boxes.map((box) => box.size));
-  const [left, top] = referencePoint(
+  const [left, top] = viewportPoint(
       view,
       Math.min(...boxes.map((box) => box.x0)) - size * 0.1,
       Math.max(...boxes.map((box) => box.y)) + size * 0.92,
     ),
-    [right, bottom] = referencePoint(
+    [right, bottom] = viewportPoint(
       view,
       Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
       Math.min(...boxes.map((box) => box.y)) - size * 0.3,
@@ -14789,7 +14790,7 @@ async function drawReference(current) {
   const kind = target[1]?.name;
   const x = target[2],
     y = kind === 'FitH' || kind === 'FitBH' ? target[2] : kind === 'FitR' ? target[5] : target[3];
-  const [atX, atY] = referencePoint(
+  const [atX, atY] = viewportPoint(
     view,
     typeof x === 'number' && kind === 'XYZ' ? x : 0,
     typeof y === 'number' ? y : 0,
@@ -16219,12 +16220,19 @@ function outlineFollowLater() {
 function outlineCatchUp() {
   if (OUTLINE_FOLLOW_DUE) outlineFollow();
 }
-// Where a PDF outline destination sits on its page, as a fraction from the top (0 = top). An XYZ destination carries
-// the top edge in PDF points from the bottom; anything else (Fit, no top) counts as the top of the page.
-function destinationFraction(destination, pageHeight) {
+// The top edge of an XYZ destination in PDF points from the bottom, or null: anything else (Fit, no top) counts as the
+// top of its page.
+function destinationTop(destination) {
   const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  if (typeof top !== 'number' || !(pageHeight > 0)) return 0;
-  return Math.min(1, Math.max(0, 1 - top / pageHeight));
+  return typeof top === 'number' ? top : null;
+}
+// Where a PDF outline destination sits on its page as shown, as a fraction from the top (0 = top). view is the page's
+// viewport: a point is measured from the PDF's origin, which a cropped page does not show and a turned one has elsewhere.
+function destinationFraction(destination, view) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
 }
 // The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
 // page's two columns are two spots, not one.
@@ -16952,14 +16960,15 @@ async function loadOutline(doc, gen) {
         if (!Array.isArray(destination) || destination[0] == null) return null;
         const page =
           typeof destination[0] === 'number' ? destination[0] + 1 : (await doc.getPageIndex(destination[0])) + 1;
-        const pageHeight = META && META.pages && META.pages[page - 1] ? +META.pages[page - 1].pt_h : 0;
         if (!(Number.isInteger(page) && page >= 1 && page <= doc.numPages)) return null;
+        // A page that cannot be read still has its entry, which leads to its top.
+        const shown = destinationTop(destination) === null ? null : await doc.getPage(page).catch(() => null);
         return {
           title: item.title || translate('제목 없음'),
           page,
           depth: 0,
           up: -1,
-          frac: destinationFraction(destination, pageHeight),
+          frac: destinationFraction(destination, shown && shown.getViewport({ scale: 1 })),
           x: destinationLeft(destination),
         };
       } catch (error) {

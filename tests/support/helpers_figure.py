@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeAlias
 from unittest import mock
@@ -153,8 +154,16 @@ def import_build(app: Any, D: Doc, name: str, fmap: dict, *, renders: bool = Tru
     stamped = {**fmap, "pdf_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest()}
     D.main.write_text(json.dumps(stamped, ensure_ascii=False), encoding="utf-8")
 
-    def render_pages(doc: Doc, pdf_path: Path, extra: list[Path], dpi: int) -> Path | PagesNotRendered:
-        """engine.render_pages without pdftoppm: the page directory `name`, or why there is none."""
+    def render_pages(
+        doc: Doc,
+        pdf_path: Path,
+        extra: list[Path],
+        dpi: int,
+        *,
+        remember_geometry: Callable[[Path, bytes], None] | None = None,
+    ) -> Path | PagesNotRendered:
+        """engine.render_pages without pdftoppm: the page directory `name`, or why there is none. It asks no tool about
+        the pages either, so it has no geometry to hand to remember_geometry."""
         if not renders:
             return PagesNotRendered("render", "")
         newdir = doc.dir / name

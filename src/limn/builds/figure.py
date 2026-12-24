@@ -360,6 +360,15 @@ def settle(D: BuildDoc, signature: str, rejected: bool = False) -> None:
         atomic_write(D.dir / SIG_FILE, "%s\n%s" % (signature, REJECTED_MARK) if rejected else signature)
 
 
+def forget_import(D: BuildDoc) -> None:
+    """Make D's files, with D's build lock held, count as never looked at: the next look imports the pair and draws it
+    although no file changed (import_due), and so does a build command that leaves the same pair (_import_built). A
+    rejection is kept: what a failed run left is not to be imported."""
+    if not settled_rejected(D):
+        with contextlib.suppress(OSError):
+            (D.dir / SIG_FILE).unlink(missing_ok=True)
+
+
 def reject_pair_on_disk(D: BuildDoc, looks: MapLooks) -> None:
     """Settle the signature of the files of figure document D as they are now (watch_signature) as a rejection, after
     its build command ran and failed or ran out of time, was cut short by the server stopping, or was overtaken by a
@@ -463,7 +472,7 @@ def files_changed(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> boo
     signature (watch_signature) differs from the one settled, or, at startup (first), D has no page images at dpi and
     the settled signature is not a rejection. It only reads, so the watch asks it without the build lock and takes the
     lock for pending_import only when it is True."""
-    missing_pages = first and not build.page_list(build.cur_pages(D), dpi)
+    missing_pages = first and not build.has_images_at(build.cur_pages(D), dpi)
     return import_due(watch_signature(D, looks), settled_signature(D), missing_pages, settled_rejected(D))
 
 
@@ -663,7 +672,9 @@ def render_figure_doc(
             companions.append(stage / built_source.SOURCE_NAME)
         moved = None if head is None else superseded_run(D, head)
         if moved is None:
-            newdir = engine.render_pages(D, stage / D.pdf_name, companions, cfg.dpi)
+            newdir = engine.render_pages(
+                D, stage / D.pdf_name, companions, cfg.dpi, remember_geometry=cfg.remember_geometry
+            )
     except OSError as e:
         newdir = PagesNotRendered("pdf_copy", str(e))
     finally:
@@ -698,18 +709,18 @@ def output_tail(out: str) -> str:
 
 
 def _kept_build(D: BuildDoc, dpi: int, pair_hash: str) -> tuple[str, int, str] | None:
-    """Keep a successful on-screen build for an identical verified pair, returning its name, count and saved hash.
+    """Keep a successful on-screen build of images at dpi for an identical verified pair, returning its name, count and
+    saved hash.
 
     Startup already withheld other registrations. A legacy fingerprint still identifies the pair for an unchanged
     command run, so retaining it avoids a needless reimport and a change of the pins' estimation basis."""
     cur = build.cur_pages(D)
-    pages = build.page_list(cur, dpi)
-    if not pages:
+    if not build.has_images_at(cur, dpi):
         return None
     history = build.load_builds(D)
     for fingerprint in (registered_figure_hash(D, pair_hash), pair_hash):
         if warm.keeps_pages(history, cur.name, fingerprint):
-            return cur.name, len(pages), fingerprint
+            return cur.name, len(build.page_list(cur, dpi)), fingerprint
     return None
 
 
@@ -717,12 +728,14 @@ def _import_built(
     D: BuildDoc, cfg: BuildConfig, ready: FigureImport, tail: str, t0: float, force: bool, head: str
 ) -> BuildOk | BuildUnchanged | BuildFailed:
     """The import after a build command that succeeded, published as the commit head the run started from: when the
-    pair it left is the one on screen (_kept_build) and the rebuild is not forced, an unchanged rebuild - the signature
+    pair it left is the one on screen (_kept_build), the rebuild is not forced and the pages are not to be drawn again
+    (forget_import: nothing is settled), an unchanged rebuild - the signature
     is settled and head.txt names head, nothing is rendered and nothing counted; otherwise the import of the pair
     (render_figure_doc), whose log becomes the command's tail and whose time the command's and the import's together.
     command_build has checked that the checkout is still head, and render_figure_doc checks again once it has read the
     scripts' lines: a run a LaTeX rebuild's pull overtook is never published (superseded_run)."""
-    kept = None if force else _kept_build(D, cfg.dpi, figure_src_hash(ready.pdf_raw, ready.map_raw))
+    redraw = force or settled_record(D) is None
+    kept = None if redraw else _kept_build(D, cfg.dpi, figure_src_hash(ready.pdf_raw, ready.map_raw))
     if kept is not None:
         settle(D, ready.signature)
         name, pages, src_hash = kept

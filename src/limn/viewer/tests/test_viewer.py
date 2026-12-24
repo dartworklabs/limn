@@ -6345,7 +6345,8 @@ class SectionStrip(unittest.TestCase):
     """Exercise the section strip anchor and scroll fraction calculations."""
 
     def run_js(self, body):
-        out = run_node(extract_js_fn("outlineIndexAt") + "\n" + extract_js_fn("destinationFraction") + "\n" + body)
+        names = ("outlineIndexAt", "viewportPoint", "destinationTop", "destinationLeft", "destinationFraction")
+        out = run_node("\n".join([*map(extract_js_fn, names), body]))
         if out is None:
             self.skipTest("node is not installed")
         return json.loads(out)
@@ -6484,8 +6485,9 @@ class SectionStrip(unittest.TestCase):
 
     def test_dest_top_to_fraction(self):
         js = (
-            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],792),destinationFraction([{},{name:'XYZ'},72,396,0],792),"
-            "destinationFraction([{},{name:'Fit'}],792),destinationFraction([{},{name:'XYZ'},0,null,0],792),destinationFraction([{},{name:'XYZ'},0,900,0],792)]))"
+            "const V={width:612,height:792,transform:[1,0,0,-1,0,792]};"
+            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],V),destinationFraction([{},{name:'XYZ'},72,396,0],V),"
+            "destinationFraction([{},{name:'Fit'}],V),destinationFraction([{},{name:'XYZ'},0,null,0],V),destinationFraction([{},{name:'XYZ'},0,900,0],V)]))"
         )
         self.assertEqual(self.run_js(js), [0, 0.5, 0, 0, 0])
 

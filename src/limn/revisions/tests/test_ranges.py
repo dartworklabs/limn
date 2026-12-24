@@ -229,6 +229,26 @@ class RangeHistory(RangeRepo):
             rows[self.sha["rename"]]["parents"], [self.sha["notes"]]
         )  # the true parent, not the listed one
 
+    def test_a_commit_message_that_is_not_utf8_does_not_hide_the_history(self):
+        """A commit object whose message holds bytes of another encoding without naming it (an importer wrote it) is a
+        row like the others: its undecodable bytes read as U+FFFD, and the commits around it are listed."""
+        message = "tree %s\nparent %s\nauthor A <a@example.com> 1790000000 +0900\ncommitter A <a@example.com> 1790000000 +0900\n\n"
+        self.edit("Filler one", "Filler 1")
+        self.git("add", "ms")
+        raw = (message % (self.git("write-tree").strip(), self.head())).encode() + "본문 fix".encode("euc-kr") + b"\n"
+        stored = subprocess.run(
+            ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+            cwd=self.repo,
+            input=raw,
+            check=True,
+            capture_output=True,
+        )
+        self.git("reset", "--quiet", "--hard", stored.stdout.decode("ascii").strip())
+        code, body = self.call("GET", "/api/revisions")
+        self.assertEqual(code, 200, body)
+        self.assertEqual([r["id"] for r in body["revisions"]][:2], [self.head(), self.sha["after"]])
+        self.assertRegex(body["revisions"][0]["subject"], "^\ufffd+ fix$")
+
     def test_without_paging_the_answer_keeps_its_two_keys_and_twelve_rows(self):
         """No before or limit: {available, revisions} with the 12 most recent rows, as before paging existed."""
         for n in range(8):
@@ -304,6 +324,18 @@ class RangeSourceDiff(RangeRepo):
                 {"path": "ms/sec/methods.tex", "old_path": "ms/sec/method.tex", "add": 1, "del": 1},
             ],
         )
+
+    def test_a_file_with_a_hangul_name_is_named_in_the_diff(self):
+        """The patch of a commit and of a range names a file outside ASCII as it is named, so the viewer can head the
+        file's lines with it and find a pin's file among them."""
+        (self.src / "본문.tex").write_text("Body one.\n", encoding="utf-8")
+        before = self.commit("hangul", "add the body", "Alice Kim")
+        (self.src / "본문.tex").write_text("Body two.\n", encoding="utf-8")
+        after = self.commit("hangul edit", "edit the body", "Alice Kim")
+        for query in ("commit=" + after, "commit=%s&base=%s" % (after, before)):
+            code, body = self.call("GET", "/api/revision-diff?" + query)
+            self.assertEqual(code, 200, body)
+            self.assertIn("diff --git a/ms/본문.tex b/ms/본문.tex\n", body["diff"], query)
 
     def test_base_may_be_the_first_parent_of_a_listed_commit(self):
         """'From this commit' sends the commit's first parent as base, even when that parent is not itself in the

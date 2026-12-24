@@ -143,7 +143,7 @@ class Picked:
     """A selection traced to lines of a manuscript file: the file (inside the tree), the page, the range the paths
     agreed on (limn.pins.location.mapping.Traced), the file's line count and the chosen range's text, the viewer's frac as sent, the
     region's printed text as a short quote, the stored open pins that range overlaps, and the page directory it was
-    traced in. stale: the manuscript is newer than that build's PDF (by more than 2 s) and the answer is not SyncTeX's
+    traced in. stale: the manuscript was saved after the version that build compiled, and the answer is not SyncTeX's
     range read against that build's own lines and found standing whole in the file now - the one case where a rebuild
     and a second pick would answer the same lines; building: a LaTeX build is running now. boxes: where the chosen
     range prints on that build's pages (range_boxes), empty when there is no answer - the pin's mark is then the
@@ -332,15 +332,17 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             return on_map
         fallback = on_map
     pdf = publication.pdf
+    geometry = ctx.geometry.read(pdf)
+    turned = source.rendered_turn(geometry, page, request.size)
     if fallback is not None:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         region = _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
         return replace(region, el=fallback.el, fallback=fallback.reason, path_names=fallback.path_names)
     if D.view_only:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         return _pick_region(D, pdir, page, (x0, y0, x1, y1), (pw, ph), frac, rtext, ctx.root, publication)
     if D.uses_typst:
-        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
         hit = publication.typst_hit
         selected = hit(PageNumber(page), figure.drag_frac(box, (pw, ph))) if hit else None
         if selected is not None:
@@ -348,8 +350,6 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             if placed is not None:
                 return placed
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
-    geometry = ctx.geometry.read(pdf)
-    turned = source.rendered_turn(geometry, page, request.size)
     answers: source.PointAnswers = {}
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
 
@@ -367,7 +367,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # /api/pair-place asks up to nine points (#612) - but before the file's lines: the token cache keys their weights
     # by the file's identity read after them (_text_traced), so pdftotext must not run between the two while the file
     # may be saved.
-    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
+    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words, turned)
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
@@ -421,7 +421,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     )
     placed = near(by_words=command is None)
     if placed is not None and placed.traced.by_macro:
-        beside = source.text_beside(ctx.words.read(pdf, page), x0, y0, x1, y1)
+        beside = source.text_beside(ctx.words.read(pdf, page, turned), x0, y0, x1, y1)
         if not stands_beside(placed.lines, *placed.raw, beside):
             # The drag is no part of the text that calls the macro (a page's header): the macro's text is left where it
             # is defined.
@@ -497,7 +497,7 @@ def _held(
     ctx: PickContext, pdf: Path, page: int, request: Selection, turned: TurnedPage | None
 ) -> Sequence[source.PageWord]:
     """The words request's box holds on the page (source.held_words)."""
-    return source.held_words(ctx.words.read(pdf, page), *request.box, turned)
+    return source.held_words(ctx.words.read(pdf, page, turned), *request.box, turned)
 
 
 def _beside_far(here: _Placed, apart: Sequence[int]) -> _Placed:
@@ -638,7 +638,7 @@ def _placed_elsewhere(
 
     there = best([hit for hit in answers.values() if hit is not None], True)
     if there is None:
-        words = ctx.words.read(publication.pdf, request.page)
+        words = ctx.words.read(publication.pdf, request.page, turned)
         there = best(source.hits_beside(publication.pdf, request.page, *request.box, words, turned, own), False)
     if there is None and here is not None and share == 0 and prints_nothing(here.lines, *here.raw):
         return replace(here, traced=replace(here.traced, score=0.0, weak=True, split=None))
