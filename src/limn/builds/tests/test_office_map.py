@@ -10,6 +10,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_office_map.py
 import contextlib
 import json
 import re
+import time
 import unicodedata
 
 import pytest
@@ -92,6 +93,25 @@ def placed(result):
 def test_a_line_belongs_to_a_paragraph_that_holds_its_text(printed, paragraph, same):
     """Letters and digits decide, apart from a number printed in front."""
     assert belongs(key_of(printed), key_of(paragraph)) is same
+
+
+@pytest.mark.parametrize(
+    "signs",
+    ["\u0300\u0316", "\u0f71\u0f72\u0f74", "\u0f73", "\uff9e\u0316"],
+    ids=["accents", "Tibetan vowels", "two vowels in one sign", "a sound mark that is a letter"],
+)
+def test_a_long_row_of_combining_signs_is_read_in_one_pass(signs):
+    """A run nobody sees can hold them, a hundred thousand in some hundred bytes, and the server waits meanwhile."""
+    began = time.process_time()
+    assert belongs(key_of("x"), key_of("x" + signs * (120_000 // len(signs))))
+    assert time.process_time() - began < 3
+
+
+@pytest.mark.parametrize("count", [29, 30, 31, 95])
+def test_a_long_row_of_signs_reads_as_it_is(count):
+    """What keeps a long row readable in one pass leaves nothing in the text, such as a leader of dots."""
+    assert key_of("." * count).solid == "." * count
+    assert key_of("장 %s 12" % ("." * count)).solid == "장%s12" % ("." * count)
 
 
 def test_a_short_line_is_not_cut_down_until_it_fits():

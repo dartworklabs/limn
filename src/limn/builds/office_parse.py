@@ -32,7 +32,12 @@ TREE_DEPTH = 256
 Rect: TypeAlias = tuple[float, float, float, float]
 _load: Callable[[bytes], object] = json.loads
 _NOT_WORD = re.compile(r"\W+")
-_BLANK = re.compile(r"\s+")
+# Python before 3.14 sorts a row of combining signs in a time that grows with the square of its length. A joiner that
+# prints nothing, put behind every thirty, ends the row (the Stream-Safe Text Format of Unicode's UAX #15). The two
+# letters are Japanese sound marks, which become such signs when they are taken apart.
+_ROW = re.compile("(?:[^\\w\\s]|[\uff9e\uff9f]){30}")
+_JOINER = "\u034f"
+_BLANK = re.compile(r"[\s\u034f]+")
 _LAM_ALEF = re.compile("[\u0622\u0623\u0625\u0627\u0644]{2,}")  # Arabic letters that are printed as one sign
 
 
@@ -71,7 +76,7 @@ def key_of(text: str) -> Key:
     """The key of a text. Capitals, joined letters (the one character for f and i) and letters written in parts are a
     matter of the style, the font or the keyboard, so they count as the plain letters. So does the order of the two
     letters in an Arabic ligature, which a PDF does not keep."""
-    text = unicodedata.normalize("NFKC", text).casefold()
+    text = unicodedata.normalize("NFKC", _ROW.sub(r"\g<0>" + _JOINER, text)).casefold()
     text = _LAM_ALEF.sub(lambda found: "".join(sorted(found[0])), text)
     return Key(_NOT_WORD.sub("", text), _BLANK.sub("", text))
 
