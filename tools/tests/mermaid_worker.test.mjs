@@ -89,6 +89,23 @@ test('reject directives, HTML, images, clicks, links and styling even inside gro
   }
 });
 
+test('a plain line break in a label draws two lines, and any other tag or attribute stays refused', async () => {
+  const twoLines = /<tspan\b[^>]*>초안<\/tspan><tspan\b[^>]*>검토<\/tspan>/;
+  for (const code of [
+    'graph LR\nA["초안<br/>검토"] --> B',
+    'graph LR\nA[초안<br>검토] --> B',
+    'graph LR\nA --> |초안<BR />검토| B',
+    'graph LR\nsubgraph s["초안<br/>검토"]\nA --> B\nend',
+    'sequenceDiagram\nparticipant A as 초안<br/>검토\nA->>B: 요청',
+    'sequenceDiagram\nA->>B: 초안<br/>검토',
+  ]) {
+    assert.match((await send({ code })).svg ?? '', twoLines, code);
+  }
+  for (const label of ['a<br onclick=go()>b', 'a<br/ >b', 'a<br//>b', 'a<br/><i>b</i>', 'a<b<br/>r>b', '[a]<br/>(b)']) {
+    assert.deepEqual(await send({ code: `graph LR\nA["${label}"]` }), { error: 'unsupported' }, label);
+  }
+});
+
 test('the 16 KiB limit counts UTF-8 bytes and a short source cannot expand to more than 256 edges', async () => {
   const start = 'sequenceDiagram\nA->>B: 요청\n%%';
   const code = start + 'x'.repeat(16384 - Buffer.byteLength(start));
