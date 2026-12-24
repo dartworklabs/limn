@@ -35,9 +35,9 @@ function revisionFiles(patch: string) {
 }
 /** The words each side has exactly once, as pairs of their places: the most of them that stand in the same order on
  * both sides. Pure. */
-function wordsSharedOnce(before: DiffWord[], after: DiffWord[]): [number, number][] {
+function wordsSharedOnce(before: { word: string }[], after: { word: string }[]): [number, number][] {
   type Pair = { a: number; b: number; previous: Pair | null };
-  const placesOnce = (words: DiffWord[]) => {
+  const placesOnce = (words: { word: string }[]) => {
     const places = new Map<string, number>();
     words.forEach(({ word }, index) => places.set(word, places.has(word) ? -1 : index));
     return places;
@@ -61,14 +61,18 @@ function wordsSharedOnce(before: DiffWord[], after: DiffWord[]): [number, number
   for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.a, pair.b]);
   return pairs.reverse();
 }
-/** The words of a rewritten passage that the other side does not have, in the order of their side; none when the sides
- * share no word. Sides too long for what the budget has left are compared stretch by stretch, between the words both
- * have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
-function wordsAlone(before: DiffWord[], after: DiffWord[], budget: { left: number }): DiffWord[] {
-  const alone: DiffWord[] = [],
-    same = (one: DiffWord, other: DiffWord) => one.word === other.word;
+/** The words of a rewritten passage that the other side does not have (alone, each side's in its order), and whether the
+ * sides share any word at all. Sides too long for what the budget has left are compared stretch by stretch, between the
+ * words both have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
+function wordsAlone<Entry extends { word: string }>(
+  before: Entry[],
+  after: Entry[],
+  budget: { left: number },
+): { alone: Entry[]; shared: boolean } {
+  const alone: Entry[] = [],
+    same = (one: Entry, other: Entry) => one.word === other.word;
   let shared = false;
-  const compare = (left: DiffWord[], right: DiffWord[]) => {
+  const compare = (left: Entry[], right: Entry[]) => {
     let start = 0,
       leftEnd = left.length,
       rightEnd = right.length;
@@ -104,7 +108,7 @@ function wordsAlone(before: DiffWord[], after: DiffWord[], budget: { left: numbe
     }
   };
   compare(before, after);
-  return shared ? alone : [];
+  return { alone, shared };
 }
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
@@ -146,7 +150,10 @@ function changedWords(lines: string[]): Map<number, Stretch[]> {
     const from = lines[gone]?.startsWith('\\') ? gone + 1 : gone;
     let added = from;
     while (added < lines.length && lines[added].startsWith('+')) added++;
-    if (added > from) wordsAlone(words(start, gone), words(from, added), budget).forEach(mark);
+    if (added > from) {
+      const { alone, shared } = wordsAlone(words(start, gone), words(from, added), budget);
+      if (shared) alone.forEach(mark);
+    }
     start = added;
   }
   return marks;
@@ -211,4 +218,4 @@ function renderRevisionDiff(patch: string): Html {
     return diffLine('meta', '', '', markHiddenHtml(quoted ? quoted[1] + unquotedPath(quoted[2]) : text));
   })}`;
 }
-export { changedWords, renderRevisionDiff, revisionFiles };
+export { changedWords, renderRevisionDiff, revisionFiles, wordsAlone };

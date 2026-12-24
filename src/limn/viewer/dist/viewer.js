@@ -25521,10 +25521,14 @@ function wordsSharedOnce(before, after) {
   for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.a, pair.b]);
   return pairs.reverse();
 }
-/** The words of a rewritten passage that the other side does not have, in the order of their side; none when the sides
- * share no word. Sides too long for what the budget has left are compared stretch by stretch, between the words both
- * have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
-function wordsAlone(before, after, budget) {
+/** The words of a rewritten passage that the other side does not have (alone, each side's in its order), and whether the
+ * sides share any word at all. Sides too long for what the budget has left are compared stretch by stretch, between the
+ * words both have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
+function wordsAlone(
+  before,
+  after,
+  budget,
+) {
   const alone = [],
     same = (one, other) => one.word === other.word;
   let shared = false;
@@ -25564,7 +25568,7 @@ function wordsAlone(before, after, budget) {
     }
   };
   compare(before, after);
-  return shared ? alone : [];
+  return { alone, shared };
 }
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
@@ -25606,7 +25610,10 @@ function changedWords(lines) {
     const from = lines[gone]?.startsWith('\\') ? gone + 1 : gone;
     let added = from;
     while (added < lines.length && lines[added].startsWith('+')) added++;
-    if (added > from) wordsAlone(words(start, gone), words(from, added), budget).forEach(mark);
+    if (added > from) {
+      const { alone, shared } = wordsAlone(words(start, gone), words(from, added), budget);
+      if (shared) alone.forEach(mark);
+    }
     start = added;
   }
   return marks;
@@ -34184,10 +34191,12 @@ function inlinePassages(edits, inferred) {
       right = words(after);
     const gone = new Set(),
       added = new Set();
-    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
-      if (step.a < 0) added.add(step.b);
-      if (step.b < 0) gone.add(step.a);
-    }
+    const { alone } = wordsAlone(
+      left.map((word, at) => ({ word, at, changed: gone })),
+      right.map((word, at) => ({ word, at, changed: added })),
+      budget,
+    );
+    for (const { at, changed } of alone) changed.add(at);
     joinAcrossSpace(left, gone);
     joinAcrossSpace(right, added);
     return html`<div class="review-change-pair">
