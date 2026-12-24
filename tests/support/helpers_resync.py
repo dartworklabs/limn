@@ -600,6 +600,7 @@ SUGGESTIONS = [
     ("end", "broken"),
     ("signed", "untouched"),
     ("signed", "broken"),
+    ("elsewhere", "applied"),
     ("elsewhere", "untouched"),
     ("elsewhere", "rewritten"),
 ]
@@ -638,7 +639,7 @@ def run_suggestions(
             put = [Line(" ".join(row.text for row in pinned[:2]), pinned[0].lid, 0)]
             broken = [*put, *pinned[2:]]
         else:
-            put = [rng.choice([*rows[:at], *rows[at + size :]])]
+            put = [Line(rng.choice([*rows[:at], *rows[at + size :]]).text, pinned[0].lid, 0)]
         lines = [row.text for row in rows]
         record: dict[str, object] = {"id": 1, "file": PATH, "lo": at + 1, "hi": at + size, "synced_at": 1, "rev": 0}
         record["anchor"] = anchor_of(lines, at + 1, at + size)

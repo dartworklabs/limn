@@ -1481,10 +1481,25 @@ class SuggestionApplied(unittest.TestCase):
         now = PARAGRAPHS[:2] + ["Nobody measured anything during that winter."] + PARAGRAPHS[3:]
         self.assertEqual(self.after(now), (3, 3, "lost"))
 
-    def test_text_that_stands_twice_or_stood_before_does_not_take_the_pin(self):
-        """The suggested line stands at two places now, or stood elsewhere before the edit deleted the pinned one: the
-        pin is lost, and no later save puts it there."""
-        twice = [REWRITTEN, ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
+    def test_a_suggestion_the_file_says_elsewhere_too_keeps_its_pin_where_it_was_put_in(self):
+        """A heading renamed to one that another part has, and a value set to what other cells of the table say: only
+        what stands between the pin's neighbours is asked, so the copies above and below do not matter - whether they
+        were there before or came in with the same save."""
+        heading = [*PARAGRAPHS[:2], "## Outcome", "", PARAGRAPHS[2], "", "## Results", "", PARAGRAPHS[4]]
+        cells = ["steel", "TBD", "brick", "4.2", "glass", "TBD"]
+        for name, before, at, text in (("heading", heading, 3, "## Results"), ("cell", cells, 4, "TBD")):
+            with self.subTest(name=name):
+                now = [*before[: at - 1], text, *before[at:]]
+                self.assertEqual(self.saved(before, (at, at), text, [now], before)[:2], (at, at))
+                later = [now, ["% note", *now]]
+                self.assertEqual(self.saved(before, (at, at), text, later, before), (at + 1, at + 1, "moved +1"))
+        both = [REWRITTEN, ""] + PARAGRAPHS[:2] + [REWRITTEN] + PARAGRAPHS[3:]
+        self.assertEqual(self.after(both), (5, 5, "moved +2"))
+
+    def test_text_that_stands_twice_in_its_place_or_stood_before_does_not_take_the_pin(self):
+        """The suggested line stands at two places between the pin's neighbours, or stood elsewhere before the edit
+        deleted the pinned one: the pin is lost, and no later save puts it there."""
+        twice = PARAGRAPHS[:2] + [REWRITTEN, "", REWRITTEN] + PARAGRAPHS[3:]
         self.assertEqual(self.after(twice)[2], "lost")
         before = PARAGRAPHS + ["", REWRITTEN]
         gone = before[:2] + before[4:]
