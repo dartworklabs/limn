@@ -192,14 +192,14 @@ class StateInTree:
     folder: FolderIdentity | None  # None while the folder does not exist
 
     def holds(self, path: Path) -> bool:
-        """Is path - absolute, below base - the state folder or a path in it? True too when the system does not say what
-        stands on the way. Asks for metadata only: one lstat a part between base and path."""
+        """Is path - absolute, symlinks resolved - the state folder or a path in it? True too when the system does not say
+        what stands on the way. Asks for metadata only: one lstat a part of path."""
         if path.is_relative_to(self.held):
             return True
         if self.folder is None:
             return False
         try:
-            return any(_standing_at(at) == self.folder for at in (path, *path.parents) if at.is_relative_to(self.base))
+            return any(_standing_at(at) == self.folder for at in (path, *path.parents))
         except OSError:
             return True
 
@@ -248,7 +248,7 @@ def in_state_folder(base: Path, held: Path) -> Callable[[Path], bool]:
 _UNSEEN_IN_NAMES = "".join(map(chr, (*range(0x200C, 0x2010), *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF)))
 
 
-def _dot_named(part: str) -> bool:
+def dot_named(part: str) -> bool:
     """Whether one part of a path names a dot-named entry on any disk: it starts with '.', after characters a disk may
     leave out. Pure."""
     return part.lstrip(_UNSEEN_IN_NAMES).startswith(".")
@@ -305,7 +305,7 @@ def part_within(p: Path, bounds: TreeBounds) -> Path | None:
         rel = real.relative_to(bounds.base)
     except (ValueError, OSError, RuntimeError):
         return None
-    if any(map(_dot_named, rel.parts)):
+    if any(map(dot_named, rel.parts)):
         return None
     if bounds.left_out is not None and bounds.left_out.holds(real):
         return None
@@ -322,7 +322,7 @@ def tree_part(p: Path, root: Path, state: Path) -> Path | None:
     must not quote them. Only parts below root are judged, after resolving, so a normal name that is a link into .git
     or the state folder is refused, a root that itself lies under ~/.local is fine, and a state folder above or beside
     root takes nothing away (a state folder that is root itself takes everything). Both parts hold however p spells the
-    name on a disk that opens one entry under several (state_in_tree, _dot_named). None too when a path cannot be
+    name on a disk that opens one entry under several (state_in_tree, dot_named). None too when a path cannot be
     resolved. Reads file metadata only; p need not exist.
 
     The root and the state folder are resolved on every call. A caller that judges many paths against one tree in

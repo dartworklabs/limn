@@ -316,12 +316,16 @@ def state_placement(state: Path, src: Path, served: Sequence[Path]) -> StateInMa
     """Where the state folder lies against the manuscript folder src, both with symlinks resolved: None outside it
     (the default place, or a folder that holds the manuscript), StateInManuscript inside it, and a refusal when it
     also holds a file of `served` (the documents' main files) - the tree rule never reads a file of the state
-    folder, so such a document could take no pin (a state folder that is the manuscript folder itself is one)."""
+    folder, so such a document could take no pin (a state folder that is the manuscript folder itself is one). When
+    the system does not say what stands there, a state folder spelled below src is inside it."""
     try:
         held, base = state.resolve(), src.resolve()
-        inside = state_in_tree(base, held)
     except (OSError, RuntimeError):
         return None
+    try:
+        inside = state_in_tree(base, held)
+    except OSError:
+        return StateInManuscript(held, base) if held.is_relative_to(base) else None
     if inside is None:
         return None
     for f in served:

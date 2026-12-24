@@ -43,7 +43,7 @@ from limn.builds.artifacts import (
     PagesNotRendered,
 )
 from limn.platform import synctex
-from limn.platform.files import atomic_write
+from limn.platform.files import atomic_write, in_state_folder
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
 from limn.platform.process import end_group
@@ -164,7 +164,8 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
         else:  # must still work without rsync
             if dest.is_dir():
                 _clear_except(dest, (), frozenset(keep))
-            shutil.copytree(src, dest, ignore=_copy_ignore(src, held, frozenset(keep)), dirs_exist_ok=True)
+            in_state = in_state_folder(src.resolve(), state.resolve())
+            shutil.copytree(src, dest, ignore=_copy_ignore(src, in_state, frozenset(keep)), dirs_exist_ok=True)
     except (subprocess.TimeoutExpired, OSError) as e:
         raise ManuscriptCopyError(str(e)) from e
 
@@ -185,13 +186,13 @@ def _clear_except(folder: Path, rel: tuple[str, ...], keep: frozenset[str]) -> N
 
 
 def _copy_ignore(
-    src: Path, held: tuple[str, ...] | None, keep: frozenset[str] = frozenset()
+    src: Path, in_state: Callable[[Path], bool], keep: frozenset[str]
 ) -> Callable[[str, list[str]], set[str]]:
-    """shutil.copytree's ignore for copy_manuscript without rsync: BUILD_EXCLUDE_DIRS and *.synctex.gz by name, the
-    state folder `held` (its parts below src, state_in_source) at that one place, and the kept paths (keep, POSIX
-    below src) at theirs, so a source file of a kept name is never copied over the build's. Folders are compared with
-    symlinks resolved, as held is: copytree follows a linked folder, so a link into the state folder copies nothing of
-    it."""
+    """shutil.copytree's ignore for copy_manuscript without rsync: BUILD_EXCLUDE_DIRS and *.synctex.gz by name, what
+    in_state says is in the state folder (limn.platform.files.in_state_folder), and the kept paths (keep, POSIX below
+    src) at their place, so a source file of a kept name is never copied over the build's. in_state is asked about each
+    entry with symlinks resolved: copytree copies what a link leads to, so a link to the state folder or to a file of
+    it, however it spells the way, copies nothing of it."""
     by_name = shutil.ignore_patterns(*BUILD_EXCLUDE_DIRS, "*.synctex.gz")
     base = os.path.realpath(src)
 
@@ -200,11 +201,7 @@ def _copy_ignore(
         out = set(by_name(folder, names))
         rel = Path(os.path.relpath(os.path.realpath(folder), base)).parts
         here = () if rel == (".",) else rel
-        if held is not None:
-            if here[: len(held)] == held:
-                return set(names)
-            if here == held[:-1] and held[-1] in names:
-                out.add(held[-1])
+        out.update(n for n in names if in_state(Path(os.path.realpath(os.path.join(folder, n)))))
         out.update(n for n in names if "/".join(here + (n,)) in keep)
         return out
 

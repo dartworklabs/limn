@@ -1123,6 +1123,7 @@ class FigureBuildFacts(unittest.TestCase):
             "..",
             "../.cache/x.pdf",
             "../src/.hidden/x.pdf",
+            "../\u200c.cache/x.pdf",  # .cache on a disk that leaves the character out of names
             "src\\a.pdf",
             "src/a\x00.pdf",
             "a" * 5000,

@@ -335,7 +335,8 @@ class OneFolderUnderTwoNames(unittest.TestCase):
         """A copy or a walk of the tree meets listed names, so those are what it must leave out."""
         inside = state_in_tree(self.root, self.state)
         listed = inside.listed_parts()
-        self.assertEqual(listed, (os.listdir(self.root)[os.listdir(self.root).index(self.state.name)],))
+        there = [name for name in os.listdir(self.root) if os.path.samefile(self.root / name, self.state)]
+        self.assertEqual(listed, tuple(there))
         with another_name(self.state, "LIMN-\u00c9TAT", listed=False) as other:
             self.assertEqual(state_in_tree(self.root, other).listed_parts(), listed)
 

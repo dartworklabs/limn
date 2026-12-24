@@ -48,6 +48,7 @@ from limn.administration.serve_documents import (
     RunDocuments,
     TooManyDocs,
 )
+from limn.platform import files
 from limn.runtime import args, config, startup
 from limn.runtime.documents import DOCS_MAX, TEXT_SUFFIXES, RunPaths
 from limn.runtime.startup import AccessOptions, StartupRefused
@@ -507,6 +508,13 @@ class StatePlacement(unittest.TestCase):
                 self.assertEqual(got, startup.StateInManuscript(state, self.ms))
             got = startup.state_placement(other / "sub", self.ms, [self.ms / "sub" / "r.tex"])
             self.assertIsInstance(got, StartupRefused)
+
+    def test_a_folder_the_system_does_not_answer_for_is_placed_by_its_name(self):
+        """The system refuses to say which folder stands there: below the manuscript by name still warns."""
+        with mock.patch.object(files, "_standing_at", side_effect=PermissionError(13, "denied")):
+            got = startup.state_placement(self.ms / "limn-state", self.ms, self.served)
+            self.assertEqual(got, startup.StateInManuscript(self.ms / "limn-state", self.ms))
+            self.assertIsNone(startup.state_placement(self.ms.with_name("st"), self.ms, self.served))
 
     def test_a_state_folder_holding_a_served_document_is_refused(self):
         """The manuscript folder itself, or a sub-folder holding a --doc's main file, would leave that document no

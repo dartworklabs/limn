@@ -16,6 +16,7 @@ from unittest import mock
 from limn.builds import artifacts as build, engine as build_engine
 from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import CopyFailed
+from limn.platform import files as files_module
 
 from helpers import Base, ps, set_config
 from helpers_folder_names import another_name
@@ -146,6 +147,38 @@ class StateFolderCopy(unittest.TestCase):
         for how, files in self.copies(state, Path(self.tmp.name) / "build"):
             self.assertFalse({f for f in files if f.endswith((".json", ".jsonl"))}, how)
             self.assertIn("main.tex", files, how)
+
+    def test_a_link_that_spells_the_way_into_the_state_folder_otherwise_copies_none_of_it(self):
+        """A link names the folder, or a file of it, as it was typed; the disk opens the state folder all the same. The
+        fallback copies what a link leads to, so none of these may bring a file of the state folder."""
+        state = self.state_at("limn-state")
+        with another_name(state, "Limn-State", listed=False) as folder, another_name(self.src, "MS", False) as root:
+            for name, target in (
+                ("figs", folder),
+                ("far", root / "limn-state"),
+                ("one.json", folder / "people.json"),
+                ("two.json", state / "people.json"),
+            ):
+                with self.subTest(link=name):
+                    (self.src / name).symlink_to(target)
+                    with mock.patch.object(build.shutil, "which", return_value=None):
+                        dest = Path(self.tmp.name) / name
+                        build_engine.copy_manuscript(self.src, dest, state)
+                    self.assertEqual(tree(dest), {"main.tex", "sub/limn-state/keep.tex"})
+                    (self.src / name).unlink()
+
+    def test_a_state_folder_the_system_does_not_answer_for_is_not_copied(self):
+        """The system refuses to say which folder stands there: the copy with rsync leaves out the name the run gave, and
+        the copy that follows links stops instead of guessing."""
+        state = self.state_at("limn-state")
+        with mock.patch.object(files_module, "_standing_at", side_effect=PermissionError(13, "denied")):
+            self.assertEqual(build.state_in_source(self.src, state), ("limn-state",))
+            self.assertIsNone(build.state_in_source(self.src, self.src.with_name("state")))
+            with (
+                mock.patch.object(build.shutil, "which", return_value=None),
+                self.assertRaises(build_engine.ManuscriptCopyError),
+            ):
+                build_engine.copy_manuscript(self.src, Path(self.tmp.name) / "build", state)
 
     def test_a_state_folder_outside_the_manuscript_changes_nothing(self):
         """With the state folder elsewhere (the default), a folder named like it inside the manuscript is copied."""
