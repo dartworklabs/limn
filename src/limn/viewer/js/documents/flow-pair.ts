@@ -33,7 +33,7 @@ import {
 } from './rules-pair.ts';
 import { changesView, documentPins, pairPlaces, type ReadingPoint } from './state-seams.ts';
 import { offlineNow } from './flow-connection.ts';
-import { switchDoc } from './flow-switch.ts';
+import { endPendingSwitch, switchDoc } from './flow-switch.ts';
 import { loadLag } from './flow-pair-lag.ts';
 import { drawDocTabs, multiDoc } from './view-tabs.ts';
 import { makePinRoom } from '../layout/flow.ts';
@@ -132,7 +132,12 @@ function sayArrival(answer: PairPlaceAnswer) {
 // the pair place is asked then: its answer moves the view only while it holds (arriveAt) - within PAIR_TIMING.waitMs
 // of the switch, in the visit drawn, with no input since, measured on the build on screen and the link still on. One
 // that comes before the draw (a document whose meta is still being read) lands at the draw.
+// The document on screen asked for while another is on its way ends that switch (endPendingSwitch).
 async function switchDocByTab(doc: string | undefined): Promise<void> {
+  if (doc === DOC) {
+    endPendingSwitch();
+    return;
+  }
   const ask = placeAsk(doc);
   if (!ask) {
     await switchDoc(doc, { keepMode: true });

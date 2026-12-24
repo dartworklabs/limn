@@ -607,6 +607,15 @@ function switchPending(doc: string) {
   const pending = SWITCH_TO;
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
 }
+// Ends the switch that still waits for its document's meta, if one does: the reader stays on the document on screen, whose
+// draft and address come back as they do when the other document cannot be opened, and the late answer opens nothing.
+function endPendingSwitch() {
+  if (!SWITCH_TO || !switchPending(SWITCH_TO.k)) return;
+  SWITCH_TO = null;
+  setSwitchseq(SWITCHSEQ + 1);
+  documentWork().restoreDraft();
+  if (DOC) setHash(DOC);
+}
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
 // background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
 // was on screen). The build chip, error panel, and auto-polling baseline are switched to that document's values too.
@@ -696,6 +705,7 @@ export {
   saveView,
   switchDoc,
   switchPending,
+  endPendingSwitch,
   viaDoc,
 };
 export type { KeptView };
