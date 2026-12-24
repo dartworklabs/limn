@@ -656,6 +656,20 @@ chmod +x "$T/noreload/systemctl"
 out=$(PATH="$T/noreload:$PATH" "$PV" update --ref v9.9.9 --no-restart 2>&1)
 chk "update says what to run when systemd does not take in the new unit" \
     "grep -q 'warning: .*systemctl --user daemon-reload' <<< \"\$out\""
+# A git or uv that fetches with a password may start a daemon that keeps it for minutes (git credential-cache).
+mkdir -p "$T/keeps"
+for tool in git uv; do
+    printf '#!/usr/bin/env bash\nsleep 60 > /dev/null 2>&1 < /dev/null &\necho $! >> "%s"\necho "x refs/tags/v9.9.9"\n' "$T/keepers" > "$T/keeps/$tool"
+done
+chmod +x "$T/keeps/git" "$T/keeps/uv"
+for args in "" "--ref v9.9.8"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$(PATH="$T/keeps:$PATH" LIMN_UV="$T/keeps/uv" "$PV" update $args --no-restart 2>&1)
+    rc=$?
+    chk "update $args goes on while a daemon of the last one's git or uv still runs" \
+        "[[ $rc -eq 0 ]] && grep -q 'installing:' <<< \"\$out\" && ! grep -q 'another Limn update' <<< \"\$out\""
+done
+while IFS= read -r pid; do kill "$pid"; done < "$T/keepers"
 
 echo "── 6b. update: the exit status says whether the instances came back ──"
 # Three instances that were running before the update. run_upd runs `update --ref v9.9.9` with KEY=value stub settings and the

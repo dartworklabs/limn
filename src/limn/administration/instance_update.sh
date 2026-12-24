@@ -13,6 +13,17 @@
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
 
+# "$PYTHON" -I -c "$WITHOUT_LOCKS" <command...> — runs the command without the lock files that this process has open (from
+# update_journal_store.manual_update_lock). A lock lasts as long as any process has its file open, and a git that asked for a
+# password may leave a daemon that keeps it for minutes (git credential-cache): the next update would be refused all that time.
+WITHOUT_LOCKS='import os, sys
+os.closerange(3, 256)
+try:
+    os.execvp(sys.argv[1], sys.argv[1:])
+except OSError as e:
+    print("limn: %s: %s" % (sys.argv[1], e.strerror), file=sys.stderr)
+    sys.exit(127)'
+
 # auto_ready <name> <MainPID> [version] — use the installed package, including during offline recovery.
 # Verify this exact connection before reading readiness material. Other addresses can share the port.
 auto_ready() {
@@ -35,7 +46,7 @@ latest_tag() {
     local url=${REPO#git+}
     command -v git > /dev/null 2>&1 || return 0
     GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
-        with_timeout 30 git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
+        with_timeout 30 "$PYTHON" -I -c "$WITHOUT_LOCKS" git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
         | sed -E -e 's|.*refs/tags/||' -e 's/^(v[0-9.]*[0-9])(\.?[^0-9.])/\1~\2/' | sort -V | tail -1 | tr -d '~'
 }
 cmd_update() {
@@ -84,7 +95,7 @@ cmd_update() {
         return 0
     fi
     say "installing: ${cmd[*]}"
-    "${cmd[@]}" || die "install failed — staying on the current version($VERSION)"
+    "$PYTHON" -I -c "$WITHOUT_LOCKS" "${cmd[@]}" || die "install failed — staying on the current version($VERSION)"
     local now
     now=$("$LIMN_BIN" version 2> /dev/null || true)
     say "limn $VERSION → ${now#limn } (rollback: limn update --ref v$VERSION)"
