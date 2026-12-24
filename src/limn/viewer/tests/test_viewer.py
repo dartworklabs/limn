@@ -1170,7 +1170,7 @@ class FrontendZoom(unittest.TestCase):
         for ev in ("gesturestart", "gesturechange", "gestureend", "touchstart", "touchmove", "touchend", "touchcancel"):
             self.assertIn(sq("pdfArea.addEventListener('%s'" % ev), SCRIPT_SQ)
         blk = sq(js_call("pdfArea.addEventListener('touchstart'"))
-        self.assertIn("event.touches.length!==2", blk)
+        self.assertIn("fingers.length!==2", blk)
         self.assertIn("cancelDrag();cancelLongPress();", blk)  # a pinch discards the in-progress selection/long-press
         self.assertIn("{passive:false}", blk)
 

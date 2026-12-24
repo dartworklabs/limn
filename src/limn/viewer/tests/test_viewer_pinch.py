@@ -1,0 +1,84 @@
+"""Two fingers on the PDF zoom it, and only two on the PDF (docs/handbook/viewer.md §PDF 영역 전용 확대).
+
+A tablet is held with a thumb on its edge, where the panel is, and a third finger brushes the screen in the middle of a
+pinch. Neither may change what the fingers on the pages do: one finger on them never zooms, and two go on zooming.
+
+The pages are the real three-page PDF of test_viewer_search over the in-process server, in Chromium; the fingers are
+CDP touches, which the browser binds to the element each one lands on.
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_pinch.py
+"""
+
+from limn.viewer.tests.test_viewer_search import PHONES, SearchBase
+
+from helpers_browser import settle
+
+# A tablet whose panel lies over the document, and a phone.
+OVERLAY = {"viewport": {"width": 860, "height": 1000}, "has_touch": True}
+PHONE = next(iter(PHONES.values()))
+WIDTH = "document.getElementById('p1').getBoundingClientRect().width"
+
+
+class PinchFingers(SearchBase):
+    """Which fingers a pinch counts."""
+
+    def fingers(self, page):
+        """touch(kind, *points): one CDP touch event with the fingers now down, each point [id, x, y]; a touchEnd names
+        the fingers that lift. The page has drawn a frame since when it returns."""
+        cdp = page.context.new_cdp_session(page)
+
+        def touch(kind, *points):
+            """Send one event and let its frame pass."""
+            down = [{"id": number, "x": x, "y": y} for number, x, y in points]
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": down})
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+        return touch
+
+    def test_a_thumb_on_the_panel_and_a_finger_on_a_page_do_not_zoom(self):
+        """The thumb that holds the tablet rests on the open panel: a finger moving over the PDF leaves the pages their
+        size."""
+        page = self.view(OVERLAY)
+        page.evaluate("setSide(true)")
+        settle(page)
+        panel = page.locator("#right").bounding_box()
+        thumb = [1, panel["x"] + panel["width"] - 20, panel["y"] + panel["height"] - 60]
+        self.assertTrue(page.evaluate("([, x, y]) => !!document.elementFromPoint(x, y).closest('#right')", thumb))
+        x, y = 120, 500
+        self.assertTrue(page.evaluate("([x, y]) => !!document.elementFromPoint(x, y).closest('#p1')", [x, y]))
+        width = page.evaluate(WIDTH)
+        touch = self.fingers(page)
+        touch("touchStart", thumb)
+        touch("touchStart", thumb, [2, x, y])
+        for step in (40, 80, 120):
+            touch("touchMove", thumb, [2, x + step, y - step])
+        self.assertAlmostEqual(page.evaluate(WIDTH), width, delta=0.01)
+        touch("touchEnd")
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(WIDTH), width, delta=0.01)
+
+    def test_a_pinch_goes_on_after_a_third_finger_lifts(self):
+        """A third finger lands on the page and lifts while two are zooming: the two that stay zoom on from the spread
+        they have."""
+        page = self.view(PHONE)
+        settle(page)
+        box = page.locator("#p1").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + 200
+        touch = self.fingers(page)
+
+        def pair(spread):
+            """The two zooming fingers, `spread` px each side of the middle."""
+            return [1, x - spread, y], [2, x + spread, y]
+
+        width = page.evaluate(WIDTH)
+        touch("touchStart", *pair(40))
+        touch("touchMove", *pair(60))
+        self.assertAlmostEqual(page.evaluate(WIDTH) / width, 1.5, delta=0.02)
+        third = [3, x, y + 60]
+        touch("touchStart", *pair(60), third)
+        touch("touchEnd", third)
+        self.assertAlmostEqual(page.evaluate(WIDTH) / width, 1.5, delta=0.02)
+        touch("touchMove", *pair(80))
+        self.assertAlmostEqual(page.evaluate(WIDTH) / width, 2.0, delta=0.03)
+        touch("touchEnd")
+        settle(page)

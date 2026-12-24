@@ -18854,7 +18854,8 @@ function selectionRoom() {
 //   see the key handler).
 // - Touch: #left has touch-action:pan-x pan-y, so there is no browser pinch. PAGE_SCALE changes with the ratio of the
 //   two-finger distance, and the point under the midpoint of the two fingers follows the fingers (drag while zooming).
-//   A page in selection mode has touch-action:none, so it goes through the same path.
+//   A page in selection mode has touch-action:none, so it goes through the same path. Only fingers on #left count: a
+//   thumb on the panel, as a tablet is held, makes no pinch with one finger on the pages.
 // - A Markdown document (markdown/view.ts) has no pages to scale: every one of these leaves its input to the browser -
 //   Ctrl+wheel, a trackpad's gesture and two fingers zoom the page as anywhere else (md-surface.css lets #left pinch
 //   there).
@@ -18936,8 +18937,17 @@ function wheelFactor(deltaY, mode) {
   ];
   const fingerDistance = (first, second) =>
     Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
+  // The fingers that landed on the PDF area and are still down.
+  const pdfFingers = (event) =>
+    Array.from(event.touches).filter((finger) => finger.target instanceof Node && pdfArea.contains(finger.target));
   let pinchFrame = 0,
     last = null;
+  // A pinch by these two fingers starts from the spread and the scale of now.
+  const startPinch = (first, second) => {
+    const midpoint = midpointOf(first, second);
+    pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
+    last = { d: pinchStart.d, m: midpoint };
+  };
   const apply = () => {
     pinchFrame = 0;
     if (!pinchStart || !last) return;
@@ -18952,35 +18962,35 @@ function wheelFactor(deltaY, mode) {
         pinchStart = null;
         return;
       }
-      if (event.touches.length !== 2) {
-        if (event.touches.length > 2) pinchStart = null;
+      const fingers = pdfFingers(event);
+      if (fingers.length !== 2) {
+        if (fingers.length > 2) pinchStart = null;
         return;
       }
       if (event.cancelable) event.preventDefault();
-      const first = event.touches[0],
-        second = event.touches[1],
-        midpoint = midpointOf(first, second);
       cancelDrag();
       cancelLongPress();
-      pinchStart = { d: fingerDistance(first, second), k: PAGE_SCALE, a: zoomAnchor(midpoint[0], midpoint[1]) };
-      last = { d: pinchStart.d, m: midpoint };
+      startPinch(fingers[0], fingers[1]);
     },
     { passive: false },
   );
   pdfArea.addEventListener(
     'touchmove',
     (event) => {
-      if (!pinchStart || event.touches.length !== 2) return;
+      const fingers = pdfFingers(event);
+      if (!pinchStart || fingers.length !== 2) return;
       if (event.cancelable) event.preventDefault();
-      const first = event.touches[0],
-        second = event.touches[1];
+      const [first, second] = fingers;
       last = { d: fingerDistance(first, second), m: midpointOf(first, second) };
       if (!pinchFrame) pinchFrame = requestAnimationFrame(apply);
     },
     { passive: false },
   );
+  // A finger lifts: with one left the pinch is over, and a third one's lift leaves two that zoom on.
   const end = (event) => {
-    if (pinchStart && event.touches.length < 2) {
+    const fingers = pdfFingers(event);
+    if (!pinchStart && fingers.length === 2 && !isMarkdownDoc()) startPinch(fingers[0], fingers[1]);
+    if (pinchStart && fingers.length < 2) {
       if (pinchFrame) {
         cancelAnimationFrame(pinchFrame);
         apply();
