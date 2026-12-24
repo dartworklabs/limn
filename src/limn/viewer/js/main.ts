@@ -268,7 +268,6 @@ import { FIND } from './pins/state-find.ts';
 import { confirmTicked, setReviewPicking, goToReviewCard } from './pins/flow-review-pick.ts';
 import {
   watchPinPlacement,
-  cardNeighbour,
   afterPins,
   drawPins,
   currentSection,
@@ -391,6 +390,10 @@ setNoticeFocus({
   pageLinesOn: () => !!pageVerdictsOn(),
   readingLinePage: () => READING_LINE_PAGE,
   focusLine,
+  focusCard(id) {
+    focusCard(id);
+    return !!document.activeElement?.closest('#list .pin.card[data-id="' + id + '"]');
+  },
   isReasonField,
 });
 setNoticeComposer({ saveButtonLabel, drawSaveFailure });
@@ -1134,13 +1137,9 @@ document.addEventListener('click', (event) => {
     case 'close':
       if (id !== null) closePin(id);
       break;
-    case 'drop': {
-      if (id === null) break;
-      const neighbour = event.detail === 0 ? cardNeighbour(control) : null;
-      withdrawPin(id, false);
-      if (neighbour !== null) focusCard(neighbour);
+    case 'drop':
+      if (id !== null) withdrawPin(id, false);
       break;
-    } // by keyboard the focus goes to the card beside
     case 'restore':
       trashRestore(id);
       break;
@@ -1441,13 +1440,14 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (
-    event.key === 'Enter' &&
+    (event.key === 'Enter' || event.key === ' ') &&
     target &&
     target.dataset &&
     target.dataset.copy !== undefined &&
     !inField &&
     !(target instanceof HTMLButtonElement)
   ) {
+    event.preventDefault();
     copyText(target.dataset.copy, target);
     return;
   }

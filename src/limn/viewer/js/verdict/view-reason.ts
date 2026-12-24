@@ -69,9 +69,8 @@ function restoreReasonFocus(held: ReasonFocus | null) {
   if (held.sel && isReasonField(control)) control.setSelectionRange(held.sel[0], held.sel[1], held.sel[2]);
 }
 
-// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음') - before the saved reason,
-// which comes first on the line and opens the popover too - else its reason control (focusLine). A phone's line comes
-// whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
+// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음'), else on what focusLine takes
+// without one. A phone's line comes whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
 // (sinkLaterRows), so it is settled in that place first.
 function showDraftLine(page: number) {
   if (IS_BESIDE_PAGES) {
@@ -91,15 +90,13 @@ function showDraftLine(page: number) {
   }
   requestAnimationFrame(() => {
     if (isReasonField(document.activeElement)) return; // the mark was already pressed: its field keeps the focus
-    const mark = findMaybe(document, '#doc .pv[data-page="' + page + '"] .pv-draft', HTMLElement);
-    if (mark) mark.focus({ preventScroll: true });
-    else if (!focusLine(page)) searchToPage();
+    if (!focusLine(page)) searchToPage();
   });
 }
 
 // Closes the popover. Closed on purpose (back: Esc, Enter after its save, [닫기], [지우기], [접기]) the focus stays on
-// its own page: on the line's reason control ([이유 추가], the saved reason, '초안 있음' - whichever the line shows
-// now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
+// its own page: on the line's reason control ('초안 있음', the saved reason, [이유 추가] - the first of them the line
+// shows now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
 // control back (focusLine). Closed by moving on with the focus inside, the focus goes to the PDF area.
 function closeReasonPopover(back: boolean) {
   const session = REASON_SESSION,
@@ -114,7 +111,13 @@ function closeReasonPopover(back: boolean) {
   if (!session || !focusLine(session.page)) searchToPage();
 }
 
-// Puts the focus on page `page`'s line: its reason control, else its pressed word, else its first word. Returns whether
+// The control of a line that opens its reason: its draft's mark ('초안 있음') where it has one, before the saved reason,
+// which comes first on the line and opens the popover too; else that reason or [이유 추가]. Null when it has none.
+function reasonControl(line: ParentNode): HTMLElement | null {
+  return findMaybe(line, '.pv-draft', HTMLElement) || findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement);
+}
+
+// Puts the focus on page `page`'s line: its reason control (reasonControl), else its pressed word, else its first word. Returns whether
 // it did: a floating line may hold the reason control back (sinkLaterRows), and then nothing of the line takes the focus.
 // The caller's searchToPage is the place for it: Enter opens the reading page's reason from the PDF area too, and on the
 // pressed word it would take the verdict back.
@@ -122,7 +125,7 @@ function focusLine(page: number) {
   const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
   if (!line) return false;
   const control =
-    findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement) ||
+    reasonControl(line) ||
     findMaybe(line, '.vd-b[aria-pressed="true"]', HTMLElement) ||
     findMaybe(line, '.vd-b', HTMLElement);
   if (!control) return false;
@@ -153,12 +156,14 @@ function targetNameOn(doc: string | null, page: number, id: number) {
 }
 
 // ---------------- The popover and the line's reason
-// What the popover says of its draft: '저장 중…' while it writes, '저장됨' with a check when its text is the saved
-// reason, '저장 안 됨' when it is not written yet, nothing when empty.
+// What the popover says of its draft: '저장 중…' while it writes, nothing when empty, why its last write or [지우기]
+// failed ('저장 실패 · 서버에 닿지 않습니다') until the next one, '저장됨' with a check when its text is the saved reason,
+// '저장 안 됨' when it is not written yet.
 function popoverState(session: ReasonSession): { text: string; cls: string } {
   if (session.writing || session.saveWhenBound) return { text: translate('저장 중…'), cls: 'busy' };
   const text = session.text.trim();
   if (!text) return { text: '', cls: '' };
+  if (session.failed) return { text: session.failed, cls: 'err' };
   return text === session.saved || text === session.base.trim()
     ? { text: translate('저장됨'), cls: 'ok' }
     : { text: translate('저장 안 됨'), cls: 'warn' };
@@ -182,7 +187,8 @@ function popoverHint(session: ReasonSession, focused: boolean) {
 // saved reason), [접기] (a draft, not while it is being written: the popover folds to the line's '초안 있음'), [닫기],
 // [저장]. When a write found the note changed elsewhere, a row above the field shows that note whole (scrolling when
 // long) with [메모 보기] and [그 위에 쓰기]. The keys' line is always there (aria-describedby never points at nothing),
-// empty when there is nothing to say. The field is drawn empty; its text is put in after drawing (fillReasonField),
+// empty when there is nothing to say. The state is read out as it changes, but not a failure: the status line's alert has
+// just read that one (lineNote). The field is drawn empty; its text is put in after drawing (fillReasonField),
 // never as markup a redraw could put back under the caret or an input method.
 function reasonPopoverHtml(page: number) {
   const session = isReasonOpenOn(page) && canVerdict() ? REASON_SESSION : null;
@@ -216,7 +222,7 @@ function reasonPopoverHtml(page: number) {
 <textarea class="pv-reason" rows="1" maxlength="4000" autocomplete="off" enterkeyhint="done" data-id="s${session.sid}" data-pin="${session.id}"${session.writing ? html` readonly aria-busy="true"` : ''} \
 placeholder="${translate('이유 (선택)')}" aria-label="${translateTemplate('{who} (선택)', { who })}"${describedBy}></textarea>\
 <div class="pv-pop-f"><span class="pv-pop-to" id="pv-pop-to-${session.sid}" translate="no">${who}${moved ? html`<span class="pv-pop-from"> · ${moved}</span>` : ''}</span>\
-<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}" aria-live="polite">${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
+<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}"${state.cls === 'err' ? '' : html` aria-live="polite"`}>${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
 <span class="pv-pop-acts">${
     replacesWholeNote(session) && session.base.trim()
       ? html`<button type="button" class="btn-ghost btn-sm pv-pop-clear hit" data-act="pv-reason-clear" \
@@ -315,6 +321,7 @@ export {
   growReasonField,
   holdReasonFocus,
   inlineReason,
+  reasonControl,
   reasonPopoverHtml,
   reasonTargetName,
   refillLine,

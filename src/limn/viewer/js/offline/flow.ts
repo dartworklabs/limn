@@ -849,12 +849,14 @@ async function offlinePrepare() {
             n: all.length + lost,
             m: bad,
           })
-        : held
-          ? translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개 · PDF의 자리를 7일간 지킵니다', {
-              d: docs,
-              n: kept,
-            })
-          : translateTemplate('오프라인 준비됨 · 문서 {d}개 · 파일 {n}개', { d: docs, n: kept }),
+        : [
+            translate('오프라인 준비됨'),
+            translateTemplate('문서 {n}개', { n: docs }),
+            translateTemplate('파일 {n}개', { n: kept }),
+            held ? translate('PDF의 자리를 7일간 지킵니다') : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
       bad ? NOTICE_KIND.WARN : NOTICE_KIND.OK,
       null,
       { life: bad ? NOTICE_LIFE.CLICK : NOTICE_LIFE.TIMER },

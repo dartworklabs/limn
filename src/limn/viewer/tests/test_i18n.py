@@ -191,6 +191,13 @@ class MessageTable(unittest.TestCase):
         self.assertGreater(len(used), 150)
         self.assertEqual(sorted(k for k in used if k not in UI_EN), [])
 
+    def test_every_named_request_has_a_translation(self):
+        """A failed request is said by the name its caller gives it (what: '핀 읽기'), which api() translates where
+        composed_keys() cannot see it: every such name has an English entry."""
+        names = {m.group(2) for m in re.finditer(r"\bwhat:\s*(['\"])((?:\\.|(?!\1)[^\\])*)\1", HTML)}
+        self.assertGreater(len(names), 20)
+        self.assertEqual(sorted(n for n in names if HANGUL.search(n) and n not in UI_EN), [])
+
     def test_every_tooltip_text_has_a_translation(self):
         """The tooltip table TIP_TEXT (platform/i18n.ts) reaches the screen through translate(TIP_TEXT.x), which composed_keys() cannot see: every text
         in it has an English entry, so a new tooltip is never left in Korean."""
@@ -423,6 +430,45 @@ class ComposedMessages(unittest.TestCase):
                 "없는 키 1",
             ],
         )
+
+    def test_english_says_one_as_one(self):
+        """A count of 1 takes the singular in what the status line, the outline, a card and the access screen say: '1
+        offline pin', not '1 offline pins'. 2 keeps the plural."""
+        cases = [
+            ("오프라인 핀 {n}개 · 연결되면 반영합니다", {}, "offline pin"),
+            ("오프라인 핀 {n}개 · {h}개는 확인이 필요합니다", {"h": 1}, "offline pin"),
+            ("오프라인 핀 {n}개를 아직 보내지 못했습니다 — 연결되면 다시 보냅니다", {}, "offline pin"),
+            (
+                "오프라인 핀 {n}개는 반영하지 못했습니다 — 쌓인 핀 목록에서 까닭을 보고 다시 찍거나 버리세요",
+                {},
+                "offline pin",
+            ),
+            ("결과 {n}개", {}, "result"),
+            ("화면에서 관리 중 · 멤버 {n}명", {}, "member"),
+            (
+                "목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다",
+                {"max": 9, "depth": 9},
+                "entry",
+            ),
+            (
+                "생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다",
+                {"max": 9, "depth": 9},
+                "entry",
+            ),
+            ("#{id} 줄 {delta} 이동", {"id": 4, "delta": "+1"}, "line"),
+            ("줄 {delta} 이동", {"delta": "-1"}, "line"),
+            ("HTML {lines}줄 · 그리지 않습니다", {"lines": 1}, "line"),
+            ("문서 {n}개", {}, "document"),
+            ("파일 {n}개", {}, "file"),
+        ]
+        calls = [[key, {**values, "n": n}] for key, values, _ in cases for n in (1, 2)]
+        out = self.run_js("en", "%s.map(([key,values])=>translateTemplate(key,values))" % json.dumps(calls))
+        for (key, _, noun), one, two in zip(cases, out[::2], out[1::2], strict=True):
+            plural = {"entry": "entries"}.get(noun, noun + "s")
+            with self.subTest(key=key):
+                self.assertRegex(one, r"\b%s\b" % noun)
+                self.assertNotRegex(one, r"\b1 (?:\w+ ){0,2}%s\b" % plural)
+                self.assertRegex(two, r"\b%s\b" % plural)
 
 
 def pick_warning_sentences():
@@ -768,6 +814,16 @@ class EnglishChrome(ChromiumTestCase):
             },
         )
         self.assert_english(page, "user text that reads like UI words", USER_TEXT + ("그림", "완료", "검토 대기"))
+
+    def test_a_card_that_moved_by_one_line_says_line(self):
+        """The badge of a pin whose lines the server moved: '+1' and '-1' are one line, '+2' two."""
+        page = self.open("en", viewport={"width": 1400, "height": 850})
+        said = page.evaluate(
+            """() => ['+1', '-1', '+2'].map(delta => {const box = document.createElement('div');
+              setHtml(box, card({...OPEN_ALL[0], sync: 'moved ' + delta}));
+              return [...box.querySelectorAll('.tags .badge')].map(badge => badge.textContent).find(text => /Moved/.test(text));})"""
+        )
+        self.assertEqual(said, ["Moved +1 line", "Moved -1 line", "Moved +2 lines"])
 
     def test_desktop_chrome_is_english(self):
         page = self.open("en", viewport={"width": 1400, "height": 850})

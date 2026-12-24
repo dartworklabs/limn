@@ -14,7 +14,8 @@ import { putDraft, reasonDraftKey } from './state-drafts.ts';
 // did not), said in the popover. escArm: the first Esc (or [닫기]) with text was pressed - 'key' or 'btn' - and the
 // next one drops the draft. saved: the text the session has written; tried: its writes that failed without an answer
 // that says they did not land (they may have), each with the rev it was sent against and what it made of the note
-// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). id 0: the
+// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). failed: why the
+// last write or [지우기] failed, as the popover says it (popoverState), '' from the next one's start. id 0: the
 // popover was opened by Enter while its verdict's save was still out (openPendingReason) - the text waits for the
 // verdict's number (followSaveWithReason binds it), and an Enter in it meanwhile saves once it has one (saveWhenBound).
 // onto: the verdict its line changed to while its write was out - that write's outcome is said and settled by
@@ -42,6 +43,7 @@ type ReasonSession = {
   saved: string | null;
   tried: ReasonTry[];
   clearTried: boolean;
+  failed: string;
   escArm: string;
   saveWhenBound?: boolean;
   onto?: number;
