@@ -19,9 +19,10 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Generator, Iterable, Sequence
+from concurrent.futures import Future, wait
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol, TypeAlias, TypeVar
+from typing import Protocol, TypeAlias, TypeVar, final
 
 from limn.sync.rules import (
     MAIN_TRACKING,
@@ -57,6 +58,9 @@ DEFERRED_RETRY_S = 3.0  # a round deferred by a running build retries this soon 
 # A pack no git has written to for this many seconds is given up (drop_given_up_packs). A git at work writes as its
 # line delivers, and stands still only while it resolves the deltas or waits for the disk.
 PACK_GIVEN_UP_S = 600
+# The most a merge may take, in seconds. It writes the checkout, which a filter (Git LFS) can make slow, and one stopped
+# half way leaves new files among old ones, which every later pull takes for somebody's work and stops at.
+MERGE_LIMIT_S = 600
 # How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
 # a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
 SETTLE_STARTS = 3
@@ -67,8 +71,8 @@ Stamp: TypeAlias = Callable[[], str]
 
 class Git(Protocol):
     """The git runner (limn.platform.git.git): `git <args>` in cwd, stopped after timeout seconds -> (its exit status,
-    or None when it ran out of time or could not start, stdout, stderr). The watch leaves the timeout to the runner; a
-    close's refresh gives each call no more than what is left of its budget."""
+    or None when it ran out of time or could not start, stdout, stderr). A pull names a limit for the merge alone and
+    leaves the others to the runner; a close's refresh gives those no more than what is left of its budget (Within)."""
 
     def __call__(self, args: Sequence[str], cwd: Path | str, timeout: float = ...) -> tuple[int | None, str, str]:
         """Run one git command."""
@@ -102,6 +106,7 @@ def runs_command(D: SyncDoc) -> bool:
 
 
 Doc = TypeVar("Doc", bound=SyncDoc)
+Answer = TypeVar("Answer")
 
 
 def local_stamp() -> str:
@@ -122,7 +127,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
     ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
-    failing. git runs with list arguments (no shell); nothing from a request reaches them."""
+    failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
+    nothing from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
@@ -148,7 +154,7 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     if is_dirty(porcelain):
         return PullSkipped("dirty", head)
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root)
+    rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
         return refused_merge(git, root, rc, head)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
@@ -192,19 +198,68 @@ def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> Pull
     return PullFailed("merge_failed", head)
 
 
-def within(git: Git, deadline: float, ticks: Clock) -> Git:
-    """git with every call given at most what is left before deadline (a ticks() reading) as its timeout, so a hung
-    fetch cannot outlast a close's refresh budget. A call made when nothing is left is not run and reads as one that
-    ran out of time: (None, "", "")."""
+@final
+class Within:
+    """git for a round that has to answer by deadline (a ticks() reading). It tells two kinds of call apart by whether
+    the call names a limit of its own.
 
-    def bounded(args: Sequence[str], cwd: Path | str, timeout: float | None = None) -> tuple[int | None, str, str]:
-        """Run git within what is left of the budget (and within timeout when one is given)."""
-        left = deadline - ticks()
-        if left <= 0:
-            return None, "", ""
-        return git(args, cwd, timeout=left if timeout is None else min(timeout, left))
+    One that names none may be cut short: it gets what is left before the deadline, so a hung fetch cannot outlast a
+    close's refresh budget. One that names its limit must not be stopped half way (the merge): it gets that limit
+    whole, and from then on (`begun`) the deadline stops no call, so that what the merge did is read too. Whoever has
+    to answer by the deadline then leaves the round to itself (answer_by). A call made when nothing is left and nothing
+    was begun is not run and reads as one that ran out of time: (None, "", "")."""
 
-    return bounded
+    def __init__(self, git: Git, deadline: float, ticks: Clock) -> None:
+        """Nothing that must not be stopped was begun yet."""
+        self.begun = False
+        self._git, self._deadline, self._ticks = git, deadline, ticks
+
+    def left(self) -> float:
+        """The seconds until the deadline, 0 once it has passed."""
+        return max(0.0, self._deadline - self._ticks())
+
+    def __call__(
+        self, args: Sequence[str], cwd: Path | str, timeout: float | None = None
+    ) -> tuple[int | None, str, str]:
+        """Run git within what is left, or within the limit the call names."""
+        if not self.begun:
+            left = self.left()
+            if left <= 0:
+                return None, "", ""
+            if timeout is None:
+                return self._git(args, cwd, timeout=left)
+            self.begun = True
+        return self._git(args, cwd) if timeout is None else self._git(args, cwd, timeout=timeout)
+
+
+def answer_by(round_: Callable[[], Answer], git: Within) -> Answer | None:
+    """What round_, a round whose git is `git`, answers, or None when git's deadline passes while its merge is at work.
+    The round then goes on in its own thread with the locks it holds, and ends as any other: it starts the builds its
+    pull calls for and records its status. An error of the round is raised here, or printed on stderr when nobody
+    waits for it any more."""
+    answer: Future[Answer] = Future()
+
+    def run() -> None:
+        """The round, with its answer or its error kept."""
+        try:
+            answer.set_result(round_())
+        except BaseException as error:  # noqa: BLE001 - raised or printed by whoever has the answer
+            answer.set_exception(error)
+
+    threading.Thread(target=run, daemon=True).start()
+    # Past the deadline every call but those after a begun merge ends at once, and so does the round.
+    while not wait([answer], timeout=max(0.05, git.left())).done:
+        if git.begun and git.left() <= 0:
+            answer.add_done_callback(_print_error)
+            return None
+    return answer.result()
+
+
+def _print_error(answer: "Future[Answer]") -> None:
+    """Print on stderr what a round nobody waits for any more raised, if it did."""
+    error = answer.exception()
+    if error is not None:
+        traceback.print_exception(type(error), error, error.__traceback__, file=sys.stderr)
 
 
 class PullShare:

@@ -422,6 +422,69 @@ class RealRepository(unittest.TestCase):
                 if process.poll() is None:
                     end_group(process)
 
+    def _slow_to_check_out(self, d):
+        """An upstream commit with three files, each of which d takes a second to write (a smudge filter, as Git LFS
+        installs one)."""
+        self._run(["git", "config", "filter.slow.smudge", "sleep 1; cat"], d)
+        (d / ".git" / "info" / "attributes").write_text("*.dat filter=slow\n", encoding="utf-8")
+        other = self._clone("figures")
+        for name in "abc":
+            (other / (name + ".dat")).write_text(name, encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "three figures"], other)
+        self._run(["git", "push", "--quiet"], other)
+        return self._head(other)
+
+    def _changes(self, d):
+        """What git status lists in d, files git does not track included."""
+        return self._run(["git", "status", "--porcelain"], d)
+
+    def test_a_merge_slower_than_the_other_git_calls_may_be_is_not_stopped_half_way(self):
+        """Writing the checkout takes longer than a git call usually has (here 1.5 s): the merge ends, and no mixture
+        of old and new files, which every later pull would take for somebody's work, is left."""
+        d = self._clone("c14")
+        new = self._slow_to_check_out(d)
+
+        def usual(args, cwd, timeout=None):
+            """The real git; a merge that names no limit of its own has the usual one."""
+            return gitrun.git(args, cwd, timeout=timeout or (1.5 if "merge" in args else 30))
+
+        self.assertEqual(pull(d, True, usual), Pulled(self._head(self.root / "_seed"), new))
+        self.assertEqual((self._head(d), self._changes(d)), (new, ""))
+
+    def test_a_merge_a_close_has_little_time_left_for_ends_and_is_read_after_the_deadline(self):
+        """A close's fetch took nearly all of its 30 seconds: the merge begun in the last moment is not stopped by the
+        deadline, and HEAD is read after it although the deadline has passed."""
+        d, clock = self._clone("c15"), FakeClock()
+        new = self._slow_to_check_out(d)
+
+        def running(args, cwd, timeout=30):
+            """The real git on a clock that a fetch takes 29.7 seconds of, and a merge five."""
+            answer = gitrun.git(args, cwd, timeout=timeout)
+            clock.now += 29.7 if "fetch" in args else 5 if "merge" in args else 0
+            return answer
+
+        bounded = gitsync.Within(running, clock.now + 30, clock)
+        self.assertEqual(pull(d, True, bounded), Pulled(self._head(self.root / "_seed"), new))
+        self.assertEqual((self._head(d), self._changes(d)), (new, ""))
+
+    def test_a_merge_a_close_has_no_time_left_for_is_not_begun(self):
+        """With nothing left when the merge is due the checkout is not touched, and the next pull gets through."""
+        d, clock = self._clone("c16"), FakeClock()
+        old = self._head(d)
+        new = self._push_change("c17")
+
+        def running(args, cwd, timeout=30):
+            """The real git on a clock on which reading the status takes all the time there is."""
+            answer = gitrun.git(args, cwd, timeout=timeout)
+            clock.now += 30 if "status" in args else 0
+            return answer
+
+        bounded = gitsync.Within(running, clock.now + 30, clock)
+        self.assertEqual(pull(d, True, bounded), PullFailed("merge_timeout", old))
+        self.assertEqual((self._head(d), self._changes(d)), (old, ""))
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(old, new))
+
 
 class ScriptedGit:
     """A git runner answering each subcommand from a table, recording the calls (for answers a real repository
@@ -431,8 +494,8 @@ class ScriptedGit:
         """answers: {command after "-C <dir>": (rc, stdout, stderr)}; a command missing from it fails the test."""
         self.answers, self.calls = answers, []
 
-    def __call__(self, args, cwd):
-        """The scripted answer for the command after -C <dir>."""
+    def __call__(self, args, cwd, timeout=None):
+        """The scripted answer for the command after -C <dir>, whatever time it is given."""
         command = " ".join(args[2:])
         self.calls.append(command)
         return self.answers[command]
