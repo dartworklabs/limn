@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.3 — 2026-12-24
+
+- **Changes** keeps to the history of the document. This matters when people who
+  may only read open your instance, so update soon if some do:
+  - a row of the history is made only of what Git says about that commit, and
+    nothing written in a commit's message or author can add one;
+  - a commit that changed only a picture of a Markdown document is listed when
+    the text it belongs to is in the document's history;
+  - two commits of different branches are compared from the commit where the
+    branches parted, and only when its text is in the document's history.
+    Otherwise Limn says that the commit is not one it can compare.
+- A state folder kept inside the manuscript folder is left out everywhere: of
+  the history and its comparisons, of the copy that is built, and also when the
+  folder is reached through a second mount or its name is written differently in
+  a commit. The default place, outside the manuscript, was not affected.
+  `SECURITY.md` lists what Limn cannot tell apart, such as a commit from before
+  the folder was renamed.
+- A very long commit message, or one in an old text encoding, no longer hides the
+  history.
+- The HTTP API, the format of `pins.md` and the viewer are unchanged.
+
 ## 0.5.2 — 2026-12-24
 
 - Open a LaTeX manuscript on a computer that has Docker but no TeX. When
