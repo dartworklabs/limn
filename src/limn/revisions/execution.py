@@ -566,7 +566,8 @@ def _diff_and_build(
         atomic_write(jobdir / "build.log", log_note + log[-keep:])
         return StepFailed("diff_failed")
     notes = []
-    if not re.search(rb"\\DIF(?:add|del)(?:begin|\{)", diff.split(b"\\begin{document}", 1)[1]):
+    # \DIFmodbegin stands before a listing with marked lines.
+    if not re.search(rb"\\DIF(?:(?:add|del)(?:begin|\{)|modbegin)", diff.split(b"\\begin{document}", 1)[1]):
         notes.append(NO_MARKS_NOTE)
     out = work / "new" / spec.main.parent
     # Tracked artifacts (and a previous run's) must never satisfy the fresh-PDF check or influence latexmk.

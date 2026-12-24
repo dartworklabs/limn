@@ -1154,6 +1154,24 @@ class ManuscriptRevisions(Base):
                 self.assertIn(kind, built.warnings[0])
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_marked_change_in_a_listing_is_not_called_no_difference(self):
+        """latexdiff marks the changed lines of a verbatim or lstlisting block, the old line above the new one. When
+        nothing else changed, the warnings do not say that the comparison has no difference to show."""
+        for kind in ("verbatim", "lstlisting"):
+            with self.subTest(kind=kind):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{listings}\n\\begin{document}\nThe code:\n"
+                    "\\begin{%s}\nlimit = %%s\nkept = 1\n\\end{%s}\n\\end{document}\n"
+                ) % (kind, kind)
+                self.commit_main(doc % "oldvalue", kind)
+                built, job = self.build_comparison(self.commit_main(doc % "newvalue", "reword"))
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                letters = "".join(text.split())  # listings sets each letter in a column of its own
+                self.assertEqual([word in letters for word in ("oldvalue", "newvalue")], [True, True])
+                self.assertNotIn(revision_execution.NO_MARKS_NOTE, built.warnings)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_manuscript_in_an_eight_bit_encoding_is_compared(self):
         """latexdiff reads UTF-8 unless told otherwise, and stops at the first accented letter of a Latin-1 file. The
         comparison of such a manuscript, its chapter in a file of its own, builds with its accents."""
