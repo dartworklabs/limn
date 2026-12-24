@@ -192,10 +192,10 @@ class PullShare:
     time.monotonic stands still then, and a pull from before the sleep would pass for a new one. Owned by the
     composition root; held_checkout and SyncWatch.once share it."""
 
-    def __init__(self, clock: Clock = time.time, window: float = PULL_SHARE_S) -> None:
-        """No pull yet: the next shared pull runs. A pull stays fresh for window seconds of clock."""
+    def __init__(self, clock: Clock = time.time) -> None:
+        """No pull yet: the next shared pull runs."""
         self.lock = threading.Lock()
-        self.clock, self.window = clock, window
+        self.clock: Clock = clock
         self.at = 0.0
         self.last: PullOutcome | None = None
 
@@ -204,9 +204,9 @@ class PullShare:
         self.at, self.last = self.clock(), outcome
 
     def fresh(self) -> PullOutcome | None:
-        """The last pull when it is less than window seconds old, else None. A pull that seems to come from the future
+        """The last pull when it is less than PULL_SHARE_S old, else None. A pull that seems to come from the future
         (the clock was set back) has no known age and is not fresh. The caller holds the lock."""
-        return self.last if 0 <= self.clock() - self.at < self.window else None
+        return self.last if 0 <= self.clock() - self.at < PULL_SHARE_S else None
 
 
 @contextlib.contextmanager
