@@ -113,16 +113,79 @@ function cardCrop(caption: string) {
   return crop;
 }
 
+/** Stand a preview at a place, or as near to it as the manuscript's uncovered area lets it. Its size stays. */
+function standAt(panel: HTMLElement, { left, top, width, height }: Box) {
+  const box = bounded({ left, top, width, height }, room());
+  Object.assign(panel.style, { left: box.left + 'px', top: box.top + 'px' });
+}
+
+/** How a preview answers the reader's hand. `grab` is called as its corner is taken and gives what a pull of so many px
+ * does from there; `moved` is told that the reader has put the preview elsewhere; while `isHeld` it stays as it is. */
+interface FrameHandles {
+  grab: () => (byX: number, byY: number) => void;
+  moved?: () => void;
+  isHeld?: () => boolean;
+}
+/** Let the reader move a preview by its title bar and size it by its corner, with a pointer or the arrow keys. */
+function bindFrameHandles(panel: HTMLElement, head: HTMLElement, { grab, moved, isHeld }: FrameHandles) {
+  const grip = document.createElement('div');
+  grip.className = 'ref-resize';
+  grip.dataset.tip = translate('모서리를 끌어 크기 조절');
+  panel.append(grip);
+  head.tabIndex = 0;
+  head.setAttribute('role', 'group');
+  head.setAttribute('aria-label', translate('방향키로 이동, Shift와 방향키로 크기 조절'));
+  const lift = () => {
+    const { left, top, width, height } = panel.getBoundingClientRect();
+    return (byX: number, byY: number) => {
+      standAt(panel, { left: left + byX, top: top + byY, width, height });
+      moved?.();
+    };
+  };
+  head.addEventListener('keydown', (event) => {
+    if (event.target !== head || event.altKey || event.ctrlKey || event.metaKey || isHeld?.()) return;
+    const byX = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
+    const byY = event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0;
+    if (!byX && !byY) return;
+    event.preventDefault();
+    event.stopPropagation();
+    (event.shiftKey ? grab() : lift())(byX, byY);
+  });
+  for (const handle of [head, grip]) {
+    let drag: { pointer: number; x: number; y: number; pull: (byX: number, byY: number) => void } | null = null;
+    handle.addEventListener('pointerdown', (event) => {
+      if (
+        isHeld?.() ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        (event.target instanceof Element && event.target.closest('button'))
+      )
+        return;
+      handle.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      drag = {
+        pointer: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        pull: handle === grip ? grab() : lift(),
+      };
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (drag?.pointer === event.pointerId) drag.pull(event.clientX - drag.x, event.clientY - drag.y);
+    });
+    handle.addEventListener('lostpointercapture', () => {
+      drag = null;
+    });
+  }
+}
+
+/** The page preview's frame: moved, sized by its corner within the manuscript's uncovered area, and maximized. */
 function bindReferenceFrame(
   panel: HTMLElement,
   head: HTMLElement,
   expand: HTMLButtonElement,
   refit: (apply: () => void) => void,
 ) {
-  const grip = document.createElement('div');
-  grip.className = 'ref-resize';
-  grip.dataset.tip = translate('모서리를 끌어 크기 조절');
-  panel.append(grip);
   let restore: Box | null = null;
   function update(box: Box, area = room()) {
     if (area.width <= 0 || area.height <= 0) return;
@@ -138,60 +201,37 @@ function bindReferenceFrame(
   }
   expand.addEventListener('click', toggleSize);
   expand.dataset.tip = translate('미리보기 최대화');
-  head.tabIndex = 0;
-  head.setAttribute('role', 'group');
-  head.setAttribute('aria-label', translate('방향키로 이동, Shift와 방향키로 크기 조절'));
-  head.addEventListener('keydown', (event) => {
-    if (event.target !== head || event.altKey || event.ctrlKey || event.metaKey || restore) return;
-    const deltaX = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
-    const deltaY = event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0;
-    if (!deltaX && !deltaY) return;
-    event.preventDefault();
-    event.stopPropagation();
-    adjust(panel.getBoundingClientRect(), deltaX, deltaY, event.shiftKey);
-  });
-  function adjust(start: Box, deltaX: number, deltaY: number, resize: boolean) {
-    const { left, top, width, height } = start;
-    const area = room();
-    if (!resize) {
-      place(panel, bounded({ left: left + deltaX, top: top + deltaY, width, height }, area));
-      return;
-    }
-    // Only the grabbed corner moves, even when the pointer goes beyond the manuscript.
-    const right = area.left + area.width;
-    const bottom = area.top + area.height;
-    if (right <= left || bottom <= top) return;
-    update(
-      {
-        left,
-        top,
-        width: Math.min(right - left, Math.max(Math.min(260, width), width + deltaX)),
-        height: Math.min(bottom - top, Math.max(Math.min(156, height), height + deltaY)),
-      },
-      area,
-    );
-  }
-  for (const handle of [head, grip]) {
-    let drag: { pointer: number; x: number; y: number; box: Box } | null = null;
-    handle.addEventListener('pointerdown', (event) => {
-      if (
-        restore ||
-        event.button !== 0 ||
-        !event.isPrimary ||
-        (event.target instanceof Element && event.target.closest('button'))
-      )
-        return;
-      handle.setPointerCapture(event.pointerId);
-      event.preventDefault();
-      drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, box: panel.getBoundingClientRect() };
-    });
-    handle.addEventListener('pointermove', (event) => {
-      if (drag?.pointer === event.pointerId)
-        adjust(drag.box, event.clientX - drag.x, event.clientY - drag.y, handle === grip);
-    });
-    handle.addEventListener('lostpointercapture', () => {
-      drag = null;
-    });
-  }
+  const grab = () => {
+    const { left, top, width, height } = panel.getBoundingClientRect();
+    return (byX: number, byY: number) => {
+      // Only the grabbed corner moves, even when the pointer goes beyond the manuscript.
+      const area = room(),
+        right = area.left + area.width,
+        bottom = area.top + area.height;
+      if (right <= left || bottom <= top) return;
+      update(
+        {
+          left,
+          top,
+          width: Math.min(right - left, Math.max(Math.min(260, width), width + byX)),
+          height: Math.min(bottom - top, Math.max(Math.min(156, height), height + byY)),
+        },
+        area,
+      );
+    };
+  };
+  bindFrameHandles(panel, head, { grab, isHeld: () => !!restore });
 }
-export { bindReferenceFrame, cardCrop, cardHead, cardRoom, positionCard, positionReference, referenceButton };
+
+export {
+  bindFrameHandles,
+  bindReferenceFrame,
+  cardCrop,
+  cardHead,
+  cardRoom,
+  positionCard,
+  positionReference,
+  referenceButton,
+  room,
+  standAt,
+};

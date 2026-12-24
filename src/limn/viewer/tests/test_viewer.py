@@ -877,7 +877,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "#revision-pdf",
                 "#grip",
                 "#right",
-                ".ref-card .ref-head",  # a citation's card stays at its link: nothing to drag
+                ".ref-card .ref-crop",  # one finger scrolls a card's picture; two zoom it (input-card-zoom.ts)
                 ".ref-head",
                 ".ref-resize",
                 "body.selmode .pg",

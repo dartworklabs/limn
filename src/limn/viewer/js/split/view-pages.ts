@@ -8,7 +8,8 @@ import { isFigureKind } from '../app/state.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { $, findAll, findMaybe } from '../platform/dom.ts';
 import { withDocQuery } from '../documents/state.ts';
-import { POINT_PX, ZOOM_STEP, commonWidth, openScale, pageWidth, widthBounds } from '../pdf/view-pages.ts';
+import { ZOOM_STEP } from '../pdf/rules-zoom-step.ts';
+import { POINT_PX, commonWidth, openScale, pageWidth, widthBounds } from '../pdf/view-pages.ts';
 import { SPLIT, setSplitScale } from './state.ts';
 import { sideTopSpot } from './rules.ts';
 

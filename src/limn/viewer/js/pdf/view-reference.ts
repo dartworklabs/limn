@@ -9,16 +9,18 @@ import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
 import { mentionAt, printedTarget, type PrintedTarget } from './flow-printed-references.ts';
 import { destinationKind } from './rules-destination.ts';
-import { drawObjectCard, findObject, markObject, type MeantObject } from './view-reference-object.ts';
+import type { Area } from './rules-page-ink.ts';
+import { drawCard } from './view-reference-card.ts';
 import {
-  bindReferenceFrame,
-  cardCrop,
-  cardHead,
-  cardRoom,
-  positionCard,
-  positionReference,
-  referenceButton,
-} from './view-reference-frame.ts';
+  cutPicture,
+  drawObjectCard,
+  findObject,
+  markObject,
+  type MeantObject,
+  type PageDrawer,
+  type PagePart,
+} from './view-reference-object.ts';
+import { bindReferenceFrame, cardHead, positionReference, referenceButton } from './view-reference-frame.ts';
 
 /** A link and where it leads: a destination the PDF gives, or a target read from the pages' text. */
 type Reference = {
@@ -88,17 +90,16 @@ function cardTitle({ link }: Preview, caption: string) {
   return cardHead(caption, showPage, () => dismissReference(true));
 }
 
-const CARD_TEXT = 14, // px: the entry's type size in the card, the interface's own reading size
-  CARD_PAD = 12, // px round the entry
-  CARD_WIDTH = 560; // px: an entry set wider than this is drawn smaller, never cropped
-/** A cited entry needs its own lines, not the page round them: crop the drawn page to the entry and stand the card by
- * the link. Hovering a number then leaves the paragraph being read in view. */
+const CITATION_WIDTH = 560; // px: an entry set wider than this opens smaller, never cropped
+/** A cited entry needs its own lines, not the page round them: cut the drawn page to the entry and stand the card by the
+ * link. Hovering a number then leaves the paragraph being read in view. False where the entry cannot be cut out. */
 function drawCitationCard(
   current: Preview,
   view: PdfViewport,
   boxes: readonly LineBox[],
-  paper: HTMLElement,
+  part: PagePart,
   caption: string,
+  draw: PageDrawer,
 ) {
   const { panel, link } = current;
   const size = Math.max(...boxes.map((box) => box.size));
@@ -112,24 +113,17 @@ function drawCitationCard(
       Math.max(...boxes.map((box) => box.x1)) + size * 0.2,
       Math.min(...boxes.map((box) => box.y)) - size * 0.3,
     );
-  const most = Math.min(CARD_WIDTH, cardRoom(link.source).width) - 2 * CARD_PAD - 2;
-  const pageWidth = Math.min((CARD_TEXT / size) * view.width, most / (right - left)),
-    pageHeight = (pageWidth * view.height) / view.width;
-  const crop = cardCrop(caption);
-  Object.assign(crop.style, { width: (right - left) * pageWidth + 'px', height: (bottom - top) * pageHeight + 'px' });
-  Object.assign(paper.style, {
-    width: pageWidth + 'px',
-    marginLeft: -left * pageWidth + 'px',
-    marginTop: -top * pageHeight + 'px',
-  });
-  crop.append(paper);
-  panel.classList.add('ref-card');
-  panel.removeAttribute('style');
-  panel.setAttribute('aria-label', caption);
-  panel.replaceChildren(cardTitle(current, caption), crop);
-  document.body.append(panel);
-  positionCard(panel, link.source);
-  focusReference(current);
+  const area = {
+    left: left * view.width,
+    top: top * view.height,
+    right: right * view.width,
+    bottom: bottom * view.height,
+  };
+  if (!(area.right > area.left && area.bottom > area.top)) return false;
+  const picture = cutPicture(part, { area, marked: [], blank: null, size }, draw);
+  if (!picture) return false;
+  drawCard(panel, link.source, cardTitle(current, caption), caption, picture, { widest: CITATION_WIDTH, whole: true });
+  return true;
 }
 
 /** The page a link leads to and the point there in PDF units, or null for a destination that names none. LaTeX can give
@@ -251,6 +245,29 @@ async function drawReference(current: Preview) {
   }
   current.task = undefined;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
+  const part = { canvas, left: 0, top: 0, density: canvas.width / view.width };
+  /** Draw an area of the page again for a card the reader has made larger. */
+  async function drawAgain({ left, top, right, bottom }: Area, density: number) {
+    const sharper = document.createElement('canvas');
+    sharper.width = Math.max(1, Math.round((right - left) * density));
+    sharper.height = Math.max(1, Math.round((bottom - top) * density));
+    const canvasContext = sharper.getContext('2d');
+    if (!canvasContext || preview !== current || doc !== VECTOR_PDF.doc) return null;
+    current.task?.cancel();
+    const task = page.render({
+      canvasContext,
+      viewport: page.getViewport({ scale: density, offsetX: -left * density, offsetY: -top * density }),
+      transform: [1, 0, 0, 1, 0, 0],
+    });
+    current.task = task;
+    try {
+      await task.promise;
+    } finally {
+      if (current.task === task) current.task = undefined;
+      releasePageData(page);
+    }
+    return preview === current ? { canvas: sharper, left, top, density } : null;
+  }
   const name = typeof destination === 'string' ? destination : undefined;
   const onPage = atX >= 0 && atX <= 1 && atY >= 0 && atY <= 1;
   const point = destination && place.exact && x !== null && y !== null && onPage ? { x, y } : null;
@@ -265,7 +282,10 @@ async function drawReference(current: Preview) {
     panel.setAttribute('aria-label', caption);
     body.setAttribute('role', 'region');
     body.setAttribute('aria-label', caption);
-    if (!current.whole && drawObjectCard(panel, source, cardTitle(current, caption), caption, canvas, object, view)) {
+    if (
+      !current.whole &&
+      drawObjectCard(panel, source, cardTitle(current, caption), caption, part, object, view, drawAgain)
+    ) {
       canvas.width = canvas.height = 0;
       focusReference(current);
       return;
@@ -289,8 +309,9 @@ async function drawReference(current: Preview) {
       body.setAttribute('role', 'region');
       body.setAttribute('aria-label', caption);
     }
-    if (!current.whole) {
-      drawCitationCard(current, view, citation.boxes, paper, label.textContent);
+    if (!current.whole && drawCitationCard(current, view, citation.boxes, part, label.textContent, drawAgain)) {
+      canvas.width = canvas.height = 0;
+      focusReference(current);
       return;
     }
   }

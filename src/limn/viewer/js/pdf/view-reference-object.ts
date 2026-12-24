@@ -1,7 +1,6 @@
-/** Show the figure, table or equation a reference means: find it on its drawn page, mark its caption or number there, and
- * draw it alone in a card by the link. */
-import { translate, translateTemplate } from '../platform/i18n.ts';
-import { html, lucideIcon, setHtml } from '../platform/markup.ts';
+/** Show what a reference means: find the figure, table or equation on its drawn page, mark its caption or number there, and
+ * cut it or a cited entry off the page for a card by the link. */
+import { translateTemplate } from '../platform/i18n.ts';
 import type { SearchPage } from './flow.ts';
 import { pageRows } from './flow-printed-references.ts';
 import { targetsOn, type PageTarget } from './rules-caption.ts';
@@ -10,7 +9,7 @@ import type { ObjectKind } from './rules-mention.ts';
 import { objectExtent } from './rules-object-extent.ts';
 import { areaAround } from './rules-page-ink.ts';
 import type { Area, InkGrid } from './rules-page-ink.ts';
-import { cardCrop, cardRoom, positionCard, referenceButton } from './view-reference-frame.ts';
+import { drawCard, openingRoom, readingScale } from './view-reference-card.ts';
 
 /** What a link means: a kind of object, and the labels its text gives, if any. */
 interface MeantObject {
@@ -28,10 +27,24 @@ interface FoundObject {
   size: number;
 }
 
-const OBJECT_TEXT = 14, // px: the type size a card draws at, where the object fits
-  OBJECT_LEAST = 11, // px: a table or an equation is not drawn smaller; its card scrolls instead
-  OBJECT_WIDTH = 760, // px: the widest card
-  OBJECT_PAD = 12, // px round the object, --space-3
+/** A part of a page drawn on a canvas: the page's point at its top left, and its canvas pixels to a point. */
+interface PagePart {
+  canvas: HTMLCanvasElement;
+  left: number;
+  top: number;
+  density: number;
+}
+/** Draws an area of the page again at a density, or gives null once the preview is gone. */
+type PageDrawer = (area: Area, density: number) => Promise<PagePart | null>;
+/** An area to cut off a page: the lines marked in it, a stretch of paper left out of it, and its type size. */
+interface Cutting {
+  area: Area;
+  marked: readonly Area[];
+  blank: { left: number; right: number } | null;
+  size: number;
+}
+
+const OBJECT_WIDTH = 760, // px: the widest a card of an object opens
   OBJECT_EDGE = 1.5, // points cut round the object, for the soft edge of its outermost strokes
   INK_CELLS = 1_000_000,
   INK_LIGHT = 248; // of 255: the paper; a screen shot's pale ground is ink
@@ -104,44 +117,43 @@ function markObject(paper: HTMLElement, { kind, area, marked }: FoundObject, wid
   return { left: shown.left / width, top: shown.top / height, lead };
 }
 
-/** Copy an object off its drawn page onto a paper of its own, with its caption or number marked. An equation's blank
- * stretch is cut out where `folded`. */
-function cutObject(canvas: HTMLCanvasElement, object: FoundObject, area: Area, folded: boolean, pageWidth: number) {
-  const { blank, size, marked } = object;
-  const spans =
-    blank && folded
-      ? [
-          { from: area.left, to: blank.left + size },
-          { from: blank.right - size, to: area.right },
-        ]
-      : [{ from: area.left, to: area.right }];
+const PIECE_PIXELS = 4_000_000, // the largest canvas a card is drawn on
+  SHARPER = 1.2; // times the density it has: a smaller gain is not worth another drawing
+
+/** Cut an area off its drawn page onto a paper of its own. The paper is drawn anew from the page when its card is
+ * larger than what `part` holds. */
+function cutPicture(part: PagePart, { area, marked, blank, size }: Cutting, draw: PageDrawer) {
+  const spans = blank
+    ? [
+        { from: area.left, to: blank.left + size },
+        { from: blank.right - size, to: area.right },
+      ]
+    : [{ from: area.left, to: area.right }];
   const width = spans.reduce((sum, { from, to }) => sum + to - from, 0),
-    height = area.bottom - area.top,
-    scale = canvas.width / pageWidth;
+    height = area.bottom - area.top;
   const paper = document.createElement('div'),
     piece = document.createElement('canvas');
   paper.className = 'ref-page';
-  piece.width = Math.max(1, Math.round(width * scale));
-  piece.height = Math.max(1, Math.round(height * scale));
-  const context = piece.getContext('2d', { alpha: false });
-  if (!context) return null;
-  context.fillStyle = 'white';
-  context.fillRect(0, 0, piece.width, piece.height);
   paper.append(piece);
+  const paint = ({ canvas, left, top, density }: PagePart) => {
+    piece.width = Math.max(1, Math.round(width * density));
+    piece.height = Math.max(1, Math.round(height * density));
+    const context = piece.getContext('2d', { alpha: false });
+    if (!context) return false;
+    context.fillStyle = 'white';
+    context.fillRect(0, 0, piece.width, piece.height);
+    let start = 0;
+    for (const { from, to } of spans) {
+      const wide = (to - from) * density,
+        tall = height * density;
+      context.drawImage(canvas, (from - left) * density, (area.top - top) * density, wide, tall, start, 0, wide, tall);
+      start += wide;
+    }
+    return true;
+  };
+  if (!paint(part)) return null;
   let start = 0;
   for (const { from, to } of spans) {
-    const span = to - from;
-    context.drawImage(
-      canvas,
-      from * scale,
-      area.top * scale,
-      span * scale,
-      height * scale,
-      start * scale,
-      0,
-      span * scale,
-      height * scale,
-    );
     for (const line of marked) {
       const left = Math.max(from, line.left),
         right = Math.min(to, line.right);
@@ -154,82 +166,59 @@ function cutObject(canvas: HTMLCanvasElement, object: FoundObject, area: Area, f
         height,
       );
     }
-    start += span;
+    start += to - from;
   }
-  return { paper, width, height };
+  let drawn = part.density,
+    turn = 0;
+  const sharpen = (wanted: number) => {
+    const density = Math.min(wanted, Math.sqrt(PIECE_PIXELS / ((area.right - area.left) * height)));
+    if (density < drawn * SHARPER) return;
+    const own = ++turn;
+    draw(area, density)
+      .then((sharper) => {
+        if (!sharper) return;
+        if (own === turn && paint(sharper)) drawn = density;
+        sharper.canvas.width = sharper.canvas.height = 0;
+      })
+      .catch(() => {}); // the drawing it has stays
+  };
+  return { paper, width, height, type: size, sharpen };
 }
 
-/**
- * Draw an object alone in the card `panel` by its link. It is drawn whole where its type can still be read. A table or
- * an equation that would be too small is drawn at a size that can be read and scrolls from its start; a figure is shown
- * whole. A button turns between the two. False where it cannot be drawn.
- */
+/** The part of the page that holds an area with some room round it, within the page. */
+function widened({ left, top, right, bottom }: Area, by: number, page: { width: number; height: number }): Area {
+  return {
+    left: Math.max(0, left - by),
+    top: Math.max(0, top - by),
+    right: Math.min(page.width, right + by),
+    bottom: Math.min(page.height, bottom + by),
+  };
+}
+
+/** Show an object alone in the card `panel` by its link. A figure opens whole; a table or an equation that would be too
+ * small to read opens at a size that can be read. An equation's blank stretch is cut out where the card is narrow. False
+ * where the object cannot be cut out. */
 function drawObjectCard(
   panel: HTMLElement,
   source: HTMLElement,
   head: HTMLElement,
   caption: string,
-  canvas: HTMLCanvasElement,
+  part: PagePart,
   object: FoundObject,
   page: { width: number; height: number },
+  draw: PageDrawer,
 ) {
   if (!object.area) return false;
-  const { size, kind } = object;
+  const { size, kind, marked } = object;
   // The margin round it is the card's own: a wider cut could take in a stroke of the line above.
-  const area = {
-    left: Math.max(0, object.area.left - OBJECT_EDGE),
-    top: Math.max(0, object.area.top - OBJECT_EDGE),
-    right: Math.min(page.width, object.area.right + OBJECT_EDGE),
-    bottom: Math.min(page.height, object.area.bottom + OBJECT_EDGE),
-  };
-  const room = cardRoom(source);
-  const most = Math.min(OBJECT_WIDTH, room.width) - 2 * OBJECT_PAD - 2;
-  const large = OBJECT_TEXT / size;
-  const cut = cutObject(canvas, object, area, (area.right - area.left) * large > most, page.width);
-  if (!cut) return false;
-  const { paper, width, height } = cut;
-  const crop = cardCrop(caption);
-  crop.append(paper);
-  panel.classList.add('ref-card', 'ref-object');
-  panel.removeAttribute('style');
-  panel.setAttribute('aria-label', caption);
-  panel.replaceChildren(head, crop);
-  document.body.append(panel);
-  const tall = Math.max(120, room.height - head.offsetHeight - 2 * OBJECT_PAD - 2);
-  const whole = Math.min(large, most / width, tall / height),
-    legible = whole * size >= OBJECT_LEAST;
-  const near =
-    kind === 'figure' ? Math.max(large, 1.5 * whole) : Math.max(Math.min(large, most / width), OBJECT_LEAST / size);
-  /** Draw at a scale, in a window no larger than the card's room. */
-  const show = (scale: number) => {
-    paper.style.width = width * scale + 'px';
-    Object.assign(crop.style, {
-      width: Math.min(most, width * scale) + 'px',
-      height: Math.min(tall, Math.ceil(height * scale) + 1) + 'px', // no scrolling over a rounded pixel
-    });
-    // A scroll bar that takes room would cover the end of each line.
-    const bar = crop.offsetWidth - crop.clientWidth;
-    if (bar) crop.style.width = Math.min(most, width * scale + bar) + 'px';
-    positionCard(panel, source);
-  };
-  if (legible) {
-    show(whole);
-    return true;
-  }
-  let zoomed = kind !== 'figure';
-  const zoom = referenceButton('', 'plus', () => {
-    zoomed = !zoomed;
-    update();
-  });
-  const update = () => {
-    zoom.setAttribute('aria-label', zoomed ? translate('전체 보기') : translate('확대'));
-    setHtml(zoom, html`${lucideIcon(zoomed ? 'move-horizontal' : 'plus')}`);
-    show(zoomed ? near : whole);
-  };
-  head.querySelector('span')?.after(zoom);
-  update();
+  const area = widened(object.area, OBJECT_EDGE, page);
+  const isNarrow = (area.right - area.left) * readingScale(size) > openingRoom(source, OBJECT_WIDTH).width;
+  const picture = cutPicture(part, { area, marked, blank: isNarrow ? object.blank : null, size }, draw);
+  if (!picture) return false;
+  panel.classList.add('ref-object');
+  drawCard(panel, source, head, caption, picture, { widest: OBJECT_WIDTH, whole: kind === 'figure' });
   return true;
 }
 
-export { drawObjectCard, findObject, markObject, objectName };
-export type { MeantObject };
+export { cutPicture, drawObjectCard, findObject, markObject, objectName };
+export type { MeantObject, PageDrawer, PagePart };

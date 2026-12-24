@@ -73,6 +73,7 @@ OTHERS = {
     ("composer/view-levels.ts", "revealSegment"): 3,
     ("revisions/view-rendered-compare.ts", "goToChangeGroup"): 1,
     ("offline/flow.ts", "offlinePick"): 1,
+    ("pdf/view-reference-card.ts", "drawCard"): 4,  # a reference card's window on its picture
     ("markdown/flow-pick.ts", "pickLines"): 2,
     ("pins/view-walk.ts", "revealListRow"): 1,
     ("pins/view-review-route.ts", "selectReviewStop"): 1,  # Only the row of review numbers scrolls.

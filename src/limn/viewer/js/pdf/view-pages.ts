@@ -23,6 +23,7 @@ import { restoreAnchor, topAnchor } from '../layout/flow.ts';
 import { ARRIVAL, arrivalSoon, arrivalLetGo } from '../layout/flow-scroll.ts';
 import { pageChanges, pageMarkdown, pageMarks, pageVerdicts } from './state-seams.ts';
 import { clampPage, arrivePage } from './view-page-jump.ts';
+import { ZOOM_STEP } from './rules-zoom-step.ts';
 
 // The URL of a page's image in the build on screen: /pages/<META.pages_build>/<name>, which the server caches for a
 // year because a build's images never change (docs/handbook/api.md). Without a build name, /pages/<name>?v=<built_at>.
@@ -123,8 +124,7 @@ function buildDoc() {
 // fit-width (minimum 160px), widened to hold the print size so [100%] is always in reach - also for a page smaller than
 // 160px. Overflow scrolls horizontally only within the PDF area (#left).
 const ZOOM_MIN = 0.5,
-  ZOOM_MAX = 5,
-  ZOOM_STEP = 1.2;
+  ZOOM_MAX = 5;
 // The widest page's width limits [low, high] in px, for the fitted width fit and the print-size width actual. Not
 // rounded: a rounded limit would put the print size a fraction of a pixel out of reach. Pure.
 function widthBounds(fit: number, actual: number) {
@@ -408,7 +408,6 @@ $('#ns-page-in').addEventListener('keydown', (event: KeyboardEvent) => {
 
 export {
   POINT_PX,
-  ZOOM_STEP,
   actualSize,
   autoFitWidth,
   boundScale,
