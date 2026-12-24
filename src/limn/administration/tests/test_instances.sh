@@ -270,6 +270,12 @@ chk "picks the first free pair (18008↔18108), avoiding the ledger/serve/LISTEN
 chk "wraps values containing whitespace in quotes" "grep -qx 'LABEL=\"Paper A\"' '$env_a'"
 chk "wraps values containing # in quotes too" "grep -qx 'ACCENT=\"#1f77b4\"' '$env_a'"
 chk "--git-pull → GIT_PULL=1" "grep -qx 'GIT_PULL=1' '$env_a'"
+named=$(sed -nE '1s#.* (https://github.com/dartworklabs/limn/blob/main/)([^ ]+)$#\2#p' "$env_a")
+missing=""
+while IFS= read -r key; do
+    grep -q "^|[^|]*\`$key\`" "$ROOT/$named" 2> /dev/null || missing="$missing $key"
+done < <(sed -nE 's/^([A-Z_]+)=.*/\1/p' "$env_a")
+chk "the config's first line names a document that explains every key in it" "[[ -n '$named' && -z '$missing' ]]"
 chk "the default state dir is DATA_ROOT/<name>" "grep -qx 'STATE_DIR=$T/data/paper-a' '$env_a'"
 chk "without LIMN_LEDGER_GEN the shared ledger file is left untouched" "cmp -s '$LIMN_LEDGER' '$T/ledger.orig'"
 chk "prints the AGENTS.md snippet" "grep -qF 'https://box.tail0000.ts.net:18008/pins.md' <<< \"\$out\" && grep -q 'git remote get-url origin' <<< \"\$out\" && grep -q '⏳' <<< \"\$out\""

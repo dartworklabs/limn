@@ -553,7 +553,7 @@ rewrite_conf() {
     text=$(
         # The backticks are literal text in the config header, not a command substitution.
         # shellcheck disable=SC2016
-        printf '# limn@%s — updated by `limn %s` on %s. See README for the format and keys.\n' "$n" "$by" "$(date +%F)"
+        printf '# limn@%s — updated by `limn %s` on %s. Format and keys: https://github.com/dartworklabs/limn/blob/main/docs/handbook/instances.md\n' "$n" "$by" "$(date +%F)"
         printf '# Not sourced by the shell — do not put shell syntax in values.\n'
         emit LABEL "$C_LABEL"
         emit ACCENT "$C_ACCENT"

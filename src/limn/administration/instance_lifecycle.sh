@@ -264,7 +264,7 @@ cmd_add() {
     text=$(
         # The backticks are literal text in the config header, not a command substitution.
         # shellcheck disable=SC2016
-        printf '# limn@%s — created by `limn add` on %s. See README for the format and keys.\n' "$n" "$(date +%F)"
+        printf '# limn@%s — created by `limn add` on %s. Format and keys: https://github.com/dartworklabs/limn/blob/main/docs/handbook/instances.md\n' "$n" "$(date +%F)"
         printf '# Not sourced by the shell — do not put shell syntax in values.\n'
         emit LABEL "$label"
         emit ACCENT "$accent"
