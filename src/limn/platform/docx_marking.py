@@ -5,7 +5,7 @@ piece says which paragraph it came from (limn.builds.office_parse.coloured_piece
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from limn.platform.docx_colours import NO_PARAGRAPH, colour_of
 from limn.platform.docx_text import margin_parts, read_margin, read_parts
@@ -20,9 +20,10 @@ _WRAPPER = re.compile(
     rb"""</(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink|sdt|sdtContent)\s*>"""
     rb"""|<(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink|sdt|sdtContent)(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*>"""
 )
-# What a content control says of itself, which has no meaning outside of one.
+# The tags round what a content control says of itself, which has no meaning outside of one.
 _CONTROL = re.compile(
-    rb"""<(?P<control>(?:[^\s/>:]+:)?sdt(?:End)?Pr)(?:(?:\s[^<>]*)?/>|(?:\s[^<>]*)?>.*?</(?P=control)\s*>)""", re.DOTALL
+    rb"""(?P<end></(?:[^\s/>:]+:)?sdt(?:End)?Pr\s*>)"""
+    rb"""|<(?:[^\s/>:]+:)?sdt(?:End)?Pr(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*(?P<empty>/)?>"""
 )
 # The name of the field that makes a link, where a field's instruction starts. Under a name LibreOffice does not know,
 # the field prints the text Word left in it.
@@ -51,11 +52,25 @@ def marked_copy(raw: bytes) -> bytes:
     return package.rewritten(changed)
 
 
+def _control_settings(part: bytes) -> Iterator[tuple[int, int]]:
+    """The spans of what the content controls say of themselves. Read tag by tag, since a comment can hold any number of
+    start tags without an end."""
+    start: int | None = None
+    for tag in _CONTROL.finditer(part):
+        if tag["end"] is None and tag["empty"] is None:
+            start = tag.start() if start is None else start
+        elif start is not None and tag["end"] is not None:
+            yield start, tag.end()
+            start = None
+        elif start is None and tag["empty"] is not None:
+            yield tag.span()
+
+
 def _coloured(part: bytes, coloured: Iterable[tuple[XmlParagraph, int]]) -> bytes:
     """The part with the runs of each paragraph in its colour, and tracked insertions, links and content controls as
     ordinary text."""
     changes: list[tuple[int, int, bytes]] = [(*found.span(), b"") for found in _WRAPPER.finditer(part)]
-    changes += [(*found.span(), b"") for found in _CONTROL.finditer(part)]
+    changes += [(*span, b"") for span in _control_settings(part)]
     changes += [(*found.span("name"), b"LIMNPLAIN") for found in _LINK_FIELD.finditer(part)]
     for paragraph, colour in coloured:
         changes += [_colour(run, colour) for run in paragraph.runs]

@@ -398,6 +398,15 @@ class TestMarkedCopy:
         assert "sdt" not in main and "listItem" not in main
         assert [main.count('w:val="%06X"' % colour_of(number)) for number in (1, 2)] == [1, 1]
 
+    def test_settings_of_controls_without_an_end_are_read_in_one_pass(self) -> None:
+        """A comment may hold them by the thousand in a file of a few hundred bytes, and the server waits meanwhile."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        body = b"<!--" + b"<w:sdtPr>" * 12_000 + b"-->" + start
+        raw = replaced(docx("x"), "word/document.xml", start, body)
+        began = time.process_time()
+        assert paragraph_lines("a.docx", marked_copy(raw)) == ["x"]
+        assert time.process_time() - began < 3
+
     def test_every_number_has_a_colour_and_the_usual_colours_have_no_number(self) -> None:
         """A list's number or a chart in a colour of the author's must not name a paragraph."""
         for number in (*range(1, 3000), parts.PARAGRAPH_LIMIT):
