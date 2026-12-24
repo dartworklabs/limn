@@ -240,8 +240,9 @@ cmd_add() {
     done
     [[ "$state" == /* ]] || die "--state-dir must be an absolute path: $state"
 
+    snapshot_serve # before the lock, which remove and the doc commands wait for
     with_lock
-    snapshot_ports
+    snapshot_ledger
     [[ -e "$(conf_of "$n")" || -e "$(src_of "$n")" ]] \
         && die "'$n' config already exists — to turn it back on use limn start $n, to recreate it, remove first"
     local o state_c

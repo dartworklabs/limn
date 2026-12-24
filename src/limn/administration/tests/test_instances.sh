@@ -342,6 +342,25 @@ for dir in "$T/st" "$T/st/" "$T/st/deep/.." "$T/st-link" "$T/none/../st" "$T/non
 done
 "$PV" remove st-t > /dev/null 2>&1
 
+# This tailscale notes when it is asked for the entries while limn holds its lock.
+mkdir -p "$T/locked"
+cat > "$T/locked/tailscale" << STUB
+#!/usr/bin/env bash
+[[ "\$*" != "serve status --json" ]] || flock -n "$T/config/.lock" true || echo held >> "$T/lock-held"
+exec "$T/bin/tailscale" "\$@"
+STUB
+chmod +x "$T/locked/tailscale"
+if command -v flock > /dev/null 2>&1; then
+    PATH="$T/locked:$PATH" "$PV" add asks-t --manuscript "$ms" --no-start > /dev/null 2>&1
+    chk "add asks tailscale before it takes the lock that remove and doc wait for" "[[ -f '$T/src/asks-t.env' && ! -e '$T/lock-held' ]]"
+    "$PV" remove asks-t > /dev/null 2>&1
+fi
+out=$(STUB_TS_HANG=1 ends_in 25 "$PV" add asks-t --manuscript "$ms" --no-start 2>&1)
+rc=$?
+chk "add does not wait for a tailscaled that never answers, and says what it does not know then" \
+    "[[ $rc -eq 0 && -f '$T/src/asks-t.env' ]] && grep -q 'warning: tailscale does not answer' <<< \"\$out\""
+"$PV" remove asks-t > /dev/null 2>&1
+
 echo "── 3. run: arguments from the config ──"
 argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-a 2> "$T/run.err")
 chk "run execs the packaged server with the interpreter that runs limn" "[[ \$(sed -n 1p <<< \"\$argv\") == '$PY' && \$(sed -n 2p <<< \"\$argv\") == '$ROOT/src/limn/server.py' ]]"
@@ -532,6 +551,32 @@ chk "remove warns that the tailnet entry may still be there when tailscale does 
     "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*tailscale serve --https=19040 off' <<< \"\$out\" && ! grep -q 'not set' <<< \"\$out\""
 chk "...and that only the tailscale operator can take it down" "grep -q 'only the tailscale operator' <<< \"\$out\" && ! grep -q sudo <<< \"\$out\""
 chk "...and says nothing of a token file when there is none" "! grep -q token <<< \"\$out\""
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+out=$(STUB_TS_HANG=1 ends_in 25 "$PV" remove off-t 2>&1)
+rc=$?
+chk "...and does not wait for a tailscaled that never answers" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*tailscale serve --https=19040 off' <<< \"\$out\""
+# tailscaled stops answering while remove asks it: STUB_TS_HANGS_AT names the call from which on it does.
+mkdir -p "$T/stalls"
+cat > "$T/stalls/tailscale" << STUB
+#!/usr/bin/env bash
+[[ "\$*" != \$STUB_TS_HANGS_AT ]] || : > "$T/stalled"
+[[ ! -e "$T/stalled" ]] || exec sleep 60
+exec "$T/bin/tailscale" "\$@"
+STUB
+# timeout: the time limits of limn, cut to two seconds.
+printf '#!/bin/sh\nshift\nexec %s 2 "$@"\n' "$(command -v timeout || command -v gtimeout || echo false)" > "$T/stalls/timeout"
+chmod +x "$T/stalls/tailscale" "$T/stalls/timeout"
+if command -v timeout > /dev/null 2>&1 || command -v gtimeout > /dev/null 2>&1; then
+    "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+    tailscale serve --bg --https=19040 http://127.0.0.1:19140 > /dev/null
+    out=$(PATH="$T/stalls:$PATH" STUB_TS_HANGS_AT='serve --https=19040 off' ends_in 25 "$PV" remove off-t 2>&1)
+    rc=$?
+    rm -f "$T/stalled"
+    chk "...nor for one that stops answering when it is to take the entry down, which it does not call unset then" \
+        "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: failed to unserve(:19040)' <<< \"\$out\" && ! grep -q '19040 unset' <<< \"\$out\""
+    tailscale serve --https=19040 off
+fi
 printf '#!/bin/sh\n' > "$T/helper"
 chmod +x "$T/helper"
 printf 'limn_x\n' > "$T/config/off-t.token"

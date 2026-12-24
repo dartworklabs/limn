@@ -533,9 +533,12 @@ s=socket.socket(); s.bind(("0.0.0.0", int(sys.argv[1]))); s.close()' "$1" 2> /de
 
 # Read the ledger and serve list only once while picking a port (re-reading per candidate would mean
 # hundreds of generator/tailscale calls for one band scan). Only the LISTEN check runs per candidate.
-snapshot_ports() {
-    _SNAP_LEDGER=$(ledger_lines)
-    _SNAP_TS=$(ts_map)
+snapshot_ledger() { _SNAP_LEDGER=$(ledger_lines); }
+# snapshot_serve — the other half, asked of tailscale for TS_QUERY_S seconds at most. It does not need the lock: the entry of
+# another instance comes after its config, which is in the ledger.
+snapshot_serve() {
+    _SNAP_TS=$(ts_map "$TS_QUERY_S") \
+        || warn "tailscale does not answer, so a tailnet port that something other than limn publishes is not seen as taken"
 }
 # port_taken <port> [<own name>] — if the ledger, LISTEN, or serve catches it, prints the reason and returns 0.
 port_taken() {
@@ -1092,6 +1095,8 @@ sys.exit(st["BackendState"] != "Running" or bool(st.get("CertDomains")))' 2> /de
 # change_serve on|off <tailnet port> <local port> — changes the serve entry as this account, or, when that fails and
 # limn-tailnet is installed, through that. sudo never asks for a password here (-n). Fails with the reason on stderr. Once
 # limn-tailnet is there, tailscale's own refusal is left out: it advises to become the operator, which only one account can be.
+# Taking an entry down gets TS_CHANGE_S seconds; opening one gets as long as it takes, since tailscale may wait for a person.
+TS_CHANGE_S=30
 change_serve() {
     local what=$1 ts=$2 lp=$3 why also rc=0
     if [[ "$what" == on ]]; then
@@ -1106,7 +1111,8 @@ change_serve() {
         why=$(tailscale serve --bg --https="$ts" "http://127.0.0.1:$lp" 2>&1 >&3 3>&-) || rc=$?
         exec 3>&-
     else
-        why=$(tailscale serve --https="$ts" off 2>&1 > /dev/null) || rc=$?
+        why=$(with_timeout "$TS_CHANGE_S" tailscale serve --https="$ts" off 2>&1 > /dev/null) || rc=$?
+        [[ $rc -eq 0 || -n "$why" ]] || why="tailscale did not take tailnet :$ts down, and gave no reason (status $rc)"
     fi
     if [[ $rc -eq 0 ]]; then
         [[ -z "$why" ]] || printf '%s\n' "$why" >&2 # what tailscale warns about while it does the change
@@ -1173,9 +1179,9 @@ serve_on() {
 # serve_off <tailnet port> <local port> — only unserves if it's our own pair, and not another account's: one published for it, or
 # one without a mark that leads to its server. The operator could take those down too. AUTH is read from the loaded config.
 serve_off() {
-    local ts=$1 lp=$2 cur owner how
+    local ts=$1 lp=$2 cur owner how map
     command -v tailscale > /dev/null 2>&1 || return 0
-    if ! tailscale serve status --json > /dev/null 2>&1; then
+    if ! map=$(ts_map "$TS_QUERY_S"); then
         # Nothing to say of an instance limn never publishes.
         serve_allowed_for "$C_AUTH" || return 0
         how="only the tailscale operator can take it down once tailscale answers"
@@ -1183,7 +1189,7 @@ serve_off() {
         warn "tailscale does not answer, so tailnet :$ts may still lead to local port $lp — $how: tailscale serve --https=$ts off"
         return 0
     fi
-    read -r _ cur _ owner <<< "$(ts_map | awk -v p="$ts" '$1 == p { print; exit }')"
+    read -r _ cur _ owner <<< "$(awk -v p="$ts" '$1 == p { print; exit }' <<< "$map")"
     if [[ -z "$cur" ]]; then
         say "tailscale serve :$ts not set"
     elif [[ "$cur" != "http://127.0.0.1:$lp" ]]; then
@@ -1194,7 +1200,7 @@ serve_off() {
         warn "tailnet :$ts leads to another account's server — leaving it alone (the operator takes it down with: tailscale serve --https=$ts off)"
     else
         change_serve off "$ts" "$lp" || warn "failed to unserve(:$ts)"
-        [[ -z "$(ts_proxy_of "$ts")" ]] && say "tailscale serve :$ts unset"
+        [[ "$(serve_state "$ts")" != none ]] || say "tailscale serve :$ts unset"
     fi
 }
 
