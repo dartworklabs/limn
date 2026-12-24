@@ -33,20 +33,26 @@ function lineElementAt(elements: HTMLElement[], y: number) {
   return at < 0 ? null : elements[at];
 }
 // The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
-// that top.
+// that top; line 0 at the document's very top. While the column is hidden (under the changes view) nothing can be
+// measured: the line of the spot kept for the way back. null: no line is drawn.
 function readingAnchor(): ReadingPlace | null {
   const pane = $('#left');
   if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
-  const top = pane.getBoundingClientRect().top,
-    element = lineElementAt(lineElements(), top);
-  return element
-    ? {
-        line: +(element.dataset.line || element.dataset.lo || 0),
-        off: top - element.getBoundingClientRect().top,
-        key: lineKey(element),
-        lines: MARKDOWN_VIEW.drawnLines,
-      }
-    : null;
+  const elements = lineElements(),
+    top = pane.getBoundingClientRect().top,
+    element = pane.scrollTop > 0 ? lineElementAt(elements, top) : null;
+  if (!elements.length) return null;
+  if (!isColumnShown()) {
+    const spot = MARKDOWN_VIEW.spot;
+    return spot && spot.doc === DOC ? { line: spot.line, off: 0, key: spot.key, lines: spot.lines } : null;
+  }
+  if (!element) return { line: 0, off: 0 };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    key: lineKey(element),
+    lines: MARKDOWN_VIEW.drawnLines,
+  };
 }
 // The line of the source on screen where a place read in lines stands: the one it was read on, followed through what was
 // added, removed or moved since (followedLine), as its number then names other text. A place that names no source keeps

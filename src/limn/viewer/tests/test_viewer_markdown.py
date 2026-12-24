@@ -2436,6 +2436,47 @@ class ReadingPlaceOnRedraw(MarkdownBase):
                     settle(page)
                     self.assertEqual(page.evaluate(top), read)
 
+    def test_a_document_left_at_its_top_opens_at_its_top(self):
+        """A document left far down opens there again; left at its very top, it opens at the top, after a switch to another
+        document and back as after a reload - not at the place it was left at before."""
+        page = self.open_md()
+
+        def there_and_back():
+            page.evaluate("switchDoc('ms')")
+            until(page, "DOC==='ms'")
+            page.evaluate("switchDoc('nt')")
+            page.wait_for_function(DRAWN, timeout=20000)
+            settle(page)
+
+        page.evaluate("$('#left').scrollTop=1000")
+        settle(page)
+        there_and_back()
+        self.assertAlmostEqual(page.evaluate("$('#left').scrollTop"), 1000, delta=2)
+        page.evaluate("$('#left').scrollTop=0")
+        settle(page)
+        there_and_back()
+        self.assertEqual(page.evaluate("$('#left').scrollTop"), 0)
+        page.reload()
+        page.wait_for_function(DRAWN, timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate("$('#left').scrollTop"), 0)
+
+    def test_a_reload_in_the_changes_view_keeps_the_reading_place(self):
+        """The page loaded again while the changes view hides the document: back on the text it is read at the line it was
+        read at. A hidden document has no line at its top to read the place off."""
+        page = self.open_md()
+        page.evaluate("$('#left').scrollTop+=$(\"#md [data-line='61']\").getBoundingClientRect().top-100")
+        settle(page)
+        read = page.evaluate("readingAnchor().line")
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        settle(page)
+        page.reload()
+        page.wait_for_function("typeof MARKDOWN_VIEW!=='undefined'&&MARKDOWN_VIEW.shown===DOC", timeout=20000)
+        page.evaluate("setViewMode(VIEW_MODE.MANUSCRIPT)")
+        page.wait_for_function(DRAWN, timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate("readingAnchor().line"), read)
+
 
 class Accessibility(MarkdownBase):
     """What a screen reader and a keyboard meet on a Markdown document: the names say document, not PDF; the pin badges come
