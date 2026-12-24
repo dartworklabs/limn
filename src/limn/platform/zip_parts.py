@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from typing import Protocol
 from xml.parsers import expat
 
-from limn.platform.paragraph_parts import Meter, Unreadable
+from limn.platform.paragraph_parts import HasPassword, Meter, PastLimit, Unreadable
 
 DEPTH_LIMIT = 1024  # open elements; a table level takes about ten
 ENTRY_LIMIT = 100_000
@@ -60,7 +60,7 @@ class Package:
                     data = self._unpacked(info.filename, left + 1)
                 left -= len(data)
                 if left < 0:
-                    raise Unreadable("the document unpacks to more than %d MiB" % (COPY_LIMIT >> 20))
+                    raise PastLimit("the document unpacks to more than %d MiB" % (COPY_LIMIT >> 20))
                 named = _named(info)
                 try:
                     target.writestr(named, data)
@@ -75,7 +75,7 @@ class Package:
         except KeyError as error:
             raise Unreadable("the file is damaged: %s is missing" % name) from error
         if info.flag_bits & 1:
-            raise Unreadable("the document has a password: save a copy without one")
+            raise HasPassword("the document has a password: save a copy without one")
         try:
             with self.archive.open(info) as entry:
                 return entry.read(most)
@@ -144,7 +144,7 @@ def walk(part: bytes, walker: Walker) -> None:
         nonlocal events
         events += 1
         if events > EVENT_LIMIT:
-            raise Unreadable("the document's XML has more than %d parts" % EVENT_LIMIT)
+            raise PastLimit("the document's XML has more than %d parts" % EVENT_LIMIT)
 
     def opened(name: str, values: dict[str, str]) -> None:
         """Report a start tag."""
@@ -152,7 +152,7 @@ def walk(part: bytes, walker: Walker) -> None:
         counted()
         depth += 1
         if depth > DEPTH_LIMIT:
-            raise Unreadable("the document's XML nests too deep")
+            raise PastLimit("the document's XML nests too deep")
         fresh = at()
         space, local, prefix = _split(name)
         walker.opened(space, local, prefix, {_split(key)[1]: value for key, value in values.items()}, at())

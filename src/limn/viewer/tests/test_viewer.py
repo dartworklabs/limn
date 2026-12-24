@@ -2792,6 +2792,8 @@ class FrontendDocs(unittest.TestCase):
         js = "\n".join(
             [
                 js_source_diff(),
+                "function isParagraphDoc(){return false;}",
+                extract_js_fn("drawPatch"),
                 extract_js_fn("renderRevisionFile"),
                 r"""
             const REVISION_VIEW={whole:'+from first\n+from second',files:[

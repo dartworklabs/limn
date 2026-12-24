@@ -2,8 +2,8 @@ import { $, $$ } from '../platform/dom.ts';
 import { DIFF_FORMAT, SCOPE_MODE, SCOPE_SOURCE, PIN_STATE, LAYOUT_MODE } from '../app/rules-tables.ts';
 import { REVISION_VIEW } from './state.ts';
 import { canConfirmReview, confirmAccessText } from '../documents/view-meta.ts';
-import { docInfo } from '../documents/state.ts';
-import { findAnyPin, LAYOUT, DOC } from '../app/state.ts';
+import { docInfo, isParagraphDoc } from '../documents/state.ts';
+import { findAnyPin, LAYOUT, DOC, paragraphWords } from '../app/state.ts';
 import { isMe } from '../app/state-people.ts';
 import { lineRange, pinState } from '../app/rules-pins.ts';
 import { setHtml, html } from '../platform/markup.ts';
@@ -25,7 +25,7 @@ function drawPinGuide(message?: string) {
       {
         sha: translateTemplate('참조의 커밋 {tok}', { tok: target.tokOf || '' }),
         pr: translate('참조의 PR'),
-        lines: translate('이 줄을 바꾼 가장 최근 커밋'),
+        lines: translate(paragraphWords('이 줄을 바꾼 가장 최근 커밋')),
         latest: translate('참조로 커밋을 찾지 못해 가장 최근 커밋'),
       },
       target.via,
@@ -40,7 +40,7 @@ function drawPinGuide(message?: string) {
   const scopeText = pinScope
     ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
       ' (' +
-      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
+      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? paragraphWords('에이전트가 기록한 줄') : '핀 자리로 추정') +
       ')'
     : '';
   let text = message
@@ -57,13 +57,17 @@ function drawPinGuide(message?: string) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
+            : isParagraphDoc() && !REVISION_VIEW.files.length
+              ? '' // no words to compare: the view itself says why
+              : translate(
+                  paragraphWords(
+                    target.hit === false
+                      ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                      : target.near
+                        ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                        : '강조한 줄이 핀 범위입니다',
+                  ),
+                ));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;

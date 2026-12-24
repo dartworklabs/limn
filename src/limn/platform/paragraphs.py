@@ -14,7 +14,7 @@ from limn.platform.docx_text import read_docx
 from limn.platform.hwp_text import read_hwp
 from limn.platform.hwpx_text import read_hwpx
 from limn.platform.ole import MAGIC
-from limn.platform.paragraph_parts import FILE_LIMIT, Paragraph, Unreadable
+from limn.platform.paragraph_parts import FILE_LIMIT, Paragraph, PastLimit
 
 
 def _read_any_hwp(raw: bytes) -> list[Paragraph]:
@@ -66,7 +66,7 @@ _kept = _Kept()
 def read_paragraphs(name: str | PurePath, raw: bytes) -> list[Paragraph]:
     """The paragraphs of the document file `name` that holds raw, with their places. Raises Unreadable."""
     if len(raw) > FILE_LIMIT:
-        raise Unreadable("the document is larger than %d MiB" % (FILE_LIMIT >> 20))
+        raise PastLimit("the document is larger than %d MiB" % (FILE_LIMIT >> 20))
     return READERS[PurePath(name).suffix.lower()](raw)
 
 

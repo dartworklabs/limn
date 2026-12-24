@@ -76,6 +76,7 @@ import {
   setRevisionWhole,
   setViewMode,
   showChange,
+  showParagraphPlace,
   loadRevisions,
   showRevision,
   toggleRevisionCommits,
@@ -977,6 +978,12 @@ document.addEventListener('click', (event) => {
       break;
     case 'rev-back':
       returnToManuscript();
+      break;
+    case 'paragraph-place':
+      void showParagraphPlace(
+        Number(control.dataset.n),
+        control.closest('.pd-line')?.querySelector('.pd-text')?.textContent || '',
+      );
       break;
     case 'outline':
       toggleOutline();

@@ -18,7 +18,9 @@ from limn.platform.paragraph_parts import (
     Caption,
     Cell,
     Elsewhere,
+    HasPassword,
     Inside,
+    IsDistributionCopy,
     Margin,
     Meter,
     Note,
@@ -70,9 +72,9 @@ def read_sections(ole: Ole) -> list[HwpSection]:
         raise Unreadable("not a HWP 5 document")
     (flags,) = struct.unpack_from("<I", header, 36)
     if flags & PASSWORD:
-        raise Unreadable("the document has a password: save a copy without one")
+        raise HasPassword("the document has a password: save a copy without one")
     if flags & DISTRIBUTION:
-        raise Unreadable("the document is a distribution copy, which cannot be edited: use the original")
+        raise IsDistributionCopy("the document is a distribution copy, which cannot be edited: use the original")
     numbers = sorted(int(found[1]) for name in ole.streams if (found := SECTION_RE.fullmatch(name)))
     if not numbers:
         raise Unreadable("the document has no body")

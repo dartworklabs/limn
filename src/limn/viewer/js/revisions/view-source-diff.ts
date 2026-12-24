@@ -5,7 +5,8 @@ import { html, type Html } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { unquotedPath } from '../platform/git-patch.ts';
 import { translateTemplate } from '../platform/i18n.ts';
-import { commonSubsequence } from './view-rendered-compare.ts';
+import { commonSubsequence } from './rules-sequence.ts';
+import type { CompareBudget } from './rules-sequence.ts';
 
 /** A stretch of a line's text, [from, to). */
 type Stretch = [number, number];
@@ -31,11 +32,11 @@ function revisionFiles(patch: string) {
 }
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
- * have. A run with no counterpart, or with no word in common, has none: all of it is the change. Pure. */
-function changedWords(lines: string[]): Map<number, Stretch[]> {
+ * have. A run with no counterpart, or with no word in common, has none: all of it is the change. The comparison steps
+ * are spent from budget. Pure but for the budget. */
+function changedWords(lines: string[], budget: CompareBudget = { left: DIFF_WORD_STEPS }): Map<number, Stretch[]> {
   type Word = { word: string; line: number; at: number };
-  const marks = new Map<number, Stretch[]>(),
-    budget = { left: DIFF_WORD_STEPS };
+  const marks = new Map<number, Stretch[]>();
   const words = (from: number, to: number) => {
     const out: Word[] = [];
     for (let index = from; index < to; index++) {
@@ -140,4 +141,4 @@ function renderRevisionDiff(patch: string): Html {
     return diffLine('meta', '', '', markHiddenHtml(quoted ? quoted[1] + unquotedPath(quoted[2]) : text));
   })}`;
 }
-export { changedWords, renderRevisionDiff, revisionFiles };
+export { changedWords, markedDiffLine, renderRevisionDiff, revisionFiles };

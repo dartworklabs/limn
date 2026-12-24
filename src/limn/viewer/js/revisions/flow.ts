@@ -1,10 +1,11 @@
 // ------------------------------------------------ The changes view (docs/handbook/viewer.md §변경 보기)
-import { DOC, LAYOUT, SWITCHSEQ, findAnyPin } from '../app/state.ts';
+import { DOC, LAYOUT, META, SWITCHSEQ, findAnyPin, paragraphWords } from '../app/state.ts';
 import { reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
-import { api, isApiError } from '../platform/api.ts';
-import { isRecord } from '../platform/tables.ts';
+import { api, isApiError, isRefusal } from '../platform/api.ts';
+import { lineNote } from '../platform/notices.ts';
+import { NOTICE_KIND, isRecord } from '../platform/tables.ts';
 import { drawNavigationView, switchDoc } from '../documents/flow-switch.ts';
 import { splitPane } from '../documents/state-seams.ts';
 import { drawPos, drawTabHints } from '../documents/view-tabs.ts';
@@ -24,6 +25,8 @@ import {
 } from './input.ts';
 import { setSide } from '../layout/flow.ts';
 import { pastPlace, pinPlace } from '../pdf/view-figure.ts';
+import { flashPairBoxes, placeAtDepth } from '../pdf/view-pair-place.ts';
+import { isPiece } from '../pdf/rules-geometry.ts';
 import {
   RENDERED_COMPARE,
   clearRenderedCompare,
@@ -45,7 +48,16 @@ import {
   SEEN_STATE,
   VIEW_MODE,
 } from '../app/rules-tables.ts';
-import { isMarkdownDoc, docInfo, withDocQuery, isRegion, pdoc, REVISION_PAGE } from '../documents/state.ts';
+import {
+  isMarkdownDoc,
+  isParagraphDoc,
+  documentTreePath,
+  docInfo,
+  withDocQuery,
+  isRegion,
+  pdoc,
+  REVISION_PAGE,
+} from '../documents/state.ts';
 import { markHitSides } from '../pdf/view-badges.ts';
 import {
   REVISION_VIEW,
@@ -86,6 +98,7 @@ import { COMPARISON_PDF, releaseComparisonPdf, setComparisonLoading, setComparis
 import { drawPinGuide, drawPinGuideActions } from './view-pin-guide.ts';
 import { pinFileIndex, touchesPin } from './rules-diff.ts';
 import { renderRevisionDiff, revisionFiles } from './view-source-diff.ts';
+import { renderParagraphDiff, withoutWords } from './view-paragraph-diff.ts';
 // What rangeSummary reads of GET /api/revision-diff with a base: the two ends, the commits and files between them, the
 // merge base when the base was on another line, and whether the diff was cut.
 interface RevisionDiffAnswer {
@@ -105,12 +118,28 @@ const COMPARISON_SCOPE = { whole: false, partial: false, fallback: false };
 // the commits [변경 보기] picks a pin's commit among - the server resolves a close_ref among the same
 const REVISION_RECENT = 12;
 const REVISION_PHONE_ROWS = 5; // rows the phone's list shows before [더 보기]
+/** Whether the document on screen has no comparison PDF: latexdiff compares LaTeX only. */
+function lacksComparisonPdf() {
+  return isMarkdownDoc() || isParagraphDoc();
+}
+/** A patch drawn as the document on screen is read: a HWP or Word document's as its changed paragraphs, any other's as
+ * numbered lines. A changed paragraph leads to its place on the pages only while the newest commit is shown, since the
+ * pages are never an older one's. */
+function drawPatch(patch: string) {
+  if (!isParagraphDoc()) return renderRevisionDiff(patch);
+  const { target, commit, rows } = REVISION_VIEW;
+  return renderParagraphDiff(patch, {
+    neighbours: true,
+    pin: target && !target.past && target.lo && target.hi ? { lo: target.lo, hi: target.hi } : null,
+    reachable: commit === rows[0]?.id,
+  });
+}
 function renderRevisionFile() {
   const choice = $('#revision-file').value,
     index = Number(choice);
   setHtml(
     $('#revision-diff'),
-    renderRevisionDiff(
+    drawPatch(
       choice === 'all'
         ? REVISION_VIEW.whole
         : (REVISION_VIEW.files[index] && REVISION_VIEW.files[index].text) || REVISION_VIEW.whole,
@@ -120,6 +149,12 @@ function renderRevisionFile() {
 // The fields of GET /api/revision-diff?pin='s scope (limn.revisions.scope scope_payload) the rest of the commit is drawn
 // from; the patch and its truncation come only in mode pin.
 type RevisionOtherScope = { mode: string; other: number; other_diff?: string; other_truncated?: boolean };
+/** The sentence that follows a patch the server cut. */
+function cutSentence() {
+  return (
+    '\n\n' + translate(paragraphWords('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.'))
+  );
+}
 // The rest of the commit, folded under one control. Hidden when the pin owns the whole commit or the view is not a
 // pin's.
 function drawRevisionOther(scope: RevisionOtherScope | null) {
@@ -130,10 +165,7 @@ function drawRevisionOther(scope: RevisionOtherScope | null) {
   toggle.setAttribute('aria-expanded', 'false');
   setRevisionOther(
     scope && scope.mode === SCOPE_MODE.PIN
-      ? String(scope.other_diff || '') +
-          (scope.other_truncated
-            ? '\n\n' + translate('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.')
-            : '')
+      ? String(scope.other_diff || '') + (scope.other_truncated ? cutSentence() : '')
       : '',
   );
   toggle.hidden = !REVISION_VIEW.other;
@@ -148,7 +180,7 @@ function toggleRevisionOther() {
     open = toggle.getAttribute('aria-expanded') !== 'true';
   toggle.setAttribute('aria-expanded', String(open));
   rest.hidden = !open;
-  if (open && !rest.firstChild) setHtml(rest, renderRevisionDiff(REVISION_VIEW.other));
+  if (open && !rest.firstChild) setHtml(rest, drawPatch(REVISION_VIEW.other));
 }
 // [커밋 전체 비교]: shown only for the PDF of a pin that owns part of the commit, and not after a fallback (there is
 // nothing to switch to).
@@ -211,7 +243,7 @@ function drawRevisionFormat() {
 }
 // Switches the format shown, keeping the comparison's scale for the selected commit.
 function setRevisionFormat(format: string | undefined) {
-  chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, isMarkdownDoc(), isDrawnFromMarkdown()));
+  chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, lacksComparisonPdf(), isDrawnFromMarkdown()));
   drawRevisionFormat();
   if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED && REVISION_VIEW.commit) {
     if (RENDERED_COMPARE.key !== revisionKey())
@@ -311,6 +343,7 @@ async function loadRevisions() {
   list.hidden = false;
   list.textContent = '최근 변경사항을 읽는 중입니다.';
   out.textContent = '';
+  for (const box of [out, $('#revision-other')]) box.classList.toggle('pd', isParagraphDoc());
   $('#revision-pin').hidden = !target;
   if (target) drawPinGuide('변경사항을 읽는 중입니다.');
   else drawPinGuideActions();
@@ -336,13 +369,15 @@ async function loadRevisions() {
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
   setRevisionOverlay(data.overlay || null);
   const isFigure = !!REVISION_VIEW.overlay;
-  chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, isMarkdownDoc(), isDrawnFromMarkdown()));
-  // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text one its
-  // source diff
+  chooseRevisionFormat(revisionFormatFor(REVISION_VIEW.format, isFigure, lacksComparisonPdf(), isDrawnFromMarkdown()));
+  // a LaTeX document after a figure leaves the overlay; a Markdown one opens its rendered compare, a text, HWP or Word
+  // one its source diff
   drawRevisionFormat();
   $('#revision-controls').hidden = !REVISION_VIEW.history && !isFigure;
   $('#revision-note').hidden = !REVISION_VIEW.history;
-  $('#revision-pdf-tab').hidden = isFigure || isMarkdownDoc();
+  // a HWP or Word document's paragraphs are compared in one way: there is no form to choose
+  findElement($('#revision-controls'), '.revision-formats', HTMLElement).hidden = isParagraphDoc();
+  $('#revision-pdf-tab').hidden = isFigure || lacksComparisonPdf();
   $('#revision-overlay-tab').hidden = !isFigure;
   $('#revision-source-tab').hidden = !REVISION_VIEW.history;
   $('#revision-rendered-tab').hidden = !REVISION_VIEW.history || !isDrawnFromMarkdown();
@@ -924,7 +959,7 @@ function scrollOverlayTo(page: number) {
 }
 async function loadRevisionSource(id: string, seq: number, docKey: string | null) {
   const out = $('#revision-diff');
-  out.textContent = '소스 변경 내용을 읽는 중입니다.';
+  out.textContent = paragraphWords('소스 변경 내용을 읽는 중입니다.');
   $('#revision-file-row').hidden = true;
   const pinTarget = revisionPinFor(id),
     base = REVISION_VIEW.base,
@@ -955,10 +990,11 @@ async function loadRevisionSource(id: string, seq: number, docKey: string | null
       COMPARISON_SCOPE.partial = true;
       syncRevisionWhole();
     }
-    const cut = '\n\n' + translate('변경 내용이 커서 앞부분만 표시했습니다. 저장소에서 전체 diff를 확인하세요.');
+    const cut = cutSentence();
     const whole = pinScope
       ? pinScope.diff + (pinScope.truncated ? cut : '')
       : (answer.diff ||
+          withoutWords(answer) ||
           translate(
             base
               ? '이 범위에서 표시할 원고 텍스트 변경이 없습니다.'
@@ -983,8 +1019,8 @@ async function loadRevisionSource(id: string, seq: number, docKey: string | null
     if (revisionCurrent(seq, docKey, id)) {
       const why = isApiError(error) && error.data ? errText(error.data) : '';
       out.textContent = why
-        ? translateTemplate('소스 변경 내용을 읽지 못했습니다: {error}', { error: why })
-        : translate('소스 변경 내용을 읽지 못했습니다.');
+        ? translateTemplate(paragraphWords('소스 변경 내용을 읽지 못했습니다: {error}'), { error: why })
+        : translate(paragraphWords('소스 변경 내용을 읽지 못했습니다.'));
       // the last-seen range could not be compared: say why on its segment, and show the newest commit alone instead
       if (
         base &&
@@ -1006,7 +1042,8 @@ async function loadRevisionSource(id: string, seq: number, docKey: string | null
 }
 // A range's summary on the status line (its source diff): the two ends, the commits and files in it, the merge base
 // when the base was on another line, and a warning when the range is wide enough for its comparison PDF to fail (more
-// than 60 manuscript files, or a diff cut at the server's limit). answer: the /api/revision-diff answer with base.
+// than 60 manuscript files, or a diff cut at the server's limit; a HWP or Word document has no such PDF). answer: the
+// /api/revision-diff answer with base.
 function rangeSummary(answer: RevisionDiffAnswer) {
   const files = Array.isArray(answer.files) ? answer.files : [];
   let summary = translateTemplate('{base} → {head} · 커밋 {commits}개 · 파일 {files}개', {
@@ -1017,7 +1054,8 @@ function rangeSummary(answer: RevisionDiffAnswer) {
   });
   if (answer.merge_base)
     summary += ' · ' + translateTemplate('공통 조상 {mb}부터 비교', { mb: String(answer.merge_base).slice(0, 8) });
-  if (files.length > 60 || answer.truncated) summary += ' · ' + translate('범위가 넓어 비교 PDF가 실패할 수 있습니다');
+  if ((files.length > 60 || answer.truncated) && !isParagraphDoc())
+    summary += ' · ' + translate('범위가 넓어 비교 PDF가 실패할 수 있습니다');
   return summary;
 }
 // ------------------------------------------------ [변경 보기] (docs/handbook/viewer.md §변경 보기)
@@ -1116,6 +1154,15 @@ async function pickRevisionFor(
   }
   return { id: recent[0].id, via: 'latest' };
 }
+/** Bring a row of the diff to the middle of the view. A changed paragraph comes with its other version, from its top when
+ * the two do not fit. */
+function bringToChange(row: Element) {
+  requestAnimationFrame(() => {
+    const pair = row.closest('.review-change-pair'),
+      tall = !!pair && pair.getBoundingClientRect().height > window.innerHeight / 2;
+    (pair || row).scrollIntoView({ block: tall ? 'start' : 'center' });
+  });
+}
 // A target without lines (a region pin's) marks none and neither hits nor comes near.
 function highlightPinLines(target: RevTarget) {
   if (target.past) {
@@ -1123,7 +1170,7 @@ function highlightPinLines(target: RevTarget) {
     drawPinGuide();
     if (REVISION_VIEW.scope?.mode === SCOPE_MODE.PIN) {
       const change = $('#revision-diff').querySelector('.rd-del, .rd-add');
-      if (change) requestAnimationFrame(() => change.scrollIntoView({ block: 'center' }));
+      if (change) bringToChange(change);
     }
     return;
   }
@@ -1136,11 +1183,13 @@ function highlightPinLines(target: RevTarget) {
   }
   // The pin's file is the one shown when the diff has it. Otherwise every row is another file's.
   const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file),
-    rows = fileIndex < 0 ? [] : $$('#revision-diff .rd-line:not(.rd-hunk)');
+    rows = fileIndex < 0 ? [] : $$('#revision-diff :is(.rd-line:not(.rd-hunk),.pd-line)'),
+    numberOf = (line: Element) =>
+      +(line.getAttribute('data-n') ?? findElement(line, '.rd-no', HTMLElement).textContent);
   let first: Element | null = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
-    const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
+    const lineNumber = numberOf(line);
     if (lineNumber >= firstLine && lineNumber <= lastLine) {
       line.classList.add('rd-pin');
       if (!first) first = line;
@@ -1152,7 +1201,7 @@ function highlightPinLines(target: RevTarget) {
   if (!first) {
     let bestDistance = Infinity;
     for (const line of rows) {
-      const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
+      const lineNumber = numberOf(line);
       if (!lineNumber) continue;
       const distance = Math.min(Math.abs(lineNumber - firstLine), Math.abs(lineNumber - lastLine));
       if (distance < bestDistance) {
@@ -1162,8 +1211,7 @@ function highlightPinLines(target: RevTarget) {
     }
   }
   drawPinGuide();
-  const top = first;
-  if (top) requestAnimationFrame(() => top.scrollIntoView({ block: 'center' }));
+  if (first) bringToChange(first);
 }
 // REVISION_VIEW.back remembers the manuscript document that opened [변경 보기], so [원고로] returns there.
 // [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from.
@@ -1171,6 +1219,35 @@ function returnToManuscript() {
   const back = takeReturnDocument();
   setViewMode(VIEW_MODE.MANUSCRIPT);
   if (back && back !== DOC && docInfo(back)) switchDoc(back);
+}
+/** Go from changed paragraph `number`, which reads `text`, to its place on the pages, whose boxes flash as an arrival's do. The
+ * manuscript may have changed since the commit, so the place counts only while that paragraph still reads the same, on
+ * the build on screen. Otherwise the view stays and says so. */
+async function showParagraphPlace(number: number, text: string) {
+  const { seq } = REVISION_VIEW,
+    doc = DOC,
+    file = documentTreePath() || META?.main || '';
+  const { data } = await api('GET /api/snippet', {
+    query: withDocQuery(
+      '?file=' + encodeURIComponent(file) + '&lo=' + number + '&hi=' + number + '&text=1&levels=1&boxes=1',
+      doc,
+    ),
+    what: '문단 자리 찾기',
+    expect: [400],
+  });
+  if (seq !== REVISION_VIEW.seq || doc !== DOC) return;
+  const known = !isRefusal(data) && data.text === text && data.boxes_build === META?.pages_build,
+    own = known && data.levels?.find((level) => level.lo === number && level.hi === number),
+    boxes = ((own && own.boxes) || []).filter(isPiece);
+  if (!boxes.length) {
+    lineNote('지금 원고의 쪽에서 이 문단의 자리를 찾지 못했습니다', NOTICE_KIND.INFO);
+    return;
+  }
+  setViewMode(VIEW_MODE.MANUSCRIPT);
+  requestAnimationFrame(() => {
+    placeAtDepth(boxes[0].page, boxes[0].frac[1], $('#left').clientHeight / 4);
+    flashPairBoxes(boxes);
+  });
 }
 /** Open the diff for the selected close, even if another list arrives while switching to the pin's document. */
 async function showChange(id: number) {
@@ -1378,6 +1455,7 @@ export {
   setRevisionWhole,
   setViewMode,
   showChange,
+  showParagraphPlace,
   showRevision,
   toggleRevisionCommits,
   toggleRevisionOther,

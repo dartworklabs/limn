@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping
 
 from limn.platform.open_fields import OpenFields
-from limn.platform.paragraph_parts import Box, Caption, Cell, Margin, Meter, Note, Paragraph, Unreadable
+from limn.platform.paragraph_parts import Box, Caption, Cell, HasPassword, Margin, Meter, Note, Paragraph, Unreadable
 from limn.platform.xml_paragraphs import Fixed, Row, Run, Written, XmlParagraph
 from limn.platform.zip_parts import Package, past, walk
 
@@ -25,7 +25,7 @@ def read_sections(raw: bytes) -> list[tuple[bytes, list[XmlParagraph]]]:
     meter = Meter()
     package = Package(raw, meter)
     if "META-INF/manifest.xml" in package.names and b"encryption-data" in package.read("META-INF/manifest.xml"):
-        raise Unreadable("the document has a password: save a copy without one")
+        raise HasPassword("the document has a password: save a copy without one")
     numbers = sorted((int(found[1]), name) for name in package.names if (found := SECTION_RE.fullmatch(name)))
     if not numbers:
         raise Unreadable("not a HWPX document: it has no section")

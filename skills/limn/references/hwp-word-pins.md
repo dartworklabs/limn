@@ -18,7 +18,7 @@ Follow §Processing pins of SKILL.md with these differences.
 3. **Go from the last paragraph to the first** when you insert or delete, because every number behind the change moves by one. Look again with `show` before the next edit.
 4. **A suggested edit** (`제안 수정`) has one paragraph on each line. Set the paragraphs that differ, then insert or delete the rest.
 5. **Check the served PDF** as for a manuscript: `POST <base>/api/rebuild?async=1&doc=<key>`. The rendering can break lines differently from Hancom Office or Word, so judge the words, not the line breaks.
-6. **Close** with `changes` as paragraph ranges in the numbering after your edit. The viewer has no changes tab for these documents, and git cannot show a readable diff, so put the old and the new wording in `reply` when they fit.
+6. **Commit, then close** with the commit as `ref` and with `changes` as paragraph ranges in the numbering after your edit. The reviewer then sees each of those paragraphs before and after, with the changed words marked, on the card and under **Changes** (변경사항). Without a commit there is nothing to show, so put the old and the new wording in `reply`. `git diff` calls these files binary: check your edit with `limn para show`. A commit that changed only formatting shows no words, so say in `reply` what changed.
 
 ## When it refuses
 

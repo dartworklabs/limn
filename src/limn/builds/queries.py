@@ -472,8 +472,9 @@ class BuildQueries:
           map copy through the run's cache, and no file the map names; nothing here resolves a symlink.
         - A document the browser draws (a Markdown or text document): its own file alone, so another document's file in the
           same folder - a LaTeX main beside it - never enters its history, nor its file a LaTeX document's.
+        - A HWP or Word document: its own file alone, for the same reason.
         - Any other document: None."""
-        if doc.renders_in_browser:
+        if doc.renders_in_browser or doc.numbers_paragraphs:
             return (doc.main,)
         if not doc.has_element_map:
             return None

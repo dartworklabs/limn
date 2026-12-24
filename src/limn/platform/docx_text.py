@@ -9,7 +9,7 @@ import posixpath
 from collections.abc import Mapping
 from string import hexdigits
 
-from limn.platform.paragraph_parts import Box, Cell, Meter, Note, Paragraph, Unreadable
+from limn.platform.paragraph_parts import Box, Cell, HasPasswordOrIsOld, Meter, Note, Paragraph, Unreadable
 from limn.platform.xml_paragraphs import Fixed, Row, Run, Written, XmlParagraph
 from limn.platform.zip_parts import Package, past, walk
 
@@ -45,7 +45,9 @@ def read_docx(raw: bytes) -> list[Paragraph]:
 def read_parts(raw: bytes) -> list[tuple[bytes, list[XmlParagraph]]]:
     """For the main part and each notes part, its bytes and its paragraphs with their offsets in it."""
     if raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
-        raise Unreadable("the document has a password or is an old .doc file: save it as .docx without a password")
+        raise HasPasswordOrIsOld(
+            "the document has a password or is an old .doc file: save it as .docx without a password"
+        )
     meter = Meter()
     package = Package(raw, meter)
     out: list[tuple[bytes, list[XmlParagraph]]] = []

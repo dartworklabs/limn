@@ -439,7 +439,7 @@ function drawSuggest(
   elements.tg.setAttribute('aria-checked', String(draft.on));
   elements.why.hidden = shown;
   if (!shown && off) {
-    const why = SUGGEST_WHY[off]?.map(paragraphWords);
+    const why = SUGGEST_WHY[off]?.map((text) => paragraphWords(text));
     elements.why.textContent = translate(why[0]);
     elements.why.dataset.tip = why[1];
   }
