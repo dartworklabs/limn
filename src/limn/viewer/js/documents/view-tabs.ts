@@ -27,6 +27,12 @@ function hashDoc() {
   const match = /(?:^#|[#&])doc=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
   return match ? match[1] : null;
 }
+// The pin the address names (#doc=<key>&pin=<n>), or null: a one-shot link, which pins/flow-notification.ts takes out of
+// the address and follows.
+function hashPin() {
+  const match = /(?:^#|[#&])pin=(\d{1,9})(?:&|$)/.exec(window.location.hash || '');
+  return match ? +match[1] : null;
+}
 // The document the address names for the side pane (&side=<key>, split/flow.ts), or null.
 function hashSide() {
   const match = /(?:^#|[#&])side=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
@@ -788,6 +794,7 @@ export {
   drawTabHints,
   docHash,
   hashDoc,
+  hashPin,
   hashSide,
   initialDoc,
   loadDocs,

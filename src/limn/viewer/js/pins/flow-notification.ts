@@ -14,7 +14,7 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs, selectSection } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { announce, groupNote, quietNote } from '../platform/notices.ts';
-import { hashDoc } from '../documents/view-tabs.ts';
+import { hashDoc, hashPin } from '../documents/view-tabs.ts';
 import { switchDoc } from '../documents/flow-switch.ts';
 import { syncHiddenNotifyTimer } from '../documents/flow-polling.ts';
 import { setSide } from '../layout/flow.ts';
@@ -363,10 +363,6 @@ function notifyWhy(text: string) {
 }
 // Clicking a notification (service worker -> postMessage, or a new tab's #doc=<key>&pin=<number>) switches to that
 // document and opens that pin.
-function hashPin() {
-  const match = /(?:^#|[#&])pin=(\d{1,9})(?:&|$)/.exec(window.location.hash || '');
-  return match ? +match[1] : null;
-}
 // Reads a one-shot pin link (#doc=<key>&pin=<n>[&act=restore]) and removes pin=/act= from the address right away, so a
 // reload never repeats it (a reload of an &act=restore link would restore again a pin someone has since deleted).
 function takeLinkHash() {

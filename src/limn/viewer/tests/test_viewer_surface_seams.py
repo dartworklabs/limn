@@ -307,6 +307,7 @@ class HandingTheSelection(unittest.TestCase):
 LINE_FEATURES = r"""
 const LOG=[];
 function openSelectionPopover(box){LOG.push(['openPopover',box.id]);}
+const CHOSEN={}; function moveSelectionPopover(box){LOG.push(['movePopover',box===CHOSEN]);}
 const TEXT_RUNGS=[{level:'raw'}];
 function buildTextView(stale,ends){LOG.push(['textBuild',typeof stale,ends]); return Promise.resolve(null);}
 function textLevels(range){LOG.push(['textLevels',range.lo,range.hi]); return TEXT_RUNGS;}
@@ -437,7 +438,8 @@ class DrawingTheLines(unittest.TestCase):
         )
 
     def test_the_marks_come_after_the_outline_and_before_the_ladder(self):
-        """The focus on a message is read before the old column goes and given back once the marks are on the new one."""
+        """The focus on a message or a pin's badge is read before the old column goes and given back once the marks are on
+        the new one; the open note is stood by the chosen lines once they are marked."""
         got = run_lines(
             r"""
             let DOC='a',SWITCHSEQ=1,COLUMN_OBSERVER=null;
@@ -449,6 +451,8 @@ class DrawingTheLines(unittest.TestCase):
             function relevelForLineView(){LOG.push(['relevel']);} function markChosenLines(){} function shownChoice(){}
             function updateMarkdownStrip(){LOG.push(['strip']);} function readSpot(){} function tintChangedLines(){}
             function noticeFocus(){LOG.push(['focus']); return 'undo';} function noticeRefocus(was){LOG.push(['refocus',was]);}
+            function badgeFocus(){LOG.push(['badge']); return '3';} function badgeRefocus(was){LOG.push(['rebadge',was]);}
+            class HTMLElement {} const document={}; function findMaybe(){return CHOSEN;}
             """,
             "let PENDING_PIN_JUMP=null,PENDING_HEADING=null;",
             extract_js_fn("finishPendingPinJump"),
@@ -458,7 +462,19 @@ class DrawingTheLines(unittest.TestCase):
             "showDocumentNode({dataset:{}}); console.log(JSON.stringify(LOG));",
         )
         self.assertEqual(
-            got, [["focus"], ["replace"], ["outline"], ["marks"], ["refocus", "undo"], ["relevel"], ["strip"]]
+            got,
+            [
+                ["focus"],
+                ["badge"],
+                ["replace"],
+                ["outline"],
+                ["marks"],
+                ["refocus", "undo"],
+                ["rebadge", "3"],
+                ["relevel"],
+                ["movePopover", True],
+                ["strip"],
+            ],
         )
 
 
