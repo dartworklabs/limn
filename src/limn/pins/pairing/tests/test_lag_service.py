@@ -157,6 +157,26 @@ class LagMemory(unittest.TestCase):
                 got = self.listed((whole, en()), (without, None))
                 self.assertIn(("source_removed", "group", None, 8), got)
 
+    def test_a_sentence_removed_beside_another_paragraph_on_a_line_of_gits_is_listed(self):
+        """The last sentence of one paragraph shares a line of git's with the next paragraph, or the first with the one
+        before. Without it that line is still one line to git, yet the paragraph lost a sentence and is listed, as it
+        is when every line ends in LF."""
+        kept, gone, other = (
+            "첫 문장은 \\cite{p1} 을 따른다.",
+            "다음 문장은 값을 더한다.",
+            "다른 문단은 \\cite{q1} 의 결과다.",
+        )
+        ours, theirs = "One follows \\cite{p1}. It adds a value.", "Another is the result of \\cite{q1}."
+        for end in ("\n", *OTHER_ENDS):
+            for name, whole, without, pair in (
+                ("last", f"{kept}\n{gone}{end}{end}{other}", f"{kept}\n{end}{end}{other}", (ours, theirs)),
+                ("first", f"{other}{end}{end}{gone}\n{kept}", f"{other}{end}{end}\n{kept}", (theirs, ours)),
+            ):
+                with self.subTest(end=end, sentence=name):
+                    before, after = (kr(b2=text) for text in (whole, without))
+                    got = self.listed((before, en(b2="\n\n".join(pair))), (after, None))
+                    self.assertIn(("changed", "block", after.splitlines().index(kept) + 1), [row[:3] for row in got])
+
     def test_line_ends_git_does_not_count_do_not_move_the_list_in_the_translation(self):
         """A translation whose comment holds line ends only Limn counts: once one of two late paragraphs is translated
         again, the other alone is listed."""
