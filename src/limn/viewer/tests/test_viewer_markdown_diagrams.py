@@ -161,7 +161,9 @@ class Diagrams(MarkdownBase):
     def test_a_renderer_that_is_slow_to_arrive_still_draws(self):
         """The renderer comes later than the two seconds a drawing may take, over a slow connection: the diagram is drawn
         once it is there."""
+        self.write(FLOW)
         page = self.open_md()
+        page.locator("#md .md-diagram > svg").wait_for(timeout=15000)  # this page has asked for all it will ask for
         held = []
         page.route("**/vendor/mermaid/worker.mjs", lambda route: held.append(route))
         page.reload()
