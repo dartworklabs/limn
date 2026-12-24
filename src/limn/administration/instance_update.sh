@@ -86,7 +86,12 @@ cmd_update() {
     local now
     now=$("$LIMN_BIN" version 2> /dev/null || true)
     say "limn $VERSION → ${now#limn } (rollback: limn update --ref v$VERSION)"
-    [[ -f "$UNIT_TEMPLATE" ]] && ensure_unit
+    # Installed under another Python version, the package is in another folder now. Asked from /, so that no folder named limn where
+    # the command runs is imported instead.
+    [[ -f "$UNIT_TEMPLATE" ]] || UNIT_TEMPLATE=$(cd / && "$PYTHON" -c 'import os, limn
+print(os.path.join(os.path.dirname(limn.__file__), "administration", "systemd", "limn@.service"))' 2> /dev/null)
+    # A version from before this layout has its template elsewhere: its unit is the one that is there, and the restarts go on.
+    if [[ -f "$UNIT_TEMPLATE" ]]; then ensure_unit; else warn "the installed limn has no unit template here, so the unit file stays as it is"; fi
     [[ ${#active[@]} -gt 0 ]] || {
         say "no running instances"
         return 0
