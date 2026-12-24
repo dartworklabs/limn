@@ -18,7 +18,7 @@ from limn.pins.pairing import git_queries, lag_service, reading_service, service
 from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.service import FAILED_FOR, LAG_EVERY, PairDocs, PairService
 from limn.pins.pairing.tests.cases import PARSER
-from limn.pins.pairing.tests.test_lag_git import Repo, en, kr, summary
+from limn.pins.pairing.tests.test_lag_git import KR_BLOCKS, Repo, en, kr, summary
 from limn.runtime.documents import Doc, PairDecl, RunPaths
 
 NEWER_B2 = "둘째 문단은 식 \\ref{eq:a} 와 값 42 를 쓰고 하나를 더한다."
@@ -30,6 +30,13 @@ OTHER_ENDS = ("\r", "\v", "\f", "\x85", "\u2028")
 def with_comment(text: str, end: str) -> str:
     """text with one more line for git above its first heading - four for Limn: comments, end between two of them."""
     return text.replace("\\section", "%" + end.join(["note"] + ["%note"] * 3) + "\n\\section", 1)
+
+
+def one_line(text: str, end: str) -> str:
+    """text with the prose paragraphs below its first heading on one line for git: two of end between them instead of a
+    blank line."""
+    head, _, rest = text.partition("\n\n첫")
+    return head + "\n\n첫" + rest.replace("\n\n", end * 2)
 
 
 @unittest.skipUnless(shutil.which("git"), "git not available")
@@ -140,6 +147,15 @@ class LagMemory(unittest.TestCase):
                 self.assertEqual(got, [("source_removed", "group", None, 8)])
                 after = self.service.lag(self.pair).rows[0].source.after
                 self.assertEqual(after and after.line, 10)
+
+    def test_a_paragraph_removed_from_the_middle_of_a_line_of_gits_is_listed(self):
+        """Paragraphs that only line ends git does not count set apart are one line to git, rewritten when one of them
+        goes. Which one went is not in git's answer, so the one the translation alone still has must not be missed."""
+        for end in OTHER_ENDS:
+            with self.subTest(end=end):
+                whole, without = (one_line(kr(b2=b2), end) for b2 in (KR_BLOCKS[2], ""))
+                got = self.listed((whole, en()), (without, None))
+                self.assertIn(("source_removed", "group", None, 8), got)
 
     def test_line_ends_git_does_not_count_do_not_move_the_list_in_the_translation(self):
         """A translation whose comment holds line ends only Limn counts: once one of two late paragraphs is translated

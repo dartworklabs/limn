@@ -309,24 +309,35 @@ def compose(committed: Changed, worktree: Changed) -> Changed:
 def in_own_lines(changed: Changed, git_lines: Mapping[FileRel, Sequence[LineNo]]) -> Changed:
     """changed, read in git's lines, in the lines the blocks are numbered by, for the files git_lines names (ReadDoc.
     git_lines: the git line each line stands in, in order): a changed line is every line git's holds, a removal after
-    git's line stands after the last of them (0 stays 0: before the first). Other files are as they were, and so are the
-    hunks, which carry git's lines (compose). A git line past the file's end - the file changed since it was read - is
-    dropped: the next computation reads both again."""
+    git's line stands after the last of them (0 stays 0: before the first). A removal after a git line that changed too
+    may have been from the middle of that line, so it stands after every line it holds. Other files are as they were,
+    and so are the hunks, which carry git's lines (compose). A git line past the file's end - the file changed since it
+    was read - is dropped: the next computation reads both again."""
 
     def last(file: FileRel, k: LineNo) -> LineNo:
         """The last line that stands in git's line k of file or before it."""
         counted = git_lines.get(file)
         return k if counted is None else LineNo(bisect.bisect_right(counted, k))
 
+    def held(file: FileRel, k: LineNo) -> set[tuple[FileRel, LineNo]]:
+        """The lines git's line k of file holds."""
+        return {(file, LineNo(n)) for n in range(last(file, LineNo(k - 1)) + 1, last(file, k) + 1)}
+
+    def after(removed: Iterable[tuple[FileRel, LineNo]]) -> frozenset[tuple[FileRel, LineNo]]:
+        """The lines that removals after git's lines stand after."""
+        found: set[tuple[FileRel, LineNo]] = set()
+        for file, k in removed:
+            found.add((file, last(file, k)))
+            if (file, k) in changed.lines:
+                found |= held(file, k)
+        return frozenset(found)
+
     if not git_lines:
         return changed
-    lines = (
-        (file, LineNo(n)) for file, g in changed.lines for n in range(last(file, LineNo(g - 1)) + 1, last(file, g) + 1)
-    )
     return Changed(
-        frozenset(lines),
-        frozenset((file, last(file, k)) for file, k in changed.removed_after),
-        frozenset((file, last(file, k)) for file, k in changed.removed_in_text),
+        frozenset(line for file, k in changed.lines for line in held(file, k)),
+        after(changed.removed_after),
+        after(changed.removed_in_text),
         changed.whole,
         changed.hunks,
     )
