@@ -53,6 +53,25 @@ test('each way to print a reference names its kind and number', () => {
     'Tables 1, 2, and 3': ['Tables 1 = table 1', '2 = table 2', '3 = table 3'],
     'Eqs. (1)–(3)': ['Eqs. (1) = equation 1'],
     '그림 1, 2 및 3을': ['그림 1 = figure 1', '2 = figure 2', '3 = figure 3'],
+    'Tables I and II show': ['Tables I = table i', 'II = table ii'],
+    'Tables I, II, and IV': ['Tables I = table i', 'II = table ii', 'IV = table iv'],
+    'Tables II-IV': ['Tables II = table ii', 'IV = table iv'],
+    'Tables I-V': ['Tables I = table i', 'V = table v'],
+    'Tables I and in the text': ['Tables I = table i'],
+    'Tables II, i.e. the errors': ['Tables II = table ii'],
+    'Table II-A lists': ['Table II-A = table iia|ii'],
+    'the figure 3 shows': ['figure 3 = figure 3'],
+    '표 3 회귀분석': ['표 3 = table 3'],
+    '그림 3 위의': ['그림 3 = figure 3'],
+    '그림 3대로': ['그림 3 = figure 3'],
+    '(Kim et al., 2019; Fig. 1)': ['Fig. 1 = figure 1'],
+    'found before [3]. 그림 2는': ['그림 2 = figure 2'],
+    'In contrast to [3], Table 2 lists': ['Table 2 = table 2'],
+    'Fig. 3 in the appendix': ['Fig. 3 = figure 3'],
+    'Fig. 3 of the paper': ['Fig. 3 = figure 3'],
+    'measured (2015-2020, Fig. 1)': ['Fig. 1 = figure 1'],
+    'Fig. 3 of Part A': ['Fig. 3 = figure 3'],
+    'Table 2 in Section 3 [5]': ['Table 2 = table 2'],
   };
   for (const [text, expected] of Object.entries(cases)) assert.deepEqual(named(text), expected, text);
 });
@@ -70,12 +89,49 @@ test('words that count, or that name something else, are no reference', () => {
     'configure 2',
     'stable 3',
     '(표 1, 3월)의 3월',
+    '표 5명',
+    '표 3회를',
+    '표 2배',
+    '그림 2번',
+    '그림 3차원',
+    '표 3단계',
+    '표 3 kg',
+    'set the table 4 times',
+    'a figure 8 loop',
+    'The equation 2 + 2',
   ])
     assert.deepEqual(
       named(text).filter((item) => !item.startsWith('표 1 =')),
       [],
       text,
     );
+});
+
+test('the figure of another work is no reference to this document', () => {
+  for (const text of [
+    '[12, Fig. 1]',
+    '[3, 7, Figs. 1 and 2]',
+    '[KL+20, Table 2]',
+    '[3, 그림 2]',
+    '[3] 그림 2',
+    'Smith (2019) Fig. 2',
+    '(Kim et al., 2019, Fig. 1)',
+    '(Kim, 2019b, p. 4, Fig. 1 and Table 2)',
+    'Figs. 1 and 2 of [5]',
+    'Figure 1 of the Supplementary Material',
+    'Table 2 in the supporting information',
+    'Fig. 3 of Smith (2019)',
+    'Fig. 3(a) in Kim et al. (2019)',
+    'Fig. 3 from Smith and Kim, 2019',
+    'Fig. 3 of Smith et al. [5]',
+    'Fig. 2 of their paper',
+    'Supp. Fig. 1',
+    'Suppl. Table 1',
+    'Supporting Information Fig. 1',
+    '보충자료 그림 1',
+  ])
+    assert.deepEqual(named(text), [], text);
+  assert.deepEqual(named('Tables 1 and 30 participants'), ['Tables 1 = table 1']);
 });
 
 test('a reference broken over two lines of a paragraph is one, and never one over a hard break', () => {
@@ -120,12 +176,17 @@ test('a long run of one repeated piece takes time in proportion to its length', 
     '식 (1',
     'supplementary ',
     'iv',
+    '[12, fig. 1 ',
+    '(kim, 2019 table 2 ',
+    'fig. 1 of Kim ',
+    'Kim and ',
+    '[1, ',
   ];
   const time = (text) => {
     let least = Infinity;
     for (let i = 0; i < 3; i++) {
       const start = performance.now();
-      mentionsIn(text);
+      mentionsIn(text.toLowerCase(), text);
       targetsOn([row(text, 72, 100, 528)], 600);
       least = Math.min(least, performance.now() - start);
     }
@@ -217,6 +278,32 @@ test('a name leads to its only caption, a sure one before a doubtful one, and no
   assert.equal(chooseTarget(nameTargets(found), 'table', ['1']), found[1]);
 });
 
+test('a sentence that opens a page with a name does not take it from the caption', () => {
+  const sentence = targetsOn(
+    [row('Table II. We then compare the two models on the', 72, 72, 528), ...body(86, 4)],
+    600,
+  );
+  assert.equal(sentence.length, 1, 'the line alone has the form of a caption');
+  const captions = (...lines) => lines.flatMap((text) => targetsOn([...body(400, 4), row(text, 150, 300)], 600));
+  const styles = {
+    'TABLE II': ['TABLE I', 'TABLE II', 'TABLE III'],
+    'Table II Errors of the models': ['Table I Loads', 'Table II Errors of the models'],
+    'Table II: Errors': ['Table I: Loads', 'Table II: Errors'],
+    'TABLE II. ERRORS': ['TABLE I. LOADS', 'TABLE II. ERRORS'],
+    'Table II': ['Table I', 'Table II'],
+  };
+  for (const [caption, lines] of Object.entries(styles)) {
+    const own = captions(...lines);
+    const chosen = chooseTarget(nameTargets([...sentence, ...own]), 'table', ['ii']);
+    assert.equal(chosen, own[1], caption);
+  }
+  // One of each tells nothing: no link is better than a wrong one.
+  assert.equal(chooseTarget(nameTargets([...sentence, ...captions('TABLE II')]), 'table', ['ii']), null);
+  // The usual form names one and the surer form another.
+  const mixed = captions('Table 1 Loads', 'Table 3 Errors', 'Table 1: Loads');
+  assert.equal(chooseTarget(nameTargets(mixed), 'table', ['1']), null);
+});
+
 test('a destination tells its kind by its name, and its object by the words on the link or by its place', () => {
   const kinds = {
     'figure.caption.3': 'figure',
@@ -238,4 +325,13 @@ test('a destination tells its kind by its name, and its object by the words on t
   assert.equal(meant(null, 280), '1');
   assert.equal(meant(null, 400), '2');
   assert.equal(meant(null, 600), null);
+  const twice = [
+    row('Table 2. We compare the two models here and find that the', 72, 60, 528),
+    ...body(74, 4),
+    row('Table 1. One model', 150, 300),
+    row('Table 2. Two models', 150, 500),
+  ];
+  const lead = (y) => destinationTarget(twice, targetsOn(twice, 600), 'table', ['2'], y && { x: 72, y }, 600)?.row;
+  assert.equal(lead(280), 6, 'of two lines with the name, the one the destination stands at');
+  assert.equal(lead(null), undefined);
 });

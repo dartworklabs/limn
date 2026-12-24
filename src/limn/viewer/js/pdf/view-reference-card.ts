@@ -22,10 +22,11 @@ interface CardPicture extends Size {
   sharpen: (density: number) => void;
 }
 /** The widest a card opens, in px, and whether a picture whose type is then too small to read is shown whole at first,
- * or at a size that can be read and scrolling. */
+ * or at a size that can be read and scrolling. `held` is told that the reader moved, sized or zoomed the card. */
 interface CardOpening {
   widest: number;
   whole: boolean;
+  held: () => void;
 }
 
 const CARD_TEXT = 14, // px: the type size a card opens at, the interface's own reading size, where the picture fits
@@ -57,7 +58,7 @@ function drawCard(
   head: HTMLElement,
   caption: string,
   picture: CardPicture,
-  { widest, whole: startsWhole }: CardOpening,
+  { widest, whole: startsWhole, held }: CardOpening,
 ) {
   const { paper, type } = picture;
   const crop = cardCrop(caption);
@@ -105,7 +106,9 @@ function drawCard(
     if (besideY) crop.style.height = Math.min(most.height, height + besideY) + 'px';
     if (besideX && width + besideX > most.width) crop.style.overflowX = 'auto';
     if (besideY && height + besideY > most.height) crop.style.overflowY = 'auto';
-    zoom.hidden = isLegible && !cut.across && !cut.down;
+    const hides = isLegible && !cut.across && !cut.down;
+    if (hides && document.activeElement === zoom) head.focus({ preventScroll: true }); // not lost with the button
+    zoom.hidden = hides;
     zoom.setAttribute('aria-label', isCut() ? translate('전체 보기') : translate('확대'));
     setHtml(zoom, html`${lucideIcon(isCut() ? 'move-horizontal' : 'plus')}`);
     if (isPlaced) standAt(panel, { left, top, width: panel.offsetWidth, height: panel.offsetHeight });
@@ -133,22 +136,24 @@ function drawCard(
   });
   head.querySelector('span')?.after(zoom);
   show(view, opening, 0, 0);
+  const take = () => {
+    isPlaced = true;
+    held();
+  };
   bindFrameHandles(panel, head, {
-    moved: () => {
-      isPlaced = true;
-    },
+    moved: take,
     grab: () => {
       const start = view,
         { x, y } = corner(),
         from = panel.getBoundingClientRect(),
         most = wholeRoom();
       return (byX, byY) => {
-        isPlaced = true;
+        take();
         show(pulledView(picture, start, byX, byY, most, range), most, x, y, from);
       };
     },
   });
-  watchCardZoom(crop, (fromX, fromY) => {
+  watchCardZoom(panel, crop, (fromX, fromY) => {
     const start = view,
       { x, y } = corner(),
       from = panel.getBoundingClientRect(),
@@ -158,8 +163,13 @@ function drawCard(
     const heldX = x + (fromX - left) / start.scale,
       heldY = y + (fromY - top) / start.scale;
     return (factor, atX, atY) => {
-      isPlaced = true;
+      take();
       show(zoomedView(picture, start, factor, most, range), most, 0, 0, from);
+      // A card that shrinks away from under the pointer would leave the next turn of the wheel to the manuscript.
+      const { left: cardLeft, top: cardTop, right, bottom, width, height } = panel.getBoundingClientRect();
+      const byX = Math.max(0, atX + CARD_PAD - right),
+        byY = Math.max(0, atY + CARD_PAD - bottom);
+      if (byX || byY) standAt(panel, { left: cardLeft + byX, top: cardTop + byY, width, height });
       const now = crop.getBoundingClientRect();
       crop.scrollLeft = heldX * view.scale - (atX - now.left);
       crop.scrollTop = heldY * view.scale - (atY - now.top);
