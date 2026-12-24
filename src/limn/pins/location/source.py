@@ -837,8 +837,9 @@ class PageWordsCache:
     _entries: dict[tuple[_PdfKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def read(self, pdf: Path, page: int, turned: TurnedPage | None = None) -> tuple[PageWord, ...]:
-        """The words of page as it is displayed (shown_words), in pdftotext's order. pdftotext measures the whole paper:
+    def read(self, pdf: Path, page: int, turned: TurnedPage | None) -> tuple[PageWord, ...]:
+        """The words of page as it is displayed (shown_words; turned as rendered_turn answers it, so None only for a page
+        that is neither turned nor cropped), in pdftotext's order. pdftotext measures the whole paper:
         its -cropbox is missing before Poppler 21.03, and cuts a word at the edge of the crop."""
         return shown_words(self._on_paper(pdf, page), turned)
 

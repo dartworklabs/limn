@@ -354,6 +354,23 @@ class RotatedPicks(Base):
                     self.assertLess(line, 2.5 * printed, boxes)
 
     @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
+    def test_a_drag_beyond_one_paragraph_answers_on_a_cropped_page_as_on_the_whole_paper(self):
+        """Which lines a drag over several texts is on is told by the words it holds, which are read from the whole
+        paper. On a page that shows a part of it they are moved as the drag is; else a drag from a list over the
+        paragraph below it would hold other words, and leave the paragraph out."""
+        items = ["\\begin{itemize}", "\\item Birch stands near.", "\\item Cedar stands far.", "\\end{itemize}"]
+        text = "\n".join([*items, "", "Alder trees stand on the right bank."])
+        answers = []
+        for crop in ("", r"\pdfpagesattr{/CropBox [100 70 580 720]}"):
+            words, size, page = self.build_page(crop, end=text)
+            box = dict(x0=words["Cedar"][0] - 2, y0=words["Cedar"][1] - 1, x1=size["pt_w"], y1=words["Alder"][3] + 1)
+            got = pick(dict(page=page, **box))
+            lines = self.main.read_text(encoding="utf-8").splitlines()
+            answers.append((got["name"], "\n".join(lines[got["lo"] - 1 : got["hi"]]), got["quote"]))
+        self.assertEqual(answers[0][:2], ("main.tex", text))
+        self.assertEqual(answers[1], answers[0])
+
+    @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
     def test_a_line_outside_the_crop_box_has_no_mark(self):
         """A line the CropBox cuts off is on no part of the page shown, so nothing is drawn for it."""
         self.build_page(preamble=r"\pdfpagesattr{/CropBox [100 300 580 720]}")

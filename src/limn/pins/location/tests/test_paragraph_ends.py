@@ -2848,7 +2848,7 @@ class RealDisplays(unittest.TestCase):
         sy = source.by_synctex(self.pdf, page, *box, answers=answers)
         assert sy is not None
         text = source.region_text(self.pdf, page, *box, self.page_words)
-        held = source.held_words(self.page_words.read(self.pdf, page), *box)
+        held = source.held_words(self.page_words.read(self.pdf, page, None), *box)
         named = source.named_lines(self.pdf, page, answers, sy[0], dict(enumerate(self.lines, 1)), held, (sy[1], sy[2]))
         key = ("d", 1, 1)
         t = mapping.trace_range(
@@ -2865,7 +2865,7 @@ class RealDisplays(unittest.TestCase):
     def around(self, page: int, over: str, under: str) -> tuple[source.PageWord, source.PageWord, list[float]]:
         """The first printed word over and the first printed word under on a page, and the box (left, top, right, bottom)
         around the ink between their lines."""
-        words = self.page_words.read(self.pdf, page)
+        words = self.page_words.read(self.pdf, page, None)
         above, below = (next(w for w in words if w.text == text) for text in (over, under))
         ink = [w for w in words if w.top > above.bottom - 1.0 and w.bottom < below.top + 1.0]
         corners = [min(w.left for w in ink), min(w.top for w in ink), max(w.right for w in ink)]
@@ -2932,7 +2932,7 @@ class RealDisplays(unittest.TestCase):
         """A box around each printed line of the right column of COLUMNS_DOC's first page, drawn four points larger than
         the line as a hand draws it: the answer is the line's paragraph and none of the figure."""
         rows: dict[int, list[source.PageWord]] = {}
-        for word in self.page_words.read(self.pdf, 1):
+        for word in self.page_words.read(self.pdf, 1, None):
             if word.left > 306 and word.text.rstrip(".").lower() in COLUMN_WORDS:
                 rows.setdefault(round(word.bottom), []).append(word)
         self.assertGreater(len(rows), 20)
@@ -2961,7 +2961,7 @@ class RealDisplays(unittest.TestCase):
         for number, name, block in ((1, "One", "verbatim"), (2, "Two", "plan")):
             first = next(k for k, line in enumerate(self.lines, start=1) if line.startswith(name + "Start."))
             last = self.lines.index("\\end{%s}" % block) + 1
-            words = self.page_words.read(self.pdf, number)
+            words = self.page_words.read(self.pdf, number, None)
             start, below = (next(w for w in words if w.text == name + edge) for edge in ("Start.", "End."))
             ink = [w for w in words if start.top - 1.0 < w.top and w.bottom < below.top + 1.0]
             text = [w for w in ink if w.bottom < start.top + 26.0]
@@ -3010,7 +3010,7 @@ class RealDisplays(unittest.TestCase):
             for name in ("picture", "sum", "left", "right", "index")
         }
         above, below, (_, _, _, foot) = self.around(1, "AboveOne.", "BelowOne")
-        words = self.page_words.read(self.pdf, 1)
+        words = self.page_words.read(self.pdf, 1, None)
         sign = next(w for w in words if w.text == "=")
         with self.subTest("a picture and the equation under it"):
             t = self.answer(1, (126.0, above.bottom + 4.0, 486.0, foot + 2.0))
@@ -3020,7 +3020,7 @@ class RealDisplays(unittest.TestCase):
             t = self.answer(1, (200.0, sign.top - 3.0, 486.0, foot + 2.0))
             self.assertEqual((t.lo, t.hi), lines_of["sum"])
         above, below, (left, top, right, bottom) = self.around(2, "AboveTwo.", "BelowTwo")
-        middle = next(w for w in self.page_words.read(self.pdf, 2) if w.text == "\u03b3").left - 12.0
+        middle = next(w for w in self.page_words.read(self.pdf, 2, None) if w.text == "\u03b3").left - 12.0
         for reach in (0.0, 60.0, 130.0):
             with self.subTest("two tables", reach=reach):
                 t = self.answer(2, (left - reach, top - 1.0, right + reach, bottom + 1.0))

@@ -821,9 +821,9 @@ def test_a_page_of_one_pdf_is_read_once_for_every_point(monkeypatch, tmp_path):
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [bbox_report((10, 20, 40, 30, "A&amp;B"))])
     cache = source.PageWordsCache()
-    first = cache.read(pdf, 3)
+    first = cache.read(pdf, 3, None)
     assert first == (source.PageWord(10.0, 20.0, 40.0, 30.0, "A&B"),)
-    assert cache.read(pdf, 3) == first
+    assert cache.read(pdf, 3, None) == first
     assert started == [3]
 
 
@@ -832,9 +832,9 @@ def test_each_page_is_read_for_itself(monkeypatch, tmp_path):
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "two")), bbox_report((1, 1, 2, 2, "three"))])
     cache = source.PageWordsCache()
-    assert [w.text for w in cache.read(pdf, 2)] == ["two"]
-    assert [w.text for w in cache.read(pdf, 3)] == ["three"]
-    assert [w.text for w in cache.read(pdf, 2)] == ["two"]
+    assert [w.text for w in cache.read(pdf, 2, None)] == ["two"]
+    assert [w.text for w in cache.read(pdf, 3, None)] == ["three"]
+    assert [w.text for w in cache.read(pdf, 2, None)] == ["two"]
     assert started == [2, 3]
 
 
@@ -867,9 +867,9 @@ def test_a_replaced_pdf_is_read_again(monkeypatch, tmp_path, replace):
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "old")), bbox_report((1, 1, 2, 2, "new"))])
     cache = source.PageWordsCache()
-    assert [w.text for w in cache.read(pdf, 1)] == ["old"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["old"]
     replace(pdf)
-    assert [w.text for w in cache.read(pdf, 1)] == ["new"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["new"]
     assert started == [1, 1]
 
 
@@ -881,8 +881,8 @@ def test_a_read_that_does_not_finish_answers_no_words_and_is_not_kept(monkeypatc
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [failure, bbox_report((1, 1, 2, 2, "word"))])
     cache = source.PageWordsCache()
-    assert cache.read(pdf, 1) == ()
-    assert [w.text for w in cache.read(pdf, 1)] == ["word"]
+    assert cache.read(pdf, 1, None) == ()
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["word"]
     assert started == [1, 1]
 
 
@@ -894,8 +894,8 @@ def test_a_read_that_exits_with_a_failure_answers_what_it_printed_and_is_not_kep
         monkeypatch, [(1, bbox_report((1, 1, 2, 2, "partial"))), bbox_report((1, 1, 2, 2, "whole"))]
     )
     cache = source.PageWordsCache()
-    assert [w.text for w in cache.read(pdf, 1)] == ["partial"]
-    assert [w.text for w in cache.read(pdf, 1)] == ["whole"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["partial"]
+    assert [w.text for w in cache.read(pdf, 1, None)] == ["whole"]
     assert started == [1, 1]
 
 
@@ -904,7 +904,7 @@ def test_a_pdf_that_cannot_be_identified_is_read_every_time(monkeypatch, tmp_pat
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "w"))] * 2)
     cache = source.PageWordsCache()
     for _ in range(2):
-        assert [w.text for w in cache.read(tmp_path / "gone.pdf", 1)] == ["w"]
+        assert [w.text for w in cache.read(tmp_path / "gone.pdf", 1, None)] == ["w"]
     assert started == [1, 1]
 
 
@@ -914,7 +914,7 @@ def test_the_cache_keeps_the_last_sixteen_pages(monkeypatch, tmp_path):
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "p%d" % n)) for n in range(1, 19)])
     cache = source.PageWordsCache()
     for page in range(1, 18):
-        cache.read(pdf, page)
-    cache.read(pdf, 17)
-    cache.read(pdf, 1)
+        cache.read(pdf, page, None)
+    cache.read(pdf, 17, None)
+    cache.read(pdf, 1, None)
     assert started == [*range(1, 18), 1]

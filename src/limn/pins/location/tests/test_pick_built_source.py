@@ -469,7 +469,7 @@ class RealBuild(Base):
         self.main.write_text(ONE_WORD_ENDS, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         build = limn_build.cur_pages(self.D)
-        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         for added in ("", "% added\n"):
             self.main.write_text(added + ONE_WORD_ENDS, encoding="utf-8")
             for word in ("in.", "quagga.", "on.", "at"):
@@ -489,7 +489,7 @@ class RealBuild(Base):
         self.main.write_text(SHORT_THEN_LONG, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         build = limn_build.cur_pages(self.D)
-        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         short, long, end = (next(w for w in printed if w.text == text) for text in ("Unheated", "second", "spring."))
         right = max(w.right for w in printed if short.top <= w.top <= end.top)
         for added in (0, 1):
@@ -510,7 +510,7 @@ class RealBuild(Base):
         self.main.write_text(APART, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         build = limn_build.cur_pages(self.D)
-        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         first, last = (next(w for w in printed if w.text == text) for text in ("Leftmost", "Rightmost"))
         lines = APART.splitlines()
         left, right = (next(k for k, line in enumerate(lines, 1) if line.startswith(w.text)) for w in (first, last))
@@ -535,7 +535,7 @@ class RealBuild(Base):
         self.main.write_text(ONE_WORD_BEFORE_END, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
         build = limn_build.cur_pages(self.D)
-        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1)
+        printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         for word, lines in (("evening.", (7, 8)), ("weekend.", (14, 15)), ("moment", (19, 23))):
             for at in [w for w in printed if w.text == word]:
                 with self.subTest(word=word, top=at.top):
