@@ -19,7 +19,7 @@ from limn.pins.context import Event, Json, PinContext, load_pin, typed_actor
 from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, ReviewPin, TrashedPin, parse_pin
 from limn.pins.pages import page_fields_kept
 from limn.pins.retention import unexpired, without_live_shadows
-from limn.pins.store import pin_index
+from limn.pins.store import log_expired, pin_index
 from limn.pins.trash.rules import (
     AlreadyLive,
     NotInTrash,
@@ -40,6 +40,17 @@ def _live_trash(ctx: PinContext, entries: Sequence[TrashedPin]) -> list[TrashedP
 def _without(entries: Sequence[TrashedPin], pid: int) -> list[TrashedPin]:
     """The Trash entries that are not a copy of pin pid, in their order."""
     return [entry for entry in entries if entry.pin.core.id != pid]
+
+
+def _rewrite_trash(
+    ctx: PinContext, entries: Sequence[TrashedPin], bad: list[int], pid: int, dropped: Sequence[TrashedPin] = ()
+) -> None:
+    """Replace the Trash, read as (entries, bad), with its entries without the copies of pin pid and those past their
+    days, then dropped; log how many went for their age (log_expired). Callers hold the lock."""
+    others = _without(entries, pid)
+    keep = _live_trash(ctx, others)
+    ctx.store.write_dropped([*keep, *dropped], bad)
+    log_expired(len(others) - len(keep), ctx.trash_days)
 
 
 def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | PinNotFound | VerdictByAgent:
@@ -73,7 +84,7 @@ def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | Pi
         if not isinstance(result, TrashedPin):
             return
         old, bad = ctx.store.read_dropped()
-        ctx.store.write_dropped(_without(_live_trash(ctx, old), pid) + [result], bad)
+        _rewrite_trash(ctx, old, bad, pid, [result])
 
     with ctx.store.lock:
         out = ctx.store.transact(fn, before_write=write_trash)[1]
@@ -99,7 +110,7 @@ def restore_pin(
             if any(entry.pin.core.id == pid for entry in old):
                 ctx.store.write_dropped(_without(old, pid), bad)
             return result
-        ctx.store.write_dropped(_live_trash(ctx, _without(old, pid)), bad)
+        _rewrite_trash(ctx, old, bad, pid)
         return result
 
 
@@ -143,7 +154,7 @@ def purge_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | N
         found = find_trashed(_live_trash(ctx, entries), pid)
         if isinstance(found, NotInTrash):
             return found
-        ctx.store.write_dropped(_live_trash(ctx, _without(entries, pid)), bad)
+        _rewrite_trash(ctx, entries, bad, pid)
         ctx.emit_events([{"type": "purged", "to": [], "pin": pid, "by": ctx.who(actor)}])
     ctx.audit("purged", ctx.who(actor), {"pin": pid})  # outside the lock: it flocks and fsyncs
     print("trash: pin #%d deleted permanently by %s" % (pid, actor.get("login")), file=sys.stderr)

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from limn.pins.store import PinStore, TrashPruned
+from limn.pins.store import PinStore, TrashPruned, log_expired
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import require_writer
 
@@ -86,14 +86,9 @@ class PinMaintenance:
             self._running.release()
 
     def _report(self, pruned: TrashPruned) -> None:
-        """One stderr line for the Trash entries a pass deleted for their age - nothing else records that they are gone
-        for good - and one for the stale copies of live pins; none when there were none."""
-        if pruned.expired:
-            print(
-                "trash: purged %d pin(s) deleted more than %d days ago" % (pruned.expired, self.days),
-                file=sys.stderr,
-                flush=True,
-            )
+        """Log what a pass took out of the Trash: the entries deleted for their age (log_expired) and, on a line of
+        their own, the stale copies of live pins; nothing when there were none."""
+        log_expired(pruned.expired, self.days)
         if pruned.shadows:
             print("trash: reconciled %d live shadow(s)" % pruned.shadows, file=sys.stderr, flush=True)
 

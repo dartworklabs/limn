@@ -101,6 +101,14 @@ class TrashPruned:
     shadows: int
 
 
+def log_expired(expired: int, days: int) -> None:
+    """One stderr line for the `expired` Trash entries a write has just deleted because they were in the Trash for more
+    than `days` days - nothing else records that they are gone for good - and none for 0. Every writer of the Trash
+    calls it: an upkeep pass, drop, restore and purge."""
+    if expired:
+        print("trash: purged %d pin(s) deleted more than %d days ago" % (expired, days), file=sys.stderr, flush=True)
+
+
 def line_text(line: bytes) -> tuple[str, bool]:
     """(the text of one stored line, whether its bytes are UTF-8). Each stretch of bytes that is not reads as U+FFFD."""
     try:

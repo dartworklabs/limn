@@ -1,5 +1,8 @@
 """Trash service and HTTP behavior over real pin storage and explicit collaborators."""
 
+import io
+from contextlib import redirect_stderr
+
 from limn.pins import retention as trash_rules
 from limn.pins.model import OpenPin, TrashedPin
 from limn.pins.trash.rules import AlreadyLive, NotInTrash
@@ -62,6 +65,30 @@ class Trash(ServiceBase):
             NotInTrash(pid),
         )
         self.assertEqual(self.store.files.dropped.read_bytes(), trash_before)
+
+    def test_drop_restore_and_purge_log_the_expired_entries_they_delete(self):
+        """An operation that rewrites the Trash deletes the entries past their days for good in the same write, and
+        says how many on stderr as an upkeep pass does; an old copy of the pin it is about is none of them."""
+        trash = PinTrash(lambda: self.ctx)
+        for name, operation, copy in (
+            ("drop", trash.drop_pin, 31),  # a stale copy of the live pin
+            ("restore", trash.restore_pin, 1),
+            ("purge", trash.purge_pin, 1),
+        ):
+            for expired in (2, 0):
+                with self.subTest(operation=name, expired=expired):
+                    pid = self.add()
+                    if name != "drop":
+                        self.store.write_pins([p for p in self.store.read_pins()[0] if p.core.id != pid])
+                    entries = [self.old_entry(pid, copy), self.old_entry(900, 1)]
+                    entries += [self.old_entry(901 + i, 31) for i in range(expired)]
+                    self.store.write_dropped([TrashedPin.from_record(r) for r in entries])
+                    with redirect_stderr(io.StringIO()) as output:
+                        operation(pid, post_authority(self.store, ALICE_ACTOR, name, pid, role="owner"))
+                    lines = [t for t in output.getvalue().splitlines() if t.startswith("trash: purged")]
+                    self.assertEqual(lines, ["trash: purged 2 pin(s) deleted more than 30 days ago"] * bool(expired))
+                    left = [e.pin.core.id for e in self.store.read_dropped()[0]]
+                    self.assertEqual(sorted(left), sorted([900] + [pid] * (name == "drop")))
 
     def test_restore_of_a_pin_that_is_live_again_is_refused(self):
         """A live pin refuses restore while its interrupted Trash shadow is removed."""
