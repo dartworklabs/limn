@@ -1652,16 +1652,24 @@ function placeChips() {
     chipInRoom(chip, anchor);
   });
 }
-let CHIP_FRAME = 0;
+let CHIP_FRAME = 0,
+  CHIP_PLACINGS = 0;
+// The next frame places the chips, for as many frames as are still asked for (CHIP_PLACINGS).
+function placeChipsNextFrame() {
+  CHIP_FRAME = requestAnimationFrame(() => {
+    CHIP_FRAME = 0;
+    placeChips();
+    chipsClearOfBar();
+    if (--CHIP_PLACINGS > 0) placeChipsNextFrame();
+  });
+}
+// Twice for a scroll: in its own frame Safari's engine still gives a floating verdict line's place from before the
+// scroll, and a chip that keeps off that line's words (chipInRoom) stayed on them after the last one.
 $('#left').addEventListener(
   'scroll',
   () => {
-    if (!CHIP_FRAME)
-      CHIP_FRAME = requestAnimationFrame(() => {
-        CHIP_FRAME = 0;
-        placeChips();
-        chipsClearOfBar();
-      });
+    CHIP_PLACINGS = 2;
+    if (!CHIP_FRAME) placeChipsNextFrame();
   },
   { passive: true },
 );
