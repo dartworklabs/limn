@@ -1319,7 +1319,7 @@ main() {
         _auto-refresh-unit) ensure_unit ;;
         _auto-ready) auto_ready "$@" ;;
         _own-listener) own_listener "$@" ;;
-        list | ls) cmd_list ;;
+        list | ls) cmd_list "$@" ;;
         status) cmd_status "$@" ;;
         url) cmd_url "$@" ;;
         snippet) cmd_snippet "$@" ;;

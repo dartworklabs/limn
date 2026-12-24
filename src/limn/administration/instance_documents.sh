@@ -617,6 +617,7 @@ doc_restart_or_hint() {
 cmd_doc_list() {
     local n=${1:-}
     need_name "$n"
+    (($# == 1)) || die "unknown argument: $2"
     load "$n" || die "no config found: $n"
     if [[ -z "$C_DOCS" ]]; then
         say "single document (MAIN=${C_MAIN:-auto-detected})"

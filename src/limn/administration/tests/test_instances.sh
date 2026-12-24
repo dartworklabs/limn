@@ -378,6 +378,15 @@ lst=$("$PV" list 2>&1)
 chk "list shows both instances and labels" "grep -qE '^paper-a +Paper A +18108 +18008' <<< \"\$lst\" && grep -qE '^paper-b +paper-b +18109 +18009' <<< \"\$lst\""
 chk "url prints the tailnet address" "[[ \$('$PV' url paper-a) == 'https://box.tail0000.ts.net:18008/' ]]"
 
+for args in "list paper-a" "ls --json" "status paper-a paper-b" "url paper-a paper-b" "snippet paper-a paper-b" \
+    "doc list paper-a paper-b" "version --json"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    out=$("$PV" $args 2>&1)
+    rc=$?
+    chk "limn $args is refused, not answered as if the last word were not there" \
+        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
+done
+
 echo "── 5. remove ──"
 # fake paper-b's tailnet port as used by someone else → remove must not take it down.
 "$PY" -c 'import json,sys
