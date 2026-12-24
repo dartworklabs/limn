@@ -122,9 +122,12 @@ class UnsentReply(BrowserBase):
         return card
 
     def send(self, page, pid, text=TEXT):
-        """Write a reply, send it, and end its undo so that the request goes at once."""
+        """Write a reply, send it, and end its undo so that the request goes at once. Where a test set what becomes of the
+        reply, wait until that has it: a page closed before would leave it to the next page's first reply."""
         card = self.write(page, pid, text)
+        left = len(self.on_reply) - 1
         self.press_send(page, card)
+        until(page, lambda: len(self.on_reply) <= max(left, 0))
         return card
 
     def said(self, pid):
@@ -154,6 +157,7 @@ class UnsentReply(BrowserBase):
         self.on_reply = [self.ignore]
         page.locator(card + ' [data-act="reply-send"]').click()
         page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        until(page, lambda: not self.on_reply)  # the request is on its way, and `ignore` has it
         [kept] = page.evaluate("Object.values(%s)" % STORE)
         self.assertLessEqual(kept["free"] - page.evaluate("Date.now()"), 10000)
         page = self.next_page(page)
