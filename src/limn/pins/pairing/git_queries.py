@@ -6,7 +6,8 @@ Every call goes through limn.platform.git.read_git - the read-only environment n
 run reads outside any read scope - with literal pathspecs, core.quotepath off (a file named with spaces or Hangul is
 listed under its own name) and paths relative to the repository's top, so a manuscript in a folder of the repository
 or a linked worktree is read right. One Budget bounds a whole computation: each call may take what is left of it, and
-none starts when nothing is left. A failure is a LagError value, never an exception: a folder git does not take as a
+none starts when nothing is left. Line numbers are git's here: LF alone ends a line, so output is split on it and a CR
+stays where git wrote it (read_git). A failure is a LagError value, never an exception: a folder git does not take as a
 repository (or no git at all) is no_git, a git that fails is git_failed, the budget spent is timeout. Never writes.
 """
 
@@ -235,8 +236,13 @@ def order(repo: Repository, budget: Budget) -> Mapping[CommitId, Rank] | LagErro
 
 
 def _code(line: str) -> str:
-    """A line as TeX reads it for whether it changed: without its comment (from a % no backslash escapes) and without
-    the white space around."""
+    """git's line for whether it changed: the text (_text) of each line str.splitlines() ends in it, as the blocks are
+    numbered - a comment ends at a lone CR, for TeX too - joined with a space, those with none left out."""
+    return " ".join(text for text in map(_text, line.splitlines()) if text)
+
+
+def _text(line: str) -> str:
+    """A line as TeX reads it: without its comment (from a % no backslash escapes) and the white space around."""
     slashes = 0
     for i, char in enumerate(line):
         if char == "%" and slashes % 2 == 0:

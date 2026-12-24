@@ -677,7 +677,8 @@ class PairService:
                 outcome: tuple[LagRow, ...] | LagError = error
             case Repository():
                 source, translation = now.source.lines, now.translation.lines
-                outcome = rows_in(repo, now.alignment, source, translation, self._history, budget)
+                git_lines = {**now.source.git_lines, **now.translation.git_lines}
+                outcome = rows_in(repo, now.alignment, source, translation, self._history, budget, git_lines)
         with self._guard:
             self._lags[key] = _LagKept(entry, top, head, refs, outcome)
             self._lag_wanted.discard(key)
