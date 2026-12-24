@@ -112,7 +112,7 @@ SOURCE_DIR="${LIMN_SOURCE_DIR:-$CONFIG_DIR}"
 USER_UNIT_DIR="${LIMN_USER_UNIT_DIR:-$_XDG_CONFIG/systemd/user}"
 # Port ledger (optional). A file listing ports advertised by other serving units on this machine;
 # read and avoided if present. If LIMN_LEDGER_GEN points to a generator (a script that takes
-# <unit dir> <config dir...> and prints "<port> <unit>" lines), the ledger is regenerated after
+# <unit dir> <config dir> and prints "<port> <unit>" lines), the ledger is regenerated after
 # add/remove. If not set, the ledger is never written (so we don't half-overwrite someone else's file).
 LEDGER="${LIMN_LEDGER:-$_XDG_CONFIG/served/reserved-ports.txt}"
 LEDGER_GEN="${LIMN_LEDGER_GEN:-}"
@@ -441,13 +441,17 @@ own_port_lines() { # ports from instance configs → "<port> limn@<name>"
     return 0
 }
 # generate_ledger — the lines LEDGER_GEN prints for the unit files and for every config that instances reads: also those of
-# the source dir, which hold a reservation before they are linked. A linked config is seen twice and its lines given once.
-# Fails when the generator does.
+# the source dir, which hold a reservation before they are linked. The generator is asked once per folder, because a script may
+# insist on its two arguments. A linked config is seen twice and its lines given once. Fails when the generator does.
 generate_ledger() {
-    local units=$LEDGER_UNITS_DIR configs=("$CONFIG_DIR") tmp="" rc=0
-    [[ "$SOURCE_DIR" == "$CONFIG_DIR" || ! -d "$SOURCE_DIR" ]] || configs+=("$SOURCE_DIR")
+    local units=$LEDGER_UNITS_DIR tmp="" rc=0
     if [[ ! -d "$units" ]]; then tmp=$(mktemp -d) && units=$tmp; fi
-    "$LEDGER_GEN" "$units" "${configs[@]}" | awk '!/^[0-9]/ || !seen[$0]++' || rc=$?
+    {
+        "$LEDGER_GEN" "$units" "$CONFIG_DIR" && {
+            [[ "$SOURCE_DIR" == "$CONFIG_DIR" || ! -d "$SOURCE_DIR" ]] \
+                || "$LEDGER_GEN" "$units" "$SOURCE_DIR" | sed -n '/^[0-9]/p' # its comments are in the ledger already
+        }
+    } | awk '!/^[0-9]/ || !seen[$0]++' || rc=$?
     [[ -z "$tmp" ]] || rmdir "$tmp"
     return "$rc"
 }

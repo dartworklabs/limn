@@ -849,6 +849,16 @@ chk "...from the configs of the source dir too, each port once" \
 rm "$T/src/paper-h.env"
 LIMN_LEDGER_GEN="$T/gen.sh" "$PV" remove paper-g > "$T/rm.out" 2>&1 || cat "$T/rm.out"
 chk "remove regenerates it without the instance" "! grep -q 'limn@paper-g' '$LIMN_LEDGER'"
+# A generator that takes <unit dir> <config dir> and nothing else.
+{ printf '#!/usr/bin/env bash\n[[ $# -eq 2 ]] || exit 2\n'; sed 1d "$T/gen.sh"; } > "$T/gen2.sh"
+chmod +x "$T/gen2.sh"
+printf 'PORT=19121\n' > "$T/src/paper-h.env"
+out=$(LIMN_LEDGER_GEN="$T/gen2.sh" "$PV" add paper-g --manuscript "$ms" --port 19120 --ts-port 19020 --no-start 2>&1)
+chk "a generator of exactly two arguments works too, and sees both config folders" \
+    "grep -qx '19120 limn@paper-g' '$LIMN_LEDGER' && grep -qx '19121 limn@paper-h' '$LIMN_LEDGER' && ! grep -q 'could not regenerate' <<< \"\$out\""
+rm "$T/src/paper-h.env"
+"$PV" remove paper-g > /dev/null 2>&1
+cp "$T/ledger.orig" "$LIMN_LEDGER"
 
 echo "── 8. multiple documents (DOCS=): add --doc validation ──"
 mkdir -p "$ms/submission/review_response" "$ms/submission/submission_ready" "$ms/wide/deep"
