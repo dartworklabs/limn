@@ -6703,6 +6703,31 @@ class ReasonDrafts(VerdictBase):
         self.assertEqual(len(page.evaluate(DRAFTS)["fig:%d" % pid]), 2100)
         self.assertEqual(self.pins()[pid]["note"], "밥의 메모")
 
+    def test_a_verdict_restored_from_the_trash_is_no_longer_one_taken_back(self):
+        """A verdict taken back with [판정 취소] and brought back with the Trash's [되살리기] is a verdict like any other
+        again: a refused reason is said on the status line, and what was typed when Bob deletes it becomes the page's
+        draft. The take-back was remembered for good, so both went without a word."""
+        page = self.on("fig")
+        pid = self.press_page(page, 1, "채택")
+        page.click('#doc .pv[data-page="1"] button.pv-cancel')
+        until(page, "OPEN_ALL.length===0")
+        settle(page)
+        page.click("#trash-link")
+        page.click('#trash .arc-row[data-id="%d"] [data-act="restore"]' % pid)
+        until(page, "OPEN_ALL.length===1")
+        page.click('[data-act="trash-close"]')
+        settle(page)
+        page.click('#doc .pv[data-page="1"] [data-act="pv-reason-open"]')
+        page.keyboard.type("12월 값이 튐")
+        self.refuse_edit = 1
+        page.click('#doc .pv[data-page="1"] [data-act="pv-reason-save"]')
+        settle(page)
+        self.assertEqual(self.refuse_edit, 0)
+        self.assertTrue(page.evaluate("LINE.some(n=>n.title.startsWith('이유 저장 실패'))"))
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {}, BOB)[0], 200)
+        self.reload(page)
+        self.assertEqual(page.evaluate(DRAFTS), {"fig:p1": "12월 값이 튐"})
+
 
 # Each word's aria-pressed on page n's line, in file order.
 PRESSED = "n=>[...document.querySelectorAll('#doc .pv[data-page=\"'+n+'\"] button.vd-b')].map(b=>b.getAttribute('aria-pressed'))"

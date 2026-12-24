@@ -39,7 +39,7 @@ function verdictUndo(id: number): () => Promise<boolean> {
         tried: session.tried,
         from: session.via,
       });
-    WITHDRAWN_PINS.add(id);
+    WITHDRAWN_PINS.set(id, false);
     const ok = await dropPin(id, true, undo);
     if (!ok) WITHDRAWN_PINS.delete(id);
     if (ok && REASON_SESSION && REASON_SESSION.id === id) {
@@ -62,7 +62,6 @@ function verdictUndo(id: number): () => Promise<boolean> {
           tip: TIP_TEXT.undo,
           wait: true,
           fn: async () => {
-            WITHDRAWN_PINS.delete(id);
             const back = await restorePin(id);
             if (back) afterVerdictRestore(id);
             return back;
@@ -90,6 +89,7 @@ let CANCEL_ANSWER_WAIT = NOTICE_ACT_WAIT;
 // opens over that line - its kept draft, which no line would mark on a verdict that is not current, becomes the page's
 // draft, said with [보기] (placeFailedCancelDraft).
 function afterVerdictRestore(id: number) {
+  WITHDRAWN_PINS.delete(id); // also when no list was read without it (forgetRestoredPins)
   const pin = findAnyPin(id),
     target = pin ? pageTargetOf(pin, META ? META.kind : undefined) : null,
     cur = target ? (pageVerdictPins().get(target.page) || [])[0] : null;
@@ -180,7 +180,7 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     if (hasUnsavedReason(kept))
       putDraft(kept.doc, id, kept.text, kept.base, kept.rev, { mode: kept.mode, tried: kept.tried, from: kept.via });
   }
-  WITHDRAWN_PINS.add(id);
+  WITHDRAWN_PINS.set(id, false);
   // The take-back is said on the status line with its [되돌리기], which the line itself also offers for as long
   // (LINE_UNDO_OFFERS): the status line is far away by Tab.
   const say = () => {
@@ -198,7 +198,6 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
         tip: TIP_TEXT.undo,
         wait: true,
         fn: async () => {
-          WITHDRAWN_PINS.delete(id);
           const ok = await restorePin(id);
           if (ok) afterVerdictRestore(id);
           return ok;

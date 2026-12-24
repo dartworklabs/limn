@@ -75,8 +75,9 @@ let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter �
 
 // The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
 // may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
-// withdrawal or a restore takes the pin out again.
-const WITHDRAWN_PINS: Set<number> = new Set();
+// withdrawal or a restore, whoever's and from wherever, takes the pin out again. The value: the lists were seen without
+// the pin (forgetRestoredPins).
+const WITHDRAWN_PINS: Map<number, boolean> = new Map();
 
 function isReasonOpenOn(page: number) {
   const session = REASON_SESSION;
@@ -86,6 +87,15 @@ function isReasonOpenOn(page: number) {
 // The pin a reason session is for, from the lists, or undefined.
 function findReasonPin(id: number) {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
+}
+
+// Before the lines are drawn: a withdrawn pin that left the lists and is in them again was restored - by the notice's
+// [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is on its way out.
+function forgetRestoredPins() {
+  for (const [id, left] of WITHDRAWN_PINS) {
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+    else if (left) WITHDRAWN_PINS.delete(id);
+  }
 }
 
 // Whether the session's text is something not yet written: not empty, not the reason it opened on, not what it wrote.
@@ -140,6 +150,7 @@ export {
   REASON_SESSION,
   WITHDRAWN_PINS,
   findReasonPin,
+  forgetRestoredPins,
   hasUnsavedReason,
   disarmReasonEscape,
   keepDraft,

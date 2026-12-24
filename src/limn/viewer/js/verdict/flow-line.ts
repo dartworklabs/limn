@@ -13,7 +13,7 @@ import { leaveReason, syncReasonSession, leaveReasonOffPage, refocusAfterLines }
 import { ARMED_VERDICT, armStillHolds, disarmVerdict, refocusVerdictButton } from './flow-words.ts';
 import { syncTypingFold } from './input-typing-fold.ts';
 import { READING_LINE_PAGE, setReadingLinePages, KEYED_PAGE, PAGE_SAVE_KEYS } from './state-lines.ts';
-import { isReasonOpenOn, REASON_SESSION, setReasonSeen, setKeyGuard } from './state-reason.ts';
+import { forgetRestoredPins, isReasonOpenOn, REASON_SESSION, setReasonSeen, setKeyGuard } from './state-reason.ts';
 import { FAR_OBSERVER, FAR_HEIGHT, watchFarLines } from './view-far-lines.ts';
 import { isHeldLow, reachesNextPage, leanFloatingLine, placePopover, placePopoverRoom } from './view-floating-line.ts';
 import { pageLineHtml, morphChildren } from './view-line-content.ts';
@@ -157,6 +157,7 @@ function drawPageVerdicts() {
   // beside the pages or under them (verdict/view-panel.ts): the reading page holds until the spot is back
   const turn = startBesideTurn();
   try {
+    forgetRestoredPins();
     syncReasonSession();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {

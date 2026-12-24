@@ -38563,8 +38563,9 @@ let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter �
 
 // The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
 // may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
-// withdrawal or a restore takes the pin out again.
-const WITHDRAWN_PINS = new Set();
+// withdrawal or a restore, whoever's and from wherever, takes the pin out again. The value: the lists were seen without
+// the pin (forgetRestoredPins).
+const WITHDRAWN_PINS = new Map();
 
 function isReasonOpenOn(page) {
   const session = REASON_SESSION;
@@ -38574,6 +38575,15 @@ function isReasonOpenOn(page) {
 // The pin a reason session is for, from the lists, or undefined.
 function findReasonPin(id) {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
+}
+
+// Before the lines are drawn: a withdrawn pin that left the lists and is in them again was restored - by the notice's
+// [되돌리기], from the Trash, by someone else - and is withdrawn no more. One still in them is on its way out.
+function forgetRestoredPins() {
+  for (const [id, left] of WITHDRAWN_PINS) {
+    if (!findReasonPin(id)) WITHDRAWN_PINS.set(id, true);
+    else if (left) WITHDRAWN_PINS.delete(id);
+  }
 }
 
 // Whether the session's text is something not yet written: not empty, not the reason it opened on, not what it wrote.
@@ -47187,6 +47197,7 @@ function drawPageVerdicts() {
   // beside the pages or under them (verdict/view-panel.ts): the reading page holds until the spot is back
   const turn = startBesideTurn();
   try {
+    forgetRestoredPins();
     syncReasonSession();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
@@ -47755,7 +47766,7 @@ function verdictUndo(id) {
         tried: session.tried,
         from: session.via,
       });
-    WITHDRAWN_PINS.add(id);
+    WITHDRAWN_PINS.set(id, false);
     const ok = await dropPin(id, true, undo);
     if (!ok) WITHDRAWN_PINS.delete(id);
     if (ok && REASON_SESSION && REASON_SESSION.id === id) {
@@ -47778,7 +47789,6 @@ function verdictUndo(id) {
           tip: TIP_TEXT.undo,
           wait: true,
           fn: async () => {
-            WITHDRAWN_PINS.delete(id);
             const back = await restorePin(id);
             if (back) afterVerdictRestore(id);
             return back;
@@ -47806,6 +47816,7 @@ let CANCEL_ANSWER_WAIT = NOTICE_ACT_WAIT;
 // opens over that line - its kept draft, which no line would mark on a verdict that is not current, becomes the page's
 // draft, said with [보기] (placeFailedCancelDraft).
 function afterVerdictRestore(id) {
+  WITHDRAWN_PINS.delete(id); // also when no list was read without it (forgetRestoredPins)
   const pin = findAnyPin(id),
     target = pin ? pageTargetOf(pin, META ? META.kind : undefined) : null,
     cur = target ? (pageVerdictPins().get(target.page) || [])[0] : null;
@@ -47896,7 +47907,7 @@ async function cancelVerdictPin(id, page, had, byKey) {
     if (hasUnsavedReason(kept))
       putDraft(kept.doc, id, kept.text, kept.base, kept.rev, { mode: kept.mode, tried: kept.tried, from: kept.via });
   }
-  WITHDRAWN_PINS.add(id);
+  WITHDRAWN_PINS.set(id, false);
   // The take-back is said on the status line with its [되돌리기], which the line itself also offers for as long
   // (LINE_UNDO_OFFERS): the status line is far away by Tab.
   const say = () => {
@@ -47914,7 +47925,6 @@ async function cancelVerdictPin(id, page, had, byKey) {
         tip: TIP_TEXT.undo,
         wait: true,
         fn: async () => {
-          WITHDRAWN_PINS.delete(id);
           const ok = await restorePin(id);
           if (ok) afterVerdictRestore(id);
           return ok;
