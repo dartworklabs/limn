@@ -1,5 +1,6 @@
 """Comparison snapshot, sandbox, and PDF execution for one revision spec."""
 
+import filecmp
 import os
 import re
 import shutil
@@ -32,6 +33,10 @@ NAME_EDGES = rb"\s{}\[\]()<>,;:=%\"'`|\\/"
 NAME_WORD = re.compile(rb"[^" + NAME_EDGES + rb"]+")
 NAME_EDGE = re.compile(rb"[" + NAME_EDGES + rb"]")
 COMPARISON_NOTE = "수식 내부와 같은 파일명의 그림 내용 변경은 강조되지 않을 수 있습니다. 그림·서지·스타일 변경은 소스 변경사항도 확인하세요."
+NO_MARKS_NOTE = "본문에 강조할 문장 차이가 없습니다. 서지·스타일 또는 주석만 바뀌었을 수 있습니다."
+UNMARKED_FILES_NOTE = "이 파일의 변경은 강조되지 않았습니다. 소스 변경사항을 확인하세요: %s"
+UNMARKED_FILES_SHOWN = 10  # names in the note; a longer list ends in an ellipsis
+NOTED_FILES = REVISION_NAMED_FILES | {".bbl", ".bib", ".bst", ".cls", ".sty"}  # COMPARISON_NOTE speaks of these
 # Issue #162: the run with the document's text commands did not build, so the comparison shown is plain latexdiff's.
 TEXT_COMMANDS_FALLBACK_NOTE = (
     "원고가 정의한 명령 안까지 강조한 비교가 만들어지지 않아, 그 명령 안의 변경은 강조하지 않고 비교했습니다."
@@ -358,7 +363,8 @@ def revision_compile(
     commands text_commands_of finds in the new side's main file (revision_text_commands; the parameter is the seam
     tests use to force a list), then latexmk with timeout seconds (_diff_and_build). When a run with a list ends in
     diff_failed or compile_failed, it is built once more with plain latexdiff, and a success says so in its warnings
-    (TEXT_COMMANDS_FALLBACK_NOTE) and build log (TEXT_COMMANDS_FALLBACK_LOG). Returns ComparisonBuilt with the warnings
+    (TEXT_COMMANDS_FALLBACK_NOTE) and build log (TEXT_COMMANDS_FALLBACK_LOG). Changed files whose text latexdiff did not
+    compare are named in a warning (unmarked_changes). Returns ComparisonBuilt with the warnings
     to show, or the first step that failed (a StepFailed as before 0.3 - after a fallback, the plain run's - or a
     ScopeRefusal from the scope step); the worker records either."""
     with tempfile.TemporaryDirectory(prefix="work-", dir=jobdir) as tmp:
@@ -374,6 +380,7 @@ def revision_compile(
                 failed = revision_snapshot(spec, spec.head, work / "new", old)
         if failed is not None:
             return failed
+        written = snapshot_names(work / "new")
         text_commands = revision_text_commands(work, spec.main, text_commands_of)
         built = _diff_and_build(spec, work, jobdir, timeout, text_commands, "")
         if text_commands and isinstance(built, StepFailed) and built.kind in ("diff_failed", "compile_failed"):
@@ -386,7 +393,35 @@ def revision_compile(
             built = _diff_and_build(spec, work, jobdir, timeout, [], TEXT_COMMANDS_FALLBACK_LOG)
             if not isinstance(built, StepFailed):
                 built.insert(0, TEXT_COMMANDS_FALLBACK_NOTE)
+        if not isinstance(built, StepFailed) and (unmarked := unmarked_changes(work, spec.main.parent, written)):
+            more = ", …" if len(unmarked) > UNMARKED_FILES_SHOWN else ""
+            shown = ", ".join(unmarked[:UNMARKED_FILES_SHOWN]).encode("utf-8", "replace").decode("utf-8") + more
+            built = [UNMARKED_FILES_NOTE % shown, *(note for note in built if note != NO_MARKS_NOTE)]
     return built if isinstance(built, StepFailed) else ComparisonBuilt([COMPARISON_NOTE] + built)
+
+
+def snapshot_names(side: Path) -> set[str]:
+    """The files of a written snapshot, relative to it."""
+    return {path.relative_to(side).as_posix() for path in side.rglob("*") if path.is_file()}
+
+
+def unmarked_changes(work: Path, folder: Path, written: set[str]) -> list[str]:
+    """The files among written (snapshot_names of work/new) that TeX itself read in the finished build in folder and that
+    are not the same on the old side: latexdiff did not put their text into what it compared, so the PDF has the new
+    text without a mark. TeX's own record of its files (latexmk's -recorder) names them; without one, none. Pictures,
+    styles and bibliographies (NOTED_FILES) are left out."""
+    record = work / "new" / folder / "pin_revision.fls"
+    if not record.is_file() or record.stat().st_size > 8 * 1024 * 1024:
+        return []
+    lines = record.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    read = {line.removeprefix("INPUT ") for line in lines if line.startswith("INPUT ")}
+    names = {os.path.relpath(os.path.join("/work/new", folder, name), "/work/new") for name in read} & written
+    return sorted(
+        name
+        for name in names
+        if Path(name).suffix.lower() not in NOTED_FILES
+        and not ((work / "old" / name).is_file() and filecmp.cmp(work / "old" / name, work / "new" / name, False))
+    )
 
 
 def text_lost(log: str) -> bool:
@@ -444,7 +479,7 @@ def _diff_and_build(
         return StepFailed("diff_failed")
     notes = []
     if not re.search(rb"\\DIF(?:add|del)(?:begin|\{)", diff.split(b"\\begin{document}", 1)[1]):
-        notes.append("본문에 강조할 문장 차이가 없습니다. 서지·스타일 또는 주석만 바뀌었을 수 있습니다.")
+        notes.append(NO_MARKS_NOTE)
     out = work / "new" / spec.main.parent
     # Tracked artifacts (and a previous run's) must never satisfy the fresh-PDF check or influence latexmk.
     for stale in out.glob("pin_revision.*"):

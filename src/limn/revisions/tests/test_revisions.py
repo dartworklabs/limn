@@ -1034,6 +1034,45 @@ class ManuscriptRevisions(Base):
                 head = self.commit_main(doc % (read, "New"), "reword")
                 self.assertEqual(self.build_comparison(head)[0], revisions.StepFailed("diff_failed"))
 
+    def included_change(self, include: str, name: str):
+        """Build the comparison of a commit that rewords only the file name, which main.tex reads with include. Returns
+        the outcome and the PDF's text ("" without a PDF)."""
+        doc = "\\documentclass{article}\n\\newcommand\\parts{parts}\n\\begin{document}\nIntro.\n%s\n\\end{document}\n"
+        self.commit_files({"main.tex": (doc % include).encode(), name: b"The oldword here.\n"})
+        head = self.commit_files({name: b"The newword here.\n"})
+        built, job = self.build_comparison(head)
+        pdf = job / "revision.pdf"
+        text = subprocess.check_output(["pdftotext", str(pdf), "-"], text=True) if pdf.exists() else ""
+        return built, text
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_changed_file_only_tex_finds_is_named_as_unmarked(self):
+        """latexdiff does not put these files' text into what it compares, but TeX reads them: their new text is in the
+        PDF without a mark. The warnings say so for the file by name, and no longer that nothing is there to mark."""
+        for include, name in (
+            ("\\input{\\parts/one}", "parts/one.tex"),
+            ("\\InputIfFileExists{two}{}{}", "two.tex"),
+        ):
+            with self.subTest(include=include):
+                built, text = self.included_change(include, name)
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                self.assertIn("newword", text)
+                self.assertNotIn("oldword", text)
+                self.assertEqual(built.warnings[1:], [revision_execution.UNMARKED_FILES_NOTE % name])
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_file_tex_wrote_or_nobody_changed_is_no_unmarked_change(self):
+        """TeX also reads files the commit does not hold, which it wrote itself in this build, and files both sides hold
+        alike. Neither is a change of the manuscript, so the comparison has no warning but its standing note."""
+        doc = (
+            "\\documentclass{article}\n\\newwrite\\w\n\\begin{document}\n\\immediate\\openout\\w=made.tex\n"
+            "\\immediate\\write\\w{Made.}\\immediate\\closeout\\w\n\\InputIfFileExists{made}{}{}\n"
+            "\\InputIfFileExists{same}{}{}\nThe %s here.\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": (doc % "oldword").encode(), "same.tex": b"Same.\n"})
+        built, _ = self.build_comparison(self.commit_files({"main.tex": (doc % "newword").encode()}))
+        self.assertEqual(built, revisions.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_text_command_that_breaks_the_build_falls_back_to_plain_latexdiff(self):
         """A comparison that built before issue #162's fix never stops building because of the text-command list. The
