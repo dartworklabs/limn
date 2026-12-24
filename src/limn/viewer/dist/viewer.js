@@ -52599,10 +52599,12 @@ function noteStamp(doc) {
     source = drawnFromSource(doc);
   return entry ? sideStamp(doc, source, source ? entry.src_mtime : entry.pages_build) : null;
 }
-/** Retire the previous visit's search, then draw the document at its latest reading spot if the
- * visit is still current. A failure leaves an explanation in place of the pages. */
-async function drawSideDoc(doc, visit, at) {
+/** Retire the previous visit's search, then draw the document if the visit is still current: at the pane's spot as the
+ * drawing goes in, or - with a notice in its place - at the one kept for the document (sideSpot). A failure leaves an
+ * explanation in place of the pages. */
+async function drawSideDoc(doc, visit) {
   const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
+    at = () => currentSideSpot() || sideSpot(doc),
     body = $('#split-body'),
     asked = noteStamp(doc);
   SIDE_READING = asked;
@@ -52649,9 +52651,11 @@ async function drawSideDoc(doc, visit, at) {
     if (SPLIT.visit === visit) SIDE_READING = null;
   }
 }
-/** Show doc at spot, preserving the departing document's place and stopping its pending parse. */
-function openSideDoc(doc, spot) {
+/** Show doc at spot, or without one where the pane last had it, preserving the departing document's place and stopping
+ * its pending parse. The spot is kept at once, so a first read that fails or gives way to a newer build does not lose it. */
+function openSideDoc(doc, spot = null) {
   keepCurrentSideSpot();
+  if (spot) keepSideSpot(doc, spot);
   stopSideParse();
   setSplitDoc(doc);
   drawTabHints();
@@ -52665,7 +52669,7 @@ function openSideDoc(doc, spot) {
   $('#split-page').textContent = '';
   setSideHash(doc);
   SIDE_DRAWN = null;
-  return drawSideDoc(doc, SPLIT.visit, () => spot);
+  return drawSideDoc(doc, SPLIT.visit);
 }
 // The document the pane showed last on this device, kept in pinPrefs.splitDoc.
 function rememberedSideDoc() {
@@ -52695,7 +52699,7 @@ function openSplit(doc) {
   relayout();
   restoreAnchor(anchor);
   savePrefs({ splitDoc: side });
-  void openSideDoc(side, sideSpot(side));
+  void openSideDoc(side);
 }
 /** Keep both reading spots, stop side search and parsing, and return focus inside the pane to the split control. */
 function closeSplit() {
@@ -52731,7 +52735,7 @@ function toggleSplit() {
 function chooseSideDoc(doc) {
   if (!SPLIT.open || !docInfo(doc) || doc === SPLIT.doc) return;
   savePrefs({ splitDoc: doc });
-  void openSideDoc(doc, sideSpot(doc));
+  void openSideDoc(doc);
 }
 // A side spot as the main pane keeps a view (KeptView): a page spot without a scale, so the main pane fits the page
 // to its own width; a line spot in the layout on screen.
@@ -52834,8 +52838,7 @@ function followMainPane() {
   if (SPLIT.open && SPLIT.doc && drawSplitPair()) fitSplitHead();
 }
 // The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
-// the side document is read again - drawn at the pane's spot as the drawing goes in, or, where a notice stands in its
-// place, at the spot kept before it (sideSpot) - once its build or source is not the one the pane shows (a read that
+// the side document is read again (drawSideDoc) once its build or source is not the one the pane shows (a read that
 // failed shows none), unless it is being read already.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
@@ -52843,7 +52846,7 @@ function refreshSide() {
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
-  void drawSideDoc(doc, nextSplitVisit(), () => currentSideSpot() || sideSpot(doc));
+  void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.

@@ -918,6 +918,21 @@ class Swap(SplitBase):
         settle(page)
         self.assertEqual(self.state(page)["doc"], "nt")
 
+    def test_the_traded_spot_outlives_a_failed_first_read(self):
+        """The side pane's first read of the document the main pane left fails; read again, it stands at the spot the
+        main pane had."""
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        self.open_split(page, "nt")
+        held = self.hold(page, "/api/meta", "ms", answer=lambda route: route.abort())
+        page.click("#split-swap")
+        page.wait_for_function("document.querySelector('#split-body').textContent.includes('읽지 못했습니다')")
+        held["on"] = False
+        page.evaluate("pollLightOnce()")
+        self.wait_drawn(page)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+
     def test_the_changes_view_hides_the_split_and_returns_both_documents(self):
         """Changes use the full document area. Returning restores both panes and the manuscript's reading spot."""
         page = self.view()
