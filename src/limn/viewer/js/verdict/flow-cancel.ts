@@ -8,7 +8,7 @@ import { claimActive } from '../pins/view-card-parts.ts';
 import { api } from '../platform/api.ts';
 import { findMaybe, $, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, TIP_TEXT, translate } from '../platform/i18n.ts';
-import { lineNote, NOTICE_ACT_WAIT, NOTICES, noticeAct, NOTICE_MS, NOTICE_HOLD_MAX } from '../platform/notices.ts';
+import { lineNote, NOTICE_ACT_WAIT, NOTICES, noticeAct } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE, NOTICE_HOST } from '../platform/tables.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import { drawPageVerdicts } from './flow-line.ts';
@@ -127,6 +127,17 @@ function undoFromLine(control: HTMLElement) {
   focusLine(page);
 }
 
+// The status line's [되돌리기] of a take-back has gone: page `page`'s line lets its own go with it, and [이유 추가] comes
+// back in its place (components.css). A focus that was on it goes to the line's way to the reason, or to the PDF area
+// where there is none - never to a verdict's word, on which a late Enter would save a verdict instead of undoing.
+function endLineUndo(page: number) {
+  const focused = document.activeElement,
+    had = !!focused && !!focused.closest('.pv[data-page="' + page + '"] [data-act="pv-undo"]');
+  drawPageVerdicts();
+  const now = document.activeElement;
+  if (had && now && now.closest('[data-act="pv-save"]')) searchToPage();
+}
+
 // [판정 취소] on page `page`'s line - or its pressed word pressed again (pressPageVerdict): verdict pin id goes to the
 // Trash as the card's [지우기] sends it (dropPin) - a withdrawn request - and the line shows at once what is current
 // now: the newest earlier verdict about the same target (D4) or '판정 없음'. The status line says so result first
@@ -193,7 +204,7 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
           return ok;
         },
       },
-      { life: NOTICE_LIFE.TIMER, undo: true, literal: true },
+      { life: NOTICE_LIFE.TIMER, undo: true, literal: true, onEnd: () => endLineUndo(page) },
     );
     // [이유 추가] steps out while the line offers the undo (components.css): a focus on it goes to the [되돌리기]
     // beside it.
@@ -202,7 +213,6 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     if (notice) {
       LINE_UNDO_OFFERS.set(pageLineSlot(page), { id, n: notice.n });
       drawPageVerdicts();
-      setTimeout(() => drawPageVerdicts(), NOTICE_MS + NOTICE_HOLD_MAX + 50);
       const active = document.activeElement,
         undoButton = findMaybe(document, '#doc .pv[data-page="' + page + '"] [data-act="pv-undo"]', HTMLElement);
       if (onAdd && undoButton && (active === focused || active === document.body || !active))

@@ -9045,6 +9045,42 @@ class RcRound4(VerdictBase):
         self.assertEqual(page.evaluate(FOCUS_AT), [1, "pv-reason-open"])
         self.assertFalse(page.evaluate("!!document.querySelector('#doc .pv[data-page=\"1\"] .pv-undo')"))
 
+    def test_the_lines_undo_of_a_take_back_goes_when_the_status_lines_does(self):
+        """채택, then 보류 taken back with [판정 취소]: 채택 is current again and the line offers [되돌리기] beside it. Once the
+        status line's [되돌리기] has gone, the line's has too and [이유 추가] is back in its place. The line kept a button
+        that did nothing for half a minute more, and no reason could be added by mouse meanwhile."""
+        page = self.on("fig")
+        self.press_page(page, 1, "채택")
+        two = self.press_page(page, 1, "보류")
+        page.click('#doc .pv[data-page="1"] button.pv-cancel')
+        until(page, "OPEN_ALL.length===1")
+        settle(page)
+        line = page.locator('#doc .pv[data-page="1"]')
+        self.assertTrue(line.locator(".pv-undo").is_visible())
+        page.mouse.move(5, 5)
+        until(page, "!LINE.some(n=>n.title.startsWith('판정 #%d 보류 취소'))" % two)
+        settle(page)
+        self.assertEqual(line.locator(".pv-undo").count(), 0)
+        self.assertTrue(line.locator(".pv-add").is_visible())
+
+    def test_a_late_enter_on_the_lines_undo_saves_no_verdict(self):
+        """1 saves 채택, 1 takes it back: the focus is on the line's [되돌리기]. The offer ends and the line has no verdict
+        left: the focus goes to the pages, not to the line's first word, so an Enter that comes too late saves nothing."""
+        page = self.on("fig")
+        page.keyboard.press("1")
+        until(page, "OPEN_ALL.length===1")
+        settle(page)
+        page.keyboard.press("1")
+        until(page, "OPEN_ALL.length===0")
+        settle(page)
+        self.assertEqual(page.evaluate(FOCUS_AT), [1, "pv-undo"])
+        until(page, "!document.querySelector('#doc .pv[data-page=\"1\"] .pv-undo')")
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.id"), "left")
+        page.keyboard.press("Enter")
+        settle(page)
+        self.assertEqual(page.evaluate("[OPEN_ALL.length,SAVING_LINES.size]"), [0, 0])
+
     def test_a_digit_on_an_open_card_editors_button_is_the_editors(self):
         """1 saves 채택; its card's editor open with the focus on its [저장]: 2 saves nothing and leaves the focus there (it
         took the focus to the pages and saved 보류, and the Enter after it opened nothing - the editor holds Enter)."""
