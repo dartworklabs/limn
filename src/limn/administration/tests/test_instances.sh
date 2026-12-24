@@ -866,6 +866,15 @@ for loc in C POSIX en_US.UTF-8; do
     chk "run under LC_ALL=$loc takes a document name and a label of 40 Hangul syllables" \
         "[[ $rc -eq 0 ]] && grep -qx 'ms=$k20$k20:main.tex' <<< \"\$argv\" && grep -qx '$k20$k20' <<< \"\$argv\""
 done
+# An ideographic space and a no-break space: white space to the server (str.split), but to bash only in some locales, if at all.
+for loc in C en_US.UTF-8; do
+    for blank in $'\xe3\x80\x80' $'\xc2\xa0'; do
+        out=$(LC_ALL=$loc "$PV" doc add loc-t --doc "b=$blank$blank:main.tex" 2>&1)
+        rc=$?
+        chk "doc add under LC_ALL=$loc refuses a name of only $(printf %q "$blank")" \
+            "[[ $rc -eq 1 && \"\$out\" == 'limn: --doc b: display name is empty' ]]"
+    done
+done
 chk "add under LC_ALL=C takes a label of 40 syllables" \
     "LC_ALL=C '$PV' add loc-u --manuscript '$ms' --label '$k20$k20' --main main.tex --no-serve --no-start >/dev/null 2>&1"
 chk "...and refuses one of 41, as it does a document name" \

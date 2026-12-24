@@ -26,6 +26,13 @@ doc_split() {
     DOC_PATH=${rest#*:}
 }
 
+# blank_name <name> — is there nothing left of the name once the server has taken out the white space (str.split)? Which characters
+# of Unicode that is, bash knows only in part, and in some locales not at all.
+blank_name() {
+    ! matches_ascii "$1" '[!-~]' || return 1
+    "$PYTHON" -S -X utf8 -c 'import sys; sys.exit(bool(sys.argv[1].split()))' "$1"
+}
+
 # doc_parse_kv <spec> — doc_split for a document that is to be served: dies when the form, the key or the name breaks a rule.
 doc_parse_kv() {
     local spec=$1
@@ -35,7 +42,7 @@ doc_parse_kv() {
     doc_split "$spec"
     valid_doc_key "$DOC_KEY" || die "--doc key must match [a-z0-9-]{1,24}: $DOC_KEY"
     [[ "${spec#*=}" == *:* ]] || die "--doc $DOC_KEY: no ':' between the display name and the path: $spec"
-    [[ "$DOC_NAME" == *[![:space:]]* ]] || die "--doc $DOC_KEY: display name is empty"
+    ! blank_name "$DOC_NAME" || die "--doc $DOC_KEY: display name is empty"
     (($(char_count "$DOC_NAME") <= DOC_NAME_MAX)) || die "--doc $DOC_KEY: display name must be ${DOC_NAME_MAX} characters or fewer: $DOC_NAME"
     [[ -n "$DOC_PATH" ]] || die "--doc $DOC_KEY: path is empty"
 }
