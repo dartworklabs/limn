@@ -1,6 +1,6 @@
 ---
 name: limn
-description: "Work with Limn, a browser viewer that turns a region picked on a LaTeX or Typst manuscript PDF - or on a figure drawn by code - into a source file:line range plus a request note (a pin). Use it when the user gives a Limn URL, when the paper repo's AGENTS.md points to a Limn instance, when asked to process the open pins in pins.md (\"check the pins\", session start), or when the user wants to point at a spot in the manuscript PDF or a figure instead of pasting a screenshot."
+description: "Work with Limn (림), a browser viewer for manuscripts: LaTeX and Typst papers, PDFs, figures drawn by code, Markdown. A person marks a spot on the page and writes a note, and the agent gets it as a pin: a source file, its lines and the request. Use it when the user wants to open or see a manuscript in the browser or on a phone, mark up or comment on a PDF, go through a paper with a co-author or an advisor, or point at a spot instead of pasting a screenshot; when they name Limn or 림, give a Limn URL, or say that its address does not open; when they ask about pins (\"check the pins\", \"핀 확인해줘\"); and at the start of a session in a paper repository whose AGENTS.md points to a Limn instance."
 ---
 
 <!-- validate-skill: ignore W005 reason="every remaining section applies to each pin pass; splitting it further would make every pass read a second file" -->
@@ -9,7 +9,20 @@ description: "Work with Limn, a browser viewer that turns a region picked on a L
 
 Limn (림, "to depict clearly") shows the manuscript PDF in a browser. A person drags over a region; SyncTeX or the Typst compiler maps it back to a `.tex` or `.typ` line range; Limn stores it with a note as a **pin** (a TODO with a location attached). Instead of a screenshot the agent receives one line such as `sections/method.tex L493-L501` and reads and edits the source directly. Co-authors on the same tailnet leave pins through the same address, and Limn records who left each one.
 
-Use it when the user wants to point at a place in the manuscript PDF, or when open pins are waiting to be processed. Do not use it when the LaTeX manuscript has no working SyncTeX build (fix the build first), or when you already know the file and line (just edit).
+When you already know the file and line of a change, just edit; a pin adds nothing.
+
+## Start from what the user says
+
+| The user says something like | What to do |
+| --- | --- |
+| "Open this paper", "show me this PDF in the browser", "I want to mark things on it", "…on my phone", "…together with my advisor" | Read [references/serving.md](references/serving.md), run `limn doctor <folder or file>` and follow the `Next` it prints |
+| "Check the pins", "process the pins", "I left comments" | §Processing pins. If you have no address, `limn doctor <manuscript folder>` prints it under `Open now` |
+| "It doesn't open", "the page is old", "it says I have no access" | Read [references/troubleshooting.md](references/troubleshooting.md), then run `limn doctor <manuscript folder>` |
+| "What is this?", "let me try it first" | `limn demo` opens a sample with pins on this computer; it needs no manuscript and no TeX |
+
+`limn doctor` changes nothing. It finds the main file, the missing tools and any server that has the document open already, and prints commands that fit this machine. Run them as printed instead of putting one together yourself: they are complete, down to the user's own Tailscale login where one is needed. Someone who asks for their phone has asked for the command that `Next` prints for other devices: it lets in their own login alone, so run it and say which login the phone needs. If the phone uses another one, `limn member add <name> <login>` lets it in afterwards.
+
+Ask the user only what no command can tell you, such as which of two papers they mean or who else should see it. Answer in the language they write in.
 
 ## Which file to read
 
@@ -23,7 +36,8 @@ This file covers signing in, the prohibitions and processing ordinary pins. **Re
 | A subsection title ends with `— 그림(요소 지도)`, a manuscript pin's range is `env:figure` or `env:figure*`, or a request came from a design tool's comments | [references/figure-pins.md](references/figure-pins.md) |
 | A subsection title ends with `— Markdown(쪽 없음)` or `— 텍스트(쪽 없음)` | [references/markdown-text-pins.md](references/markdown-text-pins.md) |
 | The user asks you to keep watching for pins | [references/watching.md](references/watching.md) |
-| The user wants a viewer started, installed, shared or stopped | [references/serving.md](references/serving.md) |
+| The user wants a manuscript opened, shared or closed, or Limn installed | [references/serving.md](references/serving.md) |
+| An address does not open, a build fails or access is refused | [references/troubleshooting.md](references/troubleshooting.md) |
 | The user asks you to make a pin, or you need a request this file does not show | [references/api.md](references/api.md) |
 
 ## Terms
@@ -45,7 +59,7 @@ This file covers signing in, the prohibitions and processing ordinary pins. **Re
 
 ### Base URL
 
-`<base>` is `https://<host>.<tailnet>.ts.net:<ts_port>` when you reach the instance remotely, and `http://127.0.0.1:<port>` on the machine that runs the server. `GET <base>/api/version` returns `{"name":"limn","version":...}`; use it to confirm that the address is a Limn instance.
+`<base>` is `https://<host>.<tailnet>.ts.net:<ts_port>` when you reach the instance remotely, and `http://127.0.0.1:<port>` on the machine that runs the server. `GET <base>/api/version` returns `{"name":"limn","version":...}`; use it to confirm that the address is a Limn instance. When nobody gave you an address, look in the paper repository's `AGENTS.md`, then run `limn doctor <manuscript folder>` on the machine that holds the manuscript. If neither has one, ask the user.
 
 ### Authentication
 
@@ -130,7 +144,7 @@ Details: [api.md](https://github.com/dartworklabs/limn/blob/main/docs/handbook/a
 7. **Close.** A pin closed by an agent does not become done; it goes to **awaiting review**. When a human clicks [확인] (confirm) in the viewer it is done. When a human writes what is wrong in [답글] (reply), that reply becomes the reason for reopening and the pin returns to the open table (`다시 열림`). A reply that @tags a person is a conversation between people: the state stays, and you still do not process pins awaiting review.
    - **Edit-request pin**: close it with what you changed (`reply`, ≤500 chars), the reference `ref` = `PR #<number> (<commit hash>)` (≤80 chars) and **`changes`**. The viewer's [변경 보기] (view changes) uses the hash in `ref` to find the commit. If the PR is squash-merged and you close after the merge, the hash is the merged commit on `main`.
    - **Always send `changes`**: `[{"file": "<path as in the location column>", "lo": <first line>, "hi": <last line>}, …]` — the lines you changed **for this pin**, numbered as in the commit `ref` names (after a squash merge: the merged `main`). Up to 50 ranges; a file outside the manuscript folder, a non-integer line or `lo > hi` is a `400` and nothing changes. This is what lets the viewer show each pin only its own hunks when one commit fixes several pins; without it the server can only infer them from the pin's own range, and a fix placed next to the pinned lines is then shown as the whole commit.
-   - **Question pin**: do not edit the manuscript (only if the question implies an edit). Post the answer as a reply (`text`, ≤1000 chars), then close.
+   - **Question pin**: do not edit the manuscript (only if the question implies an edit). Post the answer as a reply (`text`, ≤1000 chars). The reply raises `rev`, so read the pin again, then close with a one-line `reply`: the list of pins awaiting review shows only that line.
    - **Allow a slow close.** A close into review with a `ref` on a figure or view-only PDF document can wait up to 30 seconds for the pull and import, and a configured figure build adds up to the instance's build timeout. Give the request that long before you treat its response as lost.
    - **Before closing or replying**, re-read `GET <base>/api/pins/<id>` and check that the request (including location and suggestion), thread, open or review state, assignee and claim still support the intended action. If the pin was reopened, edited, reassigned or taken over during the work, reassess the current request before acting. Use the thread from your answer as the baseline when closing a question. Send the checked `rev` as `base_rev` on `/close` and when renewing a claim. If a supported server answers `409 conflict`, read the returned pin and recheck the request and ownership before doing anything else. Older servers may ignore `base_rev`, so always do the preflight read.
    - **If the response is lost**, re-read that same endpoint. For a close, look for a new `ev: "close"` entry from your identity with the expected reply and reference. For a reply, look for a new entry with your identity and text. Check entries against the thread read before sending. If applied, report the current state, including any later reopening. If missing, retry only after establishing the earlier request finished without applying and the same request, thread, state and ownership still hold. If the result is ambiguous or a retry fails, stop that pin and report it. Closing an already closed pin changes nothing while it remains closed, but a timeout can leave a close in flight: a delayed close can close work that someone has reopened, and replaying a reply can add a duplicate.

@@ -201,7 +201,7 @@ def agent_lines(about: Machine, servers: Sequence[Serving]) -> list[str]:
                 lines.append(
                     has
                     if running.token_saved
-                    else "make the token file of `%s`: limn token create %s --save" % (name, name)
+                    else "to process its pins, agents here need its token file: limn token create %s --save" % name
                 )
             case RunningByHand() | StoppedInstance() | ClaimedElsewhere():
                 pass
@@ -232,10 +232,19 @@ def add_lines(place: MainFile | MainBelow | SingleDoc, login: str | None, state:
     kept = " --state-dir %s" % shlex.quote(str(state)) if state is not None else ""
     lines = ["  limn add %s %s --extra %s%s" % (name, options, shlex.quote(limits), kept)]
     if login:
-        lines.append("  Only %s can open it. To let another person in: limn member add %s <login>" % (login, name))
+        lines.append("  The command is complete: %s is the login this computer has on its tailnet, and" % login)
+        lines.append("  only a device signed in to Tailscale with it opens the address.")
+        lines.append("  To let another person in: limn member add %s <login>" % name)
     else:
         lines.append("  Nobody can open it before you let them in: limn member add %s <login> --role owner" % name)
     lines.append("  It prints the address, keeps running and starts again by itself. Stop it with: limn stop %s" % name)
+    match place:
+        case MainFile() | MainBelow():
+            lines.append(
+                "  Limn makes the PDF at the first start, and the viewer's rebuild button makes a new one after an edit."
+            )
+        case SingleDoc():
+            pass
     if state is not None:
         lines.append("  The pins left so far stay with it.")
     return lines
@@ -264,7 +273,8 @@ def open_lines(place: MainFile | MainBelow | SingleDoc, tools: Tools, reach: Pub
     lines = [
         "On this computer only:",
         "  limn serve %s --auth local" % options,
-        "  It runs until it is stopped. Open the address of the line it prints as `address`.",
+        "  Open the address of the line it prints as `address`. It runs until Ctrl+C or the end of its process, and the",
+        "  same command brings its pins back.",
     ]
     match reach, tools:
         case CanPublish(), ContainerToMake():

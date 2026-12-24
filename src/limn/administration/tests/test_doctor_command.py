@@ -236,6 +236,18 @@ def test_the_printed_add_command_registers_the_document_and_the_next_look_turns_
     assert "limn serve" not in found.text
 
 
+def test_the_add_command_comes_with_whose_login_it_admits_and_who_makes_the_pdf(account):
+    """An agent that cannot tell whose login that is asks the user for it, and `--no-build` alone reads as "no PDF"."""
+    rebuild = "Limn makes the PDF at the first start, and the viewer's rebuild button makes a new one after an edit."
+    markdown = account.doctor().section("Next")
+    assert "The command is complete: alice@example.com is the login this computer has on its tailnet" in markdown
+    assert rebuild not in markdown
+    latex(account)
+    for name in TEX:
+        account.program(name)
+    assert rebuild in account.doctor().section("Next")
+
+
 def test_a_name_that_was_used_before_is_not_offered(account):
     """`limn remove` leaves the state folder, whose pins and members would come back under the old name."""
     (account.home / ".local/share/limn/my-paper").mkdir(parents=True)
