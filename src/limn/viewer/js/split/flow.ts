@@ -5,7 +5,7 @@
 // goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
 // address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
 import { preparePictures } from '../markdown/view-figures.ts';
-import { prepareDiagrams } from '../markdown/view-diagrams.ts';
+import { keepOpenSources, prepareDiagrams } from '../markdown/view-diagrams.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { DOC, DOCS, LAYOUT, SIDE_OPEN, showsSourceLines } from '../app/state.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
@@ -20,6 +20,7 @@ import type { KeptView } from '../documents/flow-switch.ts';
 import { keptSpot } from '../documents/flow-rebuild.ts';
 import { foldOutlineForSplit, relayout, restoreAnchor, setSide, topAnchor } from '../layout/flow.ts';
 import { MARKDOWN_VIEW } from '../markdown/state.ts';
+import { lineOfPlace } from '../markdown/rules-location.ts';
 import { readSpot, readingAnchor, restoreReadingAnchor } from '../markdown/view-reading.ts';
 import { readSideMeta, readSideSource } from './api.ts';
 import {
@@ -28,6 +29,7 @@ import {
   loadSideSpots,
   nextSplitVisit,
   setSplitDoc,
+  setSplitLines,
   setSplitMeta,
   setSplitOpen,
   setSplitShare,
@@ -53,7 +55,14 @@ import {
   retrySidePictures,
   zoomSidePages,
 } from './view-pages.ts';
-import { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse } from './view-source.ts';
+import {
+  buildSideSource,
+  placeLineSpot,
+  readLineSpot,
+  sideNotice,
+  sideParserCame,
+  stopSideParse,
+} from './view-source.ts';
 import { releaseSideSearch } from './flow-search.ts';
 
 // The build or source stamp of the side document being read now (refreshSide), so that a light poll in the meantime
@@ -119,14 +128,18 @@ async function drawSideDoc(doc: string, visit: number) {
         return;
       }
       const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
-        root = await buildSideSource(doc, answer.lines.map(String), text, live);
+        lines = answer.lines.map(String),
+        root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
+      keepOpenSources(body, root, SPLIT.lines, lines);
       body.replaceChildren(root);
+      setSplitLines(lines);
       preparePictures(root);
-      prepareDiagrams(root);
+      const line = spot && typeof spot.line === 'number' ? spot : null;
+      prepareDiagrams(root, line ? lineOfPlace(line, lines) : 0);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
-      placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
+      placeLineSpot(line);
     } else {
       const meta = await readSideMeta(doc);
       if (!live()) return;
@@ -241,22 +254,17 @@ function chooseSideDoc(doc: string) {
 function asKeptView(spot: SideSpot): KeptView {
   return typeof spot.page === 'number'
     ? { page: spot.page, frac: spot.frac, lay: null }
-    : { line: spot.line, off: spot.off, lay: LAYOUT };
+    : { line: spot.line, off: spot.off, lines: spot.lines, lay: LAYOUT };
 }
 // The main pane's reading spot now, as a side spot. While the pane shows: its top page and how far into it, or the
-// line at its top (a Markdown or text document's top while no line stands above the pane's top). While the changes
-// view hides it: the spot it keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot). Null for none (the
+// line at its top (line 0 at a Markdown or text document's very top). While the changes view hides it: the spot it
+// keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot, readingAnchor). Null for none (the
 // document not drawn yet).
 function mainSpotNow(): SideSpot | null {
   const shown = $('#left').getClientRects().length > 0;
   if (isMarkdownDoc()) {
-    if (!shown) {
-      const spot = MARKDOWN_VIEW.spot;
-      return spot && spot.doc === DOC ? { line: spot.line, off: 0 } : null;
-    }
-    if (MARKDOWN_VIEW.shown !== DOC) return null;
-    const anchor = readingAnchor();
-    return anchor ? { line: anchor.line, off: anchor.off } : { line: 0, off: 0 };
+    const anchor = MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null;
+    return anchor && { line: anchor.line, off: anchor.off, lines: anchor.lines };
   }
   const anchor = shown ? topAnchor() : keptSpot();
   return anchor ? { page: anchor.page, frac: anchor.frac } : null;
@@ -320,7 +328,7 @@ function swapSpots(sideHere: SideSpot | null, mainHere: SideSpot | null) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+        restoreReadingAnchor(sideHere);
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')
@@ -352,8 +360,15 @@ function refreshSide() {
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING) return;
-  if (stamp === SIDE_DRAWN) retrySidePictures();
-  else void drawSideDoc(doc, nextSplitVisit());
+  if (stamp === SIDE_DRAWN) {
+    retrySidePictures();
+    void retrySideParser(doc, SPLIT.visit);
+  } else void drawSideDoc(doc, nextSplitVisit());
+}
+// The side document stands as its lines because the parser's code did not come: asks for it again and draws the document
+// once it is there, as the main pane does (markdown/view.ts retryMarkdownParser). The lines stay until then.
+async function retrySideParser(doc: string, visit: number) {
+  if ((await sideParserCame()) && SPLIT.open && SPLIT.visit === visit) void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.

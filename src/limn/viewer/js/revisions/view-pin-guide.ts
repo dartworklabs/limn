@@ -1,6 +1,6 @@
 import { $, $$, findClosest, findMaybe, focusedElement } from '../platform/dom.ts';
 import { DIFF_FORMAT, SCOPE_MODE, SCOPE_SOURCE, PIN_STATE, LAYOUT_MODE } from '../app/rules-tables.ts';
-import { REVISION_VIEW } from './state.ts';
+import { REVISION_VIEW, revisionKey } from './state.ts';
 import { pinFileIndex } from './rules-diff.ts';
 import { canConfirmReview, confirmAccessText } from '../documents/view-meta.ts';
 import { docInfo, isParagraphDoc } from '../documents/state.ts';
@@ -17,6 +17,22 @@ function isPinFileUnshown(target: { file: string }) {
   const choice = $('#revision-file').value,
     own = pinFileIndex(REVISION_VIEW.files, target.file);
   return own >= 0 && choice !== 'all' && Number(choice) !== own;
+}
+/** What the source diff on screen says of target's lines: nothing until the diff is read (or when it could not be), nor
+ * under another file the reader chose, nor for a document of paragraphs that has no words to compare (the view itself says
+ * why). With isScoped, the diff is the pin's own changes alone. */
+function sourceGuideText(target: { file: string; hit?: boolean | null; near?: boolean }, isScoped: boolean) {
+  if (REVISION_VIEW.sourceCommit !== revisionKey() || isPinFileUnshown(target)) return '';
+  if (isParagraphDoc() && !REVISION_VIEW.files.length) return '';
+  if (pinFileIndex(REVISION_VIEW.files, target.file) < 0)
+    return translate(isScoped ? '이 핀의 변경은 다른 파일에 있습니다' : '이 커밋의 diff에 핀의 파일이 없습니다');
+  if (target.hit === false)
+    return translate(paragraphWords('이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'));
+  if (target.near)
+    return translate(
+      paragraphWords('핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'),
+    );
+  return translate(paragraphWords('강조한 줄이 핀 범위입니다'));
 }
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
@@ -65,19 +81,7 @@ function drawPinGuide(message?: string) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : isPinFileUnshown(target) || (isParagraphDoc() && !REVISION_VIEW.files.length)
-              ? '' // another file's lines, or no words to compare: the view itself says why
-              : translate(
-                  paragraphWords(
-                    pinFileIndex(REVISION_VIEW.files, target.file) < 0
-                      ? '이 커밋의 diff에 핀의 파일이 없습니다'
-                      : target.hit === false
-                        ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                        : target.near
-                          ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                          : '강조한 줄이 핀 범위입니다',
-                  ),
-                ));
+            : sourceGuideText(target, !!pinScope));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;

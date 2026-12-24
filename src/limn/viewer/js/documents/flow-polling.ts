@@ -170,8 +170,10 @@ async function pollLightOnce(editing = false) {
   ) {
     markdownSurface().reading().asked = meta.src_mtime;
     markdownSurface().build();
-    // a tree image rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
-  } else if (isMarkdownDoc()) void markdownSurface().checkTreeImages();
+  } else if (isMarkdownDoc()) {
+    void markdownSurface().retryParser();
+    void markdownSurface().checkTreeImages(); // one rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
+  }
   if (applied) {
     LAST_PINS_REVISION = meta.pins_rev;
     LAST_SRC_MTIME = sig;

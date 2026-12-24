@@ -6303,7 +6303,7 @@ async function loadAccess(keep = false) {
   } catch (error) {
     if (read < readFrom) return true;
     if (dialogOpen && !keep) {
-      setStale(failure(what, error));
+      if (!STALE) setStale(failure(what, error)); // a change that went through is said until the lists show it
       redraw();
     }
     return false;
@@ -6730,6 +6730,9 @@ function pageNavigation() {
   return PAGE_NAVIGATION;
 }
 
+// A place in a drawn document: the source line at the document area's top, the px of its element above that top, the
+// kind of element it was read on (markdown/view-reading.ts lineKey), and the source its line is counted in (lines), when
+// that is at hand: a place put back in a newer source is followed there from it (lineNow).
 // What documents reads of the Markdown surface's drawn document and writes into it (markdown/state.ts MARKDOWN_VIEW):
 // which document is drawn and from which source, the line read now and the line count, the source asked for and the
 // line to come back to once it is drawn.
@@ -9182,6 +9185,22 @@ function isPinFileUnshown(target) {
     own = pinFileIndex(REVISION_VIEW.files, target.file);
   return own >= 0 && choice !== 'all' && Number(choice) !== own;
 }
+/** What the source diff on screen says of target's lines: nothing until the diff is read (or when it could not be), nor
+ * under another file the reader chose, nor for a document of paragraphs that has no words to compare (the view itself says
+ * why). With isScoped, the diff is the pin's own changes alone. */
+function sourceGuideText(target, isScoped) {
+  if (REVISION_VIEW.sourceCommit !== revisionKey() || isPinFileUnshown(target)) return '';
+  if (isParagraphDoc() && !REVISION_VIEW.files.length) return '';
+  if (pinFileIndex(REVISION_VIEW.files, target.file) < 0)
+    return translate(isScoped ? '이 핀의 변경은 다른 파일에 있습니다' : '이 커밋의 diff에 핀의 파일이 없습니다');
+  if (target.hit === false)
+    return translate(paragraphWords('이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'));
+  if (target.near)
+    return translate(
+      paragraphWords('핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'),
+    );
+  return translate(paragraphWords('강조한 줄이 핀 범위입니다'));
+}
 // The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
 // shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
 function drawPinGuide(message) {
@@ -9229,19 +9248,7 @@ function drawPinGuide(message) {
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
                 { page: target.page },
               )
-            : isPinFileUnshown(target) || (isParagraphDoc() && !REVISION_VIEW.files.length)
-              ? '' // another file's lines, or no words to compare: the view itself says why
-              : translate(
-                  paragraphWords(
-                    pinFileIndex(REVISION_VIEW.files, target.file) < 0
-                      ? '이 커밋의 diff에 핀의 파일이 없습니다'
-                      : target.hit === false
-                        ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                        : target.near
-                          ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                          : '강조한 줄이 핀 범위입니다',
-                  ),
-                ));
+            : sourceGuideText(target, !!pinScope));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
   const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
@@ -11776,14 +11783,16 @@ function drawNavigationView() {
   roveSegment($('#ns-view')); // the group's one Tab stop is the view now chosen (platform/segments.ts)
 }
 // A document's kept view (VIEW_BY, saveView): a Markdown or text document's reading line (line, off), or a PDF's top
-// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in.
+// spot (page, frac), its scale (k, or the page width w), its sideways scroll (sl); with the layout it was kept in. lines
+// is the source the reading line is counted in (ReadingPlace.lines), so that a document edited while the reader was
+// elsewhere opens at the same text; sessionStorage keeps the number alone (saveViews).
 // Viewed position: page/fraction anchored at the top, page scale (PAGE_SCALE), whether zoomed manually in compact,
 // horizontal scroll. Kept in sessionStorage so it survives a reload.
 function saveView() {
   if (!DOC || !META) return;
   if (isMarkdownDoc()) {
     const anchor = markdownSurface().reading().shown === DOC ? markdownSurface().readingAnchor() : null;
-    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lay: LAYOUT });
+    if (anchor) VIEW_BY.set(DOC, { line: anchor.line, off: anchor.off, lines: anchor.lines, lay: LAYOUT });
     saveViews();
     return;
   } // its reading line
@@ -11816,7 +11825,8 @@ function forgetView(doc) {
 function saveViews() {
   if (multiDoc()) {
     try {
-      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries())));
+      const numbersAlone = (field, value) => (field === 'lines' ? undefined : value);
+      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
     } catch (error) {}
   }
 }
@@ -11886,7 +11896,7 @@ function restoreView(view) {
   if (!view) return;
   if (isMarkdownDoc()) {
     markdownSurface().reading().want =
-      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, top: 0 } : null;
+      typeof view.line === 'number' ? { line: view.line, off: +view.off || 0, lines: view.lines } : null;
     return;
   } // once it is drawn (showDocumentNode)
   if (typeof view.page === 'number') restoreAnchor({ page: view.page, frac: view.frac });
@@ -22838,6 +22848,7 @@ function flashPairBoxes(boxes, pageBox = mainPageBox) {
 }
 
 /** Own the source and reading state shared by the document surfaces, and the contexts used to render tokens. */
+
 const MARKDOWN_LIMITS = Object.freeze({
   nesting: 20,
   blocks: 30000,
@@ -22849,8 +22860,8 @@ const MARKDOWN_LIMITS = Object.freeze({
   tex: 10000,
 });
 // The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
-// drawn is the stamp of the source the lines on screen were drawn from; while a newer source is being drawn, lines and
-// mtime are already the newer one's.
+// drawn is the stamp of the source the lines on screen were drawn from, and drawnLines that source (none under a
+// notice); while a newer source is being drawn, lines and mtime are already the newer one's.
 // shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
 // want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
 // redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
@@ -22862,6 +22873,7 @@ const MARKDOWN_VIEW = {
   lines: [],
   mtime: null,
   drawn: null,
+  drawnLines: [],
   asked: null,
   at: 0,
   limit: null,
@@ -22907,9 +22919,10 @@ function setShownDocument(doc) {
   MARKDOWN_VIEW.shown = doc;
 }
 
-/** Record that the lines on screen are now the ones of the source last read. */
-function recordDrawnSource() {
+/** Record that the lines on screen are now the ones of the source last read, or none under a notice. */
+function recordDrawnSource(isNotice) {
   MARKDOWN_VIEW.drawn = MARKDOWN_VIEW.mtime;
+  MARKDOWN_VIEW.drawnLines = isNotice ? [] : MARKDOWN_VIEW.lines;
 }
 
 /** Let the next poll retry a read that failed. */
@@ -22944,12 +22957,13 @@ function clearMarkdownHeadings() {
   MARKDOWN_VIEW.heads = [];
 }
 
-/** Consume the requested reading anchor and preserve it across a redraw of a hidden column. */
-function prepareMarkdownColumn(doc, limit, shown) {
+/** Consume the requested reading anchor. When the place cannot be read off the column or put back in it now (measured
+ * false), it becomes the spot, marked to be put back once it can. */
+function prepareMarkdownColumn(doc, limit, measured) {
   const want = MARKDOWN_VIEW.want;
   MARKDOWN_VIEW.want = null;
   MARKDOWN_VIEW.limit = limit;
-  if (!shown) {
+  if (!measured) {
     const spot = MARKDOWN_VIEW.spot;
     if (want)
       MARKDOWN_VIEW.spot = {
@@ -22958,6 +22972,7 @@ function prepareMarkdownColumn(doc, limit, shown) {
         top: 0,
         el: null,
         line: want.line,
+        lines: want.lines,
         key: '',
         frac: 0,
         past: 0,
@@ -23048,8 +23063,9 @@ function countedTagElement(tag, context) {
 // - inside its box (hiddenBox), so no line reads in another order than its source; a box is two elements against
 // MARKDOWN_LIMITS.elements (markedBox) and one unit of work (isPauseDue). A string with none of them, nearly every one,
 // is one text node after one native test (isPlainText). The byte-order mark that starts the file is kept as on the text
-// surface (isKeptInSequence's first): line 1 is then a paragraph (the mark is no indent, no '#', no '<'), so the mark
-// is the first text drawn (the render context's bom). A marked character's box, counted on the draw's render context.
+// surface (isKeptInSequence's first) where a paragraph or the front matter opens the document: it is then the first
+// text drawn (the render context's bom). Any other first block is read without it (md-parse.mjs parseMarked). A marked
+// character's box, counted on the draw's render context.
 function markedBox(character, context) {
   if ((context.els += 2) > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
   context.marked++;
@@ -23724,6 +23740,222 @@ function diagramSvg(raw) {
   return drawing;
 }
 
+/** Locate a saved selection for reading without changing the source coordinates used by editing. */
+
+/** Match the spelling used by stored source anchors. Keep punctuation and case. */
+function normalizedLine(text) {
+  return text.replace(/\s+/gu, ' ').trim();
+}
+
+/** A plain quotation can cross a soft line break and inline formatting markers. Never cross a blank line. */
+function words(text) {
+  return normalizedLine(text.replace(/[*`~]/gu, ''));
+}
+
+/** Share normalized source and quote text within a single redraw. No state survives a source refresh. */
+function sourceIndex(source) {
+  let normalized, plain, body;
+  return {
+    lines: () => (normalized ??= source.map(normalizedLine)),
+    passage: (quote) => {
+      plain ??= source.map((line) => words(line) || '\0');
+      body ??= plain.join(' ');
+      return uniquePassage(plain, body, quote);
+    },
+  };
+}
+
+/** Return a range only when the complete passage occurs in one place in the document. */
+function uniquePassage(lines, body, quote) {
+  const needle = words(quote);
+  if (needle.length < 12 || new Set(needle.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
+  const at = body.indexOf(needle);
+  if (at < 0 || body.indexOf(needle, at + 1) >= 0) return null;
+  let start = 0,
+    low = 0;
+  for (const [index, line] of lines.entries()) {
+    const end = start + line.length;
+    if (!low && end > at) low = index + 1;
+    if (end >= at + needle.length) return { lo: low, hi: index + 1, context: false };
+    start = end + 1;
+  }
+  return null;
+}
+
+/** A destination identifies a standalone image across a caption edit. Do not guess by filename alone. */
+function imageDestination(line) {
+  return /^!\[[^\]]*\]\((\S+)\)$/u.exec(line)?.[1];
+}
+
+/** Recover the nearest enclosing pair only when the two anchor lines identify a single range.
+ * The ends can move independently when the middle of a block was edited. */
+function pairedRange(lines, anchor, length, inside) {
+  const { head, tail, head_off, tail_off } = anchor;
+  const single = length === 1 + head_off + tail_off;
+  let result = null;
+  let start = -1;
+  for (const [i, line] of lines.entries()) {
+    if (line === head && (single || head !== tail || start < 0)) start = i;
+    if (line !== tail || start < 0 || (!single && start === i)) continue;
+    const low = start + 1 - head_off,
+      high = i + 1 + tail_off;
+    start = -1;
+    if (low < 1 || high > lines.length || (inside && (low > inside.lo || high < inside.hi))) continue;
+    if (result) return null;
+    result = { lo: low, hi: high, context: false };
+  }
+  return result;
+}
+
+/** Select a distinctive surviving context only for a jump, never as a permanent line highlight. */
+function contextLine(lines, head) {
+  const image = imageDestination(head);
+  const seeds = [head.slice(0, 20), head.slice(-20)].filter(
+    (seed) => seed.length === 20 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size >= 8,
+  );
+  if (!image && !seeds.length) return null;
+  let result = null;
+  for (const [index, line] of lines.entries()) {
+    if (image ? imageDestination(line) !== image : !seeds.some((seed) => line.includes(seed))) continue;
+    if (result) return null;
+    result = { lo: index + 1, hi: index + 1, context: !image };
+  }
+  return result;
+}
+
+/** Resolve a pin against one current source snapshot. Repeated fences and math delimiters do not
+ * identify a block on their own. A quote from its body distinguishes it from a neighbouring block. */
+function locateSourceLines(pin, source, index = sourceIndex(source)) {
+  const { lo: low, hi: high, anchor, quote } = pin;
+  if (!low || !high || high < low || !source.length) return null;
+  const stored = high <= source.length && !pin.stale ? { lo: low, hi: high, context: false } : null;
+  if (!anchor?.head || !anchor.tail) return stored;
+  const { head, tail, head_off, tail_off } = anchor;
+  const wrapped = /^(?:`{3,}|~{3,}|\$\$|\\begin\{)/u.test(head) && low !== high;
+  if (
+    !wrapped &&
+    stored &&
+    normalizedLine(source[low - 1 + head_off] ?? '') === head &&
+    normalizedLine(source[high - 1 - tail_off] ?? '') === tail
+  )
+    return stored;
+  const lines = index.lines();
+  const excerpt = quote && (wrapped || quote.length < 160) ? index.passage(quote) : null;
+  const pair = pairedRange(lines, anchor, high - low + 1, excerpt);
+  if (pair && (!wrapped || excerpt || !quote)) return pair;
+  if (excerpt && (wrapped || (quote && words(head).includes(words(quote))) || low !== high)) return excerpt;
+  return contextLine(lines, head);
+}
+
+/** The first two places (their first lines) where lines of text stand in source, whole and together. */
+function placesOf(source, text) {
+  const places = [];
+  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
+    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
+  return places;
+}
+
+/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
+ * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
+ * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
+ * vouch for. */
+function linesWhere(source, want) {
+  const text = String(want.text).split('\n'),
+    lineCount = text.length;
+  if (
+    want.lo >= 1 &&
+    want.lo - 1 + lineCount <= source.length &&
+    text.every((line, index) => source[want.lo - 1 + index] === line)
+  )
+    return { lo: want.lo, hi: want.lo + lineCount - 1 };
+  const [only, another] = placesOf(source, text);
+  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
+}
+
+/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
+function snippetLines(snippet) {
+  const lines = new Map();
+  for (const row of String(snippet || '').split('\n')) {
+    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
+    if (match) lines.set(Number(match[1]), match[2] || '');
+  }
+  return lines;
+}
+
+/** How many lines two versions of a source share at their start (top) and, past those, at their end (bottom). */
+function sharedEnds(before, after) {
+  const shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared - top && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  return { top, bottom };
+}
+
+/** The line of each text that stands once in lines first..last of source; 0 for a text that stands there again. */
+function singlePlaces(source, first, last) {
+  const places = new Map();
+  for (let line = first; line <= last; line++) {
+    const text = source[line - 1];
+    places.set(text, places.has(text) ? 0 : line);
+  }
+  return places;
+}
+
+/** The line of a later version of a source (after) where a reader of line in this one (before) goes on reading.
+ *
+ * Unlike carriedLines it always answers, for a place on screen and not for a pin. Between the parts the versions share
+ * at both ends, a line is known again by a text that stands once in each version. Any other line - an edited one, or a
+ * '}' that stands many times - keeps its distance from the nearest line above it that is known again, but does not pass
+ * the nearest one below; so a line that was removed gives the one kept before it. O(lines). */
+function followedLine(before, after, line) {
+  const { top, bottom } = sharedEnds(before, after),
+    lastBefore = before.length - bottom,
+    lastAfter = after.length - bottom;
+  if (line <= top) return line;
+  if (line > lastBefore) return line + after.length - before.length;
+  const were = singlePlaces(before, top + 1, lastBefore),
+    are = singlePlaces(after, top + 1, lastAfter);
+  const placeOf = (at) => (were.get(before[at - 1]) && are.get(before[at - 1])) || 0;
+  let above = line,
+    below = line + 1;
+  while (above > top && !placeOf(above)) above--;
+  while (below <= lastBefore && !placeOf(below)) below++;
+  const start = above > top ? placeOf(above) : top,
+    end = below <= lastBefore ? placeOf(below) : lastAfter + 1;
+  return Math.max(1, start + Math.min(line - above, Math.max(0, end - start - 1)));
+}
+
+/** The line of the source on screen (drawn) where a reading place stands: the one it was read on, followed from the source
+ * it is counted in (lines) through what was added, removed or moved since, as its number then names other text. A place
+ * that names no source keeps its number, and line 0 is the top of any source. */
+function lineOfPlace(place, drawn) {
+  const { line, lines } = place;
+  return line && lines && lines !== drawn ? followedLine(lines, drawn, line) : line;
+}
+
+/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
+ * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
+ * where the same text stands more than once. Between the changes only text that stands once in both versions is known
+ * again: a line like 'enabled = true' that several sections write names none of them. */
+function carriedLines(before, after, first, last) {
+  if (first < 1 || last > before.length) return null;
+  const shift = after.length - before.length,
+    shared = Math.min(before.length, after.length);
+  let top = 0,
+    bottom = 0;
+  while (top < shared && before[top] === after[top]) top++;
+  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
+  const above = last <= top,
+    below = first > before.length - bottom;
+  if (above && (!below || shift === 0)) return { lo: first, hi: last };
+  if (below && !above) return { lo: first + shift, hi: last + shift };
+  const text = before.slice(first - 1, last),
+    [place, another] = placesOf(after, text);
+  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
+  return { lo: place, hi: place + last - first };
+}
+
 /** Paint quoted Markdown without splitting DOM text nodes, links or the browser's active selection. */
 
 const MARKDOWN_QUOTE_LIMIT = 160;
@@ -23862,31 +24094,44 @@ function lineElementAt(elements, y) {
   return at < 0 ? null : elements[at];
 }
 // The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
-// that top.
+// that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,
+// nothing can be measured: the line of the spot kept for the way back. null: there is none.
 function readingAnchor() {
   const pane = $('#left');
-  if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
-  const top = pane.getBoundingClientRect().top,
-    element = lineElementAt(lineElements(), top);
-  return element
-    ? {
-        line: +(element.dataset.line || element.dataset.lo || 0),
-        off: top - element.getBoundingClientRect().top,
-        top: pane.scrollTop,
-      }
-    : null;
+  if (!$('#md')) return null;
+  const elements = lineElements(),
+    top = pane.getBoundingClientRect().top,
+    element = pane.scrollTop > 0 ? lineElementAt(elements, top) : null;
+  if (!elements.length || !isColumnShown()) {
+    const spot = MARKDOWN_VIEW.spot;
+    return spot && spot.doc === DOC ? { line: spot.line, off: 0, key: spot.key, lines: spot.lines } : null;
+  }
+  if (!element) return { line: 0, off: 0 };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    key: lineKey(element),
+    lines: MARKDOWN_VIEW.drawnLines,
+  };
 }
+// The line of the drawing on screen where a reading place stands (lineOfPlace).
+function lineNow(place) {
+  return lineOfPlace(place, MARKDOWN_VIEW.drawnLines);
+}
+// Scrolls the pane so that the place's line (lineNow) stands at its top again, as far above it as it was
+// (elementForLine). A line no element carries is at the top of the nearest one before it, and a place before every line
+// at the document's top.
 function restoreReadingAnchor(anchor) {
-  const pane = $('#left');
-  if (!anchor) {
-    return;
-  }
-  const element = lineLeaves(anchor.line, anchor.line)[0];
+  if (!anchor) return;
+  const pane = $('#left'),
+    line = lineNow(anchor),
+    element = elementForLine(line, anchor.key);
   if (!element) {
-    pane.scrollTop = anchor.top;
+    pane.scrollTop = 0;
     return;
   }
-  pane.scrollTop += element.getBoundingClientRect().top + anchor.off - pane.getBoundingClientRect().top;
+  const into = carriesLine(element, line) ? anchor.off : 0;
+  pane.scrollTop += element.getBoundingClientRect().top + into - pane.getBoundingClientRect().top;
 }
 // ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
 // The column reflows the moment its width changes - a rotation, the panel collapsing beside it, a window resized, the
@@ -23902,7 +24147,7 @@ function restoreReadingAnchor(anchor) {
 // keep). While the column is not laid out (hidden under the changes view, or 0 wide) nothing is read: the spot read
 // before stays - a redraw there too (showDocumentNode) - for keepReadingSpot to put back once the column is shown
 // again. A spot a hidden redraw left to be put back (again) is not read over before that, even at its width: the scroll
-// the column's showing makes is not the person's.
+// the column's showing makes is not the person's. Nor is anything read or put back under a notice, which draws no line.
 function readSpot(force) {
   const column = $('#md'),
     pane = $('#left');
@@ -23910,6 +24155,7 @@ function readSpot(force) {
     setReadingSpot(null);
     return;
   }
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const spot = MARKDOWN_VIEW.spot,
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
@@ -23924,7 +24170,8 @@ function readSpot(force) {
     top: pane.scrollTop,
     el: element,
     line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
-    key: element ? (element.dataset.line ? 'line' : 'lo') : '',
+    lines: MARKDOWN_VIEW.drawnLines,
+    key: element ? lineKey(element) : '',
     frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
     past: rect ? Math.max(0, into - rect.height) : 0,
     off: null,
@@ -23932,16 +24179,24 @@ function readSpot(force) {
     again: false,
   });
 }
-// The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
-// - the same kind (a line span, a block starting there), else the first that carries the line (lineLeaves), else - the
-// line is gone, the source got shorter - the nearest line kept before it (nearestLineElement). null: the very top.
-function spotElement(spot) {
+// The element that stands for the spot's line now (lineNow): its element if still drawn, else the one a redraw drew for
+// that line (elementForLine). null: the very top.
+function spotElement(spot, line) {
   if (spot.el && spot.el.isConnected) return spot.el;
-  if (!spot.line) return null;
+  return line ? elementForLine(line, spot.key) : null;
+}
+// The kind of line element a place was read on: a line span, or a block starting on the line.
+function lineKey(element) {
+  return element.dataset.line ? 'line' : 'lo';
+}
+// The element drawn for line: of the kind it was read on (key), else the first that carries the line (lineLeaves), else
+// - no text on screen is that line: a code block's fence, or a line that is gone - the nearest one that starts before it
+// (nearestLineElement).
+function elementForLine(line, key) {
   const column = $('#md'),
-    attribute = spot.key === 'lo' ? 'data-lo' : 'data-line',
-    element = column ? findMaybe(column, '[' + attribute + '="' + spot.line + '"]', HTMLElement) : null;
-  return element || lineLeaves(spot.line, spot.line)[0] || nearestLineElement(spot.line);
+    attribute = key === 'lo' ? 'data-lo' : 'data-line',
+    element = column ? findMaybe(column, '[' + attribute + '="' + line + '"]', HTMLElement) : null;
+  return element || lineLeaves(line, line)[0] || nearestLineElement(line);
 }
 // The last line element that starts at or before line (lineElements are in document order, their first lines never
 // going back), or null when none does.
@@ -23973,23 +24228,21 @@ function keepReadingSpot() {
     column = $('#md'),
     pane = $('#left');
   if (!spot || spot.doc !== DOC || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const width = column.getBoundingClientRect().width;
   if ((width === spot.w && !spot.again) || !isColumnLaidOut(width)) return;
   if (goOnToHeading()) {
     readSpot(true);
     return;
   } // a jump in flight goes on to its heading's new place: the spot is a point it passes
-  const element = spotElement(spot);
+  const line = lineNow(spot),
+    element = spotElement(spot, line);
   if (!element) {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
       into =
-        !spot.line || carriesLine(element, spot.line)
-          ? spot.off !== null
-            ? spot.off
-            : spot.frac * rect.height + spot.past
-          : 0; // a nearer line kept: its top
+        !line || carriesLine(element, line) ? (spot.off !== null ? spot.off : spot.frac * rect.height + spot.past) : 0; // a nearer line kept: its top
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
@@ -24206,13 +24459,16 @@ function pairDiagrams(before, after) {
 }
 
 const SOURCE_BYTES = 16 * 1024;
+// A drawing may take this long once the renderer is there, and the renderer (785 KB) this long to arrive.
+const DRAW_MS = 2000,
+  LOAD_MS = 30000;
 function renderDiagram(code) {
   if (code.length > SOURCE_BYTES || new TextEncoder().encode(code).length > SOURCE_BYTES)
     return Promise.resolve({ error: 'limit' });
   return new Promise((resolve) => {
     let worker;
     try {
-      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module' });
+      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module', name: 'ready' }); // told when its code is there
     } catch {
       resolve({ error: 'unavailable' });
       return;
@@ -24222,18 +24478,35 @@ function renderDiagram(code) {
       worker.terminate();
       resolve(reply);
     };
-    const timer = setTimeout(() => done({ error: 'timeout' }), 2000);
+    let timer = setTimeout(() => done({ error: 'unavailable' }), LOAD_MS);
     worker.onerror = (event) => {
       event.preventDefault();
       done({ error: 'unavailable' });
     };
     worker.onmessage = ({ data }) => {
-      if (typeof data?.svg === 'string') done({ svg: data.svg });
+      if (data?.ready === true) {
+        clearTimeout(timer);
+        timer = setTimeout(() => done({ error: 'timeout' }), DRAW_MS);
+      } else if (typeof data?.svg === 'string') done({ svg: data.svg });
       else if (data?.error === 'limit' || data?.error === 'invalid') done({ error: data.error });
       else done({ error: 'unsupported' });
     };
     worker.postMessage({ code });
   });
+}
+
+// What the last programs came to, newest last: the drawing, or that there is none to draw. A document drawn again - an
+// edit elsewhere in it, a return to it - has its unchanged diagrams at once, in the height they had.
+const known = new Map();
+const KNOWN_PROGRAMS = 32;
+function rememberDiagram(program, result) {
+  if ('error' in result && (result.error === 'timeout' || result.error === 'unavailable')) return; // may go well next time
+  known.delete(program);
+  known.set(program, result);
+  for (const oldest of known.keys()) {
+    if (known.size <= KNOWN_PROGRAMS) break;
+    known.delete(oldest);
+  }
 }
 
 function diagramPanel(svg) {
@@ -24265,7 +24538,8 @@ function renderFailure(pre, reason = 'unsupported') {
 
 // Detach, rather than copy, the source while the figure is visible. Its original line nodes and
 // comparison marks come back intact, and no hidden lines enter the reading-position search.
-function showDiagram(pre, code, body) {
+// isRead: the block stands in a document that is being read, whose reading place and pin marks follow the change.
+function showDiagram(pre, code, body, isRead) {
   const tools = document.createElement('span'),
     label = document.createElement('span');
   tools.className = 'md-diagram-tools';
@@ -24283,8 +24557,8 @@ function showDiagram(pre, code, body) {
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
   pre.prepend(tools);
   const program = code.textContent || '';
-  function change(drawn) {
-    const here = !!pre.closest('#md');
+  function change(drawn, isRead = true) {
+    const here = isRead && !!pre.closest('#md');
     if (here) refreshMovedSpot();
     if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
     diagram.setAttribute('aria-pressed', String(drawn));
@@ -24302,7 +24576,7 @@ function showDiagram(pre, code, body) {
     }
   }
   sourceViews.set(pre, () => change(false));
-  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'));
+  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'), isRead);
 }
 
 // A jump to a line within a program must reveal that line even while its worker is starting.
@@ -24316,25 +24590,82 @@ function revealDiagramSource(root, low, high) {
   }
 }
 
-async function drawDiagram(pre) {
+// A document about to be shown in place of its earlier drawing (before, of source lines were) keeps the source open of
+// each diagram the reader has it open for, found again by its fence's line in the new source (lines, lineOfPlace).
+function keepOpenSources(before, node, were, lines) {
+  for (const pre of findAll(before, fence, HTMLElement)) {
+    if (!sourceViews.has(pre) || pre.dataset.diagramSource !== undefined) continue;
+    const line = lineOfPlace({ line: Number(pre.dataset.lo), lines: were }, lines),
+      now = findMaybe(node, fence + '[data-lo="' + line + '"]', HTMLElement);
+    if (now) now.dataset.preferSource = 'true';
+  }
+}
+
+// The programs of a fence: its own, or both versions of it in a comparison. None when a character that hides or reorders
+// text is in it: its source stays, where the character shows in its box.
+function programsOf(pre) {
   const code = pre.querySelector('code');
-  if (!code) return;
-  const programs = compared.get(pre) || [code.textContent || ''];
-  const body = document.createElement('span');
-  body.className = 'md-diagram-body';
-  if (code.querySelector('.cc')) return renderFailure(pre);
+  if (!code || code.querySelector('.cc')) return [];
+  return compared.get(pre) || [code.textContent || ''];
+}
+async function drawDiagram(pre) {
+  const programs = programsOf(pre),
+    results = [];
   for (const program of programs) {
     if (!pre.isConnected) return;
-    const reply = await renderDiagram(program);
-    if (!pre.isConnected) return;
-    if ('error' in reply) return renderFailure(pre, reply.error);
-    const panel = diagramPanel(reply.svg);
+    const result = known.get(program) ?? (await renderDiagram(program));
+    rememberDiagram(program, result);
+    results.push(result);
+    if ('error' in result) break;
+  }
+  if (pre.isConnected) placeDiagram(pre, results, true);
+}
+// How much drawing (characters of SVG) is put in a document while it goes on the page, in one task: some twenty diagrams
+// of a usual size. The rest come as the reader nears them, as new ones do.
+const PLACED_AT_ONCE = 256 * 1024;
+// The drawings a fence came to before, or null: one of its programs is not known (drawDiagram asks a renderer), or it has
+// none to draw.
+function knownResults(pre) {
+  const programs = programsOf(pre),
+    results = [];
+  for (const program of programs) {
+    const result = known.get(program);
+    if (!result) return null;
+    results.push(result);
+  }
+  return results.length ? results : null;
+}
+// Draws the known fences of a document being put on the page, before anyone reads it, from the reading place (line)
+// outwards until PLACED_AT_ONCE is reached: those left are still to draw.
+function placeKnownDiagrams(blocks, line) {
+  const away = (pre) => Math.max(Number(pre.dataset.lo) - line, line - Number(pre.dataset.hi), 0),
+    left = [];
+  let room = PLACED_AT_ONCE;
+  for (const pre of blocks.slice().sort((one, other) => away(one) - away(other))) {
+    const results = room > 0 ? knownResults(pre) : null;
+    if (results) {
+      placeDiagram(pre, results, false);
+      for (const result of results) if ('svg' in result) room -= result.svg.length;
+    } else left.push(pre);
+  }
+  return left;
+}
+// Puts what a fence's programs came to in the block: the drawings, or why there is none above the source.
+function placeDiagram(pre, results, isRead) {
+  const code = pre.querySelector('code');
+  if (!code) return;
+  if (!results.length) return renderFailure(pre);
+  const body = document.createElement('span');
+  body.className = 'md-diagram-body';
+  for (const result of results) {
+    if ('error' in result) return renderFailure(pre, result.error);
+    const panel = diagramPanel(result.svg);
     if (!panel) return renderFailure(pre);
     body.append(panel);
   }
   const [before, after] = findAll(body, '.md-diagram', HTMLElement);
   if (after) pairFigures(before, after);
-  showDiagram(pre, code, body);
+  showDiagram(pre, code, body, isRead);
 }
 
 let drawing = false;
@@ -24358,14 +24689,23 @@ async function drawVisible() {
   }
 }
 
+// The pane that scrolls element. An observer's margin reaches past the edge of its root alone: with the page as the root,
+// the pane still cuts at its own edge whatever is outside it.
+function scrollerOf(element) {
+  let pane = element.parentElement;
+  while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  return pane;
+}
+
 // Each surface owns at most one set of off-screen fences. Disconnect the old observer
 // even when the next document has no diagrams.
 const observers = new Map();
-function prepareDiagrams(root) {
+// line: the source line the reader will stand at, 0 for the top.
+function prepareDiagrams(root, line = 0) {
   const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
   observers.get(surface)?.disconnect();
   observers.delete(surface);
-  const blocks = findAll(root, fence, HTMLElement);
+  const blocks = placeKnownDiagrams(findAll(root, fence, HTMLElement), line);
   if (!blocks.length) return;
   const observer = new IntersectionObserver(
     (entries) => {
@@ -24377,7 +24717,7 @@ function prepareDiagrams(root) {
       }
       void drawVisible();
     },
-    { rootMargin: '250px' },
+    { root: scrollerOf(root), rootMargin: '250px' },
   );
   observers.set(surface, observer);
   for (const pre of blocks) observer.observe(pre);
@@ -24683,20 +25023,47 @@ function jobAnswer(job, value) {
   if (!isRecord(value) || value.id !== job.id) return null;
   return markdownParseAnswer(value) || { ok: false, limit: MARKDOWN_LIMIT.ERROR };
 }
+// The parse workers whose code has arrived (md-parse.mjs, {ready:true}).
+const READY_WORKERS = new WeakSet();
+// The timer that ends a parse on worker, through stop: MARKDOWN_LIMITS.ms once the worker can parse. One that was just
+// started fetches its code first, and until that is here the parse waits as any read of this server does
+// (API_WAIT.READ): a slow connection, or a busy machine, is no document too hard to parse.
+function parseTimer(worker, stop) {
+  return READY_WORKERS.has(worker)
+    ? setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms)
+    : setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD }), API_WAIT.READ);
+}
+// Takes the worker's word that it can parse now, and gives the job waiting on it, if any, its time from here. false for
+// any other message.
+function noteWorkerReady(
+  worker,
+  value,
+  job,
+  stop,
+) {
+  if (!isRecord(value) || value.ready !== true) return false;
+  READY_WORKERS.add(worker);
+  if (job) {
+    clearTimeout(job.t);
+    job.t = parseTimer(worker, stop);
+  }
+  return true;
+}
 // Parses text in the worker within MARKDOWN_LIMITS -> {ok:true,tokens} or {ok:false,limit} (MARKDOWN_LIMIT), or null
-// when a newer parse took the worker over. The worker is started the first time and kept; one that runs past
-// MARKDOWN_LIMITS.ms, fails to load or is taken over is stopped (terminate) and a new one starts next time.
+// when a newer parse took the worker over. The worker is started the first time and kept; one that runs out of time
+// (parseTimer), fails to load or is taken over is stopped (terminate) and a new one starts next time.
 function parseMarkdown(text) {
   stopMarkdownParse(null);
   return new Promise((resolve) => {
     let worker = MARKDOWN_WORKER;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        MARKDOWN_WORKER = worker;
+        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        worker = MARKDOWN_WORKER = started;
         worker.onmessage = (message) => {
-          const job = MARKDOWN_JOB,
-            answer = job && jobAnswer(job, message.data);
+          const job = MARKDOWN_JOB;
+          if (noteWorkerReady(started, message.data, job, stopMarkdownParse)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           MARKDOWN_JOB = null;
@@ -24715,7 +25082,7 @@ function parseMarkdown(text) {
     MARKDOWN_JOB = {
       id,
       resolve,
-      t: setTimeout(() => stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stopMarkdownParse),
     };
     const question = {
       id,
@@ -24929,6 +25296,22 @@ function linkAction(
   if (isImagePath(reference.path)) return { open: 'asset', href: reference.path };
   return { open: null, href: plain.href, why: 'unregistered' };
 }
+// A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
+// percent codes markdown-it puts them in. Only the codes of letters and of a space are read: any other ('%23' or '%0A' in a
+// file's name, a character that hides or reorders text) stays, and an address with a scheme or a host is shown as it is
+// asked.
+function shownAddress(raw) {
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
+  return raw
+    .replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+      try {
+        return decodeURIComponent(codes).replace(/[\p{C}\p{Z}]/gu, encodeURIComponent);
+      } catch (error) {
+        return codes;
+      }
+    })
+    .replace(/%20/g, ' ');
+}
 
 /** Draw a link according to the action allowed for its destination. */
 
@@ -24987,7 +25370,7 @@ function drawLink(href, context) {
   }
   // A link that does not open: a disabled link to assistive technology, reachable by Tab (the focus shows its
   // description, as a hover does), and a tap shows the description instead of picking the block (pickSelection).
-  const shown = markHiddenPlain(target.href),
+  const shown = markHiddenPlain(shownAddress(target.href)),
     inert = countedElement('span', context),
     tip =
       target.why === 'out'
@@ -25187,11 +25570,12 @@ function* drawImage(
     return box;
   }
   const fallback = countedElement('span', context),
-    shownSource = markHiddenPlain(raw);
+    address = shownAddress(raw),
+    shownSource = markHiddenPlain(address);
   fallback.className = 'md-img';
   fallback.append(translate('그림') + ': ');
   // the alt text is drawn text, as the paragraph's, its marked characters in their boxes, pausing as it does
-  yield* drawText(fallback, alt || raw, work, context);
+  yield* drawText(fallback, alt || address, work, context);
   fallback.dataset.tip =
     place.why === 'remote'
       ? translateTemplate('원격 그림은 불러오지 않습니다 · {src}', { src: shownSource })
@@ -25451,170 +25835,6 @@ function* drawInline(
   }
 }
 
-/** Locate a saved selection for reading without changing the source coordinates used by editing. */
-
-/** Match the spelling used by stored source anchors. Keep punctuation and case. */
-function normalizedLine(text) {
-  return text.replace(/\s+/gu, ' ').trim();
-}
-
-/** A plain quotation can cross a soft line break and inline formatting markers. Never cross a blank line. */
-function words(text) {
-  return normalizedLine(text.replace(/[*`~]/gu, ''));
-}
-
-/** Share normalized source and quote text within a single redraw. No state survives a source refresh. */
-function sourceIndex(source) {
-  let normalized, plain, body;
-  return {
-    lines: () => (normalized ??= source.map(normalizedLine)),
-    passage: (quote) => {
-      plain ??= source.map((line) => words(line) || '\0');
-      body ??= plain.join(' ');
-      return uniquePassage(plain, body, quote);
-    },
-  };
-}
-
-/** Return a range only when the complete passage occurs in one place in the document. */
-function uniquePassage(lines, body, quote) {
-  const needle = words(quote);
-  if (needle.length < 12 || new Set(needle.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
-  const at = body.indexOf(needle);
-  if (at < 0 || body.indexOf(needle, at + 1) >= 0) return null;
-  let start = 0,
-    low = 0;
-  for (const [index, line] of lines.entries()) {
-    const end = start + line.length;
-    if (!low && end > at) low = index + 1;
-    if (end >= at + needle.length) return { lo: low, hi: index + 1, context: false };
-    start = end + 1;
-  }
-  return null;
-}
-
-/** A destination identifies a standalone image across a caption edit. Do not guess by filename alone. */
-function imageDestination(line) {
-  return /^!\[[^\]]*\]\((\S+)\)$/u.exec(line)?.[1];
-}
-
-/** Recover the nearest enclosing pair only when the two anchor lines identify a single range.
- * The ends can move independently when the middle of a block was edited. */
-function pairedRange(lines, anchor, length, inside) {
-  const { head, tail, head_off, tail_off } = anchor;
-  const single = length === 1 + head_off + tail_off;
-  let result = null;
-  let start = -1;
-  for (const [i, line] of lines.entries()) {
-    if (line === head && (single || head !== tail || start < 0)) start = i;
-    if (line !== tail || start < 0 || (!single && start === i)) continue;
-    const low = start + 1 - head_off,
-      high = i + 1 + tail_off;
-    start = -1;
-    if (low < 1 || high > lines.length || (inside && (low > inside.lo || high < inside.hi))) continue;
-    if (result) return null;
-    result = { lo: low, hi: high, context: false };
-  }
-  return result;
-}
-
-/** Select a distinctive surviving context only for a jump, never as a permanent line highlight. */
-function contextLine(lines, head) {
-  const image = imageDestination(head);
-  const seeds = [head.slice(0, 20), head.slice(-20)].filter(
-    (seed) => seed.length === 20 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size >= 8,
-  );
-  if (!image && !seeds.length) return null;
-  let result = null;
-  for (const [index, line] of lines.entries()) {
-    if (image ? imageDestination(line) !== image : !seeds.some((seed) => line.includes(seed))) continue;
-    if (result) return null;
-    result = { lo: index + 1, hi: index + 1, context: !image };
-  }
-  return result;
-}
-
-/** Resolve a pin against one current source snapshot. Repeated fences and math delimiters do not
- * identify a block on their own. A quote from its body distinguishes it from a neighbouring block. */
-function locateSourceLines(pin, source, index = sourceIndex(source)) {
-  const { lo: low, hi: high, anchor, quote } = pin;
-  if (!low || !high || high < low || !source.length) return null;
-  const stored = high <= source.length && !pin.stale ? { lo: low, hi: high, context: false } : null;
-  if (!anchor?.head || !anchor.tail) return stored;
-  const { head, tail, head_off, tail_off } = anchor;
-  const wrapped = /^(?:`{3,}|~{3,}|\$\$|\\begin\{)/u.test(head) && low !== high;
-  if (
-    !wrapped &&
-    stored &&
-    normalizedLine(source[low - 1 + head_off] ?? '') === head &&
-    normalizedLine(source[high - 1 - tail_off] ?? '') === tail
-  )
-    return stored;
-  const lines = index.lines();
-  const excerpt = quote && (wrapped || quote.length < 160) ? index.passage(quote) : null;
-  const pair = pairedRange(lines, anchor, high - low + 1, excerpt);
-  if (pair && (!wrapped || excerpt || !quote)) return pair;
-  if (excerpt && (wrapped || (quote && words(head).includes(words(quote))) || low !== high)) return excerpt;
-  return contextLine(lines, head);
-}
-
-/** The first two places (their first lines) where lines of text stand in source, whole and together. */
-function placesOf(source, text) {
-  const places = [];
-  for (let start = 1; start + text.length - 1 <= source.length && places.length < 2; start++)
-    if (text.every((line, index) => source[start - 1 + index] === line)) places.push(start);
-  return places;
-}
-
-/** Where lines known by their text stand in the source now, or null when they no longer do. The same lines at the same
- * numbers are that place. Else the one place in the source where those very lines stand together - text was added or
- * removed above them, the common change - is. Lines that changed, or that stand in two places, have no place this can
- * vouch for. */
-function linesWhere(source, want) {
-  const text = String(want.text).split('\n'),
-    lineCount = text.length;
-  if (
-    want.lo >= 1 &&
-    want.lo - 1 + lineCount <= source.length &&
-    text.every((line, index) => source[want.lo - 1 + index] === line)
-  )
-    return { lo: want.lo, hi: want.lo + lineCount - 1 };
-  const [only, another] = placesOf(source, text);
-  return only !== undefined && another === undefined ? { lo: only, hi: only + lineCount - 1 } : null;
-}
-
-/** The lines a numbered snippet ('   40  text' lines, limn.pins.location.mapping.snippet) holds, by number. */
-function snippetLines(snippet) {
-  const lines = new Map();
-  for (const row of String(snippet || '').split('\n')) {
-    const match = /^\s*(\d+)(?: {2}(.*))?$/.exec(row);
-    if (match) lines.set(Number(match[1]), match[2] || '');
-  }
-  return lines;
-}
-
-/** Where lines first..last of one version of a source (before) stand in a later one (after), or null when that cannot be
- * told. Lines above every change keep their numbers and lines below every change keep their distance to the end, also
- * where the same text stands more than once. Between the changes only text that stands once in both versions is known
- * again: a line like 'enabled = true' that several sections write names none of them. */
-function carriedLines(before, after, first, last) {
-  if (first < 1 || last > before.length) return null;
-  const shift = after.length - before.length,
-    shared = Math.min(before.length, after.length);
-  let top = 0,
-    bottom = 0;
-  while (top < shared && before[top] === after[top]) top++;
-  while (bottom < shared && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
-  const above = last <= top,
-    below = first > before.length - bottom;
-  if (above && (!below || shift === 0)) return { lo: first, hi: last };
-  if (below && !above) return { lo: first + shift, hi: last + shift };
-  const text = before.slice(first - 1, last),
-    [place, another] = placesOf(after, text);
-  if (place === undefined || another !== undefined || placesOf(before, text).length > 1) return null;
-  return { lo: place, hi: place + last - first };
-}
-
 // A reading hint never owns the source coordinates. All offsets refer to the input
 // text (PDF.js compact flow, or a source line), even when markup is discarded.
 
@@ -25866,15 +26086,24 @@ function chosenPlace(chosen, first, last) {
   const before = chosenFrom.get(pick);
   return before && isSettled ? carriedLines(before, MARKDOWN_VIEW.lines, first, last) : null;
 }
+// The lines of the drawing the chosen ones stand on (chosenPlace). Null when nothing is chosen in this document's text.
+function chosenLines(chosen) {
+  if (!chosen || !isMarkdownDoc() || chosen.file !== MARKDOWN_VIEW.file || isRegion(chosen)) return null;
+  return chosen.lo && chosen.hi ? chosenPlace(chosen, chosen.lo, chosen.hi) : null;
+}
+// A document about to be shown keeps the source of a diagram open where lines of its program are chosen: under the
+// drawing they would not be seen.
+function openChosenSource(node) {
+  const place = chosenLines(shownChoice());
+  if (place) revealDiagramSource(node, place.lo, place.hi);
+}
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(chosen) {
   $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
-  const low = chosen && chosen.lo,
-    high = chosen && chosen.hi;
+  const place = chosenLines(chosen);
   let passage = null;
-  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
-    const place = chosenPlace(chosen, low, high);
-    const leaves = place ? lineLeaves(place.lo, place.hi) : [];
+  if (place) {
+    const leaves = lineLeaves(place.lo, place.hi);
     const pick = COMPOSE.current;
     if (
       chosen === pick &&
@@ -26362,7 +26591,9 @@ function* renderTokens(
   context,
 ) {
   const renderer = makeRenderer(root, context),
-    work = { n: 0 };
+    work = { n: 0 },
+    opening = tokens[0]?.map?.[0] === 0 ? tokens[0].type : ''; // what line 1 is
+  if (opening !== 'paragraph_open' && opening !== 'front_matter') context.bom = false; // the mark is in no text drawn
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     let last = i;
@@ -26430,8 +26661,8 @@ function makeRenderer(root, context) {
       yield* drawInline(markdownToken, top, work, context);
       const heading = context.heads[context.heads.length - 1];
       if (heading && heading.el === top) {
-        heading.title = (top.textContent || '').trim();
-        heading.slug = headingSlug(heading.title);
+        heading.title = headingText(top).trim();
+        heading.slug = headingSlug(headingText(top, '.md-html-in,.md-pic,.md-img'));
       }
       if (top.tagName === 'P' && top.querySelectorAll('.md-pic').length === 1 && !(top.textContent || '').trim())
         top.classList.add('md-fig'); // a paragraph that is one image
@@ -26545,12 +26776,22 @@ function* drawFrontMatter(
     if (isPauseDue(work)) yield;
   }
 }
-// GitHub's heading slug: lower case, punctuation dropped, spaces to '-'. Pure.
-function headingSlug(title) {
-  return String(title)
-    .trim()
+/**
+ * The text of a drawn heading (or a part of it) as its source reads: a drawn formula is its TeX, not the glyphs, MathML
+ * and annotation KaTeX draws for it. Elements that match leftOut give nothing - for the slug a raw HTML tag and an
+ * image, which GitHub reads no text from.
+ */
+function headingText(node, leftOut = '') {
+  if (node instanceof Text) return node.data;
+  if (!(node instanceof HTMLElement) || (leftOut && node.matches(leftOut))) return '';
+  return node.dataset.tex ?? Array.from(node.childNodes, (child) => headingText(child, leftOut)).join('');
+}
+// GitHub's heading slug: lower case, spaces to '-', and everything dropped but '-' and what Ruby's \p{Word} holds -
+// letters, their combining marks, decimal digits ('²' and '½' are none) and '_' with its like. Pure.
+function headingSlug(text) {
+  return String(text)
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\s-]/gu, '')
     .replace(/\s/g, '-');
 }
 
@@ -26569,15 +26810,17 @@ function newApartParser() {
 // stopApartParse ended it. A parse still waiting is ended first.
 function parseApart(parser, text) {
   stopApartParse(parser, null);
+  const stop = (answer) => stopApartParse(parser, answer);
   return new Promise((resolve) => {
     let worker = parser.worker;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        parser.worker = worker;
+        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        worker = parser.worker = started;
         worker.onmessage = (message) => {
-          const job = parser.job,
-            answer = job && jobAnswer(job, message.data);
+          const job = parser.job;
+          if (noteWorkerReady(started, message.data, job, stop)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           parser.job = null;
@@ -26585,7 +26828,7 @@ function parseApart(parser, text) {
         };
         worker.onerror = (event) => {
           event.preventDefault();
-          stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.LOAD });
+          stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
         };
       }
     } catch (error) {
@@ -26596,7 +26839,7 @@ function parseApart(parser, text) {
     parser.job = {
       id,
       resolve,
-      t: setTimeout(() => stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stop),
     };
     const question = {
       id,
@@ -28938,6 +29181,12 @@ function drawRevisionFormat() {
   if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.base && REVISION_VIEW.sourceCommit === revisionKey())
     $('#revision-status').textContent = REVISION_VIEW.rangeLine;
 }
+/** Reads the source diff of the range on screen beside its rendered compare, unless it is read already: the range's
+ * list painting and its last-seen count come with that answer. */
+function readRangeCounts() {
+  if (REVISION_VIEW.base && REVISION_VIEW.sourceCommit !== revisionKey())
+    loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
+}
 // Switches the format shown, keeping the comparison's scale for the selected commit.
 function setRevisionFormat(format) {
   chooseRevisionFormat(revisionFormatFor(format, !!REVISION_VIEW.overlay, lacksComparisonPdf(), isDrawnFromMarkdown()));
@@ -28946,9 +29195,7 @@ function setRevisionFormat(format) {
     if (RENDERED_COMPARE.key !== revisionKey())
       showRenderedCompare(REVISION_VIEW.commit, REVISION_VIEW.base, REVISION_VIEW.seq, DOC);
     else $('#revision-status').textContent = RENDERED_COMPARE.line;
-    // a range's list painting and its last-seen count come with its source diff's answer: read it beside the compare
-    if (REVISION_VIEW.base && REVISION_VIEW.sourceCommit !== revisionKey())
-      loadRevisionSource(REVISION_VIEW.commit, REVISION_VIEW.seq, DOC);
+    readRangeCounts();
   }
   if (REVISION_VIEW.format === DIFF_FORMAT.SOURCE && !REVISION_VIEW.base && isDrawnFromMarkdown())
     $('#revision-status').textContent = '';
@@ -28987,6 +29234,7 @@ function setViewMode(mode, leaving) {
   if (!revisions) {
     clearRevisionTarget();
     clearRenderedCompare();
+    sourceOk(HISTORY_SOURCE); // its [다시 시도] reads for this view
   }
   if (revisions) loadRevisions();
   else {
@@ -29010,6 +29258,8 @@ function revisionQuery(query, doc) {
   return withDocQuery(query + (isDrawnFromMarkdown() ? '&images=1' : ''), doc);
 }
 
+// What the message of a history that could not be read again is keyed by.
+const HISTORY_SOURCE = 'revisions';
 // Reads the document's recent commits into the changes view. Without history (not Git, a view-only PDF, no recent
 // commit, or more history files than the server names one by one: reason too_many_files) the one reason line stays and
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
@@ -29061,6 +29311,7 @@ async function loadRevisions() {
         query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
         where: NOTICE_HOST.LINE,
+        source: HISTORY_SOURCE,
         retry: () => {
           if (document.body.classList.contains('revision-open')) void loadRevisions();
         },
@@ -29068,7 +29319,9 @@ async function loadRevisions() {
       })
     ).data;
   } catch (error) {
-    if (!stay && seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
+    // the reader is back in the manuscript: a list that did not come concerns nothing on screen
+    if (!document.body.classList.contains('revision-open')) sourceOk(HISTORY_SOURCE);
+    else if (!stay && seq === REVISION_VIEW.seq) list.textContent = '변경사항을 읽지 못했습니다.';
     return;
   }
   if (read !== HISTORY_READ || docKey !== DOC) return;
@@ -29185,8 +29438,10 @@ async function loadRevisions() {
     )
       resolveSeen(docKey || '', rows[0].id);
     const range = kept.mode === RANGE_MODE.ONE ? kept : { ...kept, end: kept.endSet ? kept.end : rows[0].id };
-    if (stay && isShown(range)) drawRange();
-    else showRange(range, REVISION_VIEW.format);
+    if (stay && isShown(range)) {
+      if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) readRangeCounts();
+      drawRange();
+    } else showRange(range, REVISION_VIEW.format);
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
@@ -29236,12 +29491,13 @@ function sideRows(rows) {
   });
   return out;
 }
-// Whether a range is what the pane on screen shows already, or its comparison PDF is on its way. A range's comparison
-// PDF never counts: read again, a range comes back in its source diff.
+// Whether a range is what the pane on screen shows already, or its comparison is on its way: not one that failed. A
+// range's comparison PDF never counts: read again, a range comes back in its source diff.
 function isShown(range) {
   const request = rangeRequest(range, REVISION_VIEW.seen);
   if (request.commit !== REVISION_VIEW.commit || request.base !== REVISION_VIEW.base) return false;
   if (REVISION_VIEW.format === DIFF_FORMAT.PDF) return !request.base && REVISION_VIEW.pdfCommit === revisionKey();
+  if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) return RENDERED_COMPARE.key === revisionKey();
   return REVISION_VIEW.format !== DIFF_FORMAT.SOURCE || REVISION_VIEW.sourceCommit === revisionKey();
 }
 // Shows a range: opens what it asks, then draws the picker - a range always in its source diff (its comparison PDF is
@@ -29966,11 +30222,19 @@ function highlightPinLines(target) {
   if (first) bringToChange(first);
 }
 // REVISION_VIEW.back remembers the manuscript document that opened [변경 보기], so [원고로] returns there.
-// [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from.
+// [원고로] and Esc in the changes view: back to the manuscript view, and to the document it was opened from. The focus
+// the closing view had goes to the button on the pin's card that opened it, else to the document (focusHold), not to
+// <body>, from which Tab starts the page anew.
 function returnToManuscript() {
-  const back = takeReturnDocument();
+  const back = takeReturnDocument(),
+    pin = REVISION_VIEW.target?.id,
+    focused = document.activeElement,
+    isLeft = !!focused && $('#revision-view').contains(focused);
   setViewMode(VIEW_MODE.MANUSCRIPT);
   if (back && back !== DOC && docInfo(back)) switchDoc(back);
+  if (!isLeft) return;
+  const opener = pin ? findAll($('#right'), `[data-id="${pin}"] [data-act="change"]`, HTMLElement) : [];
+  focusHold(opener.find((button) => button.getClientRects().length > 0) || $('#left'));
 }
 /** Go from changed paragraph `number`, which reads `text`, to its place on the pages, whose boxes flash as an arrival's do. The
  * manuscript may have changed since the commit, so the place counts only while that paragraph still reads the same, on
@@ -30676,8 +30940,10 @@ async function pollLightOnce(editing = false) {
   ) {
     markdownSurface().reading().asked = meta.src_mtime;
     markdownSurface().build();
-    // a tree image rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
-  } else if (isMarkdownDoc()) void markdownSurface().checkTreeImages();
+  } else if (isMarkdownDoc()) {
+    void markdownSurface().retryParser();
+    void markdownSurface().checkTreeImages(); // one rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
+  }
   if (applied) {
     LAST_PINS_REVISION = meta.pins_rev;
     LAST_SRC_MTIME = sig;
@@ -46529,23 +46795,40 @@ async function buildMarkdownDoc() {
   showDocumentNode(root);
   compareRedrawnSource(docKey || '', before, MARKDOWN_VIEW.lines);
 }
+// The document stands as its lines because the parser's code did not come: asks for it again, with nothing to parse, and
+// draws the document once it is there. The lines stay as they are until then, and a parse in flight goes first. Each
+// light poll calls it (documents/flow-polling.ts).
+async function retryMarkdownParser() {
+  const isWaiting = () => MARKDOWN_VIEW.limit === MARKDOWN_LIMIT.LOAD && MARKDOWN_VIEW.shown === DOC && isMarkdownDoc();
+  if (MARKDOWN_JOB || !isWaiting()) return;
+  const answer = await parseMarkdown('');
+  if (answer?.ok && isWaiting()) void buildMarkdownDoc();
+}
 // Puts node in #doc, keeping the reading spot (the source line at the pane's top, and how far down it), then the marks,
 // the outline, the strip and the chosen lines. While the column is hidden (under the changes view) nothing can be
 // measured: the spot read before it was hidden (MARKDOWN_VIEW.spot, or the view a return asks for) is kept as its line
 // and marked to be put back on that line's new element once the column is shown, at whatever width (keepReadingSpot).
+// The same around a notice, which has no line to read the spot off or to put it back on: the document drawn after it -
+// once a read that failed is answered - is at the spot read before.
 function showDocumentNode(node) {
-  const shown = isColumnShown(),
-    want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
-    anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
+  const isNotice = node.classList.contains('md-note'),
+    isMeasured = isColumnShown() && !isNotice && MARKDOWN_VIEW.drawnLines.length > 0;
+  if (isNotice) refreshMovedSpot();
+  const want = prepareMarkdownColumn(DOC, node.dataset.limit || null, isMeasured),
+    anchor = isMeasured ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
     focusedBadge = badgeFocus();
+  if (MARKDOWN_VIEW.shown === DOC) keepOpenSources($('#doc'), node, MARKDOWN_VIEW.drawnLines, MARKDOWN_VIEW.lines);
   $('#doc').replaceChildren(node);
-  recordDrawnSource();
+  recordDrawnSource(isNotice);
   preparePictures(node);
-  prepareDiagrams(node);
+  openChosenSource(node);
+  const place = isMeasured ? anchor : MARKDOWN_VIEW.spot;
+  prepareDiagrams(node, place ? lineOfPlace(place, MARKDOWN_VIEW.lines) : 0);
   setShownDocument(DOC);
   fitWideFormulas();
-  restoreReadingAnchor(anchor);
+  if (isMeasured) restoreReadingAnchor(anchor);
+  else keepReadingSpot();
   if (COLUMN_OBSERVER) COLUMN_OBSERVER.observe(node);
   drawOutline();
   lineMarks().draw();
@@ -55609,11 +55892,12 @@ function splitShare(value) {
 
 // The way the two panes stand: SPLIT_ORIENT.ROW side by side, SPLIT_ORIENT.STACK one under the other.
 // A reading spot in a side document: a PDF's page and how far into it (0 to 1) the pane's top is, or a source
-// document's line at the top and the px of it above the top.
+// document's line at the top and the px of it above the top, with the source the line is counted in (lines) while this
+// page holds the spot: the text is found again by it in a newer source (lineOfPlace).
 // SPLIT: whether the pane is open and how it stands (orient), the document it shows, its visit (each document opened
 // or drawn again is a new one: an answer of an older visit is dropped), its turn (each document chosen, each opening
 // and closing is a new one: a swap still waiting on the main pane's switch gives way to it), the meta of a PDF
-// document (null for a document drawn from its source), the pages' scale (CSS px per point) and whether it is the
+// document (null for a document drawn from its source), the source lines of the drawing in the pane (lines), the pages' scale (CSS px per point) and whether it is the
 // fitted one (fit: it follows the pane's width), and the pane's share of the document area.
 const SPLIT = {
   open: false,
@@ -55622,6 +55906,7 @@ const SPLIT = {
   visit: 0,
   turn: 0,
   meta: null,
+  lines: [],
   scale: 0,
   fit: true,
   share: SPLIT_SHARE.start,
@@ -55647,6 +55932,9 @@ function nextSplitVisit() {
 function setSplitMeta(meta) {
   SPLIT.meta = meta;
 }
+function setSplitLines(lines) {
+  SPLIT.lines = lines;
+}
 function setSplitScale(scale, fit) {
   SPLIT.scale = scale;
   SPLIT.fit = fit;
@@ -55655,7 +55943,7 @@ function setSplitShare(share) {
   SPLIT.share = share;
 }
 // The reading spot the side pane last had in each document this tab showed there, kept in sessionStorage
-// (splitDocView) so a reload opens it there again. The main pane's own spots (VIEW_BY) are apart.
+// (splitDocView) so a reload opens it there again, a source document by its line's number alone. The main pane's own spots (VIEW_BY) are apart.
 const SIDE_SPOTS = new Map();
 function sideSpot(doc) {
   return SIDE_SPOTS.get(doc) || null;
@@ -55663,7 +55951,8 @@ function sideSpot(doc) {
 function keepSideSpot(doc, spot) {
   SIDE_SPOTS.set(doc, spot);
   try {
-    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries())));
+    const numbersAlone = (field, value) => (field === 'lines' ? undefined : value);
+    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries()), numbersAlone));
   } catch (error) {}
 }
 // Reads the spots kept by an earlier load of this tab: a spot of another shape is left out.
@@ -56253,6 +56542,13 @@ const SIDE_PARSER = newApartParser();
 function stopSideParse() {
   stopApartParse(SIDE_PARSER, null);
 }
+// Asks for the parser's code again while the pane shows a document's lines for want of it, with nothing to parse: whether
+// it came. false too while an earlier question waits, or once a newer draw or the pane's close ended this one.
+async function sideParserCame() {
+  if (SIDE_PARSER.job || !findMaybe($('#split-body'), '.sp-md[data-limit="' + MARKDOWN_LIMIT.LOAD + '"]', HTMLElement))
+    return false;
+  return !!(await parseApart(SIDE_PARSER, ''))?.ok;
+}
 // Document doc's source lines (a Markdown document unless text) drawn for the pane: the root to put in it, or null when
 // live() turned false on the way (a newer draw).
 async function buildSideSource(doc, lines, text, live) {
@@ -56293,6 +56589,7 @@ async function sideLines(lines, limit, live) {
   root.lang = '';
   root.style.setProperty('--gut', String(String(lines.length).length + 1));
   if (limit) {
+    root.dataset.limit = limit;
     const head = document.createElement('div');
     head.className = 'md-limit';
     head.setAttribute('role', 'status');
@@ -56319,7 +56616,8 @@ function sideNotice(text) {
 function sideLineElements() {
   return findAll($('#split-body'), '[data-line],[data-lo]', HTMLElement);
 }
-// The source line at the pane's top and the px of its element above the top; line 0 before any line.
+// The source line at the pane's top, the px of its element above the top and the source it is counted in; line 0 before
+// any line.
 function readLineSpot() {
   const body = $('#split-body'),
     top = body.getBoundingClientRect().top,
@@ -56336,22 +56634,28 @@ function readLineSpot() {
   }
   if (at < 0 || body.scrollTop <= 0) return { line: 0, off: 0 };
   const element = elements[at];
-  return { line: +(element.dataset.line || element.dataset.lo || 0), off: top - element.getBoundingClientRect().top };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    lines: SPLIT.lines,
+  };
 }
-// Scrolls the pane so that spot's line is at its top, as far into it as it was; the top of the document for line 0.
-// A line no element starts on goes to the last element that starts before it.
+// Scrolls the pane so that spot's line - the same text in the source drawn now (lineOfPlace) - is at its top, as far
+// into it as it was; the top of the document for line 0. A line no element starts on goes to the last element that
+// starts before it.
 function placeLineSpot(spot) {
   const body = $('#split-body');
   if (!spot || !spot.line) {
     body.scrollTop = 0;
     return;
   }
+  const line = lineOfPlace(spot, SPLIT.lines);
   let element =
-    findMaybe(body, '[data-line="' + spot.line + '"]', HTMLElement) ||
-    findMaybe(body, '[data-lo="' + spot.line + '"]', HTMLElement);
+    findMaybe(body, '[data-line="' + line + '"]', HTMLElement) ||
+    findMaybe(body, '[data-lo="' + line + '"]', HTMLElement);
   if (!element)
     for (const candidate of sideLineElements()) {
-      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > spot.line) break;
+      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > line) break;
       element = candidate;
     }
   if (!element) return;
@@ -56546,14 +56850,18 @@ async function drawSideDoc(doc, visit) {
         return;
       }
       const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
-        root = await buildSideSource(doc, answer.lines.map(String), text, live);
+        lines = answer.lines.map(String),
+        root = await buildSideSource(doc, lines, text, live);
       if (!root || !live()) return;
       const spot = at();
+      keepOpenSources(body, root, SPLIT.lines, lines);
       body.replaceChildren(root);
+      setSplitLines(lines);
       preparePictures(root);
-      prepareDiagrams(root);
+      const line = spot && typeof spot.line === 'number' ? spot : null;
+      prepareDiagrams(root, line ? lineOfPlace(line, lines) : 0);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
-      placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
+      placeLineSpot(line);
     } else {
       const meta = await readSideMeta(doc);
       if (!live()) return;
@@ -56668,22 +56976,17 @@ function chooseSideDoc(doc) {
 function asKeptView(spot) {
   return typeof spot.page === 'number'
     ? { page: spot.page, frac: spot.frac, lay: null }
-    : { line: spot.line, off: spot.off, lay: LAYOUT };
+    : { line: spot.line, off: spot.off, lines: spot.lines, lay: LAYOUT };
 }
 // The main pane's reading spot now, as a side spot. While the pane shows: its top page and how far into it, or the
-// line at its top (a Markdown or text document's top while no line stands above the pane's top). While the changes
-// view hides it: the spot it keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot). Null for none (the
+// line at its top (line 0 at a Markdown or text document's very top). While the changes view hides it: the spot it
+// keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot, readingAnchor). Null for none (the
 // document not drawn yet).
 function mainSpotNow() {
   const shown = $('#left').getClientRects().length > 0;
   if (isMarkdownDoc()) {
-    if (!shown) {
-      const spot = MARKDOWN_VIEW.spot;
-      return spot && spot.doc === DOC ? { line: spot.line, off: 0 } : null;
-    }
-    if (MARKDOWN_VIEW.shown !== DOC) return null;
-    const anchor = readingAnchor();
-    return anchor ? { line: anchor.line, off: anchor.off } : { line: 0, off: 0 };
+    const anchor = MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null;
+    return anchor && { line: anchor.line, off: anchor.off, lines: anchor.lines };
   }
   const anchor = shown ? topAnchor() : keptSpot();
   return anchor ? { page: anchor.page, frac: anchor.frac } : null;
@@ -56747,7 +57050,7 @@ function swapSpots(sideHere, mainHere) {
   if ($('#left').getClientRects().length) {
     if (isMarkdownDoc()) {
       if (sideHere && typeof sideHere.line === 'number') {
-        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+        restoreReadingAnchor(sideHere);
         readSpot(true);
       }
     } else if (sideHere && typeof sideHere.page === 'number')
@@ -56779,8 +57082,15 @@ function refreshSide() {
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING) return;
-  if (stamp === SIDE_DRAWN) retrySidePictures();
-  else void drawSideDoc(doc, nextSplitVisit());
+  if (stamp === SIDE_DRAWN) {
+    retrySidePictures();
+    void retrySideParser(doc, SPLIT.visit);
+  } else void drawSideDoc(doc, nextSplitVisit());
+}
+// The side document stands as its lines because the parser's code did not come: asks for it again and draws the document
+// once it is there, as the main pane does (markdown/view.ts retryMarkdownParser). The lines stay until then.
+async function retrySideParser(doc, visit) {
+  if ((await sideParserCame()) && SPLIT.open && SPLIT.visit === visit) void drawSideDoc(doc, nextSplitVisit());
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.
@@ -57348,6 +57658,7 @@ setPageNavigation({
 setMarkdownSurface({
   reading: () => MARKDOWN_VIEW,
   build: buildMarkdownDoc,
+  retryParser: retryMarkdownParser,
   checkTreeImages,
   readingAnchor,
   positionLabel: markdownPositionLabel,
@@ -58498,17 +58809,18 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
-// What the message of a first read that failed is keyed by, whichever document it was for.
+// What the message of a first read that is asked again is keyed by, whichever document it was for.
 const FIRST_META_SOURCE = 'first-meta';
 /** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; throws what api()
- * throws. `again` is what the [다시 시도] on the message of a read without an answer runs. */
+ * throws. `again` is what the [다시 시도] on the message of a read without an answer runs, and the message then stays
+ * until openFirstDocument has a document; without it the message is that document's own, gone once its meta is read. */
 async function readFirstMeta(again) {
   setDoc(initialDoc());
   const answer = await api('GET /api/meta', {
     query: withDocQuery(''),
     what: '화면 정보 읽기',
     where: NOTICE_HOST.LINE,
-    source: FIRST_META_SOURCE,
+    source: again ? FIRST_META_SOURCE : undefined,
     retry: again,
   });
   return answer.data;

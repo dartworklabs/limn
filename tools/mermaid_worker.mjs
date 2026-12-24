@@ -1,4 +1,5 @@
-/** One untrusted Markdown fence per dedicated worker. The caller terminates stalled work and validates the returned SVG. */
+/** One untrusted Markdown fence per dedicated worker. The worker says {ready: true} once its code has arrived, then
+ * answers the fence. The caller terminates stalled work and validates the returned SVG. */
 import { preprocess } from '@mermaid-js/core/preprocess';
 import { flowchart } from '@mermaid-js/diagram-flowchart';
 import { sequence } from '@mermaid-js/diagram-sequence';
@@ -93,3 +94,5 @@ self.addEventListener(
   },
   { once: true },
 );
+// Only a page that knows the word is told: one opened before an update takes any first reply for the drawing's.
+if (self.name === 'ready') self.postMessage({ ready: true });

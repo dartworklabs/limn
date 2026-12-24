@@ -163,6 +163,40 @@ class CompareBase(BrowserBase):
         )
 
 
+class ReadAgain(CompareBase):
+    """The history read again while the rendered compare is on screen asks again for what did not come."""
+
+    def read_again(self, page):
+        """Read the document's history again under what is on screen."""
+        page.evaluate("async () => { await loadRevisions(); }")
+
+    def test_a_compare_that_failed_is_read_again(self):
+        """The two versions did not come: they are read with the history, as a source diff that failed is."""
+        page = self.open(0)
+        until(page, DRAWN, 20)
+        page.route("**/api/revision-source?*", lambda route: route.abort(), times=1)
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, "/두 버전을 읽지 못했습니다/.test($('#revision-rendered').textContent)", 15)
+        self.read_again(page)
+        until(page, COMPARED, 15)
+
+    def test_a_count_since_last_seen_that_failed_is_read_again(self):
+        """[마지막으로 본 뒤] in the rendered compare counts with the source diff's answer. That failed: it is asked for
+        with the history, the compare stays as it is, and the button has its number, not '…' for good."""
+        record = json.dumps(json.dumps({"nt": {"id": self.c[2], "at": "11-17 10:00"}}))
+        page = self.open(0, init="localStorage.setItem('limnRevSeen',%s)" % record)
+        until(page, DRAWN, 20)
+        page.route("**/api/revision-diff?*", lambda route: route.abort(), times=1)
+        page.evaluate("setViewMode(VIEW_MODE.REVISIONS)")
+        until(page, COMPARED + "&&REVISION_VIEW.seenState===SEEN_STATE.ERROR", 15)
+        page.evaluate("()=>{document.querySelector('#revision-rendered .mdc-frame').dataset.kept='1';}")
+        self.read_again(page)
+        until(page, "REVISION_VIEW.seenState===SEEN_STATE.OK", 15)
+        settle(page)
+        self.assertIn("2", page.locator('#revision-range [data-range="last"]').inner_text())
+        self.assertEqual(page.locator('.mdc-frame[data-kept="1"]').count(), 1)
+
+
 class Compare(CompareBase):
     """What each commit's compare marks, and how it reads."""
 

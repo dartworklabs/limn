@@ -58,15 +58,24 @@ function chosenPlace(chosen: ShownChoice, first: number, last: number) {
   const before = chosenFrom.get(pick);
   return before && isSettled ? carriedLines(before, MARKDOWN_VIEW.lines, first, last) : null;
 }
+// The lines of the drawing the chosen ones stand on (chosenPlace). Null when nothing is chosen in this document's text.
+function chosenLines(chosen: ShownChoice | null) {
+  if (!chosen || !isMarkdownDoc() || chosen.file !== MARKDOWN_VIEW.file || isRegion(chosen)) return null;
+  return chosen.lo && chosen.hi ? chosenPlace(chosen, chosen.lo, chosen.hi) : null;
+}
+// A document about to be shown keeps the source of a diagram open where lines of its program are chosen: under the
+// drawing they would not be seen.
+function openChosenSource(node: HTMLElement) {
+  const place = chosenLines(shownChoice());
+  if (place) revealDiagramSource(node, place.lo, place.hi);
+}
 // Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(chosen: ShownChoice | null) {
   $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
-  const low = chosen && chosen.lo,
-    high = chosen && chosen.hi;
+  const place = chosenLines(chosen);
   let passage: Range | null = null;
-  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
-    const place = chosenPlace(chosen, low, high);
-    const leaves = place ? lineLeaves(place.lo, place.hi) : [];
+  if (place) {
+    const leaves = lineLeaves(place.lo, place.hi);
     const pick = COMPOSE.current;
     if (
       chosen === pick &&
@@ -323,4 +332,12 @@ function finishPendingPinJump() {
   if (jump && jump.doc === DOC && jump.seq === SWITCHSEQ) jumpToPinLines(jump.id, jump.change);
 }
 
-export { markChosenLines, shownChoice, jumpToPinLines, drawPinMarks, showLines, finishPendingPinJump };
+export {
+  markChosenLines,
+  openChosenSource,
+  shownChoice,
+  jumpToPinLines,
+  drawPinMarks,
+  showLines,
+  finishPendingPinJump,
+};

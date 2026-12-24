@@ -3,7 +3,7 @@
  * A draw publishes only during the visit that requested it, and waits while an input method owns a field in the column.
  */
 import { preparePictures } from './view-figures.ts';
-import { prepareDiagrams } from './view-diagrams.ts';
+import { keepOpenSources, prepareDiagrams } from './view-diagrams.ts';
 import { listenToMarkdownNavigation } from './input-navigation.ts';
 import { listenToMarkdownSelection } from './input-selection.ts';
 import { imeHeldIn, IME_ON_FREE, DOC } from '../app/state.ts';
@@ -28,15 +28,23 @@ import { noticeFocus, noticeRefocus } from '../platform/notices.ts';
 import { MARKDOWN_LIMIT } from '../app/rules-tables.ts';
 import { textSurface, lineMarks, linePick } from './state-seams.ts';
 import { compareRedrawnSource, tintChangedLines } from '../documents/flow-updates.ts';
-import { parseMarkdown } from './flow-parse.ts';
+import { MARKDOWN_JOB, parseMarkdown } from './flow-parse.ts';
 import type { MarkdownParse } from './flow-parse.ts';
 import { hasMath, loadTexRenderer, fitWideFormulas } from './view-math.ts';
 import { renderDocument } from './view-blocks.ts';
-import { isColumnShown, readingAnchor, restoreReadingAnchor, readSpot, keepReadingSpot } from './view-reading.ts';
+import {
+  isColumnShown,
+  readingAnchor,
+  restoreReadingAnchor,
+  readSpot,
+  refreshMovedSpot,
+  keepReadingSpot,
+} from './view-reading.ts';
 import { drawOutline, updateMarkdownStrip } from './view-outline.ts';
 import { relevelForLineView } from './flow-pick.ts';
-import { markChosenLines, shownChoice, finishPendingPinJump, drawPinMarks } from './view-marks.ts';
+import { markChosenLines, openChosenSource, shownChoice, finishPendingPinJump, drawPinMarks } from './view-marks.ts';
 import { finishPendingHeading } from './flow-links.ts';
+import { lineOfPlace } from './rules-location.ts';
 
 let MARKDOWN_DRAW_WAITING = false;
 // Whether a redraw would take a text field from under the person typing in it: a field inside #doc that is composing,
@@ -185,23 +193,40 @@ async function buildMarkdownDoc() {
   showDocumentNode(root);
   compareRedrawnSource(docKey || '', before, MARKDOWN_VIEW.lines);
 }
+// The document stands as its lines because the parser's code did not come: asks for it again, with nothing to parse, and
+// draws the document once it is there. The lines stay as they are until then, and a parse in flight goes first. Each
+// light poll calls it (documents/flow-polling.ts).
+async function retryMarkdownParser() {
+  const isWaiting = () => MARKDOWN_VIEW.limit === MARKDOWN_LIMIT.LOAD && MARKDOWN_VIEW.shown === DOC && isMarkdownDoc();
+  if (MARKDOWN_JOB || !isWaiting()) return;
+  const answer = await parseMarkdown('');
+  if (answer?.ok && isWaiting()) void buildMarkdownDoc();
+}
 // Puts node in #doc, keeping the reading spot (the source line at the pane's top, and how far down it), then the marks,
 // the outline, the strip and the chosen lines. While the column is hidden (under the changes view) nothing can be
 // measured: the spot read before it was hidden (MARKDOWN_VIEW.spot, or the view a return asks for) is kept as its line
 // and marked to be put back on that line's new element once the column is shown, at whatever width (keepReadingSpot).
+// The same around a notice, which has no line to read the spot off or to put it back on: the document drawn after it -
+// once a read that failed is answered - is at the spot read before.
 function showDocumentNode(node: HTMLElement) {
-  const shown = isColumnShown(),
-    want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
-    anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
+  const isNotice = node.classList.contains('md-note'),
+    isMeasured = isColumnShown() && !isNotice && MARKDOWN_VIEW.drawnLines.length > 0;
+  if (isNotice) refreshMovedSpot();
+  const want = prepareMarkdownColumn(DOC, node.dataset.limit || null, isMeasured),
+    anchor = isMeasured ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   const focused = noticeFocus(), // on a save's undo: it goes with the column, and comes back to the new badge
     focusedBadge = badgeFocus();
+  if (MARKDOWN_VIEW.shown === DOC) keepOpenSources($('#doc'), node, MARKDOWN_VIEW.drawnLines, MARKDOWN_VIEW.lines);
   $('#doc').replaceChildren(node);
-  recordDrawnSource();
+  recordDrawnSource(isNotice);
   preparePictures(node);
-  prepareDiagrams(node);
+  openChosenSource(node);
+  const place = isMeasured ? anchor : MARKDOWN_VIEW.spot;
+  prepareDiagrams(node, place ? lineOfPlace(place, MARKDOWN_VIEW.lines) : 0);
   setShownDocument(DOC);
   fitWideFormulas();
-  restoreReadingAnchor(anchor);
+  if (isMeasured) restoreReadingAnchor(anchor);
+  else keepReadingSpot();
   if (COLUMN_OBSERVER) COLUMN_OBSERVER.observe(node);
   drawOutline();
   lineMarks().draw();
@@ -235,4 +260,4 @@ const COLUMN_OBSERVER = window.ResizeObserver
 listenToMarkdownNavigation();
 listenToMarkdownSelection();
 
-export { buildMarkdownDoc };
+export { buildMarkdownDoc, retryMarkdownParser };

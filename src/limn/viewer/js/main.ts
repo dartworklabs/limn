@@ -180,7 +180,7 @@ import { watchReadingScroll } from './markdown/input-navigation.ts';
 import { goToAnchor, goToDocLink } from './markdown/flow-links.ts';
 import { toggleHtmlRun } from './markdown/view-html.ts';
 import { MARKDOWN_VIEW } from './markdown/state.ts';
-import { buildMarkdownDoc } from './markdown/view.ts';
+import { buildMarkdownDoc, retryMarkdownParser } from './markdown/view.ts';
 import { checkTreeImages } from './markdown/flow-image-refresh.ts';
 import { lineLeaves, readingAnchor, keepReadingSpot, goToHeading } from './markdown/view-reading.ts';
 import { markdownPositionLabel, showMarkdownHint, updateMarkdownStrip } from './markdown/view-outline.ts';
@@ -418,6 +418,7 @@ setPageNavigation({
 setMarkdownSurface({
   reading: () => MARKDOWN_VIEW,
   build: buildMarkdownDoc,
+  retryParser: retryMarkdownParser,
   checkTreeImages,
   readingAnchor,
   positionLabel: markdownPositionLabel,
@@ -1568,17 +1569,18 @@ document.addEventListener('keydown', (event) => {
     openHelp();
   }
 });
-// What the message of a first read that failed is keyed by, whichever document it was for.
+// What the message of a first read that is asked again is keyed by, whichever document it was for.
 const FIRST_META_SOURCE = 'first-meta';
 /** Makes the document this visit opens with (initialDoc) the one on screen and reads its meta; throws what api()
- * throws. `again` is what the [다시 시도] on the message of a read without an answer runs. */
+ * throws. `again` is what the [다시 시도] on the message of a read without an answer runs, and the message then stays
+ * until openFirstDocument has a document; without it the message is that document's own, gone once its meta is read. */
 async function readFirstMeta(again?: () => void): Promise<Meta> {
   setDoc(initialDoc());
   const answer = await api('GET /api/meta', {
     query: withDocQuery(''),
     what: '화면 정보 읽기',
     where: NOTICE_HOST.LINE,
-    source: FIRST_META_SOURCE,
+    source: again ? FIRST_META_SOURCE : undefined,
     retry: again,
   });
   return answer.data;
