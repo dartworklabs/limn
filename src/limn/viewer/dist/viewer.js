@@ -21805,6 +21805,14 @@ async function drawVisible() {
   }
 }
 
+// The pane that scrolls element. An observer's margin reaches past the edge of its root alone: with the page as the root,
+// the pane still cuts at its own edge whatever is outside it.
+function scrollerOf(element) {
+  let pane = element.parentElement;
+  while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  return pane;
+}
+
 // Each surface owns at most one set of off-screen fences. Disconnect the old observer
 // even when the next document has no diagrams.
 const observers = new Map();
@@ -21824,7 +21832,7 @@ function prepareDiagrams(root) {
       }
       void drawVisible();
     },
-    { rootMargin: '250px' },
+    { root: scrollerOf(root), rootMargin: '250px' },
   );
   observers.set(surface, observer);
   for (const pre of blocks) observer.observe(pre);

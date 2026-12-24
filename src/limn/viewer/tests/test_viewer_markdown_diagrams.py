@@ -3,6 +3,8 @@
 from limn.viewer.tests.test_viewer_markdown import DRAWN, MarkdownBase
 from limn.viewer.tests.test_viewer_md_compare import OneNote
 
+from helpers_browser import settle
+
 FLOW = """# 배포 순서
 
 ```mermaid
@@ -189,6 +191,25 @@ class Diagrams(MarkdownBase):
         self.assertFalse(
             page.evaluate("performance.getEntriesByType('resource').some(e=>e.name.includes('/vendor/mermaid/'))")
         )
+
+
+class DiagramPlace(MarkdownBase):
+    """A diagram among text that scrolls: drawn before it is reached, and the place read at stays."""
+
+    MD_TEXT = "".join("앞 문단 %d\n\n" % n for n in range(60)) + FLOW + "\n" + "뒤 문단\n\n" * 60
+    BELOW = "(e=>e.getBoundingClientRect().top-$('#left').getBoundingClientRect().bottom)(document.querySelector('#md pre'))"
+    ABOVE = (
+        "(e=>$('#left').getBoundingClientRect().top-e.getBoundingClientRect().top)(document.querySelector('#md pre'))"
+    )
+
+    def test_a_diagram_is_drawn_before_it_is_scrolled_into_view(self):
+        """A program 100px under the bottom of the document area is drawn there, so it stands in its size when it is
+        reached and the text under it does not move while it is read."""
+        page = self.open_md()
+        page.evaluate("$('#left').scrollTop+=%s-100" % self.BELOW)
+        settle(page)
+        page.locator("#md .md-diagram > svg").wait_for(state="attached", timeout=15000)
+        self.assertGreater(page.evaluate(self.BELOW), 50)
 
 
 class DiagramChanges(OneNote):
