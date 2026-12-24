@@ -672,7 +672,7 @@ class SideSource(SplitBase):
         later = time.time() + 5
         os.utime(self.note, (later, later))
         page.evaluate("pollLightOnce()")
-        page.wait_for_function("document.querySelector('#split-body h1').textContent === '고친 서론'", timeout=10000)
+        page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'", timeout=10000)
 
     def test_the_side_keeps_its_spots_apart_from_the_main_pane(self):
         page = self.view()
@@ -1013,7 +1013,7 @@ class Redraw(SplitBase):
             " requestAnimationFrame(() => requestAnimationFrame(() => done(b.scrollTop))); })"
         )
         self.release(held)
-        page.wait_for_function("document.querySelector('#split-body h1').textContent === '고친 서론'", timeout=10000)
+        page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'", timeout=10000)
         settle(page)
         self.assertAlmostEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), top, delta=40)
 
