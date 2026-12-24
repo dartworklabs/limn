@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeAlias, TypedDict
 
+from limn.administration.main_file_service import main_candidates
 from limn.platform.files import executable_in_tree, tree_part
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
@@ -743,30 +743,6 @@ def doc_awaiting_map_line(key: str, path: str) -> str:
     clone, map_awaits_build): the startup build runs the command first - with --no-build too, since nothing is imported
     yet (limn.builds.run.command_due_at_startup)."""
     return "note   %-10s no figure map yet (%s) - the startup build runs its build command first" % (key, path)
-
-
-# Preserve a pair of backslashes or an escaped percent, then discard an unescaped percent through the end of its line.
-TEX_COMMENT_RE = re.compile(r"(\\\\|\\%)|%[^\n]*")
-
-
-def main_candidates(src: Path) -> list[Path]:
-    """Prefer top-level LaTeX document classes, falling back to visible Typst files."""
-    cands: list[Path] = []
-    for path in sorted(src.glob("*.tex")):
-        if path.name.startswith("."):
-            continue
-        try:
-            if not path.is_file():
-                continue
-            with path.open(encoding="utf-8", errors="ignore") as source:
-                preamble = source.read(20000)
-        except OSError:
-            continue
-        if r"\documentclass" in TEX_COMMENT_RE.sub(r"\1", preamble):
-            cands.append(path)
-    return cands or [
-        p for p in sorted(src.glob("*.typ")) if not p.name.startswith(".") and not p.is_symlink() and p.is_file()
-    ]
 
 
 def detect_main(src: Path) -> Path | StartupRefused:
