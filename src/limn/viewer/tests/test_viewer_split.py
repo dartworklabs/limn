@@ -1088,6 +1088,18 @@ class Redraw(SplitBase):
         self.wait_drawn(page)
         self.assertEqual(page.evaluate("readLineSpot().line"), line)
 
+    def test_a_rebuild_under_the_side_search_keeps_the_focus_in_the_pane(self):
+        """A new build ends the side search. The focus that was in its field stays in the pane, whose keys scroll it."""
+        page = self.view()
+        self.open_split(page, "rv")
+        page.click("#split-search-open")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "split-search-q")
+        helpers_figure.viewer_build(self.docs["rv"], helpers_figure.BUILD2)
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-search').hidden")
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.id"), "split-body")
+
     def test_a_failed_read_is_tried_again(self):
         page = self.view()
         held = self.hold(page, "/api/source", "nt", answer=lambda route: route.abort())

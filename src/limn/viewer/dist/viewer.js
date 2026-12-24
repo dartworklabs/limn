@@ -52506,9 +52506,14 @@ function closeSideSearch(back) {
   if (back) $('#split-search-open').focus({ preventScroll: true });
 }
 
-/** A new document, another build, the Changes view or closing the pane retires the entire side search. */
+/** A new document, another build, the Changes view or closing the pane retires the entire side search. The focus in it,
+ * or on the magnifier that goes with it, stays in the pane: a hidden control hands it to the page, whose keys are the
+ * main pane's. */
 function releaseSideSearch() {
+  const focused = document.activeElement,
+    focusInside = focused === $('#split-search-open') || $('#split-search').contains(focused);
   closeSideSearch(false);
+  if (focusInside) $('#split-body').focus({ preventScroll: true });
 }
 
 /** Fold a sheet that can cover the field or its hits. A panel beside the documents can stay open. */
