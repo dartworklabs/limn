@@ -49,7 +49,7 @@ from limn.pins.record import Broken
 from limn.pins.retention import unexpired, without_live_shadows
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import changed, require_writer
-from limn.platform.files import atomic_write, replace_files
+from limn.platform.files import atomic_write, replace_files, staged_write
 from limn.runtime.paths import PinFiles as PinFiles
 
 # One stored record as JSON gives it: a pin or a Trash entry as written, or a pin as the API shows it.
@@ -457,22 +457,23 @@ class PinStore(PinReader):
 
     def clear(self, before_archive: Callable[[Sequence[Pin]], None] | None = None) -> tuple[int, str | None]:
         """Archives pins.jsonl to pins_<local time>.jsonl.bak (never over an earlier archive) and renders an empty
-        pins.md, under the lock. Rendering happens before the archive move, so a renderer error leaves the live file
-        in place. An optional before_archive step receives the live snapshot after rendering, for clearing its Trash
-        shadows; its failure also leaves the live file in place. pins.seq is untouched, so ids keep incrementing.
-        Returns (how many readable pins there were, the archive's file name or None without pins.jsonl)."""
+        pins.md, under the lock. The empty pins.md is rendered and written beside the old one before the archive move,
+        so a renderer error or a full disk leaves the live file in place; after the move only its replacement is left.
+        An optional before_archive step receives the live snapshot after that, for clearing its Trash shadows; its
+        failure also leaves the live file in place. pins.seq is untouched, so ids keep incrementing. Returns (how many
+        readable pins there were, the archive's file name or None without pins.jsonl)."""
         require_writer()
         with self.lock:
             pins, _ = self.read_pins()
             n, archive = len(pins), None
-            md = self.render([])
-            if before_archive is not None:
-                before_archive(pins)
-            if self.files.pins_jsonl.exists():
-                dest = self.unique_path("pins_%s" % time.strftime("%y%m%d_%H%M%S"), ".jsonl.bak")
-                self.files.pins_jsonl.rename(dest)
-                archive = dest.name
-            atomic_write(self.files.pins_md, md)
+            with staged_write(self.files.pins_md, self.render([])) as put_in_place:
+                if before_archive is not None:
+                    before_archive(pins)
+                if self.files.pins_jsonl.exists():
+                    dest = self.unique_path("pins_%s" % time.strftime("%y%m%d_%H%M%S"), ".jsonl.bak")
+                    self.files.pins_jsonl.rename(dest)
+                    archive = dest.name
+                put_in_place()
         changed()
         return n, archive
 

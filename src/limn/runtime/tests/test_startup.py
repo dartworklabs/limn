@@ -13,6 +13,7 @@ import argparse
 import ast
 import dataclasses
 import errno
+import io
 import ipaddress
 import os
 import shutil
@@ -901,6 +902,20 @@ class DocumentClaims(unittest.TestCase):
 
 class Parser(unittest.TestCase):
     """serve_parser(): the command line takes the server's description, version and --float-envs default."""
+
+    def test_a_resolution_and_a_build_limit_are_positive_numbers(self):
+        """--dpi 0 started a server whose pages never came: every read of the document answered 500. It, a negative one
+        and a build limit no build can meet are usage errors, before anything is written."""
+        for option in ("--dpi", "--build-timeout"):
+            for value in ("0", "-150", "1.5"):
+                with (
+                    self.subTest(option=option, value=value),
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as said,
+                    self.assertRaises(SystemExit),
+                ):
+                    parse(option, value)
+                self.assertIn("%s: must be a positive integer" % option, said.getvalue())
+        self.assertEqual((parse("--dpi", "200").dpi, parse("--build-timeout", "60").build_timeout), (200, 60))
 
     def test_given_values_reach_help_version_and_defaults(self):
         """What the composition root passes is what `limn serve --help` / --version show and --float-envs defaults to."""
