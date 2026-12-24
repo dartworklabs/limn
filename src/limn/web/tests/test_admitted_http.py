@@ -3,6 +3,7 @@
 import http.client
 import json
 import socket
+import struct
 import sys
 import threading
 import time
@@ -273,6 +274,28 @@ def test_default_legacy_dispatch_failure_still_continues_serving(http_app, monke
         assert failed.is_set()
         assert recovered_request(listener.server_address[:2])[0] == 200
     assert not run.errors
+
+
+@pytest.mark.parametrize(
+    "sent, answers",
+    [(b"", 0), (b"GET /api/ver", 0), (req("GET", "/api/pins", headers=ALICE), 1)],
+    ids=["before a request", "inside a request line", "on an idle keep-alive socket"],
+)
+def test_a_connection_the_client_resets_is_dropped_silently(http_app, capfd, sent, answers):
+    """A browser or proxy that resets its socket between or inside requests ends that connection and nothing else:
+    no traceback reaches the server's stderr, and the connection's capacity comes back."""
+    listener = composition.listen(http_app.web)
+    assert not isinstance(listener, StartupRefused)
+    address = listener.server_address[:2]
+    with running_listener(listener) as run:
+        with socket.create_connection(address, timeout=2) as client:
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends a reset
+            client.sendall(sent)
+            for _ in range(answers):
+                assert response(client, b"")[0] == 200
+        assert recovered_request(address)[0] == 200
+    assert not run.errors
+    assert capfd.readouterr().err == ""
 
 
 def test_keepalive_rechecks_viewer_role_and_closes_a_fully_framed_refusal(http_app):

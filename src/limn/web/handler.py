@@ -122,6 +122,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's parameter name
         """No access log: requests carry identities and pin text, and the server prints what it needs itself."""
 
+    def handle(self) -> None:
+        """Serve the connection's requests until it closes. A client that resets the socket between requests or inside
+        one's headers ends it silently, as _run ends one reset later."""
+        try:
+            super().handle()
+        except ConnectionError:
+            self.close_connection = True
+
     def parse_request(self) -> bool:
         """Read the request line and headers; False once a request that cannot be read has its 400 page.
 
