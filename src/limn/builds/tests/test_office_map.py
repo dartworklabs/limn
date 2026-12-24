@@ -9,6 +9,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_office_map.py
 
 import contextlib
 import json
+import re
 import unicodedata
 
 import pytest
@@ -428,6 +429,20 @@ def test_markup_and_entities_in_the_text_are_read():
     """pdftohtml escapes the text and wraps bold and links in tags."""
     _, pieces = coloured_pieces(printed_xml([piece('<a href="x"><b>A &amp; B</b></a> &lt;c&gt;', 0), piece(" ", 0)]))
     assert [found.printed.text for found in pieces] == ["A & B <c>"]
+
+
+def test_a_line_that_runs_from_right_to_left_belongs_to_its_paragraph():
+    """pdftohtml writes such a piece from the left as it lies on the page, but the two letters of an Arabic ligature in
+    the order they are read. Digits and Latin letters in it are pieces of their own."""
+    texts = ["השנה נמכרו 1,250 יחידות בעיר", "السلام عليكم والإسلام"]
+    first, last = texts[0].split(" 1,250 ")
+    signs = re.findall("\u0644[\u0622\u0623\u0625\u0627]|.", texts[1])
+    result = word(
+        texts,
+        [piece(last[::-1], 0), piece("1,250", 0, left=300), piece(first[::-1], 0, left=500)],
+        [piece("".join(reversed(signs)), 1)],
+    )
+    assert (placed(result), result.missed) == ([(1, 1), (1, 1), (1, 1), (2, 2)], 0)
 
 
 def test_output_without_pages_is_an_error():

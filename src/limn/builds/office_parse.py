@@ -29,6 +29,7 @@ Rect: TypeAlias = tuple[float, float, float, float]
 _load: Callable[[bytes], object] = json.loads
 _NOT_WORD = re.compile(r"\W+")
 _BLANK = re.compile(r"\s+")
+_LAM_ALEF = re.compile("[\u0622\u0623\u0625\u0627\u0644]{2,}")  # Arabic letters that are printed as one sign
 
 
 class Printed(NamedTuple):
@@ -64,8 +65,10 @@ class Key(NamedTuple):
 
 def key_of(text: str) -> Key:
     """The key of a text. Capitals, joined letters (the one character for f and i) and letters written in parts are a
-    matter of the style, the font or the keyboard, so they count as the plain letters."""
+    matter of the style, the font or the keyboard, so they count as the plain letters. So does the order of the two
+    letters in an Arabic ligature, which a PDF does not keep."""
     text = unicodedata.normalize("NFKC", text).casefold()
+    text = _LAM_ALEF.sub(lambda found: "".join(sorted(found[0])), text)
     return Key(_NOT_WORD.sub("", text), _BLANK.sub("", text))
 
 
@@ -384,7 +387,7 @@ def coloured_pieces(raw: bytes) -> tuple[int, list[ColouredPiece]]:
         elif found["font"] is not None:
             colours[found["font"]] = number_of(int(found["colour"], 16)) or 0
         elif page:
-            text = html.unescape(_TAG.sub("", found["text"]))
+            text = _as_read(html.unescape(_TAG.sub("", found["text"])))
             box = (float(found["left"]), float(found["top"]), float(found["width"]), float(found["height"]))
             rect = _box(*box, width, height)
             if text.strip() and rect is not None and found["use"] in colours:
@@ -392,6 +395,12 @@ def coloured_pieces(raw: bytes) -> tuple[int, list[ColouredPiece]]:
     if not page:
         raise ValueError("pdftohtml gave no pages")
     return page, pieces
+
+
+def _as_read(text: str) -> str:
+    """The text of a piece in the order it is read. pdftohtml writes the letters from the left as they lie on the page
+    and begins a new piece where the direction turns, so a piece of Hebrew or Arabic is written backwards."""
+    return text[::-1] if any(unicodedata.bidirectional(letter) in ("R", "AL") for letter in text) else text
 
 
 def map_word(name: str, texts: Sequence[str], pieces: Iterable[ColouredPiece]) -> MapResult:
