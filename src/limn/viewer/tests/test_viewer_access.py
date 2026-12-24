@@ -267,6 +267,20 @@ class AccessTailnet(AccessScreenBase):
         self.assertEqual({x["login"]: x["role"] for x in stored}["hana@example.com"], "editor")
         self.assertEqual(page.input_value("#acc-login"), "")
 
+    def test_a_draw_leaves_the_caret_where_the_owner_types(self):
+        """An answer that comes back while the owner corrects a letter inside the login draws the screen again: the next
+        letter goes where the caret was, and a stretch that was picked stays picked."""
+        page = self.open_screen()
+        page.fill("#acc-login", "hna@example.com")
+        page.evaluate("document.querySelector('#acc-login').setSelectionRange(1, 1)")
+        page.evaluate("loadAccess()")
+        page.keyboard.type("a")
+        self.assertEqual(page.input_value("#acc-login"), "hana@example.com")
+        page.evaluate("document.querySelector('#acc-login').setSelectionRange(0, 4, 'backward')")
+        page.evaluate("loadAccess()")
+        picked = "(f => [f.selectionStart, f.selectionEnd, f.selectionDirection])(document.querySelector('#acc-login'))"
+        self.assertEqual(page.evaluate(picked), [0, 4, "backward"])
+
 
 class AccessUnmanaged(AccessScreenBase):
     """An instance that still runs on --allow: the band, the transition's two columns, and the refusals."""
