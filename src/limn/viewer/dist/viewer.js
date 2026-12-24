@@ -19065,22 +19065,26 @@ function wheelFactor(deltaY, mode) {
   ];
   const fingerDistance = (first, second) =>
     Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) || 1;
-  // The identifiers of the fingers whose last landing was on the PDF area. It is noted as they land: the element under
+  // Whether each finger down, by its identifier, landed on the PDF area. It is noted as a finger lands: the element under
   // a resting finger may leave the page meanwhile (the marks are drawn again under one on a pin's badge), and the finger
-  // is on the PDF as before. A finger that lifted may stay in here until its identifier lands again, wherever that is.
-  const landedOnPdf = new Set();
+  // is on the PDF as before. One whose own landing was not reported is told by what is under it at the next landing.
+  const landedOnPdf = new Map();
   window.addEventListener(
     'touchstart',
     (event) => {
-      for (const finger of event.changedTouches)
-        if (finger.target instanceof Node && pdfArea.contains(finger.target)) landedOnPdf.add(finger.identifier);
-        else landedOnPdf.delete(finger.identifier);
+      const before = new Map(landedOnPdf);
+      for (const finger of event.changedTouches) before.delete(finger.identifier); // an identifier comes back
+      landedOnPdf.clear();
+      for (const finger of event.touches) {
+        const onPdf = finger.target instanceof Node && pdfArea.contains(finger.target);
+        landedOnPdf.set(finger.identifier, before.get(finger.identifier) ?? onPdf);
+      }
     },
     { capture: true, passive: true },
   );
   // The fingers that landed on the PDF area and are still down.
   const pdfFingers = (event) =>
-    Array.from(event.touches).filter((finger) => landedOnPdf.has(finger.identifier));
+    Array.from(event.touches).filter((finger) => landedOnPdf.get(finger.identifier));
   let pinchFrame = 0,
     last = null;
   // The one finger on the PDF area: where it landed or was last followed to, and whether the pages follow it from here.
