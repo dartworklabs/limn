@@ -52791,6 +52791,8 @@ async function swapPanes() {
         savePrefs({ splitDoc: main });
         void openSideDoc(main, mainHere);
       },
+      // [다시 시도] is this press again, or the document alone once the pane shows another
+      retry: () => void (SPLIT.turn === turn ? swapPanes() : switchDoc(side)),
     });
   } finally {
     if (!arrived) {

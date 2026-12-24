@@ -882,6 +882,42 @@ class Swap(SplitBase):
         self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
         self.release(held)
 
+    def fail_swap(self, page, doc):
+        """Press [⇄] with side document doc and cut its meta read off; later reads are answered."""
+        held = self.hold(page, "/api/meta", doc)
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        held["on"] = False
+        for route in held["routes"]:
+            route.abort()
+        held["routes"].clear()
+        page.wait_for_function("SWITCH_TO===null")
+        settle(page)
+
+    def test_trying_a_failed_swap_again_swaps_the_panes(self):
+        """[다시 시도] of a swap whose switch did not reach the server is the swap again, not a switch of one pane: the
+        documents trade, and their spots as they are by then."""
+        page = self.view()
+        self.open_split(page, "rv")
+        self.fail_swap(page, "rv")
+        self.side_scroll(page, 100000)
+        page.click("button:has-text('다시 시도')")
+        page.wait_for_function("DOC==='rv'")
+        self.wait_drawn(page)
+        self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("rv", "ms"))
+        self.assertEqual(page.evaluate("topAnchor().page"), 2, "the main pane at the side's page")
+
+    def test_trying_a_failed_swap_again_keeps_a_document_chosen_since(self):
+        """The pane shows another document by then: [다시 시도] opens the one it names and the choice stays."""
+        page = self.view()
+        self.open_split(page, "rv")
+        self.fail_swap(page, "rv")
+        self.choose(page, "nt")
+        page.click("button:has-text('다시 시도')")
+        page.wait_for_function("DOC==='rv'")
+        settle(page)
+        self.assertEqual(self.state(page)["doc"], "nt")
+
     def test_the_changes_view_hides_the_split_and_returns_both_documents(self):
         """Changes use the full document area. Returning restores both panes and the manuscript's reading spot."""
         page = self.view()
