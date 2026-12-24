@@ -51,7 +51,13 @@ def end_group(process: subprocess.Popen[str] | subprocess.Popen[bytes], drain_s:
 
 def _as_text(output: str | bytes | None) -> str:
     """One stream's output as end_group returns it."""
-    return output.decode("utf-8", "replace") if isinstance(output, bytes) else output or ""
+    match output:
+        case bytes():
+            return output.decode("utf-8", "replace")
+        case str():
+            return output
+        case None:
+            return ""
 
 
 _running: set[subprocess.Popen[str]] = set()  # the leaders of the groups that ends_with_limn() holds now
