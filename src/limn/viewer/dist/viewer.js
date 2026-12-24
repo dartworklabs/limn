@@ -37646,16 +37646,19 @@ function cardFocusKeep() {
   const focused = focusedElement(),
     box = focused ? findClosest(focused, '#pins,#review-pins,#done-list', HTMLElement) : null;
   if (!focused || !box) return null;
-  const row = findClosest(focused, '.pin.card,.arc-row', HTMLElement),
-    form = focused.closest('.edit,.reply-box'),
-    act = form ? (form.matches('.edit') ? 'edit' : 'reply-open') : focused.dataset.act;
+  const doing = (act) => (act ? '[data-act="' + CSS.escape(act) + '"]' : ''),
+    row = findClosest(focused, '.pin.card,.arc-row', HTMLElement),
+    form = findClosest(focused, '.edit,.reply-box', HTMLElement),
+    own = form ? doing(focused.dataset.act) : '';
   if (!row && !form) return null;
-  const controls = act ? (form ? 'button' : '') + '[data-act="' + CSS.escape(act) + '"]' : '';
+  const controls = form ? 'button' + doing(form.matches('.edit') ? 'edit' : 'reply-open') : doing(focused.dataset.act);
   return {
     el: focused,
     box,
     id: row?.dataset.id || '',
-    inForm: !!form,
+    form,
+    own,
+    at: form && own ? findAll(form, own, HTMLElement).indexOf(focused) : 0,
     controls,
     i: form || !row || !controls ? 0 : findAll(row, controls, HTMLElement).indexOf(focused),
     beside: cardNeighbour(focused),
@@ -37663,7 +37666,7 @@ function cardFocusKeep() {
 }
 /**
  * Give a focus that fell with the old drawing (cardFocusKeep) its place in the new one: the same control of the same
- * card. By keyboard also where that control is gone: a closed edit card's or reply box's is the button that opens it, a
+ * card, and of its edit card or reply box while that is open. By keyboard also where that control is gone: a closed edit card's or reply box's is the button that opens it, a
  * button that went with its press leaves the card's number, a card that left the section the number of the card beside,
  * and with none left the tab of the list. After a click the focus stays where it fell, as the next key is as likely
  * meant for the pages. A focus that is somewhere again (a field's above, a notice's) stays there.
@@ -37673,7 +37676,11 @@ function cardFocusBack(kept) {
     byPointer = document.documentElement.dataset.input === 'pointer';
   if (!kept || !fell()) return;
   if (document.contains(kept.el)) kept.el.focus({ preventScroll: true });
-  if (!fell() || (kept.inForm && byPointer)) return;
+  if (fell() && kept.form && kept.own && document.contains(kept.form)) {
+    const again = findAll(kept.form, kept.own, HTMLElement);
+    (again[kept.at] || again[0])?.focus({ preventScroll: true });
+  }
+  if (!fell() || (kept.form && byPointer)) return;
   const row = kept.id
       ? findMaybe(kept.box, ':is(.pin.card,.arc-row)[data-id="' + CSS.escape(kept.id) + '"]', HTMLElement)
       : null,
