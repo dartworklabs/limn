@@ -708,7 +708,7 @@ config_server_args() {
     done < <( (access_args && printf '%s\n' "${ACCESS_ARGS[@]+"${ACCESS_ARGS[@]}"}") 2> /dev/null)
     if [[ -n "$C_EXTRA_ARGS" ]]; then
         read -r -a extra <<< "$C_EXTRA_ARGS"
-        SERVER_ARGS+=("${extra[@]}")
+        SERVER_ARGS+=("${extra[@]+"${extra[@]}"}")
     fi
     return 0
 }

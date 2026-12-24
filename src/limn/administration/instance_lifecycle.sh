@@ -42,7 +42,7 @@ cmd_run() {
     if [[ -n "$C_EXTRA_ARGS" ]]; then
         local extra
         read -r -a extra <<< "$C_EXTRA_ARGS"
-        args+=("${extra[@]}")
+        args+=("${extra[@]+"${extra[@]}"}")
     fi
     mkdir -p "$C_STATE_DIR" || die "could not create the state dir: $C_STATE_DIR"
     if [[ "${LIMN_PRINT_ARGV:-0}" == 1 ]]; then

@@ -354,6 +354,13 @@ argv=$(LIMN_PRINT_ARGV=1 "$PV" run paper-b 2> /dev/null)
 chk "GIT_PULL=0 means no --git-pull" "! grep -qx -- '--git-pull' <<< \"\$argv\""
 sed -i.bak '/^PORT=/d' "$T/src/paper-b.env" && rm -f "$T/src/paper-b.env.bak"
 chk "run fails without PORT (never auto-pick)" "! LIMN_PRINT_ARGV=1 '$PV' run paper-b >/dev/null 2>&1"
+# An empty array is an unset variable to bash before 4.4 (macOS has 3.2), and EXTRA_ARGS of only spaces splits into one.
+"$PV" add blank-x --manuscript "$ms" --main main.tex --extra "  " --no-start > "$T/blank.out" 2>&1
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run blank-x 2>> "$T/blank.out")
+rc=$?
+chk "run and snippet take EXTRA_ARGS of only spaces" \
+    "[[ $rc -eq 0 ]] && grep -qx 'EXTRA_ARGS=\"  \"' '$T/src/blank-x.env' && grep -qx -- --port <<< \"\$argv\" && ! grep -q unbound '$T/blank.out' && '$PV' snippet blank-x >/dev/null 2>&1"
+"$PV" remove blank-x > /dev/null 2>&1
 # A port an older limn took: the server reads it as a decimal number, and so does every command.
 cp "$T/src/paper-b.env" "$T/paper-b.env"
 sed -e 's/^TS_PORT=.*/TS_PORT=021900/' "$T/paper-b.env" > "$T/src/paper-b.env"
