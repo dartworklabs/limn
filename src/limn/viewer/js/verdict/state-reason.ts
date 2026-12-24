@@ -1,7 +1,7 @@
 import type { Visit } from '../app/state.ts';
 import { DOC, currentVisit, OPEN_ALL, REVIEW_ALL, DONE_ALL } from '../app/state.ts';
 import type { ReasonPart, ReasonTry } from './state-drafts.ts';
-import { putDraft } from './state-drafts.ts';
+import { putDraft, reasonDraftKey } from './state-drafts.ts';
 
 // ---------------- The session
 // sid: the popover's own number - its field stays the same element while its draft moves to another verdict, so the
@@ -121,8 +121,13 @@ function setReasonSession<Value extends typeof REASON_SESSION>(value: Value): Va
   return value;
 }
 
+// The page each kept draft's verdict was about when this tab last knew it, by draft key: once the verdict is taken back
+// elsewhere no list says it, and the draft waits on that page (keepLostDrafts).
+const DRAFT_PAGES: Map<string, number> = new Map();
+
 // Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
 function keepDraft(session: ReasonSession, folded?: boolean) {
+  if (session.id) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
   putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
     mode: session.mode,
     folded: !!folded,
@@ -144,6 +149,7 @@ function rememberReasonSave(id: number, byKey: boolean) {
 
 export {
   DETACHED_SESSIONS,
+  DRAFT_PAGES,
   KEY_GUARD,
   LAST_KEY_SAVE,
   LAST_LINE_SAVE,

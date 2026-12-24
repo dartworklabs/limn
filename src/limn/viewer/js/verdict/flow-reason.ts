@@ -3,13 +3,14 @@ import { verdictOf } from '../app/rules-pins.ts';
 import { DOC, captureVisit, currentVisit, META } from '../app/state.ts';
 import { viewerBlocked, verdictLabel } from '../documents/state.ts';
 import { PINS_APPLIED_SEQ, loadPins } from '../pins/flow-list.ts';
+import { CONFIRMING } from '../pins/state.ts';
 import { api, isApiError } from '../platform/api.ts';
 import { findMaybe, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, josa, translate, errText, TIP_TEXT } from '../platform/i18n.ts';
 import { lineNote, announce, sourceOk } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE, NOTICE_HOST } from '../platform/tables.ts';
 import { hideTip } from '../platform/tooltip.ts';
-import { commitReason, keepConflict } from './flow-reason-write.ts';
+import { commitReason, keepConflict, REASON_WRITES } from './flow-reason-write.ts';
 import {
   dropDraft,
   putDraft,
@@ -21,11 +22,13 @@ import {
   moveDraft,
   getDraft,
 } from './state-drafts.ts';
+import type { ReasonDraft } from './state-drafts.ts';
 import { verdictLineRenderer } from './state-line-renderer.ts';
 import { pageLineSlot, SAVING_LINES } from './state-lines.ts';
 import { rebaseOnLanded, replacesWholeNote } from './state-reason-edit.ts';
 import type { ReasonSession } from './state-reason.ts';
 import {
+  DRAFT_PAGES,
   REASON_SESSION,
   findReasonPin,
   hasUnsavedReason,
@@ -47,6 +50,7 @@ import {
   focusReasonField,
   focusLine,
   refillLine,
+  targetNameOn,
 } from './view-reason.ts';
 
 let SESSION_SEQUENCE = 0;
@@ -122,23 +126,56 @@ function keepLostReason(session: ReasonSession) {
   const field = findReasonField(),
     had = !!field && document.activeElement === field;
   setReasonSession(null);
-  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id)) {
-    dropDraft(session.doc, session.id);
-    putDraft(session.doc, 'p' + session.page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
-      translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
-        id: session.id,
-        p: josa(session.id, '이', '가'),
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.WARN,
-      null,
-      { literal: true },
-    );
-  }
+  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id))
+    leaveDraftOnPage(session.doc, session.page, session.id, { text: session.text, from: session.via });
   if (had) {
     setKeyGuard(true);
     PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
+  }
+}
+
+// Text typed for verdict pin id, taken back elsewhere, waits as the draft of page `page` of document doc - under one
+// that waits there already - and the status line says so.
+function leaveDraftOnPage(doc: string | null, page: number, id: number, typed: Pick<ReasonDraft, 'text' | 'from'>) {
+  const joined = joinDrafts(getDraft(doc, 'p' + page), typed);
+  dropDraft(doc, id);
+  putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
+  lineNote(
+    translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
+      id,
+      p: josa(id, '이', '가'),
+      target: targetNameOn(doc, page, id),
+    }),
+    NOTICE_KIND.WARN,
+    null,
+    { literal: true },
+  );
+}
+
+// Before the lines are drawn: a draft kept without a popover - folded, or left by a write that failed or found its pin
+// gone - whose verdict left the lists goes the way of one being typed (keepLostReason): no line would mark it, and no
+// later verdict would take it. One this person took back stays for the [되돌리기] that brings its verdict back; one
+// whose write is still out, or whose confirm waits for its undo, is looked at again on the next drawing.
+function keepLostDrafts() {
+  const doc = DOC,
+    drafts = readAllDrafts(),
+    prefix = (doc || '') + ':';
+  for (const key of Object.keys(drafts)) {
+    const id = key.startsWith(prefix) ? Number(key.slice(prefix.length)) : 0;
+    if (!id || (REASON_SESSION && REASON_SESSION.id === id)) continue;
+    const pin = findReasonPin(id);
+    if (pin) {
+      const target = pageTargetOf(pin, META ? META.kind : undefined);
+      if (target) DRAFT_PAGES.set(key, target.page);
+      continue;
+    }
+    const page = DRAFT_PAGES.get(key),
+      draft = parseDraft(drafts[key]);
+    if (!page || !draft || WITHDRAWN_PINS.has(id) || CONFIRMING.has(id) || REASON_WRITES.has(key)) continue;
+    DRAFT_PAGES.delete(key);
+    const moved = draftMovedOff(key, draft);
+    if (moved.text.trim()) leaveDraftOnPage(doc, page, id, moved);
+    else dropDraft(doc, id);
   }
 }
 
@@ -643,6 +680,7 @@ export {
   escapeReason,
   foldReason,
   hasUnsavedDrafts,
+  keepLostDrafts,
   keepUnboundReason,
   leaveReason,
   leaveReasonOffPage,

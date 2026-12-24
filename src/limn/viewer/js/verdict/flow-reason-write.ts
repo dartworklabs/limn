@@ -414,8 +414,10 @@ async function writeReason(session: ReasonSession, text: string, said: boolean):
     pin = undefined;
   }
   if (!pin || pin.dropped_at) {
-    if (!WITHDRAWN_PINS.has(session.id))
+    if (!WITHDRAWN_PINS.has(session.id)) {
       lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id: session.id }), NOTICE_KIND.WARN);
+      loadPins().catch(() => {}); // its line lets the verdict go and keeps the draft (keepLostDrafts)
+    }
     return false;
   }
   rebaseOnLanded(session, pin); // its own lost write, landed, is the note it changes now

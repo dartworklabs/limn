@@ -38609,8 +38609,13 @@ function setReasonSession(value) {
   return value;
 }
 
+// The page each kept draft's verdict was about when this tab last knew it, by draft key: once the verdict is taken back
+// elsewhere no list says it, and the draft waits on that page (keepLostDrafts).
+const DRAFT_PAGES = new Map();
+
 // Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
 function keepDraft(session, folded) {
+  if (session.id) DRAFT_PAGES.set(reasonDraftKey(session.doc, session.id), session.page);
   putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
     mode: session.mode,
     folded: !!folded,
@@ -40421,8 +40426,10 @@ async function writeReason(session, text, said) {
     pin = undefined;
   }
   if (!pin || pin.dropped_at) {
-    if (!WITHDRAWN_PINS.has(session.id))
+    if (!WITHDRAWN_PINS.has(session.id)) {
       lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id: session.id }), NOTICE_KIND.WARN);
+      loadPins().catch(() => {}); // its line lets the verdict go and keeps the draft (keepLostDrafts)
+    }
     return false;
   }
   rebaseOnLanded(session, pin); // its own lost write, landed, is the note it changes now
@@ -40663,23 +40670,56 @@ function keepLostReason(session) {
   const field = findReasonField(),
     had = !!field && document.activeElement === field;
   setReasonSession(null);
-  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id)) {
-    dropDraft(session.doc, session.id);
-    putDraft(session.doc, 'p' + session.page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
-      translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
-        id: session.id,
-        p: josa(session.id, '이', '가'),
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.WARN,
-      null,
-      { literal: true },
-    );
-  }
+  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id))
+    leaveDraftOnPage(session.doc, session.page, session.id, { text: session.text, from: session.via });
   if (had) {
     setKeyGuard(true);
     PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
+  }
+}
+
+// Text typed for verdict pin id, taken back elsewhere, waits as the draft of page `page` of document doc - under one
+// that waits there already - and the status line says so.
+function leaveDraftOnPage(doc, page, id, typed) {
+  const joined = joinDrafts(getDraft(doc, 'p' + page), typed);
+  dropDraft(doc, id);
+  putDraft(doc, 'p' + page, joined.text, '', -1, { mode: 'add', folded: true, from: joined.from });
+  lineNote(
+    translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
+      id,
+      p: josa(id, '이', '가'),
+      target: targetNameOn(doc, page, id),
+    }),
+    NOTICE_KIND.WARN,
+    null,
+    { literal: true },
+  );
+}
+
+// Before the lines are drawn: a draft kept without a popover - folded, or left by a write that failed or found its pin
+// gone - whose verdict left the lists goes the way of one being typed (keepLostReason): no line would mark it, and no
+// later verdict would take it. One this person took back stays for the [되돌리기] that brings its verdict back; one
+// whose write is still out, or whose confirm waits for its undo, is looked at again on the next drawing.
+function keepLostDrafts() {
+  const doc = DOC,
+    drafts = readAllDrafts(),
+    prefix = (doc || '') + ':';
+  for (const key of Object.keys(drafts)) {
+    const id = key.startsWith(prefix) ? Number(key.slice(prefix.length)) : 0;
+    if (!id || (REASON_SESSION && REASON_SESSION.id === id)) continue;
+    const pin = findReasonPin(id);
+    if (pin) {
+      const target = pageTargetOf(pin, META ? META.kind : undefined);
+      if (target) DRAFT_PAGES.set(key, target.page);
+      continue;
+    }
+    const page = DRAFT_PAGES.get(key),
+      draft = parseDraft(drafts[key]);
+    if (!page || !draft || WITHDRAWN_PINS.has(id) || CONFIRMING.has(id) || REASON_WRITES.has(key)) continue;
+    DRAFT_PAGES.delete(key);
+    const moved = draftMovedOff(key, draft);
+    if (moved.text.trim()) leaveDraftOnPage(doc, page, id, moved);
+    else dropDraft(doc, id);
   }
 }
 
@@ -47199,6 +47239,7 @@ function drawPageVerdicts() {
   try {
     forgetRestoredPins();
     syncReasonSession();
+    keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
       if (

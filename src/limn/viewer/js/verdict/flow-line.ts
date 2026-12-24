@@ -9,7 +9,13 @@ import { findMaybe, focusedElement, findClosest, $$, findAll, searchToPage, $, t
 import { translateTemplate } from '../platform/i18n.ts';
 import { setHtml } from '../platform/markup.ts';
 import { hideTip } from '../platform/tooltip.ts';
-import { leaveReason, syncReasonSession, leaveReasonOffPage, refocusAfterLines } from './flow-reason.ts';
+import {
+  keepLostDrafts,
+  leaveReason,
+  syncReasonSession,
+  leaveReasonOffPage,
+  refocusAfterLines,
+} from './flow-reason.ts';
 import { ARMED_VERDICT, armStillHolds, disarmVerdict, refocusVerdictButton } from './flow-words.ts';
 import { syncTypingFold } from './input-typing-fold.ts';
 import { READING_LINE_PAGE, setReadingLinePages, KEYED_PAGE, PAGE_SAVE_KEYS } from './state-lines.ts';
@@ -159,6 +165,7 @@ function drawPageVerdicts() {
   try {
     forgetRestoredPins();
     syncReasonSession();
+    keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
       if (

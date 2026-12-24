@@ -6728,6 +6728,44 @@ class ReasonDrafts(VerdictBase):
         self.reload(page)
         self.assertEqual(page.evaluate(DRAFTS), {"fig:p1": "12월 값이 튐"})
 
+    def test_a_draft_without_its_popover_waits_on_the_page_when_the_verdict_is_taken_back_elsewhere(self):
+        """A reason folded away, and one left by opening another document before the list said its verdict was gone: Bob
+        deletes the verdict. As for a reason being typed, the text becomes the page's draft - the line marks it, the
+        status line says so - and the next verdict saved there takes it. It stayed under the deleted verdict's number:
+        no line showed it, and a reload dropped it."""
+
+        def folded(page, pid):
+            page.click('#doc .pv[data-page="1"] [data-act="pv-reason-fold"]')
+            self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {}, BOB)[0], 200)
+            self.reload(page)
+
+        def left(page, pid):
+            self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {}, BOB)[0], 200)
+            page.evaluate("k=>switchDoc(k)", "ms")
+            page.wait_for_function("DOC==='ms'&&META&&META.doc==='ms'")
+            settle(page)
+            self.back_to_fig(page)
+
+        for how in (folded, left):
+            with self.subTest(how=how.__name__):
+                self.tearDown()
+                self.setUp()
+                page = self.on("fig")
+                pid = self.keyed(page, "12월 값이 튐")
+                how(page, pid)
+                self.assertEqual(page.evaluate(DRAFTS), {"fig:p1": "12월 값이 튐"})
+                self.assertEqual(
+                    page.locator('#doc .pv[data-page="1"] [data-act="pv-reason-open"]').text_content(), "초안 있음"
+                )
+                self.assertTrue(
+                    page.evaluate(
+                        "id=>LINE.some(n=>n.title.startsWith('판정 #'+id+'이 다른 곳에서 거둬졌습니다'))", pid
+                    )
+                )
+                two = self.press_page(page, 1, "보류")
+                self.assertEqual(page.evaluate(DRAFTS), {"fig:%d" % two: "12월 값이 튐"})
+                page.context.close()
+
 
 # Each word's aria-pressed on page n's line, in file order.
 PRESSED = "n=>[...document.querySelectorAll('#doc .pv[data-page=\"'+n+'\"] button.vd-b')].map(b=>b.getAttribute('aria-pressed'))"
