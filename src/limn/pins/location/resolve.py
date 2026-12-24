@@ -374,7 +374,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     named: set[int] = set()
     ranged = dict(enumerate((tex_lines(found) if built is None else built)[sy[1] - 1 : sy[2]], sy[1])) if sy else {}
     if sy and any(map(ends_body, ranged.values())):
-        held = source.held_words(ctx.words.read(pdf, page), x0, y0, x1, y1, turned)
+        held = source.held_words(ctx.words.read(pdf, page, turned), x0, y0, x1, y1, turned)
         named = source.named_lines(pdf, page, answers, sy[0], ranged, held)
     lines, mtime = found.snapshot()
     if not lines:
@@ -411,7 +411,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     )
     placed = near(by_words=command is None)
     if placed is not None and placed.traced.by_macro:
-        beside = source.text_beside(ctx.words.read(pdf, page), x0, y0, x1, y1)
+        beside = source.text_beside(ctx.words.read(pdf, page, turned), x0, y0, x1, y1)
         if not stands_beside(placed.lines, *placed.raw, beside):
             # The drag is no part of the text that calls the macro (a page's header): the macro's text is left where it
             # is defined.
@@ -601,7 +601,7 @@ def _placed_elsewhere(
 
     there = best([hit for hit in answers.values() if hit is not None], True)
     if there is None:
-        words = ctx.words.read(publication.pdf, request.page)
+        words = ctx.words.read(publication.pdf, request.page, turned)
         there = best(source.hits_beside(publication.pdf, request.page, *request.box, words, turned, own), False)
     if there is None and here is not None and share == 0 and prints_nothing(here.lines, *here.raw):
         return replace(here, traced=replace(here.traced, score=0.0, weak=True, split=None))

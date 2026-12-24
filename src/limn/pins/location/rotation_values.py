@@ -49,6 +49,12 @@ class TurnedPage:
     body: Rect | None = None
     cut: tuple[float, float] = (0, 0)
 
+    @property
+    def shown_size(self) -> tuple[float, float]:
+        """The width and height of the page as displayed."""
+        paper = self.paper
+        return (paper.height, paper.width) if paper.rotation in (90, 270) else (paper.width, paper.height)
+
     def frame(self, x: float, y: float) -> PageFrame:
         """Choose the frame at a raw SyncTeX point, leaving the header/footer in the paper frame."""
         if self.body is not None:

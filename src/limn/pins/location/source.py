@@ -44,8 +44,8 @@ NUMBER_RE = re.compile(r"\d+\.\d+")
 # A word token printed wholly in capitals: a class or font may print so a word the manuscript writes otherwise (acmart's
 # author names and section headings, amsart's title, a running head).
 CAPITALS_RE = re.compile(r"[A-Z]{4,}")
-# One word of `pdftotext -bbox`, its box in points from the page's top left.
-WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
+# One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
+WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
 
 
 # ---------------------------------------------------------------- Reverse mapping 1: SyncTeX
@@ -664,14 +664,25 @@ def boxes_for_range(
 
 @dataclass(frozen=True)
 class PageWord:
-    """One word as `pdftotext -bbox` prints it: its box in points from the displayed page's top left (left, top, right,
-    bottom) and its text, entities decoded."""
+    """One word as `pdftotext -bbox` prints it: its box in points from the page's top left (left, top, right, bottom)
+    and its text, entities decoded."""
 
     left: float
     top: float
     right: float
     bottom: float
     text: str
+
+
+def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple[PageWord, ...]:
+    """The words of the whole paper, as pdftotext places them, put on the page as displayed (turned, as rendered_turn
+    answers it): moved by what is cut off, those wholly in a part cut off left out. A word the edge cuts stays whole."""
+    if turned is None:
+        return words
+    left, top = turned.cut
+    width, height = turned.shown_size
+    moved = (PageWord(w.left - left, w.top - top, w.right - left, w.bottom - top, w.text) for w in words)
+    return tuple(w for w in moved if w.left < width and w.right > 0 and w.top < height and w.bottom > 0)
 
 
 def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
@@ -785,16 +796,22 @@ def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
 
 @dataclass
 class PageWordsCache:
-    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry. A point of
+    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry, as they stand
+    on the whole paper. A point of
     GET /api/pair-place is traced at up to nine probe points of one page, and each probe that prints nothing reads the
     page's words: without the cache, nine starts of pdftotext on the whole page (#612)."""
 
     _entries: dict[tuple[_PdfKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def read(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
-        """page's words in pdftotext's order: kept ones, else read with `pdftotext -bbox -cropbox` (15 s). A read that
-        times out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
+    def read(self, pdf: Path, page: int, turned: TurnedPage | None = None) -> tuple[PageWord, ...]:
+        """The words of page as it is displayed (shown_words), in pdftotext's order. pdftotext measures the whole paper:
+        its -cropbox is missing before Poppler 21.03, and cuts a word at the edge of the crop."""
+        return shown_words(self._on_paper(pdf, page), turned)
+
+    def _on_paper(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
+        """page's words on the whole paper: kept ones, else read with `pdftotext -bbox` (15 s). A read that times
+        out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
         and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
         lock, so another page is not kept waiting; two threads reading one page at once both run it."""
         key = _pdf_key(pdf)
@@ -805,7 +822,7 @@ class PageWordsCache:
                 return kept
         try:
             run = run_text_tool(
-                ["pdftotext", "-bbox", "-cropbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
+                ["pdftotext", "-bbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
                 15,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -834,8 +851,8 @@ def region_text(
 ) -> str:
     """The characters printed inside the selection rectangle, "" when pdftotext is missing or times out (15 s).
 
-    The rectangle is on the page as displayed. pdftotext measures its crop on the whole paper, with -cropbox too, so
-    on a page with a smaller CropBox the crop is moved by what is cut off (turned, as rendered_turn answers it).
+    The rectangle is on the page as displayed. pdftotext measures its crop on the whole paper, so on a page with a
+    smaller CropBox the crop is moved by what is cut off (turned, as rendered_turn answers it).
 
     pdftotext's crop takes a word only when the word's lower part lies inside the rectangle, so a drag along a line of
     text, a few points high, or one over the top of a line, gets nothing: 8 pt over the top of a 9.3 pt word gave "". Such
@@ -848,7 +865,7 @@ def region_text(
         cropped = cropped_text(pdf, page, x0 + left, y0 + top, x1 + left, y1 + top).strip()
         if cropped:
             return cropped
-    return touched_text(words.read(pdf, page), x0, y0, x1, y1)
+    return touched_text(words.read(pdf, page, turned), x0, y0, x1, y1)
 
 
 def cropped_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> str:

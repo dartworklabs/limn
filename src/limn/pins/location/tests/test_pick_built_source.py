@@ -75,7 +75,7 @@ class PickAfterAnEdit(Base):
             return line and (str(self.D.build / name), line)
 
         everywhere = [pick_source.PageWord(0, 0, 600, 80, "")]
-        printed = words if callable(words) else lambda pdf, page: words or everywhere
+        printed = words if callable(words) else lambda pdf, page, turned: words or everywhere
         with (
             mock.patch.object(pick_source, "by_synctex", side_effect=by_synctex),
             mock.patch.object(pick_source, "synctex_edit", side_effect=synctex_edit),

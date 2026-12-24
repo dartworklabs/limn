@@ -14,10 +14,13 @@ from limn.builds.artifacts import BuildOk
 
 from helpers import MINI_PDF, Base, needs_tex, needs_tex_files, pick, ps, req, split_resp
 
+WORDS = ((60, 400, "Alpha"), (60, 250, "Bravo"), (210, 150, "Charlie"))
 
-def text_pdf(attributes: str) -> bytes:
-    """A PDF of one page with these page attributes that prints three words far apart in Helvetica."""
-    text = b"BT /F1 12 Tf 60 400 Td (Alpha) Tj 0 -150 Td (Bravo) Tj 150 -100 Td (Charlie) Tj ET"
+
+def text_pdf(attributes: str, words=WORDS) -> bytes:
+    """A PDF of one page with these page attributes that prints words, each (x, y, text) with its baseline from the
+    bottom left corner, in 12 pt Helvetica."""
+    text = b"".join(b"BT /F1 12 Tf %d %d Td (%s) Tj ET " % (x, y, word.encode()) for x, y, word in words)
     fonts = b"/Resources << /Font << /F1 5 0 R >> >>"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -35,35 +38,104 @@ def text_pdf(attributes: str) -> bytes:
     return out + b"xref\n0 6\n0000000000 65535 f \n" + table + trailer
 
 
+PAPER = "/MediaBox [0 0 400 500]"
+CROP = PAPER + " /CropBox [40 30 380 440]"
+# Where pdf.js shows WORDS on a page of CROP, as (left, baseline, right) from the top left: 40 pt and 60 pt are cut off.
+SHOWN = {"Alpha": (20, 40, 52), "Bravo": (20, 190, 52), "Charlie": (170, 290, 209)}
+
+
+def drag_over(left: float, baseline: float, right: float, *, thin: bool, height: float | None = None) -> dict:
+    """A drag over a word shown at left, baseline and right: over all of it, or thin, one point high along its middle,
+    which pdftotext's crop reads nothing in. With height the page is turned by 90 degrees and this is its height."""
+    x0, x1 = left - 2, right + 2
+    y0, y1 = (baseline - 6, baseline - 5) if thin else (baseline - 12, baseline + 4)
+    if height is not None:
+        x0, y0, x1, y1 = height - y1, x0, height - y0, x1
+    return dict(page=1, x0=x0, y0=y0, x1=x1, y1=y1)
+
+
 class CroppedViewOnlyPicks(Base):
     """A PDF registered to be read only, whose pages show a part of their paper (a publisher's or a scanner's crop)."""
+
+    def setUp(self):
+        """A LaTeX document beside the PDF under test."""
+        super().setUp()
+        (self.src / "paper.pdf").write_bytes(MINI_PDF)
+        docs = startup_documents.make_docs(["ms=Body:main.tex", "paper=Paper:paper.pdf"], self.src, ps.APP.C.paths)
+        ps.APP.set_docs(docs)
+        self.paper = docs[1]
 
     def tearDown(self):
         """Back to the single document before the fixture removes the manuscript."""
         ps.APP.set_docs(None)
         super().tearDown()
 
+    def draw(self, attributes: str, words=WORDS) -> dict:
+        """Draw a page of these attributes that prints words, and answer its size as the viewer lays it out."""
+        (self.src / "paper.pdf").write_bytes(text_pdf(attributes, words))
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.paper), BuildOk)
+        return artifacts.page_sizes(artifacts.cur_pages(self.paper), ps.APP.C.dpi)[0]
+
+    def assert_quotes(self, word: str, box: dict):
+        """A drag over box quotes word and nothing beside it."""
+        got = pick(box, doc=self.paper)
+        self.assertEqual((got.get("kind"), got.get("quote")), ("region", word), got)
+
     @needs_tex("pdfinfo", "pdftoppm", "pdftotext")
     def test_a_drag_quotes_the_word_under_it(self):
-        """The rectangles are where pdf.js shows the words: 20 pt from the left edge of the crop for the first two, and
-        their baselines 40, 190 and 290 pt below its top. The same page turned by a quarter is read as well."""
-        (self.src / "paper.pdf").write_bytes(MINI_PDF)
-        docs = startup_documents.make_docs(["ms=Body:main.tex", "paper=Paper:paper.pdf"], self.src, ps.APP.C.paths)
-        ps.APP.set_docs(docs)
-        upright = {"Alpha": (18, 28, 54, 44), "Bravo": (18, 178, 54, 194), "Charlie": (168, 278, 211, 294)}
-        turned = {word: (410 - y1, x0, 410 - y0, x1) for word, (x0, y0, x1, y1) in upright.items()}
-        box = "/MediaBox [0 0 400 500] /CropBox [40 30 380 440]"
-        for attributes, shown, places in ((box, (340, 410), upright), (box + " /Rotate 90", (410, 340), turned)):
-            (self.src / "paper.pdf").write_bytes(text_pdf(attributes))
-            self.assertIsInstance(ps.APP.build_requests.build_all(docs[1]), BuildOk)
-            size = artifacts.page_sizes(artifacts.cur_pages(docs[1]), ps.APP.C.dpi)[0]
+        """The page is drawn as large as its crop, and a drag over a word quotes it: one over the whole word and a thin
+        one along it, upright and turned by a quarter. At the same distance from the paper's own corner the page prints
+        another word, which a drag not moved by what is cut off would quote."""
+        # What stands where a drag on the crop would land on the paper: the shown place, measured from its corner.
+        upright = tuple((left, 500 - baseline, "Decoy") for left, baseline, _ in SHOWN.values())
+        turned = tuple((left, 409 - baseline, "Decoy") for left, baseline, _ in SHOWN.values())
+        for attributes, decoys, size, height in (
+            (CROP, upright, (340, 410), None),
+            (CROP + " /Rotate 90", turned, (410, 340), 410),
+        ):
+            shown = self.draw(attributes, WORDS + decoys)
             with self.subTest(attributes, measured="page"):
-                self.assertAlmostEqual(size["pt_w"], shown[0], delta=0.5)
-                self.assertAlmostEqual(size["pt_h"], shown[1], delta=0.5)
-            for word, (x0, y0, x1, y1) in places.items():
-                with self.subTest(attributes, word=word):
-                    got = pick(dict(page=1, x0=x0, y0=y0, x1=x1, y1=y1), doc=docs[1])
-                    self.assertEqual((got.get("kind"), got.get("quote")), ("region", word), got)
+                self.assertAlmostEqual(shown["pt_w"], size[0], delta=0.5)
+                self.assertAlmostEqual(shown["pt_h"], size[1], delta=0.5)
+            for word, place in SHOWN.items():
+                for thin in (False, True):
+                    with self.subTest(attributes, word=word, thin=thin):
+                        self.assert_quotes(word, drag_over(*place, thin=thin, height=height))
+
+    @needs_tex("pdfinfo", "pdftoppm", "pdftotext")
+    def test_a_word_the_crop_cuts_is_quoted_whole_and_one_beside_the_page_is_not(self):
+        """A drag along a line that runs over the left edge of the crop reads the cut word as the text has it, and a
+        point reads it too. A word that lies wholly beside the crop is on no part of the page."""
+        self.draw(CROP, ((25, 250, "Bravo"), (100, 250, "Delta"), (2, 250, "Off")))
+        self.assert_quotes("Bravo Delta", dict(page=1, x0=0, x1=300, y0=184, y1=185))
+        self.assert_quotes("Bravo", dict(page=1, x0=5, x1=5, y0=185, y1=185))
+
+    @needs_tex("pdfinfo", "pdftoppm", "pdftotext")
+    def test_a_word_over_the_edge_of_the_paper_is_quoted(self):
+        """A word printed over the paper's left edge begins left of zero; a thin drag along what shows of it reads it."""
+        self.draw(PAPER, ((-5, 250, "Bravo"),))
+        self.assert_quotes("Bravo", dict(page=1, x0=0, x1=30, y0=244, y1=245))
+
+    @needs_tex("pdfinfo", "pdftoppm", "pdftotext")
+    def test_a_poppler_whose_pdftotext_knows_no_crop_box_reads_the_same_words(self):
+        """pdftotext takes -cropbox since Poppler 21.03. An older one prints nothing for it and exits 99, and a thin
+        drag must quote its word there too, on an ordinary page and on a cropped one."""
+        tools = self.src.parent / "old-poppler"
+        tools.mkdir()
+        old = tools / "pdftotext"
+        old.write_text(
+            '#!/bin/sh\nfor arg in "$@"; do [ "$arg" = -cropbox ] && exit 99; done\nexec %s "$@"\n'
+            % shlex.quote(shutil.which("pdftotext")),
+            encoding="utf-8",
+        )
+        old.chmod(0o755)
+        whole = {word: (x, 500 - y, x + 36) for x, y, word in WORDS}
+        with mock.patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"]):
+            for attributes, places in ((PAPER, whole), (CROP, SHOWN)):
+                self.draw(attributes)
+                for word, place in places.items():
+                    with self.subTest(attributes, word=word):
+                        self.assert_quotes(word, drag_over(*place, thin=True))
 
 
 class RotatedPicks(Base):
