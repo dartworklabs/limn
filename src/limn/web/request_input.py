@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -59,12 +60,27 @@ def json_object(raw: bytes) -> dict[str, Any] | InputRejected:
     return value
 
 
-def query_values(raw: str) -> dict[str, list[str]] | InputRejected:
+class QueryValues(dict[str, list[str]]):
+    """A decoded query string: its keys with a value, and in blank the keys sent with an empty one."""
+
+    def __init__(self, values: Mapping[str, list[str]], blank: Iterable[str]) -> None:
+        """Keep values as they are and remember which keys were empty."""
+        super().__init__(values)
+        self.blank: frozenset[str] = frozenset(blank)
+
+
+def query_names(q: Mapping[str, list[str]], key: str) -> bool:
+    """Whether the query names key at all, with an empty value too (?commit=), which query_first() reads as absent."""
+    return key in q or (isinstance(q, QueryValues) and key in q.blank)
+
+
+def query_values(raw: str) -> QueryValues | InputRejected:
     """Decode a query once, rejecting repeated keys and malformed encodings.
 
     Raw URI text must be ASCII; Unicode values use UTF-8 percent encoding.
     Empty values participate in duplicate detection, then disappear to preserve
-    existing default/document-selection behavior. Unknown unique keys remain data.
+    existing default/document-selection behavior; the answer's blank still names
+    their keys. Unknown unique keys remain data.
     """
     if not raw.isascii() or re.search(r"%(?![0-9a-fA-F]{2})", raw):
         return InputRejected("쿼리 문자열이 올바르지 않습니다.", "bad_query")
@@ -80,4 +96,4 @@ def query_values(raw: str) -> dict[str, list[str]] | InputRejected:
         seen.add(key)
         if value:
             result[key] = [value]
-    return result
+    return QueryValues(result, seen.difference(result))
