@@ -1606,6 +1606,16 @@ class ChangedFiles(RevisionPins):
                 self.assertEqual(page.inner_text("#revision-diff .rd-file .rd-code"), "ms/" + name)
                 self.assertIn("reworded", page.inner_text("#revision-diff .rd-add"))
 
+    def test_a_line_of_another_file_is_never_marked_as_the_pins(self):
+        """The commit a reference names may leave the pin's file alone: a macro changed for it, say."""
+        path = self.part("macros.tex")
+        pid = add_pin({"file": str(self.main), "lo": 8, "hi": 8, "page": 1, "note": "main"}, A).record["id"]
+        self.close(pid, self.reword(path, 8)[:8])
+        page = self.open_change("desktop", "ko", pid)
+        self.assertIn("reworded", page.inner_text("#revision-diff"))
+        self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+        self.assertNotIn("강조한 줄이 핀 범위입니다", page.inner_text("#revision-pin"))
+
 
 # The two screens of the review-in-changes checks (docs/superpowers/specs/2026-10-01-viewer-bar-and-sheets-design.md §V11).
 REVIEW_SCREENS = {

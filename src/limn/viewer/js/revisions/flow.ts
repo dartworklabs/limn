@@ -1134,7 +1134,9 @@ function highlightPinLines(target: RevTarget) {
     drawPinGuide();
     return;
   }
-  const rows = $$('#revision-diff .rd-line:not(.rd-hunk)');
+  // The pin's file is the one shown when the diff has it. Otherwise every row is another file's.
+  const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file),
+    rows = fileIndex < 0 ? [] : $$('#revision-diff .rd-line:not(.rd-hunk)');
   let first: Element | null = null;
   for (const line of rows) {
     if (!(line.classList.contains('rd-add') || line.classList.contains('rd-context'))) continue;
@@ -1148,21 +1150,15 @@ function highlightPinLines(target: RevTarget) {
   // when only a neighbouring line changed, the guide never speaks of "the highlighted line": there is none
   target.near = !first && target.hit;
   if (!first) {
-    const fileIndex = pinFileIndex(REVISION_VIEW.files, target.file);
-    if (fileIndex < 0) target.hit = false;
-    else {
-      let best: Element | null = null,
-        bestDistance = Infinity;
-      for (const line of rows) {
-        const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
-        if (!lineNumber) continue;
-        const distance = Math.min(Math.abs(lineNumber - firstLine), Math.abs(lineNumber - lastLine));
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = line;
-        }
+    let bestDistance = Infinity;
+    for (const line of rows) {
+      const lineNumber = +findElement(line, '.rd-no', HTMLElement).textContent;
+      if (!lineNumber) continue;
+      const distance = Math.min(Math.abs(lineNumber - firstLine), Math.abs(lineNumber - lastLine));
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        first = line;
       }
-      first = best;
     }
   }
   drawPinGuide();
