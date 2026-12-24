@@ -268,9 +268,20 @@ def current_owner(path: Path, login: str) -> bool:
     return len(matches) == 1 and _is_owner(matches[0])
 
 
-def _guard_last_owner(rows: list[Row], hit: Row, login: str) -> None:
-    """Raises LastOwner for login when hit, its entry, is the only owner in rows."""
-    if _is_owner(hit) and sum(1 for x in rows if _is_owner(x)) == 1:
+def deciding_rows(rows: Iterable[Row]) -> dict[str, Row]:
+    """{login: the row that says what they may do}. A file edited by hand may hold several rows of one login; every
+    reader goes by the last (limn.security.access.roles_of), so an edit judges by it too."""
+    return {row_login(x): x for x in rows}
+
+
+def _owners(rows: Iterable[Row]) -> list[str]:
+    """The logins that are owners, each once, in the order of their first rows."""
+    return [login for login, row in deciding_rows(rows).items() if _is_owner(row)]
+
+
+def _guard_last_owner(rows: list[Row], login: str) -> None:
+    """Raises LastOwner for login when they are the only owner in rows."""
+    if _owners(rows) == [login]:
         raise LastOwner(login)
 
 
@@ -294,33 +305,35 @@ def add_member(rows: list[Row], login: str, role: str, name: str | None) -> tupl
 
 
 def set_member_role(rows: list[Row], login: str, role: str) -> tuple[Row | None, MemberChange | None]:
-    """Sets login's role in rows -> the entry, or None if login is not in rows. The change is `member_role` {login,
-    role, previous_role}, or None when the effective role stays the same (the field is still written). Edits rows in
-    place and takes no lock. Raises ValueError for an unknown role and LastOwner when the entry is the only owner and
-    role is not owner."""
+    """Sets login's role in every row they have -> the entry that decides (deciding_rows), or None if login is not in
+    rows. The change is `member_role` {login, role, previous_role}, or None when the effective role stays the same (the
+    field is still written). Edits rows in place and takes no lock. Raises ValueError for an unknown role and LastOwner
+    when login is the only owner and role is not owner."""
     if not is_role(role):
         raise ValueError("role must be one of %s: %r" % (", ".join(ROLES), role))
-    hit = next((x for x in rows if x["login"] == login), None)
+    hit = deciding_rows(rows).get(login)
     if hit is None:
         return None, None
     before = role_value(hit.get("role"))
     if role != "owner":
-        _guard_last_owner(rows, hit, login)
-    hit["role"] = role
+        _guard_last_owner(rows, login)
+    for row in rows:
+        if row_login(row) == login:
+            row["role"] = role
     if before == role:
         return hit, None
     return hit, MemberChange("member_role", {"login": login, "role": role, "previous_role": before})
 
 
 def remove_member(rows: list[Row], login: str) -> tuple[Row | None, MemberChange | None]:
-    """Removes login from rows -> the removed entry and its `member_removed` {login, previous_role} change, or
-    (None, None) if login is not in rows. Edits rows in place and takes no lock. Raises LastOwner when the entry is
-    the only owner."""
-    hit = next((x for x in rows if x["login"] == login), None)
+    """Removes every row of login from rows -> the entry that decided (deciding_rows) and its `member_removed` {login,
+    previous_role} change, or (None, None) if login is not in rows. Edits rows in place and takes no lock. Raises
+    LastOwner when login is the only owner."""
+    hit = deciding_rows(rows).get(login)
     if hit is None:
         return None, None
-    _guard_last_owner(rows, hit, login)
-    rows.remove(hit)
+    _guard_last_owner(rows, login)
+    rows[:] = [x for x in rows if row_login(x) != login]
     return hit, MemberChange("member_removed", {"login": login, "previous_role": role_value(hit.get("role"))})
 
 
@@ -354,9 +367,9 @@ def people_transaction(
         rows = load_people(state / PEOPLE_FILE)
         if type(rows) is PeopleUnreadable:
             raise PeopleUnusable(rows.reason)
-        owners = [row_login(x) for x in rows if _is_owner(x)]
+        owners = _owners(rows)
         out, changes = step(rows)
-        if owners and not any(_is_owner(x) for x in rows):
+        if owners and not _owners(rows):
             raise LastOwner(owners[0])
         atomic_write(state / PEOPLE_FILE, people_text(rows), mode=0o600)
         for change in changes:
