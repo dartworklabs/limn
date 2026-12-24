@@ -2151,6 +2151,23 @@ class FrontendSemanticAudit(unittest.TestCase):
         self.assertIn("(나)", extract_js_fn("messageHtml"))
         self.assertIn("(나)", extract_js_fn("whoWhen"))  # the first comment's and every timeline entry's head
 
+    def test_an_avatar_shows_the_whole_first_letter_of_a_name(self):
+        """An avatar without a photo shows the name's first letter (domain.md: 이름 첫 글자), whole: a letter beyond
+        U+FFFF is two UTF-16 units, and half of one draws as a replacement mark."""
+        names = ["alice", "서준", "𠮷田", "😀 Kim", " bob"]
+        js = [
+            js_esc(),
+            js_icons(),
+            "function who(a){return a.name;}",
+            extract_js_fn("isAgent"),
+            extract_js_fn("avatar"),
+        ]
+        js.append(
+            "console.log(JSON.stringify(%s.map(name=>"
+            "/av-l\">(.*?)</.exec(String(avatar({login:'alice@example.com',name})))[1])));" % json.dumps(names)
+        )
+        self.assertEqual(json.loads(run_node("\n".join(js))), ["A", "서", "𠮷", "😀", "B"])
+
     def test_touch_targets_in_archive_rows(self):
         """On touch an archive row's [원래 요청], its reply line and the reply count each answer the 44px hit (--hit)."""
         coarse = self.css[self.css.index("@media (pointer:coarse){") :]
