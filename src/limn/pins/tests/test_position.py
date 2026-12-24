@@ -1503,6 +1503,29 @@ class SuggestionApplied(unittest.TestCase):
         cut = [*WRAPPED[:2], *WRAPPED[3:]]
         self.assertEqual(self.saved(WRAPPED, (3, 6), "\n".join(WRAPPED[3:6]), [cut], WRAPPED)[:2], (3, 5))
 
+    def test_a_suggestion_the_pins_own_lines_said_does_not_shrink_it_when_they_are_broken_anew(self):
+        """The suggested text is a part of what the pin's lines say, and a save that breaks those lines elsewhere puts it
+        on lines of its own: the end of a one-line paragraph parted in two, and two lines filled into one beside a sign
+        that starts a comment in LaTeX. Nothing the pin is on has gone, so it spans all of it."""
+        said = ["Savings were quite big overall.", "The meters agreed.", "Nobody complained about it."]
+        whole, end = " ".join(said), " ".join(said[1:])
+        share = [WRAPPED[2], "over two winters, by 18\\% on average, read", *WRAPPED[4:6]]
+        for name, lines, text, now, want in (
+            ("parted", [whole], end, [said[0], "", end], (3, 5)),
+            ("filled", share, " ".join(share[:2]), [" ".join(share[:2]), *share[2:]], (3, 5)),
+        ):
+            with self.subTest(name=name):
+                before, after = ([*PARAGRAPHS[:2], *rows, *PARAGRAPHS[3:]] for rows in (lines, now))
+                span = (3, 2 + len(lines))
+                self.assertEqual(self.saved(before, span, text, [after], before)[:2], want)
+                self.assertEqual(self.saved(before, span, text, [after, ["% note", *after]], before)[:2], (4, 6))
+
+    def test_a_suggestion_written_beside_the_pins_line_does_not_take_it(self):
+        """The suggested text was written above the pinned line, which stands as it was: the pin stays on its line, or
+        on more, and is not carried to the text alone."""
+        now = [*PARAGRAPHS[:2], REWRITTEN, *PARAGRAPHS[2:]]
+        self.assertEqual(self.after(now), (4, 4, "moved +1"))
+
     def test_text_put_in_past_another_paragraph_does_not_take_the_pin(self):
         """The suggested line was written behind the closing paragraph and the pinned one is gone: the text is not
         where the pin's lines were, at this save or a later one."""

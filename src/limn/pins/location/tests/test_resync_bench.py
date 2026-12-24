@@ -65,6 +65,7 @@ ALIKE_EXACT = {
 PARAGRAPH_DOCUMENTS = 150
 PARAGRAPH_EXACT = 98  # the same for one save to a paragraph of one line, whatever it brings beside it
 SUGGESTED_DOCUMENTS = 200
+SUGGESTED_BROKEN_EXACT = 0.8  # the rest keep all but a few words that were parted from a line
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
 APART_EXACT = {5: 39, 20: 83, 60: 93}
@@ -224,12 +225,16 @@ def test_a_paragraph_edited_in_the_save_that_puts_another_beside_it_keeps_its_pi
 def test_a_suggested_text_takes_its_pin_nowhere_but_where_it_was_put_in(text, first, keep):
     """Two saves of a pin that suggests an edit. A text that was not put in - one that says a part of the pin's own
     lines, or stands elsewhere in the document - moves the pin nowhere, with the version before at hand or without it.
-    One that was put in keeps its pin on a live server; after a restart that pin is lost, not on other text."""
+    Nor does it shrink the pin on a live server when the pin's own lines are only broken anew, so that it stands on
+    lines of its own. One that was put in keeps its pin on a live server; after a restart that pin is lost, not on other
+    text."""
     tally = run_suggestions(sync_now, SUGGESTED_DOCUMENTS, text, first, keep, SEED)
     print("\nsuggested %-9s %-9s %s" % (text, first, "live" if keep else "restarted"), table(tally))
     assert tally["wrong"] == 0
-    if first == "untouched" or (keep and first == "applied" and text == "fresh"):
+    if first == "untouched" or (keep and (text, first) in (("fresh", "applied"), ("signed", "broken"))):
         assert tally["exact"] == sum(tally.values())
+    if keep and first == "broken":
+        assert share(tally, "exact") >= SUGGESTED_BROKEN_EXACT
 
 
 @pytest.mark.parametrize("size", TABLES)

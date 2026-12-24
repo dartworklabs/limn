@@ -586,13 +586,19 @@ def run_paragraphs(sync: Sync, documents: int, op: str, seed0: int) -> collectio
 
 
 # What the suggested text of a pin is (run_suggestions): a sentence of its own, a part of the pin's lines - as they stand
-# or joined into one -, or a paragraph that stands elsewhere in the document. And what the first save does: puts it in
-# the place of the pin's lines, touches nothing of them, or writes other words there.
+# or joined into one -, the end of its one line, two of its lines joined of which one holds a sign that starts a comment
+# in LaTeX, or a paragraph that stands elsewhere in the document. And what the first save does: puts it in the place of
+# the pin's lines, touches nothing of them, breaks them anew with the suggested text on lines of its own (a blank line
+# before the end of the one line, or the two lines joined), or writes other words there.
 SUGGESTIONS = [
     ("fresh", "applied"),
     ("fresh", "untouched"),
     ("own", "applied"),
     ("own", "untouched"),
+    ("end", "untouched"),
+    ("end", "broken"),
+    ("signed", "untouched"),
+    ("signed", "broken"),
     ("elsewhere", "untouched"),
     ("elsewhere", "rewritten"),
 ]
@@ -609,9 +615,12 @@ def run_suggestions(
         corpus = Corpus.seeded(seed0 + c)
         rng = corpus.rng
         rows = [Line(corpus.sentence(rng.randint(8, 30)) + ".", corpus.new_id(), 0) for _ in range(7)]
-        size = rng.randint(2 if text == "own" else 1, 3)
+        size = 1 if text == "end" else rng.randint(2 if text in ("own", "signed") else 1, 3)
         at = rng.randint(1, len(rows) - size - 1)
+        if text == "signed":
+            rows[at] = Line(rows[at].text + " 18\\% of it", rows[at].lid, 0)
         pinned = rows[at : at + size]
+        broken = pinned
         if text == "fresh":
             put = [Line(corpus.sentence(rng.randint(8, 30)) + ".", pinned[0].lid, 0)]
         elif text == "own":
@@ -619,6 +628,14 @@ def run_suggestions(
             part = pinned[start : start + size - 1]
             joined = Line(" ".join(row.text for row in part), part[0].lid, 0)
             put = [joined] if rng.random() < 0.5 else part
+        elif text == "end":
+            words = pinned[0].text.split(" ")
+            cut = rng.randint(1, len(words) - 1)
+            start, end = (Line(" ".join(part), pinned[0].lid, 0) for part in (words[:cut], words[cut:]))
+            put, broken = [end], [start, Line("", 0, 0), end]
+        elif text == "signed":
+            put = [Line(" ".join(row.text for row in pinned[:2]), pinned[0].lid, 0)]
+            broken = [*put, *pinned[2:]]
         else:
             put = [rng.choice([*rows[:at], *rows[at + size :]])]
         lines = [row.text for row in rows]
@@ -628,7 +645,7 @@ def run_suggestions(
             "base": "\n".join(row.text for row in pinned),
             "text": "\n".join(row.text for row in put),
         }
-        now = put if first == "applied" else pinned
+        now = {"applied": put, "broken": broken}.get(first, pinned)
         if first == "rewritten":
             now = [Line(corpus.sentence(rng.randint(8, 30)) + ".", corpus.new_id(), 0)]
         true = TruePin(frozenset(row.lid for row in pinned), "")
