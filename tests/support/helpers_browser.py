@@ -51,10 +51,12 @@ IDLE_TIMER_MS = 1000
 
 # Counts the page's pending work for settle(): every short timer not yet run and every fetch whose body has not been read
 # to its end (released one task later, so the caller's own continuation has run as well). Installed as an init script
-# after any other (watch_idle), so it wraps whatever a test put in front of fetch and counts what the viewer waits for.
+# after any other (watch_idle), so it wraps whatever a test put in front of fetch and counts what the viewer waits for. On a
+# page with a clock of its own (Playwright's __pwClock: BrowserBase.open's clock) the animation frames asked for count too:
+# they come on that clock's time, and the browser's two frames in a row, which QUIET sees, can both pass before one does.
 IDLE_WATCH = (
     """(() => {
-  const w = window, idle = w.__limnIdle = {timers: new Set(), fetches: 0, quiet: 0};
+  const w = window, idle = w.__limnIdle = {timers: new Set(), asked: new Set(), fetches: 0, quiet: 0};
   const setT = w.setTimeout, clearT = w.clearTimeout, fetch0 = w.fetch;
   w.setTimeout = function (fn, ms, ...args) {
     const d = ms === undefined ? 0 : Number(ms);
@@ -64,6 +66,15 @@ IDLE_WATCH = (
     return id;
   };
   w.clearTimeout = function (id) { idle.timers.delete(id); return clearT.call(w, id); };
+  if (w.__pwClock) {
+    const frame = w.requestAnimationFrame, dropFrame = w.cancelAnimationFrame;
+    w.requestAnimationFrame = function (fn) {
+      const id = frame.call(w, function (at) { idle.asked.delete(id); return fn(at); });
+      idle.asked.add(id);
+      return id;
+    };
+    w.cancelAnimationFrame = function (id) { idle.asked.delete(id); return dropFrame.call(w, id); };
+  }
   w.fetch = function (...a) {
     idle.fetches++;
     const done = () => { setT.call(w, () => { idle.fetches--; }, 0); };
@@ -94,9 +105,9 @@ QUIET = """() => {
   const fonts = document.fonts.status === 'loaded', vec = window.__pinVec;
   const booting = !!vec && typeof META !== 'undefined' && !!META && vec.lib === null && vec.failed === null;
   idle.frames++;
-  idle.left = {timers: idle.timers.size, fetches: idle.fetches, fonts: !fonts, pdfjs: booting,
+  idle.left = {timers: idle.timers.size, asked_frames: idle.asked.size, fetches: idle.fetches, fonts: !fonts, pdfjs: booting,
     moving: moving.map(a => a.animationName || a.transitionProperty || 'animation')};
-  idle.quiet = idle.timers.size === 0 && idle.fetches === 0 && fonts && !moving.length && !booting ? idle.quiet + 1 : 0;
+  idle.quiet = idle.timers.size === 0 && idle.asked.size === 0 && idle.fetches === 0 && fonts && !moving.length && !booting ? idle.quiet + 1 : 0;
   return idle.quiet >= 2;
 }"""
 # What QUIET saw on its last frame, and how many frames it saw, as settle()'s timeout says them.
@@ -509,7 +520,7 @@ def clock_still(page):
     performance.now() and its events' times - Playwright's clock stamps an event with its performance.now() when the page
     first reads the time, whatever CDP said - move only as the test runs it on (page.clock.run_for), never with the time
     the test, the driver or the machine takes. So a check that a span has not run out yet, or has, does not depend on
-    real scheduling. settle() waits for the page's short timers, which do not run while the clock stands: run it on
+    real scheduling. settle() waits for the page's short timers and frames, which do not run while the clock stands: run it on
     first, or page.clock.resume() - it runs at real speed again from where it stood. Python's pause_at takes seconds
     (a datetime here): given milliseconds it went tens of thousands of years on and ran every timer the page had, once -
     also one a test set up to still be pending -, so the page's time is checked to have gone no further than the span."""
@@ -567,6 +578,16 @@ def ime_end_with(cdp, key, text, repeats=0):
         ime_key_press(cdp, key, last, repeat=True)
     ime_key_up(cdp, key, last + IME_REPEAT_EVERY / 2 if repeats else at)
     return at
+
+
+def wait_out_double_press(page):
+    """Wait until a press of the word a save just made current, or of the [되돌리기] a take-back just brought, is a press of
+    its own again, not the second tap of the one before it (JUST_SAVED, LINE_UNDO_OFFERS, verdict/state-lines.ts): a test
+    that saves a verdict and takes it back by the same word, or brings it back at once, goes faster than a person's two
+    presses."""
+    page.wait_for_function(
+        "()=>![...JUST_SAVED.values(),...LINE_UNDO_OFFERS.values()].some(held=>held.until>Date.now())"
+    )
 
 
 def nothing_follows(page, ms=500):

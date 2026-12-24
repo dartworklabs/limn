@@ -16,7 +16,7 @@ import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { NOTICES, chipAway, drawChips, lineNote } from '../platform/notices.ts';
 import { pdfAreaInnerWidth, pageWidth, widestPagePoints } from '../pdf/view-pages.ts';
-import { BAND_TIMER, topAnchor } from '../layout/flow.ts';
+import { BAND_TIMER, readingSpot, topAnchor } from '../layout/flow.ts';
 import {
   $,
   eventClosest,
@@ -43,7 +43,7 @@ import { readingDepth } from '../pdf/view-page-jump.ts';
 import { pageTakesVerdict, verdictStateWord, canCancelVerdict, pageLineName } from './view-pins.ts';
 import { watchFarLines } from './view-far-lines.ts';
 import { getDraft } from './state-drafts.ts';
-import { LINE_TEXT, keepFocusOnLine, fitWrappedWords } from './view-line.ts';
+import { LINE_TEXT, keepFocusOnLine, fitWrappedWords, markLooseDots } from './view-line.ts';
 import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { READING_LINE_PAGE } from './state-lines.ts';
 import { isComposingNow, isReasonField, findReasonField, setComposingField } from './view-reason-field.ts';
@@ -104,17 +104,17 @@ var HELD_READING_PAGE = 0;
 // column before that, it would be a neighbour, and the reason being typed on the panel would be moved on from - written
 // and closed.
 var BUILD_READING_PAGE = 0;
-// The page under the reading line - the one the section strip and the page count name, readingDepth under the PDF
-// area's top - while the pages are shown and the document has page lines; 0 otherwise. Read from the layout as it is
-// now.
+// The page under the reading line - the one the section strip and the page count name (readingSpot): the last page at the
+// document's end too - while the pages are shown and the document has page lines; 0 otherwise. Read from the layout as
+// it is now.
 function pageUnderReadingLine() {
   // the lines are moving beside or under the pages (verdict/view-panel.ts)
   if (HELD_READING_PAGE) return HELD_READING_PAGE;
   if (BUILD_READING_PAGE) return BUILD_READING_PAGE; // the pages are being built again (refreshDoc)
   if (!pageVerdictsOn() || document.body.classList.contains('revision-open') || !$('#left').getClientRects().length)
     return 0;
-  const anchor = topAnchor(readingDepth($('#left')));
-  return anchor ? anchor.page : 0;
+  const spot = readingSpot();
+  return spot ? spot.page : 0;
 }
 // The reading page when it has a line (pageTakesVerdict), else 0: its line floats and names its figure
 // (READING_LINE_PAGE).
@@ -371,26 +371,40 @@ function placePanel() {
 // the area's bottom right (side-panel.css) - whichever is higher, so a tall panel scrolls above them. Over its bottom,
 // the status line's hint would cover the reason field's last line and its focus ring. top: the panel's top; left: its
 // left edge.
-const OVER_AREA_IDS = ['bar2', 'banner', 'status-wide'];
 function findPanelFoot(top: number, bottom: number, left: number): number {
   let foot = bottom;
-  for (const id of OVER_AREA_IDS) {
-    const element = document.getElementById(id);
-    if (!element || !element.getClientRects().length) continue;
-    const rect = element.getBoundingClientRect();
+  for (const card of cardsOverArea()) {
+    const rect = card.getBoundingClientRect();
     if (rect.height && rect.left < left + PANEL_WIDTH && rect.right > left && rect.top > top && rect.top < foot)
       foot = rect.top;
   }
   return foot;
 }
+// Whether the pin panel is closed to its cards: its state chips, a banner and the status line, those it has, float over
+// the PDF area's bottom right (side-panel.css, responsive.css). A phone's or a tablet's sheet keeps them in its bar.
+function isPanelClosedToCards(): boolean {
+  return LAYOUT !== LAYOUT_MODE.NARROW && !document.body.classList.contains('side-open');
+}
+// Those cards, as shown now.
+function cardsOverArea(): HTMLElement[] {
+  return isPanelClosedToCards()
+    ? findAll(document, '#right>:is(#bar2,#banner,#status-wide)', HTMLElement).filter(
+        (card) => card.getClientRects().length > 0,
+      )
+    : [];
+}
 // The panel's line is laid out in rows (.pv-stack: the name, the words, the state, the reason) and never measured for
 // one row: there is room for each part's whole width, so nothing gives way. Its save chip and the reason popover stand
-// in its flow under the state (verdict-panel.css): the words above never move.
+// in its flow under the state (verdict-panel.css): the words above never move. Words that stand in one row keep it while
+// one of them waits for its second press (.pv-words-row, components.css).
 function fitPanel(panel: HTMLElement) {
   panel.classList.remove(
     'pv-tight',
+    'pv-names-out',
+    'pv-note-bare',
     'pv-early-out',
-    'pv-t-kept',
+    'pv-wait-out',
+    'pv-note-out',
     'pv-chip-short',
     'pv-chip-bare',
     'pv-chip-wait',
@@ -402,8 +416,10 @@ function fitPanel(panel: HTMLElement) {
   panel.style.removeProperty('--pv-chip-y');
   panel.style.width = '';
   panel.style.marginLeft = '';
-  const group = panel.querySelector(':scope>.vd-btns');
-  if (group) fitWrappedWords(group);
+  const group = panel.querySelector(':scope>.vd-btns'),
+    isWrapped = fitWrappedWords(group);
+  panel.classList.toggle('pv-words-row', !!group && !isWrapped);
+  markLooseDots([panel]);
   keepFocusOnLine([panel]);
 }
 // Brings page `page` to the reading place: its top at the PDF area's top padding when the page reaches past the reading
@@ -666,8 +682,10 @@ export {
   watchPanelNavigation,
   IS_BESIDE_PAGES,
   bringPage,
+  cardsOverArea,
   flashPanelOn,
   heldReadingPage,
+  isPanelClosedToCards,
   markStops,
   ensurePanel,
   fillPanel,

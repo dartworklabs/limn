@@ -495,13 +495,7 @@ function foldReason() {
   else dropDraft(session.doc, session.id);
   setReasonSession(null);
   verdictLineRenderer().drawPageVerdicts();
-  const control = findMaybe(
-    document,
-    '#doc .pv[data-page="' + session.page + '"] [data-act="pv-reason-open"]',
-    HTMLElement,
-  );
-  if (control) control.focus({ preventScroll: true });
-  else focusLine(session.page);
+  if (!focusLine(session.page)) searchToPage();
   announce(translate('이유 초안을 접었습니다 — 줄의 [초안 있음]이 다시 엽니다'));
 }
 

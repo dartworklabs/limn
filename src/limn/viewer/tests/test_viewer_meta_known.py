@@ -44,34 +44,36 @@ class EarlyReaders(unittest.TestCase):
         self.assertEqual(got, [True, "META", True])
 
     # What setScale (pdf/view-pages.ts) reaches besides the scale itself, as stand-ins that record what a person sees:
-    # the saved preferences and the zoom figure.
+    # the saved preferences, the zoom figure and the section strip with its page count.
     SCALE_STUBS = r"""
-        const POINT_PX = 96 / 72, saved = [], figures = [];
+        const POINT_PX = 96 / 72, saved = [], figures = [], strips = [];
         let LAYOUT = 'wide', META = null, PAGE_SCALE = 0, SCALE_UNBOUNDED = false;
         function widestPagePoints() { return 612; } function fitWidth() { return 800; } function widthBounds() { return [100, 5000]; }
         function pageWidth(points, scale) { return Math.round(points * scale); } function isFigureKind(kind) { return kind === 'figure'; }
         function sizePages() {} function placeChips() {} function invalidateVectorDraws() {}
         function pageMarks() { return { placeBadges() {} }; } function pageVerdicts() { return { sizeLines() {} }; }
         function savePrefs(value) { saved.push(value); } function drawZoom() { figures.push(Math.round(PAGE_SCALE * 100)); }
+        function updateSectionStripSoon() { strips.push('asked'); }
         """
 
     def test_a_wide_zoom_before_the_first_meta_saves_nothing_and_leaves_the_figure(self):
         """In wide, a scale set before the first meta is taken but neither saved nor written into the zoom figure (the
         pages' first draw writes it), as the throw from saveScale left it; compact writes the figure and saves nothing,
-        and with a meta wide saves the scale and writes the figure."""
+        and with a meta wide saves the scale and writes the figure. The section strip, which counts the document's pages,
+        is asked for with a meta only."""
         got = self.run_js(
             self.SCALE_STUBS,
             extract_js_fn("setScale"),
             extract_js_fn("saveScale"),
             r"""
-            const step = () => [Math.round(PAGE_SCALE * 100), saved.splice(0), figures.splice(0)];
+            const step = () => [Math.round(PAGE_SCALE * 100), saved.splice(0), figures.splice(0), strips.splice(0)];
             setScale(1.5); const early = step();
             LAYOUT = 'mid'; setScale(1.25); const compact = step();
             LAYOUT = 'wide'; META = { kind: 'tex' }; setScale(1.2); const known = step();
             console.log(JSON.stringify([early, compact, known]));
             """,
         )
-        self.assertEqual(got, [[150, [], []], [125, [], [125]], [120, [{"w": 734}], [120]]])
+        self.assertEqual(got, [[150, [], [], []], [125, [], [125], []], [120, [{"w": 734}], [120], ["asked"]]])
 
     def test_a_compact_zoom_before_the_first_meta_leaves_zoomed_as_it_is(self):
         """markZoomed compares the scale with the screen's own (defaultScale, which needs the document's kind): before
