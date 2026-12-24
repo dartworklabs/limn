@@ -52,7 +52,7 @@
 #   limn tailnet-setup                     prints the commands with which an administrator installs limn-tailnet once, so
 #                                          that the accounts of one group can publish the servers they run (print only)
 #   limn remove <name>                     stops and disables the unit, unserves it, deletes the config (= port reservation).
-#                                          does not delete the state dir
+#                                          does not delete the state dir or the token file
 #   limn run <name>                        (unit-only) reads the config and execs into the server
 #   limn token create|path|list|revoke <name> … agent API tokens (create --save writes <config dir>/<name>.token);
 #                                          limn member add|list|remove|role <name> … roles

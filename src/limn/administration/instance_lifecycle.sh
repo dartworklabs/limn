@@ -404,4 +404,6 @@ cmd_remove() {
     say "freed the port reservation: $port/$ts (config deleted)"
     sysu reset-failed "$(unit_of "$n")" > /dev/null 2>&1 || true
     say "state dir was not deleted: $state"
+    f=$(token_file_of "$n")
+    [[ ! -e "$f" && ! -L "$f" ]] || say "token file was not deleted: $f (its token works again once an instance uses that state dir)"
 }

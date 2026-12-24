@@ -478,11 +478,16 @@ rc=$?
 chk "remove warns that the tailnet entry may still be there when tailscale does not answer" \
     "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*tailscale serve --https=19040 off' <<< \"\$out\" && ! grep -q 'not set' <<< \"\$out\""
 chk "...and that only the tailscale operator can take it down" "grep -q 'only the tailscale operator' <<< \"\$out\" && ! grep -q sudo <<< \"\$out\""
+chk "...and says nothing of a token file when there is none" "! grep -q token <<< \"\$out\""
 printf '#!/bin/sh\n' > "$T/helper"
 chmod +x "$T/helper"
+printf 'limn_x\n' > "$T/config/off-t.token"
 "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
 out=$(PATH="$T/notailscaled:$PATH" LIMN_TAILNET_HELPER="$T/helper" "$PV" remove off-t 2>&1)
 chk "...or, where limn-tailnet is installed, how another account does" "grep -qF 'sudo $T/helper off 19040 19140' <<< \"\$out\""
+chk "remove names the token file it leaves behind" \
+    "[[ -f '$T/config/off-t.token' ]] && grep -qF 'token file was not deleted: $T/config/off-t.token' <<< \"\$out\""
+rm "$T/config/off-t.token"
 for auth in local trusted-proxy; do
     "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --auth $auth --no-serve --no-start > /dev/null 2>&1
     out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
