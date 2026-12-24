@@ -477,6 +477,19 @@ out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
 rc=$?
 chk "remove warns that the tailnet entry may still be there when tailscale does not answer" \
     "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*tailscale serve --https=19040 off' <<< \"\$out\" && ! grep -q 'not set' <<< \"\$out\""
+chk "...and that only the tailscale operator can take it down" "grep -q 'only the tailscale operator' <<< \"\$out\" && ! grep -q sudo <<< \"\$out\""
+printf '#!/bin/sh\n' > "$T/helper"
+chmod +x "$T/helper"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+out=$(PATH="$T/notailscaled:$PATH" LIMN_TAILNET_HELPER="$T/helper" "$PV" remove off-t 2>&1)
+chk "...or, where limn-tailnet is installed, how another account does" "grep -qF 'sudo $T/helper off 19040 19140' <<< \"\$out\""
+for auth in local trusted-proxy; do
+    "$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --auth $auth --no-serve --no-start > /dev/null 2>&1
+    out=$(PATH="$T/notailscaled:$PATH" "$PV" remove off-t 2>&1)
+    rc=$?
+    chk "...and says nothing of it for AUTH=$auth, which limn never publishes" \
+        "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && ! grep -q tailscale <<< \"\$out\""
+done
 
 echo "── 6. update: reinstall through uv tool, restart running instances ──"
 : > "$STUB_LOG"

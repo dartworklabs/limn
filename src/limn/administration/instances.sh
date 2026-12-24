@@ -1154,12 +1154,16 @@ serve_on() {
     say "tailscale serve :$ts → $want$note"
 }
 # serve_off <tailnet port> <local port> — only unserves if it's our own pair, and not another account's: one published for it, or
-# one without a mark that leads to its server. The operator could take those down too.
+# one without a mark that leads to its server. The operator could take those down too. AUTH is read from the loaded config.
 serve_off() {
-    local ts=$1 lp=$2 cur owner
+    local ts=$1 lp=$2 cur owner how
     command -v tailscale > /dev/null 2>&1 || return 0
     if ! tailscale serve status --json > /dev/null 2>&1; then
-        warn "tailscale does not answer, so tailnet :$ts may still lead to local port $lp — once it does, take it down with: tailscale serve --https=$ts off"
+        # Nothing to say of an instance limn never publishes.
+        serve_allowed_for "$C_AUTH" || return 0
+        how="only the tailscale operator can take it down once tailscale answers"
+        [[ ! -x "$TAILNET_HELPER" ]] || how="once tailscale answers, take it down with: sudo $TAILNET_HELPER off $ts $lp — or, as the tailscale operator"
+        warn "tailscale does not answer, so tailnet :$ts may still lead to local port $lp — $how: tailscale serve --https=$ts off"
         return 0
     fi
     read -r _ cur _ owner <<< "$(ts_map | awk -v p="$ts" '$1 == p { print; exit }')"
