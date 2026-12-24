@@ -160,6 +160,12 @@ def sync_state(outcome: PullOutcome) -> SyncState:
             return "error"
 
 
+def concerns_builds(outcome: PullOutcome) -> bool:
+    """Whether a build may take the watch's pull for its own. Not when the watch left the checkout alone for not being
+    on main: a build pulls whatever branch is checked out."""
+    return not (isinstance(outcome, PullSkipped) and outcome.reason == "not_main")
+
+
 def after_pull(outcome: PullOutcome, checked_at: str) -> Json:
     """The status a watch round records for its pull: the pull's record with the watch state and the check time. It
     replaces the previous status whole."""

@@ -1023,6 +1023,20 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         with mock.patch("time.time", return_value=now - 3600), ps.APP.sync_service.checkout() as record:
             self.assertEqual((record["state"], record["head_after"], "shared" in record), ("ok", head, False))
 
+    def test_the_watch_not_pulling_a_branch_does_not_keep_a_rebuild_from_pulling_it(self):
+        """The watch leaves a checkout that is not on main alone; a rebuild pulls whatever branch is checked out. A
+        rebuild right after a round of the watch pulls the branch and does not reuse the round's refusal."""
+        self._two_documents()
+        for clone in (self.src, self.upstream):
+            self._git(clone, "checkout", "--quiet", "-b", "topic")
+        self._git(self.src, "push", "--quiet", "-u", "origin", "topic")
+        self._git(self.upstream, "fetch", "--quiet")
+        self._git(self.upstream, "branch", "--quiet", "-u", "origin/topic")
+        head = self._advance_upstream()
+        self.assertEqual(ps.APP.sync_service.once()["reason"], "not_main")
+        with ps.APP.sync_service.checkout() as record:
+            self.assertEqual((record["state"], record["head_after"]), ("ok", head))
+
     @needs_tex("latexmk", "pdftoppm")
     def test_a_pull_during_latexmk_leaves_the_built_commit_in_head_txt(self):
         """Document A copies commit X; while its latexmk runs, B's rebuild fast-forwards to Y. A's head.txt names X,
