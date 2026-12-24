@@ -221,8 +221,15 @@ sysu() {
     systemctl --user "$@"
 }
 
+# matches_ascii <text> <regex> — whether the text matches, with [a-z] meaning the 26 letters: in a locale such as en_US.UTF-8 it
+# takes é too, which neither systemd nor the server takes in a name.
+matches_ascii() (
+    LC_ALL=C
+    [[ "$1" =~ $2 ]]
+)
+
 valid_name() {
-    [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] || return 1
+    matches_ascii "$1" '^[a-z0-9][a-z0-9-]*$' || return 1
     # `serve` collides with DATA_ROOT/serve, where `limn serve` keeps its state dir (the default state dir is DATA_ROOT/<name>).
     [[ "$1" != serve ]]
 }

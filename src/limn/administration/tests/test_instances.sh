@@ -227,6 +227,12 @@ echo "── 1. name validation ──"
 for bad in Bad serve -x 'a/b' 'a b' ''; do
     chk "rejects: '$bad'" "! '$PV' add '$bad' --manuscript '$ms' --no-start >/dev/null 2>&1"
 done
+# In this locale [a-z] takes accented letters too, where the machine has it.
+for args in "café --main main.tex" "ok1 --doc thèse=Text:main.tex"; do
+    # shellcheck disable=SC2086 # the words of a command line
+    chk "rejects a letter outside a-z in any locale: add $args" \
+        "! LC_ALL=en_US.UTF-8 '$PV' add $args --manuscript '$ms' --no-start >/dev/null 2>&1 && [[ -z \$(ls '$T/src' 2>/dev/null) ]]"
+done
 chk "rejects a manuscript dir that doesn't exist" "! '$PV' add ok1 --manuscript '$T/none' --no-start >/dev/null 2>&1"
 chk "rejects a main .tex that doesn't exist" "! '$PV' add ok1 --manuscript '$ms' --main nope.tex --no-start >/dev/null 2>&1"
 chk "rejects a label containing \$ (so the config file can't become code)" "! '$PV' add ok1 --manuscript '$ms' --label 'a\$(id)' --no-start >/dev/null 2>&1"

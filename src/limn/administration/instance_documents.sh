@@ -11,7 +11,7 @@ DOC_NAME_MAX=40
 # here first means a clear error at `limn add`/`limn doc add` time instead of a systemd Restart loop.
 join_semi() { local IFS=';'; printf '%s' "$*"; } # join_semi <items...> -> string joined by ';'
 valid_doc_key() { # [a-z0-9-]{1,24}
-    [[ "$1" =~ ^[a-z0-9-]+$ ]] || return 1
+    matches_ascii "$1" '^[a-z0-9-]+$' || return 1
     local len=${#1}
     ((len >= 1 && len <= 24))
 }
