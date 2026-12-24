@@ -14,11 +14,15 @@ from limn.platform.xml_paragraphs import Run, XmlParagraph
 from limn.platform.zip_parts import Package
 
 # The start and end tags whose runs LibreOffice prints in a colour of its own choice: runs that were inserted or moved
-# while changes were tracked take their author's, and a link takes its style's when more text in that style touches it.
-# An empty element of these names marks something else.
+# while changes were tracked take their author's, a link takes its style's when more text in that style touches it, and
+# some versions print a content control in black. An empty element of these names marks something else.
 _WRAPPER = re.compile(
-    rb"""</(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink)\s*>"""
-    rb"""|<(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink)(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*>"""
+    rb"""</(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink|sdt|sdtContent)\s*>"""
+    rb"""|<(?:[^\s/>:]+:)?(?:ins|moveTo|hyperlink|sdt|sdtContent)(?:\s+[^\s=/>"']+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*>"""
+)
+# What a content control says of itself, which has no meaning outside of one.
+_CONTROL = re.compile(
+    rb"""<(?P<control>(?:[^\s/>:]+:)?sdt(?:End)?Pr)(?:(?:\s[^<>]*)?/>|(?:\s[^<>]*)?>.*?</(?P=control)\s*>)""", re.DOTALL
 )
 # The name of the field that makes a link, where a field's instruction starts. Under a name LibreOffice does not know,
 # the field prints the text Word left in it.
@@ -47,8 +51,10 @@ def marked_copy(raw: bytes) -> bytes:
 
 
 def _coloured(part: bytes, coloured: Iterable[tuple[XmlParagraph, int]]) -> bytes:
-    """The part with the runs of each paragraph in its colour, and tracked insertions and links as ordinary text."""
+    """The part with the runs of each paragraph in its colour, and tracked insertions, links and content controls as
+    ordinary text."""
     changes: list[tuple[int, int, bytes]] = [(*found.span(), b"") for found in _WRAPPER.finditer(part)]
+    changes += [(*found.span(), b"") for found in _CONTROL.finditer(part)]
     changes += [(*found.span("name"), b"LIMNPLAIN") for found in _LINK_FIELD.finditer(part)]
     for paragraph, colour in coloured:
         changes += [_colour(run, colour) for run in paragraph.runs]

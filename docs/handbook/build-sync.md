@@ -75,7 +75,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 **HWP.** rhwp가 쪽마다 SVG와 배치 정보를 낸다. SVG가 앞 빌드와 같은 쪽은 `<문서 상태 폴더>/drawn/`에 남긴 PDF를 쓰고, 달라진 쪽만 여섯씩 함께 그린 뒤 합친다. 도구나 `fonts/`가 바뀌면 모두 다시 그린다. 배치 정보에는 표, 칸, 글상자의 자리가 있어서 글이 같은 두 문단도 가려낸다.
 
-**Word.** LibreOffice가 문서를 두 번 그린다. 하나는 화면에 쓰고, 다른 하나는 문단마다 다른 글자색을 입힌 사본이다([`docx_marking.py`](../../src/limn/platform/docx_marking.py)). `pdftohtml`이 알려 준 색이 문단 번호가 된다. 색에는 번호와 검산값이 함께 들어 있어, 목록 번호나 차트에 남은 저자의 색은 문단으로 읽지 않는다([`docx_colours.py`](../../src/limn/platform/docx_colours.py)). 변경 추적으로 넣은 글은 LibreOffice가 작성자의 색으로, 링크는 링크 서식의 색으로 찍을 때가 있으므로 사본에서는 보통 글로 바꾼다. 두 PDF의 쪽 수가 다르면 빌드가 실패한다.
+**Word.** LibreOffice가 문서를 두 번 그린다. 하나는 화면에 쓰고, 다른 하나는 문단마다 다른 글자색을 입힌 사본이다([`docx_marking.py`](../../src/limn/platform/docx_marking.py)). `pdftohtml`이 알려 준 색이 문단 번호가 된다. 색에는 번호와 검산값이 함께 들어 있어, 목록 번호나 차트에 남은 저자의 색은 문단으로 읽지 않는다([`docx_colours.py`](../../src/limn/platform/docx_colours.py)). 변경 추적으로 넣은 글은 LibreOffice가 작성자의 색으로, 링크는 링크 서식의 색으로, 콘텐츠 컨트롤은 검은색으로 찍을 때가 있으므로 사본에서는 보통 글로 바꾼다. 두 PDF의 쪽 수가 다르면 빌드가 실패한다.
 
 **글 견주기.** 도구가 알려 준 문단에 그 글줄의 글이 있을 때만 문단을 붙인다. 글자와 숫자만 견주며, 대문자로 찍는 서식, 글꼴의 합자, 자모로 나눠 적은 한글처럼 모양만 다른 것은 같은 글로 본다. 오른쪽에서 왼쪽으로 쓰는 글은 PDF에 거꾸로 적히므로 읽는 순서로 되돌려 견준다([`office_parse.py`](../../src/limn/builds/office_parse.py)).
 

@@ -371,6 +371,23 @@ class TestMarkedCopy:
         assert "w:hyperlink" not in main and "tooltip" not in main and ">HYPERLINK<" in main
         assert '> LIMNPLAIN "https' in main and '" LIMNPLAIN \\l a "' in main and '" PAGEREF HYPERLINK "' in main
 
+    def test_the_text_of_a_content_control_prints_as_ordinary_text(self) -> None:
+        """Some versions of LibreOffice print a form's controls in black, whatever colour the text has. The words and
+        what holds them stay, in a paragraph, round paragraphs and one in another."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        pick = '<w:sdtPr><w:rPr><w:b/></w:rPr><w:dropDownList><w:listItem w:value="a > b"/></w:dropDownList></w:sdtPr>'
+        body = "<w:p><w:sdt>%s<w:sdtEndPr/><w:sdtContent><w:r><w:t>가</w:t></w:r></w:sdtContent ></w:sdt></w:p>" % pick
+        body += (
+            "<w:sdt w:rsid='1'><w:sdtPr w:rsid='2'/><w:sdtContent><w:p><w:sdt><w:sdtContent><w:r><w:t>나</w:t></w:r>"
+        )
+        body += "</w:sdtContent></w:sdt></w:p></w:sdtContent></w:sdt>"
+        copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
+        assert paragraph_lines("a.docx", copy) == ["가", "나"]
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = archive.read("word/document.xml").decode()
+        assert "sdt" not in main and "listItem" not in main
+        assert [main.count('w:val="%06X"' % colour_of(number)) for number in (1, 2)] == [1, 1]
+
     def test_every_number_has_a_colour_and_the_usual_colours_have_no_number(self) -> None:
         """A list's number or a chart in a colour of the author's must not name a paragraph."""
         for number in (*range(1, 3000), parts.PARAGRAPH_LIMIT):
