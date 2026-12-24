@@ -120,6 +120,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's parameter name
         """No access log: requests carry identities and pin text, and the server prints what it needs itself."""
 
+    def parse_request(self) -> bool:
+        """Read the request line and headers; False once a request that cannot be read has its 400 page.
+
+        http.server's own parse, plus one refusal: an HTTP/0.9 request (a request line without a version). It has no
+        headers, so none of the checks here could apply, and its answer would be a bare body without a status."""
+        if not super().parse_request():
+            return False
+        if self.request_version == "HTTP/0.9":
+            self.request_version = ""  # as http.server does for its own refusals: answer with a status and headers
+            self.send_error(400, "Bad request syntax (no HTTP version)")
+            return False
+        return True
+
     def _send(
         self,
         code: int,

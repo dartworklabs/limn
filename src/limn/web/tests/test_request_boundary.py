@@ -29,6 +29,20 @@ class RequestBoundary(Base):
         self.assertEqual(response.count(b"HTTP/1.1 "), 1)
         self.assertEqual(self.state_files(), before)
 
+    def assert_malformed(self, raw):
+        """The request and an appended valid write produce one 400 page of http.server's own and no writes."""
+        before = self.state_files()
+        response = self.talk(raw + req("POST", "/api/clear", b'{"confirm":true}', {"Content-Type": "application/json"}))
+        code, headers, _ = split_resp(response)
+        self.assertEqual((code, headers.get("connection")), (400, "close"))
+        self.assertEqual(response.count(b"HTTP/1.1 "), 1)
+        self.assertEqual(self.state_files(), before)
+
+    def test_a_request_line_without_a_version_is_refused(self):
+        """HTTP/0.9 has no headers to check and no status or header to answer with: a 400 page, not a bare body."""
+        self.assert_malformed(b"GET /api/version\r\n\r\n")
+        self.assert_malformed(b"GET /api/version\r\nHost: evil.example\r\n\r\n")
+
     def test_json_ambiguity_never_records_a_person(self):
         """Duplicate nested/escaped keys and nonstandard constants do not update people."""
         for body in (
