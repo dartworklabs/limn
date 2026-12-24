@@ -1,7 +1,8 @@
-"""What a long PDF costs while it is read (docs/handbook/viewer.md §벡터 렌더링).
+"""What a long PDF costs while it is read (docs/handbook/viewer.md §벡터 렌더링, §본문 검색).
 
 A person reads a manuscript for hours and through hundreds of pages, so what one page costs has to end with that page:
-what PDF.js keeps of a page goes when the page does. The fixture is the 14-page PDF of test_viewer_search, in Chromium
+what PDF.js keeps of a page goes when the page does, a zoom draws no page it discards, and a search draws the boxes of
+the page that changed. The fixture is the 14-page PDF of test_viewer_search, in Chromium
 over the in-process server.
 
 What PDF.js keeps is read from the library's own page object (`_intentStates`, one entry for every list of operators it
@@ -12,6 +13,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_long_pdf.py
 """
 
 from limn.viewer.tests.test_viewer_search import (
+    COUNTED,
     N_LONG,
     PDF_READY,
     SearchBase,
@@ -131,3 +133,45 @@ class ZoomWhileDrawing(LongPdf):
         )
         gaps = page.evaluate("window.__gaps")
         self.assertGreaterEqual(min(gaps), 149)  # a timer may fire within the clock's rounding of its time
+
+
+# How many of a page's hit boxes are the ones marked by MARK_BOXES, and how many it has.
+MARK_BOXES = "n => document.querySelectorAll('#p' + n + ' .search-hit').forEach(box => {box.marked = true;})"
+KEPT_BOXES = """n => {const boxes = [...document.querySelectorAll('#p' + n + ' .search-hit')];
+  return [boxes.filter(box => box.marked).length, boxes.length];}"""
+
+
+class SearchBoxes(LongPdf):
+    """A search draws the boxes of the page that changed, not of every page near the view: a common letter has hundreds
+    on each, and a step or a page read a hundred pages away would draw them all again."""
+
+    def test_a_page_read_far_away_leaves_the_boxes_drawn_already(self):
+        """The first pages show their hits while the rest of the document is still being read; reading it only counts on."""
+        page = self.view()
+        page.wait_for_function(PDF_READY)
+        page.evaluate("""() => {const doc = VECTOR_PDF.doc, getPage = doc.getPage.bind(doc);
+          const gate = new Promise(open => {window.__open = open;});
+          doc.getPage = async n => {if (n > 3) await gate; return getPage(n);};}""")
+        self.search(page, "e", "document.querySelectorAll('#p1 .search-hit').length > 0")
+        drawn = page.evaluate(KEPT_BOXES, 1)[1]
+        page.evaluate(MARK_BOXES, 1)
+        page.evaluate("window.__open()")
+        page.wait_for_function(COUNTED)
+        settle(page)
+        self.assertEqual(page.evaluate(KEPT_BOXES, 1), [drawn, drawn])
+
+    def test_a_step_leaves_the_boxes_of_the_other_pages(self):
+        """The next hit is on the same page: its page alone is drawn again, and the current hit's box is the one marked
+        current."""
+        page = self.view()
+        self.search(page, "e")
+        drawn = page.evaluate(KEPT_BOXES, 2)[1]
+        page.evaluate(MARK_BOXES, 2)
+        before = self.current(page)
+        page.click("#search-next")
+        settle(page)
+        self.assertEqual(self.count(page).split("/")[0], "2")
+        self.assertEqual(page.evaluate(KEPT_BOXES, 2), [drawn, drawn])
+        self.assertGreater(drawn, 0)
+        self.assertNotEqual(self.current(page), before)
+        self.assertEqual(sum(hit["cur"] for hit in self.hits(page)), 1)

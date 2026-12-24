@@ -12613,6 +12613,18 @@ function searchBoxes(search, hit) {
   if (!page) return [];
   return (hit.boxes = hit.pieces.map((piece) => searchPieceBox(page, piece)));
 }
+/** Where page pageNumber's hits begin in hits, which stand in document order: the index of the first hit on that page or
+ * after it. A common letter has a hundred thousand hits in a long document, so they are not walked for every page. Pure. */
+function firstHitOf(hits, pageNumber) {
+  let from = 0,
+    to = hits.length;
+  while (from < to) {
+    const middle = (from + to) >> 1;
+    if (hits[middle].page < pageNumber) from = middle + 1;
+    else to = middle;
+  }
+  return from;
+}
 /** Draws a page's hit boxes (the current hit's marked, every one of them), or removes them when the page is not near the
  * view or has none. */
 function searchDrawPage(search, pageNumber) {
@@ -12620,8 +12632,8 @@ function searchDrawPage(search, pageNumber) {
   if (!pageBox) return;
   pageBox.querySelectorAll('.search-hit').forEach((element) => element.remove());
   if (!search.near.has(pageNumber)) return;
-  for (const hit of search.hits) {
-    if (hit.page !== pageNumber) continue;
+  for (let index = firstHitOf(search.hits, pageNumber); search.hits[index]?.page === pageNumber; index++) {
+    const hit = search.hits[index];
     for (const box of searchBoxes(search, hit)) {
       const hitBox = document.createElement('div');
       hitBox.className = 'search-hit' + (hit === search.cur ? ' cur' : '');
@@ -12681,10 +12693,6 @@ function searchUnread(search) {
     ? searchPages(search.doc).filter((page, index) => !page && search.failed.has(index + 1))
         .length
     : 0;
-}
-// Hits in document order.
-function searchOrder(first, second) {
-  return first.page - second.page || first.line - second.line || first.a - second.a;
 }
 /** The part of the PDF area nothing covers, above the phone's search rows while they are up. */
 function searchArea(search) {
@@ -12767,10 +12775,23 @@ function searchPick(search) {
   search.cur = candidate || search.hits[0];
   searchReveal(search, search.cur);
 }
-/** Draws the search's state: the count ('n/m'; with '…' while pages are still to be read, and with how many pages could
- * not be read once they have been tried; nothing without a query), the arrows, the hit boxes of the pages near the
- * view, and - once the count is final and no input method is composing - the announcement for a screen reader. */
+/** Draws the search's state: its count (searchCount) and the hit boxes of the pages near the view. */
 function searchPaint(search) {
+  search.near.forEach((number) => searchDrawPage(search, number));
+  searchCount(search);
+}
+/** Draws what one step of the search changed: its count, page pageNumber's boxes and, when the current hit is no longer
+ * before, the boxes of the pages it left and came to. The boxes of the other pages near the view stay. */
+function searchPaintPage(search, pageNumber, before) {
+  const changed = new Set([pageNumber]);
+  if (search.cur !== before) for (const hit of [before, search.cur]) if (hit) changed.add(hit.page);
+  changed.forEach((number) => searchDrawPage(search, number));
+  searchCount(search);
+}
+/** Writes the count ('n/m'; with '…' while pages are still to be read, and with how many pages could not be read once
+ * they have been tried; nothing without a query), the arrows and - once the count is final and no input method is
+ * composing - the announcement for a screen reader. */
+function searchCount(search) {
   const { pane } = search;
   const count = search.hits.length,
     position = search.cur ? search.hits.indexOf(search.cur) + 1 : 0,
@@ -12779,7 +12800,6 @@ function searchPaint(search) {
   const miss = lost ? ' · ' + translateTemplate('못 읽은 쪽 {n}', { n: lost }) : '';
   pane.count.textContent = search.q ? position + '/' + count + (busy ? '…' : miss) : '';
   pane.previous.disabled = pane.next.disabled = !count;
-  search.near.forEach((number) => searchDrawPage(search, number));
   if (search === SEARCH) searchCover();
   if (busy || search.composing) return;
   const status = pane.status;
@@ -12856,14 +12876,15 @@ async function searchRead(search) {
       }
       if (search.doc !== doc || !search.q) return;
       const read = pages[pageNumber - 1],
-        more = read ? searchPageHits(read, pageNumber, search.re) : [];
-      if (more.length) search.hits = search.hits.concat(more).sort(searchOrder);
+        more = read ? searchPageHits(read, pageNumber, search.re) : [],
+        before = search.cur;
+      search.hits.splice(firstHitOf(search.hits, pageNumber), 0, ...more);
       searchPick(search);
-      searchPaint(search);
+      searchPaintPage(search, pageNumber, before);
     }
   } finally {
     if (search.reading === doc) search.reading = null;
-    if (search.doc === doc) searchPaint(search);
+    if (search.doc === doc) searchCount(search);
   }
 }
 // A Hangul jamo standing alone - what an input method shows between the first key of a syllable and its vowel.
@@ -12921,9 +12942,10 @@ function runPageSearch(search, doc) {
 function searchGo(direction, search = SEARCH) {
   const count = search.hits.length;
   if (!count) return;
-  search.cur = search.hits[searchStep(search.cur ? search.hits.indexOf(search.cur) : -1, count, direction)];
+  const before = search.cur;
+  search.cur = search.hits[searchStep(before ? search.hits.indexOf(before) : -1, count, direction)];
   searchReveal(search, search.cur);
-  searchPaint(search);
+  searchPaintPage(search, search.cur.page, before);
 }
 
 // The field's place for the layout now (docs/handbook/viewer.md §본문 검색): on the phone it is the dock; elsewhere its
