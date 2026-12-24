@@ -49786,7 +49786,8 @@ function pageSaveContext(page) {
 // newest, D4 and D5); pressing the current word takes it back instead (pressPageVerdict). It runs on its press's
 // context (pageSaveContext): leaving the document while it runs does not drop it - it completes, and its undo is
 // offered on the status line. Saved: '#42 저장됨 [되돌리기]' on the line for NOTICE_MS. An answer lost on the network -
-// or a 5xx, which a server may send after writing - is checked by its key before anything is said. A refusal or a
+// or a 5xx, which a server may send after writing - is checked by its key before anything is said; an answer that does
+// not come within the wait of the composer's same request (API_WAIT.PICK, API_WAIT.SAVE) is lost. A refusal or a
 // failure is said on the status line, result first ('판정 저장 실패 · <까닭> — <대상>'), and under the pressed line.
 // While it is out the line says what it saves ('보류 저장 중…') and presses wait in NEXT_PRESS; the last of them is
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
@@ -49930,6 +49931,7 @@ async function savePageVerdict(
         },
         what: '판정 저장',
         silent: true,
+        wait: API_WAIT.PICK,
       })
     ).data;
     if (!sameLogin()) return;
@@ -49971,7 +49973,12 @@ async function savePageVerdict(
       }
       let data;
       try {
-        const sent = await api('POST /api/pin', { body: { ...body, idem }, what: '판정 저장', silent: true });
+        const sent = await api('POST /api/pin', {
+          body: { ...body, idem },
+          what: '판정 저장',
+          silent: true,
+          wait: API_WAIT.SAVE,
+        });
         if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
         data = sent.data;
       } catch (error) {

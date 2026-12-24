@@ -9202,6 +9202,41 @@ class RapidPresses(VerdictBase):
         settle(page)
         self.assertEqual([p["verdict"] for p in self.pins().values()], ["채택"])
 
+    def test_a_save_whose_answer_never_comes_is_given_up_and_pressed_again_saves_once(self):
+        """채택, and the server never answers - the question where the page is, or the save itself. After the wait of the
+        composer's same requests the line stops saying '채택 저장 중…', says '판정 저장 실패 — 서버에 닿지 않습니다' and takes
+        the next press; it held every press for as long as the browser kept the connection. 채택 pressed again is saved,
+        as one pin."""
+        for asked in ("held_pick", "held"):
+            with self.subTest(unanswered=asked):
+                page = self.on("fig", clock=clock_now())
+                setattr(self, asked, [])
+                page.locator(WORD % (1, "채택")).click()
+                until(page, "SAVING_LINES.size===1")
+                for _ in range(200):
+                    if getattr(self, asked):
+                        break
+                    page.wait_for_timeout(20)
+                self.assertEqual(len(getattr(self, asked)), 1)
+                # the save, then the question whether it landed (lookupPinSave), are each given up
+                page.clock.run_for(page.evaluate("API_WAIT.SAVE") + 100)
+                page.wait_for_timeout(200)
+                page.clock.run_for(page.evaluate("API_WAIT.READ") + 100)
+                until(page, "SAVING_LINES.size===0")
+                self.assertEqual(
+                    page.locator('#doc .pv[data-page="1"] .pv-err').inner_text(),
+                    "판정 저장 실패 — 서버에 닿지 않습니다",
+                )
+                setattr(self, asked, None)
+                page.locator(WORD % (1, "채택")).click()
+                until(page, "SAVING_LINES.size===0&&OPEN_ALL.length===1")
+                self.assertEqual(page.evaluate(PRESSED, 1), ["true", "false", "false"])
+                ((pid, pin),) = self.pins().items()
+                self.assertEqual(pin["verdict"], "채택")
+                page.context.close()
+                self.call("POST", "/api/pins/%d/drop" % pid, {})
+                self.call("POST", "/api/pins/%d/purge" % pid, {})
+
     def test_another_last_press_is_saved_after_the_save(self):
         """채택, then 보류 while it is held: the line shows 보류 pressed (the next intent); released, 보류 is saved after
         채택 and is the current verdict."""
