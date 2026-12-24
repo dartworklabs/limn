@@ -1,6 +1,6 @@
 import { BUILD_ERR_BY, DOC, META, knownMeta, SWITCHSEQ, DOC_SEQ, buildsFromSource } from '../app/state.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
-import { api } from '../platform/api.ts';
+import { API_WAIT, api } from '../platform/api.ts';
 import { lineNote } from '../platform/notices.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
@@ -73,7 +73,8 @@ function resetBuildForDoc() {
 }
 // Single-flight: if a request is already in flight, that same promise is returned instead of sending a new one (even if
 // the 1-second timer, visibilitychange, focus, and pollLight all call it together, /api/build only goes out once and
-// completion is only processed once).
+// completion is only processed once). So a request without an answer is given up after a read's wait (API_WAIT.READ): it
+// would keep the progress and the end of every build unsaid, and a rebuild waiting for it.
 function pollBuild() {
   if (document.hidden) return Promise.resolve(); // the request is never even sent while the tab is hidden
   if (BUILD.inflight) return BUILD.inflight;
@@ -95,7 +96,14 @@ async function pollBuildOnce() {
   const visitDoc = DOC,
     visit = SWITCHSEQ;
   try {
-    build = (await api('GET /api/build', { query: withDocQuery('?log=1'), what: '빌드 상태', silent: true })).data;
+    build = (
+      await api('GET /api/build', {
+        query: withDocQuery('?log=1'),
+        what: '빌드 상태',
+        silent: true,
+        wait: API_WAIT.READ,
+      })
+    ).data;
   } catch (error) {
     return;
   }

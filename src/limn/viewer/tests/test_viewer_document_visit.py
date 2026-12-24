@@ -248,6 +248,21 @@ class NewestBuildStays(BrowserBase):
         self.poll(page)
         self.assertEqual((self.full_reads, self.said(page)), (3, []))
 
+    def test_a_build_poll_without_an_answer_is_given_up_and_the_next_one_shows_the_build(self):
+        """A connection that went without a word leaves a build poll with no answer. One poll is out at a time, so the
+        poll is given up after a read's wait; until then nothing would say that a build runs or has ended."""
+        page = self.view()
+        held = []
+        page.evaluate("API_WAIT.READ=200")
+        page.route("**/api/build?*", lambda route: held.append(route))
+        page.evaluate("()=>{void pollBuild();}")
+        until(page, lambda: held)
+        page.unroute("**/api/build?*")
+        self.finish_build()
+        until(page, "BUILD.inflight===null")
+        self.poll(page)
+        self.shows(page, BUILD2, 5)
+
     def test_a_failed_builds_panel_opens_once_the_lost_read_came_through(self):
         """A build that failed keeps the pages. Its lost read is asked again as any build's is, and its panel opens then;
         closed, it stays closed at the next poll."""

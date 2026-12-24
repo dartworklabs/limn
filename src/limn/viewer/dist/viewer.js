@@ -3650,7 +3650,7 @@ document.addEventListener('visibilitychange', () => {
 // light poll would count no failure, a drag's composer would not open, a save would not end and nothing would reach the
 // queue. A request that carries a wait is ended at it and fails as an unreached server does. POLL the light poll, and
 // the question a send of the queue starts with READ a document read that has a stored answer to fall back on
-// (offline/flow.ts OFF_READS) PICK finding a selection's lines SAVE writing a new pin SEND a request of the queue's
+// (offline/flow.ts OFF_READS), or one that holds back the next of its kind (the build poll, the version check) PICK finding a selection's lines SAVE writing a new pin SEND a request of the queue's
 // send Requests without one (a rebuild, a revision's diff or build) may take as long as the server needs. API_OUT says
 // the last request that ended got no answer (or the worker answered this page from its copy because the network did
 // not, offlineAskDown). While it stands and a stored answer may serve (offlineMayServe), a document read with a stored
@@ -7262,7 +7262,7 @@ function sectionShown(facts) {
 // VERSION_EVERY_MS): when they differ, this tab runs the old viewer against a new server, and the status line says so
 // with [새로 고침] until it reloads. A call while one is out (busy) is left to it, and asked again once it is answered
 // (again): the one out may fail, or have been answered by the process a restart has just replaced - the return after a
-// lost connection must not go unasked.
+// lost connection must not go unasked. So the one out is given up after a read's wait (API_WAIT.READ).
 const VERSION = { page: '', server: '', at: 0, busy: false, again: false };
 const VERSION_EVERY_MS = 60000;
 function versionDue() {
@@ -7289,7 +7289,7 @@ async function checkVersion(drawStatus) {
   VERSION.again = false;
   VERSION.at = Date.now();
   try {
-    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true })).data,
+    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true, wait: API_WAIT.READ })).data,
       version = String((answer && answer.version) || '');
     if (version && version !== VERSION.server) {
       const was = versionOutdated();
@@ -10837,7 +10837,8 @@ function resetBuildForDoc() {
 }
 // Single-flight: if a request is already in flight, that same promise is returned instead of sending a new one (even if
 // the 1-second timer, visibilitychange, focus, and pollLight all call it together, /api/build only goes out once and
-// completion is only processed once).
+// completion is only processed once). So a request without an answer is given up after a read's wait (API_WAIT.READ): it
+// would keep the progress and the end of every build unsaid, and a rebuild waiting for it.
 function pollBuild() {
   if (document.hidden) return Promise.resolve(); // the request is never even sent while the tab is hidden
   if (BUILD.inflight) return BUILD.inflight;
@@ -10859,7 +10860,14 @@ async function pollBuildOnce() {
   const visitDoc = DOC,
     visit = SWITCHSEQ;
   try {
-    build = (await api('GET /api/build', { query: withDocQuery('?log=1'), what: '빌드 상태', silent: true })).data;
+    build = (
+      await api('GET /api/build', {
+        query: withDocQuery('?log=1'),
+        what: '빌드 상태',
+        silent: true,
+        wait: API_WAIT.READ,
+      })
+    ).data;
   } catch (error) {
     return;
   }
@@ -50374,8 +50382,8 @@ function confirmTicked() {
   drawPins();
   marks();
   const pendingConfirm = deferred(
-    () => {
-      sendConfirms(items);
+    (leaving) => {
+      sendConfirms(items, leaving);
     },
     () => undoConfirms(items, where),
   );
@@ -50518,13 +50526,19 @@ function sendOneConfirm({ pin, shown }) {
       return outcome;
     });
 }
-// Sends the confirms of items all at once (sendOneConfirm: every request starts in this call, so a page being closed
-// sends them all) and, once each is answered or given up, says what came of them: all done is said quietly; anything
+// Sends the confirms of items all at once (sendOneConfirm: none waits for another's answer) and, once each is answered or given up, says what came of them: all done is said quietly; anything
 // refused is one banner on top of the review section that names each pin with why (confirmsBanner). The list is read
 // again alongside, not before: a read the network holds would keep the banner and its [다시 시도] unsaid.
-/** Start every request before yielding and offer retry only for choices without an answer. */
-async function sendConfirms(items) {
-  const outs = await Promise.all(items.map(sendOneConfirm));
+/** Send each confirm after the replies this person wrote to its pin before it, whatever the others wait for, and offer
+ * retry only for choices without an answer. A page that is being left has sent those replies already and cannot wait:
+ * every request starts before this yields. */
+async function sendConfirms(items, leaving = false) {
+  const outs = await Promise.all(
+    items.map(async (item) => {
+      if (!leaving) await sendWaitingReplies(item.pin.id, 0);
+      return sendOneConfirm(item);
+    }),
+  );
   loadPins();
   const said = confirmsBanner(items.map((item, index) => ({ id: item.pin.id, ...outs[index] })));
   if (!said) {

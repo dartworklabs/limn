@@ -133,7 +133,7 @@ class EarlyReaders(unittest.TestCase):
         got = self.run_js(
             r"""
             let META = null, DOC = 'a', SWITCHSEQ = 0;
-            const BUILD = {}, SHOWN_BUILD = {}, BUILD_ERR_BY = new Map(), DOC_SEQ = new Map(), said = [];
+            const API_WAIT = { READ: 8000 }, BUILD = {}, SHOWN_BUILD = {}, BUILD_ERR_BY = new Map(), DOC_SEQ = new Map(), said = [];
             const $ = () => ({});
             function withDocQuery(url) { return url; } function pullSuffix() { return ''; } function buildsFromSource() { return true; }
             function api() { return Promise.resolve({ data: { state: 'ok', seq: 2, elapsed_s: 3 } }); }
