@@ -333,6 +333,36 @@ json.dump(d,open(sys.argv[1],"w"))' "$STUB_SERVE"
 chk "takes down our own serve entry" "grep -q 'serve --https=18008 off' '$STUB_LOG' && ! grep -q '18108' '$STUB_SERVE'"
 chk "funnel was never called" "! grep -q funnel '$STUB_LOG'"
 
+echo "── 5b. stop and remove when systemd does not stop the unit ──"
+"$PV" add off-t --manuscript "$ms" --port 19140 --ts-port 19040 --no-start > /dev/null 2>&1
+out=$("$PV" stop no-such 2>&1)
+rc=$?
+chk "stop of a name that has no config and no running unit says so" "[[ $rc -eq 1 ]] && grep -q 'no config found: no-such' <<< \"\$out\""
+out=$(STUB_ACTIVE=limn@no-such.service "$PV" stop no-such 2>&1)
+rc=$?
+chk "...but a unit that still runs without a config can be stopped" "[[ $rc -eq 0 ]] && grep -q 'limn@no-such.service stopped' <<< \"\$out\""
+out=$(STUB_DISABLE_FAILS=1 "$PV" stop off-t 2>&1)
+rc=$?
+chk "stop succeeds when disable fails and nothing runs (no unit file is installed yet)" "[[ $rc -eq 0 ]] && grep -q 'stopped and disabled' <<< \"\$out\""
+out=$(STUB_DISABLE_FAILS=1 STUB_ACTIVE=limn@off-t.service "$PV" stop off-t 2>&1)
+rc=$?
+chk "stop fails when the unit goes on running" "[[ $rc -eq 1 ]] && grep -q 'limn@off-t.service is still active' <<< \"\$out\" && ! grep -q 'stopped and disabled' <<< \"\$out\""
+out=$(STUB_DISABLE_FAILS=1 STUB_ACTIVE=limn@off-t.service "$PV" remove off-t 2>&1)
+rc=$?
+chk "remove of an instance that goes on running fails and keeps its config and ports" \
+    "[[ $rc -eq 1 && -f '$T/src/off-t.env' && -L '$T/config/off-t.env' ]] && grep -q 'limn@off-t.service is still active' <<< \"\$out\" && ! grep -q 'freed the port' <<< \"\$out\""
+# systemctl without an answer, as over an SSH login that has no user manager.
+mkdir -p "$T/nobus"
+printf '#!/bin/sh\necho "Failed to connect to bus" >&2\nexit 1\n' > "$T/nobus/systemctl"
+chmod +x "$T/nobus/systemctl"
+out=$(PATH="$T/nobus:$PATH" "$PV" stop off-t 2>&1)
+rc=$?
+chk "stop fails when systemd does not answer" "[[ $rc -eq 1 ]] && grep -q 'does not say whether limn@off-t.service stopped' <<< \"\$out\""
+out=$(PATH="$T/nobus:$PATH" "$PV" remove off-t 2>&1)
+rc=$?
+chk "remove goes on then, with a warning in place of 'stopped'" \
+    "[[ $rc -eq 0 && ! -e '$T/src/off-t.env' ]] && grep -q 'warning: .*does not say whether limn@off-t.service stopped' <<< \"\$out\" && ! grep -q 'stopped and disabled' <<< \"\$out\""
+
 echo "── 6. update: reinstall through uv tool, restart running instances ──"
 : > "$STUB_LOG"
 out=$("$PV" update --ref v9.9.9 --dry-run 2>&1)

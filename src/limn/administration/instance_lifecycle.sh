@@ -78,12 +78,26 @@ cmd_run() {
     exec "$PYTHON" "$SERVER" "${args[@]}"
 }
 
+# stop_unit <name> — stops and disables the instance's unit. Fails with the reason in STOP_WHY: 1 when it goes on running, 2 when
+# systemd does not answer (no user manager), so that nothing is known.
+stop_unit() {
+    local unit state
+    unit=$(unit_of "$1")
+    sysu disable --now "$unit" > /dev/null 2>&1 && return 0
+    state=$(sysu is-active "$unit" 2> /dev/null)
+    case "$state" in
+        inactive | failed | unknown) return 0 ;; # before the first instance of an account there is no unit file to disable
+        "") STOP_WHY="systemd does not say whether $unit stopped"; return 2 ;;
+        *) STOP_WHY="$unit is still $state"; return 1 ;;
+    esac
+}
+
 # refuse_taken_port <name> [<seconds>] — stops when another account has the instance's local port: its server listens there, or
 # its tailnet address leads there and would show this instance (asked of tailscale, for <seconds> at most). The unit is turned
 # off then. Left on, it would try again and again, and get the port, and with it that address, as soon as the other server
 # pauses. Neither concerns an instance that BIND puts on another address than 127.0.0.1.
 refuse_taken_port() {
-    local other why unit off="its unit is off"
+    local other why off="its unit is off"
     case "${C_BIND:-127.0.0.1}" in
         127.0.0.1 | localhost | 0.0.0.0 | ::) ;;
         *) return 0 ;;
@@ -95,10 +109,7 @@ refuse_taken_port() {
         [[ -n "$other" ]] || return 0
         why="the tailnet address of another account (uid $other) leads to local port $C_PORT and would show '$1'"
     fi
-    unit=$(unit_of "$1")
-    # Before the first instance of an account there is no unit file: disable fails, and nothing runs.
-    sysu disable --now "$unit" > /dev/null 2>&1 || [[ "$(sysu is-active "$unit" 2> /dev/null)" == inactive ]] \
-        || off="its unit could not be turned off (limn stop $1)"
+    stop_unit "$1" || off="its unit could not be turned off (limn stop $1)"
     # Two accounts can choose the same pair: each reserves it only in its own config files. The later one needs another.
     die "$why; $off — to get another port pair, limn remove $1 and limn add it again"
 }
@@ -323,7 +334,9 @@ cmd_start() {
 cmd_stop() {
     local n=${1:-}
     need_name "$n"
-    sysu disable --now "$(unit_of "$n")" > /dev/null 2>&1 || warn "disable failed: $(unit_of "$n")"
+    # A unit that runs on after its config was deleted by hand can still be stopped.
+    load "$n" || [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" == active ]] || die "no config found: $n"
+    stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
     say "$(unit_of "$n") stopped and disabled (config, port reservation, and serve entry stay as-is — turn back on: limn start $n)"
 }
 
@@ -331,9 +344,14 @@ cmd_remove() {
     local n=${1:-}
     need_name "$n"
     load "$n" || die "no config found: $n"
-    local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT
-    sysu disable --now "$(unit_of "$n")" > /dev/null 2>&1 || true
-    say "$(unit_of "$n") stopped and disabled"
+    local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT rc=0
+    stop_unit "$n" || rc=$?
+    case $rc in
+        0) say "$(unit_of "$n") stopped and disabled" ;;
+        # Its ports are still in use, so the config that reserves them stays.
+        1) die "$STOP_WHY, so nothing was removed — systemctl --user status $(unit_of "$n")" ;;
+        *) warn "$STOP_WHY" ;;
+    esac
     [[ -n "$ts" && -n "$port" ]] && serve_off "$ts" "$port"
     # config = port reservation. Both the home link and its target (the file the link points to —
     # possibly a different checkout) must be deleted together for it to drop out of the ledger.
