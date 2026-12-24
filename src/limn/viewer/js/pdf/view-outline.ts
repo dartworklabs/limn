@@ -9,6 +9,7 @@ import { LAYOUT_BAND } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo } from '../documents/state.ts';
 import { topAnchor } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
+import { viewportPoint } from './rules-geometry.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
 import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop, readingDepth } from './view-page-jump.ts';
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
@@ -422,12 +423,19 @@ function outlineFollowLater() {
 function outlineCatchUp() {
   if (OUTLINE_FOLLOW_DUE) outlineFollow();
 }
-// Where a PDF outline destination sits on its page, as a fraction from the top (0 = top). An XYZ destination carries
-// the top edge in PDF points from the bottom; anything else (Fit, no top) counts as the top of the page.
-function destinationFraction(destination: PdfDestination, pageHeight: number) {
+// The top edge of an XYZ destination in PDF points from the bottom, or null: anything else (Fit, no top) counts as the
+// top of its page.
+function destinationTop(destination: PdfDestination) {
   const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  if (typeof top !== 'number' || !(pageHeight > 0)) return 0;
-  return Math.min(1, Math.max(0, 1 - top / pageHeight));
+  return typeof top === 'number' ? top : null;
+}
+// Where a PDF outline destination sits on its page as shown, as a fraction from the top (0 = top). view is the page's
+// viewport: a point is measured from the PDF's origin, which a cropped page does not show and a turned one has elsewhere.
+function destinationFraction(destination: PdfDestination, view: PdfViewport | null) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
 }
 // The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
 // page's two columns are two spots, not one.
@@ -873,6 +881,7 @@ export {
   OUTLINE_MAX_ENTRIES,
   OUTLINE_MAX_DEPTH,
   destinationFraction,
+  destinationTop,
   destinationLeft,
   mergeOutlineLabels,
   markOutline,
