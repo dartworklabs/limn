@@ -9,6 +9,7 @@ a paragraph and never a pin on the wrong one.
 import html
 import json
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple, TypeAlias
@@ -62,7 +63,9 @@ class Key(NamedTuple):
 
 
 def key_of(text: str) -> Key:
-    """The key of a text."""
+    """The key of a text. Capitals, joined letters (the one character for f and i) and letters written in parts are a
+    matter of the style, the font or the keyboard, so they count as the plain letters."""
+    text = unicodedata.normalize("NFKC", text).casefold()
     return Key(_NOT_WORD.sub("", text), _BLANK.sub("", text))
 
 

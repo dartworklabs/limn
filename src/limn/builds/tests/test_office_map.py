@@ -9,6 +9,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_office_map.py
 
 import contextlib
 import json
+import unicodedata
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -74,6 +75,16 @@ def placed(result):
         ("·", "-", False),
         (".", "문장이 끝난다.", True),  # printed as a piece of its own, beside the letters
         (".", "문장이 안 끝난다", False),
+        ("2. METHODS AND DATA", "Methods and data", True),  # the style prints capitals, the file keeps what was typed
+        ("STRASSE", "Straße", True),
+        (
+            "the o\ufb03ce reads the \ufb01le again",
+            "The office reads the file again",
+            True,
+        ),  # a font's ligatures are read as characters
+        # letters written in parts are printed whole
+        ("각각 나눠 적은 글자도 같은 글이다", unicodedata.normalize("NFD", "각각 나눠 적은 글자도 같은 글이다"), True),
+        ("RESULTS", "Methods", False),
     ],
 )
 def test_a_line_belongs_to_a_paragraph_that_holds_its_text(printed, paragraph, same):
