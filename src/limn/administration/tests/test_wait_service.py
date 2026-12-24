@@ -5,7 +5,9 @@ The server is a real socket; only the clock is made up, so an hour of waiting ta
 
 import json
 import threading
+import time
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -23,7 +25,7 @@ from limn.administration.wait_service import (
     TokenUnusable,
     wait_for_pins,
 )
-from limn.administration.wait_values import PinNumber, Ready
+from limn.administration.wait_values import PinNumber, Ready, Stamp
 
 NOW = 1_800_000_000.0
 AGENT = {"login": "agent:agent", "role": "agent"}
@@ -278,3 +280,16 @@ def test_a_server_that_is_away_at_the_end_is_a_failure_not_a_quiet_timeout(scrip
     state, _ = script
     state.plan = {100: lambda: state.answer(503)}
     assert isinstance(wait(script, timeout=600), Failed)
+
+
+@pytest.mark.parametrize("written", ["05:30", "06:30"], ids=["summer time", "winter time"])
+def test_a_pin_made_in_the_hour_that_comes_twice_is_not_an_hour_old(monkeypatch, written):
+    """In New York 2026-11-01 01:30 comes twice. A minute later the pin is a minute old, not an hour and a minute."""
+    now = datetime.fromisoformat(f"2026-11-01 {written}").replace(tzinfo=timezone.utc).timestamp() + 60
+    monkeypatch.setattr(wait_service, "machine_zone", lambda: timezone.utc)
+    with monkeypatch.context() as shell:
+        shell.setenv("TZ", "EST5EDT,M3.2.0,M11.1.0")
+        time.tzset()
+        seconds = wait_service.age(Stamp("2026-11-01 01:30:00"), now)
+    time.tzset()
+    assert seconds == 60

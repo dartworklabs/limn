@@ -144,6 +144,14 @@ def test_a_pin_just_made_waits_for_the_quiet_time(instance):
     assert instance.run("wait", "paper", "--quiet", "5", "--timeout", "0").returncode == 3
 
 
+def test_the_time_zone_of_the_shell_does_not_end_the_quiet_time(instance):
+    """The server writes its local time, and a unit gets no TZ from a shell: read as a zone further east, a pin made
+    just now would be hours old."""
+    instance.start()
+    instance.call("POST", "/api/pin", {"file": "notes.md", "lo": 3, "hi": 3, "note": "Which line?"})
+    assert instance.run("wait", "paper", "--quiet", "5", "--timeout", "0", TZ="EAST-14").returncode == 3
+
+
 def test_url_takes_the_token_from_the_environment_and_never_prints_it(instance):
     """The same server by address: an agent with LIMN_TOKEN, a person without it, a refusal with a wrong one."""
     instance.start()
