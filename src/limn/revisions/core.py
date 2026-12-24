@@ -977,38 +977,43 @@ def folder_in_history(
     repo: Path,
     source: str,
     rows: Sequence[Json],
-    merge: str,
+    commit: str,
     windows: WindowCache | ImageWindow | None,
     left_out: StateNames = NO_STATE_NAMES,
-) -> bool:
-    """Whether the comparison PDF of a merge outside rows (merged_source) prints only text a reader may see already.
+    alone: bool = False,
+) -> bool | None:
+    """Whether the comparison PDF of commit prints only text a reader may see already. commit is a merge outside rows
+    (merged_source) or, alone, the old side of a range that no request may name (old_side_text).
 
-    The PDF is built from the whole build root source of the merge and of its first parent, and a manuscript can read a
-    file of any name there (table.txt); merged_source judges only the suffixes the history lists. So each file of the
-    two folders must be, byte for byte, in the folder of a listed commit or of its first parent - what the comparisons
-    of listed commits are built from - or of the HEAD the window was read at, the manuscript on screen. Not looked for
-    are pictures (REVISION_NAMED_FILES), taken as they are for a listed commit, and files under a dot-named part or in
-    the state folder (left_out, RevisionSpec), which no snapshot copies. False too when git cannot tell. windows keeps the answer with the rows, for this source: two
-    documents of one folder share the rows, not always the build root."""
+    The PDF is built from the whole build root source of the merge and of its first parent - of a range's old side
+    alone, for its other side is a listed commit - and a manuscript can read a file of any name there (table.txt);
+    merged_source and old_side_text judge only the suffixes the history lists. So each file of these folders must be,
+    byte for byte, in the folder of a listed commit or of its first parent - what the comparisons of listed commits are
+    built from - or of the HEAD the window was read at, the manuscript on screen. A range's old side may also hold what
+    a commit of the folder's own history made of a file (_history_files): it is where two lines parted, and what
+    neither dropped may have changed on both since. Not looked for are pictures (REVISION_NAMED_FILES), taken as they
+    are for a listed commit, and files under a dot-named part or in the state folder (left_out, RevisionSpec), which no
+    snapshot copies. None when git cannot tell. windows keeps the answer with the rows, for this source: two documents
+    of one folder share the rows, not always the build root."""
 
     def read(head: str) -> str | None:
         """Ask git."""
-        return _read_folder_in_history(repo, source, rows, merge, head, left_out)
+        return _read_folder_in_history(repo, source, rows, commit, head, left_out, alone)
 
-    return bool(
-        read("HEAD") if windows is None else windows.answer(rows, ("folder", source, merge, *left_out.names), read)
-    )
+    question = ("old folder" if alone else "folder", source, commit, *left_out.names)
+    found = read("HEAD") if windows is None else windows.answer(rows, question, read)
+    return None if found is None else bool(found)
 
 
 def _read_folder_in_history(
-    repo: Path, source: str, rows: Sequence[Json], merge: str, head: str, left_out: StateNames
+    repo: Path, source: str, rows: Sequence[Json], commit: str, head: str, left_out: StateNames, alone: bool
 ) -> str | None:
-    """folder_in_history's git reads: merge when every file is found, "" when one is not, None when git cannot tell."""
-    base = revision_first_parent(repo, merge)
+    """folder_in_history's git reads: commit when every file is found, "" when one is not, None when git cannot tell."""
+    base = commit if alone else revision_first_parent(repo, commit)
     if base is None:
         return None
     shown: set[bytes] = set()
-    for side in (base, merge):
+    for side in dict.fromkeys((base, commit)):
         files = _folder_files(repo, source, side, left_out)
         if files is None:
             return None
@@ -1019,14 +1024,19 @@ def _read_folder_in_history(
     # --full-history --sparse: git drops a commit whose folder is the same as a parent's, a merge above all, from a list
     # limited to paths - in some versions (2.34, 2.56) even from one that walks nothing - and its files with it.
     cmd = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--full-history", "--sparse"]
-    cmd += [*commits, head, "--"]
-    cmd += [":(literal)" + source] if prefix else []
-    readable = _read_git(
-        cmd + dot_excludes(prefix) + state_excludes(repo, left_out), repo, GIT_TIMEOUT, READABLE_FILES_MAX
-    )
+    folder = [":(literal)" + source] if prefix else []
+    folder += dot_excludes(prefix) + state_excludes(repo, left_out)
+    readable = _read_git([*cmd, *commits, head, "--", *folder], repo, GIT_TIMEOUT, READABLE_FILES_MAX)
     if readable is None:
         return None
-    return merge if shown.issubset(readable.split()) else ""
+    shown.difference_update(readable.split())
+    if shown and alone:
+        ids = _history_ids(repo, folder, head)
+        made = None if ids is None else _history_files(repo, folder, head, ids)
+        if made is None:
+            return None
+        shown -= made
+    return "" if shown else commit
 
 
 def _folder_files(repo: Path, source: str, commit: str, left_out: StateNames) -> set[bytes] | None:
@@ -1097,6 +1107,10 @@ def _has_history(repo: Path, paths: Sequence[str]) -> bool:
     return rc == 0
 
 
+OLD_SIDE_TEXT = "text"  # old_side_text: the history has the text of a merge base, but not the commit
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's id of a tree without files, known to every repository
+
+
 class RangeEnds(NamedTuple):
     """The two sides a range compares: old, the commit the diff starts from (the requested base, or the merge base when
     base is not an ancestor of the head), merge_base that merge base (None when base itself is used), and head."""
@@ -1149,6 +1163,99 @@ def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead
     return RangeEnds(mb, head, mb)
 
 
+def old_side_text(
+    repo: Path, paths: Sequence[str], rows: Sequence[Json], commit: str, windows: WindowCache | ImageWindow | None
+) -> str | None:
+    """Whether a range may start at commit, a merge base that git chose and no request named: commit itself when it is of
+    the document's history or a request may name it (window_base), OLD_SIDE_TEXT when only what its files of paths hold
+    is in that history, "" when a file of it is not, None when git cannot tell (read_old_side_text). windows keeps the
+    answer with the rows, as for merged_source."""
+    if window_base(rows, commit):
+        return commit
+
+    def read(head: str) -> str | None:
+        """Ask git."""
+        return read_old_side_text(repo, paths, commit, head)
+
+    return read("HEAD") if windows is None else windows.answer(rows, ("old side", commit), read)
+
+
+def read_old_side_text(repo: Path, paths: Sequence[str], commit: str, head: str) -> str | None:
+    """old_side_text's git reads, in the history `git log head -- <paths>` lists, however old: the window bounds what a
+    request may name, not how long ago two lines parted. An edit that every line dropped in its merges is in no such
+    list although it is an ancestor of both ends, and only as their merge base would its text be read. The files are
+    judged by what they hold, each byte for byte that of a commit of the history: a squashed or restored text is the
+    same text in a commit the history leaves out. A commit without a file of paths has nothing to print."""
+    ids = _history_ids(repo, paths, head)
+    if ids is None:
+        return None
+    if commit.encode() in ids:
+        return commit
+    files = _read_git(
+        ["diff-tree", "-r", "--no-renames", _EMPTY_TREE, commit, "--", *paths], repo, GIT_TIMEOUT, FOLDER_FILES_MAX
+    )
+    readable = None if files is None else _history_files(repo, paths, head, ids)
+    if files is None or readable is None:
+        return None
+    return OLD_SIDE_TEXT if all(file in readable for _, file in _new_files(files)) else ""
+
+
+_HISTORY = ("log", "--format=%H", "--no-show-signature", "--encoding=UTF-8")
+
+
+def _history_ids(repo: Path, paths: Sequence[str], head: str) -> frozenset[bytes] | None:
+    """The commits `git log head -- <paths>` lists, all of them, or None when git cannot tell."""
+    listed = _read_git([*_HISTORY, head, "--", *paths], repo, GIT_TIMEOUT, READABLE_FILES_MAX)
+    return None if listed is None else frozenset(listed.split())
+
+
+def _history_files(repo: Path, paths: Sequence[str], head: str, ids: frozenset[bytes]) -> frozenset[bytes] | None:
+    """The object ids of every file of paths that the commits ids (_history_ids) hold, or None when git cannot tell.
+
+    That is what these commits made of the files: a file a listed commit did not change came from a parent, whose line
+    the list follows. Two git options read it wrong: a diff of merges against each parent also walks the commits the
+    list leaves out, so only the files under a listed id count, and `rev-list --objects` leaves out what a pathspec with
+    a wildcard matches in a subfolder."""
+    changes = ["--raw", "--no-abbrev", "--diff-merges=separate", "--root", "--no-renames"]
+    walked = _read_git([*_HISTORY, *changes, head, "--", *paths], repo, GIT_TIMEOUT, READABLE_FILES_MAX)
+    return None if walked is None else frozenset(file for source, file in _new_files(walked) if source in ids)
+
+
+def _new_files(listed: bytes) -> Iterator[tuple[bytes, bytes]]:
+    """Each file of a raw diff read without -z, as the commit id above it (b"" when none is) and its object id after the
+    change. A file is one line, ":<mode> <mode> <before> <after> <letter>", a tab and its path, where git quotes a line
+    end; any other line is a commit id."""
+    source = b""
+    for line in listed.split(b"\n"):
+        if line.startswith(b":"):
+            yield source, line.split(maxsplit=4)[3]
+        elif line:
+            source = line
+
+
+def window_range(
+    repo: Path,
+    paths: Sequence[str],
+    rows: Sequence[Json],
+    commit: str,
+    base: str,
+    windows: WindowCache | ImageWindow | None,
+) -> RangeEnds | CommitNotRecent | DiffFailed | RangeRefusal:
+    """The resolved ends of the range base..commit, commit being one of the window rows: base must be one of them or the
+    first parent of one (window_base; otherwise outside_base says why); then resolve_range. A merge base is the old side
+    only when its text is in the document's history (old_side_text), else CommitNotRecent."""
+    if not window_base(rows, base):
+        return outside_base(repo, paths, base)
+    match resolve_range(repo, base, commit):
+        case RangeEnds(merge_base=str() as chosen) as ends:
+            found = old_side_text(repo, paths, rows, chosen, windows)
+            if found is None:
+                return DiffFailed()
+            return ends if found else CommitNotRecent()
+        case (RangeEnds() | BaseAfterHead() | NoMergeBase() | DiffFailed()) as answer:
+            return answer
+
+
 def range_ends(
     D: RevisionDoc,
     commit: str,
@@ -1158,17 +1265,14 @@ def range_ends(
     apart: Sequence[Path] = (),
 ) -> tuple[Path, list[str], RangeEnds] | NoHistory | CommitNotRecent | DiffFailed | RangeRefusal:
     """The repository, pathspec and resolved ends of document D's range base..commit: commit must be in the history
-    window (revision_window of files and apart) and base in it or the first parent of one of its commits (window_base;
-    otherwise outside_base says why); then resolve_range."""
+    window (revision_window of files and apart); base and the old side are window_range's."""
     window = revision_window(D, files, windows, apart)
     if isinstance(window, NoHistory):
         return window
     repo, paths, rows = window
     if commit not in {row["id"] for row in rows}:
         return CommitNotRecent()
-    if not window_base(rows, base):
-        return outside_base(repo, paths, base)
-    ends = resolve_range(repo, base, commit)
+    ends = window_range(repo, paths, rows, commit, base, windows)
     return ends if not isinstance(ends, RangeEnds) else (repo, paths, ends)
 
 
@@ -1893,7 +1997,7 @@ def revision_spec(
     scoped comparison is (commit, block set) - two pins with the same blocks share one PDF. With base (issue #188, never
     with pin) the old side is the range's (range_spec). Refused for a commit not in the document's history (in_history;
     a range's must be in the window itself; a malformed one was refused by the request parser), a merge outside the
-    window whose folder holds text the history does not (folder_in_history), a build root outside the repository, a first
+    window or a range's merge base whose folder holds text the history does not (folder_in_history), a build root outside the repository, a first
     commit, and a pin D does not have. A document not built from LaTeX source has no comparison PDF - a figure
     document's changes are its pages overlaid in the viewer - and is refused as a document without history is
     (CommitNotRecent), before any git call. The window is the document's history as GET /api/revisions lists it: without
@@ -1917,7 +2021,7 @@ def revision_spec(
     if not listed and not folder_in_history(repo, source, rows, commit, ctx.windows, left_out):
         return CommitNotRecent()
     if base is not None:
-        return range_spec(repo, source, main, paths, rows, commit, base, tree_source, left_out)
+        return range_spec(repo, source, main, paths, rows, commit, base, tree_source, left_out, ctx.windows)
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     parents = out.strip().split()
     if rc != 0 or len(parents) < 2 or not REVISION_ID_RE.fullmatch(parents[1]):
@@ -1969,17 +2073,23 @@ def range_spec(
     base: str,
     tree_source: str = ".",
     left_out: StateNames = NO_STATE_NAMES,
+    windows: WindowCache | None = None,
 ) -> RevisionSpec | CommitNotRecent | DiffFailed | RangeRefusal:
-    """The comparison of the range base..commit (issue #188): base must be in the history window rows or the first
-    parent of one of them (window_base; otherwise outside_base says why), and is resolved like the source diff's (resolve_range: the merge base for a
-    base on another line). An empty range is EmptyRange - nothing to build. A range whose old side is commit's first
+    """The comparison of the range base..commit (issue #188), its ends being the source diff's (window_range). A merge
+    base that no request may name is refused, too, when its folder holds text the history does not (folder_in_history):
+    the PDF is built from all of it. An empty range is EmptyRange - nothing to build. A range whose old side is commit's first
     parent is the single commit's comparison (same key, not ranged); any other is ranged, cached apart. tree_source is
     the build root relative to the manuscript root and left_out the state folder's names (RevisionSpec)."""
-    if not window_base(rows, base):
-        return outside_base(repo, paths, base)
-    ends = resolve_range(repo, base, commit)
+    ends = window_range(repo, paths, rows, commit, base, windows)
     if not isinstance(ends, RangeEnds):
         return ends
+    chosen = ends.merge_base
+    if chosen is not None and old_side_text(repo, paths, rows, chosen, windows) != chosen:
+        folder = folder_in_history(repo, source, rows, chosen, windows, left_out, alone=True)
+        if folder is None:
+            return DiffFailed()
+        if not folder:
+            return CommitNotRecent()
     if ends.old == commit:
         return EmptyRange()
     first: list[str] = next((row["parents"][:1] for row in rows if row["id"] == commit), [])
