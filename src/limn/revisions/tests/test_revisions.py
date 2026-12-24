@@ -1138,18 +1138,18 @@ class ManuscriptRevisions(Base):
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_the_warnings_name_the_changes_that_have_no_mark(self):
-        """latexdiff takes a table as one piece and does not compare the preamble, where the title stands: the PDF has
-        the new cell or title, the old one is nowhere and no mark is drawn. The warnings say so of both."""
+        """latexdiff takes a table as one piece and does not compare the macros of the preamble: the PDF has the new cell
+        and the macro's new text, the old ones are nowhere and no mark is drawn. The warnings say so of both."""
         doc = (
-            "\\documentclass{article}\n\\title{%s}\n\\date{}\n\\begin{document}\n\\maketitle\n"
-            "\\begin{tabular}{ll}Size & %s\\\\\\end{tabular}\n\nThe %s sentence.\n\\end{document}\n"
+            "\\documentclass{article}\n\\newcommand\\size{%s}\n\\begin{document}\n"
+            "\\begin{tabular}{ll}Size & %s\\\\\\end{tabular}\n\nThe %s sentence, \\size.\n\\end{document}\n"
         )
-        self.commit_main(doc % ("Oldtitle", "oldcell", "oldword"), "first")
-        built, job = self.build_comparison(self.commit_main(doc % ("Newtitle", "newcell", "newword"), "reword"))
+        self.commit_main(doc % ("oldmacro", "oldcell", "oldword"), "first")
+        built, job = self.build_comparison(self.commit_main(doc % ("newmacro", "newcell", "newword"), "reword"))
         self.assertIsInstance(built, revisions.ComparisonBuilt, built)
         text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
-        self.assertEqual([word in text for word in ("oldword", "Oldtitle", "oldcell")], [True, False, False])
-        for kind in ("표", "제목"):
+        self.assertEqual([word in text for word in ("oldword", "oldmacro", "oldcell")], [True, False, False])
+        for kind in ("표", "매크로"):
             with self.subTest(kind=kind):
                 self.assertIn(kind, built.warnings[0])
 
