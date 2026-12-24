@@ -173,7 +173,7 @@ function rangeCap(owner: RangeOwner, isEdit: boolean) {
   const named =
     rungs.length < 2 && current && !(isEdit && current.level === 'raw') ? ' · ' + levelName(current, rungs) : '';
   const rangeHtml = isEdit
-    ? html`<span class="e-range loc" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate('저장하면 핀이 가리킬 원문 줄. 누르면 복사')}">${range}</span>`
+    ? html`<span class="e-range loc" role="button" tabindex="0" data-copy="${owner.name + ' L' + owner.lo + '-L' + owner.hi}" data-tip="${translate('저장하면 핀이 가리킬 원문 줄. 누르면 복사')}">${range}</span>`
     : html`<span class="rg-v">${range}</span>`;
   return html`<b class="rg-l">${translate('범위')}</b> ${rangeHtml} · ${translateTemplate('{n}줄', { n: owner.hi - owner.lo + 1 })}${named}`;
 }

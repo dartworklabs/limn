@@ -1425,13 +1425,14 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (
-    event.key === 'Enter' &&
+    (event.key === 'Enter' || event.key === ' ') &&
     target &&
     target.dataset &&
     target.dataset.copy !== undefined &&
     !inField &&
     !(target instanceof HTMLButtonElement)
   ) {
+    event.preventDefault();
     copyText(target.dataset.copy, target);
     return;
   }

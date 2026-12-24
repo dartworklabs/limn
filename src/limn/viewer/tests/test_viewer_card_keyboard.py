@@ -51,6 +51,35 @@ class CardKeyboard(TimelineFixture):
                 settle(page)
                 self.assertEqual(page.evaluate(AT), ["edit", pid])
 
+    def test_a_line_range_is_a_button_that_enter_and_space_press(self):
+        """The line range of a card, of its editor and of a row in the Trash takes the focus and copies when pressed: it is
+        a button to a screen reader too, and Space presses it like any other - it was text without a role, and Space
+        scrolled the list."""
+        pid, dropped = self.pin(), self.pin()
+        ps.APP.pin_trash.drop_pin(
+            dropped, post_authority(ps.APP.pin_trash.context().store, actor(self.WHO), "drop", dropped)
+        )
+        page = self.show(1)
+        for case, within in (
+            ("card", '#list [data-id="%d"] .head' % pid),
+            ("editor", '#list [data-id="%d"] .edit' % pid),
+            ("Trash", '#trash-list [data-id="%d"]' % dropped),
+        ):
+            with self.subTest(place=case):
+                if case == "editor":
+                    self.press(page, pid, "edit")
+                if case == "Trash":
+                    page.evaluate("openTrash()")
+                    page.wait_for_selector(within + " .loc", timeout=5000)
+                place = page.locator(within + " .loc")
+                button = page.locator(within).get_by_role("button", name=place.inner_text(), exact=True)
+                self.assertEqual(button.count(), 1)
+                for key in ("Enter", " "):
+                    page.evaluate("document.querySelector('#sr-news').textContent=''")
+                    place.focus()
+                    page.keyboard.press(key)
+                    page.wait_for_function("document.querySelector('#sr-news').textContent.startsWith('복사함')")
+
     def test_a_save_that_fails_leaves_the_focus_on_its_button(self):
         """[저장] pressed by keyboard while the server does not answer: the card stays open with the focus on [저장], and
         the next Enter saves."""
