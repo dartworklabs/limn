@@ -428,7 +428,7 @@ class PeopleOnTheServer(Base):
 
     def test_a_person_is_recorded_although_their_connection_dropped_before_the_answer(self):
         """The pin is saved whether or not its author is still there to read so - a phone that left the network - and
-        with it the person: otherwise others could not tag them until their next change."""
+        with it the person: every POST that changed something counts in the member list (docs/handbook/api.md)."""
         client, server = socket.socketpair()
         with server:
             client.sendall(self.add_request())
