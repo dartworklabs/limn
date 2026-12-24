@@ -10,7 +10,7 @@ from limn.administration import serve_documents as startup_documents
 
 from helpers import add_pin, blank_png, ps
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 
 DESK = {"viewport": {"width": 1440, "height": 900}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
@@ -126,6 +126,25 @@ class DraftsOfTwoDocuments(TwoDocuments):
         page.wait_for_function("window.stayed === undefined")
         self.assertEqual(len(asked), 2)
 
+    def test_a_note_the_storage_has_room_for_again_is_left_without_a_question(self):
+        """The storage was full when the note was written and is not any more when the page is left from another
+        document: the note is put there, nothing is asked, and it is there after the reload."""
+        page = self.open(0, **DESK)
+        asked = []
+        page.on("dialog", lambda dialog: (asked.append(dialog.type), dialog.accept()))
+        page.mouse.click(5, 5)  # a browser asks only on a page a person has used
+        page.evaluate(
+            "() => {window.put = Storage.prototype.setItem;"
+            "Storage.prototype.setItem = () => {throw new DOMException('no room', 'QuotaExceededError');};}"
+        )
+        self.write(page, "자리가 다시 난 메모")
+        self.go(page, "rr")
+        page.evaluate("() => {Storage.prototype.setItem = window.put; setTimeout(reloadForUpdate);}")
+        page.wait_for_function("window.put === undefined && typeof COMPOSE !== 'undefined' && DOC === 'rr'")
+        settle(page)
+        self.go(page, "ms")
+        self.assertEqual([page.evaluate(SCREEN)[:2], asked], [["자리가 다시 난 메모", True], []])
+
     def test_the_message_about_a_restored_note_stays_with_its_document(self):
         """'작성 중이던 메모를 되살렸습니다 [버리기]' is about the note on screen: it is gone on the next document, where
         its button would discard nothing, and is said once when the first one is open again."""
@@ -197,6 +216,31 @@ class WritingWhileADocumentOpens(TwoDocuments):
         self.go(page, "ms")
         self.assertEqual(page.evaluate(SCREEN)[:2], ["", False])
         self.assertEqual([pin.record["note"] for pin in ps.APP.snapshot_pins()], ["기다리며 저장한 메모"])
+
+    def test_a_pin_whose_save_answers_meanwhile_leaves_no_note_behind(self):
+        """[저장] and at once another document: the save answers while that one is still on its way, also after lines were
+        picked and let go of in the meantime. The note is a pin and does not come back as a draft."""
+        for picks_again in (False, True):
+            with self.subTest(picks_again=picks_again):
+                page, saves = self.open(0, **DESK), []
+                before = len(ps.APP.snapshot_pins())
+                page.route("**/api/pin", lambda route, _, saves=saves: saves.append(route))
+                self.write(page, "저장하고 떠난 메모")
+                page.evaluate("() => {savePin();}")
+                until(page, lambda saves=saves: len(saves) == 1)
+                held = self.leave(page)
+                if picks_again:
+                    self.open_composer(page)
+                    page.evaluate("cancelSelection(true)")
+                page.unroute("**/api/pin")
+                for route in saves:
+                    route.fallback()
+                until(page, "!COMPOSE.saving")
+                self.arrive(page, held)
+                self.go(page, "ms")
+                self.assertEqual(page.evaluate(SCREEN)[:2], ["", False])
+                self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                page.context.close()
 
     def test_the_note_left_with_the_switch_keeps_its_selection(self):
         """A note already written when the switch began, untouched meanwhile, comes back with the place it was picked."""
