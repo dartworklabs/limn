@@ -775,8 +775,9 @@ const NOTICE_HOST = Object.freeze({
 const NOTICE_LIFE = Object.freeze({ STICKY: 'sticky', CLICK: 'click', TIMER: 'timer' });
 // the chip a background message marks, [핀 N] or [검토 M]; also the body class dot-<value>
 const NOTICE_DOT = Object.freeze({ SIDE: 'side', RV: 'rv' });
-// what a first-visit hint asks for (endTopic): a selection, the panel opened, a pin kept while cut off
-const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline' });
+// what a message is about, so that it goes with it (endTopic): what a first-visit hint asks for - a selection, the panel
+// opened, a pin kept while cut off - and the restored draft on screen
+const NOTICE_TOPIC = Object.freeze({ PICK: 'pick', SIDE: 'side', OFFLINE: 'offline', DRAFT: 'draft' });
 // the pin list's order (orderPins); index.html data-order
 const LIST_ORDER = Object.freeze({ NEW: 'new', PAGE: 'page', ID: 'id' });
 // The entry for key in a table keyed by a field the server may leave out or send as null; none without a key, as for a
@@ -2661,7 +2662,8 @@ function noticeClose(number) {
   endNotice(notice, false, true);
   back();
 }
-// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened).
+// A hint goes once the person does what it says (NOTICE_TOPIC.PICK: a selection was made; SIDE: the panel was opened),
+// the word of a restored draft with that draft (DRAFT).
 function endTopic(topic) {
   NOTICES.forEach((notice) => {
     if (notice.topic === topic) endNotice(notice, false, true);
@@ -4475,10 +4477,17 @@ function afterLayerEntry(act) {
   if (BACK_SKIP) AFTER_ENTRY.push(act);
   else act();
 }
-// Called once boot() has put its layers up (a kept draft opens its sheet): with none open, the entry of a layer that
-// was open when the page was reloaded goes, or the next back would do nothing.
+// Called once boot() has put its layers up (a kept draft opens its sheet), and while it still waits for its first
+// document: with none open, the entry of a layer that was open when the page was reloaded goes, or the next back would
+// do nothing. The address stays the one on screen: the entry below may name the document the layer was opened over, and
+// a page that has no document yet opens the one its address names.
 function dropLeftLayer() {
-  if (!BACK) popLayerEntry();
+  if (BACK || BACK_SKIP || !onLayerEntry()) return;
+  const address = window.location.href;
+  popLayerEntry();
+  afterLayerEntry(() => {
+    if (window.location.href !== address) window.history.replaceState(window.history.state, '', address);
+  });
 }
 // Listen after document navigation, which reads the back entry before it is consumed. A link to a pin (namesPin) followed
 // while our entry stands is no step back, though it fires popstate too: the layer stays, and the address is left for the
@@ -9319,6 +9328,11 @@ function setCurrentBuild(value) {
 function setBuildUnchanged(value) {
   SHOWN_BUILD.unchanged = value;
 }
+// The source of the status line's word of another document's failed build (platform/notices.ts): one per document, gone
+// once a build of it succeeds or it is on screen, where its panel and chip say it.
+function buildFailureSource(doc) {
+  return 'build ' + doc;
+}
 
 // ------------------------------------------------ PDF rebuild
 // The reading spot: the page at the PDF scroller's top edge (or `offset` px below it) and how far down that page the
@@ -10995,6 +11009,7 @@ function resetBuildForDoc() {
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
+  sourceOk(buildFailureSource(DOC)); // its panel and chip say it from now on
   // A build of it that ended while another document was on screen has replaced the failure kept here.
   if (BUILD_ERR_BY.get(DOC)?.seq !== BUILD.lastSeq) BUILD_ERR_BY.delete(DOC);
   setBuildError(BUILD_ERR_BY.get(DOC) || null);
@@ -11919,7 +11934,9 @@ async function switchDoc(
       documentWork().restoreDraft();
       return false;
     }
-    // The old PDF was still interactive during the read. Its pick and translation must end before DOC changes.
+    // The old PDF was still interactive during the read. What was picked and written there meanwhile is its draft, and
+    // its pick and translation must end before DOC changes.
+    documentWork().parkDraft();
     endSelection();
   }
   // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
@@ -27891,8 +27908,8 @@ async function pollLightOnce(editing = false) {
   if (back) digestSoon(DIGEST_TAIL_MS);
 }
 // Reflects another document's staleness/in-progress build on its tab, and if that document's build finished in the
-// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
-// meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
+// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure once per document until [x], a
+// build of it that succeeds or the document on screen - and drops the meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
 // (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
 // it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
@@ -27925,15 +27942,17 @@ function noteOtherDocs(list) {
     if (fresh.key === DOC || was === undefined || was === fresh.build_seq) return;
     META_BY.delete(fresh.key);
     redraw = true;
-    if (fresh.last_state === BUILD_STATE.OK) checkDocUpdate(fresh.key, {});
-    else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
+    if (fresh.last_state === BUILD_STATE.OK) {
+      sourceOk(buildFailureSource(fresh.key));
+      checkDocUpdate(fresh.key, {});
+    } else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
       lineNote(
         translateTemplate(fresh.last_state === BUILD_STATE.FAIL ? '{name} 빌드 실패' : '{name} 빌드에 LaTeX 오류', {
           name: stored.name,
         }),
         fresh.last_state === BUILD_STATE.FAIL ? NOTICE_KIND.ERR : NOTICE_KIND.WARN,
         { label: '열기', tip: '그 문서로 바꿔 오류를 봅니다', fn: () => switchDoc(fresh.key) },
-        { literal: true },
+        { literal: true, source: buildFailureSource(fresh.key) },
       );
   });
   if (redraw) drawDocTabs();
@@ -27998,6 +28017,12 @@ function onLines(owner) {
 function sameVersion(owner, answer) {
   const counted = 'src_mtime' in owner ? owner.src_mtime : undefined;
   return counted === undefined || counted === answer.src_mtime;
+}
+// What a failed read of the owner's source lines is said under: one name for the file, whichever lines were asked for.
+// The range moves on between reads, so a name with its lines would leave the message standing after the lines on screen
+// have been read.
+function sourceReads(owner) {
+  return 'source lines ' + (owner.doc || '') + ' ' + owner.file;
 }
 // A Markdown document's rungs (markdown/view-levels.ts markdownLevels, ADR-0025 D3): a block is md:<its kind> (the rung's
 // env), a section md:section, and several blocks whole (level blocks) are lines - a pin's scope is one of the server's
@@ -28428,6 +28453,7 @@ function refetchSnip(owner, after) {
           owner.doc,
         ),
         what: '원문 읽기',
+        source: sourceReads(owner),
       });
       ended(); // before the redraw below, which may ask about the lines this answer left out
       if (stillOwns(owner, role, visit) && data.lo === owner.lo && data.hi === owner.hi) {
@@ -29063,22 +29089,50 @@ function setAssignNewTouched(value) {
 // document), so leaving the page - a reload, the back gesture past the sheet - never loses it, and this tab's next boot
 // restores it (restoreDraft). Saving clears it; a discard clears it once its undo window is over (DRAFT.holds has that
 // document's undo). Only this tab sees it. The tab owns the debounce timer and the active document's draft key; a
-// discard's undo holds its own document's key.
+// discard's undo holds its own document's key. A draft the storage refuses (it is full, or the browser blocks it) is
+// kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does, which asks
+// first.
 // A discarded draft kept until its undo note leaves: the note, the stored draft's key and the bytes it held.
 const DRAFT = {
   timer: 0,
   ready: false,
+  parked: false,
   holds: new Map(),
   key: null,
   origin: null,
 };
+// The drafts sessionStorage refused, by key: newer than what it may still hold under that key.
+const UNSTORED$1 = new Map();
+// The draft kept under key as it was written, or null.
+function readDraft(key) {
+  const unstored = UNSTORED$1.get(key);
+  if (unstored !== undefined) return unstored;
+  try {
+    return sessionStorage.getItem(key);
+  } catch (error) {
+    return null;
+  }
+}
+// Keeps value under key. An earlier version the storage took stays there when it refuses this one: a reload then
+// brings back that much.
+function writeDraft(key, value) {
+  try {
+    sessionStorage.setItem(key, value);
+    UNSTORED$1.delete(key);
+  } catch (error) {
+    UNSTORED$1.set(key, value);
+  }
+}
+// Drops the draft kept under key.
+function removeDraft(key) {
+  UNSTORED$1.delete(key);
+  try {
+    sessionStorage.removeItem(key);
+  } catch (error) {}
+}
 // Keep a discarded draft until its undo (note, on the status line) leaves, unless a newer draft replaced it first.
 function holdDraftUntil(note) {
-  let value = null;
-  try {
-    if (DRAFT.key) value = sessionStorage.getItem(DRAFT.key);
-  } catch (error) {}
-  const held = { note, key: DRAFT.key, value };
+  const held = { note, key: DRAFT.key, value: DRAFT.key ? readDraft(DRAFT.key) : null };
   if (held.key) DRAFT.holds.set(held.key, held);
   note.gone = () => {
     if (!held.key || DRAFT.holds.get(held.key) !== held) return;
@@ -29087,13 +29141,9 @@ function holdDraftUntil(note) {
       syncDraft();
       return;
     } // a restored or newer active draft wins, even with identical bytes
-    if (held.key && held.value) {
-      try {
-        if (sessionStorage.getItem(held.key) === held.value) {
-          sessionStorage.removeItem(held.key);
-          if (DRAFT.key === held.key) DRAFT.key = null;
-        }
-      } catch (error) {}
+    if (held.value && readDraft(held.key) === held.value) {
+      removeDraft(held.key);
+      if (DRAFT.key === held.key) DRAFT.key = null;
     }
   };
 }
@@ -29121,9 +29171,20 @@ function draftRecord() {
     sg: suggestCopy(SUGGEST_DRAFT),
   };
 }
-// Every edit schedules a write (no-op until the boot restore has run, so booting never overwrites the stored draft).
+// Whether a draft may be written now: not before the boot restore has run (booting never overwrites the stored draft),
+// nor between a document's parked draft and the next document. That one may take its time to answer and the document
+// left stays in use until then: a pick there now was made since (the switch ends the parked draft's own), and writing
+// goes on for it.
+function draftReady() {
+  if (DRAFT.parked && (COMPOSE.current || COMPOSE.picking)) {
+    DRAFT.parked = false;
+    DRAFT.ready = true;
+  }
+  return DRAFT.ready;
+}
+// Every edit schedules a write.
 function saveDraftSoon() {
-  if (!DRAFT.ready) return;
+  if (!draftReady()) return;
   clearTimeout(DRAFT.timer);
   DRAFT.timer = setTimeout(syncDraft, 300);
 }
@@ -29131,31 +29192,25 @@ function saveDraftSoon() {
 function syncDraft() {
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
-  if (!DRAFT.ready || !META) return;
+  if (!draftReady() || !META) return;
   const record = draftRecord();
-  try {
-    if (record) {
-      const key = draftKey(META.label, record.doc);
-      DRAFT.holds.delete(key); // a newer draft replaces a discarded one
-      sessionStorage.setItem(key, JSON.stringify(record));
-      DRAFT.key = key;
-      return;
-    }
-    const held = DRAFT.holds.get(DRAFT.key);
-    if (held && NOTICES.has(held.note.n)) return;
-    if (DRAFT.key) sessionStorage.removeItem(DRAFT.key);
-    DRAFT.key = null;
-  } catch (error) {}
+  if (record) {
+    const key = draftKey(META.label, record.doc);
+    DRAFT.holds.delete(key); // a newer draft replaces a discarded one
+    writeDraft(key, JSON.stringify(record));
+    DRAFT.key = key;
+    return;
+  }
+  endTopic(NOTICE_TOPIC.DRAFT); // saved, discarded or emptied: its [버리기] has nothing left to discard
+  const held = DRAFT.holds.get(DRAFT.key);
+  if (held && NOTICES.has(held.note.n)) return;
+  if (DRAFT.key) removeDraft(DRAFT.key);
+  DRAFT.key = null;
 }
 // Bind an in-flight pin save to the exact stored draft it sent; later documents and selections own their own records.
 function savedDraftSnapshot() {
   syncDraft();
-  if (!DRAFT.key) return null;
-  try {
-    return { doc: DOC, key: DRAFT.key, value: sessionStorage.getItem(DRAFT.key) };
-  } catch (error) {
-    return null;
-  }
+  return DRAFT.key ? { doc: DOC, key: DRAFT.key, value: readDraft(DRAFT.key) } : null;
 }
 // A returned visit may clear the original draft only while its restored selection and every unsaved field still match
 // the submitted record.
@@ -29173,27 +29228,19 @@ function restoredDraftOwns(snapshot) {
   )
     return false;
   const record = draftRecord();
-  if (!record || JSON.stringify(record) !== snapshot.value) return false;
-  try {
-    return sessionStorage.getItem(snapshot.key) === snapshot.value;
-  } catch (error) {
-    return false;
-  }
+  return !!record && JSON.stringify(record) === snapshot.value && readDraft(snapshot.key) === snapshot.value;
 }
 // A successful save may discard its parked draft only while that record is unchanged and its document is away.
 function clearSavedDraft(snapshot) {
   if (!snapshot || !snapshot.value || DOC === snapshot.doc) return;
-  try {
-    if (sessionStorage.getItem(snapshot.key) === snapshot.value) sessionStorage.removeItem(snapshot.key);
-  } catch (error) {}
+  if (readDraft(snapshot.key) === snapshot.value) removeDraft(snapshot.key);
 }
 // Open the current document's stored record and track subsequent edits under its key.
 function openStoredDraft() {
-  let stored = null,
-    raw = null;
-  const key = META ? draftKey(META.label, DOC) : null;
+  let stored = null;
+  const key = META ? draftKey(META.label, DOC) : null,
+    raw = key ? readDraft(key) : null;
   try {
-    raw = key ? sessionStorage.getItem(key) : null;
     stored = JSON.parse(raw || 'null');
   } catch (error) {
     stored = null;
@@ -29201,6 +29248,7 @@ function openStoredDraft() {
   DRAFT.origin = null;
   DRAFT.key = stored ? key : null;
   DRAFT.ready = true;
+  DRAFT.parked = false;
   return { key, raw, stored };
 }
 // Keep the identity of a restored selection so a late save can recognize it.
@@ -29208,17 +29256,28 @@ function rememberRestoredDraft(key, value, current) {
   DRAFT.origin = { key, value, current };
 }
 // Finish one document's draft before a switch; later debounce and pagehide callbacks must not write it under the next
-// document.
+// document. Called again once the next document has answered, for what was picked and written meanwhile (draftReady).
 function parkDraft() {
   syncDraft();
+  endTopic(NOTICE_TOPIC.DRAFT); // about the document left; said again when it is back
   clearTimeout(DRAFT.timer);
   DRAFT.timer = 0;
   DRAFT.ready = false;
+  DRAFT.parked = true;
   DRAFT.key = null;
   DRAFT.origin = null;
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) syncDraft();
+});
+// Leaving the page (a reload, another language, closing the tab) with a draft only this page has asks first, in the
+// browser's own words, as a judgment's reason does (verdict/input-reason.ts). A discarded one, waiting for its undo to
+// end, is not asked about.
+window.addEventListener('beforeunload', (event) => {
+  syncDraft();
+  if (![...UNSTORED$1.keys()].some((key) => !DRAFT.holds.has(key))) return;
+  event.preventDefault();
+  event.returnValue = '';
 });
 
 // ------------------------------------------------ The text fields a pin is written in
@@ -30773,6 +30832,7 @@ async function excerptFetch(owner, redraw) {
       const { data } = await api('GET /api/snippet', {
         query: withDocQuery('?file=' + encodeURIComponent(owner.file) + '&lo=' + from + '&hi=' + to, owner.doc),
         what: '원문 읽기',
+        source: sourceReads(owner),
       });
       if (!sameVersion(owner, data)) continue; // another version's lines at these numbers are not the owner's
       excerptTake(owner, data.snippet);
@@ -44548,9 +44608,9 @@ function openDraftDoc() {
   restoreDraft();
 }
 // Boot: brings back this tab's draft for the document on screen and says so on the status line with [버리기], until the
-// next press elsewhere. A full restore redraws the box and opens a collapsed panel or sheet (not remembered); a
-// note-only one leaves the note in the note field for the next pick. [버리기] is the usual discard (a full draft gets
-// its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
+// next press elsewhere or the draft's own end (NOTICE_TOPIC.DRAFT). A full restore redraws the box and opens a
+// collapsed panel or sheet (not remembered); a note-only one leaves the note in the note field for the next pick.
+// [버리기] is the usual discard (a full draft gets its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
 // reading the pins (a Markdown document is drawn before they come) is newer than the kept one and stays: only the kept
 // note comes into it, when its field is still empty, and the kept selection and suggested edit are dropped.
 function restoreDraft() {
@@ -44617,7 +44677,7 @@ function restoreDraft() {
         }
       },
     },
-    { life: NOTICE_LIFE.CLICK },
+    { life: NOTICE_LIFE.CLICK, topic: NOTICE_TOPIC.DRAFT },
   );
 }
 
@@ -52531,6 +52591,13 @@ async function applyRepick() {
     repick.saving = false;
   }
 }
+/** After each pin list: a re-place ends with its pin - deleted, or closed with no edit card left that keeps it. The list
+ * has said what became of the pin; its banner would go on offering a place for it. */
+function endGoneRepick() {
+  const repick = REPICK;
+  if (!repick || repick.saving || OPEN_ALL.some((pin) => pin.id === repick.id)) return;
+  if (!EDITOR.current || EDITOR.current.id !== repick.id) cancelRepick();
+}
 
 // ------------------------------------------------ The column a person reads on the main pane's pages
 // Where across a page of the main pane the person last pointed: the mouse's last move over a page, the last tap of a
@@ -54675,6 +54742,7 @@ setComposerVerdict({
   dropped: verdictDropped,
 });
 setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
+afterPins(endGoneRepick);
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, takeStored, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
@@ -55544,6 +55612,12 @@ document.addEventListener('keydown', (event) => {
     toggleSide();
     return;
   }
+  // A save key held down is one press: while the place is still being found the next press takes the queued save back
+  // (composer/view-save.ts), and the key's repeats would do that. Enter repeats on [핀 저장] as clicks.
+  if (event.key === 'Enter' && event.repeat && target && target.closest('#btn-save,[data-act="pop-save"]')) {
+    event.preventDefault();
+    return;
+  }
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     if (
       target &&
@@ -55553,7 +55627,7 @@ document.addEventListener('keydown', (event) => {
         (target.closest && target.closest('#composer') && !$('#composer').hidden && !inField))
     ) {
       event.preventDefault();
-      if (!viewerBlocked()) savePin();
+      if (!event.repeat && !viewerBlocked()) savePin();
     } else if (
       target &&
       target.classList &&
@@ -55736,6 +55810,7 @@ async function openFirstDocument() {
     } catch (error) {
       if (isApiError(error) && error.status < 500) return false;
     }
+    dropLeftLayer(); // no layer is up while the page waits for its document
     await new Promise((resolve) => {
       const heard = new AbortController(),
         timer = setTimeout(() => again(), FIRST_META_AGAIN_MS);

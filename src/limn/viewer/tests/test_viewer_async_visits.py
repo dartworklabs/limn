@@ -589,6 +589,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("stillOwns"),
                 extract_js_fn("rangeKey"),
                 extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
@@ -621,6 +622,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("sameVersion"),
                 extract_js_fn("rangeKey"),
                 extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();
@@ -659,6 +661,7 @@ class VisitLocalContinuations(unittest.TestCase):
                 extract_js_fn("sameVersion"),
                 extract_js_fn("rangeKey"),
                 extract_js_fn("awaitsAnswer"),
+                extract_js_fn("sourceReads"),
                 extract_js_fn("refetchSnip"),
                 """
                 const META={pages_build:'b1'}, REPICK=null, SNIPPET_TIMERS=new Map(), RANGE_ASKED=new WeakMap();

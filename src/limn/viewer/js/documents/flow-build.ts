@@ -1,13 +1,13 @@
 import { BUILD_ERR_BY, DOC, META, knownMeta, SWITCHSEQ, DOC_SEQ, buildsFromSource } from '../app/state.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { API_WAIT, api } from '../platform/api.ts';
-import { lineNote } from '../platform/notices.ts';
+import { lineNote, sourceOk } from '../platform/notices.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { BUILD_STATE, PULL_STATE } from '../app/rules-tables.ts';
 import { withDocQuery } from './state.ts';
 import { hideBuildErr, refreshDoc, showBuildErr } from './flow-rebuild.ts';
-import { SHOWN_BUILD, setBuildUnchanged, setBuildError, setCurrentBuild } from './state-build.ts';
+import { SHOWN_BUILD, buildFailureSource, setBuildUnchanged, setBuildError, setCurrentBuild } from './state-build.ts';
 import { checkDocUpdate } from './flow-updates.ts';
 import { buildChipText, pullSuffix } from './view-build-chip.ts';
 import { buildUnchanged } from './view-status.ts';
@@ -59,6 +59,7 @@ function resetBuildForDoc() {
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
+  sourceOk(buildFailureSource(DOC)); // its panel and chip say it from now on
   // A build of it that ended while another document was on screen has replaced the failure kept here.
   if (BUILD_ERR_BY.get(DOC)?.seq !== BUILD.lastSeq) BUILD_ERR_BY.delete(DOC);
   setBuildError(BUILD_ERR_BY.get(DOC) || null);

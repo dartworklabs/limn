@@ -934,3 +934,45 @@ class ComposedSyllable(BrowserBase):
                 page.wait_for_selector('#list .pin.card[data-id="%d"]' % arrived)
                 self.assertEqual(field.input_value(), "한")
                 self.assertTrue(field.evaluate("field=>field===document.activeElement"))
+
+
+class HeldSaveKey(BrowserBase):
+    """A save key kept down is one press, however often the keyboard repeats it."""
+
+    WHO = ALICE
+
+    def hold_pick(self, page):
+        """Leave the next picks unanswered; returns the held requests."""
+        held = []
+        page.route("**/api/pick", lambda route: held.append(route))
+        return held
+
+    def test_a_held_key_queues_one_save_while_the_place_is_being_found(self):
+        """Ctrl+Enter, or Enter on [핀 저장], held right after a drag: the save waits for the place and runs. Each repeat
+        took the wait back or asked for it again, so whether the pin was saved hung on their number."""
+        for name, focus, keys in (
+            ("shortcut", "#sel-pop textarea", ("Control", "Enter")),
+            ("button", "#sel-pop [data-act=pop-save]", ("Enter",)),
+        ):
+            for repeats in (1, 2):
+                with self.subTest(key=name, repeats=repeats):
+                    page = self.open(len(ps.APP.snapshot_pins()))
+                    held = self.hold_pick(page)
+                    page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
+                    page.wait_for_function("COMPOSE.picking")
+                    page.fill("#sel-pop textarea", "누르고 있어도 한 번")
+                    page.focus(focus)
+                    before = len(ps.APP.snapshot_pins())
+                    for key in keys:
+                        page.keyboard.down(key)
+                    for _ in range(repeats):
+                        page.keyboard.down("Enter")
+                    for key in reversed(keys):
+                        page.keyboard.up(key)
+                    self.assertTrue(page.evaluate("COMPOSE.pendingSave"))
+                    page.unroute("**/api/pick")
+                    for route in held:
+                        route.fallback()
+                    page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current&&!COMPOSE.picking", timeout=8000)
+                    self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                    page.context.close()
