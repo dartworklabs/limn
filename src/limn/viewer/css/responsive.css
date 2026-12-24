@@ -611,9 +611,10 @@ body.band-short #bar1 #btn-rv{order:6}
 body.lay-mid.side-open #right{width:var(--side-w,clamp(300px,38vw,360px))!important}
 body.lay-mid.side-open #right{padding-right:env(safe-area-inset-right)}   /* a landscape phone's right notch: #c-copy and [핀 저장] sat in it (diagnosis P9) */
 /* Collapsed panel: #right remains an invisible frame, floating only the status chips (#bar2) and the re-place-location banner (#banner) at the bottom-right just above the action row.
-   The frame itself never receives input, so it never blocks the PDF behind it. */
+   The frame itself never receives input, so it never blocks the PDF behind it. It stands over a page verdict line it would
+   cover (--cards-up, verdict/view-floating-line.ts liftCards), here and in the wide band (side-panel.css). */
 body.lay-mid:not(.side-open) #right{position:fixed;left:auto;top:auto;right:max(var(--space-3),env(safe-area-inset-right));
-  bottom:calc(var(--mbar-h) + var(--kb,0px) + var(--space-2));width:auto!important;height:auto;max-width:calc(100vw - 2 * var(--space-3));
+  bottom:calc(var(--mbar-h) + var(--kb,0px) + var(--space-2) + var(--cards-up,0px));width:auto!important;height:auto;max-width:calc(100vw - 2 * var(--space-3));
   display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-2);
   background:transparent;border:0;box-shadow:none;z-index:20;overflow:visible;pointer-events:none}
 body.lay-mid:not(.side-open) #right>:is(#bar2,#banner,#status-wide){pointer-events:auto;background:var(--sidebar);

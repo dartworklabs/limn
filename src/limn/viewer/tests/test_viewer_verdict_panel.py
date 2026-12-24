@@ -10,6 +10,7 @@ takes the panel, so every test here sets its own viewport.
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_verdict_panel.py
 """
 
+import itertools
 import json
 from unittest import mock
 from urllib.parse import urlparse
@@ -33,6 +34,7 @@ from helpers_browser import (
     mac_press,
     nothing_follows,
     settle,
+    wait_out_double_press,
 )
 
 WORDS = {"format": "limn-verdicts/1", "verdicts": [{"key": "채택"}, {"key": "보류"}, {"key": "삭제", "confirm": True}]}
@@ -43,6 +45,14 @@ BOARD_TITLE = (
 )
 CAROL_VIEWER = {"Tailscale-User-Login": "carol@example.com", "Tailscale-User-Name": "Carol Lee"}
 WIDE = {"viewport": {"width": 1920, "height": 1080}}
+LONG_AGENT = {"Tailscale-User-Login": "agent@example.com", "Tailscale-User-Name": "Figure Agent on the lab server"}
+# The dots of the panel's state that stand at a row's start or end, each with what the row says.
+LOOSE_DOTS = """() => {const state = document.querySelector('#pv-panel>.pv-t'), texts = document.createTreeWalker(state, NodeFilter.SHOW_TEXT), said = [];
+  while (texts.nextNode()) {const at = document.createRange(); at.selectNodeContents(texts.currentNode); const own = texts.currentNode.parentElement;
+    if (texts.currentNode.data.trim() && getComputedStyle(own).visibility === 'visible')
+      for (const box of at.getClientRects()) if (box.width > 0) said.push({dot: own.matches('.pv-sep'), left: box.left, middle: (box.top + box.bottom) / 2, text: texts.currentNode.data.trim()});}
+  return said.filter(x => x.dot).flatMap(dot => {const row = said.filter(x => !x.dot && Math.abs(x.middle - dot.middle) < 9);
+    return row.some(x => x.left < dot.left) && row.some(x => x.left > dot.left) ? [] : [row.map(x => x.text).join(' | ')];});}"""
 # The panel as it stands: its page and pin, its rows' text, its words, where its first word stands, and what it holds.
 PANEL = """() => {const p = document.getElementById('pv-panel'); if (!p) return null; const b = p.querySelector('button.vd-b'), r = p.getBoundingClientRect();
   return {page: +p.dataset.page, pin: p.dataset.pin ? +p.dataset.pin : null, text: p.innerText.replace(/\\s+/g, ' ').trim(),
@@ -454,6 +464,7 @@ class Panel(PanelBase):
         self.assertIn("판정 없음", page.evaluate(PANEL)["text"])
         self.assertEqual(page.evaluate(FOCUS)["act"], "pv-undo")
         self.assertTrue(page.evaluate(FOCUS)["panel"])
+        wait_out_double_press(page)
         page.keyboard.press("Enter")
         page.wait_for_function("OPEN_ALL.length===1")
         settle(page)
@@ -590,16 +601,25 @@ class Panel(PanelBase):
 
     def test_a_failed_save_is_said_in_the_panel_lost_or_answered_500_and_a_conflict_in_its_popover(self):
         """A press whose save is lost on the network, then one answered 500: each time the panel says '판정 저장 실패'
-        under its words. A reason whose note Bob changed meanwhile (409): the popover in the panel shows his note."""
+        under its words, which stay where they were pressed. A reason whose note Bob changed meanwhile (409): the popover in
+        the panel shows his note."""
         page = self.on()
         self.to(page, 2)
+        rest = page.evaluate(PANEL)["wordTop"]
         for name in ("fail_pin", "pin_500"):
             with self.subTest(how=name):
                 setattr(self, name, 1)
                 page.locator('#pv-panel button[data-key="채택"]').click()
                 page.wait_for_function("()=>!SAVING_LINES.size")
                 settle(page)
-                self.assertIn("판정 저장 실패", page.evaluate(PANEL)["err"])
+                got = page.evaluate(PANEL)
+                self.assertIn("판정 저장 실패", got["err"])
+                self.assertEqual(got["wordTop"], rest)
+                self.assertTrue(
+                    page.evaluate(
+                        "()=>{const R=s=>document.querySelector('#pv-panel>'+s).getBoundingClientRect(); return R('.pv-err').top>=R('.vd-btns').bottom;}"
+                    )
+                )
                 self.assertEqual(self.pins(), {})
         page.locator('#pv-panel button[data-key="채택"]').click()
         page.wait_for_function("OPEN_ALL.length===1")
@@ -874,6 +894,43 @@ class PanelEdges(PanelBase):
         (pin,) = self.pins().values()
         self.assertEqual((pin["verdict"], pin["page"]), ("삭제", 3))
 
+    def test_the_second_press_of_a_confirm_word_lands_on_it(self):
+        """Four words in the panel, 삭제 the last: waiting for its second press it is wider ('삭제 확정', 'Confirm 삭제'). The words keep
+        their one row, so two presses of the mouse at one spot save 삭제, on a page with no verdict and over one - the row
+        broke, 삭제 went under it, and the second press took the word that had stretched into its place. Its label stays on one
+        line however often the panel is fitted again while it waits. The page's clock stands still between the two
+        (clock_still), so the wait does not run out on a slow machine."""
+        waiting = """()=>{const label=document.createRange(),rows=rects=>new Set([...rects].map(r=>Math.round(r.top))).size;
+          label.selectNodeContents(document.querySelector('#pv-panel .vd-arm'));
+          return [rows([...document.querySelectorAll('#pv-panel .vd-b')].map(b=>b.getBoundingClientRect())),rows(label.getClientRects())];}"""
+        words = [{"key": "채택"}, {"key": "후보"}, {"key": "보류"}, {"key": "삭제", "confirm": True}]
+        (self.fig.main.parent / "figures.limnverdicts.json").write_text(
+            json.dumps({**WORDS, "verdicts": words, "page": True}, ensure_ascii=False), encoding="utf-8"
+        )
+        under = "([x,y])=>{const b=document.elementFromPoint(x,y).closest('button'); return b&&b.dataset.key;}"
+        cases = [(lang, before) for lang in ("ko", "en") for before in ("", "채택")]
+        for n, (lang, before) in enumerate(cases, 1):
+            with self.subTest(lang=lang, before=before or "none"):
+                if before:
+                    self.verdict(n, before)
+                have = len(self.pins())
+                page = self.on(n_open=have, lang=lang, clock=clock_now(), **WIDE)
+                self.to(page, n)
+                box = page.locator('#pv-panel button[data-key="삭제"]').bounding_box()
+                spot = [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+                clock_still(page)
+                page.mouse.click(*spot)
+                self.assertEqual(page.evaluate("()=>ARMED_VERDICT&&ARMED_VERDICT.page"), n)
+                self.assertEqual(page.evaluate(under, spot), "삭제")
+                for _ in range(3):  # the words' rows, and the lines of '삭제 확정'
+                    self.assertEqual(page.evaluate(waiting), [1, 1])
+                    page.evaluate("sizePageLines()")
+                page.mouse.click(*spot)
+                page.clock.resume()
+                page.wait_for_function("n=>SAVING_LINES.size===0&&OPEN_ALL.length===n", arg=have + 1)
+                self.assertEqual(self.pins()[max(self.pins())]["verdict"], "삭제")
+                page.context.close()
+
     def test_the_lines_moving_keep_the_reason_field_with_its_caret_both_ways(self):
         """A reason being typed in the panel when the room falls past its bar: the field on the line under the page has the
         focus, the text and the caret, and digits typed on stay text - and the same on the way back. No verdict is saved."""
@@ -1049,6 +1106,76 @@ class PanelEdges(PanelBase):
         self.assertEqual(got, [5, 5, True])
         self.assertEqual(page.locator(FIELD).input_value(), "다섯째 쪽")
         self.assertEqual(self.pins()[pid]["note"], "", "the half text was written")
+
+    def test_a_confirm_word_keeps_its_place_where_the_words_stand_in_two_rows(self):
+        """Five words, two of them pressed twice - 교체안 at the end of the first row, or with a word after it in it -, in the panel
+        and on a 320px phone's line, in Korean and English: their two rows stay as they are while one waits for its second
+        press, so two presses at one spot save the word pressed. Every other word is where it was and as wide; the waiting one
+        starts where it did, no narrower, and its label stays inside it. '교체안 확정', wider than '교체안', went down a row, 보류
+        stretched into its place, and the second press saved 보류."""
+        phone = {"viewport": {"width": 320, "height": 720}, "is_mobile": True, "has_touch": True}
+        self.verdict(1, "채택")  # its check makes the words take two rows on the phone too
+        at = """()=>[...document.querySelectorAll('#doc .pv[data-page="1"] .vd-b')].map(word=>{const box=word.getBoundingClientRect();
+          return [word.dataset.key,Math.round(box.left),Math.round(box.top),Math.round(box.width)];})"""
+        label = """()=>{const word=document.querySelector('#doc .pv[data-page="1"] .vd-b.armed'),box=word.getBoundingClientRect(),range=document.createRange();
+          range.selectNodeContents(word.querySelector('.vd-arm')); return [...range.getClientRects()].map(row=>[row.left-box.left,box.right-row.right,row.top-box.top,box.bottom-row.bottom].map(Math.round));}"""
+        orders = ("채택", "조건부", "보류", "교체안", "삭제"), ("채택", "교체안", "조건부", "보류", "삭제")
+        for order, device in itertools.product(orders, (WIDE, phone)):
+            words = [{"key": key, "confirm": key in ("교체안", "삭제")} for key in order]
+            (self.fig.main.parent / "figures.limnverdicts.json").write_text(
+                json.dumps({**WORDS, "verdicts": words, "page": True}, ensure_ascii=False), encoding="utf-8"
+            )
+            for lang in ("ko", "en"):
+                for key in ("교체안", "삭제"):
+                    with self.subTest(second=order[1], width=device["viewport"]["width"], lang=lang, key=key):
+                        have = len(self.pins())
+                        page = self.on(n_open=have, lang=lang, clock=clock_now(), **device)
+                        press = page.touchscreen.tap if device is phone else page.mouse.click
+                        rest = page.evaluate(at)
+                        self.assertEqual(len({top for _, _, top, _ in rest}), 2, rest)
+                        box = page.locator('#doc .pv[data-page="1"] button[data-key="%s"]' % key).bounding_box()
+                        spot = [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+                        clock_still(page)
+                        press(*spot)
+                        self.assertEqual(page.evaluate("()=>ARMED_VERDICT&&ARMED_VERDICT.key"), key)
+                        armed = page.evaluate(at)
+                        self.assertEqual([w[:3] for w in armed], [w[:3] for w in rest])
+                        self.assertEqual([w for w in armed if w[0] != key], [w for w in rest if w[0] != key])
+                        self.assertGreaterEqual(
+                            dict((w[0], w[3]) for w in armed)[key], dict((w[0], w[3]) for w in rest)[key]
+                        )
+                        rows = page.evaluate(label)
+                        self.assertTrue(rows and all(min(row) >= 1 for row in rows), rows)
+                        press(*spot)
+                        page.clock.resume()
+                        page.wait_for_function("n=>SAVING_LINES.size===0&&OPEN_ALL.length===n", arg=have + 1)
+                        made = max(self.pins())
+                        self.assertEqual(self.pins()[made]["verdict"], key)
+                        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % made, {})[0], 200)
+                        page.context.close()
+
+    def test_no_row_of_the_panels_state_begins_or_ends_with_a_dot(self):
+        """Page 1 with no verdict, 2 with Bob's, 3 with Bob's and Alice's over it, 4 with Alice's in the hands of an agent of a
+        long name, in Korean and English: at rest and while 삭제 waits for its second press, every dot of the panel's state
+        stands between two things said on its row. The sentence of the wait went to a row of its own with its dot before it, and
+        so did the agent's name with the dot after it."""
+        self.verdict(2, "채택", who=BOB)
+        self.verdict(3, "채택", who=BOB)
+        self.verdict(3, "보류")
+        self.call("POST", "/api/pins/%d/claim" % self.verdict(4, "보류"), {}, LONG_AGENT)
+        for lang in ("ko", "en"):
+            page = self.on(n_open=4, lang=lang)
+            for n in range(1, 5):
+                with self.subTest(lang=lang, page=n):
+                    self.to(page, n)
+                    rest = page.evaluate(LOOSE_DOTS)
+                    page.locator('#pv-panel button[data-key="삭제"]').click()
+                    settle(page)
+                    self.assertEqual(page.evaluate("()=>ARMED_VERDICT&&ARMED_VERDICT.page"), n)
+                    armed = page.evaluate(LOOSE_DOTS)
+                    page.keyboard.press("Escape")
+                    self.assertEqual((rest, armed), ([], []))
+            page.context.close()
 
     def test_the_lines_moving_keep_the_save_chip_and_the_reading_spot(self):
         """A chip in the panel when the room falls past its bar stands on the page's line, its undo still there; page 3,
@@ -1986,6 +2113,7 @@ class TakeBackOut(PanelBase):
                 self.assertEqual(page.evaluate(FOCUS)["act"], "pv-reason-open")
                 pins = len(self.pins())
                 self.held_drop = []
+                wait_out_double_press(page)
                 page.keyboard.press("1")
                 page.wait_for_function("n=>(pageVerdictPins().get(n)||[]).length===1", arg=n)
                 got = page.evaluate(FOCUS)
@@ -2565,6 +2693,58 @@ class Look(PanelBase):
             "()=>{const c=getComputedStyle(document.querySelector('#pv-panel>.pv-pop'));return [c.borderTopWidth,c.boxShadow,c.paddingLeft];}"
         )
         self.assertEqual(got, ["0px", "none", "0px"])
+
+    def test_a_waiting_confirm_word_leaves_the_panels_other_rows(self):
+        """A verdict with a reason over an earlier one: while 삭제 waits for its second press the panel still shows the reason and
+        the earlier verdict's link, in rows of their own; [판정 취소] steps out, and no word moves. On a line under its page they
+        step out too, where they would share the sentence's row."""
+        self.verdict(1, "보류")
+        verdict = self.verdict(1, "채택")
+        rev = self.pins()[verdict]["rev"]
+        code, _ = self.call("POST", "/api/pins/%d/edit" % verdict, {"note": "두 계통의 색을 바꾼 판", "base_rev": rev})
+        self.assertEqual(code, 200)
+        page = self.on(n_open=2, clock=clock_now(), **WIDE)
+        shown = """()=>['.pv-note','.pv-early','.pv-cancel','.pv-arm'].filter(s=>{const e=document.querySelector('#pv-panel '+s); return !!e&&e.getClientRects().length>0;})"""
+        self.assertEqual(page.evaluate(shown), [".pv-note", ".pv-early", ".pv-cancel"])
+        rest = page.evaluate(PANEL)["wordTop"]
+        clock_still(page)
+        page.locator('#pv-panel button[data-key="삭제"]').click()
+        self.assertEqual(page.evaluate(shown), [".pv-note", ".pv-early", ".pv-arm"])
+        self.assertEqual(page.evaluate(PANEL)["wordTop"], rest)
+
+    def test_a_page_its_summary_names_wears_no_number_over_its_figure(self):
+        """Beside the pages, each page that takes a verdict is named by the summary under it ('1쪽 · …') and shows no number badge:
+        in the page's corner it lay over the figure's own title. The list pages, which have no summary, keep theirs."""
+        page = self.on()
+        shown = "()=>[...document.querySelectorAll('#doc .pg .no')].map(e=>e.getClientRects().length>0)"
+        self.assertEqual(page.evaluate(shown), [False] * TAKING + [True] * (N_PAGES - TAKING))
+
+    def test_an_armed_confirm_word_has_the_other_words_room_beside_its_label(self):
+        """Four words in the panel, 삭제 armed ('삭제 확정', 'Confirm 삭제') on a page with no verdict and over one: every word has
+        the same room between its label (with the pressed word's check) and the edge its fill or ring is drawn on, and none
+        less than 4px. Equal shares of the row left the longer label 2px a side, its text all but on its ring."""
+        words = [{"key": "채택"}, {"key": "후보"}, {"key": "보류"}, {"key": "삭제", "confirm": True}]
+        (self.fig.main.parent / "figures.limnverdicts.json").write_text(
+            json.dumps({**WORDS, "verdicts": words, "page": True}, ensure_ascii=False), encoding="utf-8"
+        )
+        sides = """()=>[...document.querySelectorAll('#pv-panel .vd-b')].flatMap(b=>{const r=b.getBoundingClientRect(),edge=parseFloat(getComputedStyle(b).borderLeftWidth),
+          drawn=[...b.children].map(e=>e.getBoundingClientRect()).filter(q=>q.width);
+          return [Math.min(...drawn.map(q=>q.left))-r.left-edge,r.right-edge-Math.max(...drawn.map(q=>q.right))];})"""
+        cases = [(lang, before) for lang in ("ko", "en") for before in ("", "채택")]
+        for n, (lang, before) in enumerate(cases, 1):
+            with self.subTest(lang=lang, before=before or "none"):
+                if before:
+                    self.verdict(n, before)
+                page = self.on(n_open=len(self.pins()), lang=lang, clock=clock_now(), **WIDE)
+                self.to(page, n)
+                clock_still(page)
+                page.locator('#pv-panel button[data-key="삭제"]').click()
+                self.assertEqual(page.evaluate("()=>ARMED_VERDICT&&ARMED_VERDICT.page"), n)
+                got = [round(x, 1) for x in page.evaluate(sides)]
+                self.assertEqual(len(got), 8, got)
+                self.assertGreaterEqual(min(got), 4, got)
+                self.assertLessEqual(max(got) - min(got), 1, got)
+                page.context.close()
 
     def test_the_reason_fields_focus_ring_is_whole_and_a_long_reason_scrolls_in_the_field(self):
         """The field in the panel, focused: its ring (the outline past its edge) lies inside every box between it and the

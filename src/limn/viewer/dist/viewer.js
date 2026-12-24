@@ -5391,6 +5391,16 @@ function topAnchor(offset) {
   }
   return null;
 }
+// The page being read and how far down it the reading line stands, readingDepth under the PDF area's top. Past the last
+// page it is still that page, at its end: a phone's area at the end of the document shows little of the last figure over
+// its verdict line, and the reading line falls on that line or under it. Null while no page is shown.
+function readingSpot() {
+  const area = $('#left'),
+    anchor = topAnchor(readingDepth(area));
+  if (anchor || !area.getClientRects().length) return anchor;
+  const last = findAll(document, '.pg', HTMLElement).pop();
+  return last ? { page: Number(last.dataset.page), frac: 1 } : null;
+}
 // Scrolls the PDF back to a reading spot from topAnchor() after a re-fit, with the space above its page (gap): without
 // it a spot between two pages would put the page's top on the edge, as much as that space off. On a touch screen -
 // where the select mode lives - a spot taken at the very top stays at the top, so the space above page 1 (its margin,
@@ -15469,394 +15479,6 @@ function clampPage(entry, pageCount) {
   return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
 }
 
-// ------------------------------------------------ PDF pages: their boxes, scale and zoom, and arriving at one
-
-// The URL of a page's image in the build on screen: /pages/<META.pages_build>/<name>, which the server caches for a
-// year because a build's images never change (docs/handbook/api.md). Without a build name, /pages/<name>?v=<built_at>.
-function pageSrc(page) {
-  const meta = knownMeta(),
-    build = meta.pages_build;
-  return withDocQuery(
-    build
-      ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
-      : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
-  );
-}
-// Page sizes (docs/handbook/viewer.md §PDF 영역 전용 확대): every page box is its own paper width (pt_w, in points)
-// times one scale (PAGE_SCALE) for the document on screen (CSS px per point), so the pages keep the sizes they have on
-// paper relative to each other - a one-column figure is half as wide as a two-column one, as in print. PAGE_SCALE =
-// POINT_PX is the print size (1pt = 1/72in, the CSS inch 96px), which the zoom figure reads as 100%. Fit-width fits the
-// widest page.
-const POINT_PX = 96 / 72;
-// The widest page's width in points: fit-width fits it and the limits count it. 612 (a letter page) before there are
-// pages, only so that the arithmetic never divides by zero - nothing is drawn then.
-function widestPagePoints() {
-  const widest =
-    META && META.pages ? META.pages.reduce((widestSeen, page) => Math.max(widestSeen, page.pt_w || 0), 0) : 0;
-  return widest > 0 ? widest : 612;
-}
-// The most common of the page widths (points): the mode, the wider on a tie; 0 for none. A figure document opens by it
-// (openScale): its one wide outlier (a graphical abstract) scrolls sideways instead of shrinking every figure. Pure.
-function commonWidth(widths) {
-  const counts = new Map();
-  let best = 0,
-    most = 0;
-  for (const width of widths) {
-    if (!(width > 0)) continue;
-    const count = (counts.get(width) || 0) + 1;
-    counts.set(width, count);
-    if (count > most || (count === most && width > best)) {
-      most = count;
-      best = width;
-    }
-  }
-  return best;
-}
-// The document's most common page width in points (commonWidth), else its widest.
-function commonPageWidth() {
-  const common = META && META.pages ? commonWidth(META.pages.map((page) => page.pt_w)) : 0;
-  return common > 0 ? common : widestPagePoints();
-}
-// A page box's CSS width for a page ptw points wide at a scale: whole px, at least 1. Pure.
-function pageWidth(ptw, scale) {
-  return Math.max(1, Math.round(ptw * scale));
-}
-// Every page box sits in a block of its own (.pgw) that a page verdict line (verdict/flow-line.ts) joins under it: the
-// line is sticky to the bottom of the PDF area within that block, so it floats while its page is in view and settles
-// under the page at its end - in one block with every page it would float over the next pages' lines.
-function buildDoc() {
-  // A document the browser draws from its source has no pages (markdown/view.ts).
-  if (isMarkdownDoc()) {
-    setComposeBox(null);
-    pageMarkdown().build();
-    return;
-  }
-  pageMarkdown().drawn().gen++;
-  pageMarkdown().drawn().shown = '';
-  // A draw of the Markdown surface still on its way stops here.
-  document.body.classList.remove('md-surface');
-  // A focus on a page - in the reason popover, on a save's undo, on a pin's number - goes with the boxes and comes back
-  // with the new ones.
-  const doc = $('#doc'),
-    focus = pageVerdicts().holdReasonFocus(),
-    focusedNotice = noticeFocus(),
-    focusedBadge = badgeFocus();
-  doc.replaceChildren();
-  setComposeBox(null);
-  knownMeta().pages.forEach((page, index) => {
-    const pageBox = document.createElement('div');
-    pageBox.className = 'pg';
-    pageBox.id = 'p' + (index + 1);
-    pageBox.dataset.page = String(index + 1);
-    pageBox.dataset.ptw = String(page.pt_w);
-    pageBox.style.width = pageWidth(page.pt_w, PAGE_SCALE) + 'px';
-    pageBox.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
-    setHtml(
-      pageBox,
-      html`<span class="no">${index + 1}</span><img loading="lazy" draggable="false" alt="${translateTemplate('{page}쪽', { page: index + 1 })}" src="${pageSrc(page)}">`,
-    );
-    const wrapper = document.createElement('div');
-    wrapper.className = 'pgw';
-    wrapper.dataset.page = String(index + 1);
-    wrapper.appendChild(pageBox);
-    doc.appendChild(wrapper);
-  });
-  pageWidthVars();
-  pageMarks().draw();
-  noticeRefocus(focusedNotice);
-  badgeRefocus(focusedBadge);
-  observeVectorPages();
-  drawZoom();
-  pageVerdicts().restoreReasonFocus(focus);
-}
-// save=false is auto-fit - never saved. If a width fit for a narrow first window persisted into a wider window, the
-// pages would look too small. The scale is never saved in compact (mid/narrow) - so a width fit for a folded screen
-// never overrides the spread/desktop setting. The widest page's width stays within ZOOM_MIN-ZOOM_MAX times the
-// fit-width (minimum 160px), widened to hold the print size so [100%] is always in reach - also for a page smaller than
-// 160px. Overflow scrolls horizontally only within the PDF area (#left).
-const ZOOM_MIN = 0.5,
-  ZOOM_MAX = 5,
-  ZOOM_STEP = 1.2;
-// The widest page's width limits [low, high] in px, for the fitted width fit and the print-size width actual. Not
-// rounded: a rounded limit would put the print size a fraction of a pixel out of reach. Pure.
-function widthBounds(fit, actual) {
-  const fitted = Math.max(160, fit),
-    low = Math.min(actual, Math.max(160, fitted * ZOOM_MIN));
-  return [low, Math.max(low, fitted * ZOOM_MAX, actual)];
-}
-// The scale that fits the widest page to the PDF area (fitWidth).
-function fitScale() {
-  return fitWidth() / widestPagePoints();
-}
-// Sets the scale PAGE_SCALE within widthBounds and gives every page box its own width (pageWidth); saved in wide unless
-// save is false (saveScale). The marks' badges follow the new widths (markBadgeSides), and so do the page verdict lines
-// (sizePageLines), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom).
-function setScale(scale, save) {
-  const widest = widestPagePoints(),
-    bounds = widthBounds(fitWidth(), widest * POINT_PX);
-  setPageScale(Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest);
-  SCALE_UNBOUNDED = false;
-  sizePages();
-  pageMarks().placeBadges();
-  pageVerdicts().sizeLines();
-  placeChips();
-  if (save !== false && LAYOUT === LAYOUT_MODE.WIDE) {
-    // Before the first meta there is no document to keep the scale for: nothing is saved, and the zoom figure waits for
-    // the pages' first draw (buildDoc), which writes it.
-    if (!META) return;
-    saveScale();
-  }
-  invalidateVectorDraws();
-  drawZoom();
-}
-// Gives every page box its width at the scale PAGE_SCALE, bounded or not (setScale bounds the scale first).
-function sizePages() {
-  const widest = widestPagePoints();
-  findAll(document, '.pg', HTMLElement).forEach((pageBox) => {
-    pageBox.style.width = pageWidth(Number(pageBox.dataset.ptw) || widest, PAGE_SCALE) + 'px';
-  });
-  pageWidthVars();
-}
-// The page widths as the side column of the page verdict panel lays the blocks out (verdict-panel.css): each block's
-// page width (--pg-w) and the widest page's (--pg-max, on #doc), so that pages of different widths stand on one axis.
-function pageWidthVars() {
-  const widest = widestPagePoints();
-  $('#doc').style.setProperty('--pg-max', pageWidth(widest, PAGE_SCALE) + 'px');
-  findAll(document, '#doc .pgw>.pg', HTMLElement).forEach((pageBox) => {
-    const holder = pageBox.parentElement;
-    if (holder) holder.style.setProperty('--pg-w', pageBox.style.width);
-  });
-}
-// Whether the pages stand at a scale PAGE_SCALE that no PDF-area width has bounded since their sizes changed
-// (reapplyScale). Only the changes view brings it about: it hides the PDF area, and a scroller that is not drawn
-// measures 0 wide, so bounding the scale by that width would cut an 1800px page to the least it allows (816px, the
-// print size of a letter page).
-let SCALE_UNBOUNDED = false;
-// Applies PAGE_SCALE again after the pages' paper sizes changed (a new build with the same page count). A drawn PDF
-// area bounds the scale (setScale). A hidden one has no width to bound it by: the boxes take their new widths at
-// PAGE_SCALE as it is, and the bounds follow when the area shows again (boundScale).
-function reapplyScale() {
-  if ($('#left').getClientRects().length) {
-    setScale(PAGE_SCALE, false);
-    return;
-  }
-  sizePages();
-  SCALE_UNBOUNDED = true;
-}
-// The PDF area shows again: bounds a scale reapplyScale left alone by the width it has now, keeping the reading spot.
-function boundScale() {
-  if (!SCALE_UNBOUNDED || !$('#left').getClientRects().length) return;
-  const anchor = topAnchor();
-  setScale(PAGE_SCALE, false);
-  restoreAnchor(anchor);
-}
-// The zoom as [더보기] and the tool bar's zoom button show it: a scale against the print size, in percent, rounded; 100
-// before a scale is known. Pure.
-function zoomPercent(scale) {
-  return scale > 0 ? Math.round((scale / POINT_PX) * 100) : 100;
-}
-// Writes the zoom figure: [더보기]'s (a live region: it is read out as it changes) and the desktop tool bar's zoom
-// button, which shows the zoom now and goes to 100% - pressed (aria-pressed) while the figure is 100%. Its name and tip
-// say both.
-function drawZoom() {
-  const figure = zoomPercent(PAGE_SCALE) + '%',
-    moreFigure = $('#m-zoom');
-  if (moreFigure) moreFigure.textContent = figure;
-  $('#view-zoom').textContent = figure;
-  const button = $('#btn-actual');
-  if (!button) return;
-  const buttonFigure = button.querySelector('.z');
-  if (buttonFigure) buttonFigure.textContent = figure;
-  button.setAttribute('aria-pressed', String(figure === '100%'));
-  button.setAttribute('aria-label', translateTemplate('실제 크기(100%)로 · 지금 {pct}', { pct: figure }));
-  button.dataset.tip = translateTemplate('실제 크기(100%)로: PDF 쪽을 인쇄한 지면 크기로 봅니다 · 지금 {pct}', {
-    pct: figure,
-  });
-}
-// The saved scale of the document on screen (wide only), or null: a figure document keeps its zoom against the print
-// size (pinPrefs.figZoom), since print size is what a figure is checked at; any other document the widest page's width
-// in px (pinPrefs.w) - one value for every LaTeX and view-only document. That page width is a manuscript's: a figure
-// document never takes it, and opens at its own default (openScale) until a zoom is chosen on it.
-function savedScale() {
-  const preferences = prefs();
-  if (isFigureKind(knownMeta().kind))
-    return typeof preferences.figZoom === 'number' && preferences.figZoom > 0 ? preferences.figZoom * POINT_PX : null;
-  return typeof preferences.w === 'number' && preferences.w > 0 ? preferences.w / widestPagePoints() : null;
-}
-// Saves the scale on screen as savedScale reads it back.
-function saveScale() {
-  if (isFigureKind(knownMeta().kind)) savePrefs({ figZoom: Math.round((PAGE_SCALE / POINT_PX) * 1e4) / 1e4 });
-  else savePrefs({ w: pageWidth(widestPagePoints(), PAGE_SCALE) });
-}
-// The scale a document opens at with nothing saved, for its most common and its widest page width (points) and the
-// fitted width fit (px): a figure document at print size when its common page fits the PDF area - a wider outlier
-// scrolls sideways - else with the common page fitted; any other document with its widest page fitted - in wide (wide
-// true) at most 900px. Pure.
-function openScale(isFigure, common, widest, fit, wide) {
-  return isFigure ? Math.min(POINT_PX, fit / common) : (wide ? Math.min(fit, 900) : fit) / widest;
-}
-// The scale the screen picks for the document on screen (openScale).
-function defaultScale() {
-  return openScale(
-    isFigureKind(knownMeta().kind),
-    commonPageWidth(),
-    widestPagePoints(),
-    fitWidth(),
-    document.body.classList.contains('doc-header'),
-  );
-}
-// In compact, whether the scale on screen is one the user chose rather than the one the screen picks (defaultScale):
-// only a chosen one survives a re-fit (ZOOMED). Pressing [↔] on a figure that opened at print size is a choice; landing
-// back on it is not.
-function markZoomed() {
-  // Before the first meta there is no screen scale to compare with (defaultScale): ZOOMED stays as it is.
-  if (LAYOUT !== LAYOUT_MODE.WIDE && META) setZoomed(Math.abs(PAGE_SCALE - defaultScale()) > PAGE_SCALE * 1e-3);
-}
-// The PDF area's width inside its padding (px).
-function pdfAreaInnerWidth() {
-  const pdfArea = $('#left'),
-    style = getComputedStyle(pdfArea);
-  return pdfArea.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-}
-// Fit-width: the scroller's inner width in whole px (pdfAreaInnerWidth: its padding is the gap, which on touch keeps
-// the page off the handles' hit areas), on every band. It is measured inside the padding, not as clientWidth less a
-// fixed allowance, which would miss the padding and scroll a fitted page sideways.
-function fitWidth() {
-  return Math.floor(pdfAreaInnerWidth());
-}
-// compact always takes the screen's scale (defaultScale) unless the user chose another (ZOOMED). wide takes it too
-// unless a scale is saved. A scroller that is not drawn - the changes view hides it - has no width to fit: fitted to it
-// the pages would shrink to the smallest width while the changes view is open, and the re-fit on the way back would
-// take the reading spot from those small pages, bringing the manuscript back somewhere else (docs/handbook/viewer.md
-// §변경 보기). A scale it leaves alone still meets a new column width: the badges and page numbers are placed again
-// (markBadgeSides).
-function autoFitWidth() {
-  if (!$('#left').getClientRects().length) return;
-  if (LAYOUT !== LAYOUT_MODE.WIDE ? !ZOOMED : savedScale() === null) setScale(defaultScale(), false);
-  else pageMarks().placeBadges();
-}
-// The page number stands outside a page (.no-out) where a wider page leaves room left of it - a page centred under one
-// at least the number's width and 8px wider on each side - and in the page's corner otherwise: on the widest pages, and
-// on every page of a document whose pages are all one size, wherever the column puts them (a manuscript keeps its
-// numbers in the corners).
-function pageNoSides() {
-  const pageBoxes = findAll(document, '#doc .pg', HTMLElement);
-  if (!pageBoxes.length || !pageBoxes[0].getClientRects().length) return;
-  const widths = pageBoxes.map((pageBox) => pageBox.getBoundingClientRect().width),
-    widest = Math.max(...widths);
-  pageBoxes.forEach((pageBox, index) => {
-    const no = findMaybe(pageBox, '.no', HTMLElement);
-    if (no) pageBox.classList.toggle('no-out', (widest - widths[index]) / 2 >= no.offsetWidth + 8);
-  });
-}
-// The scale to build a document's pages at before autoFitWidth looks again: a saved one in wide, else the screen's,
-// else the one on screen (a scroller that is not drawn has no width to take it from).
-function startScale() {
-  const saved = LAYOUT === LAYOUT_MODE.WIDE ? savedScale() : null;
-  if (saved !== null) return saved;
-  const screenScale = $('#left').getClientRects().length ? defaultScale() : 0;
-  return screenScale > 0 ? screenScale : PAGE_SCALE > 0 ? PAGE_SCALE : POINT_PX;
-}
-// The page a zoom is anchored on and the point in it that stays under the pointer (zoomAnchor): the page box, the screen
-// point and its fractions within the page.
-// Zoom anchor: the page under screen coordinates (clientX, clientY) and its fraction within that page. If the point
-// falls in the gap between pages, the vertically nearest page is used. Without coordinates, the center of the PDF area
-// is used (keyboard/button), as it is for a point given by half.
-function zoomAnchor(clientX, clientY) {
-  const pdfArea = $('#left'),
-    areaRect = pdfArea.getBoundingClientRect();
-  const centre = clientX == null || clientY == null,
-    pointX = centre ? areaRect.left + pdfArea.clientWidth / 2 : clientX,
-    pointY = centre ? areaRect.top + pdfArea.clientHeight / 2 : clientY;
-  let best = null,
-    bestDistance = Infinity;
-  for (const pageBox of findAll(document, '.pg', HTMLElement)) {
-    const rect = pageBox.getBoundingClientRect(),
-      distance = pointY < rect.top ? rect.top - pointY : pointY > rect.bottom ? pointY - rect.bottom : 0;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = { pg: pageBox, r: rect };
-    }
-    if (distance === 0) break;
-  }
-  return best
-    ? {
-        pg: best.pg,
-        cx: pointX,
-        cy: pointY,
-        fx: (pointX - best.r.left) / best.r.width,
-        fy: (pointY - best.r.top) / best.r.height,
-      }
-    : null;
-}
-// Restores the anchor's in-page fractional position back to screen coordinates (clientX, clientY) - so the text under
-// the pointer stays put even after zooming.
-function zoomRestore(anchor, clientX, clientY) {
-  if (!anchor) return;
-  const pdfArea = $('#left'),
-    pageRect = anchor.pg.getBoundingClientRect();
-  pdfArea.scrollLeft += pageRect.left + anchor.fx * pageRect.width - (clientX == null ? anchor.cx : clientX);
-  pdfArea.scrollTop += pageRect.top + anchor.fy * pageRect.height - (clientY == null ? anchor.cy : clientY);
-}
-// Zooms to a scale around a screen point (default: the PDF area's centre). A zoom keeps its own anchor: no arrival
-// pulls it back.
-function zoomTo(scale, clientX, clientY) {
-  arrivalLetGo();
-  const anchor = zoomAnchor(clientX, clientY);
-  setScale(scale);
-  markZoomed();
-  zoomRestore(anchor);
-}
-// Zooms by a number of ZOOM_STEPs (negative: out).
-function zoom(steps) {
-  zoomTo(PAGE_SCALE * Math.pow(ZOOM_STEP, steps));
-}
-// [100%]: the print size, around the middle of the PDF area as the zoom buttons.
-function actualSize() {
-  zoomTo(POINT_PX);
-}
-// Fit width (fitScale): keeps the viewed page/position (anchored at the top) and resets horizontal scroll to the start.
-function fitToWidth() {
-  const anchor = topAnchor(),
-    pdfArea = $('#left');
-  setScale(fitScale(), LAYOUT === LAYOUT_MODE.WIDE);
-  markZoomed();
-  restoreAnchor(anchor);
-  pdfArea.scrollLeft = 0;
-}
-// gesturestart: Safari's trackpad pinch
-for (const eventType of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'gesturestart'])
-  window.addEventListener(eventType, arrivalLetGo, { capture: true, passive: true });
-// A scroll while it watches - the glide's own, an anchoring adjustment, a correction - waits for the next rest; a
-// person's scroll (HAND_ON_PAGES) lets it go at that rest. So does a change of the pages' column's height, with no
-// scroll at all: a line pass that holds anchoring off (holdPageView) or a far line drawn at its new height moves what
-// is below it and says nothing to the scroller - the settling must not hang on anchoring to notice.
-$('#left').addEventListener(
-  'scroll',
-  () => {
-    if (ARRIVAL) arrivalSoon();
-  },
-  { passive: true },
-);
-new ResizeObserver(() => {
-  if (ARRIVAL) arrivalSoon();
-}).observe($('#doc'));
-// The navigation sheet's page field (Enter or [이동]): goes to the clamped page and closes the sheet; nothing typed
-// does nothing.
-function goSheetPage() {
-  const page = clampPage($('#ns-page-in').value, META && META.pages ? META.pages.length : 0);
-  if (page === null) return;
-  $('#nav-sheet').close();
-  if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
-  arrivePage(page);
-}
-$('#ns-page-in').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !imeKey(event)) {
-    event.preventDefault();
-    goSheetPage();
-  }
-});
-
 // ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
 // Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
@@ -16451,10 +16073,9 @@ function updateSectionStrip() {
     pageMarkdown().updateStrip();
     return;
   }
-  const pdfArea = $('#left'),
-    anchor = topAnchor(readingDepth(pdfArea)),
-    page = anchor ? anchor.page : 1,
-    frac = anchor ? anchor.frac : 0;
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
   const pin = OUTLINE_PINNED;
   if (pin && pin.page === page) {
     pin.reached = true;
@@ -16479,6 +16100,11 @@ function updateSectionStrip() {
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);
   drawPos();
+}
+// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
+// view hides them.
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
 }
 // The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
 // its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
@@ -16650,7 +16276,7 @@ $('#left').addEventListener(
   'scroll',
   () => {
     if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+    updateSectionStripSoon();
   },
   { passive: true },
 );
@@ -16692,6 +16318,397 @@ function setOutlineSelected(value) {
   OUTLINE_SELECTED = value;
   return value;
 }
+
+// ------------------------------------------------ PDF pages: their boxes, scale and zoom, and arriving at one
+
+// The URL of a page's image in the build on screen: /pages/<META.pages_build>/<name>, which the server caches for a
+// year because a build's images never change (docs/handbook/api.md). Without a build name, /pages/<name>?v=<built_at>.
+function pageSrc(page) {
+  const meta = knownMeta(),
+    build = meta.pages_build;
+  return withDocQuery(
+    build
+      ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
+      : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+  );
+}
+// Page sizes (docs/handbook/viewer.md §PDF 영역 전용 확대): every page box is its own paper width (pt_w, in points)
+// times one scale (PAGE_SCALE) for the document on screen (CSS px per point), so the pages keep the sizes they have on
+// paper relative to each other - a one-column figure is half as wide as a two-column one, as in print. PAGE_SCALE =
+// POINT_PX is the print size (1pt = 1/72in, the CSS inch 96px), which the zoom figure reads as 100%. Fit-width fits the
+// widest page.
+const POINT_PX = 96 / 72;
+// The widest page's width in points: fit-width fits it and the limits count it. 612 (a letter page) before there are
+// pages, only so that the arithmetic never divides by zero - nothing is drawn then.
+function widestPagePoints() {
+  const widest =
+    META && META.pages ? META.pages.reduce((widestSeen, page) => Math.max(widestSeen, page.pt_w || 0), 0) : 0;
+  return widest > 0 ? widest : 612;
+}
+// The most common of the page widths (points): the mode, the wider on a tie; 0 for none. A figure document opens by it
+// (openScale): its one wide outlier (a graphical abstract) scrolls sideways instead of shrinking every figure. Pure.
+function commonWidth(widths) {
+  const counts = new Map();
+  let best = 0,
+    most = 0;
+  for (const width of widths) {
+    if (!(width > 0)) continue;
+    const count = (counts.get(width) || 0) + 1;
+    counts.set(width, count);
+    if (count > most || (count === most && width > best)) {
+      most = count;
+      best = width;
+    }
+  }
+  return best;
+}
+// The document's most common page width in points (commonWidth), else its widest.
+function commonPageWidth() {
+  const common = META && META.pages ? commonWidth(META.pages.map((page) => page.pt_w)) : 0;
+  return common > 0 ? common : widestPagePoints();
+}
+// A page box's CSS width for a page ptw points wide at a scale: whole px, at least 1. Pure.
+function pageWidth(ptw, scale) {
+  return Math.max(1, Math.round(ptw * scale));
+}
+// Every page box sits in a block of its own (.pgw) that a page verdict line (verdict/flow-line.ts) joins under it: the
+// line is sticky to the bottom of the PDF area within that block, so it floats while its page is in view and settles
+// under the page at its end - in one block with every page it would float over the next pages' lines.
+function buildDoc() {
+  // A document the browser draws from its source has no pages (markdown/view.ts).
+  if (isMarkdownDoc()) {
+    setComposeBox(null);
+    pageMarkdown().build();
+    return;
+  }
+  pageMarkdown().drawn().gen++;
+  pageMarkdown().drawn().shown = '';
+  // A draw of the Markdown surface still on its way stops here.
+  document.body.classList.remove('md-surface');
+  // A focus on a page - in the reason popover, on a save's undo, on a pin's number - goes with the boxes and comes back
+  // with the new ones.
+  const doc = $('#doc'),
+    focus = pageVerdicts().holdReasonFocus(),
+    focusedNotice = noticeFocus(),
+    focusedBadge = badgeFocus();
+  doc.replaceChildren();
+  setComposeBox(null);
+  knownMeta().pages.forEach((page, index) => {
+    const pageBox = document.createElement('div');
+    pageBox.className = 'pg';
+    pageBox.id = 'p' + (index + 1);
+    pageBox.dataset.page = String(index + 1);
+    pageBox.dataset.ptw = String(page.pt_w);
+    pageBox.style.width = pageWidth(page.pt_w, PAGE_SCALE) + 'px';
+    pageBox.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
+    setHtml(
+      pageBox,
+      html`<span class="no">${index + 1}</span><img loading="lazy" draggable="false" alt="${translateTemplate('{page}쪽', { page: index + 1 })}" src="${pageSrc(page)}">`,
+    );
+    const wrapper = document.createElement('div');
+    wrapper.className = 'pgw';
+    wrapper.dataset.page = String(index + 1);
+    wrapper.appendChild(pageBox);
+    doc.appendChild(wrapper);
+  });
+  pageWidthVars();
+  pageMarks().draw();
+  noticeRefocus(focusedNotice);
+  badgeRefocus(focusedBadge);
+  observeVectorPages();
+  drawZoom();
+  pageVerdicts().restoreReasonFocus(focus);
+}
+// save=false is auto-fit - never saved. If a width fit for a narrow first window persisted into a wider window, the
+// pages would look too small. The scale is never saved in compact (mid/narrow) - so a width fit for a folded screen
+// never overrides the spread/desktop setting. The widest page's width stays within ZOOM_MIN-ZOOM_MAX times the
+// fit-width (minimum 160px), widened to hold the print size so [100%] is always in reach - also for a page smaller than
+// 160px. Overflow scrolls horizontally only within the PDF area (#left).
+const ZOOM_MIN = 0.5,
+  ZOOM_MAX = 5,
+  ZOOM_STEP = 1.2;
+// The widest page's width limits [low, high] in px, for the fitted width fit and the print-size width actual. Not
+// rounded: a rounded limit would put the print size a fraction of a pixel out of reach. Pure.
+function widthBounds(fit, actual) {
+  const fitted = Math.max(160, fit),
+    low = Math.min(actual, Math.max(160, fitted * ZOOM_MIN));
+  return [low, Math.max(low, fitted * ZOOM_MAX, actual)];
+}
+// The scale that fits the widest page to the PDF area (fitWidth).
+function fitScale() {
+  return fitWidth() / widestPagePoints();
+}
+// Sets the scale PAGE_SCALE within widthBounds and gives every page box its own width (pageWidth); saved in wide unless
+// save is false (saveScale). The marks' badges follow the new widths (markBadgeSides), and so do the page verdict lines
+// (sizeLinesAtScale), the save chips (placeChips) and [더보기]'s zoom figure (drawZoom). The section strip and the page
+// count are read again at the next frame: at the document's top a zoom brings another page under the reading line
+// without a scroll.
+function setScale(scale, save) {
+  const widest = widestPagePoints(),
+    bounds = widthBounds(fitWidth(), widest * POINT_PX);
+  setPageScale(Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest);
+  SCALE_UNBOUNDED = false;
+  sizePages();
+  pageMarks().placeBadges();
+  pageVerdicts().sizeLines();
+  placeChips();
+  if (save !== false && LAYOUT === LAYOUT_MODE.WIDE) {
+    // Before the first meta there is no document to keep the scale for: nothing is saved, and the zoom figure waits for
+    // the pages' first draw (buildDoc), which writes it.
+    if (!META) return;
+    saveScale();
+  }
+  invalidateVectorDraws();
+  drawZoom();
+  if (META) updateSectionStripSoon();
+}
+// Gives every page box its width at the scale PAGE_SCALE, bounded or not (setScale bounds the scale first).
+function sizePages() {
+  const widest = widestPagePoints();
+  findAll(document, '.pg', HTMLElement).forEach((pageBox) => {
+    pageBox.style.width = pageWidth(Number(pageBox.dataset.ptw) || widest, PAGE_SCALE) + 'px';
+  });
+  pageWidthVars();
+}
+// The page widths as the side column of the page verdict panel lays the blocks out (verdict-panel.css): each block's
+// page width (--pg-w) and the widest page's (--pg-max, on #doc), so that pages of different widths stand on one axis.
+function pageWidthVars() {
+  const widest = widestPagePoints();
+  $('#doc').style.setProperty('--pg-max', pageWidth(widest, PAGE_SCALE) + 'px');
+  findAll(document, '#doc .pgw>.pg', HTMLElement).forEach((pageBox) => {
+    const holder = pageBox.parentElement;
+    if (holder) holder.style.setProperty('--pg-w', pageBox.style.width);
+  });
+}
+// Whether the pages stand at a scale PAGE_SCALE that no PDF-area width has bounded since their sizes changed
+// (reapplyScale). Only the changes view brings it about: it hides the PDF area, and a scroller that is not drawn
+// measures 0 wide, so bounding the scale by that width would cut an 1800px page to the least it allows (816px, the
+// print size of a letter page).
+let SCALE_UNBOUNDED = false;
+// Applies PAGE_SCALE again after the pages' paper sizes changed (a new build with the same page count). A drawn PDF
+// area bounds the scale (setScale). A hidden one has no width to bound it by: the boxes take their new widths at
+// PAGE_SCALE as it is, and the bounds follow when the area shows again (boundScale).
+function reapplyScale() {
+  if ($('#left').getClientRects().length) {
+    setScale(PAGE_SCALE, false);
+    return;
+  }
+  sizePages();
+  SCALE_UNBOUNDED = true;
+}
+// The PDF area shows again: bounds a scale reapplyScale left alone by the width it has now, keeping the reading spot.
+function boundScale() {
+  if (!SCALE_UNBOUNDED || !$('#left').getClientRects().length) return;
+  const anchor = topAnchor();
+  setScale(PAGE_SCALE, false);
+  restoreAnchor(anchor);
+}
+// The zoom as [더보기] and the tool bar's zoom button show it: a scale against the print size, in percent, rounded; 100
+// before a scale is known. Pure.
+function zoomPercent(scale) {
+  return scale > 0 ? Math.round((scale / POINT_PX) * 100) : 100;
+}
+// Writes the zoom figure: [더보기]'s (a live region: it is read out as it changes) and the desktop tool bar's zoom
+// button, which shows the zoom now and goes to 100% - pressed (aria-pressed) while the figure is 100%. Its name and tip
+// say both.
+function drawZoom() {
+  const figure = zoomPercent(PAGE_SCALE) + '%',
+    moreFigure = $('#m-zoom');
+  if (moreFigure) moreFigure.textContent = figure;
+  $('#view-zoom').textContent = figure;
+  const button = $('#btn-actual');
+  if (!button) return;
+  const buttonFigure = button.querySelector('.z');
+  if (buttonFigure) buttonFigure.textContent = figure;
+  button.setAttribute('aria-pressed', String(figure === '100%'));
+  button.setAttribute('aria-label', translateTemplate('실제 크기(100%)로 · 지금 {pct}', { pct: figure }));
+  button.dataset.tip = translateTemplate('실제 크기(100%)로: PDF 쪽을 인쇄한 지면 크기로 봅니다 · 지금 {pct}', {
+    pct: figure,
+  });
+}
+// The saved scale of the document on screen (wide only), or null: a figure document keeps its zoom against the print
+// size (pinPrefs.figZoom), since print size is what a figure is checked at; any other document the widest page's width
+// in px (pinPrefs.w) - one value for every LaTeX and view-only document. That page width is a manuscript's: a figure
+// document never takes it, and opens at its own default (openScale) until a zoom is chosen on it.
+function savedScale() {
+  const preferences = prefs();
+  if (isFigureKind(knownMeta().kind))
+    return typeof preferences.figZoom === 'number' && preferences.figZoom > 0 ? preferences.figZoom * POINT_PX : null;
+  return typeof preferences.w === 'number' && preferences.w > 0 ? preferences.w / widestPagePoints() : null;
+}
+// Saves the scale on screen as savedScale reads it back.
+function saveScale() {
+  if (isFigureKind(knownMeta().kind)) savePrefs({ figZoom: Math.round((PAGE_SCALE / POINT_PX) * 1e4) / 1e4 });
+  else savePrefs({ w: pageWidth(widestPagePoints(), PAGE_SCALE) });
+}
+// The scale a document opens at with nothing saved, for its most common and its widest page width (points) and the
+// fitted width fit (px): a figure document at print size when its common page fits the PDF area - a wider outlier
+// scrolls sideways - else with the common page fitted; any other document with its widest page fitted - in wide (wide
+// true) at most 900px. Pure.
+function openScale(isFigure, common, widest, fit, wide) {
+  return isFigure ? Math.min(POINT_PX, fit / common) : (wide ? Math.min(fit, 900) : fit) / widest;
+}
+// The scale the screen picks for the document on screen (openScale).
+function defaultScale() {
+  return openScale(
+    isFigureKind(knownMeta().kind),
+    commonPageWidth(),
+    widestPagePoints(),
+    fitWidth(),
+    document.body.classList.contains('doc-header'),
+  );
+}
+// In compact, whether the scale on screen is one the user chose rather than the one the screen picks (defaultScale):
+// only a chosen one survives a re-fit (ZOOMED). Pressing [↔] on a figure that opened at print size is a choice; landing
+// back on it is not.
+function markZoomed() {
+  // Before the first meta there is no screen scale to compare with (defaultScale): ZOOMED stays as it is.
+  if (LAYOUT !== LAYOUT_MODE.WIDE && META) setZoomed(Math.abs(PAGE_SCALE - defaultScale()) > PAGE_SCALE * 1e-3);
+}
+// The PDF area's width inside its padding (px).
+function pdfAreaInnerWidth() {
+  const pdfArea = $('#left'),
+    style = getComputedStyle(pdfArea);
+  return pdfArea.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+}
+// Fit-width: the scroller's inner width in whole px (pdfAreaInnerWidth: its padding is the gap, which on touch keeps
+// the page off the handles' hit areas), on every band. It is measured inside the padding, not as clientWidth less a
+// fixed allowance, which would miss the padding and scroll a fitted page sideways.
+function fitWidth() {
+  return Math.floor(pdfAreaInnerWidth());
+}
+// compact always takes the screen's scale (defaultScale) unless the user chose another (ZOOMED). wide takes it too
+// unless a scale is saved. A scroller that is not drawn - the changes view hides it - has no width to fit: fitted to it
+// the pages would shrink to the smallest width while the changes view is open, and the re-fit on the way back would
+// take the reading spot from those small pages, bringing the manuscript back somewhere else (docs/handbook/viewer.md
+// §변경 보기). A scale it leaves alone still meets a new column width: the badges and page numbers are placed again
+// (markBadgeSides).
+function autoFitWidth() {
+  if (!$('#left').getClientRects().length) return;
+  if (LAYOUT !== LAYOUT_MODE.WIDE ? !ZOOMED : savedScale() === null) setScale(defaultScale(), false);
+  else pageMarks().placeBadges();
+}
+// The page number stands outside a page (.no-out) where a wider page leaves room left of it - a page centred under one
+// at least the number's width and 8px wider on each side - and in the page's corner otherwise: on the widest pages, and
+// on every page of a document whose pages are all one size, wherever the column puts them (a manuscript keeps its
+// numbers in the corners).
+function pageNoSides() {
+  const pageBoxes = findAll(document, '#doc .pg', HTMLElement);
+  if (!pageBoxes.length || !pageBoxes[0].getClientRects().length) return;
+  const widths = pageBoxes.map((pageBox) => pageBox.getBoundingClientRect().width),
+    widest = Math.max(...widths);
+  pageBoxes.forEach((pageBox, index) => {
+    const no = findMaybe(pageBox, '.no', HTMLElement);
+    if (no) pageBox.classList.toggle('no-out', (widest - widths[index]) / 2 >= no.offsetWidth + 8);
+  });
+}
+// The scale to build a document's pages at before autoFitWidth looks again: a saved one in wide, else the screen's,
+// else the one on screen (a scroller that is not drawn has no width to take it from).
+function startScale() {
+  const saved = LAYOUT === LAYOUT_MODE.WIDE ? savedScale() : null;
+  if (saved !== null) return saved;
+  const screenScale = $('#left').getClientRects().length ? defaultScale() : 0;
+  return screenScale > 0 ? screenScale : PAGE_SCALE > 0 ? PAGE_SCALE : POINT_PX;
+}
+// The page a zoom is anchored on and the point in it that stays under the pointer (zoomAnchor): the page box, the screen
+// point and its fractions within the page.
+// Zoom anchor: the page under screen coordinates (clientX, clientY) and its fraction within that page. If the point
+// falls in the gap between pages, the vertically nearest page is used. Without coordinates, the center of the PDF area
+// is used (keyboard/button), as it is for a point given by half.
+function zoomAnchor(clientX, clientY) {
+  const pdfArea = $('#left'),
+    areaRect = pdfArea.getBoundingClientRect();
+  const centre = clientX == null || clientY == null,
+    pointX = centre ? areaRect.left + pdfArea.clientWidth / 2 : clientX,
+    pointY = centre ? areaRect.top + pdfArea.clientHeight / 2 : clientY;
+  let best = null,
+    bestDistance = Infinity;
+  for (const pageBox of findAll(document, '.pg', HTMLElement)) {
+    const rect = pageBox.getBoundingClientRect(),
+      distance = pointY < rect.top ? rect.top - pointY : pointY > rect.bottom ? pointY - rect.bottom : 0;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = { pg: pageBox, r: rect };
+    }
+    if (distance === 0) break;
+  }
+  return best
+    ? {
+        pg: best.pg,
+        cx: pointX,
+        cy: pointY,
+        fx: (pointX - best.r.left) / best.r.width,
+        fy: (pointY - best.r.top) / best.r.height,
+      }
+    : null;
+}
+// Restores the anchor's in-page fractional position back to screen coordinates (clientX, clientY) - so the text under
+// the pointer stays put even after zooming.
+function zoomRestore(anchor, clientX, clientY) {
+  if (!anchor) return;
+  const pdfArea = $('#left'),
+    pageRect = anchor.pg.getBoundingClientRect();
+  pdfArea.scrollLeft += pageRect.left + anchor.fx * pageRect.width - (clientX == null ? anchor.cx : clientX);
+  pdfArea.scrollTop += pageRect.top + anchor.fy * pageRect.height - (clientY == null ? anchor.cy : clientY);
+}
+// Zooms to a scale around a screen point (default: the PDF area's centre). A zoom keeps its own anchor: no arrival
+// pulls it back.
+function zoomTo(scale, clientX, clientY) {
+  arrivalLetGo();
+  const anchor = zoomAnchor(clientX, clientY);
+  setScale(scale);
+  markZoomed();
+  zoomRestore(anchor);
+}
+// Zooms by a number of ZOOM_STEPs (negative: out).
+function zoom(steps) {
+  zoomTo(PAGE_SCALE * Math.pow(ZOOM_STEP, steps));
+}
+// [100%]: the print size, around the middle of the PDF area as the zoom buttons.
+function actualSize() {
+  zoomTo(POINT_PX);
+}
+// Fit width (fitScale): keeps the viewed page/position (anchored at the top) and resets horizontal scroll to the start.
+function fitToWidth() {
+  const anchor = topAnchor(),
+    pdfArea = $('#left');
+  setScale(fitScale(), LAYOUT === LAYOUT_MODE.WIDE);
+  markZoomed();
+  restoreAnchor(anchor);
+  pdfArea.scrollLeft = 0;
+}
+// gesturestart: Safari's trackpad pinch
+for (const eventType of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'gesturestart'])
+  window.addEventListener(eventType, arrivalLetGo, { capture: true, passive: true });
+// A scroll while it watches - the glide's own, an anchoring adjustment, a correction - waits for the next rest; a
+// person's scroll (HAND_ON_PAGES) lets it go at that rest. So does a change of the pages' column's height, with no
+// scroll at all: a line pass that holds anchoring off (holdPageView) or a far line drawn at its new height moves what
+// is below it and says nothing to the scroller - the settling must not hang on anchoring to notice.
+$('#left').addEventListener(
+  'scroll',
+  () => {
+    if (ARRIVAL) arrivalSoon();
+  },
+  { passive: true },
+);
+new ResizeObserver(() => {
+  if (ARRIVAL) arrivalSoon();
+}).observe($('#doc'));
+// The navigation sheet's page field (Enter or [이동]): goes to the clamped page and closes the sheet; nothing typed
+// does nothing.
+function goSheetPage() {
+  const page = clampPage($('#ns-page-in').value, META && META.pages ? META.pages.length : 0);
+  if (page === null) return;
+  $('#nav-sheet').close();
+  if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
+  arrivePage(page);
+}
+$('#ns-page-in').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !imeKey(event)) {
+    event.preventDefault();
+    goSheetPage();
+  }
+});
 
 // ------------------------------------------------ The page list (docs/handbook/viewer.md §조작 한눈에, §쪽 목록)
 // Going to a page without typing. The page count above the page (wide: #section-page) or on the compact toolbar (mid,
@@ -38510,10 +38527,8 @@ function setReasonSeen(session, seen) {
 // by line (pageLineSlot of the document they were typed on): each stays bound to that save, not to the screen.
 const DETACHED_SESSIONS = new Map();
 
-// the verdict pin the last save on a page line made: its line offers the way to its reason wherever it is
-let LAST_LINE_SAVE = 0;
-
-let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter 이유 쓰기'
+// The verdict pin the last save on a page line made when a key made it (0: a click did): its line says 'Enter 이유 쓰기'.
+let LAST_KEY_SAVE = 0;
 
 // The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
 // may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
@@ -38570,7 +38585,6 @@ function disarmReasonEscape(session) {
 
 // Only the last keyboard save offers Enter to open its reason.
 function rememberReasonSave(id, byKey) {
-  LAST_LINE_SAVE = id;
   LAST_KEY_SAVE = byKey ? id : 0;
 }
 
@@ -38813,6 +38827,11 @@ function verdictStateWord(pin) {
   if (state === PIN_STATE.DONE) return translate('처리됨');
   return claimActive(pin) ? translate('처리 중') : translate('처리 대기');
 }
+// Whether that state is '처리 대기': nobody has taken the verdict up yet. A line short of room leaves it out (ROW_STEPS,
+// verdict/view-line-fit.ts).
+function isVerdictWaiting(pin) {
+  return pinState(pin) === PIN_STATE.OPEN && !CONFIRMING.has(pin.id) && !claimActive(pin);
+}
 
 // A figure's short name: its map title ('[후보] PL26 · …') while page `page` still shows it, else its id. For the
 // composer's lead, the floating line and the status line's undo, which say which figure a verdict is for before and
@@ -38905,6 +38924,10 @@ const NEXT_PRESS = new Map();
 // takes back one).
 const TAKEN_BACK_HOLD = new Map();
 
+// A line whose word was just saved (pageLineSlot): a press on that word waits until then too. The save ends a moment
+// after the first press of a double press, and its second, landing after that, would take the fresh verdict back.
+const JUST_SAVED = new Map();
+
 // A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
 // line, until the next press on that line or another document or build. The document and build it was for come with it.
 const LINE_SAVE_ERROR = new Map();
@@ -38919,7 +38942,9 @@ const CANCEL_HOLD = new Map(); // line (pageLineSlot) -> until when its [판정 
 const CANCEL_OUT = new Map();
 
 // The take-backs whose [되돌리기] the line offers too, by line (pageLineSlot): the pin and its status-line message -
-// the offer lasts as long as that message (its window, or its action).
+// the offer lasts as long as that message (its window, or its action) - and until when a press on it waits: it comes
+// where [판정 취소] was pressed, or takes the pressing key's focus, and the second tap of a double press would bring back
+// what the first took. 0 after a digit key's take-back: its second press is the word's (TAKEN_BACK_HOLD).
 const LINE_UNDO_OFFERS = new Map();
 
 // ------------------------------------------------ Page verdict lines far from the view (docs/handbook/viewer.md §판정 핀)
@@ -39019,11 +39044,11 @@ const LINE_TEXT = new WeakMap(); // what fillPageLine last wrote into each line
 // A word group that wraps (the 280px panel in English with a word armed) keeps every button at its own width,
 // left-aligned (.wrapped): stretched to share the row, a lone last word would run across the whole second row. Measured
 // after drawing and when the row's width changes; the class changes how the buttons grow, never where they wrap, so it
-// never measures itself again.
+// never measures itself again. Returns whether the group wraps.
 function fitWrappedWords(group) {
-  if (!group) return;
+  if (!group) return false;
   const tops = new Set([...group.children].map((button) => Math.round(button.getBoundingClientRect().top)));
-  group.classList.toggle('wrapped', tops.size > 1);
+  return group.classList.toggle('wrapped', tops.size > 1);
 }
 
 // A focus on a control of one of these lines that its fitting just took out - the earlier link stepping out at a tight
@@ -39032,7 +39057,8 @@ function fitWrappedWords(group) {
 // before it on its line ([판정 취소], 'Enter 이유 쓰기', the '#N' link), else to the line's first. Hidden with the
 // focus on it, the link would take the focus away to nothing and the next Tab would start from the top (Chromium lets a
 // hidden focus go a moment later: the move is made before that). Every way the fitting hides a control comes through
-// here, and so does a phone's floating line holding [판정 취소] back (leanFloatingLine).
+// here, and so does what a line holds back while it floats: its state's later rows (sinkLaterRows) and, on a phone,
+// [판정 취소] (leanFloatingLine).
 function keepFocusOnLine(lines) {
   const active = focusedElement(),
     line = active ? findClosest(active, '#doc .pv', HTMLElement) : null;
@@ -39047,6 +39073,58 @@ function keepFocusOnLine(lines) {
     before = controls.filter((x) => !!(x.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING));
   const to = before.length ? before[before.length - 1] : controls[0];
   if (to) to.focus({ preventScroll: true });
+}
+
+// The dots of a state in rows - a stacked line's, the panel's - that set nothing off. It wraps wherever its line ends,
+// and the dot between two parts would then stand alone: at the end of a row (.pv-dot-end: not seen, its room kept, so
+// nothing rises into it) or at the start of the next (.pv-dot-lead: gone, so the row starts at the line's edge;
+// components.css). They are marked after every fit, and wherever a part comes or goes without one: a reason typed in the
+// line draws it again at every key (refillLine), and a floating line lets some of its state go (leanFloatingLine). A line
+// in one row has no such dot. Every state is read before any is written; a dot that is gone can let what follows it up a
+// row, so its state is read again, once for each such dot at most.
+function markLooseDots(lines) {
+  lines.forEach(showDots);
+  let states = lines
+    .filter((line) => line.matches('.pv.pv-stack'))
+    .map((line) => line.querySelector(':scope>.pv-t'))
+    .filter((state) => state !== null);
+  while (states.length) {
+    const marks = states.map(looseDots);
+    states = states.filter((_, index) => {
+      marks[index].forEach(([dot, mark]) => {
+        dot.classList.toggle('pv-dot-end', mark === 'pv-dot-end');
+        dot.classList.toggle('pv-dot-lead', mark === 'pv-dot-lead');
+      });
+      return marks[index].some(([, mark]) => mark === 'pv-dot-lead');
+    });
+  }
+}
+
+// Every dot of a line's state seen again, as markLooseDots found it.
+function showDots(line) {
+  line
+    .querySelectorAll(':scope>.pv-t :is(.pv-dot-end,.pv-dot-lead)')
+    .forEach((dot) => dot.classList.remove('pv-dot-end', 'pv-dot-lead'));
+}
+
+// Each dot a state in rows draws now with the mark it wants (markLooseDots; '' between two parts of a row). One
+// already marked gone is not among them, by its mark and not by its box: markLooseDots reads again until no dot goes, and
+// must end also where the stylesheet leaves that dot in sight. A save's words and an armed word's hold their own dot at
+// their start, so those two never end a row with one. Reads only.
+function looseDots(state) {
+  const parts = [...state.children]
+      .flatMap((part) => (part.matches('.pv-rn,.pv-ra') ? [...part.children] : [part]))
+      .filter((part) => part.getClientRects().length > 0),
+    boxes = parts.map((part) => part.getBoundingClientRect());
+  return parts.flatMap((part, index) => {
+    const own = part.matches('.pv-sep'),
+      dot = own ? part : part.querySelector(':scope>.pv-sep');
+    if (!dot || dot.matches('.pv-dot-lead') || !dot.getClientRects().length) return [];
+    const rect = dot.getBoundingClientRect(),
+      middle = (rect.top + rect.bottom) / 2,
+      onRow = (box) => !!box && box.top < middle && box.bottom > middle;
+    return [[dot, !onRow(boxes[index - 1]) ? 'pv-dot-lead' : own && !onRow(boxes[index + 1]) ? 'pv-dot-end' : '']];
+  });
 }
 
 function isReasonField(target) {
@@ -39152,17 +39230,17 @@ var HELD_READING_PAGE = 0;
 // column before that, it would be a neighbour, and the reason being typed on the panel would be moved on from - written
 // and closed.
 var BUILD_READING_PAGE = 0;
-// The page under the reading line - the one the section strip and the page count name, readingDepth under the PDF
-// area's top - while the pages are shown and the document has page lines; 0 otherwise. Read from the layout as it is
-// now.
+// The page under the reading line - the one the section strip and the page count name (readingSpot): the last page at the
+// document's end too - while the pages are shown and the document has page lines; 0 otherwise. Read from the layout as
+// it is now.
 function pageUnderReadingLine() {
   // the lines are moving beside or under the pages (verdict/view-panel.ts)
   if (HELD_READING_PAGE) return HELD_READING_PAGE;
   if (BUILD_READING_PAGE) return BUILD_READING_PAGE; // the pages are being built again (refreshDoc)
   if (!pageVerdictsOn() || document.body.classList.contains('revision-open') || !$('#left').getClientRects().length)
     return 0;
-  const anchor = topAnchor(readingDepth($('#left')));
-  return anchor ? anchor.page : 0;
+  const spot = readingSpot();
+  return spot ? spot.page : 0;
 }
 // The reading page when it has a line (pageTakesVerdict), else 0: its line floats and names its figure
 // (READING_LINE_PAGE).
@@ -39419,26 +39497,40 @@ function placePanel() {
 // the area's bottom right (side-panel.css) - whichever is higher, so a tall panel scrolls above them. Over its bottom,
 // the status line's hint would cover the reason field's last line and its focus ring. top: the panel's top; left: its
 // left edge.
-const OVER_AREA_IDS = ['bar2', 'banner', 'status-wide'];
 function findPanelFoot(top, bottom, left) {
   let foot = bottom;
-  for (const id of OVER_AREA_IDS) {
-    const element = document.getElementById(id);
-    if (!element || !element.getClientRects().length) continue;
-    const rect = element.getBoundingClientRect();
+  for (const card of cardsOverArea()) {
+    const rect = card.getBoundingClientRect();
     if (rect.height && rect.left < left + PANEL_WIDTH && rect.right > left && rect.top > top && rect.top < foot)
       foot = rect.top;
   }
   return foot;
 }
+// Whether the pin panel is closed to its cards: its state chips, a banner and the status line, those it has, float over
+// the PDF area's bottom right (side-panel.css, responsive.css). A phone's or a tablet's sheet keeps them in its bar.
+function isPanelClosedToCards() {
+  return LAYOUT !== LAYOUT_MODE.NARROW && !document.body.classList.contains('side-open');
+}
+// Those cards, as shown now.
+function cardsOverArea() {
+  return isPanelClosedToCards()
+    ? findAll(document, '#right>:is(#bar2,#banner,#status-wide)', HTMLElement).filter(
+        (card) => card.getClientRects().length > 0,
+      )
+    : [];
+}
 // The panel's line is laid out in rows (.pv-stack: the name, the words, the state, the reason) and never measured for
 // one row: there is room for each part's whole width, so nothing gives way. Its save chip and the reason popover stand
-// in its flow under the state (verdict-panel.css): the words above never move.
+// in its flow under the state (verdict-panel.css): the words above never move. Words that stand in one row keep it while
+// one of them waits for its second press (.pv-words-row, components.css).
 function fitPanel(panel) {
   panel.classList.remove(
     'pv-tight',
+    'pv-names-out',
+    'pv-note-bare',
     'pv-early-out',
-    'pv-t-kept',
+    'pv-wait-out',
+    'pv-note-out',
     'pv-chip-short',
     'pv-chip-bare',
     'pv-chip-wait',
@@ -39450,8 +39542,10 @@ function fitPanel(panel) {
   panel.style.removeProperty('--pv-chip-y');
   panel.style.width = '';
   panel.style.marginLeft = '';
-  const group = panel.querySelector(':scope>.vd-btns');
-  if (group) fitWrappedWords(group);
+  const group = panel.querySelector(':scope>.vd-btns'),
+    isWrapped = fitWrappedWords(group);
+  panel.classList.toggle('pv-words-row', !!group && !isWrapped);
+  markLooseDots([panel]);
   keepFocusOnLine([panel]);
 }
 // Brings page `page` to the reading place: its top at the PDF area's top padding when the page reaches past the reading
@@ -39710,6 +39804,374 @@ function watchPanelNavigation() {
   });
 }
 
+// Where what the PDF area shows ends, in px down the window: its lower edge less what covers it - the sheet's bar or the
+// open sheet (--pv-inset, components.css) and a keyboard laid over the page (--pv-kb-over, stickReadingLine).
+function areaViewEnd(area, areaRect) {
+  const cover =
+    (parseFloat(getComputedStyle(document.body).getPropertyValue('--pv-inset')) || 0) +
+    (parseFloat(area.style.getPropertyValue('--pv-kb-over')) || 0);
+  return areaRect.top + area.clientHeight - cover;
+}
+
+// Where a floating line that shows every row of its state ends, in px down the window: --pv-gap over the end of what the
+// area shows. One with rows under that end (sinkLaterRows) stands lower by them.
+function floatingLineEnd(line, area, areaRect) {
+  return areaViewEnd(area, areaRect) - (parseFloat(getComputedStyle(line).getPropertyValue('--pv-gap')) || 0);
+}
+
+// The reason popover's side (placePopover): above its line, as drawn - unless the room above inside what the PDF area
+// shows (under the section strip) is too short for it while the room below holds it: then under the line
+// (.pv-pop-below). Where neither holds it, the larger side, the popover no taller than that (--pv-pop-max; it scrolls).
+// So near the top an in-place line's popover never opens under the strip and the top bar.
+function placePopover() {
+  const pop = findMaybe(document, '#doc .pv>.pv-pop', HTMLElement);
+  $$('#doc .pv.pv-pop-below').forEach((line) => {
+    if (!pop || line !== pop.parentElement) line.classList.remove('pv-pop-below');
+  });
+  const line = pop && pop.parentElement;
+  if (!pop || !line) return;
+  const area = $('#left'),
+    areaRect = area.getBoundingClientRect();
+  if (line.id === 'pv-panel') {
+    line.classList.remove('pv-pop-below');
+    line.style.removeProperty('--pv-pop-max');
+    return;
+  } // in the panel's flow, under its state
+  let top = Math.max(areaRect.top, 0);
+  const strip = document.getElementById('section-strip');
+  if (strip && strip.getClientRects().length) {
+    const stripRect = strip.getBoundingClientRect();
+    if (stripRect.bottom > top && stripRect.top <= top + 1) top = stripRect.bottom;
+  }
+  const bottom = areaViewEnd(area, areaRect);
+  if (line.style.getPropertyValue('--pv-pop-max')) line.style.removeProperty('--pv-pop-max');
+  const lineRect = line.getBoundingClientRect(),
+    height = pop.offsetHeight,
+    above = lineRect.top - 8 - top,
+    below = bottom - (lineRect.bottom + 8);
+  const under = height > above && (height <= below || below > above);
+  line.classList.toggle('pv-pop-below', under);
+  if (height > Math.max(above, below))
+    line.style.setProperty('--pv-pop-max', Math.max(0, Math.floor(under ? below : above)) + 'px');
+}
+
+// Room to read a page's end under its open reason popover. The popover stands above its line, so where the line stands
+// in its place under the page the popover covers the page's end - a figure's caption, written under the plot - and no
+// scroll would uncover it, since the line and the popover with it go on with the page. While a popover is open above a
+// line in the pages, that line's block holds a room as tall as what the popover covers there (.pv-roomy, --pv-room: an
+// empty box after the line whose negative margin gives its height back, so no page and no block moves), and the line's
+// top edge is sticky where it stands (--pv-hold, its top). Scrolling on, the line and the popover stay while the page's end
+// comes up from under them by the room, then go on with the page. The line only ever stands lower than its own place,
+// never higher; scrolled back, it goes down with the page, and wherever it then stands unheld - lower, or floating - is
+// where it holds next (also when the field's focus folds the line and the page moves on a phone). Held lower it floats
+// over the gap and the next page's top, set off as a floating line is (isHeldLow). A sticky top wins over the floating
+// bottom, so the top is never lower than the floating place (a keyboard laid over the page raises that). Opening and
+// closing move nothing and nothing scrolls: closed, the line keeps standing lower than its place, or its words would come
+// under a second press of [저장]. From there it goes back to its page as the pages scroll, whichever way: every pixel they
+// go takes two (ROOM_LET_GO) off how much lower it stands, so nothing jumps and its words do not go on over the next
+// figure. The room goes with the last of it, or once the line is out of view. A room that grows - the reason opened again
+// on that way back, the popover taller as it is typed in - lets no line down either: it is held where it stands then. The
+// panel's popover is in the panel's flow, beside the page: it covers nothing. line -> the room its block holds (px), that
+// block, and, as the last pass left them, how much lower than its place the line stood and its page's bottom edge
+const POPOVER_ROOM = new Map();
+const ROOM_LET_GO = 2;
+
+// The gap between a page and its line in its own place: the page's bottom margin and the line's top margin, collapsed.
+function lineOwnGap(line, pageElement) {
+  const pageMargin = parseFloat(getComputedStyle(pageElement).marginBottom) || 0,
+    lineMargin = parseFloat(getComputedStyle(line).marginTop) || 0;
+  return Math.max(pageMargin, lineMargin, 0) + Math.min(pageMargin, lineMargin, 0);
+}
+
+// How much lower than its own place, in px, a line stands (its top edge at `top`, its page's bottom at `pageBottom`), held
+// there by a reason's room; 0 or less in its place and over its page.
+function heldLowBy(line, pageElement, top, pageBottom) {
+  return POPOVER_ROOM.has(line) ? top - pageBottom - lineOwnGap(line, pageElement) : 0;
+}
+
+// Whether a line stands lower than its own place, held there by a reason's room.
+function isHeldLow(line, pageElement, top, pageBottom) {
+  return heldLowBy(line, pageElement, top, pageBottom) > 0.5;
+}
+
+// How much higher, in px, a line starts for the row of a failed save over its words (placeSaveError); 0 without one.
+function raisedBySaveError(line) {
+  return parseFloat(line.style.getPropertyValue('--pv-err-up')) || 0;
+}
+
+// Starts a line `up` px higher, the row of a failed save over its words (.pv-err-up, --pv-err-up: its place and the top
+// it is held by alike, components.css); 0 puts it back, the row under them.
+function raiseForSaveError(line, up) {
+  line.classList.toggle('pv-err-up', up > 0);
+  if (up) line.style.setProperty('--pv-err-up', up + 'px');
+  else line.style.removeProperty('--pv-err-up');
+}
+
+// The row of a line's failed save is gone, as the line was filled: the line comes down with it, before the layout is
+// read. Still raised, without the row, it would make the document shorter by the row until the next pass, and an area
+// scrolled near its end would scroll back by that.
+function settleSaveError(line) {
+  if (!line.querySelector(':scope>.pv-err:not([hidden])')) raiseForSaveError(line, 0);
+}
+
+// The row that says a save failed (.pv-err) moves none of the words it is about: a second press at the same spot tries
+// again. It stands under them where the line with it ends inside what the PDF area shows. Where it does not - the line
+// floats, or has less than that left under it in its place - it stands over them, and the line starts higher by it
+// (raiseForSaveError). Which of the two is read off where the line would end with the row under its words, the same
+// whichever side it is on, so it never goes to and fro. Only the reading line floats: any other's row is under its words.
+function placeSaveError(line, pageElement, area, areaRect) {
+  const error = line.querySelector(':scope>.pv-err:not([hidden])');
+  let up = 0;
+  if (error && line.classList.contains('reading')) {
+    const rect = line.getBoundingClientRect(),
+      pageBottom = pageElement.getBoundingClientRect().bottom,
+      top = isHeldLow(line, pageElement, rect.top, pageBottom) ? rect.top : pageBottom + lineOwnGap(line, pageElement);
+    if (top + raisedBySaveError(line) + rect.height > floatingLineEnd(line, area, areaRect) + 0.5)
+      up = error.getBoundingClientRect().height + (parseFloat(getComputedStyle(line).rowGap) || 0);
+  }
+  raiseForSaveError(line, up);
+}
+
+// Whether a line (its box `rect`), with the ring its floating look paints around it, reaches over the next page's top.
+function reachesNextPage(line, rect) {
+  const block = line.parentElement,
+    nextBlock = block && block.nextElementSibling,
+    nextPage = nextBlock && nextBlock.querySelector(':scope>.pg');
+  if (!nextPage) return false;
+  return (
+    nextPage.getBoundingClientRect().top <
+    rect.bottom + (parseFloat(getComputedStyle(line).getPropertyValue('--pv-ring')) || 0)
+  );
+}
+
+// Where a line's top edge is held (--pv-hold), in px from the top of what a sticky line keeps within, a failed save's row
+// over its words left out; NaN where it is not held.
+function heldTop(line) {
+  return parseFloat(line.style.getPropertyValue('--pv-hold'));
+}
+
+function dropPopoverRoom(line) {
+  const room = POPOVER_ROOM.get(line);
+  POPOVER_ROOM.delete(line);
+  line.style.removeProperty('--pv-hold');
+  line.classList.remove('pv-over');
+  if (room) {
+    room.blk.classList.remove('pv-roomy');
+    room.blk.style.removeProperty('--pv-room');
+  }
+} // its block, also once the line is gone from it (the side panel took it)
+
+// The reason popover open above a line in the pages; null while none is (the panel's is beside the page).
+function openLinePopover() {
+  const pop = findMaybe(document, '#doc .pv>.pv-pop', HTMLElement);
+  return pop && pop.parentElement && pop.parentElement.id !== 'pv-panel' ? pop : null;
+}
+
+// Brings every line held low by a reason that is closed nearer to its page, by what the pages went since the last pass.
+// Before the lines' places are read (stickReadingLine): the pass that brings one home marks it as a line in its place -
+// marked before, it kept a floating line's band, and on a phone its first row alone, until the next scroll.
+function letRoomsGo(area, areaRect) {
+  if (!POPOVER_ROOM.size) return;
+  const pop = openLinePopover(),
+    open = pop && pop.parentElement;
+  POPOVER_ROOM.forEach((room, line) => {
+    if (line === open) return;
+    const pageElement = line.previousElementSibling;
+    if (!line.isConnected || !(pageElement instanceof HTMLElement) || line.parentElement !== room.blk) {
+      dropPopoverRoom(line);
+      return;
+    }
+    const rect = line.getBoundingClientRect(),
+      pageBottom = pageElement.getBoundingClientRect().bottom,
+      low = Math.min(
+        heldLowBy(line, pageElement, rect.top, pageBottom),
+        room.low - ROOM_LET_GO * Math.abs(pageBottom - room.pageBottom),
+      );
+    if (low <= 0.5 || rect.bottom <= areaRect.top || rect.top >= areaRect.top + area.clientHeight) {
+      dropPopoverRoom(line);
+      return;
+    }
+    if (low < room.low) {
+      room.room = low;
+      room.blk.style.setProperty('--pv-room', low + 'px');
+    }
+    room.low = low;
+    room.pageBottom = pageBottom;
+  });
+}
+
+// The room under the line whose reason is open, and where every line that has one is held. Whether it lifted a held
+// line (its floating place rose above it): the popover's side is chosen again then (stickReadingLine).
+function placePopoverRoom(area, areaRect) {
+  const pop = openLinePopover(),
+    open = pop && pop.parentElement;
+  if (!open && !POPOVER_ROOM.size) return false;
+  const style = getComputedStyle(area),
+    top0 = areaRect.top + area.clientTop + (parseFloat(style.paddingTop) || 0),
+    // what a sticky line keeps within
+    end = areaRect.top + area.clientTop + area.clientHeight - (parseFloat(style.paddingBottom) || 0);
+  if (open) {
+    const previous = open.previousElementSibling,
+      pageElement = previous instanceof HTMLElement ? previous : null,
+      block = open.parentElement;
+    const want =
+      pop && pageElement && block && block.classList.contains('pgw')
+        ? Math.ceil(-pop.offsetTop - lineOwnGap(open, pageElement))
+        : 0; // under its line: 0 or less
+    let had = POPOVER_ROOM.get(open);
+    if (had && had.blk !== block) {
+      dropPopoverRoom(open);
+      had = undefined;
+    }
+    if (!had && want > 0 && block) {
+      had = { room: 0, blk: block, low: 0, pageBottom: 0 };
+      POPOVER_ROOM.set(open, had);
+      block.classList.add('pv-roomy');
+    }
+    if (had && pageElement) {
+      const rect = open.getBoundingClientRect(),
+        stands = rect.top + raisedBySaveError(open) - top0;
+      if (want > had.room) {
+        // more room would let a line down that stands at the end of what it had
+        if (heldTop(open) > stands) open.style.setProperty('--pv-hold', stands + 'px');
+        had.room = want;
+        had.blk.style.setProperty('--pv-room', want + 'px');
+      } // a taller popover: more room, never less while it is open
+      // Its top is sticky where it stands - and lower where it comes to stand without being held (the page moved down:
+      // a scroll back, or the line growing or shrinking as the field takes the focus), so the room is under it wherever
+      // the person turns to read on.
+      had.pageBottom = pageElement.getBoundingClientRect().bottom;
+      had.low = heldLowBy(open, pageElement, rect.top, had.pageBottom);
+      if (had.low <= 0.5 && !(heldTop(open) >= stands)) open.style.setProperty('--pv-hold', stands + 'px');
+    }
+  }
+  let lifted = false;
+  POPOVER_ROOM.forEach((_, line) => {
+    const bottom = getComputedStyle(line).bottom;
+    if (bottom === 'auto') return; // a floating line: its top stays above where it floats
+    const height = line.getBoundingClientRect().height - raisedBySaveError(line),
+      most = end - (parseFloat(bottom) || 0) - height - top0;
+    if (heldTop(line) > most) {
+      line.style.setProperty('--pv-hold', most + 'px');
+      lifted = true;
+    }
+  });
+  return lifted;
+}
+
+// A stacked line that floats shows one row of its state (.pv-lean, components.css): what its later rows hold goes under
+// the PDF area's end (sinkLaterRows), so the first row holds what must be seen now. While a take-back's [되돌리기] or a
+// save's words stand on the line, the rest of what comes before them steps out of it, and on a phone [판정 취소] always
+// does - the line in its place and the card offer it, with its 44px -; what followed closes up. The line keeps its height
+// all the same (--pv-t-h, fitPageLines), so the next page does not jump under the finger as the line crosses its page's
+// end. Hysteresis keeps it from flipping at a page's end: shown, it leans once the line floats; leaning, it is shown again
+// only when the line fits whole in its place under the page - by the height it has now: one kept from before a zoom or a
+// save would leave it leaning in its place, its later rows unseen. A line held lower than its place by a reason's room
+// (isHeldLow) stands by its top, not at the area's end: it leans where its later rows are under that end, and nowhere
+// else - asked as one that floats, it leaned at one pass and was shown at the next. A line in one row leans on a phone
+// only. Returns whether the line leans or stopped leaning by this: its rows have other parts then.
+function leanFloatingLine(
+  line,
+  pageElement,
+  rect,
+  area,
+  areaRect,
+) {
+  const leans = line.classList.contains('pv-lean'),
+    mayLean = document.body.classList.contains('band-phone') || line.classList.contains('pv-stack');
+  let lean = false;
+  if (mayLean && line.classList.contains('reading')) {
+    const pageBottom = pageElement.getBoundingClientRect().bottom,
+      place = pageBottom + lineOwnGap(line, pageElement),
+      end = floatingLineEnd(line, area, areaRect),
+      sunk = parseFloat(line.style.getPropertyValue('--pv-low')) || 0;
+    if (isHeldLow(line, pageElement, rect.top, pageBottom)) lean = rect.bottom > end + 0.5;
+    else lean = leans ? place + rect.height > end + sunk : rect.top < place - 4;
+  }
+  line.classList.toggle('pv-lean', lean);
+  return lean !== leans;
+}
+
+// Lets a stacked line's state rows after the first go under the PDF area's end while the line floats: under the sheet's
+// bar on a phone, under the window's end elsewhere (a phone on its side, a low window). That line is held by its bottom,
+// its words over its state: a second row - an earlier verdict's link on a narrow page, a long reason - would lift the
+// words from under the finger as a press brought it. So the reading line stands lower by those rows' height (--pv-low,
+// components.css), and what is in them is marked (.pv-low), neither seen nor focused there. In its place under the page the
+// line shows every row, and it has the same height either way. The first row is known by its middle, where '판정 #4 채택'
+// stands in it. Read for the line, then written.
+function sinkLaterRows(lines) {
+  for (const line of lines) {
+    const state = line.matches('.reading.pv-stack') ? line.querySelector(':scope>.pv-t') : null,
+      head = state && state.querySelector(':scope>.pv-s');
+    let low = 0,
+      later = [];
+    if (state && head) {
+      const stateRect = state.getBoundingClientRect(),
+        headRect = head.getBoundingClientRect(),
+        firstRowEnd = headRect.top + headRect.bottom - stateRect.top,
+        rowsUnder = stateRect.bottom - firstRowEnd;
+      // to a hundredth of a px: a row of text alone is no whole number of them, and the words would move by the rest
+      if (rowsUnder > 0.5) low = Math.round(rowsUnder * 100) / 100;
+      later = [...state.querySelectorAll(':scope>*,:scope>*>*')].filter((part) => {
+        const rect = part.getBoundingClientRect();
+        return part.getClientRects().length > 0 && (rect.top + rect.bottom) / 2 > firstRowEnd;
+      });
+    }
+    const want = low ? low + 'px' : '';
+    if (!want && !line.style.getPropertyValue('--pv-low')) continue; // the usual line: nothing sunk before or now
+    if (line.style.getPropertyValue('--pv-low') !== want) line.style.setProperty('--pv-low', want);
+    line.querySelectorAll('.pv-low').forEach((part) => {
+      if (!later.includes(part)) part.classList.remove('pv-low');
+    });
+    later.forEach((part) => part.classList.add('pv-low'));
+  }
+}
+
+// How far, in px, the closed pin panel's cards stand over their own place at the PDF area's foot now (liftCards).
+let CARDS_UP = 0;
+const CARDS_GAP = 12;
+
+// With the pin panel closed its cards - the state chips, a banner, the status line - float over the PDF area's bottom
+// right (cardsOverArea). The lines end before them (measureInsetRight), but not before a message on the status line: it
+// comes and goes within seconds, and a line cut short for it took its words from under the hand and gave them back.
+// Where a card would lie over a line, or over what the line has open above it (its reason popover, its pressed word's
+// context), the cards stand CARDS_GAP over that instead (--cards-up on their frame, #right). Again at every scroll:
+// once the line has left their place they are back in it. Where they would leave the area at its top they stay at its
+// foot. The panel beside the pages keeps above them itself (findPanelFoot).
+function liftCards(lines) {
+  const cards = lines.length ? cardsOverArea().map((card) => card.getBoundingClientRect()) : [];
+  let up = 0;
+  if (cards.length) {
+    const area = $('#left').getBoundingClientRect(),
+      boxes = lines
+        .filter((line) => line.id !== 'pv-panel')
+        .flatMap((line) => [line, ...line.querySelectorAll(':scope>:is(.pv-pop,.pv-onhint)')])
+        .map((element) => element.getBoundingClientRect())
+        .filter((box) => box.height > 0 && box.bottom > area.top && box.top < area.bottom);
+    // How far up they clear every box they would meet standing `at` px up, `at` itself where they meet none.
+    const clear = (at) =>
+      boxes
+        .flatMap((box) =>
+          cards.map((card) => ({ box, card, top: card.top + CARDS_UP, bottom: card.bottom + CARDS_UP })),
+        )
+        .filter(
+          ({ box, card, top, bottom }) =>
+            box.left < card.right &&
+            box.right > card.left &&
+            box.top - CARDS_GAP < bottom - at &&
+            box.bottom + CARDS_GAP > top - at,
+        )
+        .reduce((most, { box, bottom }) => Math.max(most, Math.ceil(bottom + CARDS_GAP - box.top)), at);
+    // over one line they may meet the one above it
+    for (let next = clear(up); next > up; next = clear(up)) up = next;
+    if (Math.min(...cards.map((card) => card.top)) + CARDS_UP - up < area.top) up = 0;
+  }
+  if (up === CARDS_UP) return;
+  CARDS_UP = up;
+  if (up) $('#right').style.setProperty('--cards-up', up + 'px');
+  else $('#right').style.removeProperty('--cards-up');
+}
+
 // A rebuild of the pages (buildDoc) takes the open popover away with them, and a focus in it would fall to nothing:
 // what is typed on would be lost and a digit would save a verdict. Before it, holdReasonFocus notes the focus in the
 // session's popover - its field with the selection, or one of its controls; null when the focus is anywhere else, which
@@ -39754,18 +40216,24 @@ function restoreReasonFocus(held) {
 }
 
 // Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음') - before the saved reason,
-// which comes first on the line and opens the popover too - else its reason control (focusLine).
+// which comes first on the line and opens the popover too - else its reason control (focusLine). A phone's line comes
+// whole over the sheet's bar, in its place: floating there it may hold the mark back, neither seen nor focused
+// (sinkLaterRows), so it is settled in that place first.
 function showDraftLine(page) {
   if (IS_BESIDE_PAGES) {
     bringPage(page);
     verdictLineRenderer().stickReadingLine();
   } // beside the pages the panel is the line, once the page is read (verdict/view-panel.ts)
-  const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
+  const line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement);
   if (!line) return;
   if (!IS_BESIDE_PAGES) {
-    const block = line.parentElement || line;
+    const block = findClosest(line, '.pgw', HTMLElement) || line;
     endJumpForScroll();
-    block.scrollIntoView({ block: block.getBoundingClientRect().height <= $('#left').clientHeight ? 'center' : 'end' });
+    block.style.scrollMarginBottom = 'var(--pv-inset, 0px)';
+    const shown = $('#left').clientHeight - (parseFloat(getComputedStyle(block).scrollMarginBottom) || 0);
+    block.scrollIntoView({ block: block.getBoundingClientRect().height <= shown ? 'center' : 'end' });
+    block.style.scrollMarginBottom = '';
+    verdictLineRenderer().stickReadingLine();
   }
   requestAnimationFrame(() => {
     if (isReasonField(document.activeElement)) return; // the mark was already pressed: its field keeps the focus
@@ -39777,9 +40245,8 @@ function showDraftLine(page) {
 
 // Closes the popover. Closed on purpose (back: Esc, Enter after its save, [닫기], [지우기], [접기]) the focus stays on
 // its own page: on the line's reason control ([이유 추가], the saved reason, '초안 있음' - whichever the line shows
-// now), else the pressed word, else the line's first word - never the PDF area, from which the next Tab would go to the
-// first page's line and scroll the document there. Closed by moving on with the focus inside, the focus goes to the PDF
-// area.
+// now), else the pressed word, else the line's first word; the PDF area only where the line, floating, holds its reason
+// control back (focusLine). Closed by moving on with the focus inside, the focus goes to the PDF area.
 function closeReasonPopover(back) {
   const session = REASON_SESSION,
     pop = document.querySelector('#doc .pv-pop'),
@@ -39794,7 +40261,9 @@ function closeReasonPopover(back) {
 }
 
 // Puts the focus on page `page`'s line: its reason control, else its pressed word, else its first word. Returns whether
-// it did.
+// it did: a floating line may hold the reason control back (sinkLaterRows), and then nothing of the line takes the focus.
+// The caller's searchToPage is the place for it: Enter opens the reading page's reason from the PDF area too, and on the
+// pressed word it would take the verdict back.
 function focusLine(page) {
   const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
   if (!line) return false;
@@ -39804,7 +40273,7 @@ function focusLine(page) {
     findMaybe(line, '.vd-b', HTMLElement);
   if (!control) return false;
   control.focus({ preventScroll: true });
-  return true;
+  return document.activeElement === control;
 }
 
 // Puts the focus in the open field, its caret at the end.
@@ -39908,14 +40377,11 @@ ${hasUnsavedReason(session) && !session.writing && session.id ? html`<button typ
 // The reason on page `page`'s line, after its state: the saved reason of its current verdict (a check and its first
 // line, .pv-rn) - a button that opens the popover to change it on the person's own open verdict, with a pencil and the
 // name '저장된 이유 수정' -, then (.pv-ra) a kept draft not written yet ('초안 있음', which opens it: a folded popover,
-// a failed write, a reload's other drafts, a page's draft whose verdict went) on any line, or the way to write one for
-// the person's own open verdict without a reason - on the reading line and on the line of the last save
-// (LAST_LINE_SAVE): after a key save, while the keys act on the line (a mouse screen), 'Enter 이유 쓰기' (Enter opens
-// it, openReasonOnEnter); else [이유 추가] - a click save's. Every other line with such a verdict holds that [이유
-// 추가] hidden (the identifier's way, hidden: never shown, focused or heard), which fitPageLines lays out unseen
-// (#doc.pv-measure, components.css): every line is fitted as the reading line it may become, so becoming it or leaving
-// it never stacks or unstacks a line. Every name holds the words the button shows. Nothing for the reason the open
-// popover holds.
+// a failed write, a reload's other drafts, a page's draft whose verdict went), or the way to write one for the person's
+// own open verdict without a reason: [이유 추가], on every such line - held for the reading line and the last save's, it
+// came and went under the finger as the reading page moved, and [판정 취소] after it changed places -; after a key save,
+// while the keys act on the line (a mouse screen), 'Enter 이유 쓰기' (Enter opens it, openReasonOnEnter). Every name holds
+// the words the button shows. Nothing for the reason the open popover holds.
 function inlineReason(page, cur) {
   const open = isReasonOpenOn(page) && !!REASON_SESSION && (!cur || REASON_SESSION.id === cur.id || !REASON_SESSION.id),
     pageDraft = open ? null : getDraft(DOC, 'p' + page);
@@ -39935,7 +40401,7 @@ aria-label="${translate('초안 있음 — 저장 안 된 이유 초안, 누르�
       ? html`<span class="pv-rn">${sep}<button type="button" class="btn-ghost btn-sm pv-note hit" data-act="pv-reason-open" translate="no" \
 aria-label="${translateTemplate('{note} — 저장된 이유 수정, 판정 #{id}', { id: cur.id, note: first })}" data-tip="${translate('저장된 이유 수정')}">${ok}<span class="pv-note-t">${first}</span>${lucideIcon('pencil')}</button></span>`
       : // open: no box over the popover
-        html`<span class="pv-rn">${sep}<span class="pv-note" translate="no"${open ? '' : html` data-tip="${note}"`}>${ok}${first}</span></span>`;
+        html`<span class="pv-rn">${sep}<span class="pv-note" translate="no"${open ? '' : html` data-tip="${note}"`}>${ok}<span class="pv-note-t">${first}</span></span></span>`;
   // a key save: its line says the key
   const keys = KEYED_PAGE === page && LAST_KEY_SAVE === cur.id && matchMedia('(pointer:fine)').matches;
   const act =
@@ -39945,14 +40411,11 @@ aria-label="${translateTemplate('{note} — 저장된 이유 수정, 판정 #{id
         ? mark
         : !mine || open || note
           ? ''
-          : READING_LINE_PAGE === page || LAST_LINE_SAVE === cur.id
-            ? keys
-              ? html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" aria-keyshortcuts="Enter" \
+          : keys
+            ? html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" aria-keyshortcuts="Enter" \
 data-tip="${translate('이 판정의 이유를 씁니다. 메모로 붙습니다')}"><kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}</button></span>`
-              : html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" \
-data-tip="${translate('이 판정의 이유를 씁니다. 메모로 붙습니다')}">${translate('이유 추가')}</button></span>`
-            : // no data-act: no focus or press finds it
-              html`<span class="pv-ra" hidden>${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" tabindex="-1">${translate('이유 추가')}</button></span>`;
+            : html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" \
+data-tip="${translate('이 판정의 이유를 씁니다. 메모로 붙습니다')}">${translate('이유 추가')}</button></span>`;
   return html`${saved}${act}`;
 }
 
@@ -39979,11 +40442,15 @@ function growReasonField(field) {
   field.style.height = Math.ceil(field.scrollHeight + (field.offsetHeight - field.clientHeight)) + 'px';
 }
 
-// Page `page`'s line drawn again now: what its popover says follows the field's text and focus.
+// Page `page`'s line drawn again now: what its popover says follows the field's text and focus. The line is not fitted
+// again, but the rows of its state may hold other parts ('초안 있음' for [이유 추가]).
 function refillLine(page) {
   const verdicts = pageVerdictsOn(),
     line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement);
-  if (verdicts && line) verdictLineRenderer().fillPageLine(line, page, pageVerdictPins().get(page), verdicts);
+  if (!verdicts || !line) return;
+  verdictLineRenderer().fillPageLine(line, page, pageVerdictPins().get(page), verdicts);
+  markLooseDots([line]);
+  sinkLaterRows([line]);
 }
 
 // A pin's write lost its answer (`attempt`): every part moved off its key keeps it as evidence, stored and in a session
@@ -40980,13 +41447,7 @@ function foldReason() {
   else dropDraft(session.doc, session.id);
   setReasonSession(null);
   verdictLineRenderer().drawPageVerdicts();
-  const control = findMaybe(
-    document,
-    '#doc .pv[data-page="' + session.page + '"] [data-act="pv-reason-open"]',
-    HTMLElement,
-  );
-  if (control) control.focus({ preventScroll: true });
-  else focusLine(session.page);
+  if (!focusLine(session.page)) searchToPage();
   announce(translate('이유 초안을 접었습니다 — 줄의 [초안 있음]이 다시 엽니다'));
 }
 
@@ -45610,6 +46071,13 @@ function verdictButton(
     : line
       ? translateTemplate('{word} 판정 — {target}', { word: choice.label, target })
       : translateTemplate('{word} 판정으로 저장 — {target}', { word: choice.label, target });
+  // A line's waiting word carries the word it is at rest too: where the words stand in rows it keeps that width
+  // (.vd-arm, components.css).
+  const label = !armed
+    ? choice.label
+    : line
+      ? html`<span class="vd-arm">${translateTemplate('{word} 확정', { word: choice.label })}</span>`
+      : translateTemplate('{word} 확정', { word: choice.label });
   const forFigure = where === VERDICT_PLACE.COMPOSER && !!figureVerdictRoot(COMPOSE.current);
   let tip = armed
     ? name
@@ -45634,7 +46102,7 @@ function verdictButton(
   return html`<button type="button" class="vd-b hit${choice.confirm ? ' vd-confirm' : ''}${armed ? ' armed' : ''}" translate="no" data-act="${where === VERDICT_PLACE.COMPOSER ? 'verdict-save' : 'pv-save'}" \
 data-key="${choice.key}" data-page="${page}" aria-label="${name}"${line ? html` aria-pressed="${on ? 'true' : 'false'}"` : ''}${on && pressed !== PRESSED_AS.SAVING ? html` aria-describedby="pv-on-${page}"` : ''}${on && pressed === PRESSED_AS.SAVING ? html` aria-description=""` : ''}\
 ${quiet || (armed && line) ? html` data-tip-press="${tip}"` : html` data-tip="${tip}"`}${keyNumber ? html` data-kn="${keyNumber}"` : ''}${said ? html` aria-keyshortcuts="${keyNumber}"` : ''}${off ? (line ? html` aria-disabled="true"` : html` disabled`) : ''}>\
-${on ? lucideIcon('check') : ''}<span class="lbl">${armed ? translateTemplate('{word} 확정', { word: choice.label }) : choice.label}</span></button>`;
+${on ? lucideIcon('check') : ''}<span class="lbl"${armed && line ? html` data-rest="${choice.label}"` : ''}>${label}</span></button>`;
 }
 
 // A page line's word state (verdictButton's `pressed`): not pressed, or pressed as the person's own open verdict (a
@@ -45837,7 +46305,7 @@ function verdictDropped() {
 // The width of each line and whether it is one row or stacked - per line. A line is its own page's width, never past
 // what the PDF area shows; a page narrower than the widest has a line as narrow, under it. Where the pages are fitted
 // (no sideways scroll) a line also ends before what lies over the area's right side (measureInsetRight: an overlay
-// panel, the closed panel's status box) and still starts where its page does: centred with the room cut on one side,
+// panel, the closed panel's cards) and still starts where its page does: centred with the room cut on one side,
 // the sticky line would be pushed past the page's left edge. A zoomed page's line keeps the room the area shows and
 // stays in view as the page scrolls sideways (sticky). Then each line on its own (fitPageLines). Measured only while
 // the pages are laid out (the changes view hides them); read and written in batches. a cut line narrower than this
@@ -45891,27 +46359,51 @@ function sizePageLines() {
   fitPageLines(lines);
 }
 
+// The pages took another scale (setScale): the lines are sized for it, and at the next frame - a zoom restores its place
+// after this call - the page being read is read again. At the document's top a zoom scrolls nothing, and only a scroll
+// says that another page came under the reading line: the screen would go on marking the page before while a digit key
+// saves on the one being read, and a line that floats at the new scale would do so under the next press.
+function sizeLinesAtScale() {
+  sizePageLines();
+  stickSoon();
+}
+
 // The verdict pins saved by a key on this screen (LAST_KEY_SAVE, each in turn): their lines (.pv-kw) are fitted at
 // either look of the way to the reason (fitPageLines). The last key save's alone says 'Enter 이유 쓰기', and fitting
 // one again on [이유 추가] alone when it stops being the last would move the pages under the next key save.
 const KEY_SAVED_PINS = new Set();
 
+// What a line in one row gives up before it stacks, a step at a time (fitPageLines; components.css draws each): its
+// earlier link for the count alone (.pv-tight); who has the verdict and when it was made (.pv-names-out) - the card says
+// them; its reason's words (.pv-note-bare), and with these gone and the link a count the name of who made it is cut as
+// far as it must; that link (.pv-early-out); '처리 대기' (.pv-wait-out), what a verdict says until someone takes it up -
+// any other state stays; and last the reason (.pv-note-out). Names that stood whole took the reason and the link from a
+// verdict in an agent's hands. On touch '처리 대기' goes first, and the reason's words before the link's: the link whole
+// is a target of its own, its count alone a small one.
+const ROW_STEPS = {
+  mouse: ['pv-tight', 'pv-names-out', 'pv-note-bare', 'pv-early-out', 'pv-wait-out', 'pv-note-out'],
+  touch: ['pv-wait-out', 'pv-names-out', 'pv-note-bare', 'pv-tight', 'pv-early-out', 'pv-note-out'],
+};
+
+// The width each line was last fitted at.
+const FITTED_WIDTHS = new WeakMap();
+
 // One row or stacked, decided per line (.pv-stack), so one line with an earlier verdict or a reason never stacks every
 // line of the document over the plot. Each line is laid out as one row - the figure's title cut first, down to its
-// identifier ('6쪽 · PL17', pageLineName; --pv-fig-min), then the reason and the earlier link (components.css) - and
-// stacks only when its state's own words, [판정 취소] and its buttons still cannot share the row: the state runs past
-// its share, or the buttons went to a row of their own (a narrow page). With a document header, a line that does not fit first
-// lets the reason go further and the earlier link say its count alone (.pv-tight): a desktop keeps one row, since a
-// second row covers the plot. A line narrower than a verdict's state beside its words stacks whatever it shows, so a
-// press never stacks it. A line whose confirm word waits for its second press, or whose save is out, keeps the rows it
-// has (holdsRows): its words must not move between the two presses, or the second press lands elsewhere. The save chip
-// is placed after (placeLineChips). Read and written in batches. The PDF area does not anchor its scroll for the pass
-// (holdPageView): the pass grows every line above the reading page and shrinks it back (#doc.pv-measure). Anchoring
-// that follows part of it would move the pages down when a reason opens, and while pinch-zoomed Chromium carries the
-// anchoring of the shrink - the area is the page's root scroller there - into the zoomed view, which would jump to the
-// page's top at every drawing of the lines. The pass moves nothing below a line it measures either (keepLineBlocks):
-// WebKit anchors the growth on the next page's block and not the shrink, which would move a phone's pages at a key
-// save.
+// identifier ('6쪽 · PL17', pageLineName; --pv-fig-min), then the reason (components.css). A line narrower than a
+// verdict's state beside its words stacks whatever it shows; any other stays one row whatever it shows, and what its
+// state does not hold steps out (ROW_STEPS): the press that brought an earlier verdict's link, a reason or another
+// person's name must not turn the row into rows, for the next press at the same spot then meets another word - and a
+// second row covers the plot. It stacks only where even that leaves the state no room. A line whose confirm word waits
+// for its second press, or whose save is out, keeps the rows it has (holdsRows): its words must not move between the
+// two presses, or the second press lands elsewhere. At another width it is fitted again (FITTED_WIDTHS): a phone turned
+// upright between the two would keep one row on half its width. The save chip is placed after (placeLineChips). Read
+// and written in batches. The PDF area does not anchor its scroll for the pass (holdPageView): the pass grows every
+// line above the reading page and shrinks it back (#doc.pv-measure). Anchoring that follows part of it would move the
+// pages down when a reason opens, and while pinch-zoomed Chromium carries the anchoring of the shrink - the area is the
+// page's root scroller there - into the zoomed view, which would jump to the page's top at every drawing of the lines.
+// The pass moves nothing below a line it measures either (keepLineBlocks): WebKit anchors the growth on the next page's
+// block and not the shrink, which would move a phone's pages at a key save.
 function fitPageLines(lines) {
   const panel = lines.find((line) => line.id === 'pv-panel');
   if (panel) {
@@ -45919,9 +46411,13 @@ function fitPageLines(lines) {
     lines = lines.filter((line) => line !== panel);
     if (!lines.length) return;
   } // the panel: rows down it, never one row (verdict/view-panel.ts)
-  const held = lines.map(holdsRows),
+  // Before anything is read: the first read lays out what was written before this call - the figure's name folded away
+  // as the reason takes the focus (syncTypingFold) -, and Firefox, which anchors on the next page there, would move the
+  // figure being decided by it.
+  const hold = holdPageView(true),
+    widths = lines.map((line) => line.getBoundingClientRect().width),
+    held = lines.map((line, index) => holdsRows(line) && FITTED_WIDTHS.get(line) === widths[index]),
     docElement = $('#doc'),
-    hold = holdPageView(true),
     kept = keepLineBlocks(lines);
   try {
     // a line skipped far from the view is laid out to be measured, and keeps its height after (letFarLinesGo)
@@ -45930,11 +46426,12 @@ function fitPageLines(lines) {
     lines.forEach((line, index) => {
       line.classList.toggle('pv-kw', KEY_SAVED_PINS.has(Number(line.dataset.pin)));
       if (!held[index]) {
-        line.classList.remove('pv-stack', 'pv-tight', 'pv-early-out');
+        line.classList.remove('pv-stack', ...ROW_STEPS.mouse);
         line.style.removeProperty('--pv-t-h');
+        showDots(line);
       }
     });
-    // Every line is measured as the reading line (#doc.pv-measure shows each hidden identifier, components.css):
+    // Every line is measured as the reading line (#doc.pv-measure draws each name at its weight, components.css):
     // otherwise a line that stacks only while it is read would shrink when the reading page leaves, and move the pages.
     docElement.classList.add('pv-measure');
     // The figure's least width is its identifier's (--pv-fig-min): its title's own text would otherwise count in it.
@@ -45946,10 +46443,11 @@ function fitPageLines(lines) {
       const width = ids[index] + 'px';
       if (line.style.getPropertyValue('--pv-fig-min') !== width) line.style.setProperty('--pv-fig-min', width);
     });
-    // How far a line's state runs past its share, in px (its parts, also those inside a display: contents span - the
-    // reason and [이유 추가]; 0 or less where it holds), less keySaveStateCut - a key save's way to the reason is drawn
-    // at the wider of its two looks (--pv-add-w, set below) with the earlier link beside it, which it never shows at
-    // once -, or Infinity where the buttons went to a row of their own. Its row does not hold (tight) past 1px.
+    // How far a line's state runs past its share, in px (its parts, those of the reason's and [이유 추가]'s own spans
+    // among them, which have no box; what a part cuts inside itself is not past anything; 0 or less where it holds),
+    // less keySaveStateCut - a key save's way to the reason is drawn at the wider of its two looks (--pv-add-w, set
+    // below) with the earlier link beside it, which it never shows at once -, or Infinity where the buttons went to a
+    // row of their own. Its row does not hold (tight) past 1px.
     const past = (line) => {
       const state = line.querySelector(':scope>.pv-t'),
         group = line.querySelector(':scope>.vd-btns');
@@ -45957,7 +46455,7 @@ function fitPageLines(lines) {
       const stateRect = state.getBoundingClientRect();
       if (group && group.getClientRects().length > 0 && group.getBoundingClientRect().top >= stateRect.bottom - 1)
         return Infinity;
-      const right = [...state.querySelectorAll(':scope>*,:scope>*>*')].reduce(
+      const right = [...state.querySelectorAll(':scope>*,:scope>:is(.pv-rn,.pv-ra)>*')].reduce(
         (most, child) =>
           child.getClientRects().length > 0 ? Math.max(most, child.getBoundingClientRect().right) : most,
         -Infinity,
@@ -45992,57 +46490,38 @@ function fitPageLines(lines) {
       if (!group || !group.getClientRects().length) return false;
       const press = group.querySelector(':scope>.vd-b[aria-pressed="true"]') ? 0 : STATE_NEED.check,
         id = identifierWidth ? identifierWidth + widthOf(line.querySelector(':scope>.pv-fig-sep')) + 2 * gap : 0;
-      return line.getBoundingClientRect().width < widthOf(group) + press + id + gap + need;
+      return widths[index] < widthOf(group) + press + id + gap + need;
     });
     let over = lines.map((line, index) => !held[index] && (narrow[index] || tight(line)));
-    // A tight line whose row holds all but its earlier link's count lets that step out too (.pv-early-out) rather than
-    // stack: the last thing a desktop row gives way, at its bar - a line the person saved by a key over an earlier
-    // verdict there ('+1' beside [이유 추가] at rest, which 'Enter 이유 쓰기' takes the place of while it is read:
-    // components.css).
-    const out = lines.map(() => false);
-    if (document.body.classList.contains('doc-header') && over.some((isOver) => isOver)) {
-      lines.forEach((line, index) => {
-        if (over[index]) line.classList.add('pv-tight');
-      });
-      over = lines.map((line, index) => {
-        if (!over[index] || narrow[index]) return over[index];
-        const overflow = past(line);
-        if (overflow <= 1) return false;
-        const state = findElement(line, ':scope>.pv-t', Element);
-        out[index] = overflow - earlierLinkRoom(state) + keySaveStateCut(line, state, addDifference) <= 1;
-        return !out[index];
-      });
-      lines.forEach((line, index) => {
-        if (out[index]) line.classList.add('pv-early-out');
-      });
+    for (const step of COARSE_POINTER_QUERY.matches ? ROW_STEPS.touch : ROW_STEPS.mouse) {
+      const short = lines.filter((_, index) => over[index] && !narrow[index]);
+      if (!short.length) break;
+      short.forEach((line) => line.classList.add(step));
+      over = lines.map((line, index) => over[index] && (narrow[index] || tight(line)));
     }
     lines.forEach((line, index) => {
       if (over[index]) line.classList.add('pv-stack');
+      orderLineParts(line);
+      FITTED_WIDTHS.set(line, widths[index]);
     });
-    // A stacked line's state rows are the reading line's too: their height, measured here with what only the reading
-    // line shows ([이유 추가], laid out unseen), is the least the state takes (--pv-t-h, components.css), so a line
-    // whose state wraps to a second row only while it is read (beside an earlier link) does not grow when it is read.
-    // Where that is more than the state takes now (.pv-t-kept), its rows stand at the top and the room is kept under
-    // them: centred in it, a resting line's state would stand off its identifier's row.
-    const keptHeights = lines.map((line, index) => {
+    // A stacked line's state rows are the reading line's too: their height, measured here with the wider look of a key
+    // save's way to the reason (.pv-kw), is the least the state takes (--pv-t-h, components.css), so a line whose state
+    // wraps to a second row only while it is read does not grow when it is read - nor shrink while a confirm word waits
+    // or a save is out, when some of its parts step out (holdsRows: a held line keeps the height it has).
+    const stateHeights = lines.map((line, index) => {
       const state = over[index] ? line.querySelector(':scope>.pv-t') : null;
       return state ? state.getBoundingClientRect().height : 0;
     });
     docElement.classList.remove('pv-measure');
-    const nat = lines.map((line, index) =>
-      keptHeights[index] ? findElement(line, ':scope>.pv-t', Element).getBoundingClientRect().height : 0,
-    );
     lines.forEach((line, index) => {
-      if (held[index]) return;
-      const isKept = keptHeights[index] > nat[index] + 0.5;
-      line.classList.toggle('pv-t-kept', isKept);
-      if (isKept) line.style.setProperty('--pv-t-h', keptHeights[index] + 'px');
+      if (stateHeights[index]) line.style.setProperty('--pv-t-h', stateHeights[index] + 'px');
     });
     // The lines' fitted heights, their kept rows included: what moves now is real, and letLineBlocks keeps the reading
     // page where it stood. Let go before the rows are kept again, a stacked line above the reading page would shrink
     // there and grow back after the correction, and with the area not anchoring for the pass (holdPageView) the reading
     // page would go down by the rows.
     letLineBlocks(kept);
+    markLooseDots(lines);
     placeLineChips(lines);
     // A word group that wraps keeps every button at its own width (fitWrappedWords), read for every line before any is
     // written.
@@ -46054,6 +46533,8 @@ function fitPageLines(lines) {
       );
     groups.forEach((group, index) => {
       if (group) group.classList.toggle('wrapped', wrap[index]);
+      // words that stand in one row keep it while one of them waits for its second press (components.css)
+      lines[index].classList.toggle('pv-words-row', !!group && !wrap[index]);
     });
     keepFocusOnLine(lines);
   } finally {
@@ -46070,24 +46551,55 @@ function fitPageLines(lines) {
   }
 }
 
+// Puts a line's parts in the order they are seen, so Tab and a screen reader follow the eye: a stacked line's words
+// come first, right under the page they decide, a row's last, at its end (components.css draws either order whatever
+// this left). Of the words and the rest, what does not hold the focus moves past the other: a focused element taken out
+// and put back loses the focus on the way, which closes what watches it. The parts keep their elements, and
+// pageLineHtml writes the same order for a line that stands as this one does. A line without words (a viewer's) has
+// one order.
+function orderLineParts(line) {
+  const words = line.querySelector(':scope>.vd-btns'),
+    rest = [...line.querySelectorAll(':scope>:is(.pv-fig,.pv-fig-sep,.pv-t)')];
+  if (!words || !rest.length) return;
+  const isFirst = line.classList.contains('pv-stack');
+  if (isFirst === (line.firstElementChild === words)) return;
+  const wordsStay = words.contains(document.activeElement);
+  if (isFirst) {
+    if (wordsStay) words.after(...rest);
+    else rest[0].before(words);
+  } else if (wordsStay) words.before(...rest);
+  else rest[rest.length - 1].after(words);
+}
+
 // Keeps the block of each line fitPageLines is about to measure at the height it is drawn at, until letLineBlocks: the
 // pass takes a line's rows off and measures it as the reading line (#doc.pv-measure), and the line may grow inside its
 // block, but the block, and the pages after it, stand still. So the area's scroll anchoring - WebKit's too, which
 // carries the growth and not the shrink - has nothing to follow, while a line whose fitted height does change moves the
 // pages after the pass. A block's height set, its last line's bottom margin does not collapse through it: the block
-// carries the space to the next block itself. The last block, with nothing after it, is left alone. Read before any is
-// written; what each had inline is put back.
+// carries the space to the next block itself, the last one that to the end of what the area scrolls over. Left to
+// shrink with its line, the last block would make the document shorter for the pass, and an area scrolled to the end
+// would scroll back by that and stay there: the last figure would come down with its words, from under a press on one.
+// Read before any is written; what each had inline is put back.
 function keepLineBlocks(lines) {
   const set = new Set();
   lines.forEach((line) => {
     const block = line.parentElement;
-    if (block && block.classList.contains('pgw') && block.nextElementSibling) set.add(block);
+    if (block && block.classList.contains('pgw')) set.add(block);
   });
+  const area = $('#left'),
+    // scrollHeight is a whole number of px: 1 more, so the document is never the shorter for it
+    end =
+      area.getBoundingClientRect().top +
+      area.clientTop -
+      area.scrollTop +
+      area.scrollHeight -
+      (parseFloat(getComputedStyle(area).paddingBottom) || 0) +
+      1;
   const blocks = [...set],
     at = blocks.map((block) => {
       const rect = block.getBoundingClientRect(),
         next = block.nextElementSibling;
-      return [rect.height, next ? next.getBoundingClientRect().top - rect.bottom : 0];
+      return [rect.height, (next ? next.getBoundingClientRect().top : end) - rect.bottom];
     });
   const kept = [];
   blocks.forEach((block, index) => {
@@ -46226,13 +46738,22 @@ ${byKey ? html`<kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}` : 
   return width;
 }
 
+// The page's FontFaceSet, held here for as long as the page. Safari's engine collects the object when no script holds it,
+// often while the page still starts, and the listeners on it go with it: no font that came after that was heard of
+// (watchVerdictFonts).
+const PAGE_FONTS = document.fonts;
+
 // A web font that arrives after the lines were measured - the bundled Pretendard after the fallback face - changes
 // every width: the state's width is measured again and every line fits itself again (sizePageLines), once each font
 // load is done and when the fonts are ready after boot. Kept from the fallback face, a width near the stacking
-// threshold would let the first save still move the words.
+// threshold would let the first save still move the words. The floating line is placed again with them: what of its
+// state goes under the area's end (sinkLaterRows) was read in the fallback face, and its words would stand a row too
+// high or too low until the next scroll.
 function refitForFonts() {
   STATE_NEED = { key: '', w: 0, check: 0, add: [0, 0] };
-  if ($$('#doc .pv').length) sizePageLines();
+  if (!$$('#doc .pv').length) return;
+  sizePageLines();
+  stickSoon();
 }
 
 // How much less than drawn a key save's line's state takes at most in a row, while it is fitted (fitPageLines): with
@@ -46280,7 +46801,9 @@ function holdsRows(line) {
 // word or a focus ring (8px clear of each), nor over the reason popover. The first room that holds it: in a row,
 // between everything before the words and the words; in a stacked line, after the end of the state's last row; then
 // over the figure's title after its identifier (its own row on a stacked line) - words that only describe; its words
-// shown where any room holds them. Its words fold first (.pv-chip-short: its icon and [되돌리기]), then its icon
+// shown where any room holds them. No room that reaches past the end of what the PDF area shows (areaViewEnd) holds it:
+// a word is pressed at a phone's bar or a window's end while the rows under it are out of sight, and there nothing would
+// say the save. Its words fold first (.pv-chip-short: its icon and [되돌리기]), then its icon
 // (.pv-chip-bare); where not even [되돌리기] fits anywhere, the undo goes to the status line (chipAway). In the line's
 // flow the chip would add a row on a phone and move the words under a waiting finger, and laid over them it would take
 // presses meant for [이유 추가] and [판정 취소]. --pv-chip-r and --pv-chip-y place it from the line's right edge and
@@ -46297,6 +46820,9 @@ function placeLineChips(lines) {
       line.classList.toggle('pv-chip-bare', false);
     } else line.classList.remove('pv-chip-wait');
   });
+  if (!chips.some((chip) => chip)) return;
+  const area = $('#left'),
+    viewEnd = areaViewEnd(area, area.getBoundingClientRect());
   const got = lines.map((line, index) => {
     const chip = chips[index];
     if (!chip) return null;
@@ -46370,8 +46896,9 @@ function placeLineChips(lines) {
         room((idRect.top + idRect.bottom) / 2, idRect.right + 8, stack ? lineRect.right : rectOf(title).right),
       );
     }
+    const inSight = rooms.filter((candidate) => candidate.y + chipRect.height / 2 <= viewEnd + 1);
     for (let k = 0; k < 3; k++)
-      for (const candidate of rooms)
+      for (const candidate of inSight)
         if (sizes[k] <= candidate.z - candidate.a)
           return {
             r: Math.round(lineRect.right - candidate.z),
@@ -46394,10 +46921,7 @@ function placeLineChips(lines) {
     if (placed.away) {
       const firstMiss = Number(chip.dataset.noRoom) || Date.now();
       chip.dataset.noRoom = String(firstMiss);
-      if (
-        (holdsRows(line) || (document.fonts && document.fonts.status === 'loading')) &&
-        Date.now() - firstMiss < CHIP_WAIT_MS
-      ) {
+      if ((holdsRows(line) || PAGE_FONTS.status === 'loading') && Date.now() - firstMiss < CHIP_WAIT_MS) {
         line.classList.add('pv-chip-wait');
         clearTimeout(CHIP_WAIT_TIMERS.get(chip));
         CHIP_WAIT_TIMERS.set(
@@ -46421,40 +46945,63 @@ function placeLineChips(lines) {
   });
 }
 
+// Places the save chip on a page's line again once a scroll has taken its room past the end of what the PDF area shows: on
+// a row that still shows, or its undo on the status line (placeLineChips). One chip stands on the pages at a time.
+function keepChipInSight() {
+  const chip = findMaybe(document, '#doc .pgw>.pv>.nt-chip', HTMLElement),
+    line = chip && chip.parentElement;
+  if (!chip || !line) return;
+  const area = $('#left');
+  if (chip.getBoundingClientRect().bottom > areaViewEnd(area, area.getBoundingClientRect()) + 1) placeLineChips([line]);
+}
+
 // What lies over the PDF area's right side, in px in from the area's content edge: a panel laid over it - the unfolded
 // foldable's overlay panel, beside which the pages run on underneath - and its handle's touch area, as for a save chip
 // (chipInRoom). 0 where the panel stands beside the area or at its bottom (a sheet). A line is never wider than the
 // room left of them, and keeps out of them as it floats (sticky right, --pv-inset-r): its words would lie under the
-// panel.
+// panel. The closed panel's cards (cardsOverArea) are such a thing too, whose words last: a state such as 'PNG 보기', the
+// state chips, a banner. A message on the status line (STATUS_TOP) is not: it is gone in seconds, and would take the
+// lines' words with it twice. While it shows the room is what the cards left before it came (CARDS_ROOM, in a window as
+// wide as this) - the message has the place of the state that was there -, and it goes over the lines (liftCards).
 let INSET_RIGHT = 0;
+let CARDS_ROOM = { width: 0, inset: 0 };
 
 function measureInsetRight() {
   const area = $('#left'),
-    panel = $('#right'),
     grip = $('#grip');
   if (!area.getClientRects().length) return 0;
+  const isClosed = isPanelClosedToCards(),
+    message = STATUS_TOP ? cardsOverArea().find((card) => card.id === 'status-wide') : undefined;
+  if (message && CARDS_ROOM.width === window.innerWidth) return CARDS_ROOM.inset;
   const areaRect = area.getBoundingClientRect(),
-    edge = areaRect.left + area.clientWidth - parseFloat(getComputedStyle(area).paddingRight);
+    edge = areaRect.left + area.clientWidth - parseFloat(getComputedStyle(area).paddingRight),
+    over = message ? cardsOverArea().filter((card) => card !== message) : [$('#right')];
   let right = edge;
-  if (panel && panel.getClientRects().length) {
-    const panelRect = panel.getBoundingClientRect();
-    if (panelRect.left > areaRect.left + 40 && panelRect.top < areaRect.bottom - 40)
-      right = Math.min(right, panelRect.left - 4);
-  }
+  over.forEach((element) => {
+    if (!element || !element.getClientRects().length) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.left > areaRect.left + 40 && rect.top < areaRect.bottom - 40) right = Math.min(right, rect.left - 4);
+  });
   if (grip && grip.getClientRects().length) {
     const gripRect = grip.getBoundingClientRect(),
       reach = Math.max(gripRect.width, parseFloat(getComputedStyle(grip, '::after').width) || 0);
     if (gripRect.left > areaRect.left + 40) right = Math.min(right, gripRect.right - reach - 4);
   }
-  return Math.max(0, Math.round(edge - right));
+  const inset = Math.max(0, Math.round(edge - right));
+  if (!message) CARDS_ROOM = { width: isClosed ? window.innerWidth : 0, inset };
+  return inset;
 }
 
+// Fits the lines again (refitForFonts) each time the web fonts that began to load are in: those on their way as the page
+// starts, and later ones, a slice of the interface font for letters not drawn before. Safari's engine says that fonts
+// begin to load and never that they are in - it sends no 'loadingdone' and no 'loadingerror' -, so what is waited for is
+// FontFaceSet.ready: a new promise each time loading begins, it resolves in every browser, also for a font not had.
 function watchVerdictFonts() {
-  if (document.fonts) {
-    document.fonts.addEventListener('loadingdone', refitForFonts);
-    document.fonts.addEventListener('loadingerror', refitForFonts);
-    document.fonts.ready.then(refitForFonts);
-  }
+  const fitOnceIn = () => {
+    PAGE_FONTS.ready.then(refitForFonts);
+  };
+  PAGE_FONTS.addEventListener('loading', fitOnceIn);
+  fitOnceIn();
 }
 
 // Digits typed into a focused field are text. Update the reading line's key marks after focus moves.
@@ -46550,218 +47097,6 @@ function watchVerdictFold() {
   );
 }
 
-// The reason popover's side (placePopover): above its line, as drawn - unless the room above inside what the PDF area
-// shows (under the section strip) is too short for it while the room below holds it: then under the line
-// (.pv-pop-below). Where neither holds it, the larger side, the popover no taller than that (--pv-pop-max; it scrolls).
-// So near the top an in-place line's popover never opens under the strip and the top bar.
-function placePopover() {
-  const pop = findMaybe(document, '#doc .pv>.pv-pop', HTMLElement);
-  $$('#doc .pv.pv-pop-below').forEach((line) => {
-    if (!pop || line !== pop.parentElement) line.classList.remove('pv-pop-below');
-  });
-  const line = pop && pop.parentElement;
-  if (!pop || !line) return;
-  const area = $('#left'),
-    areaRect = area.getBoundingClientRect();
-  if (line.id === 'pv-panel') {
-    line.classList.remove('pv-pop-below');
-    line.style.removeProperty('--pv-pop-max');
-    return;
-  } // in the panel's flow, under its state
-  let top = Math.max(areaRect.top, 0);
-  const strip = document.getElementById('section-strip');
-  if (strip && strip.getClientRects().length) {
-    const stripRect = strip.getBoundingClientRect();
-    if (stripRect.bottom > top && stripRect.top <= top + 1) top = stripRect.bottom;
-  }
-  const cover =
-    (parseFloat(getComputedStyle(document.body).getPropertyValue('--pv-inset')) || 0) +
-    (parseFloat(area.style.getPropertyValue('--pv-kb-over')) || 0);
-  const bottom = areaRect.top + area.clientHeight - cover;
-  if (line.style.getPropertyValue('--pv-pop-max')) line.style.removeProperty('--pv-pop-max');
-  const lineRect = line.getBoundingClientRect(),
-    height = pop.offsetHeight,
-    above = lineRect.top - 8 - top,
-    below = bottom - (lineRect.bottom + 8);
-  const under = height > above && (height <= below || below > above);
-  line.classList.toggle('pv-pop-below', under);
-  if (height > Math.max(above, below))
-    line.style.setProperty('--pv-pop-max', Math.max(0, Math.floor(under ? below : above)) + 'px');
-}
-
-// Room to read a page's end under its open reason popover. The popover stands above its line, so where the line stands
-// in its place under the page the popover covers the page's end - a figure's caption, written under the plot - and no
-// scroll would uncover it, since the line and the popover with it go on with the page. While a popover is open above a
-// line in the pages, that line's block holds a room as tall as what the popover covers there (.pv-roomy, --pv-room: an
-// empty box after the line whose negative margin gives its height back, so no page and no block moves), and the line's
-// top edge is sticky where it stands (its own top). Scrolling on, the line and the popover stay while the page's end
-// comes up from under them by the room, then go on with the page. The line only ever stands lower than its own place,
-// never higher; scrolled back, it goes down with the page, and wherever it then stands unheld - lower, or floating - is
-// where it holds next (also when the field's focus folds the line and the page moves on a phone). Held lower it floats
-// over the gap and the next page's top, set off as a floating line is (isHeldLow). A sticky top wins over the floating
-// bottom, so the top is never lower than the floating place (a keyboard laid over the page raises that). Opening and
-// closing move nothing and nothing scrolls: closed, the room stays while the line stands lower than its place in view -
-// dropping it would lift the line under the eye - and goes once the line is back in its place or out of view. The
-// panel's popover is in the panel's flow, beside the page: it covers nothing. line -> the room its block holds (px) and
-// that block
-const POPOVER_ROOM = new Map();
-
-// The gap between a page and its line in its own place: the page's bottom margin and the line's top margin, collapsed.
-function lineOwnGap(line, pageElement) {
-  const pageMargin = parseFloat(getComputedStyle(pageElement).marginBottom) || 0,
-    lineMargin = parseFloat(getComputedStyle(line).marginTop) || 0;
-  return Math.max(pageMargin, lineMargin, 0) + Math.min(pageMargin, lineMargin, 0);
-}
-
-// Whether a line (its top edge at `top`, its page's bottom at `pageBottom`) stands lower than its own place, held there
-// by a reason's room.
-function isHeldLow(line, pageElement, top, pageBottom) {
-  return POPOVER_ROOM.has(line) && top > pageBottom + lineOwnGap(line, pageElement) + 0.5;
-}
-
-// Whether a line (its box `rect`), with the ring its floating look paints around it, reaches over the next page's top.
-function reachesNextPage(line, rect) {
-  const block = line.parentElement,
-    nextBlock = block && block.nextElementSibling,
-    nextPage = nextBlock && nextBlock.querySelector(':scope>.pg');
-  if (!nextPage) return false;
-  return (
-    nextPage.getBoundingClientRect().top <
-    rect.bottom + (parseFloat(getComputedStyle(line).getPropertyValue('--pv-ring')) || 0)
-  );
-}
-
-function dropPopoverRoom(line) {
-  const room = POPOVER_ROOM.get(line);
-  POPOVER_ROOM.delete(line);
-  line.style.removeProperty('top');
-  line.classList.remove('pv-over');
-  if (room) {
-    room.blk.classList.remove('pv-roomy');
-    room.blk.style.removeProperty('--pv-room');
-  }
-} // its block, also once the line is gone from it (the side panel took it)
-
-// Whether it lifted a held line (its floating place rose above it): the popover's side is chosen again then
-// (stickReadingLine).
-function placePopoverRoom(area, areaRect) {
-  const pop = findMaybe(document, '#doc .pv>.pv-pop', HTMLElement);
-  const open = pop && pop.parentElement && pop.parentElement.id !== 'pv-panel' ? pop.parentElement : null;
-  if (!open && !POPOVER_ROOM.size) return false;
-  const style = getComputedStyle(area),
-    top0 = areaRect.top + area.clientTop + (parseFloat(style.paddingTop) || 0),
-    // what a sticky line keeps within
-    end = areaRect.top + area.clientTop + area.clientHeight - (parseFloat(style.paddingBottom) || 0);
-  POPOVER_ROOM.forEach((room, line) => {
-    if (line === open) return;
-    const pageElement = line.previousElementSibling;
-    if (!line.isConnected || !(pageElement instanceof HTMLElement) || line.parentElement !== room.blk) {
-      dropPopoverRoom(line);
-      return;
-    }
-    const rect = line.getBoundingClientRect();
-    if (
-      !isHeldLow(line, pageElement, rect.top, pageElement.getBoundingClientRect().bottom) ||
-      rect.bottom <= areaRect.top ||
-      rect.top >= areaRect.top + area.clientHeight
-    )
-      dropPopoverRoom(line);
-  });
-  if (open) {
-    const previous = open.previousElementSibling,
-      pageElement = previous instanceof HTMLElement ? previous : null,
-      block = open.parentElement;
-    const want =
-      pop && pageElement && block && block.classList.contains('pgw')
-        ? Math.ceil(-pop.offsetTop - lineOwnGap(open, pageElement))
-        : 0; // under its line: 0 or less
-    let had = POPOVER_ROOM.get(open);
-    if (had && had.blk !== block) {
-      dropPopoverRoom(open);
-      had = undefined;
-    }
-    if (!had && want > 0 && block) {
-      had = { room: 0, blk: block };
-      POPOVER_ROOM.set(open, had);
-      block.classList.add('pv-roomy');
-    }
-    if (had && pageElement) {
-      if (want > had.room) {
-        had.room = want;
-        had.blk.style.setProperty('--pv-room', want + 'px');
-      } // a taller popover: more room, never less while it is open
-      // Its top is sticky where it stands - and lower where it comes to stand without being held (the page moved down:
-      // a scroll back, or the line growing or shrinking as the field takes the focus), so the room is under it wherever
-      // the person turns to read on.
-      const rect = open.getBoundingClientRect(),
-        stickyTop = rect.top - top0;
-      if (
-        !isHeldLow(open, pageElement, rect.top, pageElement.getBoundingClientRect().bottom) &&
-        !(parseFloat(open.style.top) >= stickyTop)
-      )
-        open.style.top = stickyTop + 'px';
-    }
-  }
-  let lifted = false;
-  POPOVER_ROOM.forEach((_, line) => {
-    const bottom = getComputedStyle(line).bottom;
-    if (bottom === 'auto') return; // a floating line: its top stays above where it floats
-    const most = end - (parseFloat(bottom) || 0) - line.getBoundingClientRect().height - top0;
-    if ((parseFloat(line.style.top) || 0) > most) {
-      line.style.top = most + 'px';
-      lifted = true;
-    }
-  });
-  return lifted;
-}
-
-// A phone's floating line holds [판정 취소] back (.pv-lean, components.css): unseen, not pressed, focused or heard -
-// and in its place, so the line keeps its rows whether it floats or stands in its place. Taken out of the row, it would
-// let the short earlier link ('이전 1건') rise into its row while the line floats, and the next page would jump under
-// the finger as the line crosses its page's end. The in-place line and the card still offer it, with its 44px.
-// Hysteresis keeps it from flipping at a page's end: shown, it leans once the line floats; leaning, it is shown again
-// only when the line (its full height, measured when it was last shown) fits in its place under the page. Desktop and
-// every other band: never.
-const FULL_LINE_HEIGHT = new WeakMap();
-
-function leanFloatingLine(
-  line,
-  pageElement,
-  rect,
-  stuck,
-  area,
-  areaRect,
-) {
-  if (
-    !document.body.classList.contains('band-phone') ||
-    !line.classList.contains('reading') ||
-    !line.querySelector('.pv-cancel')
-  ) {
-    line.classList.remove('pv-lean');
-    return;
-  }
-  const full = FULL_LINE_HEIGHT.get(line) || { h: 0, gap: 8 },
-    pageBottom = pageElement.getBoundingClientRect().bottom;
-  FULL_LINE_HEIGHT.set(line, full);
-  if (!stuck) full.gap = Math.max(0, rect.top - pageBottom);
-  if (!line.classList.contains('pv-lean')) {
-    full.h = rect.height;
-    if (stuck) {
-      line.classList.add('pv-lean');
-      keepFocusOnLine([line]);
-    }
-    return;
-  }
-  // Where a floating line's bottom stands: the area's bottom less its end padding and the line's sticky inset.
-  const style = getComputedStyle(area),
-    limit =
-      areaRect.top +
-      area.clientHeight -
-      parseFloat(style.paddingBottom) -
-      (parseFloat(getComputedStyle(line).bottom) || 0);
-  if (pageBottom + full.gap + (full.h || rect.height + 64) <= limit) line.classList.remove('pv-lean');
-}
-
 // One page's line: its state - '판정 없음', or the newest verdict pin about its target with its state, its number and
 // word, and who made it and when if that was someone else - its reason (inlineReason: a check and its first line, a
 // kept draft, [이유 추가]), [판정 취소] on the person's own while it is open (canCancelVerdict), the earlier open
@@ -46771,9 +47106,17 @@ function leanFloatingLine(
 // popover (reasonPopoverHtml) is the line's last child, laid above it.
 /**
  * @param [chip] - the line holds a save chip or its reason popover: it draws no descriptions @param [panel] - the panel
- * beside the pages (verdict/view-panel.ts)
+ * beside the pages (verdict/view-panel.ts) @param [stacked] - the line stands in rows (.pv-stack), its words first: the
+ * parts come in the order orderLineParts left them in, which a morph by place (morphChildren) needs
  */
-function pageLineHtml(page, list, verdicts, chip, panel) {
+function pageLineHtml(
+  page,
+  list,
+  verdicts,
+  chip,
+  panel,
+  stacked,
+) {
   const cur = list && list[0],
     earlier = list ? list.slice(1).filter((pin) => pinState(pin) === PIN_STATE.OPEN) : [];
   // Before the first pin list is applied (PINS_APPLIED_SEQ) the line knows no verdict yet: '판정 읽는 중…', buttons
@@ -46783,16 +47126,17 @@ function pageLineHtml(page, list, verdicts, chip, panel) {
     other = !!cur && !!cur.author && !isMe(cur.author);
   // One order for every state: '판정 #4 채택 · 처리 대기', then who made it and when if someone else did. The number is
   // a link to the card (the viewer's link style), the word is bold. A claimed one names who has it: '처리 중(Agent B)'
-  // - the name after it is the pin's author.
+  // - the name after it is the pin's author. That name and its brackets are one part (.pv-who), which a short row leaves
+  // out (ROW_STEPS); in either language they follow the state's own word.
   const mark = '\u0001',
     by = cur && pinState(cur) === PIN_STATE.OPEN && claimActive(cur) && cur.claimed_by ? who(cur.claimed_by) : '',
     state = cur ? verdictStateWord(cur) : '',
-    parts = by ? translateTemplate('처리 중({name})', { name: mark }).split(mark) : [state];
+    [untilName, afterName] = by ? translateTemplate('처리 중({name})', { name: mark }).split(mark) : [state, ''];
   const text =
     cur && key
       ? html`<span class="pv-s">${translate('판정')} <span class="pin-ref pv-ref hit" role="link" tabindex="0" data-act="pin-ref" data-ref="${cur.id}" \
 aria-label="${translateTemplate('지금 판정 #{id} 카드로 갑니다', { id: cur.id })}" data-tip="${translateTemplate('핀 #{id} 로 갑니다', { id: cur.id })}">#${cur.id}</span> <b class="vd-w" translate="no">${verdictLabel(key)}</b></span>\
-<span class="pv-sep" aria-hidden="true">·</span><span class="pv-st">${parts[0]}${by ? html`<span class="pv-by" translate="no">${by}</span>${parts[1] || ''}` : ''}</span>\
+<span class="pv-sep" aria-hidden="true">·</span><span class="pv-st${isVerdictWaiting(cur) ? ' pv-wait' : ''}">${state}${by ? html`<span class="pv-who">${untilName.slice(state.length)}<span class="pv-by" translate="no">${by}</span>${afterName}</span>` : ''}</span>\
 ${other ? html`<span class="pv-sep" aria-hidden="true">·</span><span class="pv-au" translate="no">${who(cur.author)}</span> ${relSpan(cur.at, 'pv-at', '')}` : ''}\
 ${inlineReason(page, cur)}`
       : html`<span class="pv-s pv-none">${translate(loading ? '판정 읽는 중…' : '판정 없음')}</span>${loading ? '' : inlineReason(page, undefined)}`;
@@ -46835,17 +47179,20 @@ ${lineTipAttribute(!!chip, translate('이 판정을 거둡니다. 핀은 휴지�
     ? html`<span class="pv-sep pv-ea" aria-hidden="true">·</span><button type="button" class="btn-ghost btn-sm pv-early hit" data-act="pv-earlier" data-ref="${earlier[0].id}" data-n="${earlierCount}" aria-label="${earlierName}" \
 ${lineTipAttribute(!!chip, earlierName + ' — ' + translate('이 쪽의 더 새 판정으로 대체되어 실행하지 않는 열린 판정 핀입니다. 누르면 그 카드로 갑니다'))}><span class="pv-early-w">${translateTemplate('이전 {n}건', { n: earlierCount })}</span></button>`
     : '';
-  // The reading page's line - the one that floats - names what it decides: '7쪽 · [후보] PL18 · …' (figureName), cut to
-  // fit. Its two spans are on every line, hidden but on the reading one: the line's children keep their places when the
-  // reading page moves, so the morph (morphNode) never takes a focused button out of the page. A hidden one holds the
-  // identifier, so every line is fitted as the reading line it may become (fitPageLines). The panel beside the pages
-  // (verdict/view-panel.ts) names its page and figure whole: the title on rows of its own under the identifier, kept
-  // even when empty, so the words below stand at one height for every page. A view-only PDF has no titles.
-  const isReadingLine = READING_LINE_PAGE === page || !!panel,
-    lineName = isReadingLine ? pageLineName(page) : { id: pageLineName(page).id, rest: '' };
-  const name = panel
-    ? html`<span class="pv-fig" translate="no"><span class="pv-fig-id">${lineName.id}</span>${isFigureKind(META ? META.kind : undefined) ? html`<span class="pv-fig-t">${lineName.rest}</span>` : ''}</span><span class="pv-sep pv-fig-sep" aria-hidden="true">·</span>`
-    : html`<span class="pv-fig" translate="no"${isReadingLine ? '' : html` hidden`}><span class="pv-fig-id">${lineName.id}</span>${lineName.rest ? html`<span class="pv-fig-t">${' · ' + lineName.rest}</span>` : ''}</span><span class="pv-sep pv-fig-sep" aria-hidden="true"${isReadingLine ? '' : html` hidden`}>·</span>`;
+  // Every line names what it decides by its identifier ('7쪽 · PL18'), so buttons between two figures say whose they are;
+  // the reading page's line - the one that floats - adds the title ('7쪽 · [후보] PL18 · …', figureName), cut to fit. The
+  // panel beside the pages (verdict/view-panel.ts) names its page and figure whole: the title on rows of its own under
+  // the identifier, kept even when empty, so the words below stand at one height for every page. A view-only PDF has no
+  // titles.
+  const { id: figureId, rest: figureTitle } = pageLineName(page);
+  const title = panel
+    ? isFigureKind(META ? META.kind : undefined)
+      ? html`<span class="pv-fig-t">${figureTitle}</span>`
+      : ''
+    : READING_LINE_PAGE === page && figureTitle
+      ? html`<span class="pv-fig-t">${' · ' + figureTitle}</span>`
+      : '';
+  const name = html`<span class="pv-fig" translate="no"><span class="pv-fig-id">${figureId}</span>${title}</span><span class="pv-sep pv-fig-sep" aria-hidden="true">·</span>`;
   const keys = KEYED_PAGE === page,
     target = translateTemplate('{page}쪽', { page }),
     held = TAKEN_BACK_HOLD.get(slot),
@@ -46885,11 +47232,13 @@ data-act="pv-undo" data-id="u${lineUndo.id}" aria-label="${translateTemplate('�
     want,
     next || savingKey !== undefined ? PRESSED_AS.SAVING : cur ? pressedAsOf(cur) : PRESSED_AS.NONE,
   );
-  // In the panel the words come right under the name - one place on the screen for every page, whatever the state under
-  // them says - and the Tab order follows the rows: the words, then the state's links and actions.
-  if (panel)
-    return html`${name}${buttons}<span class="pv-t">${text}${saving}${armSay}${cancel}${undo}${early}</span>${err}${hint}${reasonPopoverHtml(page)}`;
-  return html`${name}<span class="pv-t">${text}${saving}${armSay}${cancel}${undo}${early}</span>${buttons}${err}${hint}${reasonPopoverHtml(page)}`;
+  // The Tab order follows what is seen. In the panel the words come right under the name - one place on the screen for
+  // every page, whatever the state under them says -, on a stacked line right under their page, over the name; a row
+  // ends with them.
+  const stateRow = html`<span class="pv-t">${text}${saving}${armSay}${cancel}${undo}${early}</span>`,
+    after = html`${err}${hint}${reasonPopoverHtml(page)}`;
+  if (panel) return html`${name}${buttons}${stateRow}${after}`;
+  return stacked ? html`${buttons}${name}${stateRow}${after}` : html`${name}${stateRow}${buttons}${after}`;
 }
 
 // A line control's description: data-tip, or - on a line that holds a save chip or its reason popover (pageLineHtml
@@ -47016,7 +47365,14 @@ function fillPageLine(line, page, list, verdicts) {
   // a save's undo chip (drawChips) stays on its line; drawChips moves it if it is another pin's
   const chip = line.querySelector(':scope>.nt-chip');
   // While its save chip stands or its reason popover is open the line draws no descriptions: no box over either.
-  const markup = pageLineHtml(page, list, verdicts, !!chip || isReasonOpenOn(page), line.id === 'pv-panel');
+  const markup = pageLineHtml(
+    page,
+    list,
+    verdicts,
+    !!chip || isReasonOpenOn(page),
+    line.id === 'pv-panel',
+    line.classList.contains('pv-stack'),
+  );
   if (LINE_TEXT.get(line) === markup.text) return;
   LINE_TEXT.set(line, markup.text);
   // The focused reason field keeps the focus and the caret when the line around it changes shape (its verdict's save
@@ -47030,7 +47386,13 @@ function fillPageLine(line, page, list, verdicts) {
   setHtml(next, markup);
   morphChildren(line, next);
   if (chip) line.appendChild(chip);
+  settleSaveError(line);
   line.classList.toggle('pv-pop-open', !!line.querySelector(':scope>.pv-pop'));
+  // Where among the words the pressed one stands, 0 the first and 1 the last: a stacked line's words run across the whole
+  // line, and what is said of the pressed one stands over it (.pv-onhint, verdict-reason.css).
+  const words = [...line.querySelectorAll(':scope>.vd-btns>.vd-b')],
+    pressed = words.findIndex((word) => word.getAttribute('aria-pressed') === 'true');
+  line.style.setProperty('--pv-on-at', String(pressed < 0 || words.length < 2 ? 1 : pressed / (words.length - 1)));
   fillReasonField(line);
   if (field && caret && !field.isConnected) {
     const redrawn = findMaybe(line, '.pv-pop .pv-reason[data-id="' + field.dataset.id + '"]', HTMLTextAreaElement);
@@ -47101,6 +47463,7 @@ function drawPageVerdicts() {
     if (REASON_SESSION) leaveReason();
     $$('#doc .pv,#doc .pv-sum').forEach((element) => element.remove());
     removePanel();
+    liftCards([]);
     if (IS_BESIDE_PAGES) applyBeside(false);
     syncTypingFold();
     return;
@@ -47229,11 +47592,13 @@ if (window.ResizeObserver && window.IntersectionObserver)
 function stickReadingLine() {
   // the room crossed its bar: drawn again beside or under the pages (verdict/view-panel.ts), which ran this
   if (pageVerdictsOn() && redrawOnBesideChange()) return;
-  const lines = findAll(document, '#doc .pv', HTMLElement);
-  if (!lines.length) return;
-  const area = $('#left'),
+  const lines = findAll(document, '#doc .pv', HTMLElement),
+    area = $('#left'),
     areaRect = area.getBoundingClientRect();
-  if (!areaRect.height) return;
+  if (!lines.length || !areaRect.height) {
+    liftCards([]);
+    return;
+  }
   const pad = getComputedStyle(area).paddingBottom;
   // the end padding a sticky line keeps clear of (components.css)
   if (area.style.getPropertyValue('--pv-pad-b') !== pad) area.style.setProperty('--pv-pad-b', pad);
@@ -47292,10 +47657,13 @@ function stickReadingLine() {
   }
   placePanel();
   markReadingSummary();
+  sinkLaterRows(lines); // before the floating line's place is read
+  letRoomsGo(area, areaRect); // and before what holds one lower than its page
   lines.forEach((line) => {
     if (line.id === 'pv-panel') return; // the panel stands sticky beside the pages: it never floats at their foot
     const pageElement = line.previousElementSibling;
     if (!(pageElement instanceof HTMLElement)) return;
+    placeSaveError(line, pageElement, area, areaRect); // before the line's place is read
     const rect = line.getBoundingClientRect(),
       pageBottom = pageElement.getBoundingClientRect().bottom;
     // In its own place it stands 8px under the page; held lower by a reason's room (placePopoverRoom) it floats over
@@ -47310,11 +47678,19 @@ function stickReadingLine() {
         low;
     line.classList.toggle('stuck', stuck);
     line.classList.toggle('pv-over', low && reachesNextPage(line, rect));
-    leanFloatingLine(line, pageElement, rect, stuck, area, areaRect);
+    if (leanFloatingLine(line, pageElement, rect, area, areaRect)) {
+      // its state's first row has other parts now
+      markLooseDots([line]);
+      sinkLaterRows([line]);
+      placeLineChips([line]);
+    }
+    if (stuck) keepFocusOnLine([line]); // floating, a line hides its state's later rows (a phone's, [판정 취소] too)
   });
+  keepChipInSight();
   placePopover();
-  if (placePopoverRoom(area, areaRect)) placePopover();
-} // a held line its floating place lifted: the popover's side again
+  if (placePopoverRoom(area, areaRect)) placePopover(); // a held line its floating place lifted: the popover's side again
+  liftCards(lines);
+}
 
 // The page the keys 1-5 act on: the reading page while this screen may make a verdict, no selection is being written
 // and no text field has the focus (its digits are text).
@@ -47715,11 +48091,19 @@ function verdictUndo(id) {
 }
 
 // ---------------- Taking one's verdict back
-// after a cancel on a page, how long that page's next [판정 취소] waits (a double press never takes two)
+// after a cancel on a page, how long that page's next [판정 취소] waits (a double press never takes two), and the
+// [되돌리기] the cancel brought (nor brings back the one it took, LINE_UNDO_OFFERS); after that [되돌리기], how long the
+// [판정 취소] that comes to its place waits (nor takes a verdict it brought back)
 const CANCEL_HOLD_MS = 800;
 
 // the bound a status-line action's request has (platform/notices.ts noticeAct)
 let CANCEL_ANSWER_WAIT = NOTICE_ACT_WAIT;
+
+// Line `slot`'s (pageLineSlot) [판정 취소] waits `ms` from now; the line is drawn again once the wait is over.
+function holdCancel(slot, ms) {
+  CANCEL_HOLD.set(slot, Date.now() + ms);
+  setTimeout(() => drawPageVerdicts(), ms + 20);
+}
 
 // A verdict a [되돌리기] brought back (a take-back's, the save chip's): when it is its line's current verdict again its
 // kept reason draft opens (reviveReason); when a newer verdict came meanwhile - someone else's - it is restored but
@@ -47752,16 +48136,17 @@ function afterVerdictRestore(id) {
   reviveReason(id);
 }
 
-// The line's [되돌리기]: the status line's action runs (noticeAct), as if pressed there.
+// The line's [되돌리기]: the status line's action runs (noticeAct), as if pressed there - not on the second tap of the
+// press that brought it (LINE_UNDO_OFFERS).
 function undoFromLine(control) {
   const line = control.closest('.pv'),
     page = Number(line && line.getAttribute('data-page')) || 0,
     offer = LINE_UNDO_OFFERS.get(pageLineSlot(page));
-  if (!offer) return;
+  if (!offer || offer.until > Date.now()) return;
   LINE_UNDO_OFFERS.delete(pageLineSlot(page));
   if (NOTICES.has(offer.n)) noticeAct(offer.n);
   drawPageVerdicts();
-  focusLine(page);
+  if (!focusLine(page)) searchToPage();
 }
 
 // [판정 취소] on page `page`'s line - or its pressed word pressed again (pressPageVerdict): verdict pin id goes to the
@@ -47773,8 +48158,10 @@ function undoFromLine(control) {
 // written, and stays kept for that [되돌리기]. A failure is said on the status line and the line shows the verdict
 // again, its popover too - or, when something took its place meanwhile, what was typed as a draft its line marks, said
 // with [보기] (bringBackReason). The page's next [판정 취소] waits CANCEL_HOLD_MS: the same place may now cancel the
-// earlier verdict, which a double press must not reach. A keyboard press leaves the focus on the PDF area, as Esc in
-// the reason field does.
+// earlier verdict, which a double press must not reach. So does the one that comes where the line's [되돌리기] was
+// pressed - the earlier verdict's while the request is out, then this one's again -, until CANCEL_HOLD_MS after the
+// answer (CANCEL_ANSWER_WAIT without one). A keyboard press leaves the focus on the PDF area, as Esc in the reason
+// field does.
 function cancelLineVerdict(button) {
   const id = Number(button.dataset.ref),
     page = Number((button.closest('.pv') || button).getAttribute('data-page')) || 0;
@@ -47794,8 +48181,8 @@ async function cancelVerdictPin(id, page, had, byKey) {
   const claimed = claimActive(pin),
     target = pageTargetShort(page);
   const inField = isReasonField(document.activeElement) && !!REASON_SESSION && REASON_SESSION.id === id;
-  CANCEL_HOLD.set(pageLineSlot(page), Date.now() + CANCEL_HOLD_MS);
-  setTimeout(() => drawPageVerdicts(), CANCEL_HOLD_MS + 20);
+  const slot = pageLineSlot(page);
+  holdCancel(slot, CANCEL_HOLD_MS);
   // Its reason popover leaves with the line's verdict, but the session is kept until the server answers: a failed
   // cancel brings the verdict back and its unsent reason with it, or keeps that as a draft its line marks when
   // something took its place (bringBackReason); a done one drops it - its draft stays kept (putDraft) for the
@@ -47824,8 +48211,10 @@ async function cancelVerdictPin(id, page, had, byKey) {
         tip: TIP_TEXT.undo,
         wait: true,
         fn: async () => {
+          holdCancel(slot, CANCEL_ANSWER_WAIT);
           WITHDRAWN_PINS.delete(id);
           const ok = await restorePin(id);
+          holdCancel(slot, CANCEL_HOLD_MS);
           if (ok) afterVerdictRestore(id);
           return ok;
         },
@@ -47837,7 +48226,7 @@ async function cancelVerdictPin(id, page, had, byKey) {
     const focused = document.activeElement,
       onAdd = !!focused && !!focused.closest('#doc .pv[data-page="' + page + '"] .pv-ra>.pv-add');
     if (notice) {
-      LINE_UNDO_OFFERS.set(pageLineSlot(page), { id, n: notice.n });
+      LINE_UNDO_OFFERS.set(slot, { id, n: notice.n, until: byKey ? 0 : Date.now() + CANCEL_HOLD_MS });
       drawPageVerdicts();
       setTimeout(() => drawPageVerdicts(), NOTICE_MS + NOTICE_HOLD_MAX + 50);
       const active = document.activeElement,
@@ -47848,17 +48237,16 @@ async function cancelVerdictPin(id, page, had, byKey) {
   };
   hideTip();
   const again = () => {
-    CANCEL_HOLD.delete(pageLineSlot(page));
+    CANCEL_HOLD.delete(slot);
     drawPageVerdicts();
     cancelVerdictPin(id, page, false);
   }; // [다시 시도] is a new press: no hold
-  const out = pageLineSlot(page);
-  CANCEL_OUT.set(out, id);
+  CANCEL_OUT.set(slot, id);
   let ok = false,
     slow = false;
   const wait = setTimeout(() => {
     slow = true;
-    if (CANCEL_OUT.get(out) === id) CANCEL_OUT.delete(out);
+    if (CANCEL_OUT.get(slot) === id) CANCEL_OUT.delete(slot);
     lineNote('판정 취소의 답이 늦습니다 — 이 줄의 키를 다시 받습니다', NOTICE_KIND.WARN, null, {
       source: 'pv-drop-wait',
       life: NOTICE_LIFE.TIMER,
@@ -47868,7 +48256,7 @@ async function cancelVerdictPin(id, page, had, byKey) {
     ok = await dropPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
   } finally {
     clearTimeout(wait);
-    if (CANCEL_OUT.get(out) === id) CANCEL_OUT.delete(out);
+    if (CANCEL_OUT.get(slot) === id) CANCEL_OUT.delete(slot);
   }
   if (!ok) {
     WITHDRAWN_PINS.delete(id);
@@ -47930,8 +48318,9 @@ function verdictPress(button, how) {
 //   and nothing is toggled off meanwhile: the line ends on the last word pressed.
 // - The pressed word (the line's current verdict): the person's own open verdict is taken back as [판정 취소] does
 //   (cancelVerdictPin, with its [되돌리기]); anyone else's, or a handled one, is not - the status line says why.
-//   Pressing a word never makes a second pin of the word that is current. Right after it was taken back the same word
-//   waits CANCEL_HOLD_MS (TAKEN_BACK_HOLD): a double press takes back one verdict and does not save it again.
+//   Pressing a word never makes a second pin of the word that is current. For CANCEL_HOLD_MS after it was taken back
+//   (TAKEN_BACK_HOLD), and after its save ended (JUST_SAVED), the same word waits: a double press makes one change, not
+//   one and its undoing. A save's own [판정 취소] and [되돌리기] do not wait.
 // - Any other word saves (savePageVerdict), a confirm word on its second press.
 /** Bind a queued press to its visit. Only server rows can establish which prior verdict or withdrawal it saw. */
 function pressPageVerdict(choice, page, how) {
@@ -47966,8 +48355,11 @@ function pressPageVerdict(choice, page, how) {
   }
   const cur = (pageVerdictPins().get(page) || [])[0];
   if (cur && verdictOf(cur) === key) {
-    const hold = TAKEN_BACK_HOLD.get(pageLineSlot(page));
-    if (hold && hold.key === key && hold.until > Date.now()) return;
+    const holds = [TAKEN_BACK_HOLD.get(pageLineSlot(page)), JUST_SAVED.get(pageLineSlot(page))];
+    if (holds.some((hold) => hold && hold.key === key && hold.until > Date.now())) {
+      disarmVerdict(true, true); // all the press does: a click has let a waiting confirm word go by now, a key has not
+      return;
+    }
     disarmVerdict(false);
     hideTip();
     if (canCancelVerdict(cur)) {
@@ -47990,6 +48382,7 @@ function pressPageVerdict(choice, page, how) {
       null,
       { source: 'pv-press', life: NOTICE_LIFE.TIMER, literal: true },
     );
+    showPressedHint(page); // and at the word: the status line is far from the press on a phone
     return;
   }
   if (choice.confirm && !armed) {
@@ -48188,12 +48581,16 @@ async function savePageVerdict(
   document.addEventListener('focusin', moved);
   const before = currentVerdictOn(context.doc, page),
     previousId = before ? before.id : 0; // the verdict a save replaces: a draft kept for it moves on
+  // What has the focus on this line may step out of it while the save is out: a take-back's [되돌리기] goes with its offer
+  // (below), and a floating stacked line holds its way to the reason back beside the save's words (components.css). The
+  // line would then put the focus on another of its controls, as if the person had moved it, and the save would not hand
+  // it to the reason after: it goes to the word being saved first.
+  const focused = focusedElement();
+  if (here() && focused?.closest('#doc .pv[data-page="' + page + '"]') && !focused.closest('.vd-btns,.pv-pop'))
+    lineWord(page, key)?.focus({ preventScroll: true });
   // A new verdict on the line ends the line's offer of a take-back's [되돌리기] (the status line keeps its own): the
   // line is about the new verdict, and while the offer lasts its [이유 추가] steps out (components.css), so the focus a
   // key save hands it would go nowhere.
-  const focusedBefore = document.activeElement,
-    // it goes with the offer: the focus goes to the word being saved
-    onUndo = !!focusedBefore && !!focusedBefore.closest && !!focusedBefore.closest('#doc .pv-undo');
   LINE_UNDO_OFFERS.delete(slot);
   SAVING_LINES.set(slot, key);
   drawPageVerdicts();
@@ -48207,7 +48604,6 @@ async function savePageVerdict(
     if (attempt && sameScope()) PAGE_SAVE_KEYS.set(page, attempt);
   };
   if (queuedRetry) rememberKey();
-  if (onUndo) refocusLineWord(page, key);
   try {
     if (supersede?.hasServerList && !canSupersede(supersede)) return;
     const answer = (
@@ -48338,6 +48734,7 @@ async function savePageVerdict(
     document.removeEventListener('focusin', moved);
     SAVING_LINES.delete(slot);
     KEY_SAVE_OUT.delete(slot);
+    if (saved) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
     // (the list still being read), else, the save failed, its text kept as the page's draft.
     const waitingPopover =
@@ -48357,10 +48754,10 @@ async function savePageVerdict(
         '#doc .pv[data-page="' + page + '"] [data-act="pv-reason-open"]',
         HTMLElement,
       );
-      if (reasonOpen && saved) reasonOpen.focus({ preventScroll: true });
-      else refocusLineWord(page, key);
+      if (!reasonOpen || !saved) refocusLineWord(page, key);
+      else if (!focusLine(page)) searchToPage(); // the line holds it back: Enter opens the reason from the pages too
       // never left on nothing: the line's own control
-      if (saved && document.activeElement === document.body) focusLine(page);
+      if (saved && document.activeElement === document.body && !focusLine(page)) searchToPage();
       // The focus the save moved there raises no description box: the press's own description of the pressed word
       // stands over the words for a few seconds (showPressedHint), and on a one-row line the two boxes would overlap. A
       // focus the person moves raises it.
@@ -48400,22 +48797,27 @@ async function savePageVerdict(
   }
 } // a failed take-back's draft that waited for this save (a next save started just now waits on)
 
+// Word key's button on page `page`'s line while it takes a press, else null.
+function lineWord(page, key) {
+  const button = findMaybe(
+    document,
+    '#doc .pv[data-page="' + page + '"] [data-act="pv-save"][data-key="' + CSS.escape(key) + '"]',
+    HTMLButtonElement,
+  );
+  return button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' ? button : null;
+}
+
 // Gives the focus back to word key's button on page `page`'s line after its save: the pressed button was disabled and
 // redrawn while the request ran, which dropped the focus. Not when the person put the focus somewhere else meanwhile
 // (savePageVerdict watches for that) or it is on something now.
 function refocusLineWord(page, key) {
   const active = document.activeElement;
   if (active && active !== document.body && document.contains(active)) return;
-  const button = findMaybe(
-    document,
-    '#doc .pv[data-page="' + page + '"] [data-act="pv-save"][data-key="' + CSS.escape(key) + '"]',
-    HTMLButtonElement,
-  );
-  if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
-    button.focus({ preventScroll: true });
+  lineWord(page, key)?.focus({ preventScroll: true });
 }
 
-// A press made word key page `page`'s verdict: its line shows the pressed word's context for PRESSED_HINT_MS.
+// A press made a word page `page`'s verdict, or found it another's or handled and left it: its line shows the pressed
+// word's context for PRESSED_HINT_MS.
 const PRESSED_HINT_MS = 4000;
 
 function showPressedHint(page) {
@@ -49289,7 +49691,12 @@ function watchVerdictLayout() {
   panel.addEventListener('animationend', (event) => {
     if (event.target === panel) stickSoon();
   });
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(stickSoon).observe(panel);
+  if (typeof ResizeObserver !== 'undefined')
+    new ResizeObserver(() => {
+      // before this frame is painted: a message's card never shows over the words it would cover
+      liftCards(findAll(document, '#doc .pv', HTMLElement));
+      stickSoon();
+    }).observe(panel);
   $('#left').addEventListener(
     'scroll',
     () => {
@@ -52793,7 +53200,7 @@ setFrameHost({
 });
 // The seams the page surface calls the features above it through (pdf/state-seams.ts).
 setPageMarks({ draw: marks, placeBadges: markBadgeSides });
-setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizePageLines, pagePins: pageVerdictPins });
+setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizeLinesAtScale, pagePins: pageVerdictPins });
 setPageSelection({
   pick,
   syncSelectionTranslation,

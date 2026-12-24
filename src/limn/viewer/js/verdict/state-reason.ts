@@ -68,10 +68,8 @@ function setReasonSeen(session: ReasonSession, seen: boolean) {
 // by line (pageLineSlot of the document they were typed on): each stays bound to that save, not to the screen.
 const DETACHED_SESSIONS: Map<string, ReasonSession> = new Map();
 
-// the verdict pin the last save on a page line made: its line offers the way to its reason wherever it is
-let LAST_LINE_SAVE = 0;
-
-let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter 이유 쓰기'
+// The verdict pin the last save on a page line made when a key made it (0: a click did): its line says 'Enter 이유 쓰기'.
+let LAST_KEY_SAVE = 0;
 
 // The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
 // may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
@@ -128,7 +126,6 @@ function disarmReasonEscape(session: ReasonSession) {
 
 // Only the last keyboard save offers Enter to open its reason.
 function rememberReasonSave(id: number, byKey: boolean) {
-  LAST_LINE_SAVE = id;
   LAST_KEY_SAVE = byKey ? id : 0;
 }
 
@@ -136,7 +133,6 @@ export {
   DETACHED_SESSIONS,
   KEY_GUARD,
   LAST_KEY_SAVE,
-  LAST_LINE_SAVE,
   REASON_SESSION,
   WITHDRAWN_PINS,
   findReasonPin,

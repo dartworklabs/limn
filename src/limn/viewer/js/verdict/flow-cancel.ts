@@ -78,11 +78,19 @@ function verdictUndo(id: number): () => Promise<boolean> {
 }
 
 // ---------------- Taking one's verdict back
-// after a cancel on a page, how long that page's next [판정 취소] waits (a double press never takes two)
+// after a cancel on a page, how long that page's next [판정 취소] waits (a double press never takes two), and the
+// [되돌리기] the cancel brought (nor brings back the one it took, LINE_UNDO_OFFERS); after that [되돌리기], how long the
+// [판정 취소] that comes to its place waits (nor takes a verdict it brought back)
 const CANCEL_HOLD_MS = 800;
 
 // the bound a status-line action's request has (platform/notices.ts noticeAct)
 let CANCEL_ANSWER_WAIT = NOTICE_ACT_WAIT;
+
+// Line `slot`'s (pageLineSlot) [판정 취소] waits `ms` from now; the line is drawn again once the wait is over.
+function holdCancel(slot: string, ms: number) {
+  CANCEL_HOLD.set(slot, Date.now() + ms);
+  setTimeout(() => drawPageVerdicts(), ms + 20);
+}
 
 // A verdict a [되돌리기] brought back (a take-back's, the save chip's): when it is its line's current verdict again its
 // kept reason draft opens (reviveReason); when a newer verdict came meanwhile - someone else's - it is restored but
@@ -115,16 +123,17 @@ function afterVerdictRestore(id: number) {
   reviveReason(id);
 }
 
-// The line's [되돌리기]: the status line's action runs (noticeAct), as if pressed there.
+// The line's [되돌리기]: the status line's action runs (noticeAct), as if pressed there - not on the second tap of the
+// press that brought it (LINE_UNDO_OFFERS).
 function undoFromLine(control: HTMLElement) {
   const line = control.closest('.pv'),
     page = Number(line && line.getAttribute('data-page')) || 0,
     offer = LINE_UNDO_OFFERS.get(pageLineSlot(page));
-  if (!offer) return;
+  if (!offer || offer.until > Date.now()) return;
   LINE_UNDO_OFFERS.delete(pageLineSlot(page));
   if (NOTICES.has(offer.n)) noticeAct(offer.n);
   drawPageVerdicts();
-  focusLine(page);
+  if (!focusLine(page)) searchToPage();
 }
 
 // [판정 취소] on page `page`'s line - or its pressed word pressed again (pressPageVerdict): verdict pin id goes to the
@@ -136,8 +145,10 @@ function undoFromLine(control: HTMLElement) {
 // written, and stays kept for that [되돌리기]. A failure is said on the status line and the line shows the verdict
 // again, its popover too - or, when something took its place meanwhile, what was typed as a draft its line marks, said
 // with [보기] (bringBackReason). The page's next [판정 취소] waits CANCEL_HOLD_MS: the same place may now cancel the
-// earlier verdict, which a double press must not reach. A keyboard press leaves the focus on the PDF area, as Esc in
-// the reason field does.
+// earlier verdict, which a double press must not reach. So does the one that comes where the line's [되돌리기] was
+// pressed - the earlier verdict's while the request is out, then this one's again -, until CANCEL_HOLD_MS after the
+// answer (CANCEL_ANSWER_WAIT without one). A keyboard press leaves the focus on the PDF area, as Esc in the reason
+// field does.
 function cancelLineVerdict(button: HTMLElement) {
   const id = Number(button.dataset.ref),
     page = Number((button.closest('.pv') || button).getAttribute('data-page')) || 0;
@@ -157,8 +168,8 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
   const claimed = claimActive(pin),
     target = pageTargetShort(page);
   const inField = isReasonField(document.activeElement) && !!REASON_SESSION && REASON_SESSION.id === id;
-  CANCEL_HOLD.set(pageLineSlot(page), Date.now() + CANCEL_HOLD_MS);
-  setTimeout(() => drawPageVerdicts(), CANCEL_HOLD_MS + 20);
+  const slot = pageLineSlot(page);
+  holdCancel(slot, CANCEL_HOLD_MS);
   // Its reason popover leaves with the line's verdict, but the session is kept until the server answers: a failed
   // cancel brings the verdict back and its unsent reason with it, or keeps that as a draft its line marks when
   // something took its place (bringBackReason); a done one drops it - its draft stays kept (putDraft) for the
@@ -187,8 +198,10 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
         tip: TIP_TEXT.undo,
         wait: true,
         fn: async () => {
+          holdCancel(slot, CANCEL_ANSWER_WAIT);
           WITHDRAWN_PINS.delete(id);
           const ok = await restorePin(id);
+          holdCancel(slot, CANCEL_HOLD_MS);
           if (ok) afterVerdictRestore(id);
           return ok;
         },
@@ -200,7 +213,7 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     const focused = document.activeElement,
       onAdd = !!focused && !!focused.closest('#doc .pv[data-page="' + page + '"] .pv-ra>.pv-add');
     if (notice) {
-      LINE_UNDO_OFFERS.set(pageLineSlot(page), { id, n: notice.n });
+      LINE_UNDO_OFFERS.set(slot, { id, n: notice.n, until: byKey ? 0 : Date.now() + CANCEL_HOLD_MS });
       drawPageVerdicts();
       setTimeout(() => drawPageVerdicts(), NOTICE_MS + NOTICE_HOLD_MAX + 50);
       const active = document.activeElement,
@@ -211,17 +224,16 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
   };
   hideTip();
   const again = () => {
-    CANCEL_HOLD.delete(pageLineSlot(page));
+    CANCEL_HOLD.delete(slot);
     drawPageVerdicts();
     cancelVerdictPin(id, page, false);
   }; // [다시 시도] is a new press: no hold
-  const out = pageLineSlot(page);
-  CANCEL_OUT.set(out, id);
+  CANCEL_OUT.set(slot, id);
   let ok = false,
     slow = false;
   const wait = setTimeout(() => {
     slow = true;
-    if (CANCEL_OUT.get(out) === id) CANCEL_OUT.delete(out);
+    if (CANCEL_OUT.get(slot) === id) CANCEL_OUT.delete(slot);
     lineNote('판정 취소의 답이 늦습니다 — 이 줄의 키를 다시 받습니다', NOTICE_KIND.WARN, null, {
       source: 'pv-drop-wait',
       life: NOTICE_LIFE.TIMER,
@@ -231,7 +243,7 @@ async function cancelVerdictPin(id: number, page: number, had: boolean, byKey?: 
     ok = await dropPin(id, false, again, { say, where: NOTICE_HOST.LINE, what: '판정 취소' });
   } finally {
     clearTimeout(wait);
-    if (CANCEL_OUT.get(out) === id) CANCEL_OUT.delete(out);
+    if (CANCEL_OUT.get(slot) === id) CANCEL_OUT.delete(slot);
   }
   if (!ok) {
     WITHDRAWN_PINS.delete(id);
