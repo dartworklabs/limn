@@ -16,7 +16,7 @@ import { pageMarks, pageSelection } from './state-seams.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { loadOutline } from './flow-outline.ts';
 import { outlineForget } from './view-outline.ts';
-import { cancelVectorDraw, closeVectorDocument, failVector, scheduleVectorDraw } from './view-draw.ts';
+import { cancelVectorDraw, closeVectorDocument, drawOpenedDocument, failVector } from './view-draw.ts';
 import { searchClear, searchOffer } from './flow.ts';
 import { $ } from '../platform/dom.ts';
 import { isMarkdownDoc, withDocQuery } from '../documents/state.ts';
@@ -192,7 +192,7 @@ async function openVectorDocument() {
     pageState.stale = true;
   });
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
-  scheduleVectorDraw(0);
+  drawOpenedDocument();
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
   pageSelection().syncSelectionTranslation();
 }

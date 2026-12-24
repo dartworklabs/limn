@@ -16,6 +16,7 @@ from limn.viewer.tests.test_viewer_search import (
     COUNTED,
     N_LONG,
     PDF_READY,
+    FiveDocsBase,
     SearchBase,
     build_dir,
     long_pages,
@@ -23,7 +24,7 @@ from limn.viewer.tests.test_viewer_search import (
     search_pdf,
 )
 
-from helpers_browser import settle, until
+from helpers_browser import clock_still, settle, until
 
 # The pages PDF.js keeps operators of, and the pages with a canvas up, both in page order.
 KEPT = """async () => {const kept = []; for (let n = 1; n <= VECTOR_PDF.doc.numPages; n++)
@@ -133,6 +134,52 @@ class ZoomWhileDrawing(LongPdf):
         )
         gaps = page.evaluate("window.__gaps")
         self.assertGreaterEqual(min(gaps), 149)  # a timer may fire within the clock's rounding of its time
+
+
+# PDF.js has begun to draw a page of the document just put up. While the page's clock stands it stays at that, as PDF.js
+# goes on from frame to frame.
+DRAWING = "!!VECTOR_PDF.cur || !!document.querySelector('.pg.drawn')"
+
+
+class FirstPage(FiveDocsBase):
+    """A document or a build that comes on screen has no canvas to show stretched, so its first page waits for no zoom to
+    rest (docs/handbook/viewer.md §벡터 렌더링 '다시 그리기'). The page's clock stands while the pages come, and then
+    runs a tenth of the wait of a zoom: what is not being drawn by then waits for something."""
+
+    def drawn_at_once(self, page, arrive):
+        """Run `arrive`, which puts other pages and their PDF up, with the clock standing; the first page is being drawn
+        before 15 ms have passed on it."""
+        page.wait_for_function(PDF_READY)
+        page.clock.install()
+        clock_still(page)
+        page.evaluate("() => {window.__left = VECTOR_PDF.doc;}")
+        arrive()
+        page.wait_for_function("VECTOR_PDF.doc && VECTOR_PDF.doc !== window.__left && VECTOR_PDF.near.size > 0")
+        page.clock.run_for(15)
+        until(page, DRAWING)
+
+    def other_build(self, pages):
+        """Finish a build of `pages` pages of the manuscript on the server; returns its meta as the page reads it."""
+        put_build(self.doc, "pages-20261001100000", search_pdf(long_pages(pages)), pages)
+
+    def test_the_first_page_of_another_document_is_drawn_at_once(self):
+        """Another document opens at its own width, which is no zoom of its pages."""
+        page = self.view()
+        self.drawn_at_once(page, lambda: page.click("#doc-links button:has-text('Response letter')"))
+        self.assertEqual(page.evaluate("VECTOR_PDF.doc.numPages"), 2)
+
+    def test_the_first_page_of_a_new_build_is_drawn_at_once(self):
+        """A build with as many pages as before keeps the page boxes and gives them their width again."""
+        page = self.view()
+        self.other_build(N_LONG)
+        self.drawn_at_once(page, lambda: page.evaluate("async () => {await refreshDoc();}"))
+
+    def test_a_zoom_of_the_pages_left_holds_no_new_page_back(self):
+        """The pages of a longer build replace those just zoomed, whose rest nothing waits for any more."""
+        page = self.view()
+        self.other_build(N_LONG + 1)
+        self.drawn_at_once(page, lambda: page.evaluate("async () => {zoom(1); await refreshDoc();}"))
+        self.assertEqual(page.evaluate("VECTOR_PDF.doc.numPages"), N_LONG + 1)
 
 
 # How many of a page's hit boxes are the ones marked by MARK_BOXES, and how many it has.

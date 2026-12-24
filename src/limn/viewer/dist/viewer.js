@@ -15129,7 +15129,6 @@ function cancelVectorDraw() {
 function observeVectorPages() {
   if (VECTOR_PDF.io) VECTOR_PDF.io.disconnect();
   releaseAllVectorPages();
-  heldUntil = 0; // new pages have no canvas to show stretched
   VECTOR_PDF.near.clear();
   if (!window.IntersectionObserver) return;
   const io = new IntersectionObserver(
@@ -15174,6 +15173,12 @@ function invalidateVectorDraws() {
   cancelVectorDraw();
   heldUntil = performance.now() + ZOOM_REST;
   scheduleVectorDraw(ZOOM_REST);
+}
+// Draws the document or the build just put up. Its pages have no canvas to show stretched, so they wait neither for the
+// width they were given with it nor for a zoom of the pages before them to rest.
+function drawOpenedDocument() {
+  heldUntil = 0;
+  scheduleVectorDraw(0);
 }
 // Backing pixels per CSS pixel: the device pixel ratio times the browser's pinch scale.
 function backingScale() {
@@ -17272,7 +17277,7 @@ async function openVectorDocument() {
     pageState.stale = true;
   });
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
-  scheduleVectorDraw(0);
+  drawOpenedDocument();
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
   pageSelection().syncSelectionTranslation();
 }
