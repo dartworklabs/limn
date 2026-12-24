@@ -410,7 +410,7 @@ Typst 원고에서는 PDF 재빌드와 원문 줄 조정, 메모·질문·제안
 
 확인은 `test_viewer_outline_cap.LongOutline`·`OutlineFilter`와 `OutlineLogic`이다(찾기 칸의 키와 무리 이름, 170·1,500·한도 개의 목차가 온전한지, 한도와 깊이 초과 수, 거르개의 안내, 실제 PDF의 목차, 줄이 다시 그려지지 않는지, 잰 값의 상한).
 
-**번호와 인쇄 쪽 번호.** PDF outline에는 절 번호(`1.1`)와 인쇄 쪽 번호(`iv`)가 없다. 그래서 뷰어는 `GET /api/outline-labels`로 같은 빌드가 PDF와 함께 남긴 `.aux`의 목차 줄을 받아, 제목·계층·순서가 맞는 항목에만 붙인다(`mergeOutlineLabels`). 서버 쪽은 `.aux`를 읽는 일(`documents/reads.py`의 `outline_labels`)과 목차 줄을 해석하는 순수 파서(`documents/outline.py`)로 나뉜다. 응답 형식은 [api.md](api.md)에 있다.
+**번호와 인쇄 쪽 번호.** PDF outline에는 절 번호(`1.1`)와 인쇄 쪽 번호(`iv`)가 없다. 그래서 뷰어는 `GET /api/outline-labels`로 같은 빌드가 PDF와 함께 남긴 `.aux`의 목차 줄을 받아, 제목·계층·순서가 맞는 항목에만 붙인다(`mergeOutlineLabels`). 서버가 읽는 목차 줄의 한도(`LABELS_MAX`)는 목차 항목의 한도와 같은 2,000개다. 서버 쪽은 `.aux`를 읽는 일(`documents/reads.py`의 `outline_labels`)과 목차 줄을 해석하는 순수 파서(`documents/outline.py`)로 나뉜다. 응답 형식은 [api.md](api.md)에 있다.
 
 **목차 행.** 목차 패널, 목차 오버레이, 이동 시트의 목차는 한 가지 행 규칙을 쓴다.
 
