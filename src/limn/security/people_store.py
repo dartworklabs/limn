@@ -153,8 +153,9 @@ def record_person(
     managed: Callable[[], ManagedAccess],
 ) -> bool:
     """Records a person into people.json (only written for a new person, a name/picture change, or when last_seen is
-    stale past PEOPLE_TOUCH_S). The caller has already left out local/agent actors and actors without a login. The
-    request continues even if the write fails (only a warning). Returns True if it wrote.
+    stale past PEOPLE_TOUCH_S or lies ahead of now: the clock was set back). The caller has already left out
+    local/agent actors and actors without a login. The request continues even if the write fails (only a warning).
+    Returns True if it wrote.
 
     A person's `role` (set with `limn member`) is kept as-is. A person seen for the first time gets no role field (=
     default_role) unless `role` is given and differs from it (the local owner is recorded as owner). The file is
@@ -180,7 +181,7 @@ def record_person(
     name, pic = actor.get("name") or login, actor.get("pic")
     key = (str(book.path), login)
     seen = book.seen.get(key)
-    if seen and seen[0] == name and seen[1] == pic and now - seen[2] < PEOPLE_TOUCH_S:
+    if seen and seen[0] == name and seen[1] == pic and 0 <= now - seen[2] < PEOPLE_TOUCH_S:
         return False
     with book.lock:
         try:
