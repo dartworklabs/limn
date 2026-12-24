@@ -706,6 +706,31 @@ class LongManuscript(PickerBase):
         self.main.write_text(self.main.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
 
 
+class ScrollKeys(LongManuscript):
+    """The scroll keys over the changes view, whose scrollers take no focus of their own."""
+
+    def test_a_scroll_key_moves_the_comparison_after_its_button_was_pressed(self):
+        """[소스 diff] opens a patch longer than the screen and keeps the focus, as does a commit picked from the list, which
+        has no more than it shows: PageDown and End move the patch, not the manuscript waiting behind it, and no ring goes
+        round it."""
+        page = self.changes(self.open(0, **DESKTOP))
+        page.click('#revision-commits .rc-row[data-commit="%s"]' % self.long)
+        page.click("#revision-source-tab")
+        page.wait_for_function("document.querySelectorAll('#revision-diff .rd-code').length > 250")
+        page.locator("#revision-source-tab").focus()
+        tops = (
+            "()=>['#revision-source','#revision-diff','#left'].map(s=>Math.round(document.querySelector(s).scrollTop))"
+        )
+        self.assertEqual(page.evaluate(tops), [0, 0, 0])
+        page.keyboard.press("PageDown")
+        page.wait_for_function("(%s)().slice(0,2).some(top => top > 300)" % tops)
+        self.assertEqual(page.evaluate("getComputedStyle(document.activeElement).outlineStyle"), "none")
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press("End")
+        page.wait_for_function("(%s)().slice(0,2).some(top => top > 3000)" % tops)
+        self.assertEqual(page.evaluate(tops)[2], 0)
+
+
 class PinFiles(LongManuscript):
     """The file menu of a pin's source diff, whose change is in two files with the same line numbers."""
 

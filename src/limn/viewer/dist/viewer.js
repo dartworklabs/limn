@@ -850,6 +850,8 @@ function eventClosest(event, selector, type) {
   const target = eventElement(event);
   return target ? findClosest(target, selector, type) : null;
 }
+// The keys a browser scrolls by, with nothing in focus that has its own use for them.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 // Whether a text field has focus - a textarea, a text input or editable content - which on a touch screen means the
 // keyboard is up.
 function typingNow() {
@@ -5103,7 +5105,7 @@ document.addEventListener('keydown', holdCaret, true);
 // caret there as in a writable field - five lines a page - and lines it up with the scrollers outside as well, so the
 // pane would move from the middle of the field on either key. So their default is dropped there too, and the field
 // scrolls by Chromium's own page step (7/8 of what it shows), the caret where it stands.
-// pdf/view-outline.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
+// platform/dom.ts's SCROLL_KEYS also holds the arrows and Space, which stay a field's keys on every host.
 const PAGE_KEYS = new Set(['PageUp', 'PageDown']);
 // Chromium's page scroll: 7/8 of what the scroller shows, in whole pixels.
 const PAGE_STEP = 0.875;
@@ -16644,7 +16646,6 @@ $('#left').addEventListener(
 for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
   $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
 // A key scrolls the pages when nothing else has the focus, or something on the pages has it.
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 window.addEventListener('keydown', (event) => {
   const focused = document.activeElement;
   if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
@@ -42949,6 +42950,73 @@ function leaveReasonOffPage(page) {
   if (REASON_SESSION && REASON_SESSION.seen && REASON_SESSION.page !== page) leaveReason();
 }
 
+/** Scroll keys pressed where nothing scrolls by them: the document on screen takes them (viewer.md §문서의 스크롤 키). */
+
+/** The changes view's scrollers; one is on screen at a time, and on a narrow screen the body around them may scroll. */
+const CHANGES_SCROLLERS = [
+  '#revision-pdf',
+  '#revision-overlay',
+  '#revision-rendered',
+  '#revision-diff',
+  '#revision-source',
+  '#revision-body',
+];
+/** The buttons of the bars around the document: its tabs, the views, the tools. */
+const BAR_BUTTONS = '#doc-nav button,#section-strip button,#revision-controls button,.panel-reopen,.outline-close';
+/** What the last press of the pointer landed on, or null before the first. */
+let pressed = null;
+
+/** Whether an element has more than it shows and scrolls it up and down. */
+function scrollsDown(element) {
+  return element.scrollHeight > element.clientHeight + 1 && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY);
+}
+/** The scroller of the document on screen: the changes' while they are open, else the pages'; null when it has no more
+ * than it shows. */
+function documentScroller() {
+  if (!document.body.classList.contains('revision-open')) return scrollsDown($('#left')) ? $('#left') : null;
+  return (
+    CHANGES_SCROLLERS.map((selector) => findMaybe(document, selector, HTMLElement)).find(
+      (scroller) =>
+        !!scroller && scroller.getClientRects().length > 0 && scrollsDown(scroller),
+    ) || null
+  );
+}
+/** The nearest scroller around an element: the one a browser scrolls by a key that goes to that element. */
+function scrollerAround(from) {
+  for (let at = from?.isConnected ? from : null; at && at !== document.body; at = at.parentElement)
+    if (at.getClientRects().length > 0 && scrollsDown(at)) return at;
+  return null;
+}
+/** Give the document's scroller the focus before the key's own default, so that the browser scrolls it by its own steps.
+ * A browser gives a scroll key to what has the focus, else to the last press (not Firefox), else to the window, which
+ * does not scroll here: no key moved a document that had just been opened, nor one chosen by its tab, whose button
+ * keeps the focus. Space presses a button, a key in a field is the field's, and a dialog or a list laid over the
+ * document keeps its keys. */
+function scrollDocumentByKey(event) {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || imeKey(event)) return;
+  if (!SCROLL_KEYS.has(event.key) || (event.shiftKey && event.key !== ' ')) return;
+  if (findMaybe(document, 'dialog[open]', HTMLElement) || typingNow()) return;
+  const focused = document.activeElement === document.body ? null : document.activeElement;
+  if (focused && (event.key === ' ' || !focused.matches(BAR_BUTTONS))) return;
+  const scroller = documentScroller(),
+    own = scrollerAround(focused || pressed);
+  if (!scroller || (own && own !== scroller)) return;
+  if (scroller === $('#left')) searchToPage();
+  else focusHold(scroller);
+}
+
+/** Register the rule. After the other key listeners, so that a key one of them took is left alone. */
+function listenToScrollKeys() {
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      pressed = event.target instanceof Element ? event.target : null;
+    },
+    true,
+  );
+  window.addEventListener('keydown', scrollDocumentByKey);
+}
+
 /** Keep the reading position in sync with scrolling and interrupt heading jumps on user input. */
 
 /** Track scroll position and cancel a heading jump when the reader takes control. */
@@ -56189,4 +56257,5 @@ async function boot() {
   dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
+listenToScrollKeys(); // the last key listener: a key any other one took is left alone
 boot();

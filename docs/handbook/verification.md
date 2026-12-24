@@ -215,7 +215,7 @@ Linux에서 힌팅을 정하는 쪽은 실행 파일마다 다르다. Google Chr
 
 [`test_viewer_cross_browser_panel.py`](../../src/limn/viewer/tests/test_viewer_cross_browser_panel.py)는 판정 패널([viewer.md](viewer.md) §판정 패널)과 목차 따라가기 가운데 엔진마다 다를 수 있는 흐름을 번들 Firefox와 WebKit에서 한 번씩 돌린다. 패널이 문턱에서 켜지고 꺼지며 그 사이에 쪽 아래 줄이 키를 받는지, 스크롤하는 동안 패널·구획 띠·굵은 요약이 같은 쪽을 말하고 패널이 PDF 영역 위 여백에 붙어 쪽 오른쪽 24px에 서는지(`position: sticky`), 먼 요약이 건너뛰어졌다 다시 그려지는지, 키 판정·Enter 이유·Esc 두 번·같은 숫자로 거두기와 [되돌리기], Tab·Shift+Tab과 초점 고리, 패널 위 휠과 컨트롤의 PageDown, 목차가 쪽과 초점을 움직이지 않고 따라가며 마우스·휠·폭 손잡이 끌기 동안 멈추는지를 본다. Chromium의 같은 흐름은 `test_viewer_verdict_panel.py`와 `test_viewer_outline_cap.py`의 `OutlineFollow`가 맡으므로 이 파일은 Chromium을 다시 돌리지 않는다. 기존 Chromium 검사를 다른 엔진으로 옮길 때 고친 가정(마우스의 `pointerId`, 휠과 목차의 부드러운 스크롤, WebKit의 더 짧은 PageDown 보폭, 초점을 받은 입력 칸을 다음 렌더링에 드러내는 WebKit, 늦게 오는 Firefox의 교차 보고)은 이 파일의 시험이 상태를 기다려 흡수한다.
 
-Firefox는 초점도 선택도 없으면 키보드 스크롤을 창에 보낸다. 그래서 선택할 수 없는 글(패널의 이름, 쪽 아래 줄, 쪽)을 누른 뒤의 PageDown은 PDF 영역을 움직이지 않으며, 이 시험 하나는 Firefox에서 이유를 밝히고 건너뛴다([viewer.md](viewer.md) §알려진 제약). 넓은 터치 화면의 패널(`WideTouch`)은 다른 엔진에서 돌리지 않는다. 길게 누르기가 CDP 터치를 쓰고, Firefox에서는 44px 탐침이 상자 끝의 판정 차이로 1px 작게 잰다. 이 검사는 실제 Safari 앱, iOS 기기, 실제 터치를 대신하지 않는다.
+선택할 수 없는 글(패널의 이름, 쪽 아래 줄, 쪽)을 누른 뒤의 PageDown이 PDF 영역을 굴리는지도 세 엔진에서 본다([viewer.md](viewer.md) §문서의 스크롤 키). 넓은 터치 화면의 패널(`WideTouch`)은 다른 엔진에서 돌리지 않는다. 길게 누르기가 CDP 터치를 쓰고, Firefox에서는 44px 탐침이 상자 끝의 판정 차이로 1px 작게 잰다. 이 검사는 실제 Safari 앱, iOS 기기, 실제 터치를 대신하지 않는다.
 ### 불안정한 테스트
 
 같은 코드에서 통과와 실패를 오가는 테스트는 원인을 찾아 고친다. 원인은 공유 상태, 시간, 실행 순서, 동시성, 자원 수명, 환경, 실제와 다른 대역 가운데 하나다. 시계를 주입하고, 상태를 격리하고, 실제 조건을 기다리는 식으로 그 원인을 없앤다. 재시도, 더 긴 타임아웃, `sleep`, 격리 실행은 영향을 줄일 뿐 고치지 않는다. 녹색이 나올 때까지 다시 돌리지 않는다. 바로 고칠 수 없으면 추적 이슈를 남기고 그 이유와 함께 게이트에서 뺀다. 재실행 플러그인을 두지 않는 것도 같은 이유다.

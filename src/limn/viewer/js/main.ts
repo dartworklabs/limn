@@ -125,6 +125,7 @@ import {
 import { dropLeftLayer } from './layout/flow-back.ts';
 import { applySideWidth, outlineOverlay } from './layout/flow-panel-size.ts';
 import { arrivalLetGo } from './layout/flow-scroll.ts';
+import { listenToScrollKeys } from './layout/input-scroll-keys.ts';
 import {
   actualSize,
   fitToWidth,
@@ -1726,4 +1727,5 @@ async function boot() {
   dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
+listenToScrollKeys(); // the last key listener: a key any other one took is left alone
 boot();

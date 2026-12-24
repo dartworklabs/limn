@@ -61,6 +61,8 @@ function eventClosest<Found extends Element>(event: Event, selector: string, typ
   const target = eventElement(event);
   return target ? findClosest(target, selector, type) : null;
 }
+// The keys a browser scrolls by, with nothing in focus that has its own use for them.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 // Whether a text field has focus - a textarea, a text input or editable content - which on a touch screen means the
 // keyboard is up.
 function typingNow() {
@@ -148,6 +150,7 @@ export {
   findAll,
   findClosest,
   eventClosest,
+  SCROLL_KEYS,
   typingNow,
   focusedElement,
   isDisabled,

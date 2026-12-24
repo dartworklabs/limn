@@ -4,7 +4,7 @@ import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { refitFilteredSheet } from '../documents/flow-switch.ts';
 import { drawPos } from '../documents/view-tabs.ts';
-import { $, eventElement, findAll } from '../platform/dom.ts';
+import { $, SCROLL_KEYS, eventElement, findAll } from '../platform/dom.ts';
 import { LAYOUT_BAND } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo } from '../documents/state.ts';
 import { readingSpot } from '../layout/flow.ts';
@@ -833,7 +833,6 @@ $('#left').addEventListener(
 for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
   $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
 // A key scrolls the pages when nothing else has the focus, or something on the pages has it.
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 window.addEventListener('keydown', (event) => {
   const focused = document.activeElement;
   if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
@@ -872,7 +871,6 @@ export {
   OUTLINE_ACTIVE_PAGE,
   OUTLINE_ENTRIES,
   OUTLINE_SELECTED,
-  SCROLL_KEYS,
   applyPdfOutline,
   OUTLINE_MAX_ENTRIES,
   OUTLINE_MAX_DEPTH,
