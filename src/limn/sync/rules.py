@@ -44,9 +44,9 @@ class UpToDate:
 
 @dataclass(frozen=True)
 class PullSkipped:
-    """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream, not
-    main (the watch only), a dirty tree, or a history that cannot fast-forward. head is HEAD as it stays (None for
-    not_git, or when HEAD is unreadable)."""
+    """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream, not on
+    a main that follows a remote's main (not_main, the watch only), a dirty tree, or a history that cannot
+    fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable)."""
 
     reason: SkipReason
     head: str | None
@@ -158,10 +158,11 @@ def sync_state(outcome: PullOutcome) -> SyncState:
 
 
 def concerns_builds(outcome: PullOutcome, in_budget: bool) -> bool:
-    """Whether a build may take the pull of a watch round for its own. Not when the round left the checkout alone for
-    not being on main: a build pulls whatever branch is checked out. A round run within a close's time budget
-    (in_budget) counts only when its pull went through: a git call the budget cut off reads as a refusal (not_git,
-    fetch_timeout), which says nothing about a pull that has its time."""
+    """Whether a build may take the pull of a watch round for its own. Not when the round left the checkout alone
+    because it is not on a main that follows a remote's main (not_main: another branch, or a main that follows another
+    branch - tracks_main): a build pulls whatever branch is checked out from whatever it follows. A round run within a
+    close's time budget (in_budget) counts only when its pull went through: a git call the budget cut off reads as a
+    refusal (not_git, fetch_timeout), which says nothing about a pull that has its time."""
     match outcome:
         case Pulled() | UpToDate():
             return True
