@@ -488,30 +488,32 @@ ledger_refresh() { # regenerates the ledger only when a generator is set. Otherw
 
 # ts_map [<seconds>] — tailnet serve entries: one line per "<tailnet port> <proxy target or -> <funnel 0|1> <uid or ->". The
 # uid is the account limn-tailnet published the entry for (OWNER_PATH in tailnet_helper_service.py). With <seconds>, no lines
-# when tailscale takes longer to answer. Fails when it does not answer.
+# when tailscale takes longer to answer. Fails, without a line, when it does not answer or limn cannot read the answer.
 ts_map() {
     command -v tailscale > /dev/null 2>&1 || return 0
     ${1:+with_timeout "$1"} tailscale serve status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
+rows, seen = [], set()
 try:
     d = json.load(sys.stdin) or {}
+    web = d.get("Web") or {}
+    fun = d.get("AllowFunnel") or {}
+    funnel_ports = {k.rsplit(":", 1)[-1] for k, v in fun.items() if v}
+    for hp, cfg in web.items():
+        port = hp.rsplit(":", 1)[-1] if ":" in hp else "443"
+        h = (cfg or {}).get("Handlers") or {}
+        root = h.get("/") or {}
+        proxy = root.get("Proxy") or (next(iter(h.values()), {}) or {}).get("Proxy") or "-"
+        uid = str((h.get("/.limn-tailnet-uid") or {}).get("Text"))
+        seen.add(port)
+        rows.append((port, proxy, 1 if port in funnel_ports else 0, uid if uid.isascii() and uid.isdigit() else "-"))
+    for port in (d.get("TCP") or {}):
+        if port not in seen:
+            rows.append((port, "-", 1 if port in funnel_ports else 0, "-"))
 except Exception:
-    sys.exit(0)
-web = d.get("Web") or {}
-fun = d.get("AllowFunnel") or {}
-funnel_ports = {k.rsplit(":", 1)[-1] for k, v in fun.items() if v}
-seen = set()
-for hp, cfg in web.items():
-    port = hp.rsplit(":", 1)[-1] if ":" in hp else "443"
-    h = (cfg or {}).get("Handlers") or {}
-    root = h.get("/") or {}
-    proxy = root.get("Proxy") or (next(iter(h.values()), {}) or {}).get("Proxy") or "-"
-    uid = str((h.get("/.limn-tailnet-uid") or {}).get("Text"))
-    seen.add(port)
-    print(port, proxy, 1 if port in funnel_ports else 0, uid if uid.isascii() and uid.isdigit() else "-")
-for port in (d.get("TCP") or {}):
-    if port not in seen:
-        print(port, "-", 1 if port in funnel_ports else 0, "-")
+    sys.exit(1)
+for row in rows:
+    print(*row)
 '
 }
 ts_proxy_of() { ts_map "${2:-}" | awk -v p="$1" '$1 == p { print $2; exit }'; } # ts_proxy_of <tailnet port> [<seconds>]

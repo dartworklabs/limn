@@ -108,7 +108,7 @@ STUB
 # certificates are off for the tailnet: it says how to turn them on and ends without a change, as if it had worked. Or, when
 # that is the file with limn's output, it goes on once its words are there, as if somebody had followed them. Asked to take down
 # an entry with more than one path, which is what limn-tailnet makes, it asks whether to, waits for the answer, and without a yes
-# ends as if it had worked; so it does with STUB_TS_KEEPS set.
+# ends as if it had worked; so it does with STUB_TS_KEEPS set. STUB_TS_SAYS is its whole answer about what is served.
 cat > "$T/bin/tailscale" << 'STUB'
 #!/usr/bin/env bash
 echo "tailscale $*" >> "$STUB_LOG"
@@ -134,7 +134,10 @@ case "$*" in
         [[ -n "${STUB_TS_STATE:-}${STUB_TS_NO_CERTS:-}" ]] && certs=null || certs='["box.tail0000.ts.net"]'
         echo '{"BackendState":"'"${STUB_TS_STATE:-Running}"'","Self":{"DNSName":"box.tail0000.ts.net."},"CertDomains":'"$certs"'}'
         ;;
-    "serve status --json") [[ "${STUB_TS_HANG:-status}" == status ]] || exec sleep 60; cat "$STUB_SERVE" ;;
+    "serve status --json")
+        [[ "${STUB_TS_HANG:-status}" == status ]] || exec sleep 60
+        if [[ -n "${STUB_TS_SAYS+set}" ]]; then printf '%s' "$STUB_TS_SAYS"; else cat "$STUB_SERVE"; fi
+        ;;
     serve\ --bg\ --https=*)
         a=${3#--https=}; "$PY" -c 'import json,sys
 d=json.load(open(sys.argv[1])); d.setdefault("TCP",{})[sys.argv[2]]={"HTTPS":True}
@@ -2252,6 +2255,15 @@ for keeps in "" 1; do
     chk "tailscale ends as if it had worked and the entry stays${keeps:+, without a question}: remove says so, and what takes it down" \
         "[[ \$(served) == 'http://127.0.0.1:$tn_lp $me' ]] && has 'failed to unserve(:$tn_ts)' < '$T/tn.out' && has 'tailscale serve --yes --https=$tn_ts off' < '$T/tn.out' && ! has 'unset' < '$T/tn.out'"
     echo '{"TCP":{},"Web":{}}' > "$STUB_SERVE"
+done
+for says in 'try again later' '{"Web":{"box.tail0000.ts.net:1":{"Handlers":{"/":"x"}}}}'; do
+    "$PV" add tn-a --manuscript "$ms" --no-start --port "$tn_lp" --ts-port "$tn_ts" > /dev/null 2>&1
+    STUB_TS_SAYS="$says" tn status tn-a
+    chk "tailscale answers what limn cannot read ('$says'): status does not say that nothing leads to the instance" \
+        "has '(serve: unknown' < '$T/tn.out' && ! has 'Traceback' < '$T/tn.out'"
+    STUB_TS_SAYS="$says" tn remove tn-a
+    chk "...and remove does not say that there is no entry, but how one goes down" \
+        "[[ $rc -eq 0 ]] && ! has 'not set' < '$T/tn.out' && ! has 'Traceback' < '$T/tn.out' && has 'tailscale serve --https=$tn_ts off' < '$T/tn.out'"
 done
 "$PV" add tn-a --manuscript "$ms" --no-start --port "$tn_lp" --ts-port "$tn_ts" > /dev/null 2>&1
 STUB_TS_WARNS='a newer client is recommended' tn start tn-a
