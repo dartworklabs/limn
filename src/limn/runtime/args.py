@@ -112,7 +112,7 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         help="Declares two LaTeX documents a translation pair (repeatable): SOURCE and TRANSLATION are the keys of "
         "two --doc documents, both LaTeX documents built from source; a document is in one pair only",
     )
-    ap.add_argument("--port", type=int, help="Picks a free port in 18300-18400 if omitted")
+    ap.add_argument("--port", type=int, help="Picks a free port in 18300-18399 if omitted")
     ap.add_argument(
         "--max-connections",
         type=positive_integer,
@@ -122,9 +122,27 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         "Counts active and idle keep-alive connections; excess sockets close before HTTP parsing",
     )
     ap.add_argument("--state-dir", help="Location of pins and build artifacts")
-    ap.add_argument("--dpi", type=positive_integer, default=150)
-    ap.add_argument("--float-envs", default=default_envs)
-    ap.add_argument("--build-timeout", type=positive_integer, default=900)
+    ap.add_argument(
+        "--dpi",
+        type=positive_integer,
+        default=150,
+        help="Resolution of the PNG pages shown before, or instead of, vector rendering (default 150)",
+    )
+    ap.add_argument(
+        "--float-envs",
+        default=default_envs,
+        metavar="ENV,...",
+        help="LaTeX environments that are the first choice of range for a selection inside them (default %s)"
+        % default_envs,
+    )
+    ap.add_argument(
+        "--build-timeout",
+        type=positive_integer,
+        default=900,
+        metavar="SECONDS",
+        help="Seconds after which latexmk or a figure document's build command is ended and the build counts as failed "
+        "(default 900)",
+    )
     ap.add_argument("--no-build", action="store_true", help="Don't rebuild on startup")
     ap.add_argument(
         "--tex",
@@ -143,9 +161,11 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     ap.add_argument(
         "--allow",
         default="",
-        help="Allowed logins (comma-separated). Everyone is allowed if empty. A loopback "
-        "request with no identity header (curl/agent) is always allowed; a request to *.ts.net with no "
-        "identity header (a tag device) is denied (with or without this option, unless --tailnet-agent)",
+        help="Allowed logins (comma-separated). Everyone is allowed if empty. The list is not asked about a token or, "
+        "while the headerless loopback agent is on (see --no-agent-loopback), a loopback request with no identity "
+        "header (curl/agent); a request to *.ts.net with no "
+        "identity header (a tag device) is denied (with or without this option, unless --tailnet-agent). Ignored "
+        "once the instance's access is managed in the viewer",
     )
     ap.add_argument(
         "--no-origin-check",

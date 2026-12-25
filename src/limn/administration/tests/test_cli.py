@@ -1,5 +1,6 @@
 """The `limn` command surface: version, serve pass-through, help, and isolated token/member commands."""
 
+import inspect
 import json
 import os
 import subprocess
@@ -8,6 +9,9 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
+
+from limn.runtime.args import serve_parser
+from limn.runtime.startup import free_port
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
@@ -48,6 +52,30 @@ def test_serve_help_lists_server_options():
     for opt in ("--manuscript", "--doc", "--port", "--state-dir", "--label", "--pdfjs-dir", "--version"):
         assert opt in r.stdout
     assert r.stdout.startswith("usage: limn serve")
+
+
+def test_serve_help_says_what_every_option_does():
+    """An option printed without a word of explanation leaves its unit and its default to a guess."""
+    parser = serve_parser("Limn", "0", "figure,table")
+    assert [a.option_strings for a in parser._actions if not a.help] == []
+
+
+def test_serve_help_names_the_ports_and_the_defaults_the_server_uses():
+    """The searched ports end where free_port stops, and the three build options say the value an omitted one has."""
+    ports = inspect.signature(free_port).parameters
+    parser = serve_parser("Limn", "0", "figure,table")
+    texts = {option: a.help or "" for a in parser._actions for option in a.option_strings}
+    assert f"{ports['start'].default}-{ports['end'].default - 1}" in texts["--port"]
+    for option in ("--dpi", "--float-envs", "--build-timeout"):
+        assert f"default {parser.get_default(option[2:].replace('-', '_'))}" in texts[option]
+
+
+def test_serve_help_does_not_promise_agents_a_way_in_that_can_be_off():
+    """`curl` with no header is refused under --no-agent-loopback, --auth trusted-proxy and a non-loopback --bind."""
+    parser = serve_parser("Limn", "0", "figure,table")
+    text = next(a.help or "" for a in parser._actions if "--allow" in a.option_strings)
+    assert "always allowed" not in text
+    assert "--no-agent-loopback" in text
 
 
 def test_help_shows_serve_and_instance_commands():
