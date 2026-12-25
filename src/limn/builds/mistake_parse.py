@@ -152,7 +152,9 @@ def mistakes(errors: Sequence[LoggedError], manuscript: Manuscript) -> list[Late
 def _found(error: LoggedError, manuscript: Manuscript) -> tuple[str | None, int | None]:
     """The file and the line to name for an error."""
     file = manuscript.named(error.file)
-    at = Place(file, error.line) if file is not None and error.line is not None else None
+    # A tool may say line 0, and the file may have become shorter since the tool read it: neither is a line to look at.
+    inside = file is not None and error.line is not None and 0 < error.line <= len(manuscript.files[file])
+    at = Place(file, error.line) if file is not None and error.line is not None and inside else None
     if at is not None:
         at = _read_before(error, at, manuscript) or at
     for rule in _RULES:
@@ -163,7 +165,7 @@ def _found(error: LoggedError, manuscript: Manuscript) -> tuple[str | None, int 
         return at.file, None  # the line that reads the file, or the document's last: neither has the mistake
     if at is not None or error.file is None:
         return at if at is not None else (None, error.line)
-    return basename(error.file), None  # a line of a file that is not the manuscript's helps nobody
+    return file or basename(error.file), None  # a line of a file that is not the manuscript's helps nobody
 
 
 def _spot(shown: str, ahead: str, lines: Sequence[str], first: int, last: int) -> int | None:
@@ -265,9 +267,8 @@ def _runaway(error: LoggedError, at: Place | None, manuscript: Manuscript) -> Pl
         lines = manuscript.codes[file].lines
         for opened in reversed(manuscript.open_at(file, line, len(lines[line - 1]) if lines else 0)):
             if opened.name == "{":
-                text = _plain(
-                    "\n".join([lines[opened.line - 1][opened.column :], *lines[opened.line : opened.line + 12]])
-                )
+                begins = lines[opened.line - 1][opened.column : opened.column + _ARGUMENT]
+                text = _plain("\n".join([begins, *lines[opened.line : opened.line + 12]])[:_ARGUMENT])
                 if text[:_ALIKE].startswith(shown[:_ALIKE]) or (len(text) < _ALIKE and shown.startswith(text)):
                     return Place(file, opened.line)
         return None
@@ -289,6 +290,7 @@ def _left_open(manuscript: Manuscript, name: str = "{") -> Place | None:
 
 
 _ALIKE = 24  # letters and signs that a text and an argument TeX shows have in common when they are the same
+_ARGUMENT = 1000  # letters, signs and spaces of a source that surely hold that many
 _SPACED = re.compile(r"\\par(?![A-Za-z@])|\s+")
 
 
@@ -340,7 +342,7 @@ def _brace(error: LoggedError, at: Place | None, manuscript: Manuscript) -> Plac
 
 _MATH = re.compile(
     r"\\(?:label|(?:eq|page|auto|c|C|name)?ref|cite\w*|includegraphics|input|include|url|href|bibliography)\*?"
-    r"(?:\s*\[[^\]]*\])*\s*\{[^{}]*\}|(?P<opens>\\[(\[]|\\begin\s*\{(?:%s)\*?\})|(?P<closes>\\[)\]]|\\end\s*\{(?:%s)\*?\})"
+    r"(?:\s*\[[^\]]{0,999}\])*\s*\{[^{}]*\}|(?P<opens>\\[(\[]|\\begin\s*\{(?:%s)\*?\})|(?P<closes>\\[)\]]|\\end\s*\{(?:%s)\*?\})"
     r"|\\.|(?P<both>\$\$?)|(?P<raised>[_^])"
     % (("math|displaymath|equation|align|alignat|flalign|gather|multline|eqnarray|dmath|IEEEeqnarray",) * 2)
 )
@@ -415,7 +417,7 @@ _OF_PACKAGE = re.compile(
 )
 _LOADS = re.compile(
     r"\\(?:usepackage|RequirePackage|documentclass|LoadClass|use(?:color|font|inner|outer)?theme)"
-    r"\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}"
+    r"\s*(?:\[[^\]]{0,1999}\])?\s*\{([^{}]*)\}"
 )
 _THEME = re.compile(r"^beamer(?:color|font|inner|outer)?theme")
 

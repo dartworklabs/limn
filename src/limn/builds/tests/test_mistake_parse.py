@@ -4,14 +4,17 @@ The logs are cut from real runs with the switches of limn.builds.engine; the run
 """
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from hypothesis import example, given, strategies as st
+from hypothesis import example, given, settings, strategies as st
 
 from limn.builds import engine, mistake_parse, tex_log_parse
 from limn.platform.text import split_lines
+
+from helpers_cpu import cpu_budget
 
 
 def told(log: str, files: dict[str, str], main: str = "main.tex", **said: object) -> list[tuple[int | None, str]]:
@@ -215,6 +218,67 @@ class Bibliography(unittest.TestCase):
         self.assertEqual(mistake_parse.mistakes([error], manuscript)[0]["line"], 3)
 
 
+# Pieces the rules of mistake_parse look for, whole and broken, put together to sources and to what TeX shows of them.
+_PIECES = st.sampled_from(
+    [
+        r"\begin{",
+        r"\end{",
+        r"document}",
+        r"frame}",
+        r"align}",
+        r"tabular}",
+        r"{",
+        r"}",
+        r"$",
+        r"$$",
+        r"\\",
+        r"&",
+        r"%",
+        r"#",
+        r"_",
+        r"^",
+        r"\foo",
+        r"\par",
+        r"\item",
+        r"\left",
+        r"\caption{",
+        r"\usepackage[",
+        r"a",
+        r"]",
+        r"[",
+    ]
+    + [" ", "\\verb|", "\\bibitem{k}", "@article{k,", "\\frame", "가", "\ue001", "\\"]
+)
+_LINES = st.lists(st.lists(_PIECES, max_size=8).map("".join), max_size=12)
+MANUSCRIPTS = st.dictionaries(st.sampled_from(["main.tex", "a/one.tex", "r.bib"]), _LINES, min_size=1)
+_SHOWN = st.lists(_PIECES, max_size=5).map("".join)
+ERRORS = st.builds(
+    tex_log_parse.LoggedError,
+    st.sampled_from(
+        [
+            "Undefined control sequence. \\foo",
+            "Missing $ inserted.",
+            "File ended while scanning use of \\frame.",
+            "File ended while scanning use of \\foo.",
+            "Paragraph ended before \\foo was complete.",
+            "LaTeX Error: \\begin{align} on input line 3 ended by \\end{document}.",
+            "LaTeX Error: \\begin{frame} on input line 0 ended by \\end{frame}.",
+            "Extra alignment tab has been changed to \\cr.",
+            "LaTeX Error: Lonely \\item--perhaps a missing list environment.",
+            "LaTeX Error: Environment ( undefined.",
+            "LaTeX Error: Option clash for package a.",
+        ]
+    ),
+    st.sampled_from([None, "main.tex", "./a/one.tex", "r.bib", "main.bbl", "/usr/x.sty"]),
+    st.sampled_from([None, 0, 1, 2, 5, 12, 13, 99]),
+    _SHOWN,
+    _SHOWN,
+    _SHOWN,
+    _SHOWN,
+    st.sampled_from(["", "\\foo", "\\"]),
+)
+
+
 class NamedPlaces(unittest.TestCase):
     """Errors in the form <file>:<line>: <words>, which latexmk's -file-line-error asks for."""
 
@@ -229,6 +293,42 @@ class NamedPlaces(unittest.TestCase):
             log.splitlines(), lambda _name: True, mistake_parse.Manuscript({"main.tex": ["Words."]})
         )
         self.assertEqual(errors, [{"line": None, "msg": "odd.sty: Undefined control sequence. \\nosuch"}])
+
+    def test_a_line_that_the_file_has_not_is_not_named(self):
+        """Line 0, and a line past the end of a file that became shorter while it was built, are no place to look at."""
+        manuscript = mistake_parse.Manuscript({"main.tex": ["Words."], "none.tex": []}, main="main.tex")
+        for file, line in (("main.tex", 0), ("main.tex", 2), ("none.tex", 1)):
+            error = tex_log_parse.LoggedError("Missing $ inserted.", file, line, shown="words \\par")
+            with self.subTest(file=file, line=line):
+                self.assertIsNone(mistake_parse.mistakes([error], manuscript)[0]["line"])
+
+    @settings(max_examples=300, deadline=None)
+    @given(MANUSCRIPTS, st.lists(ERRORS, max_size=5))
+    def test_every_error_of_every_manuscript_has_an_answer(self, files, errors):
+        """Whatever the sources hold and the tools say, each error is answered, with a line its file has or with none."""
+        manuscript = mistake_parse.Manuscript(files, main="main.tex", made={"main.bbl": ["\\bibitem{k}", "a"]})
+        answers = mistake_parse.mistakes(errors, manuscript)
+        self.assertEqual(len(answers), len(errors))
+        longest = max(map(len, files.values()), default=0)
+        for error, answer in zip(errors, answers, strict=True):
+            self.assertIn(error.message, answer["msg"])
+            if error.file is not None and answer["line"] is not None:
+                self.assertIn(answer["line"], range(1, longest + 1))
+
+    def test_what_nothing_closes_is_looked_through_once(self):
+        """The time grows with the size of a source, also when it is full of brackets and braces that nothing closes."""
+        many = 60_000
+        for source, said in (
+            (["\\usepackage["] * many, {"message": "LaTeX Error: Option clash for package a."}),
+            (["{a" * (many // 3)], {"message": "Paragraph ended before \\a was complete.", "runaway": "{z"}),
+            (["\\ref[" * many + "\\end{align}"], {"message": "Missing $ inserted.", "stopped": "\\end{align}"}),
+        ):
+            manuscript = mistake_parse.Manuscript({"main.tex": source}, main="main.tex")
+            error = tex_log_parse.LoggedError(file="main.tex", line=len(source), **said)
+            with self.subTest(said["message"]):
+                start = time.process_time()
+                mistake_parse.mistakes([error], manuscript)
+                self.assertLess(time.process_time() - start, cpu_budget(1.5))
 
     @given(
         st.lists(
