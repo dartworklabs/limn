@@ -85,6 +85,9 @@ FORMULA_START = re.compile(
 # inner one's name while latexdiff reads.
 PICTURE_EDGE = re.compile(rb"\\(begin|end)\{(?=(tikzpicture|picture)\})")
 INNER_PICTURE = b"LimnInner"
+# The line of latexdiff's preamble that loads ulem, and one that leaves a document's own ulem alone.
+LOADS_ULEM = b"\n\\RequirePackage[normalem]{ulem}"
+LOADS_ULEM_ONCE = b"\n\\makeatletter\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\\makeatother"
 # What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
 INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
@@ -541,10 +544,11 @@ def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") ->
 
 
 def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
-    """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX."""
+    """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX, and with
+    latexdiff's preamble loading ulem only where the document has not."""
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
-    diff = diff.replace(b"{" + INNER_PICTURE, b"{")
+    diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE)
     return show_inline_listings(diff.replace(LINK_PERCENT, b"%"))
 
 

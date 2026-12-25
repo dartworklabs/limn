@@ -1101,6 +1101,16 @@ class ManuscriptRevisions(Base):
         self.assertNotIn("behind oldword", text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_document_that_loads_ulem_its_own_way_is_compared(self):
+        """latexdiff's preamble loads ulem with an option. A document that had loaded the package without it, or with
+        another one, ended every comparison in LaTeX's "Option clash"."""
+        for option in ("", "[normalbf]", "[normalem]"):
+            with self.subTest(option=option):
+                text = self.reworded_text("\\usepackage" + option + "{ulem}", "The \\uline{same} WORD sentence.")
+                for word in ("oldword", "newword", "same"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
         """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
         \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its

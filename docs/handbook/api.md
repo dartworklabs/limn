@@ -537,6 +537,8 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
 
+latexdiff의 프리앰블은 `ulem`을 `normalem` 옵션으로 부른다. 원고가 이미 이 패키지를 불렀으면 다시 부르지 않게 고쳐 적는다. 옵션이 다르면 LaTeX가 멈추기 때문이다.
+
 격리 실행이 불가능하면 실패한다. 격리 없이 다시 시도하지 않는다. Ubuntu 24.04처럼 AppArmor가 권한 없는 사용자 네임스페이스를 막는 호스트(`kernel.apparmor_restrict_unprivileged_userns=1`)에서는 `/usr/bin/bwrap`에 `userns`를 허용하는 AppArmor 프로필이 있어야 bwrap이 뜬다. CI `tex` 작업이 그 프로필을 설치한다([verification.md](verification.md) §1 파이썬 테스트). 현재 비교 엔진은 pdfLaTeX다. XeLaTeX·LuaLaTeX 전용 원고는 소스 변경사항으로 확인한다. kotex 같은 원고 패키지를 임의로 제거하지 않는다.
 
 ### 한도
