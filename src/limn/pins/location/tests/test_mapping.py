@@ -15,6 +15,7 @@ from limn.pins.location.mapping import (
     line_boxes,
     merge_boxes,
     range_pad,
+    rung_ladder,
     said_once,
     strip_comment,
     trace_range,
@@ -324,6 +325,7 @@ def test_a_comment_after_a_row_end_is_no_text_of_the_row():
     assert (traced.default_level[:3], traced.lo, traced.hi) == ("env", 1, 6)
 
 
+ENVS = ("figure", "table", "equation")
 # A front matter and a first section without a blank line, as the classes' own templates write them.
 FRONT = (
     r"\documentclass{article}",  # 1
@@ -346,6 +348,32 @@ FRONT = (
     r"sings at dawn.",  # 18
     r"\end{document}",  # 19
 )
+
+
+def test_a_command_of_the_front_matter_is_a_paragraph_of_its_own():
+    """A drag on the title, an author or an affiliation is answered with that command and its arguments, not with every
+    line down to \\maketitle, though no blank line parts them; two of them dragged are answered with both. The abstract
+    stays one paragraph though a line of it begins with a command, and the line of \\maketitle, which SyncTeX names for
+    all of them, keeps the paragraph around it."""
+    for raw, para in (
+        ((3, 3), (3, 4)),
+        ((4, 4), (3, 4)),
+        ((5, 5), (5, 5)),
+        ((6, 6), (6, 6)),
+        ((4, 5), (3, 5)),
+        ((8, 8), (8, 9)),
+        ((11, 11), (3, 12)),
+    ):
+        _levels, default, kind = rung_ladder(FRONT, *raw, ENVS)
+        assert (default["lo"], default["hi"], kind) == (*para, "paragraph"), raw
+
+
+def test_a_heading_is_a_paragraph_of_its_own():
+    """A drag on a heading is answered with the heading and its label, not with the text right below or the command right
+    above. A drag that goes on into the text holds both and nothing above, and a \\paragraph is set in one line with its text."""
+    for raw, para in (((13, 13), (13, 14)), ((14, 14), (13, 14)), ((13, 15), (13, 16)), ((17, 17), (17, 18))):
+        _levels, default, _kind = rung_ladder(FRONT, *raw, ENVS)
+        assert (default["lo"], default["hi"]) == para, raw
 
 
 def test_a_word_of_a_block_tex_reads_whole_is_on_the_line_that_writes_it():

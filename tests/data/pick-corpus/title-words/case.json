@@ -5,7 +5,7 @@
   ],
   "main": "main.tex",
   "picks": [
-    {"phrase": "Yak", "file": "main.tex", "line": 4, "oracle": "exact", "range": "raw"},
-    {"phrase": "Asp", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw"}
+    {"phrase": "Yak", "file": "main.tex", "line": 4, "oracle": "exact", "range": "raw", "default_within": [4, 4]},
+    {"phrase": "Asp", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw", "default_within": [5, 5]}
   ]
 }
