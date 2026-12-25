@@ -48,6 +48,22 @@ test('a separately typeset label joins only its own row, and a named author-year
   });
 });
 
+test('an author-year entry is known by a year on any of its own lines, never by one of the next entry', () => {
+  // plainnat ends an entry with its year, so a first line of names alone is the usual one
+  const names = line('Mina Kim, Joon Park, and Ada Reyes. A field study of', 72, 588);
+  const wrapped = [line('classroom ventilation. Building Notes, 12(3):', 82, 576), line('45-61, 2021.', 82, 564)];
+  const next = line('Sora Lee. Another title.', 72, 546);
+  const point = { x: 72, y: 600 };
+  assert.deepEqual(citationLines([names, ...wrapped, next], point, 'cite.kim'), {
+    boxes: [names, ...wrapped].map((item) => item.box),
+    number: null,
+  });
+  const undated = line('Mina Kim. A title with no year', 72, 588);
+  const following = [line('Sora Lee. Another title.', 72, 576), line('Notes, 2020.', 82, 564)];
+  assert.equal(citationLines([undated, ...following], point, 'cite.kim'), null);
+  assert.equal(citationLines([names, line('45-61, 2021.', 82, 540)], point, 'cite.kim'), null);
+});
+
 test('direct links follow the printed label even when the fixed top margin spans more than a line', () => {
   for (const size of [6, 7, 8, 10, 11, 12, 14]) {
     const lines = [1, 2, 3].map((number) =>

@@ -23,6 +23,40 @@ function mayCite(name?: string) {
   return name === undefined || (name.startsWith('cite.') && name.length > 5);
 }
 
+/** One printed row that can take part in an entry: its place, words and bracket label. */
+type Row = { box: LineBox; text: string; label: RegExpExecArray | null };
+
+/**
+ * The rows that continue the entry starting at first, whose first row ends at right: one below the other at the pitch
+ * of wrapped lines, in the entry's hanging indent. Read by position even when two columns are interleaved in the PDF
+ * content stream.
+ */
+function continuationRows(rows: readonly Row[], first: LineBox, right: number): Row[] {
+  const { size, x0, y } = first;
+  const below = rows
+    .filter(
+      (row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, x0 + 4 * size),
+    )
+    .sort((one, other) => other.box.y - one.box.y);
+  const found: Row[] = [];
+  for (const row of below) {
+    const next = row.box;
+    const pitch = ((found.at(-1)?.box.y ?? y) - next.y) / size;
+    if (
+      pitch < 0.9 ||
+      pitch > 1.6 ||
+      Math.abs(next.size - size) > size * 0.15 ||
+      next.x0 < x0 + size * 0.65 ||
+      row.label ||
+      numberedStart.test(row.text) ||
+      (found.length && Math.abs(next.x0 - found[0].box.x0) > size * 0.25)
+    )
+      break;
+    found.push(row);
+  }
+  return found;
+}
+
 /**
  * TeX and Typst place the link above the label, sometimes on the previous line's baseline.
  * Require a single plausible start below it. A direct link lacks TeX's citation name, so
@@ -31,7 +65,7 @@ function mayCite(name?: string) {
  */
 function citationLines(lines: readonly TextLine[], point: { x: number; y: number }, name?: string): Citation | null {
   if (!mayCite(name)) return null;
-  const rows = lines.flatMap(({ t: folded, box }) => {
+  const rows: Row[] = lines.flatMap(({ t: folded, box }) => {
     if (
       !box ||
       box.ang !== 0 ||
@@ -55,7 +89,13 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
     const drop = (point.y - box.y) / box.size;
     if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= 1.6)) return false;
     if (label) return true;
-    return inset <= 0.3 && (numberedStart.test(text) || (/^\p{L}/u.test(text) && publicationYear.test(text)));
+    if (inset > 0.3) return false;
+    if (numberedStart.test(text)) return true;
+    // An author-year entry has no label, and its year may stand on any of its lines: many styles end the entry with it.
+    return (
+      /^\p{L}/u.test(text) &&
+      [text, ...continuationRows(rows, box, box.x1).map((row) => row.text)].some((words) => publicationYear.test(words))
+    );
   });
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
@@ -73,27 +113,8 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
     boxes[0] = { ...box, x1: title.box.x1 };
     dated = dateField.test(title.text);
   }
-  // Read by position even when two columns are interleaved in the PDF content stream.
-  const below = rows
-    .filter(
-      (row) =>
-        row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(boxes[0].x1, x0 + 4 * size),
-    )
-    .sort((first, second) => second.box.y - first.box.y);
-  for (const row of below) {
-    const next = row.box;
-    const pitch = (boxes[boxes.length - 1].y - next.y) / size;
-    if (
-      pitch < 0.9 ||
-      pitch > 1.6 ||
-      Math.abs(next.size - size) > size * 0.15 ||
-      next.x0 < x0 + size * 0.65 ||
-      row.label ||
-      numberedStart.test(row.text) ||
-      (boxes.length > 1 && Math.abs(next.x0 - boxes[1].x0) > size * 0.25)
-    )
-      break;
-    boxes.push(next);
+  for (const row of continuationRows(rows, box, boxes[0].x1)) {
+    boxes.push(row.box);
     dated ||= dateField.test(row.text);
   }
   if (!name) {
