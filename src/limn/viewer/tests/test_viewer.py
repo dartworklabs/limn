@@ -4440,7 +4440,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
                 extract_js_fn("savedPin"),
                 extract_js_fn("savePin"),
                 extract_js_fn("cancelSelection"),
-                JS_API_WAIT + extract_js_fn("pick"),
+                "function releasedDrag(){return undefined;}",  # these drags read no text of their page (pdf/input-selection.ts)
+                JS_API_WAIT + extract_js_fn("keptRegion") + extract_js_fn("pick"),
                 extra_body,
             ]
         )

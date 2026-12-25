@@ -33,7 +33,9 @@ def paper():
 
 
 class TouchText(BrowserBase):
-    """The two-column paper in the real viewer on a phone."""
+    """The two-column paper in the real viewer on a phone. cut: no pick reaches the server."""
+
+    cut = False
 
     def setUp(self):
         """Put the paper on screen as the manuscript's build."""
@@ -53,6 +55,8 @@ class TouchText(BrowserBase):
         request = route.request
         if urlparse(request.url).path == "/api/pick":
             self.asked = request.post_data_json
+            if self.cut:
+                return route.abort()
             self.PICK = {"frac": self.asked["frac"], "pdf_build": self.asked["pdf_build"], "quote": ""}
         return super().route(route)
 
@@ -138,3 +142,29 @@ class TouchText(BrowserBase):
         self.assertFalse(quote)
         self.assertAlmostEqual(asked[2] - asked[0], 0.14 * PAGE_WIDTH, delta=1)
         self.assertAlmostEqual(asked[3] - asked[1], 0.012 * PAGE_HEIGHT, delta=1)
+
+    def test_a_paragraph_picked_while_cut_off_is_kept_with_all_its_lines(self):
+        """The server reads the words of a kept pin from its box when the connection is back. A box from the paragraph's
+        first letter to its last is a narrow strip where the last line is short, and holds a few letters of each line, so
+        the box that is kept holds every line whole and nothing of the other column."""
+        self.cut = True
+        page = self.view()
+        self.long_press(page, LEFT_X + 40, 206)
+        kept = page.evaluate(
+            "(({offline,frac,rect})=>({offline,frac,rect}))(COMPOSE.current)",
+        )
+        self.assertTrue(kept["offline"])
+        left, top, width, height = kept["frac"]
+        self.assertAlmostEqual(left * PAGE_WIDTH, LEFT_X, delta=3)
+        self.assertGreater((left + width) * PAGE_WIDTH, LEFT_X + 180)
+        self.assertLess((left + width) * PAGE_WIDTH, RIGHT_X)
+        self.assertLess(top * PAGE_HEIGHT, PAGE_HEIGHT - 600)
+        self.assertGreater((top + height) * PAGE_HEIGHT, PAGE_HEIGHT - 600 + 28)
+        self.assertLess((top + height) * PAGE_HEIGHT, PAGE_HEIGHT - 600 + 42)
+        rect = kept["rect"]
+        for have, want in zip(
+            (rect["x0"], rect["y0"], rect["x1"], rect["y1"]),
+            (left * PAGE_WIDTH, top * PAGE_HEIGHT, (left + width) * PAGE_WIDTH, (top + height) * PAGE_HEIGHT),
+            strict=True,
+        ):
+            self.assertAlmostEqual(have, want, delta=0.1)

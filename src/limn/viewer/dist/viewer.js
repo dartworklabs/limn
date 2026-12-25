@@ -48206,6 +48206,32 @@ function saveRefused(selection, data, what) {
 
 // ------------------------------------------------ composer
 
+/** The box a selection is kept with when no server can read it now. The stroke over a few lines of text may be a narrow
+ * strip, from a letter in the first line to one under it in the last, and the server would later read the pin's words
+ * from that strip. The box around the chosen lines holds them whole. A stroke within one line, over an area or from
+ * column to column stays as it was drawn. */
+function keptRegion(region, choice) {
+  const pieces = (choice?.mode === 'text' && choice.text?.pieces) || [];
+  if (pieces.length < 2) return region;
+  const widest = pieces.reduce((most, piece) => (piece[2] > most[2] ? piece : most));
+  if (pieces.some((piece) => piece[0] >= widest[0] + widest[2] || piece[0] + piece[2] <= widest[0])) return region;
+  const left = Math.min(...pieces.map((piece) => piece[0])),
+    top = Math.min(...pieces.map((piece) => piece[1])),
+    right = Math.max(...pieces.map((piece) => piece[0] + piece[2])),
+    bottom = Math.max(...pieces.map((piece) => piece[1] + piece[3]));
+  // The page's size in points, which the stroke is given in beside its page fractions.
+  const pageWidth = (region.x1 - region.x0) / region.frac[2],
+    pageHeight = (region.y1 - region.y0) / region.frac[3];
+  return {
+    ...region,
+    x0: left * pageWidth,
+    y0: top * pageHeight,
+    x1: right * pageWidth,
+    y1: bottom * pageHeight,
+    frac: [left, top, right - left, bottom - top],
+  };
+}
+
 /** Resolve a PDF region for the composer or relocation banner. Ignore stale replies and run queued saves only
  * on success. A missing source location can still leave readable PDF text in the error panel. */
 async function pick(region, downhill) {
@@ -48271,7 +48297,7 @@ async function pick(region, downhill) {
     // write in. A save pressed while the server was still being asked is cancelled above, like any failed pick's; one
     // pressed from here on waits for the selection.
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
-      await composerQueue().pick(region);
+      await composerQueue().pick(keptRegion(region, releasedDrag(COMPOSE.box)?.choice));
       if (seq !== PICKSEQ) return;
       if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
       if (COMPOSE.pendingSave) {
