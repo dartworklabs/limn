@@ -742,8 +742,8 @@ def check_suggestion(
     suggestion: Suggestion, span: tuple[int, int] | None, takes_suggestions: bool
 ) -> SuggestRefusal | None:
     """A suggestion's own rules on the lines it replaces, span (lo, hi), or None when they hold - in this order: only a
-    line pin (span not None) of a document that takes suggestions (takes_suggestions, Doc.takes_suggestions: LaTeX,
-    Markdown and text) takes one; the range spans at most SUGGEST_LINES_MAX lines; base, then text, holds at most SUGGEST_MAX
+    line pin (span not None) of a document that takes suggestions (takes_suggestions, from Doc.takes_suggestions)
+    takes one; the range spans at most SUGGEST_LINES_MAX lines; base, then text, holds at most SUGGEST_MAX
     characters; text differs from base. Whether base is what the lines read now is the caller's next step, since it
     needs the file (docs/adr/0020-suggested-edit-pins.md D1, D2; docs/adr/0025-html-document-surface.md D8)."""
     if not takes_suggestions or span is None:
