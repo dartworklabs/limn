@@ -17,6 +17,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from itertools import groupby
 from typing import NamedTuple, TypeAlias
 
 from limn.builds.typst_parse import Mark
@@ -27,6 +28,8 @@ LABEL_MAX = 12  # the characters of a number or bullet the program printed befor
 MISSES_FREE = 5  # lines without a paragraph that no document is refused for
 MISSES_SHARE = 0.05
 BANDS = 400  # in the height of a page: two of them are less than a line of small print, also on Word's largest page
+
+LETTERS_ABOVE = 0.78  # the share of a line's height that lies above the line its letters stand on, in most fonts
 
 Rect: TypeAlias = tuple[float, float, float, float]
 load_json: Callable[[bytes], object] = json.loads
@@ -171,28 +174,90 @@ _XML = re.compile(
 _TAG = re.compile(r"<[^>]*>")
 
 
+class _Piece(NamedTuple):
+    """A piece as pdftohtml writes it: its box in the units of its page, its text, and the paragraph its colour names."""
+
+    page: int
+    left: float
+    top: float
+    width: float
+    height: float
+    text: str
+    number: int
+
+
 def coloured_pieces(raw: bytes) -> tuple[int, list[ColouredPiece]]:
     """The number of pages and the pieces with text in what `pdftohtml -xml` wrote. It can hold characters XML does not
     allow, so it is read line by line and not as XML. Raises ValueError for output of another form."""
     colours: dict[str, int] = {}
-    pieces: list[ColouredPiece] = []
-    page, width, height = 0, 0.0, 0.0
-    for found in _XML.finditer(raw.decode("utf-8", "replace")):
-        if found["page"] is not None:
-            page, width, height = int(found["page"]), float(found["wide"]), float(found["tall"])
-            if width <= 0 or height <= 0:
+    sizes: dict[int, tuple[float, float]] = {}
+    found: list[_Piece] = []
+    page = 0
+    for item in _XML.finditer(raw.decode("utf-8", "replace")):
+        if item["page"] is not None:
+            page = int(item["page"])
+            sizes[page] = float(item["wide"]), float(item["tall"])
+            if min(sizes[page]) <= 0:
                 raise ValueError("pdftohtml gave a page without a size")
-        elif found["font"] is not None:
-            colours[found["font"]] = number_of(int(found["colour"], 16)) or 0
-        elif page:
-            text = _as_read(html.unescape(_TAG.sub("", found["text"])))
-            box = (float(found["left"]), float(found["top"]), float(found["width"]), float(found["height"]))
-            rect = box_on_page(*box, width, height)
-            if text.strip() and rect is not None and found["use"] in colours:
-                pieces.append(ColouredPiece(Printed(page, rect, text), colours[found["use"]]))
+        elif item["font"] is not None:
+            colours[item["font"]] = number_of(int(item["colour"], 16)) or 0
+        elif page and item["use"] in colours:
+            left, top, width, height = (float(item[name]) for name in ("left", "top", "width", "height"))
+            text = _as_read(html.unescape(_TAG.sub("", item["text"])))
+            found.append(_Piece(page, left, top, width, height, text, colours[item["use"]]))
     if not page:
         raise ValueError("pdftohtml gave no pages")
+    pieces: list[ColouredPiece] = []
+    for flat, group in groupby(found, lambda one: one.width != 0):
+        for one in group if flat else (one for line in _turned_lines(group) for one in _upright(line)):
+            rect = box_on_page(one.left, one.top, one.width, one.height, *sizes[one.page])
+            if one.text.strip() and rect is not None:
+                pieces.append(ColouredPiece(Printed(one.page, rect, one.text), one.number))
     return page, pieces
+
+
+def _turned_lines(pieces: Iterable[_Piece]) -> list[list[_Piece]]:
+    """Pieces without a width by the line of turned text they make: they share their place from the left, and each
+    begins where the one before it ends, further down the page or further up."""
+    lines: list[list[_Piece]] = []
+    for one in pieces:
+        if lines:
+            line = lines[-1]
+            last, step = line[-1], one.top - line[-1].top
+            on = len(line) == 1 or step * (last.top - line[-2].top) > 0
+            if (one.page, one.left) == (last.page, last.left) and on and 0 < abs(step) <= last.height * len(last.text):
+                line.append(one)
+                continue
+        lines.append([one])
+    return lines
+
+
+def _upright(line: Sequence[_Piece]) -> list[_Piece]:
+    """The pieces of one line of text that is turned by 90 degrees, with the boxes they are printed in, those of one
+    colour in a row as one. pdftohtml gives such a piece no width: left is where the letters stand on their line, and
+    top is where the piece begins less the height of its letters above that line, measured down the page although the
+    letters lie on their side. Which way the text goes, down or up, only a second piece says."""
+    if len(line) == 1 and not any(letter.isalnum() for letter in line[0].text):
+        return []  # a sign without a width, which is not turned
+    steps = [after.top - one.top for one, after in zip(line, line[1:], strict=False)]
+    way = 0 if not steps else 1 if steps[0] > 0 else -1
+    # a piece that goes down is as much longer than one letter is high as its letters but the last one take
+    sizes = [
+        one.height - max(0, step) * (1 - 1 / max(1, len(one.text))) for one, step in zip(line, steps, strict=False)
+    ]
+    size = max(1.0, min([*sizes, line[-1].height]))
+    above = LETTERS_ABOVE * size
+    left = line[0].left - {1: size - above, 0: size / 2, -1: above}[way]
+    out: list[_Piece] = []
+    start = 0
+    for number, group in groupby(line, lambda one: one.number):
+        part = list(group)
+        start += len(part)
+        begin = part[0].top + above - (0 if way else size / 2)
+        end = line[start].top + above if start < len(line) else part[-1].top + above + (way or 1) * size / 2
+        text = "".join(one.text for one in part)
+        out.append(_Piece(part[0].page, left, min(begin, end), size, abs(end - begin), text, number))
+    return out
 
 
 def _as_read(text: str) -> str:

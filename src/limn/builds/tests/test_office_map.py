@@ -506,6 +506,7 @@ PLACES = st.tuples(st.integers(0, 6), st.integers(0, 2), st.integers(0, 2), st.i
 
 
 @example(outline=[("a11", [])], printed=[("111", (0, 0, 0, 0))])
+@example(outline=[("가", [])], printed=[("1가 ", (0, 0, 0, 0))])
 @settings(max_examples=150, deadline=None)
 @given(
     outline=st.lists(st.tuples(WORDS, st.lists(WORDS, max_size=3)), min_size=1, max_size=5),
@@ -529,7 +530,7 @@ def test_a_mark_always_names_a_paragraph_that_holds_the_printed_text(outline, pr
         letters, whole = key_of(seen).plain.letters, key_of(own).plain.letters
         # behind a label of a line that names its place: two letters of the paragraph, or all of a shorter one
         rest = any(letters[cut:] in whole for cut in range(1, len(letters) - 1))
-        assert belongs(key_of(seen), key_of(own)) or rest or seen.endswith(own.strip()) and len(whole) < 2
+        assert belongs(key_of(seen), key_of(own)) or rest or letters.endswith(whole) and len(whole) < 2
     assert result.found + result.missed == sum(1 for text, _ in printed if text.strip())
 
 
@@ -582,6 +583,64 @@ def test_a_colour_names_the_paragraph_on_every_page():
     result = word(["하나", "둘 셋"], [piece("하나", 0)], [piece("둘", 1), piece("셋", 1, top=140)])
     assert placed(result) == [(1, 1), (2, 2), (2, 2)]
     assert result.marks[0].rect == (0.1, 0.1, 0.125, 0.02)
+
+
+TURNED = [("Re", 330, 29), ("siz", 347, 30), ("e.", 364, 28)]
+
+
+def test_a_line_that_is_turned_down_the_page_is_one_mark():
+    """pdftohtml gives its pieces no width; each begins where the one above it ends. The letters lie to the right of the
+    line they stand on, and top is higher than the text by as much."""
+    line = [piece(text, 0, top=top, left=417, width=0, height=tall) for text, top, tall in TURNED]
+    beside = [
+        piece(text, 1, top=top, left=383, width=0, height=tall) for text, top, tall in [("N", 330, 20), ("ow", 341, 28)]
+    ]
+    result = word(["Resize.", "Now"], [*line, *beside])
+    assert placed(result) == [(1, 1), (1, 2)]
+    left, top, width, height = result.marks[0].rect
+    assert (left * WIDE, width * WIDE) == pytest.approx((417 - 0.22 * 20, 20), abs=1.5)
+    assert (top * TALL, (top + height) * TALL) == pytest.approx((330 + 0.78 * 20, 364 + 0.78 * 20 + 10), abs=8)
+
+
+def test_a_line_that_is_turned_up_the_page_is_one_mark():
+    """Each piece begins where the one below it ends, and the letters lie to the left."""
+    pieces = [
+        piece(text, 0, top=top, left=61, width=0, height=20) for text, top in [("Ce", 390), ("nt", 373), ("er", 359)]
+    ]
+    result = word(["Center"], pieces)
+    left, top, width, height = result.marks[0].rect
+    assert (left * WIDE, width * WIDE) == pytest.approx((61 - 0.78 * 20, 20), abs=0.1)
+    assert (top * TALL, (top + height) * TALL) == pytest.approx((359 + 0.78 * 20 - 10, 390 + 0.78 * 20), abs=0.1)
+
+
+def test_a_turned_piece_alone_stands_around_its_place_and_a_sign_without_a_width_has_none():
+    """One piece does not say which way it is turned, and a mark above a letter is no turned text."""
+    result = word(["값", "\u0301"], [piece("값", 0, top=200, left=400, width=0), piece("\u0301", 1, left=300, width=0)])
+    assert placed(result) == [(1, 1)]
+    left, _, width, _ = result.marks[0].rect
+    assert left * WIDE < 400 < (left + width) * WIDE
+
+
+@pytest.mark.parametrize("way", [1, -1], ids=["down", "up"])
+def test_turned_cells_below_each_other_are_lines_of_their_own(way):
+    """Those of one column share their place from the left, and nothing else is printed between them."""
+    rows = [(row, text) for row in range(3) for text in enumerate(("첫", "째", "칸"))]
+    pieces = [piece(text, row, top=200 + 200 * row + way * 20 * n, left=300, width=0) for row, (n, text) in rows]
+    result = word(["첫째칸"] * 3, pieces)
+    assert placed(result) == [(1, 1), (1, 2), (1, 3)]
+    assert all(mark.rect[3] * TALL < 60 for mark in result.marks)
+
+
+def test_two_paragraphs_on_one_turned_line_have_a_mark_each():
+    """A number in front of a turned line has no colour of a paragraph."""
+    pieces = [
+        piece(text, font, top=top, left=300, width=0)
+        for text, font, top in [("1.", 3, 100), ("하나", 0, 130), ("둘", 1, 160)]
+    ]
+    result = word(["하나", "둘"], pieces, fonts=(1, 2, 3, "#000000"))
+    assert placed(result) == [(1, 1), (1, 2)]
+    (_, first, _, tall), (_, second, _, _) = (mark.rect for mark in result.marks)
+    assert first + tall == pytest.approx(second)
 
 
 def test_the_pieces_of_a_printed_line_become_one_mark():
