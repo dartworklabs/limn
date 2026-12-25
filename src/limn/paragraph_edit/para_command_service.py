@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.paragraph_edit.edit_service import Changed, ChangedMeanwhile, OpenElsewhere, change_file
+from limn.paragraph_edit.edit_service import Changed, ChangedMeanwhile, OpenElsewhere, OtherNames, change_file
 from limn.paragraph_edit.edit_values import (
     CannotChange,
     DeleteParagraph,
@@ -145,9 +145,11 @@ def _edit(options: ParaOptions) -> Edit:
 def _change(file: Path, edit: Edit) -> int:
     """Make the change and say what came of it."""
     match change_file(file, edit):
-        case Changed(number=number, copy=copy):
+        case Changed(number=number, copy=copy, others=others):
             print(_done(edit, number))
             print("the file as it was: %s" % copy)
+            if names := _left_behind(others):
+                print("limn para: the old text stays under %s (hard link)" % names, file=sys.stderr)
             return 0
         case ReadsOtherwise(now=now):
             return _say("the paragraph reads otherwise now:\n%s" % now)
@@ -159,6 +161,15 @@ def _change(file: Path, edit: Edit) -> int:
             return _say("a word processor has the file open (%s): close it there first" % mark.name)
         case ChangedMeanwhile():
             return _say("the file changed meanwhile: look at it again")
+
+
+def _left_behind(others: OtherNames) -> str:
+    """The names that still lead to the old text, on one line; empty when there are none."""
+    names = [str(name) for name in others.beside]
+    if others.elsewhere:
+        many = "" if others.elsewhere == 1 else "s"
+        names.append("%d other name%s of the file in other folders" % (others.elsewhere, many))
+    return " and ".join(names)
 
 
 def _done(edit: Edit, number: ParagraphNumber) -> str:

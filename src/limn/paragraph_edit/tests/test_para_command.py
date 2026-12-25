@@ -168,6 +168,22 @@ def test_a_link_to_the_document_stays_a_link(document, para, tmp_path):
     assert link.is_symlink() and texts(document)[0] == "일"
 
 
+def test_the_other_name_of_a_changed_file_is_warned_about_once(document, para, tmp_path):
+    """A new file takes the place of the old one, so a hard link keeps the old text. The change is made all the same,
+    and one line says which name was left behind."""
+    beside, elsewhere = document.with_name("같은 글.hwp"), tmp_path / "먼 글.hwp"
+    os.link(document, beside)
+    status, said, why = para("set", document, 1, "--was", "하나", "--text", "일")
+    assert status == 0 and said.startswith("paragraph 1 changed\n")
+    assert why.count("\n") == 1 and why.startswith("limn para: ") and str(beside) in why and "old text" in why
+    assert texts(document)[0] == "일" and texts(beside)[0] == "하나"
+    assert para("set", document, 1, "--was", "일", "--text", "하나")[2] == ""
+    os.link(document, elsewhere)
+    why = para("set", document, 1, "--was", "하나", "--text", "일")[2]
+    assert why.count("\n") == 1 and "1 other name" in why and "old text" in why
+    assert para("set", document, 1, "--was", "일", "--text", "하나")[2] == ""
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any file")
 def test_a_read_only_document_is_left_alone(document, para, tmp_path):
     """Replacing the file would pass over the protection, which the folder's permissions allow."""

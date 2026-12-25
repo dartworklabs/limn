@@ -29,11 +29,21 @@ KEPT = 20  # the copies kept of one document
 
 
 @dataclass(frozen=True)
+class OtherNames:
+    """The hard links a changed file had. They keep the old text, because a new file took its place. beside are those in
+    the document's folder; elsewhere counts the rest, which only a search of the whole disk would find."""
+
+    beside: tuple[Path, ...]
+    elsewhere: int
+
+
+@dataclass(frozen=True)
 class Changed:
     """The file is changed. number is the paragraph changed, added or taken out; copy is the file as it was."""
 
     number: ParagraphNumber
     copy: Path
+    others: OtherNames
 
 
 @dataclass(frozen=True)
@@ -81,8 +91,24 @@ def change_file(path: Path, edit: Edit) -> Outcome:
         with _beside(document, data) as fresh:
             if document.read_bytes() != raw:
                 return ChangedMeanwhile()
+            others = _other_names(document)
             os.replace(fresh, document)
-        return Changed(number, copy)
+        return Changed(number, copy, others)
+
+
+def _other_names(document: Path) -> OtherNames:
+    """The other names of the file as it is now."""
+    file = document.stat()
+    if file.st_nlink == 1:
+        return OtherNames((), 0)
+    beside: list[Path] = []
+    with contextlib.suppress(OSError):  # a folder whose names this account may not list
+        for name in sorted(os.listdir(document.parent)):
+            entry = document.with_name(name)
+            with contextlib.suppress(OSError):  # gone meanwhile
+                if name != document.name and os.path.samestat(entry.lstat(), file):
+                    beside.append(entry)
+    return OtherNames(tuple(beside), max(0, file.st_nlink - 1 - len(beside)))
 
 
 @contextlib.contextmanager
