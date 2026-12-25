@@ -104,9 +104,10 @@ ADDED_EMPTY_LINE = re.compile(rb"(?m)^%DIF >[ \t]*$")
 # Where a byte that is no UTF-8 stands while latexdiff reads the file as UTF-8: letters of a private plane, from this one.
 STRAY_BYTE = 0x10F700
 STRAY_BYTES = re.compile(rb"\xf4\x8f[\x9e\x9f][\x80-\xbf]")
-# What latexdiff --flatten says of a file it does not find; the groups: the snapshot's side, the file under it, the command.
+# What latexdiff --flatten says of a file it does not find; the groups: the snapshot's side, the file under it,
+# whether an \include reads it.
 INPUT_LEFT = re.compile(
-    r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\(input|include)\{"
+    r"Could not find (?:included file|subfile) /work/(old|new)/(.*)\. I will continue but not expand \|(\\include\{)?"
 )
 TEX_LACKS_FILE = "LaTeX Error: File `"
 BUILD_SWITCHES = ("-norc", "-pdf", "-no-shell-escape", "-interaction=nonstopmode")  # latexmk's, for every build here
@@ -649,10 +650,10 @@ def tex_sources(work: Path) -> Iterator[bytes]:
 def files_left_out(log: str) -> list[str] | None:
     """The files of an \\include that latexdiff --flatten, which goes on without a file it does not find, found on neither or
     one side: TeX only warns of such a file, so the manuscript's own PDF is short of it too, and the comparison has to name
-    it. None when text may be left out that TeX will not miss and the manuscript has. Not for an \\input of the new side:
-    the comparison still has the command, and TeX either finds the file in its own tree (glyphtounicode), never runs the
-    command (\\iffalse, verbatim) or stops the build. So for any other command and for an \\input only the old side lacks,
-    whose text would all be marked as new."""
+    it. None when text may be left out that TeX will not miss and the manuscript has. Not for an \\input, \\import or
+    \\subfile of the new side: the comparison still has the command, and TeX either finds the file in its own tree
+    (glyphtounicode) or by a name a command gives, never runs the command (\\iffalse, verbatim) or stops the build. So for
+    one only the old side lacks, whose text would all be marked as new."""
     left: dict[str, set[str]] = {"old": set(), "new": set()}
     included: set[str] = set()
     for line in log.splitlines():
@@ -660,7 +661,7 @@ def files_left_out(log: str) -> list[str] | None:
             found = INPUT_LEFT.search(line)
             if found is None:
                 return None
-            if found[3] == "include":
+            if found[3]:
                 included.add(found[2])
             else:
                 left[found[1]].add(found[2])

@@ -1109,6 +1109,25 @@ class ManuscriptRevisions(Base):
                 self.assertIn(word, text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_part_whose_name_a_command_gives_is_left_to_tex(self):
+        """latexdiff finds no file for \\subfile{chapters/\\name}, which TeX reads. The comparison comes, and its warnings
+        name the part when its change has no mark."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{subfiles}\n\\newcommand\\name{one}\n\\begin{document}\nThe %s.\n"
+            "\\subfile{chapters/\\name}\n\\end{document}\n"
+        )
+        part = "\\documentclass[../main]{subfiles}\n\\begin{document}\nPart %s.\n\\end{document}\n"
+        self.commit_files({"main.tex": (main % "oldword").encode(), "chapters/one.tex": (part % "before").encode()})
+        built, job = self.build_comparison(
+            self.commit_files({"main.tex": (main % "newword").encode(), "chapters/one.tex": (part % "after").encode()})
+        )
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIn(revision_execution.UNMARKED_FILES_NOTE % "chapters/one.tex", built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "after"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
         """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.
         It then wrote a command TeX does not know, so no comparison came, or kept only the last of several groups, so a
