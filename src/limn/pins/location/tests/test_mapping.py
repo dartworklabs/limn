@@ -12,6 +12,7 @@ from limn.pins.location.mapping import (
     built_range,
     built_ranges,
     expand_block,
+    known_range,
     line_boxes,
     merge_boxes,
     page_pad,
@@ -431,3 +432,22 @@ def test_names_set_side_by_side_are_on_the_lines_of_all_their_commands():
     )
     assert said_once(lines, [(1, 5)], "Amber Vole 1 and Bram Heron 2") == (2, 4)
     assert said_once(lines, [(1, 5)], "Amber Vole met the other two of them") is None
+
+
+PARAGRAPHS = ["Heat is lost.", "", "The wall is warm.", "", "The roof is cold."]
+
+
+def test_a_range_that_leaves_words_of_another_file_out_is_a_weak_match():
+    """The rows of the ladder say how much of the box they hold as before, but the match is not said to hold all of it."""
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 1.0, is_part=True)
+    assert (traced.lo, traced.hi, traced.weak, traced.split, traced.score) == (3, 3, True, None, 0.99)
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 0.6, is_part=True)
+    assert (traced.weak, traced.score) == (True, 0.6)
+
+
+def test_a_range_beside_which_another_line_is_named_warns_of_that_line_alone():
+    """One warning a pin: the line of this file, which the reader can go and look at."""
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 0.6, 5, is_part=True)
+    assert (traced.weak, traced.split) == (False, (3, 5))
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 1.0)
+    assert (traced.weak, traced.split, traced.score) == (False, None, 1.0)

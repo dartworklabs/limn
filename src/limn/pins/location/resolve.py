@@ -661,7 +661,7 @@ def _placed_known(
             if any(at is not None and first <= at <= last for at in map(now.get, share.lines))
         )
 
-    traced = known_range(lines, carried.lo, carried.hi, ctx.envs, held, also)
+    traced = known_range(lines, carried.lo, carried.hi, ctx.envs, held, also, known.is_part)
     return _placed(D, file, lines, mtime, traced, True, request, publication, ctx)
 
 

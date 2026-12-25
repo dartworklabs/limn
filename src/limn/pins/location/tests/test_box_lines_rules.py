@@ -7,7 +7,7 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_box_lines_rules.py
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 from hypothesis import given, strategies as st
@@ -136,12 +136,26 @@ def test_a_line_of_code_parts_a_number_from_the_range():
 
 
 def test_a_box_of_two_files_is_on_the_one_more_of_its_letters_are_of():
-    """One pin names one file."""
+    """One pin names one file. It says that it leaves words of the other out, where no line of this one reads that."""
     order = order_of(["heat", "\\input{a}"], ["loss of the wall"])
     got = box_lines([word(1, of=1), word(1, tag=2, of=2), word(1, tag=2, of=2)], order)
-    assert isinstance(got, OnLines) and (got.input, got.lo) == (2, 1)
+    assert isinstance(got, OnLines) and (got.input, got.lo, got.is_part) == (2, 1, True)
     got = box_lines([word(1, of=1), word(1, of=1), word(1, tag=2, of=2)], order)
-    assert isinstance(got, OnLines) and (got.input, got.lo) == (1, 1)
+    assert isinstance(got, OnLines) and (got.input, got.lo, got.hi, got.is_part) == (1, 1, 2, False)
+
+
+def test_a_number_that_a_command_of_another_file_prints_too_leaves_no_word_out():
+    """A page's or a note's number is asked for no more than one of its lines."""
+    order = order_of(["heat", "\\input{a}"], ["loss of the wall"])
+    number = replace(word(1, text="3", how="between"), came=WordLines(((1, 1), (2, 1)), "between"))
+    got = box_lines([word(1, tag=2), number], order)
+    assert isinstance(got, OnLines) and (got.input, got.is_part) == (2, False)
+
+
+def test_a_number_that_several_lines_write_is_asked_for_all_of_them_as_a_word_is():
+    """The text holds it, so that no command far away printed it."""
+    got = box_lines([word(1), word(1, 8, text="1998")], ORDER)
+    assert isinstance(got, OnLines) and (got.lo, got.hi, got.also) == (1, 1, 8)
 
 
 def test_a_box_over_two_places_is_on_the_one_more_of_its_words_are_on():
@@ -244,11 +258,12 @@ def test_a_range_holds_every_line_of_every_word_or_the_answer_names_one_it_leave
     if not isinstance(got, AmongLines) and got.also is not None:
         assert not got.lo <= got.also <= got.hi
         return
-    named = {word.came.text for word in held if word.came is not None and not word.number}
+    named = {word.came.text for word in held if word.came is not None and not word.is_counted}
     for each in held:
         assert each.came is not None
         lines = [line if tag == got.input else 7 for tag, line in each.came.at if (got.input, tag) != (2, 1)]
-        if lines and not each.number:
+        if not each.is_counted:
+            assert got.is_part or len(lines) == len(each.came.at)
             assert all(got.lo <= line <= got.hi for line in lines)
         elif each.is_sure and lines and each.came.at[0][0] == got.input:
             assert got.lo <= lines[0] <= got.hi
@@ -282,8 +297,12 @@ def test_a_point_or_a_stroke_holds_the_words_it_touches():
 
 
 @pytest.mark.parametrize(
-    ("text", "number"), [("12", True), ("(3)", True), ("iv.", True), ("–", True), ("heat", False), ("2a", False)]
+    ("text", "number"),
+    [
+        *((text, True) for text in ("12", "(3)", "–", "iv.", "xcix", "XIV", "I", "c")),
+        *((text, False) for text in ("heat", "2a", "civil", "ill", "civic", "Li", "iiii", "mix")),
+    ],
 )
 def test_a_number_is_what_pages_are_counted_by(text, number):
-    """Digits, Roman numbers and signs alone, in brackets or not."""
+    """Digits, Roman numbers and signs alone, in brackets or not; no word of the letters that those are written with."""
     assert is_number(Printed(0, 0, 1, 1, text)) is number

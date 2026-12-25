@@ -2442,6 +2442,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 Via: TypeAlias = Literal["synctex", "text", "map", "typst", "hwp", "word", "bib"]
 VIAS: tuple[Via, ...] = get_args(Via)
 WEAK_SCORE = 0.3  # below this a weighed selection's best range is flagged as a weak match
+PART_SCORE_MAX = 0.99  # the most that a match says of itself whose selection may hold words of another file
 SPLIT_MARGIN = 0.12  # two paths scoring closer than this that land apart are flagged as disagreeing
 
 
@@ -2941,18 +2942,22 @@ def known_range(
     envs: Sequence[str],
     held: Callable[[int, int], float],
     also: int | None = None,
+    is_part: bool = False,
 ) -> Traced:
     """The range ladder around lines lo..hi that every word of a selection is known to come from: nothing is weighed, so
     no match is weak. held answers the share of the selection's letters that come from a range of lines, the score of
     each rung. also: the first line of another place the selection is on; split names it where the default range does
-    not hold it."""
+    not hold it. is_part: whether the selection may hold words of another file: then the match is weak, and no score says
+    that these lines hold all of it, unless a line of this file is named already."""
     levels, _, _ = rung_ladder(lines, lo, hi, envs)
     for level in levels:
         level["score"] = round(held(*_ends(level)), 2)
     default, kind = holding_default(lines, lo, hi, envs)
     first, last = _ends(default)
     split = None if also is None or first <= also <= last else (lo, also)
-    return Traced("synctex", lo, hi, held(first, last), first, last, kind, levels, _name(default), False, split)
+    weak = is_part and split is None
+    score = min(held(first, last), PART_SCORE_MAX) if weak else held(first, last)
+    return Traced("synctex", lo, hi, score, first, last, kind, levels, _name(default), weak, split)
 
 
 def _ends(level: Mapping[str, object]) -> tuple[int, int]:

@@ -2,7 +2,8 @@
 
 A box is answered with one range of one file. The range holds every line that a word of the box may have come from, or
 the answer names a line it leaves out (`also`): that of another place of the text, where the box reaches over both columns
-of the page, or another line of a word that stands on several. A number and a sign are asked for one of their lines.
+of the page, or another line of a word that stands on several; or it says that a line of another file is left out
+(`is_part`). A number and a sign that no line writes are asked for one of their lines.
 docs/adr/0107-lines-by-reading-order.md, theorem 3.
 """
 
@@ -15,7 +16,8 @@ from limn.platform.page_nodes import OnPage, WordLines
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.text import SourceLine
 
-_NUMBER = re.compile(r"[\W\d_]+|\W*(?:[ivxlc]+|[IVXLC]+)\W*")
+_NUMBER = re.compile(r"[\W\d_]+")
+_ROMAN = re.compile(r"\W*(?=\w)c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})\W*")  # as pages are numbered: no "civil"
 # A line that prints nothing of its own: a blank one, a comment, or one that begins or ends a display or an environment.
 _BARE = re.compile(r"\s*(?:(?:\\(?:begin|end)\s*\{[^{}]*\}|\\[\[\]]|\$\$)\s*)?(?:%.*)?")
 
@@ -46,7 +48,12 @@ class TracedWord:
     def is_sure(self) -> bool:
         """Whether the box is on the word's line for this word alone. A number or a sign that no line writes is not: a
         note's mark is printed beside the note, and may be of the command that printed all notes."""
-        return len(self.at) == 1 and (self.is_read or not self.number)
+        return len(self.at) == 1 and not self.is_counted
+
+    @property
+    def is_counted(self) -> bool:
+        """Whether the word is a number or a sign that no line writes: TeX or a command prints it."""
+        return self.number and not (self.came is not None and self.came.how in ("written", "called"))
 
     @property
     def is_read(self) -> bool:
@@ -65,35 +72,40 @@ class Share:
 @dataclass(frozen=True, slots=True)
 class OnLines:
     """The box is on lines lo..hi of an input: each word it holds came from there. also: a line of the input that they
-    leave out and it may hold words of, None when there is none. shares: the lines of its words, one by one."""
+    leave out and it may hold words of, None when there is none. shares: the lines of its words, one by one. is_part:
+    whether it may hold words of a line of another input that no line of this one reads."""
 
     input: InputNumber
     lo: SourceLine
     hi: SourceLine
     also: SourceLine | None
     shares: tuple[Share, ...]
+    is_part: bool
 
 
 @dataclass(frozen=True, slots=True)
 class AmongLines:
     """What the box holds was read from lines lo..hi of an input, and its text does not tell from which: a formula's
-    signs, a number TeX counted, an image's words."""
+    signs, a number TeX counted, an image's words. is_part: as OnLines has it."""
 
     input: InputNumber
     lo: SourceLine
     hi: SourceLine
     shares: tuple[Share, ...]
+    is_part: bool
 
 
 @dataclass(frozen=True, slots=True)
 class CalledOn:
-    """The box holds the text of macros alone, which lines lo..hi of an input call. also: as OnLines has it."""
+    """The box holds the text of macros alone, which lines lo..hi of an input call. also, is_part: as OnLines has
+    them."""
 
     input: InputNumber
     lo: SourceLine
     hi: SourceLine
     also: SourceLine | None
     shares: tuple[Share, ...]
+    is_part: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,11 +162,12 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     whole = sum(word.letters for word in told)
     shares = tuple(Share(tuple(lines), word.letters / whole) for word, lines in mine)
     asked = [(word, _lines_in(here, word, order)) for word in told]
+    is_part = any(_is_apart(here, word, order) for word in told)
     if not any(word.is_read for word, _ in mine):
         every = [line for _, lines in asked for line in lines]
         if all(word.came is not None and word.came.how == "called" for word, _ in mine):
-            return CalledOn(here, min(every), max(every), None, shares)
-        return AmongLines(here, min(every), max(every), shares)
+            return CalledOn(here, min(every), max(every), None, shares, is_part)
+        return AmongLines(here, min(every), max(every), shares, is_part)
     source = order.source.files.get(here, ())
     beyond = [word for word in words if word.side == "beyond" and word.is_read and word.at[0][0] == here]
     pieces = _pieces([word for word, _ in mine if word.is_sure], beyond)
@@ -163,7 +176,7 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     best, *others = sorted(pieces, key=lambda piece: -piece.letters)
     also = others[0].lo if others else _left(asked, best)
     called = all(word.came is not None and word.came.how != "written" for word, _ in mine)
-    return (CalledOn if called else OnLines)(here, best.lo, best.hi, also, shares)
+    return (CalledOn if called else OnLines)(here, best.lo, best.hi, also, shares, is_part)
 
 
 def _lines_in(here: InputNumber, word: TracedWord, order: ReadingOrder) -> list[SourceLine]:
@@ -172,11 +185,18 @@ def _lines_in(here: InputNumber, word: TracedWord, order: ReadingOrder) -> list[
     return [SourceLine(line) for line in dict.fromkeys(lines) if line is not None]
 
 
+def _is_apart(here: InputNumber, word: TracedWord, order: ReadingOrder) -> bool:
+    """Whether a word may have come from a line of another input that no line of this one reads. A number or a sign that no
+    line writes is not asked, as long as it may be of this one."""
+    away = [number for number, _ in word.at if number != here and order.reader(here, number) is None]
+    return len(away) == len(word.at) if word.is_counted else bool(away)
+
+
 def _reach(word: TracedWord, lines: Sequence[SourceLine], pieces: Sequence[_Piece], source: Sequence[str]) -> None:
     """Widen the pieces to the lines next to them that the word may have come from: to each of them, as each may be the
-    one, but for a number or a sign to the nearest."""
+    one, but for a number or a sign that no line writes to the nearest."""
     far = sorted(lines, key=lambda line: min(piece.off(line) for piece in pieces))
-    for line in far[:1] if word.number else far:
+    for line in far[:1] if word.is_counted else far:
         piece = min(pieces, key=lambda piece: piece.off(line))
         if _is_next(line, piece.lo, source) or _is_next(piece.hi, line, source):
             piece.lo, piece.hi = min(piece.lo, line), max(piece.hi, line)
@@ -184,13 +204,13 @@ def _reach(word: TracedWord, lines: Sequence[SourceLine], pieces: Sequence[_Piec
 
 def _left(asked: Sequence[tuple[TracedWord, Sequence[SourceLine]]], best: _Piece) -> SourceLine | None:
     """The line nearest to the answer that it leaves out and a word of the box may have come from; None when there is none.
-    A number or a sign is asked for no more than one of its lines, and for none beside words of its text: a note's mark,
-    an item's number."""
+    A number or a sign that no line writes is asked for no more than one of its lines, and for none beside words of its
+    text: a note's mark, an item's number."""
     named = {word.came.text for word, _ in asked if word.came is not None and not word.number}
     out: list[SourceLine] = []
     for word, lines in asked:
         beyond = [line for line in lines if best.off(line)]
-        if not word.number or (len(beyond) == len(lines) and word.came is not None and word.came.text not in named):
+        if not word.is_counted or (len(beyond) == len(lines) and word.came is not None and word.came.text not in named):
             out += beyond
     return min(out, key=best.off, default=None)
 
@@ -287,7 +307,9 @@ def _seat(word: TracedWord) -> tuple[float, float]:
 
 def is_number(word: OnPage) -> bool:
     """Whether a word's text is a number as pages are counted by: digits, a Roman number, or signs alone."""
-    return _NUMBER.fullmatch(word.text) is not None
+    small = word.text.lower()
+    is_roman = word.text in (small, small.upper()) and _ROMAN.fullmatch(small) is not None
+    return is_roman or _NUMBER.fullmatch(word.text) is not None
 
 
 def sides(words: Sequence[OnPage], x0: float, y0: float, x1: float, y1: float) -> Iterator[Side]:
