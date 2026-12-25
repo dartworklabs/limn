@@ -11,6 +11,7 @@ import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise
+from math import isfinite
 from pathlib import Path
 
 from limn.platform.page_nodes import Kind, Node, PageRecord
@@ -119,7 +120,8 @@ def _measure(head: bytes) -> _Measure:
 
 
 def _nodes(text: bytes, measure: _Measure) -> Iterator[Node]:
-    """The nodes of a page's text in its order, each hung under the box it is in."""
+    """The nodes of a page's text in its order, each hung under the box it is in. Raises ValueError or OverflowError for a
+    number that no page has."""
     inside: Node | None = None
     count = 0
     for m in _RECORD.finditer(text):
@@ -130,6 +132,8 @@ def _nodes(text: bytes, measure: _Measure) -> Iterator[Node]:
         kind = _KINDS[mark]
         h, v = int(m["h"]) * measure.unit + measure.left, int(m["v"]) * measure.unit + measure.top
         w, up, down = (int(value) * measure.unit if value else 0.0 for value in (m["w"], m["up"], m["down"]))
+        if not isfinite(h + v + w + up + down):
+            raise ValueError(f"node {count} stands nowhere")
         node = Node(kind, int(m["tag"]), int(m["line"]), h, v, w, up, down, count, inside)
         count += 1
         if inside is not None:
@@ -153,16 +157,16 @@ def _kerns_begin(nodes: Iterable[Node]) -> bool:
 
 def page_record(pdf: Path, page: int) -> PageRecord | None:
     """The record of page `page` (1-based) of the build whose PDF is pdf, read from the piece that holds the page where the
-    build has pieces (piece_of_page), else from the whole file; None when there is no SyncTeX file, it is not one, or
-    the page is not in it whole or holds more than PAGE_RECORDS_MAX records."""
+    build has pieces (piece_of_page), else from the whole file; None when there is no SyncTeX file, it is not one or is
+    damaged, or the page is not in it whole or holds more than PAGE_RECORDS_MAX records."""
     synctex = piece_of_page(pdf, page).with_suffix(".synctex.gz")
     try:
         read = _read(synctex, page)
-    except (OSError, EOFError, ValueError, zlib.error):
+        if read.page is None or read.page.count(b"\n") > PAGE_RECORDS_MAX:
+            return None
+        nodes = tuple(_nodes(read.page, _measure(read.head)))
+    except (OSError, EOFError, ValueError, OverflowError, zlib.error):
         return None
-    if read.page is None or read.page.count(b"\n") > PAGE_RECORDS_MAX:
-        return None
-    nodes = tuple(_nodes(read.page, _measure(read.head)))
     if not nodes or not nodes[0].is_box:
         return None
     shipped = nodes[0].tag, nodes[0].line

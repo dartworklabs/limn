@@ -7,10 +7,12 @@ missing here gets no line, and one that is not printed and stands here draws ano
 Run: uv run pytest -q src/limn/platform/tests/test_tex_source.py
 """
 
+import time
+
 import pytest
 
 from limn.platform.tex_order import ReadingOrder, reading_order
-from limn.platform.tex_reader import folded
+from limn.platform.tex_reader import exponents_first, folded
 
 
 def order_of(*files: str) -> ReadingOrder:
@@ -86,6 +88,25 @@ def test_a_line_may_print_what_it_says(code: str, words: str) -> None:
         ),
         ("\\newcommand{\\outer}{\\inner{} end}\n\\newcommand{\\inner}{deep}", "\\outer", "deep end"),
         ("\\newenvironment{claim}{Claim:}{Done.}", "\\begin{claim}\nheat\n\\end{claim}", "claim heat done"),
+        (
+            "\\newenvironment{claim}{Claim:}{Done.}\\newenvironment{law}{Law. \\begin{claim}}{\\end{claim} So.}",
+            "\\begin{law}\nheat\n\\end{law} flows",
+            "law claim heat done so flows",
+        ),
+        (
+            "\\newenvironment{claim}[1]{Claim #1:}{}\\newenvironment{law}{Law. \\begin{claim}}{\\end{claim}}",
+            "\\begin{law}{two} heat \\end{law}",
+            "law claim two heat",
+        ),
+        (
+            "\\newenvironment{claim}[1]{Claim #1:}{}\\newenvironment{law}{Law. \\begin{claim}}{\\end{claim}}"
+            "\\newenvironment{part}{Part. \\begin{law}}{\\end{law}}",
+            "\\begin{part}{two} heat \\end{part}",
+            "part law claim two heat",
+        ),
+        ("\\newenvironment{law}{Law. \\begin{unknown}}{\\end{unknown}}", "\\begin{law}heat\\end{law}", "law ? heat"),
+        ("\\newenvironment{law}{\\begin{equation}}{\\end{equation}}", "\\begin{law}x\\end{law}", "x ?"),
+        ("\\newenvironment{rows}{\\begin{tabular}}{\\end{tabular}}", "\\begin{rows}{lcr} heat \\end{rows}", "heat"),
         ("\\let\\old\\emph", "\\old{word}", "word"),
         ("\\newcommand{\\self}{again \\self}", "\\self", "again ?"),
     ],
@@ -226,3 +247,446 @@ def test_words_are_compared_without_case_accents_and_forms() -> None:
     assert folded("𝐱") == "x"
     assert folded("Café") == "cafe" == folded("Cafe\u0301")
     assert folded("한글") == "한글"
+
+
+SECONDS_MAX = (
+    1.5  # of the processor's time for a short manuscript: each of these took longer, most of them many times so
+)
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("x", "\\def\\a{" * 4_000),
+        ("x", "\\newcommand{\\a}{" * 2_500),
+        ("x", "\\newcommand{\\a}[" * 2_500),
+        ("x", "\\newenvironment{a}{" * 1_500 + "}{}" * 1_500),
+        ("\\url{a " * 5_000, ""),
+    ],
+    ids=["def", "newcommand", "option", "nested environments", "url"],
+)
+def test_a_group_that_many_commands_open_and_none_closes_is_read_once(code: str, preamble: str) -> None:
+    """The end of a group is looked for once, not from each command again."""
+    begun = time.process_time()
+    order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+def test_the_text_of_a_command_defined_deep_within_others_is_not_known() -> None:
+    """It is not taken again for each text it stands in: what the command prints is left open."""
+
+    def innermost(depth: int) -> str:
+        """What the last of so many commands prints, each defined in the text of the one before it."""
+        names = [f"\\q{letter}" for letter in "abcdefghijkl"[:depth]]
+        return printed(names[-1], "".join(f"\\newcommand{{{name}}}{{" for name in names) + "deep" + "}" * depth)
+
+    assert (innermost(8), innermost(9)) == ("deep", "?")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "{" * 8_000 + "\\)" * 8_000,
+        "\\begin{a}" * 8_000 + "\\end{b}" * 8_000,
+        "{" * 30_000 + "\n" + "$x\n\n" * 1_500,
+        "\\(" * 8_000 + "\\]" * 8_000,
+        "\\end{q}" * 8_000 + "\\sw{a}{b} " * 8_000,
+    ],
+    ids=["groups", "environments", "formulas that a blank line ends", "formulas", "ends in a swapped call"],
+)
+def test_what_closes_is_found_without_a_search_through_all_that_is_open(code: str) -> None:
+    """Thousands of groups that stay open cost each sign that closes nothing."""
+    begun = time.process_time()
+    printed(code, "\\newcommand{\\sw}[2]{#2 #1}")
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+def test_a_blank_line_ends_the_formulas_and_leaves_the_groups_around_them_open() -> None:
+    """What closes behind it closes what was opened before the formula."""
+    order = order_of("\\begin{document}\nx {\\emph{$a {b\n\nc}\nd}\n$e$}\nf}\n\\end{document}")
+    assert [order.lines[place] for place in order.opened[1:8]] == [2, 3, 2, 2, 2, 7, 1]
+
+
+@pytest.mark.parametrize(
+    ("code", "read"),
+    [
+        ("$x_a^b$", "$x^b_a$"),
+        ("$x_a ^b c$", "$x^b_a c$"),
+        ("$x_{a_i^2}^{b_j^3} y$", "$x^{b^3_j}_{a^2_i} y$"),
+        ("$x_\\alpha^\\beta y^2_i$", "$x^\\beta_\\alpha y^2_i$"),
+        ("$x_a^b^c$", "$x^b^c_a$"),
+        ("$x_a_b^c$", "$x_a^c_b$"),
+        ("$x_{a^b y_c^d$", "$x_{a^b y_c^d$"),
+        ("$x_\\{^\\} z$", "$x^\\}_\\{ z$"),
+        ("a_b ^", "a_b ^"),
+        ("a_", "a_"),
+    ],
+)
+def test_an_exponent_is_read_before_the_index_it_is_written_behind(code: str, read: str) -> None:
+    """So TeX prints them. Behind an index whose group ends on another line the code stays as it is."""
+    assert exponents_first(code) == read
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "$x^2$ " + "x_a " * 80_000,
+        "$" + "x_a^b " * 30_000 + "$",
+        "$^2 " + "x_{" * 6_000 + "}" * 6_000 + "$",
+        "$" + "x_{" * 3_000 + "}^2" * 3_000 + "$",
+    ],
+    ids=["indices", "indices with exponents", "nested indices", "nested with exponents"],
+)
+def test_the_indices_of_a_line_are_gone_through_once(code: str) -> None:
+    """The line is not copied for each of them."""
+    begun = time.process_time()
+    exponents_first(code)
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\i " * 200_000, ""),
+        ("\\a[" * 90_000, ""),
+        ("\\begin{" + " " * 2_300 + "{", ""),
+        ("x", "\\newenvironment{" + " " * 2_300 + "\\"),
+        ("\\advance\\a" + " " * 18_000, ""),
+        ("x", "\\newenvironment{a}[" * 18_000),
+        ("x", "\\newtcblisting[" * 20_000),
+        ("x", "\\documentclass[" * 20_000),
+        ("\\bibliography[" * 25_000, ""),
+        ("\\verb" + "\\verb".join(chr(0x4E00 + at) for at in range(10_000)), ""),
+    ],
+    ids=[
+        "letters",
+        "brackets",
+        "the name of an environment",
+        "a defined name",
+        "a length",
+        "options of a definition",
+        "options of a listing",
+        "options of a class",
+        "options of a bibliography",
+        "quotations",
+    ],
+)
+def test_the_rest_of_a_line_is_not_read_again_for_each_command_of_it(code: str, preamble: str) -> None:
+    """A command that something may follow does not look for its end through all the text behind it."""
+    begun = time.process_time()
+    order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\m " * 400, "\\newcommand{\\m}{" + "w " * 390 + "}"),
+        ("\\sw{a}{b} x\\footnote{note}\n" * 14_000, "\\newcommand{\\sw}[2]{#2 #1}"),
+        ("\\foo" + "{a}" * 6_000, ""),
+        ("\\foo{" + "a={" * 9_000, ""),
+    ],
+    ids=["a long macro", "a macro that swaps its arguments", "groups behind a command", "keys in keys"],
+)
+def test_a_call_costs_what_it_prints(code: str, preamble: str) -> None:
+    """Neither the text of its definition nor what was printed before is gone through again for each part of it."""
+    begun = time.process_time()
+    printed(code, preamble)
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+def test_a_file_that_is_read_twice_has_its_lines_under_both_its_numbers():
+    """What stands on a line of the second reading is looked up by that one's number."""
+    names = {1: "/copy/main.tex", 2: "/copy/a.tex", 3: "/copy/a.tex"}
+    texts = {"/copy/main.tex": ["\\input{a}", "\\input{a}"], "/copy/a.tex": ["heat"]}
+    source = reading_order(names, texts.get).source
+    assert {tag: [*lines] for tag, lines in source.files.items()} == {1: texts[names[1]], 2: ["heat"], 3: ["heat"]}
+    assert [*source.holding("heat")] == [(2, 1)]
+
+
+def order_of_body(code: str, preamble: str = "") -> ReadingOrder:
+    """The reading order of a document whose text is code, from its fourth line on."""
+    return order_of(f"\\documentclass{{article}}\n{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
+
+
+TWICE = "\\newcommand{\\d}[1]{#1 #1 #1 #1 #1 #1 #1 #1 #1 #1}"
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\m " * 20_000, "\\newcommand{\\m}{" + "w " * 390 + "}"),
+        ("\\maketitle\n" * 2_000, "\\title{" + "word " * 5_000 + "}"),
+        (("\\loop " + "w " * 50 + "\\repeat\n") * 1_500, ""),
+        ("\\b", "\\newcommand{\\a}{" + "w " * 390 + "}\\newcommand{\\b}{" + "\\a " * 10_000 + "}"),
+        ("\\sw{a}{" * 3_000 + "}" * 3_000, "\\newcommand{\\sw}[2]{#2 #1}"),
+    ],
+    ids=["a macro", "a title", "loops", "a macro of macros", "swaps in swaps"],
+)
+def test_what_a_manuscript_puts_in_again_and_again_ends_the_reading(code: str, preamble: str) -> None:
+    """A few kilobytes may ask for millions of words. No order is told then, so that nobody is given a line by it."""
+    begun = time.process_time()
+    assert not order_of_body(code, preamble).is_whole
+    assert time.process_time() - begun < 2 * SECONDS_MAX
+
+
+def test_a_long_book_with_many_calls_is_read_whole() -> None:
+    """What ends the reading is far beyond what a manuscript asks for: here 5,000 calls that print ten words each."""
+    order = order_of_body("\\m text\n" * 5_000, "\\newcommand{\\m}{one two three four five six seven eight nine ten}")
+    assert order.is_whole and len(order.atoms.texts) == 55_000
+
+
+def test_a_call_that_prints_its_argument_again_and_again_counts_as_not_known() -> None:
+    """Ten times an argument of ten words is told; ten times that is one call's text that nobody knows, on its line."""
+    order = order_of_body("\\d{\\d{\\d{wall}}}\n" + "\\d{" * 9 + "wall" + "}" * 9 + "\nheat", TWICE)
+    assert order.is_whole
+    by_line = [[order.atoms.texts[atom] for atom in order.atoms.between(place, place)] for place in (3, 4, 5)]
+    assert by_line[0] == ["wall"] * 1000
+    assert len(by_line[1]) <= 1000 and "" in by_line[1]
+    assert by_line[2] == ["heat"]
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\author{A \\maketitle wall", ""),
+        ("\\a wall", "\\newcommand{\\a}[1][#1]{#1}"),
+        ("\\a wall", "\\NewDocumentCommand{\\a}{O{#2}O{#1}}{#1 #2}"),
+        ("\\begin{a}wall\\end{a}", "\\newenvironment{a}{\\begin{a}}{\\end{a}}"),
+        (
+            "\\begin{q0}wall\\end{q0}",
+            "".join(f"\\newenvironment{{q{a}}}{{\\begin{{q{a + 9}}}}}{{\\end{{q{a + 9}}}}}\n" for a in range(3_000)),
+        ),
+        (
+            "\\begin{qa}wall\\end{qa}",
+            "".join(
+                f"\\newenvironment{{q{a}}}{{\\begin{{q{b}}}}}{{\\end{{q{b}}}}}\n"
+                for a, b in zip("abcdefghijklmnopqrstuvwxy", "bcdefghijklmnopqrstuvwxyz", strict=True)
+            ),
+        ),
+    ],
+    ids=["a title", "a default of itself", "defaults of each other", "an environment", "a long chain", "a chain"],
+)
+def test_what_puts_in_itself_ends(code: str, preamble: str) -> None:
+    """TeX would not come to an end over it; the word beside it is read all the same."""
+    assert "wall" in order_of_body(code, preamble).atoms.texts
+
+
+@pytest.mark.parametrize(
+    "defined",
+    [
+        "\\newcommand{\\x}[999999999999999999999999]{Claim}",
+        "\\newcommand{\\x}[9999999999]{Claim}",
+        "\\newcommand{\\x}[²]{Claim}",
+        "\\newenvironment{y}[9999999999]{}{}\\newcommand{\\x}{Claim}",
+        "\\NewDocumentCommand{\\x}{" + "m" * 1_200_000 + "}{Claim}",
+        "\\NewDocumentCommand{\\x}{" + "O{a}" * 100_000 + "}{Claim}",
+    ],
+    ids=["more than a machine counts", "more than it holds", "no digit", "an environment", "xparse", "options"],
+)
+def test_a_command_takes_nine_arguments_at_most(defined):
+    """TeX has no more. A count of more, or one that is no number, is read as any other text, and quickly."""
+    begun = time.process_time()
+    assert printed("\\x{} heat", defined) == "claim heat"
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "heat\n\\end{document}\ncold\n\\end{document}",
+        "heat % \\end{document}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat \\verb|\\end{document}| wall\n\\end{document}\ncold \\end{document}",
+        "heat\n\\begin{shown}\n\\end{document}\n\\end{shown}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat\n\\begin{shown}\n\\begin{document}\nx\n\\end{document}\n\\end{shown}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat\n\\end{document}\ncold \\begin{document} cold \\end{document}",
+        "heat \\texttt{\\string\\end{document}}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat \\\\end{document}\nwall\n\\end{document}\ncold \\end{document}",
+    ],
+    ids=[
+        "two",
+        "a comment",
+        "quoted in a line",
+        "in a listing",
+        "a document in a listing",
+        "another below",
+        "by its letters",
+        "behind a line break",
+    ],
+)
+def test_nothing_below_the_first_end_of_the_document_is_read(body):
+    """TeX stops there. One in a comment, or quoted, ends nothing, and neither does one within an environment: TeX would
+    not have built that, so it is shown there as it is written."""
+    order = order_of(
+        f"\\newcommand{{\\be}}{{\\begin{{equation}}}}\n\\begin{{filecontents}}{{a.tex}}\n\\begin{{document}}\n\\end{{document}}\n"
+        f"\\end{{filecontents}}\n\\begin{{document}}\n{body}"
+    )
+    assert "cold" not in order.atoms.texts
+    assert order.atoms.texts.count("heat") == 1 and order.atoms.texts.count("wall") == body.count("wall")
+
+
+def test_a_document_whose_environments_are_not_told_ends_at_its_last_end():
+    """One that a command of the manuscript's closes looks open to the end: then nothing says which end is the first."""
+    order = order_of("\\begin{document}\n\\begin{equation}x\\ee\nheat\n\\end{document}\nwall\n\\end{document}")
+    assert "wall" in order.atoms.texts
+
+
+@pytest.mark.parametrize(
+    ("code", "words"),
+    [
+        ("\\hyperref[sec:a]{heat} loss", "heat loss"),
+        ("\\hyperref{http://x.y}{part}{name}{heat} loss", "heat loss"),
+        (
+            "\\normalcolor{heat} \\FloatBarrier{loss} \\allowdisplaybreaks{wall} \\allowdisplaybreaks[1]{air}",
+            "heat loss wall air",
+        ),
+        ("\\pdfbookmark[1]{heat}{name} \\counterwithin{figure}{section} \\numberwithin{table}{section} loss", "loss"),
+        ("\\cite{a} {\\em heat} \\ref{b} {loss} \\eqref{c}{wall}", "? heat ? loss ? wall"),
+        ("\\footnotemark{heat} \\printbibliography {loss}", "? heat ? loss"),
+        ("\\crefrange{a}{b}{heat} \\cites{a}{b} \\cites[3]{a}[4]{b} loss", "? heat ? ? 3 4 loss"),
+        ("\\citetext{heat \\citealp{a}} loss", "? heat ? loss"),
+        ("\\resizebox*{1cm}{!}{heat} loss", "heat loss"),
+        ("\\cmidrule(lr){2-3} heat \\cmidrule[1pt](l{2pt}r){2-3} loss", "heat loss"),
+    ],
+    ids=[
+        "a link to a label",
+        "a link to an address",
+        "switches",
+        "two names",
+        "a group behind a citation",
+        "no argument",
+        "two and more",
+        "a text among citations",
+        "a star",
+        "a rule",
+    ],
+)
+def test_a_command_prints_what_a_build_of_it_does(code, words):
+    """What an argument prints is read, and a name or a length is not."""
+    assert printed(code) == words
+
+
+def test_the_code_of_a_sageblock_is_printed():
+    """It is set as it is written, and run too; a sagesilent is only run."""
+    code = "\\begin{sageblock}\nheat = 1\n\\end{sageblock}\n\\begin{sagesilent}\nloss = 2\n\\end{sagesilent}"
+    assert "heat" in printed(code) and "loss" not in printed(code)
+
+
+@pytest.mark.parametrize(
+    ("preamble", "code", "words"),
+    [
+        ("\\newcommand{\\x}{heat}", "\\x\n\\renewcommand{\\x}{loss}\n\\x", "heat loss"),
+        ("\\newcommand{\\x}{heat}\n\\renewcommand{\\x}{loss}", "\\x", "loss"),
+        ("\\newcommand{\\x}{heat}", "\\x\n\\renewcommand{\\x}{loss}\\x\n\\x", "heat ? loss"),
+        ("\\newcommand{\\x}{heat}", "\\x\n{\\renewcommand{\\x}{loss}\n\\x}\n\\x", "heat ? ?"),
+        (
+            "\\newcommand{\\x}{heat}",
+            "\\x\n\\begin{center}\n\\renewcommand{\\x}{loss}\n\\x\n\\end{center}\n\\x",
+            "heat ? ?",
+        ),
+        ("\\ifpdf\n\\newcommand{\\x}{heat}\n\\else\n\\newcommand{\\x}{loss}\n\\fi", "\\x wall", "? wall"),
+        ("\\newcommand{\\x}{heat}\\newcommand{\\be}{\\renewcommand{\\x}{loss}}", "\\x\n\\be\n\\x", "? ? ?"),
+        ("\\newcommand{\\x}{heat}\n\\newcommand{\\x}{heat}", "{\\x} \\x", "heat heat"),
+        ("\\newcommand{\\x}{heat}\n\\providecommand{\\x}{loss}", "\\x", "heat"),
+        ("\\let\\x\\relax\n\\newcommand{\\x}{heat}", "\\x", "heat"),
+        ("\\newcommand{\\x}{heat}\n\\let\\old\\x\n\\renewcommand{\\x}{\\old{} loss}", "\\x", "heat loss"),
+        (
+            "\\newcommand{\\x}{heat}\n\\newcommand{\\y}{\\x{} loss}",
+            "\\y\n\\renewcommand{\\x}{wall}\n\\y",
+            "heat loss wall loss",
+        ),
+        ("\\newcommand{\\name}[1]{\\def\\x{of #1}}", "\\name{heat}\n\\x wall", "of ? wall"),
+        ("\\newif\\ifwarm\n\\newcommand{\\x}{heat}", "\\x\n\\renewcommand{\\x}{loss}\n\\x", "heat loss"),
+        (
+            "\\newenvironment{e}{Heat}{air}",
+            "\\begin{e}\n\\end{e}\n\\renewenvironment{e}{Loss}{wall}\n\\begin{e}\n\\end{e}",
+            "heat air loss wall",
+        ),
+        (
+            "\\newenvironment{e}{Heat}{air}",
+            "{\\renewenvironment{e}{Loss}{wall}}\n\\begin{e}\n cold\n\\end{e}",
+            "? cold ?",
+        ),
+    ],
+    ids=[
+        "made anew in the text",
+        "made anew above it",
+        "on the line of the second",
+        "in a group",
+        "in an environment",
+        "in a condition",
+        "in the text of another",
+        "the same twice",
+        "provided too late",
+        "let be nothing first",
+        "kept under another name",
+        "within the text of another",
+        "of what another was given",
+        "behind a new condition",
+        "an environment",
+        "an environment in a group",
+    ],
+)
+def test_a_call_prints_the_definition_that_stands_before_it(preamble, code, words):
+    """TeX takes the one it read last. Where that cannot be told from the code, the call prints something unknown on its
+    line, never the text of a definition that does not hold there."""
+    assert printed(code, preamble) == words
+
+
+def test_the_definitions_of_other_files_stand_where_those_are_read():
+    """A package is read where it is asked for, and a file at its \\input; one that nothing names may be read anywhere."""
+    names = {1: "/copy/main.tex", 2: "/copy/own.sty", 3: "/copy/a.tex", 4: "/copy/b.tex"}
+    main = [
+        "\\usepackage{own}",
+        "\\newcommand{\\y}{warm}",
+        "\\begin{document}",
+        "\\x \\y \\z",
+        "\\input{a}",
+        "\\x \\y \\z",
+    ]
+    texts = {
+        "/copy/main.tex": [*main, "\\end{document}"],
+        "/copy/own.sty": ["\\newcommand{\\x}{heat}", "\\newcommand{\\y}{cold}", "\\newcommand{\\z}{wall}"],
+        "/copy/a.tex": ["\\renewcommand{\\x}{loss}"],
+        "/copy/b.tex": ["\\renewcommand{\\z}{roof}"],
+    }
+    atoms = reading_order(names, texts.get).atoms
+    assert [atoms.texts[at] for at, place in enumerate(atoms.places) if place in (3, 7)] == [
+        *("heat", "warm", ""),
+        *("loss", "warm", ""),
+    ]
+
+
+def test_a_command_that_is_made_anew_again_and_again_is_looked_up_quickly():
+    """The one before the call is found without going through the others."""
+    lines = "\\renewcommand{\\x}{heat %d}\n\\y\n"
+    begun = time.process_time()
+    order = order_of_body("".join(lines % at for at in range(4_000)), "\\newcommand{\\x}{}\\newcommand{\\y}{\\x wall}")
+    assert time.process_time() - begun < SECONDS_MAX
+    assert order.atoms.texts[-3:] == ("heat", "3999", "wall")
+
+
+def told_of(order: ReadingOrder) -> str:
+    """The atoms of a document's text: a word, or "?" for what a command prints that no line holds; "@ref" behind one that
+    refers to something, "#" and the list of the page that a number counts, "/" and the list that the atom is of."""
+    atoms = order.atoms
+    counted = {atom: home for home, atom in atoms.labels.items()}
+    out: list[str] = []
+    for atom in atoms.between(3, len(order.lines) - 1):
+        of = "@ref" if atom in atoms.refers else f"#{counted[atom]}" if atom in counted else ""
+        out.append(f"{atoms.texts[atom] or '?'}{of}{f'/{home}' if (home := atoms.homes[atom]) else ''}")
+    return " ".join(out)
+
+
+def test_an_argument_that_is_printed_out_of_its_turn_keeps_its_note_and_its_references() -> None:
+    """A macro that prints its second argument first moves what is in both."""
+    swap = "\\newcommand{\\swap}[2]{#2 then #1}"
+    order = order_of_body("\\swap{one\\footnote{a \\ref{a}}}{two\\footnote{b c}\\cite{b}}", swap)
+    assert told_of(order) == "two ?#2 b/2 c/2 ?@ref then one ?#1 a/1 ?@ref/1"
+
+
+def test_each_round_of_a_loop_has_a_note_of_its_own() -> None:
+    """Its number is that of the round, and no word of the text around it is of a list."""
+    order = order_of_body("\\loop\nround \\ref{a}\\footnote{note}\n\\repeat")
+    rounds = told_of(order).removeprefix("? ").split(" round ")
+    assert rounds[:3] == ["round ?@ref ?#1 note/1", "?@ref ?#2 note/2", "?@ref ?#3 note/3"]

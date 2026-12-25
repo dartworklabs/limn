@@ -103,3 +103,20 @@ def test_what_is_no_record_of_the_page_is_none(tmp_path):
     assert page_record(tmp_path / "main.pdf", 1) is None
     (tmp_path / "main.synctex.gz").write_bytes(b"no gzip")
     assert page_record(tmp_path / "main.pdf", 1) is None
+
+
+@pytest.mark.parametrize(
+    ("head", "row"),
+    [
+        (HEAD.replace("Unit:1", "Unit:" + "9" * 310), "(1,3:0,0:9,9,0\n)"),
+        (HEAD, "(1,3:" + "9" * 310 + ",0:9,9,0\n)"),
+        (HEAD.replace("Unit:1", "Unit:1" + "0" * 200), "(1,3:1" + "0" * 200 + ",0:9,9,0\n)"),
+        (HEAD, "(1," + "9" * 4301 + ":0,0:9,9,0\n)"),
+        (HEAD, "(" + "9" * 4301 + ",3:0,0:9,9,0\n)"),
+        (HEAD.replace("Unit:1", "Unit:" + "9" * 4301), "(1,3:0,0:9,9,0\n)"),
+    ],
+    ids=["a unit", "a coordinate", "one times the other", "a line", "an input", "a unit no number is read from"],
+)
+def test_a_file_with_a_number_that_no_page_has_is_not_synctexs(tmp_path, head, row):
+    """A damaged file is answered as one that is not there, whatever digits it holds."""
+    assert record(tmp_path, row, head=head) is None

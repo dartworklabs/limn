@@ -31,6 +31,8 @@ COPIED_SHARE = (
     0.8  # of the words of a paragraph another file prints, how many the manuscript holds where it is from there
 )
 
+LINES_APART_MAX = 200  # how many lines a word of another file may be on for them to be looked at one by one
+
 ENTRY_WEIGHT_MIN = 5.0  # what an entry of a list weighs at least that is found as a whole in the source
 
 
@@ -45,7 +47,8 @@ class _OfAnother:
     """Words of one paragraph (their numbers) that a file which is not the manuscript's prints, that file's number among
     the inputs, and the line of it. since: the first line of that file that a node of the paragraph names; for one whose
     nodes name none but the line that ended it, the line before that. read: for each word the lines of that file it may
-    be on, the likeliest first. rows: the row each word is printed in."""
+    be on, the likeliest first, none for one that may be on more than LINES_APART_MAX. rows: the row each word is printed
+    in."""
 
     input: int
     line: int
@@ -112,8 +115,8 @@ def _placed(
 
 def _read_at(spot: Spot, bounds: Bounds) -> tuple[tuple[int, int], tuple[int, ...]] | None:
     """The input that is not the manuscript's from which TeX read the word at spot, with the line the first node beside it
-    names, and the lines the word may be on, the likeliest first; None when no node tells of such an input. What ends a
-    row is made as the next line is read, or as the paragraph ends."""
+    names, and the lines the word may be on, the likeliest first, none when they are more than LINES_APART_MAX; None when no
+    node tells of such an input. What ends a row is made as the next line is read, or as the paragraph ends."""
     kids = spot.row.kids
     before = next(filter(None, map(bounds.foreign, _nearest(kids, spot.before, len(kids)))), None)
     after = next(filter(None, map(bounds.foreign, _nearest(kids, -1, spot.after))), None)
@@ -127,7 +130,8 @@ def _read_at(spot: Spot, bounds: Bounds) -> tuple[tuple[int, int], tuple[int, ..
     if before is None or after is None or before[0] != after[0] or not before[1] <= after[1]:
         known = before or after
         return None if known is None else (known, (known[1],))
-    return before, tuple(range(after[1], before[1] - 1, -1))
+    apart = after[1] - before[1]
+    return before, () if apart >= LINES_APART_MAX else tuple(range(after[1], before[1] - 1, -1))
 
 
 def _of_other_files(bounds: Bounds, spots: Sequence[Spot | None]) -> list[_OfAnother]:
@@ -173,7 +177,8 @@ def _read_back(
 ) -> Iterator[tuple[int, WordLines]]:
     """The words of the paragraphs that a file prints which is not the manuscript's and no list of its headings, by their
     number. One that the manuscript holds word for word in one place, or nearly so, was written to that file from there:
-    a note that is printed among the references or at the end. Any other is that file's."""
+    a note that is printed among the references or at the end. Any other is that file's, and so is a word of such a text
+    that may be on too many lines of the file to say which of the manuscript's it is on."""
     order = bounds.order
     files: dict[int, list[_OfAnother]] = {}
     for other in others:
@@ -185,12 +190,18 @@ def _read_back(
             ReadWord(index, folded(words[index].text), row, lines)
             for other in paragraphs
             for index, row, lines in zip(other.words, other.rows, other.read, strict=True)
+            if lines
         ]
         found = list(copied(read, order.source))
         for index, at, is_sure in found:
             yield index, WordLines(at, "written" if is_sure else "between", texts[index], (0, float(index)))
         if not found:
             yield from _read_paragraphs(words, order, paragraphs)
+            continue
+        for other in paragraphs:
+            for index, lines in zip(other.words, other.read, strict=True):
+                if not lines:
+                    yield index, WordLines(((other.input, other.since),), "read", texts[index], (0, float(index)))
 
 
 def _read_paragraphs(

@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_turned_boxes.py
 """
 
 import math
+import time
 
 import pytest
 from hypothesis import assume, given, strategies as st
@@ -121,6 +122,21 @@ def test_a_turned_text_that_is_longer_than_its_box_is_measured_by_its_text():
     held = page.box(outer, LEFT + 8, BASE, 1.0, 8.0, 3.0)
     page.box(held, LEFT + 8, BASE, 60.0, 8.0, 3.0)
     turned = page.turned().get(held.at)
+    assert turned is not None and (turned.xx, turned.xy) == pytest.approx((0, 1), abs=0.01)
+
+
+def test_a_text_in_thousands_of_boxes_one_in_the_other_is_measured_quickly():
+    """Each box is looked at once, however deep it lies: no stack of calls ends the answer, and no box is measured again
+    for each one around it."""
+    page = Page()
+    outer = page.box(page.sheet, LEFT, BASE, 11.0, 60.0, 0.0)
+    held = box = page.box(outer, LEFT + 8, BASE, 1.0, 8.0, 3.0)
+    for _ in range(6_000):
+        box = page.box(box, LEFT + 8, BASE, 1.0, 8.0, 3.0)
+    page.box(box, LEFT + 8, BASE, 60.0, 8.0, 3.0)
+    begun = time.process_time()
+    turned = page.turned().get(held.at)
+    assert time.process_time() - begun < 1.0
     assert turned is not None and (turned.xx, turned.xy) == pytest.approx((0, 1), abs=0.01)
 
 
