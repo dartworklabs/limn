@@ -522,12 +522,14 @@ class BuildMapCache:
 # read (contracts.BuiltRange, not the range in the file as it is today).
 MarkKey: TypeAlias = tuple[str, str, str, int, int, int]
 
-# Mark answers kept per run. GET /api/pins answers every open pin of every document at once and the viewer polls it, so
-# the cache is worth having only if a whole instance's pins fit at once: 512 is several times the open pins a
-# manuscript carries in practice (Limn's own pins.md has held dozens), and the pins of one poll never evict each
-# other. A miss is what the number is sized against, not a hit: it reads that build's source record - up to
-# RECORD_MAX_BYTES, 33 MB of JSON (limn.builds.built_source) - and runs one `synctex view` process per line of text.
-MARK_CACHE_MAX = 512
+# Mark answers kept per run. The viewer's pin list asks for every live pin of every document at once, the closed ones
+# included (GET /api/pins?all=1), and asks again after every change, so the cache is worth having only if a whole
+# instance's pins fit at once: with one more range than fits, asking them all in turn drops each answer before it is
+# asked for again, and every read of the list computes every mark. The number is several times the live pins of the
+# largest instance foreseen (thousands). A miss is what it is sized against, not a hit: it reads that build's source
+# record - up to RECORD_MAX_BYTES, 33 MB of JSON (limn.builds.built_source) - and runs one `synctex view` process per
+# line of text, each of which reads the SyncTeX file of the whole build.
+MARK_CACHE_MAX = 16384
 
 
 @dataclass
@@ -551,11 +553,11 @@ class RangeBoxCache:
     text (13 ms each, measured on a 35-page document) although most of their ranges had not moved at all. Keyed by
     the build's lines, a pin whose range the edit did not touch hits.
 
-    At most MARK_CACHE_MAX entries, the oldest dropped first (the newest always stays). The memory that holds: an
-    entry's key is two paths of at most PATH_MAX_CHARS characters, a build name and three integers, and its value at
-    most the piece limit of a mark (eight) times five numbers, so an entry is bounded by about 8 KB and the whole
-    cache by about 4 MB. A parsed map has no such bound and needs a byte budget of its own (BuildMapCache.max_bytes);
-    this one is bounded by its count.
+    At most MARK_CACHE_MAX entries, the oldest dropped first (the newest always stays). The memory that holds: the
+    ranges of one file in one listing share the key's strings, so an entry is its own tuple, two integers and at most
+    the piece limit of a mark (eight) times five numbers - about 0.6 KB for the usual one piece, 2.5 KB for eight -
+    and a full cache is about 10 MB, 40 MB at worst. A parsed map has no such bound and needs a byte budget of its own
+    (BuildMapCache.max_bytes); this one is bounded by its count.
 
     A rebuild publishes a new page folder and so misses, which is right: the pages are redrawn and the coordinates
     are new. An edit misses only the ranges it moved, which is also right: those ranges either stand on other lines
@@ -563,26 +565,43 @@ class RangeBoxCache:
 
     Request threads share it: every read and write of the entries is under the lock, and the tuples it holds are
     immutable, so an answer handed out stays usable while another thread evicts it. The computation runs outside the
-    lock, so two threads that miss the same key at once may both run it; each gets an equal answer - the entry is a
-    function of its key - and the later one is kept. The composition root makes one per run (builds.assemble_builds).
+    lock, and once at a time for a key: a thread that misses a key another one is computing waits for that answer. After
+    a build every open viewer asks for the whole list at the same moment, and without the wait each of them would run
+    every process of the list. The composition root makes one per run (builds.assemble_builds).
     """
 
     _entries: dict[MarkKey, MarkPieces] = field(default_factory=dict)
+    _running: dict[MarkKey, threading.Event] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def answer(self, key: MarkKey, compute: Callable[[], MarkPieces]) -> MarkPieces:
         """The pieces of the range key names, from the cache or from compute(). A mark of no pieces is an answer like
-        any other and is kept: finding out that a range prints nowhere costs the same read and the same processes."""
-        with self._lock:
-            hit = self._entries.get(key)
-        if hit is not None:
-            return hit
-        got = compute()
-        with self._lock:
-            self._entries[key] = got
-            while len(self._entries) > MARK_CACHE_MAX:
-                del self._entries[next(iter(self._entries))]
-        return got
+        any other and is kept: finding out that a range prints nowhere costs the same read and the same processes.
+
+        While another thread computes this key the call waits for it, and computes the key itself only when that one
+        raised or its answer has been evicted already. What compute raises reaches its own caller alone. compute must
+        not ask this cache for the same key."""
+        while True:
+            with self._lock:
+                hit = self._entries.get(key)
+                if hit is not None:
+                    return hit
+                other = self._running.get(key)
+                if other is None:
+                    done = self._running[key] = threading.Event()
+                    break
+            other.wait()
+        try:
+            got = compute()
+            with self._lock:
+                self._entries[key] = got
+                while len(self._entries) > MARK_CACHE_MAX:
+                    del self._entries[next(iter(self._entries))]
+            return got
+        finally:
+            with self._lock:
+                del self._running[key]
+            done.set()
 
     def held(self) -> int:
         """How many answers the cache holds now: at most MARK_CACHE_MAX."""
