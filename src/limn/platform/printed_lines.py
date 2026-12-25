@@ -9,6 +9,7 @@ Nothing is guessed: a word whose place cannot be told is answered with every lin
 head or foot, which TeX sets while it reads something else, with none.
 """
 
+from bisect import bisect_left
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import accumulate, chain, groupby, islice, pairwise
@@ -17,7 +18,7 @@ from pathlib import PurePath
 from limn.platform.copied_files import ReadWord, copied
 from limn.platform.kept_texts import beside_slide, lines_of_head
 from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
-from limn.platform.read_windows import TELLING, Bounds, Window
+from limn.platform.read_windows import TELLING, Bounds, Window, in_order
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
@@ -311,6 +312,7 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
             out[index] = lines
         placed = [word for word in placed if word.index not in beside]
     _lay(placed, order, out)
+    _lay(_between_rows(placed, spots, order, out), order, out)
     if placed and placed[0].unit == WHOLE_PAGE:
         frame = list(_frame(placed, out, placed[0].window.last))
         _lay(frame, order, out)
@@ -320,6 +322,60 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
                 out[word.index] = None  # as likely a formula as a page number
     _tell_heads(words, placed, out)
     return tuple(out)
+
+
+def _between_rows(
+    placed: Sequence[PlacedWord], spots: Sequence[Spot | None], order: ReadingOrder, out: Sequence[WordLines | None]
+) -> Iterator[PlacedWord]:
+    """The words of each text of which a word is not told one line (out), with narrower windows: TeX puts the rows of a
+    column in it in their order, so what a row prints was read no earlier than the words of the rows above it there and no
+    later than those of the rows below. Texts whose windows this leaves as they were are not among them."""
+    columns: dict[int, dict[int, list[PlacedWord]]] = {}
+    for word in placed:
+        spot = spots[word.index]
+        if word.furniture or spot is None:
+            continue
+        line = next(box for box in boxes_around(spot.row) if box.parent is None or box.parent.kind != "(")
+        if line.parent is not None and line.parent.kind == "[" and line.kind == "(":
+            columns.setdefault(line.parent.at, {}).setdefault(line.at, []).append(word)
+    loose = {word.unit for word in placed if (at := out[word.index]) is not None and len(at.at) > 1}
+    changed: dict[int, Window] = {}
+    for column in columns.values():
+        rows = [column[at] for at in sorted(column)]
+        known = [_known_places(row, order, out) for row in rows]
+        held = [number for number, places in enumerate(known) if places]
+        kept = in_order([min(known[number]) for number in held])
+        for number, row in enumerate(rows):
+            at = bisect_left(held, number)
+            under = at + (at < len(held) and held[at] == number)
+            if row[0].unit not in loose or not 0 < at <= under < len(held) or not (kept[at - 1] and kept[under]):
+                continue
+            above, below = held[at - 1], held[under]
+            first, last = max(known[above]), min(known[below])
+            if not (order.literal[first] and order.literal[last]):
+                continue
+            first += rows[above][0].unit != row[0].unit
+            last -= rows[below][0].unit != row[0].unit
+            for word in row:
+                window = Window(max(word.window.first, first), min(word.window.last, last))
+                if window != word.window and window.first <= window.last:
+                    changed[word.index] = window
+    units = {word.unit for word in placed if word.index in changed}
+    for word in placed:
+        if word.unit in units:
+            yield replace(word, window=changed.get(word.index, word.window))
+
+
+def _known_places(row: Iterable[PlacedWord], order: ReadingOrder, out: Sequence[WordLines | None]) -> list[int]:
+    """The places that words of a row are sure to have been read at as TeX set them there: not those of a text it kept."""
+    places: list[int] = []
+    for word in row:
+        told = out[word.index]
+        if told is not None and told.how == "written" and len(told.at) == 1:
+            first, last = order.first(*told.at[0]), order.last(*told.at[0])
+            if first is not None and last is not None and word.window.first <= first and last <= word.window.last:
+                places += (first, last)
+    return places
 
 
 def _tell_heads(words: Sequence[OnPage], placed: Iterable[PlacedWord], out: list[WordLines | None]) -> None:

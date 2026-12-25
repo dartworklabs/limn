@@ -76,7 +76,8 @@ class ReadingOrder:
     `prints[p]` tells whether p's code may print anything, a sign or a mark too. `listed` are the words of its headings
     and captions, which a table of contents or a list of figures prints again, `moved` those and what else TeX keeps and
     prints elsewhere, in a title or in the heads of the pages, and `lists` the places of the commands that print a list, by the ending of the file TeX reads it
-    from. `begins`: where the text begins, None when no \\begin{document} was read. `source`: the files as they are written."""
+    from. `begins`: where the text begins, None when no \\begin{document} was read. `literal[p]`: whether p's
+    line is printed as it is written, each in a row of its own. `source`: the files as they are written."""
 
     tags: tuple[int, ...]
     lines: tuple[int, ...]
@@ -88,6 +89,7 @@ class ReadingOrder:
     listed: Atoms
     moved: Atoms
     begins: int | None
+    literal: tuple[bool, ...]
     lists: Mapping[str, Sequence[int]]
     source: SourceLines
     _first: Mapping[tuple[int, int], int]
@@ -261,6 +263,7 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
         listed=reader.listed.atoms(),
         moved=reader.moved.atoms(),
         begins=next((place for place, code in enumerate(layout.code) if "\\begin{document}" in code), None),
+        literal=tuple(layout.literal),
         lists=reader.lists,
         source=SourceLines(
             {tag: texts[tag] for tag in sorted({names[tag]: tag for tag in sorted(texts, reverse=True)}.values())}

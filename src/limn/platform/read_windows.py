@@ -28,7 +28,7 @@ class Window:
     last: int
 
 
-def _in_order(values: Sequence[int]) -> list[bool]:
+def in_order(values: Sequence[int]) -> list[bool]:
     """Which of values belong to a longest run of them, in their order, that never falls. What does not was made earlier
     than its neighbours and moved to where it stands: a saved box that is opened, a footnote's text."""
     ends: list[int] = []
@@ -139,7 +139,7 @@ class Bounds:
         stretch = max(counts, key=lambda key: counts[key], default=-1)
         found = [(node, place) for node, place in found if self.order.stretch[place[0]] == stretch]
         made = [each for each in found if not each[0].is_box]
-        kept = [each for each, keep in zip(made, _in_order([place[0] for _, place in made]), strict=True) if keep]
+        kept = [each for each, keep in zip(made, in_order([place[0] for _, place in made]), strict=True) if keep]
         at, upto = [node.at for node, _ in kept], [place[1] for _, place in kept]
         since: list[tuple[int, int]] = []
         for node, place in found:
