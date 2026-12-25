@@ -85,11 +85,17 @@ class ViewerFiles(unittest.TestCase):
             self.assertTrue((VIEWER / name).read_bytes().endswith(b"\n"), name)
 
     def test_assembled_page_is_the_parts_joined_in_cascade_order(self):
-        """load_viewer_html() is index.html with the stylesheet marker replaced by its parts joined in the listed order -
-        nothing added between or around them - load_viewer_script() is the built script as the repository keeps it, and
+        """load_viewer_html() is index.html with the stylesheet marker replaced by its parts joined in the listed order
+        without their comments - nothing added between or around them, every rule as written - load_viewer_script() is the built script as the repository keeps it, and
         neither the served template nor the served script keeps a marker."""
         page = (VIEWER / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(assemble.load_viewer_html(VIEWER), page.replace("__APP_CSS__", viewer_css()))
+        css = viewer_css()
+        served = assemble.load_viewer_html(VIEWER)
+        self.assertEqual(served, page.replace("__APP_CSS__", assemble.without_css_comments(css)))
+        # Against a plain reading of the sources, not the build's own: the same rules, blank space aside.
+        before, after = page.split("__APP_CSS__")
+        rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        self.assertEqual("".join(served[len(before) : -len(after)].split()), "".join(rules.split()))
         self.assertEqual(
             assemble.load_viewer_script(VIEWER), (VIEWER / "dist" / "viewer.js").read_text(encoding="utf-8")
         )

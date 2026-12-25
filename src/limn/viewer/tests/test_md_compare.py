@@ -14,16 +14,15 @@ import shutil
 import unittest
 
 from helpers import HTML, VIEWER, extract_js_fn, run_node
-from helpers_js import module_code, module_text
+from helpers_js import built_codes
 
 
 def served() -> str:
-    """The two parts exactly as the page's script serves them (their types, import and export statements taken out), after
+    """The two parts exactly as the page's script serves them (their types, comments, import and export statements taken out), after
     revisionFormatFor (revisions/flow.ts) and newApartParser (markdown/flow-apart.ts), which the second's state calls as it loads."""
-    parts = [
-        module_code(module_text(VIEWER / "js" / "revisions" / name))
-        for name in ("rules-sequence.ts", "view-rendered-compare.ts")
-    ]
+    parts = built_codes(
+        [VIEWER / "js" / "revisions" / name for name in ("rules-sequence.ts", "view-rendered-compare.ts")]
+    )
     for part in parts:
         assert part in HTML  # the build joins the modules' code byte for byte (tools/build_viewer.mjs)
     return "\n".join([extract_js_fn("revisionFormatFor"), extract_js_fn("newApartParser"), *parts])

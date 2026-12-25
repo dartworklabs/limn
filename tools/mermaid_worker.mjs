@@ -30,6 +30,32 @@ const statements = new Set([
   'Title',
 ]);
 
+// A flowchart's own colours and strokes. The viewer paints every diagram itself, so these say nothing it could show.
+const paint = new Set(['ClassDef', 'Class', 'Style', 'LinkStyle']);
+
+/** The program without the statements and :::class marks that only choose its paint, each gone from the place the parser
+ * read it at: a label that holds the same words keeps them. */
+function unpainted(code, tree) {
+  const cuts = [];
+  const visit = (node) => {
+    const { start, end } = node.range;
+    if (paint.has(node.type)) cuts.push([start, end]);
+    else if (node.className !== undefined) {
+      const mark = /[ \t]*:::[ \t]*[^\s:]+$/.exec(code.slice(start, end));
+      if (mark) cuts.push([start + mark.index, end]);
+    }
+    node.children?.forEach(visit);
+  };
+  visit(tree);
+  let plain = '';
+  let from = 0;
+  for (const [start, end] of cuts.sort(([a], [b]) => a - b)) {
+    plain += code.slice(from, start);
+    from = end;
+  }
+  return plain + code.slice(from);
+}
+
 /** Check the parser's complete tree, including nested statements. Exclude classes and @{...} metadata on ordinary nodes. */
 function supported(node) {
   return (
@@ -66,9 +92,11 @@ async function draw(data) {
     output: { cssVariables: false, dataAst: false },
     limits: { maxSourceLength: MAX_BYTES, maxEdges: 256, maxNodes: 256, maxDepth: 32, maxOutputLength: 1024 * 1024 },
   });
-  const { parse, warnings } = await mermaid.prepare(code);
+  const painted = await mermaid.prepare(code);
+  const plain = unpainted(code, painted.parse.ast);
+  const { parse, warnings } = plain === code ? painted : await mermaid.prepare(plain);
   if (warnings.length || !supported(parse.ast)) return { error: 'unsupported' };
-  const result = await mermaid.render('limn', code);
+  const result = await mermaid.render('limn', plain);
   // Mermaid emits an empty style on the SVG root even with CSS variables and automatic sizing disabled.
   const svg = result.svg.replace(' style=""', '');
   if (

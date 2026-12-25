@@ -16,8 +16,10 @@ type SideSpot =
 // SPLIT: whether the pane is open and how it stands (orient), the document it shows, its visit (each document opened
 // or drawn again is a new one: an answer of an older visit is dropped), its turn (each document chosen, each opening
 // and closing is a new one: a swap still waiting on the main pane's switch gives way to it), the meta of a PDF
-// document (null for a document drawn from its source), the source lines of the drawing in the pane (lines), the pages' scale (CSS px per point) and whether it is the
-// fitted one (fit: it follows the pane's width), and the pane's share of the document area.
+// document (null for a document drawn from its source), the source lines of the drawing in the pane (lines), the pages'
+// scale (CSS px per point), the width (CSS px) the person zoomed the pane's widest page to (chosen: one for every
+// document the pane shows, as the main pane saves one for every manuscript; null until they zoom, and the pages then
+// follow the pane's width), and the pane's share of the document area.
 interface SplitState {
   open: boolean;
   orient: SplitOrient;
@@ -27,7 +29,7 @@ interface SplitState {
   meta: Meta | null;
   lines: readonly string[];
   scale: number;
-  fit: boolean;
+  chosen: number | null;
   share: number;
 }
 const SPLIT: SplitState = {
@@ -39,7 +41,7 @@ const SPLIT: SplitState = {
   meta: null,
   lines: [],
   scale: 0,
-  fit: true,
+  chosen: null,
   share: SPLIT_SHARE.start,
 };
 function setSplitOpen(open: boolean) {
@@ -66,9 +68,12 @@ function setSplitMeta(meta: Meta | null) {
 function setSplitLines(lines: readonly string[]) {
   SPLIT.lines = lines;
 }
-function setSplitScale(scale: number, fit: boolean) {
+function setSplitScale(scale: number) {
   SPLIT.scale = scale;
-  SPLIT.fit = fit;
+}
+// Keeps the width (CSS px) the person zoomed the pane's widest page to, or null for the fitted one.
+function setSplitChosen(width: number | null) {
+  SPLIT.chosen = width;
 }
 function setSplitShare(share: number) {
   SPLIT.share = share;
@@ -113,6 +118,7 @@ export {
   keepSideSpot,
   loadSideSpots,
   nextSplitVisit,
+  setSplitChosen,
   setSplitDoc,
   setSplitLines,
   setSplitMeta,

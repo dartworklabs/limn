@@ -125,6 +125,27 @@ class Diagrams(MarkdownBase):
         self.assertEqual(page.locator("#md .md-diagram-error").count(), 2)
         self.assertTrue(page.locator("#md pre").first.locator("code").is_visible())
 
+    def test_a_flowchart_with_its_own_colours_is_drawn_in_the_viewers(self):
+        """A program that sets its colours is drawn with the paint a plain one gets, in the light theme and the dark one:
+        none of its colours reaches the page. [원문] still shows the program as written, colours and all."""
+        plain = "flowchart LR\nA[검토] --> B[배포]"
+        styled = plain.replace("[검토]", "[검토]:::hot") + (
+            "\nclassDef hot fill:#fdd,stroke:#900,color:#000\nclass B hot\nstyle B fill:#ff0\nlinkStyle 0 stroke:#00f"
+        )
+        self.write("```mermaid\n%s\n```\n\n```mermaid\n%s\n```\n" % (plain, styled))
+        page = self.open_md()
+        charts = page.locator("#md .md-diagram > svg")
+        charts.nth(1).wait_for(timeout=12000)
+        painted = """svg => [...svg.querySelectorAll('*')].map(e => [e.localName, getComputedStyle(e).fill,
+          getComputedStyle(e).stroke, getComputedStyle(e).strokeWidth])"""
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                page.evaluate("theme => { document.documentElement.dataset.theme = theme; }", theme)
+                self.assertEqual(charts.nth(1).evaluate(painted), charts.nth(0).evaluate(painted))
+        block = page.locator("#md pre").nth(1)
+        block.locator(".md-source").click()
+        self.assertIn("classDef hot fill:#fdd,stroke:#900,color:#000", block.locator("code").inner_text())
+
     def test_a_label_of_two_lines_is_drawn_and_named_as_two_words(self):
         """A `<br/>` in a label breaks its line in the drawing, and the drawing's name keeps the two lines apart."""
         self.write('```mermaid\nflowchart LR\nA["초안<br/>검토"] --> B[배포]\n```\n')
