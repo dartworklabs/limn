@@ -27,10 +27,11 @@ import re
 import shutil
 import subprocess
 import unittest
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 Kind = Literal["space", "comment", "line-comment", "string", "template", "regex", "ident", "number", "punct"]
 
@@ -117,13 +118,18 @@ _PUNCTS = sorted(
     key=len,
     reverse=True,
 )
-_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
-_NUMBER = re.compile(r"0[xXoObB][\da-fA-F_]+n?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?n?")
-_SPACE = re.compile(r"\s+")
+_NUMBER = r"0[xXoObB][\da-fA-F_]+n?|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?n?"
+# The tokens that their own text tells whole, one group each, so most of a script is read in one step a token. What
+# depends on the tokens before - '/', braces, a template - or runs over an end is left to tokenize().
+_PLAIN_KINDS: tuple[Kind, ...] = ("punct", "space", "ident", "line-comment", "string", "number", "punct")
+_PLAIN = re.compile(
+    r"(\s+)|([A-Za-z_$][\w$]*)|(//[^\n]*)"
+    r"|('[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'|\"[^\"\\\n]*(?:\\[\s\S][^\"\\\n]*)*\")"
+    r"|(%s)|(%s)" % (_NUMBER, "|".join(re.escape(p) for p in _PUNCTS if p not in ("{", "}")))
+)
 
 
-@dataclass(frozen=True)
-class Token:
+class Token(NamedTuple):
     """One token of a script: its kind, its exact source text, and where it sits (text == source[start:end]).
 
     A template literal is split where its substitutions are: '`a${' , '}b${' and '}c`' are each one "template" token,
@@ -234,13 +240,10 @@ def tokenize(src: str, fragment: bool = False) -> list[Token]:
     while i < len(src):
         c = src[i]
         kind: Kind
-        if c.isspace():
-            end = _SPACE.match(src, i).end()  # type: ignore[union-attr]
-            kind = "space"
-        elif src.startswith("//", i):
-            nl = src.find("\n", i)
-            end = len(src) if nl < 0 else nl
-            kind = "line-comment"
+        plain = _PLAIN.match(src, i)
+        if plain is not None:
+            kind = _PLAIN_KINDS[plain.lastindex or 0]
+            end = plain.end()
         elif src.startswith("/*", i):
             close = src.find("*/", i + 2)
             if close < 0:
@@ -249,16 +252,12 @@ def tokenize(src: str, fragment: bool = False) -> list[Token]:
                 close = len(src) - 2
             end = close + 2
             kind = "comment"
-        elif c in "'\"":
+        elif c in "'\"":  # one that _PLAIN did not read to its closing quote
             end = _scan_quoted(src, i, fragment)
             kind = "string"
-        elif c == "`":
-            end, opened = _scan_template(src, i + 1)
-            if opened:
-                braces.append(True)
-            kind = "template"
-        elif c == "}" and braces and braces[-1]:
-            braces.pop()
+        elif c == "`" or (c == "}" and braces and braces[-1]):
+            if c == "}":
+                braces.pop()
             end, opened = _scan_template(src, i + 1)
             if opened:
                 braces.append(True)
@@ -266,19 +265,12 @@ def tokenize(src: str, fragment: bool = False) -> list[Token]:
         elif c == "/" and _regex_allowed(prev):
             end = _scan_regex(src, i)
             kind = "regex"
-        elif _IDENT.match(src, i):
-            end = _IDENT.match(src, i).end()  # type: ignore[union-attr]
-            kind = "ident"
-        elif c.isdigit() or (c == "." and i + 1 < len(src) and src[i + 1].isdigit()):
-            end = _NUMBER.match(src, i).end()  # type: ignore[union-attr]
-            kind = "number"
         else:
-            p = next((p for p in _PUNCTS if src.startswith(p, i)), c)
-            end = i + len(p)
+            end = i + 1
             kind = "punct"
-            if p == "{":
+            if c == "{":
                 braces.append(False)
-            elif p == "}" and braces:
+            elif c == "}" and braces:
                 braces.pop()
         tok = Token(kind, src[i:end], i, end)
         out.append(tok)
@@ -293,6 +285,13 @@ def code(tokens: list[Token]) -> list[Token]:
     return [t for t in tokens if t.kind not in ("space", "comment", "line-comment")]
 
 
+@functools.lru_cache(maxsize=8)
+def script_code(src: str) -> tuple[Token, ...]:
+    """The code tokens of script src. Kept for the last few scripts: the page's script is over a megabyte, and a test
+    process asks it for its functions, its declarations and its calls one after the other."""
+    return tuple(code(tokenize(src)))
+
+
 @dataclass(frozen=True)
 class FunctionDecl:
     """A top-level `function NAME(...){...}` declaration (optionally `async`) and where it sits in its script:
@@ -303,7 +302,7 @@ class FunctionDecl:
     end: int
 
 
-def matching_bracket(toks: list[Token], k: int) -> int:
+def matching_bracket(toks: Sequence[Token], k: int) -> int:
     """The index of the token closing the bracket opened at toks[k] ('(' '[' '{'), across nested brackets and template
     substitutions (a template token that ends in '${' opens, one that starts with '}' closes)."""
     depth = 0
@@ -324,7 +323,7 @@ def top_level_functions(src: str) -> list[FunctionDecl]:
     """The function declarations at the top level of script src, in order. A function inside another function, a
     block or an expression (`const f=function g(){}`) is not one: only a `function` that starts a statement at depth 0.
     """
-    toks = code(tokenize(src))
+    toks = script_code(src)
     out: list[FunctionDecl] = []
     k = 0
     while k < len(toks):
@@ -352,7 +351,7 @@ def top_level_functions(src: str) -> list[FunctionDecl]:
 def name_uses(src: str) -> list[Token]:
     """The identifier tokens script src uses as names, in order. A property after '.' or '?.' (`x.name`) is not a use
     of `name`; words inside strings, templates' text, regexes and comments are not identifiers at all."""
-    toks = code(tokenize(src))
+    toks = script_code(src)
     return [
         t
         for j, t in enumerate(toks)
@@ -496,7 +495,7 @@ def closed_sets(src: str) -> dict[str, ClosedSet]:
     every `const A=..., B=...;` statement whose declarators are all a plain string or a frozen table of plain strings.
     Any other const statement is skipped whole."""
     out: dict[str, ClosedSet] = {}
-    for statement in (piece for chunk in _split_top(code(tokenize(src)), ";") for piece in _after_blocks(chunk)):
+    for statement in (piece for chunk in _split_top(script_code(src), ";") for piece in _after_blocks(chunk)):
         if not statement or statement[0].text != "const":
             continue
         found: dict[str, ClosedSet] = {}
@@ -527,7 +526,7 @@ def squash(src: str, fragment: bool = False) -> str:
     squash(piece) in squash(source) instead of for one layout of it. A piece that is not whole statements may be
     squashed too: a fragment is read as the tokens it would be inside a longer script, and with fragment=True one that
     stops inside a string or a comment is read as that string or comment cut off."""
-    toks = code(tokenize(src, fragment))
+    toks = code(tokenize(src, fragment)) if fragment else script_code(src)
     # `(x) => ...` and `x => ...` are the one thing: the parentheses round a lone parameter are a layout choice.
     parens = {
         k
@@ -554,7 +553,7 @@ def declared_names(src: str) -> dict[str, list[str]]:
     """The top-level `const`, `let` and `var` statements of script src, each whole (through its `;`): name -> the text of
     every statement that declares it as a plain `NAME = ...` declarator (the first of a statement, or after a top-level
     comma). A destructuring declarator names nothing here."""
-    toks = code(tokenize(src))
+    toks = script_code(src)
     out: dict[str, list[str]] = {}
     k = 0
     while k < len(toks):
@@ -642,24 +641,29 @@ def declaration_init(page: str, name: str) -> str:
 
 
 @functools.lru_cache(maxsize=4)
-def _page_code(page: str) -> tuple[tuple[str, tuple[Token, ...]], ...]:
-    """Each inline script of page with its code tokens (comments and spaces dropped), cached per page."""
-    return tuple((js, tuple(code(tokenize(js)))) for js in inline_scripts(page))
+def _page_code(page: str) -> tuple[tuple[str, tuple[Token, ...], tuple[str, ...]], ...]:
+    """Each inline script of page with its code tokens (comments and spaces dropped) and their texts, cached per page."""
+    scripts = [(js, script_code(js)) for js in inline_scripts(page)]
+    return tuple((js, toks, tuple(t.text for t in toks)) for js, toks in scripts)
+
+
+def _runs(texts: tuple[str, ...], want: tuple[str, ...]) -> Iterator[int]:
+    """Where the token texts `want` stand one after the other in texts, in order."""
+    start = 0
+    for _ in range(texts.count(want[0])):
+        start = texts.index(want[0], start)
+        if texts[start : start + len(want)] == want:
+            yield start
+        start += 1
 
 
 def case_block(page: str, label: str) -> str:
     """The text between the braces of the first `case 'LABEL':{...}` of the inline scripts of page, exactly as served. Raises
     LookupError when no script has such a case with a block."""
-    for js, toks in _page_code(page):
-        for k in range(len(toks) - 3):
-            if (
-                toks[k].text == "case"
-                and toks[k + 1].kind == "string"
-                and toks[k + 1].text[1:-1] == label
-                and toks[k + 2].text == ":"
-                and toks[k + 3].text == "{"
-            ):
-                end = matching_bracket(list(toks), k + 3)
+    for js, toks, texts in _page_code(page):
+        for k in _runs(texts, ("case",)):
+            if toks[k + 1].kind == "string" and texts[k + 1][1:-1] == label and texts[k + 2 : k + 4] == (":", "{"):
+                end = matching_bracket(toks, k + 3)
                 return js[toks[k + 3].end : toks[end].start]
     raise LookupError("no `case '%s':{...}` in the page's scripts" % label)
 
@@ -669,14 +673,11 @@ def call_source(page: str, head: str) -> str:
     open parenthesis and the argument that follows, such as `document.addEventListener('keydown'` - from its first
     token to the parenthesis that closes it, exactly as served. The first such call wins. Raises LookupError when no
     script has one."""
-    want = [t.text for t in code(tokenize(head))]
+    want = tuple(t.text for t in code(tokenize(head)))
     opener = want.index("(")
-    for js, toks in _page_code(page):
-        texts = [t.text for t in toks]
-        for i in range(len(texts) - len(want)):
-            if texts[i : i + len(want)] == want:
-                end = matching_bracket(list(toks), i + opener)
-                return js[toks[i].start : toks[end].end]
+    for js, toks, texts in _page_code(page):
+        for i in _runs(texts, want):
+            return js[toks[i].start : toks[matching_bracket(toks, i + opener)].end]
     raise LookupError("no call beginning %r in the page's scripts" % head)
 
 
@@ -685,16 +686,13 @@ def listener_body(page: str, target: str, event: str, mentioning: str = "") -> s
     scripts of page whose body mentions `mentioning` (a name), exactly as served. A handler is an arrow function with
     one parameter and a block body, in either layout of its parameter - `e =>` or `(e) =>`. Raises LookupError when
     there is none."""
-    want = [t.text for t in code(tokenize(target + ".addEventListener('%s'," % event))]
-    for js, toks in _page_code(page):
-        texts = [t.text for t in toks]
-        for i in range(len(texts) - len(want) - 4):
-            if texts[i : i + len(want)] != want:
-                continue
+    want = tuple(t.text for t in code(tokenize(target + ".addEventListener('%s'," % event)))
+    for js, toks, texts in _page_code(page):
+        for i in _runs(texts, want):
             j = i + len(want)
             j += 3 if texts[j] == "(" and texts[j + 2] == ")" else 1
             if (toks[j - 1].kind == "ident" or texts[j - 1] == ")") and texts[j] == "=>" and texts[j + 1] == "{":
-                body = js[toks[j + 1].end : toks[matching_bracket(list(toks), j + 1)].start]
+                body = js[toks[j + 1].end : toks[matching_bracket(toks, j + 1)].start]
                 if mentioning in references(body):
                     return body
     raise LookupError(
@@ -739,6 +737,14 @@ _SETTER = re.compile(
 _KNOWN_READER = re.compile(r"function \w+\(\)\{if\(!(\w+)\)throw new Error\('\1 [^']*'\);return \1;\}")
 
 
+@functools.lru_cache(maxsize=8192)
+def _sets_or_reads_a_binding(src: str) -> bool:
+    """Whether the function declaration src is a setter or a known-state reader, however it is laid out. Kept, because
+    the tests pull the same few hundred functions again and again."""
+    one_line = squash(src)
+    return bool(_SETTER.fullmatch(one_line) or _KNOWN_READER.fullmatch(one_line))
+
+
 def setter_prelude(page: str, js: str) -> str:
     """The setters and known-state readers js calls, as the page declares them: a pulled function that changes another
     module's binding calls that module's setter, and one that reads a binding only once it is set calls its reader
@@ -749,9 +755,7 @@ def setter_prelude(page: str, js: str) -> str:
     out = ""
     for name, sources in page_functions(page).items():
         if name in used:
-            out += "".join(
-                src + "\n" for src in sources if _SETTER.fullmatch(squash(src)) or _KNOWN_READER.fullmatch(squash(src))
-            )
+            out += "".join(src + "\n" for src in sources if _sets_or_reads_a_binding(src))
     return out
 
 

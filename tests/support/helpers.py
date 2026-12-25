@@ -198,11 +198,12 @@ class Seam:
     listed: bool = False
 
 
-def viewer_seams() -> list[Seam]:
+@functools.lru_cache(maxsize=1)
+def viewer_seams() -> tuple[Seam, ...]:
     """Every seam the viewer's modules declare (all but the entry point, which registers them), read from their source
     by the shapes above (a registration function taking one argument of an interface type declared in the same module,
-    and the accessor answering that interface, or a list of it)."""
-    out = []
+    and the accessor answering that interface, or a list of it). The modules are read once a process."""
+    out: list[Seam] = []
     js = VIEWER / "js"
     for path in sorted(js.rglob("*.ts")):
         if path == js / "main.ts":
@@ -217,7 +218,7 @@ def viewer_seams() -> list[Seam]:
                 accessor = re.search(r"^function (\w+)\(\): %s \{" % answer, src, re.M)
                 assert accessor, "%s: %s has no accessor" % (path.name, setter)
                 out.append(Seam(path.relative_to(js).as_posix(), setter, interface, store, accessor.group(1), listed))
-    return out
+    return tuple(out)
 
 
 def platform_seams() -> list[Seam]:

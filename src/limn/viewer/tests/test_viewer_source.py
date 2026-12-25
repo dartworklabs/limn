@@ -261,15 +261,18 @@ class DeadAndDoubledFunctions(unittest.TestCase):
 
     def unreferenced(self, sources: dict[str, str]) -> list[str]:
         """The top-level functions of sources no code names outside its own body (head scripts count as code)."""
-        uses = {name: helpers_js.name_uses(src) for name, src in sources.items()}
-        heads = set().union(*(helpers_js.references(s) for s in head_scripts()))
-        out = []
+        uses: dict[str, list[tuple[str, int]]] = {}  # a name -> the part and the offset of each use
         for part, src in sources.items():
-            for f in helpers_js.top_level_functions(src):
-                outside = (t for name, ts in uses.items() for t in ts if name != part or not f.start <= t.start < f.end)
-                if f.name not in heads and not any(t.text == f.name for t in outside):
-                    out.append(f.name)
-        return out
+            for t in helpers_js.name_uses(src):
+                uses.setdefault(t.text, []).append((part, t.start))
+        heads = set().union(*(helpers_js.references(s) for s in head_scripts()))
+        return [
+            f.name
+            for part, src in sources.items()
+            for f in helpers_js.top_level_functions(src)
+            if f.name not in heads
+            and all(name == part and f.start <= start < f.end for name, start in uses.get(f.name, []))
+        ]
 
     def test_no_function_is_declared_twice(self):
         """Two parts declaring the same name would silently keep the later one."""

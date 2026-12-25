@@ -12,6 +12,7 @@ This is a lower bound: a name that also occurs as a plain word in a script (`chi
 carries it. It catches what the issue's audit found by hand - a class whose name is nowhere outside the CSS.
 """
 
+import functools
 import re
 import unittest
 from pathlib import Path
@@ -88,9 +89,16 @@ def writers() -> str:
     return "\n".join(parts)
 
 
+@functools.lru_cache(maxsize=4)
+def whole_names(text: str) -> frozenset[str]:
+    """Every run of the characters a class name has in text, as long as it goes. The texts hold 9 MB and the CSS selects
+    hundreds of classes, so they are read once and not once a class."""
+    return frozenset(re.findall(r"[\w-]+", text))
+
+
 def named(name: str, text: str) -> bool:
     """Does name stand in text as a whole class name (not part of a longer one)?"""
-    return re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text) is not None
+    return name in whole_names(text)
 
 
 def unwritten(classes, text: str) -> list[str]:
