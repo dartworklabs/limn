@@ -17,6 +17,8 @@ import pytest
 from limn.platform.files import BadPath, ManuscriptFile, NotAFile, OutsideTree, file_in_tree, listed_path, tree_part
 from limn.platform.text import name_among, same_name
 
+from helpers_folder_names import two_spellings
+
 NFC = unicodedata.normalize("NFC", "그림é")
 NFD = unicodedata.normalize("NFD", NFC)
 
@@ -57,6 +59,7 @@ def test_a_file_opens_by_either_spelling_under_the_name_its_folder_lists(tree, r
 def test_two_files_that_differ_only_in_spelling_stay_two(tree):
     """Each spelling opens its own file when both are there."""
     root, state = tree
+    two_spellings(root)
     for name in (NFC, NFD):
         (root / (name + ".tex")).write_text(ascii(name), encoding="utf-8")
     for name in (NFC, NFD):
@@ -67,6 +70,7 @@ def test_two_files_that_differ_only_in_spelling_stay_two(tree):
 def test_a_third_spelling_of_two_files_names_neither(tree):
     """A name that equals neither of two files is not guessed at: it stays as asked, and no file is there."""
     root, state = tree
+    two_spellings(root)
     mixed = unicodedata.normalize("NFC", "그림") + unicodedata.normalize("NFD", "é")
     assert mixed not in (NFC, NFD)
     for name in (NFC, NFD):
@@ -84,13 +88,20 @@ def test_a_missing_file_keeps_the_name_it_was_asked_by(tree):
 
 
 def test_a_root_in_another_spelling_is_the_same_root(tmp_path):
-    """An absolute path through the other spelling of the manuscript's own folder is below it; with a second folder of
-    that spelling on the disk it is not."""
+    """An absolute path through the other spelling of the manuscript's own folder is below it."""
     base, state = tmp_path.resolve(), tmp_path.resolve() / "state"
     root = base / NFD
     root.mkdir()
     (root / "a.tex").write_text("x", encoding="utf-8")
     assert opened(file_in_tree(str(base / NFC / "a.tex"), root, state)) == root / "a.tex"
+
+
+def test_a_second_folder_of_the_roots_name_in_another_spelling_is_outside(tmp_path):
+    """With a folder of each spelling on the disk, a path through the other one is not below the manuscript's own."""
+    two_spellings(tmp_path)
+    base, state = tmp_path.resolve(), tmp_path.resolve() / "state"
+    root = base / NFD
+    root.mkdir()
     (base / NFC).mkdir()
     (base / NFC / "a.tex").write_text("y", encoding="utf-8")
     assert file_in_tree(str(base / NFC / "a.tex"), root, state) == OutsideTree()
