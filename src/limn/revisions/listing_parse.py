@@ -48,7 +48,19 @@ _INLINE = re.compile(
     rb"(?:([^\s\w{}\[*\\])[^\n]*?\1|\{[^{}\n]*\})"
 )
 INLINE = b"\\LimnInlineListing"
-_HIDDEN = re.compile(re.escape(INLINE) + rb"\{((?:[0-9a-f]{2})+)\}")
+# A length written plain TeX's way, whose digits latexdiff parts from their unit; and what stands for it.
+_NUMBER = rb"[ \t]*[-+]*[ \t]*[0-9]*[.,]?[0-9]*[ \t]*(?:true[ \t]*)?(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu|fill?l?|\\[A-Za-z@]+)"
+_LENGTH = re.compile(
+    rb"\\(?:[vhm]skip|m?kern)(?![A-Za-z@])"
+    + _NUMBER
+    + rb"(?:[ \t]+plus"
+    + _NUMBER
+    + rb")?(?:[ \t]+minus"
+    + _NUMBER
+    + rb")?"
+)
+LENGTH = b"\\LimnLength"
+_HIDDEN = re.compile(rb"(?:" + re.escape(INLINE) + rb"|" + re.escape(LENGTH) + rb")\{((?:[0-9a-f]{2})+)\}")
 
 
 def brace_pairs(text: str) -> dict[int, int]:
@@ -100,7 +112,7 @@ def short_verb_characters(sources: Iterable[bytes]) -> bytes:
 def hide_inline_listings(data: bytes, characters: bytes) -> bytes:
     """A TeX source in which each listing inside a line that latexdiff does not know (\\Verb, \\mintinline, a short form
     made of one of characters) is one command without words, INLINE and its bytes in hexadecimal: latexdiff then takes
-    it whole. show_inline_listings turns it back, byte for byte."""
+    it whole. show_hidden turns it back, byte for byte."""
     hide = _INLINE
     if characters:
         short = b"|".join(b"(?<!\\\\)%b[^%b\n]+%b" % ((re.escape(bytes((c,))),) * 3) for c in characters)
@@ -108,6 +120,12 @@ def hide_inline_listings(data: bytes, characters: bytes) -> bytes:
     return hide.sub(lambda m: INLINE + b"{" + m[0].hex().encode("ascii") + b"}", data)
 
 
-def show_inline_listings(data: bytes) -> bytes:
-    """data with what hide_inline_listings hid."""
+def hide_lengths(data: bytes) -> bytes:
+    """A TeX source in which each length of plain TeX (\\vskip0.3cm plus 2pt) is one command without words, LENGTH and its
+    bytes in hexadecimal, for show_hidden to turn back."""
+    return _LENGTH.sub(lambda m: LENGTH + b"{" + m[0].hex().encode("ascii") + b"}", data)
+
+
+def show_hidden(data: bytes) -> bytes:
+    """data with what hide_inline_listings and hide_lengths hid, byte for byte."""
     return _HIDDEN.sub(lambda m: bytes.fromhex(m[1].decode("ascii")), data)

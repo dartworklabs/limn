@@ -10,7 +10,7 @@ tables are left out, as the note every comparison carries speaks of them. Pure: 
 import re
 from collections.abc import Collection, Iterator
 
-from limn.revisions.listing_parse import INLINE, brace_pairs
+from limn.revisions.listing_parse import INLINE, LENGTH, brace_pairs
 
 _TEXT = re.compile(r"\\DIFaddbegin(?:FL)?(?![A-Za-z])|\\DIFaddend(?:FL)?(?![A-Za-z])")
 _DELETED = re.compile(r"%DIFDELCMD < (.*)")
@@ -86,7 +86,7 @@ def _names(text: str, environments: Collection[str]) -> Iterator[str]:
                 at = read = end + 1
             if "\\" + command == INLINE.decode("ascii"):
                 yield "\\verb"
-            elif words and not marked:
+            elif words and not marked and "\\" + command != LENGTH.decode("ascii"):
                 yield "\\" + command
 
 

@@ -27,8 +27,9 @@ from limn.revisions.core import (
 from limn.revisions.listing_parse import (
     PREAMBLE_MAX,
     hide_inline_listings,
+    hide_lengths,
     short_verb_characters,
-    show_inline_listings,
+    show_hidden,
     verbatim_environments,
     verbatim_setting,
 )
@@ -546,9 +547,10 @@ def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") ->
     """A TeX source as only latexdiff may read it: an \\import names its folder from folder, the main file's on this
     side, LINK_PERCENT stands for each bare percent sign in a link's address, so that the rest of the line is compared, a
     space parts the start of a display formula from a bracket or a group (FORMULA_START), a picture inside another has a
-    name of its own, and a listing inside a line is hidden (short_verbs: hide_inline_listings). TeX would not open that
-    folder (openin_any=p), nor know those names: see spelled_back. The space may stay, as TeX skips it there."""
-    data = hide_inline_listings(data, short_verbs)
+    name of its own, and a listing inside a line and a length of plain TeX are hidden (short_verbs:
+    hide_inline_listings). TeX would not open that folder (openin_any=p), nor know those names: see spelled_back. The
+    space may stay, as TeX skips it there."""
+    data = hide_lengths(hide_inline_listings(data, short_verbs))
     data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
     data = name_inner_pictures(FORMULA_START.sub(rb"\1 ", data))
     return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
@@ -560,7 +562,7 @@ def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
     diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE)
-    return show_inline_listings(diff.replace(LINK_PERCENT, b"%"))
+    return show_hidden(diff.replace(LINK_PERCENT, b"%"))
 
 
 def spell_snapshot_for_latexdiff(side: Path, folder: bytes, short_verbs: bytes) -> dict[Path, bytes]:

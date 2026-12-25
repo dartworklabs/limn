@@ -5,14 +5,16 @@ mark. Both only read bytes; the comparisons they serve are built in test_revisio
 Run: uv run pytest src/limn/revisions/tests/test_unmarked_parse.py
 """
 
+import re
 import time
 import unittest
 
 from limn.revisions.listing_parse import (
     INLINE,
     hide_inline_listings,
+    hide_lengths,
     short_verb_characters,
-    show_inline_listings,
+    show_hidden,
     verbatim_environments,
     verbatim_setting,
 )
@@ -65,7 +67,21 @@ class Listings(unittest.TestCase):
             with self.subTest(data=data):
                 got = hide_inline_listings(data, characters)
                 self.assertEqual(got.count(INLINE), hidden)
-                self.assertEqual(show_inline_listings(got), data)
+                self.assertEqual(show_hidden(got), data)
+
+    def test_a_length_of_plain_tex_is_hidden_whole(self):
+        """The number, its unit and what it may grow and shrink by; not a word that only starts like it."""
+        for data, left in (
+            (rb"a\vskip0.3cm b", b"a b"),
+            (rb"\hskip -1.5 em plus 2pt minus .5pt x", b" x"),
+            (rb"\kern\parindent x", b" x"),
+            (rb"\vskip 1em plus one", b" plus one"),
+            (rb"\vskipped 3 cm \hskip word", rb"\vskipped 3 cm \hskip word"),
+        ):
+            with self.subTest(data=data):
+                got = hide_lengths(data)
+                self.assertEqual(re.sub(rb"\\LimnLength\{[0-9a-f]+\}", b"", got), left)
+                self.assertEqual(show_hidden(got), data)
 
 
 class UnmarkedText(unittest.TestCase):

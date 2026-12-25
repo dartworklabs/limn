@@ -1159,6 +1159,19 @@ class ManuscriptRevisions(Base):
         self.assertIn(revision_execution.UNSETTLED_NOTE, built.warnings)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_length_in_plain_tex_is_not_torn(self):
+        """latexdiff split \\vskip0.3cm behind the 0 and marked ".3cm" as new words, so a commit that added such a length
+        had no comparison."""
+        for length in ("\\vskip0.3cm", "\\hskip -1.5 em plus 2pt minus .5pt ", "\\kern.5\\baselineskip "):
+            with self.subTest(length=length):
+                doc = "\\documentclass{article}\n\\begin{document}\nThe %s\nsentence.\n\\end{document}\n"
+                self.commit_main(doc % "oldword", "first")
+                text = self.comparison_text(self.commit_main(doc % ("newword\n\n" + length + "more"), "a length"))
+                for word in ("oldword", "newword", "more"):
+                    self.assertIn(word, text)
+                self.assertNotIn("Limn", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_included_chapter_the_commit_lacks_is_named(self):
         """TeX only warns of an \\include it has no file for, so such a manuscript has a PDF without the chapter; it had no
         comparison. The comparison comes, and its warnings name the chapter that is not in it."""
