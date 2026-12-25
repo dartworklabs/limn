@@ -7,16 +7,18 @@ test_tex_container.py runs the same route into a real container.
 Run: uv run pytest -q src/limn/builds/tests/test_tex_sessions.py
 """
 
+import random
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import zlib
 
 import pytest
 
 from limn.builds.tex_container_service import IMAGE_DIR
-from limn.builds.tex_sessions_service import IDLE_MAX, Sessions
+from limn.builds.tex_sessions_service import IDLE_MAX, SessionLost, Sessions, unpacked
 from limn.platform import tool_route
 
 from helpers_process import process_gone
@@ -62,6 +64,50 @@ def test_calls_one_after_another_share_a_session(opened):
     for times in (1, 20000, 0, 3):
         assert sessions.run(python(code, str(times)), 20).stdout == bytes(range(256)) * times
     assert len(log.read_text().split()) == 1
+
+
+@pytest.mark.parametrize("module", [True, False])
+def test_a_page_picture_crosses_docker_packed_and_arrives_whole(tmp_path, module):
+    """Docker's pipe is slower than drawing a page, whose picture is mostly white. Sizes around the one from which
+    outputs are packed, white and noise, come through unchanged, also with a Perl that has no zlib (--tex-image)."""
+    lacks = tmp_path / "Compress" / "Raw"
+    lacks.mkdir(parents=True)
+    if not module:
+        (lacks / "Zlib.pm").write_text("die 'not here';\n")
+    crossed = tmp_path / "crossed"
+    serve = 'perl -I "$1" "$2" | tee "$0"'
+    sessions = Sessions(["sh", "-c", serve, str(crossed), str(tmp_path), str(IMAGE_DIR / "serve.pl")])
+    noise = random.Random(1)
+    file = tmp_path / "output"
+    code = "import pathlib, sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes()); print('w', file=sys.stderr)"
+    try:
+        for size in (0, 1, 65535, 65536, 65537, 1_000_003):
+            for output in (b"\xff" * size, noise.randbytes(size)):
+                file.write_bytes(output)
+                done = sessions.run(python(code, str(file)), 20)
+                assert (done.stdout == output, done.stderr) == (True, b"w\n")
+        before = crossed.stat().st_size
+        file.write_bytes(b"\xff" * 6_000_000)
+        assert len(sessions.run(python(code, str(file)), 20).stdout) == 6_000_000
+        assert (crossed.stat().st_size - before < 100_000) is module
+    finally:
+        sessions.close()
+
+
+@pytest.mark.parametrize(
+    ("sent", "size"),
+    [
+        (zlib.compress(b"x" * 100), 99),
+        (zlib.compress(b"x" * 100), 101),
+        (zlib.compress(b"x" * 1_000_000), 0),
+        (zlib.compress(b"x" * 100)[:-8], 100_000),
+        (b"no stream", 9),
+    ],
+)
+def test_an_answer_that_does_not_unpack_to_its_size_is_no_answer(sent, size):
+    """The container draws files Limn does not trust: what it sends never grows past what it announced."""
+    with pytest.raises(SessionLost):
+        unpacked(sent, size)
 
 
 def test_calls_at_the_same_time_do_not_wait_for_each_other(opened, tmp_path):

@@ -11,6 +11,7 @@ import select
 import subprocess
 import threading
 import time
+import zlib
 from collections.abc import Sequence
 from typing import final
 
@@ -20,6 +21,20 @@ GRACE_S = 5.0  # seconds past a call's own limit before the whole session is giv
 
 class SessionLost(Exception):
     """The session ended or broke off its answer; the call may be made again on another one."""
+
+
+def unpacked(sent: bytes, size: int) -> bytes:
+    """The size bytes that sent, a zlib stream, holds. Raises SessionLost for any other content, and unpacks no more
+    than size says."""
+    stream = zlib.decompressobj()
+    try:
+        text = stream.decompress(sent, max(size, 1))  # 0 would unpack without end
+        whole = len(text) == size and (stream.eof or not stream.decompress(stream.unconsumed_tail, 1))
+    except zlib.error as error:
+        raise SessionLost from error
+    if not whole:
+        raise SessionLost
+    return text
 
 
 @final
@@ -81,8 +96,9 @@ class Session:
         except OSError as error:
             raise SessionLost from error
         try:
-            status, late, said, warned = (int(word) for word in self.line(deadline).split())
-            out, err = self.read(said, deadline), self.read(warned, deadline)
+            status, late, said, warned, packed = (int(word) for word in self.line(deadline).split())
+            out = unpacked(self.read(packed, deadline), said) if packed else self.read(said, deadline)
+            err = self.read(warned, deadline)
         except ValueError as error:
             raise SessionLost from error
         except TimeoutError as error:
