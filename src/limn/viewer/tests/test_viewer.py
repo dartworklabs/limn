@@ -4417,6 +4417,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function selectionSnapshot(){return null;} function restoreSelection(){} let MID_OVERLAY=false; function relayout(){}
             function saveDraftSoon(){} function syncDraft(){} function savedDraftSnapshot(){return null;}
             function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+            function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+            function removeDraft(){} function isRestoredDraft(){return false;}
             async function loadPins(){} function useLevel(){} function isRegion(){return false;} function kindFor(){return 'line';}
             function figureFields(b){return b;} function figureRung(){return null;}
             function banner(){} function bannerRepick(){} function bannerCompare(){} function revealBox(){}

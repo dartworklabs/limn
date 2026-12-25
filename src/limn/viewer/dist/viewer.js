@@ -26576,6 +26576,30 @@ function removeDraft(key) {
     sessionStorage.removeItem(key);
   } catch (error) {}
 }
+function sentKey() {
+  return (META ? draftKey(META.label, DOC) : 'limnDraft:').replace('limnDraft:', 'limnDraftSent:');
+}
+function keepSentDraft(key, sent) {
+  writeDraft(key, JSON.stringify(sent));
+}
+function sentDraft(request) {
+  let stored = null;
+  try {
+    stored = JSON.parse(readDraft(sentKey()) || 'null');
+  } catch (error) {}
+  if (!isRecord(stored) || stored.request !== request) return null;
+  const { idem, top, note, rev: revision } = stored;
+  return {
+    request,
+    idem: typeof idem === 'string' ? idem : undefined,
+    top: typeof top === 'number' ? top : undefined,
+    note: typeof note === 'string' ? note : undefined,
+    rev: typeof revision === 'number' ? revision : undefined,
+  };
+}
+function isRestoredDraft() {
+  return !!DRAFT.origin && !!COMPOSE.current && DRAFT.origin.current === COMPOSE.current;
+}
 function holdDraftUntil(note) {
   const held = { note, key: DRAFT.key, value: DRAFT.key ? readDraft(DRAFT.key) : null };
   if (held.key) DRAFT.holds.set(held.key, held);
@@ -26700,7 +26724,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('beforeunload', (event) => {
   syncDraft();
-  const kept = [...UNSTORED$1].filter(([key]) => !DRAFT.holds.has(key));
+  const kept = [...UNSTORED$1].filter(([key]) => !DRAFT.holds.has(key) && !key.startsWith('limnDraftSent:'));
   for (const [key, value] of kept) writeDraft(key, value);
   if (!kept.some(([key]) => UNSTORED$1.has(key))) return;
   event.preventDefault();
@@ -39114,6 +39138,13 @@ async function lookupPinSave(
 }
 
 const SAVE_SOURCE = 'composer-save';
+function hasAppend(pin, note, revision, text) {
+  const head = note ? note + '\n' : '',
+    now = pin?.note || '';
+  if (!pin || (pin.rev || 0) <= revision || !now.startsWith(head)) return false;
+  const added = /^\(추가 \d{2}:\d{2}\) ([^]*)$/.exec(now.slice(head.length))?.[1];
+  return added === text || !!added?.startsWith(text + '\n');
+}
 async function appendToPin(id, text) {
   if (COMPOSE.saving || viewerBlocked()) return;
   const prior = PINS.find((pin) => pin.id === id);
@@ -39132,26 +39163,12 @@ async function appendToPin(id, text) {
   const hints = [...new Set((prior.mentions || []).concat(mentionHints($('#note'))))],
     body = { note_append: text, base_rev: prior.rev || 0 };
   if (hints.length) body.mentions = hints;
-  try {
-    const { status, data } = await api('POST /api/pins/{id}/edit', {
-      id,
-      body,
-      what: '메모 덧붙이기',
-      where: NOTICE_HOST.COMPOSER,
-      intent: 'append',
-      expect: [409],
-    });
-    if (status === 409) {
-      bannerNote(
-        NOTICE_HOST.COMPOSER,
-        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
-        NOTICE_KIND.WARN,
-        null,
-        { source: 'POST /api/pins/' + id + '/edit append' },
-      );
-      await composerPins().load();
-      return;
-    }
+  const source = 'POST /api/pins/' + id + '/edit append',
+    sentAt = sentKey(),
+    request = JSON.stringify([META?.me?.login, 'append', id, text]),
+    earlier = sentDraft(request);
+  const appended = async (written, revision) => {
+    removeDraft(sentAt);
     const closed = composeOwns(selection, box, visit, fields) || restoredDraftOwns(draft);
     if (composeOwns(selection, box, visit, fields)) {
       setComposeBox(null);
@@ -39166,13 +39183,48 @@ async function appendToPin(id, text) {
     const chip = undoNote(
       NOTICE_PLACE.CHIP,
       translateTemplate('#{id} 에 덧붙였습니다', { id }),
-      { label: '되돌리기', wait: true, fn: () => undoAppend(id, priorNote, data.pin.rev) },
+      { label: '되돌리기', wait: true, fn: () => undoAppend(id, written, revision) },
       { pin: id, pending: true, label: translate('덧붙임') },
     );
     await composerPins().load();
     settleChip(chip);
     if (after) focusPlace(selection, id, after);
+  };
+  try {
+    if (earlier?.note !== undefined && earlier.rev !== undefined && hasAppend(prior, earlier.note, earlier.rev, text)) {
+      sourceOk(source);
+      await appended(earlier.note, earlier.rev + 1);
+      return;
+    }
+    const revision = prior.rev || 0;
+    keepSentDraft(sentAt, { request, note: priorNote, rev: revision });
+    const { status, data } = await api('POST /api/pins/{id}/edit', {
+      id,
+      body,
+      what: '메모 덧붙이기',
+      where: NOTICE_HOST.COMPOSER,
+      intent: 'append',
+      expect: [409],
+    });
+    if (status === 409 && !hasAppend(data.pin, priorNote, revision, text)) {
+      bannerNote(
+        NOTICE_HOST.COMPOSER,
+        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
+        NOTICE_KIND.WARN,
+        null,
+        { source },
+      );
+      await composerPins().load();
+      return;
+    }
+    await appended(priorNote, status === 409 ? revision + 1 : (data.pin.rev ?? revision + 1));
   } catch (error) {
+    if (isApiError(error) && error.status && error.status < 500) return;
+    if (!(await composerPins().load())) return;
+    const revision = prior.rev || 0;
+    if (!hasAppend(findAnyPin(id), priorNote, revision, text)) return;
+    sourceOk(source);
+    await appended(priorNote, revision + 1);
   } finally {
     setComposeSaving(false);
     syncComposeSaveButtons();
@@ -39276,9 +39328,13 @@ async function savePin(verdict) {
   }
   const fields = composeFields(),
     draft = savedDraftSnapshot();
-  const login = META?.me?.login,
+  const sentAt = sentKey(),
+    login = META?.me?.login,
     request = JSON.stringify([visit, intent, login, fields, body]),
-    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+    asked = JSON.stringify([login, 'pin', body]);
+  const earlier = isRestoredDraft() ? sentDraft(asked) : null,
+    restored = earlier?.idem ? { request, idem: earlier.idem, top: earlier.top ?? 0 } : null,
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : restored;
   const droppedAtPress = new Map(),
     activeAtPress = previous && DROPPED.length ? composerPins().serverActivePinIds() : null;
   if (activeAtPress) {
@@ -39342,7 +39398,10 @@ async function savePin(verdict) {
     } finally {
       done();
     }
-    if (kept && finishDraft()) focusClosed();
+    if (kept) {
+      removeDraft(sentAt);
+      if (finishDraft()) focusClosed();
+    }
     return;
   }
   const snapshot = selectionSnapshot();
@@ -39351,6 +39410,7 @@ async function savePin(verdict) {
     setComposeRetrySave(attempt);
     const idem = composerQueue().keyed() ? attempt?.idem || composerQueue().key() : undefined,
       top = attempt?.top ?? topPinId();
+    if (idem) keepSentDraft(sentAt, { request: asked, idem, top });
     let status = 0,
       data = null;
     const ask = {
@@ -39375,6 +39435,7 @@ async function savePin(verdict) {
           sourceOk(SAVE_SOURCE);
           if (await composerQueue().save(selection, note, out, hints, { idem, top })) {
             endFailedSaves();
+            removeDraft(sentAt);
             if (finishDraft()) focusClosed();
             return null;
           }
@@ -39418,6 +39479,7 @@ async function savePin(verdict) {
     data = await write(previous);
     if (!data) return;
     setComposeRetrySave(null);
+    removeDraft(sentAt);
     const id = data.id;
     endFailedSaves();
     const closed = finishDraft(),
@@ -40357,7 +40419,10 @@ function offRecords() {
   );
 }
 function offAll() {
-  return offRecords().then((records) => (records || []).filter(isQueuedPin));
+  return offRecords().then((records) => (records || []).filter(isMyQueuedPin));
+}
+function isMyQueuedPin(value) {
+  return isQueuedPin(value) && (!value.by || value.by === writerLogin());
 }
 function isTextOrAbsent(value) {
   return value === undefined || typeof value === 'string';
@@ -40417,7 +40482,8 @@ function isQueuedPin(value) {
         typeof lines.text === 'string' &&
         isTextOrNull(lines.kind) &&
         isTextOrNull(lines.scope))) &&
-    typeof value.idem === 'string'
+    typeof value.idem === 'string' &&
+    isTextOrAbsent(value.by)
   );
 }
 function offAdd(rec) {
@@ -40488,7 +40554,7 @@ function offDel(id) {
 async function offlineSync() {
   const records = await offRecords();
   if (!records) return;
-  const all = records.filter(isQueuedPin);
+  const all = records.filter(isMyQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -41378,6 +41444,7 @@ async function offlineQueueSave(
         }
       : null,
     idem: (tried && tried.idem) || offlineKey(),
+    by: writerLogin(),
   };
   if (found && typeof selection.page !== 'number' && !lined) {
     bannerNote(
@@ -41454,6 +41521,10 @@ function offlineKey() {
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
 }
+function refusedWhy(error) {
+  if (!isApiError(error) || error.status < 400 || error.status >= 500) return null;
+  return errText(error.data) || 'HTTP ' + error.status;
+}
 async function offlinePlaceLines(rec) {
   const kept = rec.lines;
   if (!kept) return null;
@@ -41466,13 +41537,11 @@ async function offlinePlaceLines(rec) {
       expect: [413],
     });
   } catch (error) {
-    const status = isApiError(error) ? error.status : 0;
-    return status >= 400 && status < 500 ? null : 'net';
+    const why = refusedWhy(error);
+    return why === null ? 'net' : { why };
   }
-  const source =
-    answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
-      ? answer.data
-      : null;
+  if (answer.data && isRefusal(answer.data)) return { why: errText(answer.data) || 'HTTP ' + answer.status };
+  const source = answer.status === 200 && answer.data && Array.isArray(answer.data.lines) ? answer.data : null;
   const at = source ? linesWhere(source.lines.map(String), kept) : null,
     src_mtime = source?.src_mtime;
   if (!at) return null;
@@ -41581,12 +41650,16 @@ async function offlineFlush() {
     return;
   }
   try {
-    await api('GET /api/meta', {
+    const { data } = await api('GET /api/meta', {
       query: withDocQuery('?light=1'),
       what: '상태 확인',
       silent: true,
       wait: API_WAIT.POLL,
     });
+    if ((data?.me?.login || '') !== writerLogin()) {
+      OFF.flushing = false;
+      return;
+    }
   } catch (error) {
     OFF.flushing = false;
     return;
@@ -41627,13 +41700,13 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        place = placed;
-        if (!place) {
+        if (!placed || 'why' in placed) {
           rec.held = true;
-          rec.why = translate('그사이 그 줄들의 글이 바뀌었습니다');
+          rec.why = placed ? placed.why : translate('그사이 그 줄들의 글이 바뀌었습니다');
           if (await offMark(rec)) held++;
           continue;
         }
+        place = placed;
       } else {
         const box = offlineBox(rec);
         if (!box) {
@@ -41658,7 +41731,13 @@ async function offlineFlush() {
             await api('POST /api/pick', { body: pickRequest, what: '위치 찾기', silent: true, wait: API_WAIT.SEND })
           ).data;
         } catch (error) {
-          failed++;
+          const why = refusedWhy(error);
+          if (why === null) failed++;
+          else {
+            rec.held = true;
+            rec.why = why;
+            if (await offMark(rec)) held++;
+          }
           continue;
         }
         if (!picked || typeof picked !== 'object' || isRefusal(picked)) {
@@ -41741,7 +41820,8 @@ async function offlineFlush() {
   } finally {
     OFF.flushing = false;
     try {
-      await offWroteKeep(await offAll());
+      const rest = await offRecords();
+      if (rest) await offWroteKeep(rest);
     } catch (error) {}
     await offlineSync();
     await loadPins();
@@ -41842,7 +41922,13 @@ async function offUiRedo(rec, button) {
     return;
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
-    if (!docInfo(docName)) return;
+    if (!docInfo(docName)) {
+      lineNote(translateTemplate('{doc} (설정에 없는 문서)', { doc: docName }), NOTICE_KIND.WARN, null, {
+        life: NOTICE_LIFE.CLICK,
+        literal: true,
+      });
+      return;
+    }
     await switchDoc(docName, {
       retry: () => {
         const still = offUiRec(rec.id);
