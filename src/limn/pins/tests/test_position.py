@@ -1081,6 +1081,21 @@ class DiffFollow(unittest.TestCase):
         now = [*FILLER[:2], "% " + PARAGRAPH[0], PARAGRAPH[0].replace("measured", "recorded"), *FILLER[2:4]]
         self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (4, 4))
 
+    def test_the_rewording_below_a_commented_out_line_is_followed_beside_an_edited_neighbour(self):
+        """The same, with the line above edited in the same save: the comment holds more of the old words than the text
+        that took its place, and is still not it. When that text shares nothing with the old, the pin is lost; when no
+        text took its place, the pin stays with its text, now a comment."""
+        old = "Heat pumps carry heat from a cold source."
+        prev = [FILLER[0], "Boilers burn gas.", old, FILLER[1]]
+        for below, place in (
+            (["Heat pumps move heat from a cold river."], (4, 4)),
+            (["Nothing of it is left here."], None),
+            ([], (3, 3)),
+        ):
+            with self.subTest(below):
+                now = [FILLER[0], "Boilers burn oil.", "% " + old, *below, FILLER[1]]
+                self.assertEqual(position.follow_by_diff(prev, now, 3, 3), place)
+
     def test_a_pinned_comment_parted_in_two_is_followed_to_both(self):
         """The pinned line is a comment itself: the comments that replaced it hold its text."""
         prev = [*FILLER[:2], "% " + " ".join(PARAGRAPH), *FILLER[2:4]]

@@ -455,20 +455,38 @@ class _Stretches:
         """Nothing read yet."""
         self._diff = diff
         self._left = STRETCHES_CELLS
-        self._read: dict[tuple[int, int], SureStretch | None] = {}
+        self._read: dict[tuple[int, int, bool], SureStretch | None] = {}
 
     def carried(self, first: int, last: int) -> tuple[int, int] | None:
         """Where the words of the previous lines first..last (0-based) are now, or None when they do not tell or reading
-        them would take too long. A range over a certain line is read with the stretches on both its sides."""
+        them would take too long. A range over a certain line is read with the stretches on both its sides.
+
+        Text that is now a comment is the range's only when nothing took its place: the old wording is often left as a
+        comment beside the new. So the stretch is read again without its comments, and when that tells nothing either, a
+        line beside the comment that is not one and is new leaves the pin lost."""
+        now = self._diff.now
+        place = self._place(first, last, False)
+        if place is None or any(map(_is_comment, self._diff.prev[first : last + 1])):
+            return place
+        if not all(_is_comment(line) for line in now[place[0] : place[1] + 1] if line.strip()):
+            return place
+        beside = (j for j in (place[0] - 1, place[1] + 1) if 0 <= j < len(now) and j not in self._diff.origin)
+        rewritten = any(now[j].strip() and not _is_comment(now[j]) for j in beside)
+        return self._place(first, last, True) or (None if rewritten else place)
+
+    def _place(self, first: int, last: int, uncommented: bool) -> tuple[int, int] | None:
+        """carried() by one reading of the stretch, with the comments that are there now left out if uncommented."""
         diff, certain = self._diff, self._diff.certain
         a, b = bisect_left(certain, first), bisect_right(certain, last)
         above = certain[a - 1] if a else -1
         below = certain[b] if b < len(certain) else len(diff.prev)
         start = (diff.pairs[above] or 0) + 1 if a else 0
         stop = (diff.pairs[below] or 0) if b < len(certain) else len(diff.now)
-        key = (above + 1, below)
+        key = (above + 1, below, uncommented)
         if key not in self._read:
-            self._read[key] = self._stretch(diff.prev[above + 1 : below], diff.now[start:stop])
+            now = diff.now[start:stop]
+            now = ["" if _is_comment(line) else line for line in now] if uncommented else now
+            self._read[key] = self._stretch(diff.prev[above + 1 : below], now)
         stretch = self._read[key]
         place = (
             None if stretch is None else stretch.carried(SourceLine(first - above - 1), SourceLine(last - above - 1))
@@ -487,6 +505,11 @@ class _Stretches:
             return None
         self._left -= stretch.cells
         return stretch
+
+
+def _is_comment(line: str) -> bool:
+    """Whether line starts as a comment does in one of the sources a pin can be on (COMMENT_STARTS)."""
+    return line.lstrip().startswith(COMMENT_STARTS)
 
 
 def _by_words(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
