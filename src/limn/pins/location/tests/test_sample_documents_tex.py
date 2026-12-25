@@ -19,7 +19,7 @@ import pytest
 
 from limn.builds import built_source
 from limn.pins.location import source
-from limn.pins.location.box_lines_rules import OnLines, PrintedWord, box_lines, is_number, sides
+from limn.pins.location.box_lines_rules import OnLines, TracedWord, box_lines, is_number, sides
 from limn.platform.traced_pages import TracedPage, TracedPages
 
 from helpers import needs_tex
@@ -285,7 +285,7 @@ class SampleDocumentsTex(unittest.TestCase):
         first, last = (next(w for w in page.words if w.text == said) for said in ("This", "many."))
         box = first.left - 15, first.top - 1, last.right + 1, last.bottom + 1
         held = [
-            PrintedWord(len(word.text), is_number(word), came, side)
+            TracedWord(len(word.text), is_number(word), came, side)
             for word, came, side in zip(page.words, page.came, sides(page.words, *box), strict=True)
         ]
         said, line = box_lines(held, page.order), line_of(text, "This work")
