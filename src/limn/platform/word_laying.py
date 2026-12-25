@@ -70,12 +70,17 @@ class PlacedWord:
 
 
 def _best(
-    pairs: Sequence[Sequence[Pair]], size: int, near: Sequence[Mapping[int, Sequence[int]]], jumps: Collection[int]
+    pairs: Sequence[Sequence[Pair]],
+    size: int,
+    near: Sequence[Mapping[int, Sequence[int]]],
+    jumps: Collection[int],
+    twins: Collection[int],
 ) -> list[list[_Scored]]:
     """For each run and each of the atoms it may be, the weight of the best way to lay the runs down to this one on atoms
     in one order, this run on that atom. A run may be laid on the atom of the one before it: the parts of a word. near: for
     each run, by atom, the atoms of the run laid before it that this one goes right on. jumps: the numbers of the runs that
-    may begin a text read before or after the one above, for JUMP_COST."""
+    may begin a text read before or after the one above, for JUMP_COST. twins: those that are not one word with the run
+    before them, so that one atom does not explain both."""
     tree = [0.0] * (size + 1)  # a prefix maximum by atom
     out: list[list[_Scored]] = []
     row: dict[int, float] = {}
@@ -92,7 +97,12 @@ def _best(
             for other in beside.get(atom, ()):
                 best = max(best, row[other] + NEXT_BONUS)
             if atom in row:
-                best = max(best, row[atom] - (AGAIN_COST if weight >= RUN_WEIGHT_MAX else 0.0))
+                best = max(
+                    best,
+                    row[atom] - weight
+                    if number in twins
+                    else row[atom] - (AGAIN_COST if weight >= RUN_WEIGHT_MAX else 0.0),
+                )
             scored.append((atom, best + weight, weight))
         for atom, best, _ in scored:
             at = atom + 1
@@ -110,11 +120,15 @@ Beside: TypeAlias = Callable[[int, int], Iterable[int]]  # of a run's number and
 
 
 def choices(
-    pairs: Sequence[Sequence[Pair]], size: int, beside: Beside, jumps: Collection[int] = ()
+    pairs: Sequence[Sequence[Pair]],
+    size: int,
+    beside: Beside,
+    jumps: Collection[int] = (),
+    twins: Collection[int] = (),
 ) -> tuple[list[list[int]], float]:
     """For each run, the atoms it is laid on in the best ways to lay all of them, none for one the best ways pass over; and
     what the best ways weigh. beside: which atoms, of any, the run of that number goes right on when it is laid on that
-    atom; jumps: the runs that may begin a text of their own (_best)."""
+    atom; jumps: the runs that may begin a text of their own; twins: the numbers that are printed twice in a row (_best)."""
     near: list[dict[int, list[int]]] = []
     back: list[dict[int, list[int]]] = [{} for _ in pairs]
     last, row = -1, set[int]()
@@ -126,9 +140,11 @@ def choices(
                 back[last].setdefault(size - 1 - other, []).append(size - 1 - atom)
         if run:
             last, row = number, {atom for atom, _ in run}
-    forward = _best(pairs, size, near, jumps)
+    forward = _best(pairs, size, near, jumps, twins)
     turned = [[(size - 1 - atom, weight) for atom, weight in run] for run in reversed(pairs)]
-    backward = _best(turned, size, back[::-1], {len(pairs) - number for number in jumps})
+    backward = _best(
+        turned, size, back[::-1], {len(pairs) - number for number in jumps}, {len(pairs) - number for number in twins}
+    )
     most = max((best for run in forward for _, best, _ in run), default=0.0)
     out: list[list[int]] = []
     for run, mirrored in zip(forward, reversed(backward), strict=True):
@@ -211,11 +227,8 @@ class Laying:
                 texts.append(text)
                 pairs.append(found)
                 owner.append(number)
-                if text.isdigit():
-                    pairs[-1] = [
-                        (atom, UNWRITTEN_WEIGHT if word.counts or self._order.atoms.ends_group(atom) else weight)
-                        for atom, weight in found
-                    ]
+                if word.counts:
+                    pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
         broken = self._broken(texts, pairs, owner)
         self._let_commands_print(texts, pairs, owner)
         base = self._atoms.start
@@ -233,7 +246,8 @@ class Laying:
         shifted = [[(atom - base, weight) for atom, weight in run] for run in pairs]
         rows = [self._words[number].row for number in owner]
         jumps = {number for number in range(1, len(rows)) if rows[number] != rows[number - 1]}
-        chosen, self.weight = choices(shifted, len(self._atoms), beside, jumps)
+        twins = {at for at in range(1, len(texts)) if texts[at].isdigit() and texts[at] == texts[at - 1]}
+        chosen, self.weight = choices(shifted, len(self._atoms), beside, jumps, twins)
         out: list[list[list[int]]] = [[] for _ in self._words]
         for number, run in zip(owner, self._sure(shifted, chosen), strict=True):
             out[number].append([atom + base for atom in run])
@@ -275,8 +289,12 @@ class Laying:
         if not any(found):
             every = [atom for atom in atoms.where.get("", ()) if atom in self._atoms]
             found = [{*every} if len(every) <= UNWRITTEN_MAX and not run else set() for run in pairs]
+        # The text of a group that may be printed elsewhere tells no more of such a number than a command that may print it.
+        aside = {text for text, run in zip(texts, pairs, strict=True) if any(atom in atoms.aside for atom, _ in run)}
         for number, (text, more) in enumerate(zip(texts, found, strict=True)):
             most = UNWRITTEN_WEIGHT if not pairs[number] or text.isdigit() else UNWRITTEN_WEIGHT_OF_HELD
+            if text.isdigit() and text in aside and not self._words[owner[number]].counts:
+                most = LONE_WEIGHT_MAX
             window = self._words[owner[number]].window
             held = atoms.between(window.first, window.last)
             extra = [(atom, min(weight_of(text), most)) for atom in more if atom in held]

@@ -10,6 +10,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import Protocol
 
 from limn.platform.tex_macros import GIVEN
@@ -104,14 +105,15 @@ class Atoms:
     """The words, numbers and letters the code may print, in order: `texts`, folded, "" for a command that prints what no
     line holds or what is not known; `places`, the place at which TeX sets each, ascending; `written`, the place that
     writes it; `lent`, whether it is a macro's text, put in at the macro's call; `pieces`, those that begin a text of its
-    own, such as one of several authors; `where`, the atoms of each text. Which may be printed right beside which other:
-    before, after."""
+    own, such as one of several authors; `aside`, those of a group whose text may be printed elsewhere, such as a caption;
+    `where`, the atoms of each text. Which may be printed right beside which other: before, after."""
 
     texts: tuple[str, ...]
     places: tuple[int, ...]
     written: tuple[int, ...]
     lent: tuple[bool, ...]
     pieces: frozenset[int]
+    aside: frozenset[int]
     where: Mapping[str, Sequence[int]]
     _doors: Mapping[int, Sequence[int]]
     _exits: Mapping[int, Sequence[int]]
@@ -133,10 +135,6 @@ class Atoms:
     def after(self, atom: int) -> Iterator[int]:
         """The atoms that what is printed right after atom may be."""
         return self._beside(atom, 1, self._exits)
-
-    def ends_group(self, atom: int) -> bool:
-        """Whether atom is the last of a group whose text may be printed elsewhere, such as a caption."""
-        return any(door < atom for door in self._doors.get(atom + 1, ()))
 
     def is_piece(self, first: int, last: int) -> bool:
         """Whether the atoms first to last are the whole of a text of its own (`pieces`), but for what has no text."""
@@ -221,15 +219,20 @@ class Texts:
         for atom, text in enumerate(self.texts):
             where.setdefault(text, []).append(atom)
         exits: dict[int, list[int]] = {}
+        opened: dict[int, int] = {}  # by atom, how many groups begin with it, less those that end before it
         for atom, doors in self.doors.items():
             for door in doors:
                 exits.setdefault(door, []).append(atom)
+            opened[min(doors, default=atom - 1) + 1] = opened.get(min(doors, default=atom - 1) + 1, 0) + 1
+            opened[atom] = opened.get(atom, 0) - 1
+        depths = accumulate(opened.get(atom, 0) for atom in range(len(self.texts)))
         return Atoms(
             tuple(self.texts),
             tuple(self.places),
             tuple(self.written),
             tuple(self.lent),
             frozenset(self.pieces),
+            frozenset(atom for atom, depth in enumerate(depths) if depth > 0),
             where,
             {atom: sorted(doors, reverse=True) for atom, doors in self.doors.items()},
             exits,

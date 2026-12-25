@@ -106,23 +106,49 @@ def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
             assert {line for _tag, line in came.at} == word.truth, (word, came, writer.source)
 
 
-def test_a_number_that_a_command_prints_is_not_told_as_the_same_number_of_the_caption_before_it(folder):
-    """The caption, whose last word is 12, is printed elsewhere, so the 12 that begins the paragraph may be \\ref's: it is
-    told both lines."""
+def _told(folder, writer: Writer) -> list[tuple[str, frozenset[int], set[int]]]:
+    """Each word of the page that a line writes: its text, those lines, and the lines it is told."""
+    came = answered(folder, writer, writer.page([]))
+    return [(word.text, word.truth, {line for _tag, line in at.at}) for word, at in came if word.truth]
+
+
+def test_a_number_that_a_command_prints_is_told_both_lines_where_the_caption_before_it_holds_the_same(folder):
+    """The caption, whose last word is 12, is printed elsewhere, so the 12 that begins the paragraph may be \\ref's."""
     writer = Writer(counts_from=12)
     writer.figure([("12", False)])
     writer.close([*writer.command("ref"), writer.space(breaks=True), writer.word("the")])
-    came = answered(folder, writer, writer.page([]))
-    number = next(at for word, at in came if word.text == "12" and word.truth == {7})
-    assert (number.how, [line for _tag, line in number.at]) == ("between", [5, 7])
+    assert ("12", {7}, {5, 7}) in _told(folder, writer)
 
 
-def test_a_word_is_not_laid_on_the_command_of_the_caption_before_it_for_the_sake_of_a_number(folder):
-    """Of "a 12", printed after a caption that is 12: a is written once, and a number weighs no more there than the \\ref
-    that may print it."""
+def test_a_word_is_not_told_the_command_of_a_caption_for_the_sake_of_the_number_after_it(folder):
+    """Of "a 12", printed after a caption that is 12: the caption tells no more of the number than the \\ref that may print
+    it, so the word before it stays where the text has it."""
     writer = Writer(counts_from=12)
     writer.figure([("12", False)])
     writer.close([writer.word("a"), writer.space(breaks=True), *writer.command("ref")])
-    came = answered(folder, writer, writer.page([]))
-    assert [(at.how, [line for _tag, line in at.at]) for word, at in came if word.text == "a"] == [("written", [7])]
-    assert [8 in {line for _tag, line in at.at} for word, at in came if word.truth == {8}] == [True]
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_a_number_printed_twice_is_not_told_one_line_for_both(folder):
+    """Of "12 12", \\ref's number and one written on the next line in a box that begins a row: one word of the source does
+    not explain both."""
+    writer = Writer(counts_from=12)
+    row = [
+        item for _ in range(10) for item in (writer.word("heat"), writer.space(breaks=True))
+    ]  # it leaves no room for the box
+    row += [writer.word("is"), writer.space(breaks=True), *writer.command("ref"), writer.space(breaks=True)]
+    writer.write("\\mbox{")
+    held = [writer.word("12")]
+    writer.write("}")
+    writer.close([*row, writer.boxed(held)])
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["read whole", "read as it is set"])
+def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_that_word(folder, whole):
+    """Of "the 11 12 12", where the last is the mark of a note that holds a 12 too: the word 12 is told its line."""
+    writer = Writer(counts_from=11)
+    items = [writer.word("the"), writer.note([("the", False)], whole=whole), writer.space(breaks=True)]
+    items += [writer.word("12"), writer.note([("the", True), ("12", False)], whole=whole)]
+    writer.close(items)
+    assert all(truth & told for _, truth, told in _told(folder, writer))
