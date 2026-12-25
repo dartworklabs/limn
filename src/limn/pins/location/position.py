@@ -304,6 +304,12 @@ class _Passage:
             spots.setdefault(line, []).append(i)
         return spots
 
+    def times(self, block: Sequence[str]) -> int:
+        """At how many places block, one line or more, stands line by line."""
+        rare = min(range(len(block)), key=lambda i: len(self.spots.get(block[i], ())))
+        starts = [i - rare for i in self.spots.get(block[rare], ()) if i >= rare]
+        return sum(list(self.lines[i : i + len(block)]) == list(block) for i in starts)
+
 
 @dataclass(frozen=True)
 class LineDiff:
@@ -452,6 +458,21 @@ class Previous:
         if self._diff is None:
             self._diff = line_diff(self.lines, self._now)
         return self._diff
+
+    def as_often(self, block: Sequence[str]) -> bool:
+        """Whether block (norm()-ed lines) stands in the file as read now, line by line, and at no fewer places than in
+        the copy."""
+        return self._after.times(block) >= max(1, self._before.times(block))
+
+    @cached_property
+    def _before(self) -> _Passage:
+        """The copy's norm()-ed lines."""
+        return _Passage([norm(line) for line in self.lines])
+
+    @cached_property
+    def _after(self) -> _Passage:
+        """The same of the file as read now."""
+        return _Passage([norm(line) for line in self._now])
 
     @cached_property
     def passage(self) -> str:
@@ -1490,6 +1511,7 @@ def resync(
     earlier: EarlierCount | None = None,
     *,
     renamed: bool = False,
+    stood: Previous | None = None,
 ) -> OpenPin | None:
     """Open line pin `pin`, placed at span (its core.place), re-matched against its file as read now - the file at
     path (where the pin's file is found today, ADR-0006), its lines, their normalised form nlines and its mtime.
@@ -1507,9 +1529,9 @@ def resync(
     - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them, diffed
       against lines (Previous) - is followed if the pin is not lost, the record is not moved and its anchor stands in
       prev at lo..hi: to the pin's own suggested edit when that was put in as it was suggested (_applied), else by the
-      diff (follow_by_diff). The anchor is then taken again from the lines it follows to. Without such a copy the
-      anchor is looked up
-      (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
+      diff (follow_by_diff). The anchor is then taken again from the lines it follows to. A lost pin is
+      back where the diff from stood - the version it stood on last, when that is known - finds its text unchanged
+      (_returned). Without such a copy, or when a lost pin's text is not back, the anchor is looked up (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
       of lo/hi drops via and keeps a quote of the old place. An anchor not found is looked up once more by the count of
       an earlier release (earlier), whose lines may be pieces of today's. The anchor is taken again there only on an
       exact match (Found.exact). Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
@@ -1539,9 +1561,14 @@ def resync(
     copy = prev if (renamed or not moved) and not stale and prev is not None else None
     if copy is not None and not anchor_stands(anchor, span.lo, span.hi, copy.lines):
         copy = None
+    returned = None
+    if stale and not moved and stood is not None and anchor_stands(anchor, span.lo, span.hi, stood.lines):
+        returned = _returned(stood, span, nlines)
     suggested = suggestion_of(pin.record.get("suggest"))
     applied = None if suggested is None or copy is None else _applied(suggested.text, nlines, span, copy)
-    if applied is not None:
+    if returned is not None:
+        found = returned
+    elif applied is not None:
         found = Found(applied[0], applied[1], True)
     elif copy is not None:
         carried = follow_by_diff(copy.lines, lines, span.lo, span.hi, copy.diff)
@@ -1571,6 +1598,21 @@ def resync(
         out["name"] = path.rpartition("/")[2]  # what a card shows
     out["synced_at"] = mtime
     return OpenPin.from_record(out)
+
+
+def _returned(stood: Previous, span: LineSpan, nlines: Sequence[str]) -> Found | None:
+    """Where the text of a lost pin is again in the file as read now (nlines, norm()-ed), None when it is not. stood is
+    the version the pin stood on last, at span.
+
+    The diff from that version tells which lines are the pin's among lines like them, as it would have had the text
+    never gone. The pin has been lost since, so nothing but its whole text as it was brings it back: a block that begins
+    and ends alike may have come in its place. The files are not compared while the text stands at fewer places than it
+    did: it is not back."""
+    was = [norm(line) for line in stood.lines[span.lo - 1 : span.hi]]
+    if not stood.as_often(was):
+        return None
+    place = follow_by_diff(stood.lines, nlines, span.lo, span.hi, stood.diff)
+    return Found(*place, True) if place is not None and list(nlines[place[0] - 1 : place[1]]) == was else None
 
 
 def lose_file(pin: OpenPin) -> OpenPin | None:

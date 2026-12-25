@@ -7,6 +7,9 @@ The other holds the versions whose line numbers an answer gave out (POST /api/pi
 a save that says which version its numbers were counted in (src_mtime) gets that version's lines, to follow the
 numbers to the file as it is when the pin is saved (limn.pins.editing.service).
 
+The re-sync's also holds the version each lost pin stood on last, for as long as few versions of a file have such pins:
+text that comes back - an edit undone, a branch checked out again - is told from lines like it by the diff from there.
+
 Nothing is written to disk: a restarted server starts without copies, takes the versions its pins were synced against
 from git where a commit tells them (limn.pins.location.synced_service), finds the other pins by their anchors once, and
 refuses a save counted in a version it never answered.
@@ -14,10 +17,11 @@ refuses a save counted in a version it never answered.
 
 import threading
 from collections import OrderedDict
-from collections.abc import Sequence
-from typing import ClassVar, final
+from collections.abc import Sequence, Set
+from typing import ClassVar, NamedTuple, final
 
 VERSIONS = 2
+LEFT_VERSIONS = 2  # of one path, that lost pins stood on last
 VERSION_CHARS = 4 * 2**20
 TOTAL_CHARS = 32 * 2**20
 
@@ -25,6 +29,13 @@ TOTAL_CHARS = 32 * 2**20
 def _chars(lines: Sequence[str]) -> int:
     """The size a copy of lines is counted at: its characters, one more per line for the line break."""
     return sum(len(line) + 1 for line in lines)
+
+
+class LeftVersion(NamedTuple):
+    """The version of a file a lost pin stood on last: the file's mtime then, and its lines."""
+
+    mtime: float
+    lines: Sequence[str]
 
 
 @final
@@ -52,6 +63,8 @@ class SyncedCopies:
         self._total_chars = total_chars
         self._paths: OrderedDict[str, OrderedDict[float, tuple[str, ...] | None]] = OrderedDict()  # None: given up
         self._sizes: dict[tuple[str, float], int] = {}
+        # The versions lost pins stood on last, the latest one last, each with the ids of those pins
+        self._left: OrderedDict[tuple[str, float], tuple[Sequence[str], set[int]]] = OrderedDict()
         self._total = 0
         self._lock = threading.Lock()
 
@@ -108,6 +121,31 @@ class SyncedCopies:
             while self._total > self._total_chars and len(kept) > 1:
                 old, _ = kept.popitem(last=False)
                 self._drop(path, old)
+
+    def leave(self, path: str, mtime: float, lines: Sequence[str], pin_ids: Set[int]) -> None:
+        """Remember that the pins pin_ids, lost now, stood last on path's version at mtime, whose lines these are. Of each path
+        the LEFT_VERSIONS versions left latest are kept, of all together those within total_chars; the pins of a
+        version let go are found by their anchors alone."""
+        with self._lock:
+            for _, ids in self._left.values():  # each pin has one such version
+                ids -= pin_ids
+            held = self._left.setdefault((path, mtime), (lines, set()))
+            held[1].update(pin_ids)
+            self._left.move_to_end((path, mtime))
+            for key in [key for key, (_, ids) in self._left.items() if not ids]:
+                del self._left[key]
+            for key in [key for key in self._left if key[0] == path][:-LEFT_VERSIONS]:
+                del self._left[key]
+            while sum(_chars(kept) for kept, _ in self._left.values()) > self._total_chars:
+                self._left.popitem(last=False)
+
+    def left(self, path: str, pin_id: int) -> LeftVersion | None:
+        """The version of path the lost pin pin_id stood on last, None when it is not known."""
+        with self._lock:
+            for (held, mtime), (lines, ids) in self._left.items():
+                if held == path and pin_id in ids:
+                    return LeftVersion(mtime, lines)
+        return None
 
     def _drop(self, path: str, mtime: float) -> None:
         """Stop counting the version path had at mtime (the caller holds the lock and has taken it out)."""

@@ -4,7 +4,7 @@
 With that version a pin follows an edit of its own lines by the line diff; without it only the first and last line of
 its text can be looked for, and rewording one of them loses the pin.
 
-Run: uv run pytest -q src/limn/pins/tests/test_synced_ruless.py
+Run: uv run pytest -q src/limn/pins/tests/test_synced_versions.py
 """
 
 from __future__ import annotations
@@ -73,6 +73,51 @@ class FirstPin(Versions):
         self.assertEqual(records(ps.APP.snapshot_pins())[-1]["lo"], 6)
         self.reword()
         self.assert_at(7, 7)
+
+
+EQUATIONS = [
+    line for k in range(6) for line in (LINES[k], r"\begin{equation}", "x_%d = %d" % (k, k), r"\end{equation}")
+]
+
+
+class PutBack(Versions):
+    """Text that goes from its file and comes again: another branch checked out for a while, an edit undone."""
+
+    def lose(self) -> list[str]:
+        """Pin the third equation, whose first and last line every equation has, and take it out of the file. Returns
+        the file without it."""
+        self.write(EQUATIONS)
+        self.pin_on(10, 12)
+        without = [*EQUATIONS[:9], *EQUATIONS[12:]]
+        self.write(without)
+        self.assertIsNone(self.place(), "the text is gone")
+        return without
+
+    def place(self) -> tuple[int, int] | None:
+        """Where the pin is after an upkeep pass, None when it is lost."""
+        ps.APP.assembly.pins.startup.maintain()
+        pin = records(ps.APP.snapshot_pins())[-1]
+        return None if pin.get("stale") else (pin["lo"], pin["hi"])
+
+    def test_a_pin_is_back_with_its_text(self):
+        """The file is as it was: so is the pin."""
+        self.lose()
+        self.write(EQUATIONS)
+        self.assertEqual(self.place(), (10, 12))
+
+    def test_a_pin_is_back_after_other_edits(self):
+        """Two saves without the text and new lines above it do not keep the pin from it."""
+        without = self.lose()
+        self.write(["A new opening.", *without])
+        self.assertIsNone(self.place())
+        self.write(["A new opening.", "And one more.", *EQUATIONS])
+        self.assertEqual(self.place(), (12, 14))
+
+    def test_a_pin_stays_lost_when_another_text_comes_in_its_place(self):
+        """An equation put where the pinned one stood begins and ends alike, and is not its text."""
+        without = self.lose()
+        self.write([*without[:9], r"\begin{equation}", "y = 3", r"\end{equation}", *without[9:]])
+        self.assertIsNone(self.place())
 
 
 class AfterRestart(Versions):
