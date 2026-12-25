@@ -16,7 +16,7 @@ New:
   in 15 journal classes, 188 used to be refused and 110 were wrong; now none that
   has an answer is refused, and 7 are wrong. When the same words stand in several
   places and the page does not say which one was printed, the pin names all of
-  those lines instead of guessing.
+  those lines instead of guessing, or warns that it leaves one out.
 - A manuscript in an encoding older than UTF-8 (Latin-1, CP949 and others) can be
   pinned like any other.
 - A PDF without its source, a Typst document or a drawing needs no Poppler on
@@ -41,11 +41,17 @@ Fixed:
 - When documents share a folder, a commit that changes one of them no longer says
   that the others changed.
 - A translation shortened together with its source leaves the list of paragraphs
-  that lag behind.
+  that lag behind. A paragraph stays in it when only an equation, a heading or a
+  list item beside it was removed.
 - A page opened only once can be opened again without a network; before, it had to
   be loaded twice. Losing the connection in the middle of an update no longer
   leaves a page that cannot start, and a picture or PDF opened in a tab of its own
   no longer takes the place of the viewer that is kept.
+- When the server turns you away because you were taken off its member list, the
+  copy of the paper that your browser kept for opening without a network is
+  dropped. What you wrote and have not sent stays.
+- A LaTeX build no longer fails where an earlier run used LaTeX in Docker and this
+  one takes only Poppler from there.
 - A build that stopped because the disk was full is tried again by itself, also
   where pdfTeX does not name the reason.
 - When Docker runs but turns your account away, Limn says so and links to how to
