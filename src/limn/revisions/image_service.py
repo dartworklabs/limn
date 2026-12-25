@@ -8,6 +8,7 @@ from typing import NamedTuple, TypeAlias, final
 
 from limn.platform.files import in_state_folder
 from limn.platform.images import ASSET_MAX_BYTES, AssetTooLarge, asset_suffix
+from limn.platform.text import name_among
 from limn.revisions.image_parse import References, references
 from limn.runtime.documents import Doc
 
@@ -98,7 +99,8 @@ class ImageReads:
         return None
 
     def _entries(self, repo: Path, sha: str, paths: set[str]) -> dict[str, Entry]:
-        """Look up all literal paths in one tree. A link, gitlink, directory or missing entry never yields a blob."""
+        """Look up all literal paths in one tree. A link, gitlink, directory or missing entry never yields a blob.
+        An entry comes back under the path it was asked by, however git spells it (limn.platform.text.name_among)."""
         if not paths:
             return {}
         args = ["ls-tree", "-lz", "--full-tree", sha, "--", *(":(literal)" + p for p in paths)]
@@ -106,8 +108,8 @@ class ImageReads:
         entries: dict[str, Entry] = {}
         for item in (raw or b"").split(b"\0"):
             meta, _, name = item.partition(b"\t")
-            path = name.decode("utf-8", "surrogateescape")
-            if path in paths:
+            path = name_among(name.decode("utf-8", "surrogateescape"), paths)
+            if path is not None:
                 match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40}) +([0-9]+)", meta)
                 if match:
                     entries[path] = Entry(match[1].decode("ascii"), int(match[2]))

@@ -86,6 +86,10 @@ class BuildCommands:
         """Whether doc is a figure document whose build command is due (BuildRequests.command_due)."""
         return self._requests.command_due(doc)
 
+    def worth_building(self, doc: Doc) -> bool:
+        """Whether a build of doc that nobody asked for may find anything new (BuildRequests.worth_building)."""
+        return self._requests.worth_building(doc)
+
     def initialize(self, doc: Doc, no_build: bool, wait: bool) -> BuildInitialization:
         """Restore and, when needed, build one document during startup. A failed build refuses the start only when
         the document has no pages to show; beside its last pages the failure is a build state (GET /api/build), and its

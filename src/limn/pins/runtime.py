@@ -26,6 +26,7 @@ from limn.pins.location.input import PickRequest
 from limn.pins.location.lookup import (
     Locations,
     Locator as locate_Locator,
+    LostFile,
     PinLocation,
     est_context,
     located_file,
@@ -35,6 +36,8 @@ from limn.pins.location.lookup import (
     stamp_location as locate_stamp_location,
     sync_all as locate_sync_all,
 )
+from limn.pins.location.missing_rules import Gone, MovedTo
+from limn.pins.location.missing_service import MissingFiles, PinnedFile
 from limn.pins.location.position import EstContext, pin_est
 from limn.pins.location.resolve import (
     GeneratedCode,
@@ -51,7 +54,7 @@ from limn.pins.location.resolve import (
 from limn.pins.location.service import PinLocationService
 from limn.pins.location.source import PageGeometryCache, PageWordsCache, TokenCache
 from limn.pins.mentions import note_tags as pin_note_tags
-from limn.pins.model import EventType, LineSpan, Pin, Record, Region, TrashedPin
+from limn.pins.model import DonePin, EventType, LineSpan, OpenPin, Pin, Record, Region, ReviewPin, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
 from limn.pins.pairing import model as pair_model
@@ -104,6 +107,7 @@ class PinPlaces:
     doc_key: Callable[[Record], str]
     doc_by_key: Callable[[object], Doc | None]
     est_context: Callable[[str], EstContext | None]
+    missing: MissingFiles
 
     def pin_location(self, r: Record) -> PinLocation | None:
         """Where line pin r's file is under the manuscript root on this machine now (Locations.record, the tail guess
@@ -114,6 +118,40 @@ class PinPlaces:
         """Where stored line pin pin's file is under the manuscript root on this machine now (Locations.pin, the
         tail guess limited to the folder of the pin's own document, never in the state folder), or None."""
         return self.at.pin(pin, self.doc_by_key(self.doc_key(pin.record)))
+
+    def missing_file(self, pin: Pin) -> PinnedFile | None:
+        """The file of open line pin pin and where the pin could follow it to (limn.pins.location.missing_service), there
+        or not. None for a pin without lines, one whose file the tree does not place, and one of a document this run does
+        not serve."""
+        match pin:
+            case OpenPin():
+                doc = self.doc_by_key(self.doc_key(pin.record))
+            case ReviewPin() | DonePin():  # its lines are a record of when it was closed
+                doc = None
+        if doc is None:
+            return None
+        there = self.at.pin(pin, doc)
+        path = self.at.missing(pin, doc) if there is None else there.path
+        if path is None:
+            return None
+        alone = doc.renders_in_browser or doc.numbers_paragraphs
+        only = doc.main if alone else None
+        return PinnedFile(path, self.at.root, self.at.state, doc.src, only, pin.core.synced_at)
+
+    def lost_file(self, pin: Pin) -> LostFile | None:
+        """What the upkeep's last look found out about the file of a pin that pin_file() does not find (MissingFiles.
+        whereabouts): where it was, and the file it became or None. None when it was not looked for."""
+        doc = self.doc_by_key(self.doc_key(pin.record))
+        was = None if doc is None else self.at.missing(pin, doc)
+        if doc is None or was is None:
+            return None
+        match self.missing.whereabouts(was, doc.src):
+            case MovedTo(path=path):
+                return LostFile(was, self.at.file(str(path), None, doc))
+            case Gone():
+                return LostFile(was, None)
+            case None:
+                return None
 
     def public(self, r: Record) -> Json:
         """A record as the API returns it (limn.pins.listing.projection.public_record), placed where pin_location() finds its file under
@@ -214,6 +252,8 @@ class PinCommands:
     location_service: PinLocationService = field(init=False)
     # The run's translation pairs and the memory of their alignments (limn.pins.pairing.service), made once per run.
     pairs: PairService = field(init=False)
+    # What the upkeep knows of the pinned files that are gone (limn.pins.location.missing_service), made once per run.
+    missing: MissingFiles = field(init=False)
 
     @property
     def C(self) -> RunConfig:
@@ -245,6 +285,7 @@ class PinCommands:
             EditScope(self.read_pins, lambda: self.docs, self.pin_doc_key, self.has_pages),
             self.public,
         )
+        self.missing = MissingFiles(lambda: self.RT.pin_copies)
         self.pin_listing = PinListing(self, TRASH_DAYS)
         self.pin_markdown = PinMarkdown(self, self.known_pin_people, self.build_view, self.identity_source)
         self.pairs = PairService(
@@ -364,7 +405,8 @@ class PinCommands:
         for one computation: every answer taken from the returned value judges each file once (PinPlaces). The caller
         drops it when that computation ends - a listing, a rendering, a re-sync, a maintenance pass - so the next
         one judges the tree as it is then."""
-        return PinPlaces(Locations(self.C.src, self.C.state), self.pin_doc_key, self.doc_by_key, self._doc_est_context)
+        at = Locations(self.C.src, self.C.state)
+        return PinPlaces(at, self.pin_doc_key, self.doc_by_key, self._doc_est_context, self.missing)
 
     def pin_locator(self) -> locate_Locator:
         """Where a stored pin's file is, bound to this instance's manuscript root and state folder read now, for one
@@ -380,8 +422,15 @@ class PinCommands:
     def sync_all(self, pins: list[Pin]) -> bool:
         """The store's re-sync (PinStore.sync): stored pins' lines follow their anchors in the .tex files as this instance
         finds them now (limn.pins.location.lookup.sync_all), a re-matched pin of a document without pages written
-        without page fields (has_pages)."""
-        return locate_sync_all(pins, self.pin_locator(), self.has_pages, self.RT.pin_copies)
+        without page fields (has_pages). A pin whose file is gone goes where the last look_for_files() found it."""
+        places = self.places()
+        return locate_sync_all(pins, places.pin_file, self.has_pages, self.RT.pin_copies, places.lost_file)
+
+    def look_for_files(self) -> None:
+        """Find out where the files of open line pins that are gone went, for the re-sync that follows. The upkeep calls
+        it before it takes the pin lock: it may run git and read files (limn.pins.location.missing_service)."""
+        places = self.places()
+        self.missing.look(file for pin in self.read_pins()[0] if (file := places.missing_file(pin)) is not None)
 
     def maintenance_files(self) -> set[Path]:
         """Find sources of pins in served documents and their main files using metadata only.

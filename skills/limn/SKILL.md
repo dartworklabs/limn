@@ -180,7 +180,7 @@ After the number, the number cell carries short plain-word markers joined by ` �
 | `#N과 일부 겹침` | Partially overlaps `#N` | For reference only; they may be processed separately |
 | `처리 중(<이름>, 약 N분)` | A valid claim is present ("in progress (<name>, about N min)"; `예상 초과` means past the estimate) | Skip unless this session acquired it |
 | `수정됨` | The note or range was edited after saving ("edited") | — |
-| `위치 잃음` | The location was lost ("stale") | If you have just edited that range yourself, check the source and you may close it. Otherwise do not close by guessing; report it |
+| `위치 잃음` | The location was lost ("stale"): the text is no longer in the file, or the file itself is gone | If you have just edited that range yourself, check the source and you may close it. Otherwise do not close by guessing; report it |
 | `요소 잃음` | The figure pin's element is no longer in the figure's current map ("element lost": a re-render gave it another id or removed it) | Do not close by guessing; report it |
 | `번역 짝` | The pin's document is in a linked translation pair and the pin has a place in the other document ("translation pair"); after the other markers, before the suggested-edit marker | Read its row under `## 번역 짝` and follow `references/translation-pairs.md` |
 | `제안 수정` | The author wrote the exact replacement text ("suggested edit"), and the lines still read as its base | Follow `references/suggested-edits.md`: check for obvious errors before applying, and ask when the meaning is at stake |

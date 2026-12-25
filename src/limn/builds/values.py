@@ -162,13 +162,18 @@ class BuildStarted:
     """A background build of the document was started; its state is running."""
 
 
+# The kinds of document a rebuild request can be refused for: what the viewer shows of them follows their files by itself.
+FollowsItsFiles: TypeAlias = Literal["pdf", "figure", "markdown", "text"]
+
+
 @dataclass(frozen=True)
 class ViewOnlyNoRebuild:
-    """A rebuild asked of a document that is not rebuildable (request_rebuild) - a view-only PDF, or a figure document
-    without a build command: there is nothing to run - its pages are redrawn by themselves when its files change. key
-    names the document for the refusal."""
+    """A rebuild asked of a document that is not rebuildable (request_rebuild) - a view-only PDF, a figure document
+    without a build command, or a document the browser draws from its source: there is nothing to run, and what the
+    viewer shows follows the document's files by itself. key and kind name the document for the refusal."""
 
     key: str
+    kind: FollowsItsFiles
 
 
 @dataclass(frozen=True)

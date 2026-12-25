@@ -18,7 +18,6 @@ slimmed and removed with the folder. A folder without one (a build of an older L
 record, and a pick against it uses the numbers as they are. See docs/handbook/build-sync.md §빌드가 읽은 원고 줄.
 """
 
-import io
 import json
 import os
 import stat
@@ -34,7 +33,7 @@ from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs,
 from limn.platform.files import dot_named, read_below
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
-from limn.platform.text import BibliographyText, SyncTeXInputName
+from limn.platform.text import BibliographyText, SyncTeXInputName, split_lines
 from limn.runtime.documents import Doc
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
@@ -53,9 +52,9 @@ RECORD_MAX_BYTES = 2 * TOTAL_MAX_BYTES + 1024 * 1024
 
 def text_lines(raw: bytes) -> list[str] | None:
     """The lines of a file's bytes as a pick reads the file itself (limn.platform.files.ManuscriptFile.snapshot: UTF-8,
-    universal newlines, str.splitlines), so the two lists compare line for line; None when the bytes are not UTF-8."""
+    limn.platform.text.split_lines), so the two lists compare line for line; None when the bytes are not UTF-8."""
     try:
-        return io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read().splitlines()
+        return split_lines(raw.decode("utf-8"))
     except UnicodeDecodeError:
         return None
 

@@ -5,6 +5,7 @@ Each document is drawn by one container that lives as long as the drawing and se
 folder with the copy of the document. It has no network and no capability, as the TeX containers.
 """
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -165,6 +166,26 @@ def _tools(found: bool) -> OfficeTools:
             return NoOfficeTools(
                 "문서를 그리는 도구가 없습니다. Docker를 설치하고 켠 뒤 터미널에서 `%s`을 실행하세요." % SETUP
             )
+
+
+def tools_signature(kind: OfficeKind) -> bytes:
+    """What draws documents of this kind now: the programs on PATH with their stats, and Limn's image, which draws what
+    they cannot - or why there is none. Asks Docker."""
+    signature = hashlib.sha256(kind.encode())
+    for tool in ("rhwp", "pdfunite", "sha256sum", "shasum", "pdftohtml", *WRITERS):
+        found = shutil.which(tool)
+        with contextlib.suppress(OSError):
+            real = os.path.realpath(found) if found else "-"
+            st = os.stat(real) if found else None
+            signature.update(repr((tool, real, st and (st.st_ino, st.st_size, st.st_mtime_ns))).encode())
+    match image_tools():
+        case InContainer(image_id=image_id):
+            signature.update(image_id.encode())
+        case NoOfficeTools(advice=advice):
+            signature.update(advice.encode())
+        case OnHost():
+            pass
+    return signature.digest()
 
 
 def make_office_image(docker: Docker) -> str | None:

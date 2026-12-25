@@ -15,6 +15,7 @@ from limn.builds.artifacts import (
     ViewOnlyNoRebuild,
 )
 from limn.builds.values import BuildFailureKind, FailedBuild
+from limn.platform.never import assert_never
 from limn.web.errors import HTTPError
 
 Body: TypeAlias = dict[str, object]
@@ -101,12 +102,21 @@ def _put_source(body: Body, pull: dict[str, Any] | None, src_mtime: float | None
 
 
 def view_only_refused(result: ViewOnlyNoRebuild) -> NoReturn:
-    """POST /api/rebuild for a document that is never rebuilt (a view-only PDF or a figure document without a build
-    command): 400 view_only_no_rebuild naming the document. The sentence is true of both kinds."""
+    """POST /api/rebuild for a document that is never rebuilt: 400 view_only_no_rebuild naming the document, and saying
+    for its kind what it is and how a change of it comes to the screen."""
+    match result.kind:
+        case "pdf":
+            what, how = "보기 전용 PDF", "PDF 파일이 바뀌면 쪽을 저절로 다시 그립니다"
+        case "figure":
+            what, how = "빌드 명령이 없는 그림 문서", "그림을 다시 렌더해 지도와 PDF가 바뀌면 저절로 가져옵니다"
+        case "markdown":
+            what, how = "Markdown 문서", "파일을 저장하면 화면이 저절로 다시 그립니다"
+        case "text":
+            what, how = "텍스트 문서", "파일을 저장하면 화면이 저절로 다시 그립니다"
+        case _:
+            assert_never(result.kind)
     raise HTTPError(
-        400,
-        "재빌드하지 않는 문서(%s)입니다 — PDF 파일이 바뀌면 쪽을 저절로 다시 그립니다." % result.key,
-        reason="view_only_no_rebuild",
+        400, "재빌드하지 않는 문서(%s)입니다 — %s라서 %s." % (result.key, what, how), reason="view_only_no_rebuild"
     )
 
 
