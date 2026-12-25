@@ -87,6 +87,7 @@ _CONTROL = r"(?:\\[A-Za-z@]+|-?\d+)"
 # What follows these commands is for TeX alone, up to where these patterns end.
 _FOR_TEX = {
     "let": re.compile(r"\s*\\[A-Za-z@]+\s*(?:=\s*)?(?:\\(?:[A-Za-z@]+|.)|.)"),
+    "newif": re.compile(r"\s*\\[A-Za-z@]+"),
     "input": re.compile(r"\s*[^\s{}\\]+"),  # the file \input names without braces
     "advance": re.compile(r"\s*\\[A-Za-z@]+\s*(?:by\s*)?%s" % _CONTROL),
     "ifnum": re.compile(r"\s*%s\s*[<=>]\s*%s" % (_CONTROL, _CONTROL)),
@@ -94,6 +95,8 @@ _FOR_TEX = {
     "ifcase": re.compile(r"\s*%s" % _CONTROL),
     "cmidrule": re.compile(r"\s*(?:%s)?\s*(?:\([^()]{0,200}\))?\s*\{[^{}]{0,200}\}" % OPTION),
 }
+# The commands that TeX's \fi ends; not a sign, nor one that takes its branches in braces, as those of ifthen and etoolbox.
+_CONDITION = re.compile(r"(?!\\iff\b|\\if(?:un)?def(?!ined\b))\\if[A-Za-z@]*(?!\s*\{)(?![A-Za-z@])")
 _FLOAT_PLACES = re.compile(r"\[[!htbpHTBcmsul]*\]")  # where a float may go, how a box stands on its line
 _OVERLAY = re.compile(r"<[\w,+.|: -]*>")  # the slides of a beamer frame an item or a text is on
 _OPTION_IN_MATH = frozenset({"sqrt", "\\", "xrightarrow", "xleftarrow", "begin"})
@@ -148,8 +151,8 @@ class Atoms:
 
     def before(self, atom: int) -> tuple[int, ...]:
         """The atoms that what is printed right before atom may be: the one before it in the code or, where a group ends
-        there whose text may be printed elsewhere, the one before that group; and the same again before each that has no
-        text, which may print nothing."""
+        there whose text may be printed elsewhere, or a branch of an \\if, the one before that; and the same again before
+        each that has no text, which may print nothing."""
         near = self._before.get(atom)
         if near is None:
             near = self._before[atom] = tuple(self._beside(atom, -1, self._doors))
@@ -198,8 +201,9 @@ class _Copy:
 
 @dataclass(slots=True)
 class Texts:
-    """Atoms while they are read. `doors`: for an atom, the atoms before the groups that end right before it. `labels`: for
-    an atom that is the number of a list of the page, that list."""
+    """Atoms while they are read. `doors`: for an atom, the atoms before the groups that end right before it; `turns`: those
+    before the text right before it that TeX may pass over, a branch of an \\if. `labels`: for an atom that is the number
+    of a list of the page, that list."""
 
     texts: list[str] = field(default_factory=list)
     places: list[int] = field(default_factory=list)
@@ -211,6 +215,7 @@ class Texts:
     homes: list[int] = field(default_factory=list)
     labels: dict[int, int] = field(default_factory=dict)
     doors: dict[int, set[int]] = field(default_factory=dict)
+    turns: dict[int, set[int]] = field(default_factory=dict)
     joins: bool = False  # whether a letter right here goes on the word before it
 
     def put(
@@ -244,13 +249,22 @@ class Texts:
 
     def way_in(self) -> frozenset[int]:
         """The atoms that may be printed right before what comes now."""
-        return frozenset(({len(self.texts) - 1} | self.doors.get(len(self.texts), set())) - {-1})
+        here = len(self.texts)
+        return frozenset(({here - 1} | self.doors.get(here, set()) | self.turns.get(here, set())) - {-1})
 
     def way_out(self, around: Iterable[int]) -> None:
         """Let what comes now stand right behind what stood before a group that ends here (way_in, as it was opened). Of
         many such groups in a row the nearest are kept, as many as are looked through (Atoms)."""
-        doors = self.doors.setdefault(len(self.texts), set())
-        doors.update(around)
+        self._let_in(self.doors, around)
+
+    def turn(self, around: Iterable[int]) -> None:
+        """Let what comes now stand right behind any of around: those before a branch that ends here, or at its own end."""
+        self._let_in(self.turns, around)
+
+    def _let_in(self, ways: dict[int, set[int]], around: Iterable[int]) -> None:
+        """Add around, those of them that are left, to what may stand right before what comes now."""
+        doors = ways.setdefault(len(self.texts), set())
+        doors.update(atom for atom in around if atom < len(self.texts))
         while len(doors) > NEAR_MAX:
             doors.remove(min(doors))
 
@@ -265,6 +279,7 @@ class Texts:
         for atom in range(start + 1, len(self.texts) + 2):
             self.pieces.discard(atom)
             self.doors.pop(atom, None)
+            self.turns.pop(atom, None)
         for atom in range(start, len(self.texts)):
             self.refers.discard(atom)
             self.counts.discard(atom)
@@ -294,9 +309,13 @@ class Texts:
             where.setdefault(text, []).append(atom)
         exits: dict[int, list[int]] = {}
         opened: dict[int, int] = {}  # by atom, how many groups begin with it, less those that end before it
-        for atom, doors in self.doors.items():
+        ways = {atom: {*doors} for atom, doors in self.doors.items()}
+        for atom, turns in self.turns.items():
+            ways.setdefault(atom, set()).update(turns)
+        for atom, doors in ways.items():
             for door in doors:
                 exits.setdefault(door, []).append(atom)
+        for atom, doors in self.doors.items():
             opened[min(doors, default=atom - 1) + 1] = opened.get(min(doors, default=atom - 1) + 1, 0) + 1
             opened[atom] = opened.get(atom, 0) - 1
         depths = accumulate(opened.get(atom, 0) for atom in range(len(self.texts)))
@@ -312,7 +331,7 @@ class Texts:
             tuple(self.homes),
             {home: atom for atom, home in self.labels.items()},
             where,
-            {atom: sorted(doors, reverse=True) for atom, doors in self.doors.items()},
+            {atom: sorted(doors, reverse=True) for atom, doors in ways.items()},
             exits,
         )
 
@@ -495,6 +514,15 @@ class _Open:
     own: _Expansion | None = None
 
 
+@dataclass(slots=True)
+class _Condition:
+    """An \\if that is not closed: what stood before it, and what each of its branches ended with, those that are over."""
+
+    around: frozenset[int]
+    ends: set[int] = field(default_factory=set)
+    turned: bool = False  # whether it has an \\else
+
+
 class _Stack:
     """What the code opened and has not closed, the innermost last. What a sign closes is found by what each entry closes
     with, so that thousands of groups that stay open cost nothing."""
@@ -596,6 +624,7 @@ class Reader:
         self._call: _Call | None = None
         self._stored: _Stored | None = None
         self._loops: list[tuple[int, int]] = []
+        self._conditions: list[_Condition] = []
         self._homes: int = 0  # how many lists of their own were opened (Atoms.homes)
         self._cut: bool = False  # whether the line before ends within a word
         # Where each sign, None until that is asked, and a closing bracket stand last in the code of the place that is read.
@@ -819,6 +848,7 @@ class Reader:
         if name in _DEFINING and _NAME_FOLLOWS.match(code, end) is None:
             return end
         if name in _FOR_TEX and (given := _FOR_TEX[name].match(code, end)) is not None:
+            self._branch(name, code, end)
             return given.end()
         if name == "csname" and (named := _NAMED.match(code, end)) is not None:
             name, end = named[1], named.end()
@@ -854,7 +884,24 @@ class Reader:
             self._mark_printed(place)
             return quoted[1] + 1
         self._begin_call(name, place, own)
+        self._branch(name, code, end)
         return end
+
+    def _branch(self, name: str, code: str, end: int) -> None:
+        """Take the \\if, the \\else or the end of a condition: TeX reads one of the branches between them, so that what
+        stands behind one may be printed right behind what stood before it. What the condition is, is not
+        known. The command's name ends at end in code."""
+        printed = self.printed
+        if name.startswith("if") and _CONDITION.match(code, end - len(name) - 1) is not None:
+            self._conditions.append(_Condition(printed.way_in()))
+        elif name in ("else", "or") and self._conditions:
+            here = self._conditions[-1]
+            here.ends |= printed.way_in()
+            here.turned = here.turned or name == "else"
+            printed.turn(here.around)
+        elif name in ("fi", "repeat") and self._conditions:
+            here = self._conditions.pop()
+            printed.turn(here.ends if here.turned else here.ends | here.around)
 
     def _quoted(self, code: str, at: int) -> tuple[int, int] | None:
         """From where to where what a \\verb quotes stands in code, whose name ends at `at`; None when the sign behind it

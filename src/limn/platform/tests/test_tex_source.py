@@ -13,6 +13,7 @@ import pytest
 
 from limn.platform.tex_order import ReadingOrder, reading_order
 from limn.platform.tex_reader import exponents_first, folded
+from limn.platform.word_laying import choices
 
 
 def order_of(*files: str) -> ReadingOrder:
@@ -179,6 +180,48 @@ def test_the_words_of_a_caption_are_aside_and_the_text_around_it_is_one() -> Non
     assert where["note"] in order.atoms.aside
     assert where["before"] not in order.atoms.aside and where["after"] not in order.atoms.aside
     assert where["before"] in order.atoms.before(where["after"])
+
+
+def beside(code: str, after: str) -> set[str]:
+    """What may be printed right before the one word `after` of a manuscript, by the words' texts."""
+    atoms = order_of("\\begin{document}\n%s\n\\end{document}" % code).atoms
+    (atom,) = atoms.where[after]
+    near = {atoms.texts[at] for at in atoms.before(atom)} - {""}
+    assert all(atom in atoms.after(at) for at in atoms.before(atom))
+    return near
+
+
+@pytest.mark.parametrize(
+    ("code", "after", "near"),
+    [
+        ("we \\ifanon one\\else two\\fi{} go", "two", {"we", "one"}),
+        ("we \\ifanon one\\else two\\fi{} go", "go", {"one", "two"}),
+        ("we \\ifanon one\\fi{} go", "go", {"we", "one"}),
+        ("we \\ifcase\\x one\\or two\\or three\\fi{} go", "three", {"we", "two"}),
+        ("we \\ifcase\\x one\\or two\\else three\\fi{} go", "go", {"one", "two", "three"}),
+        ("we \\ifnum\\x<3 one\\else \\ifodd\\x two\\fi{} go", "two", {"we", "one"}),
+        ("we \\ifanon a \\ifdraft b\\fi{} c\\else d\\fi{} go", "d", {"we", "c"}),
+        ("we \\ifthenelse{x}{one}{two} go \\fi{} on", "on", {"go"}),
+        ("we \\ifdefempty\\x{one}{two} go \\fi{} on", "on", {"go"}),
+        ("\\else we \\fi{} go", "go", {"we"}),
+        ("\\newif\\ifanon we \\fi{} go", "go", {"we"}),
+    ],
+)
+def test_the_branches_of_a_condition_are_printed_one_or_the_other(code: str, after: str, near: set[str]) -> None:
+    """Behind an \\else stands what stood before the \\if, and behind the \\fi what ends any branch, or what stood before the
+    \\if where no branch may be read."""
+    assert beside(code, after) == near
+
+
+def test_the_same_words_in_both_branches_of_a_condition_are_told_both_lines() -> None:
+    """Nothing on the page tells which of two branches was printed that say the same: that the first stands right behind
+    the words before the condition makes it no likelier."""
+    order = order_of("\\begin{document}\nwe see \\ifanon loss of heat\\else\nloss of heat\\fi\n\\end{document}")
+    atoms = order.atoms
+    pairs = [[(atom, 1.0) for atom in atoms.where[text]] for text in ["we", "see", "loss", "of", "heat"]]
+    found, _ = choices(pairs, len(atoms.texts), lambda _, atom: atoms.before(atom))
+    lines = [{line for _, line in order.named([atoms.places[atom] for atom in run])} for run in found]
+    assert lines == [{2}, {2}, {2, 3}, {2, 3}, {2, 3}]
 
 
 def test_the_lines_of_a_file_are_read_where_the_file_is_named() -> None:
