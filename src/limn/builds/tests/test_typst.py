@@ -10,7 +10,7 @@ import sys
 import threading
 import unittest
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from xml.etree import ElementTree
 
@@ -460,7 +460,7 @@ class Typst(Base):
 
         def dates() -> str:
             """The three dates now: local, UTC+14 and UTC-12."""
-            now = datetime.now(UTC)
+            now = datetime.now(timezone.utc)
             return " ".join(
                 (now.astimezone(zone)).strftime("%Y-%m-%d")
                 for zone in (None, timezone(timedelta(hours=14)), timezone(timedelta(hours=-12)))
