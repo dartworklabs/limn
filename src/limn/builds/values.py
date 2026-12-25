@@ -72,7 +72,7 @@ class BuildOk:
 
 @dataclass(frozen=True)
 class BuildOkWithErrors:
-    """A LaTeX build that made new page images although TeX found errors (at most five).
+    """A LaTeX build that made new page images although TeX or the bibliography's tool found errors (at most five).
     The other fields are BuildOk's."""
 
     errors: list[LatexError]

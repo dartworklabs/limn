@@ -859,12 +859,13 @@ def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: wa
 
 
 class _RunSaid(NamedTuple):
-    """What a latexmk run says of itself: what it printed, TeX's log and recorder file, and the .bbl in the copy; None
-    for what this run did not write, or the copy does not hold."""
+    """What a latexmk run says of itself: what it printed, TeX's log and recorder file, the report of BibTeX or biber
+    and the .bbl made by them; None for what this run did not write, or the copy does not hold."""
 
     printed: str
     log: Path | None
     recorder: str | None
+    bibliography: str | None
     entries: str | None
 
 
@@ -874,8 +875,10 @@ def _below(D: BuildDoc, name: str) -> str:
 
 
 def _errors_of_run(D: BuildDoc, scan: Mapping[str, build.ScannedSource], said: _RunSaid) -> list[LatexError]:
-    """The errors of TeX in a latexmk run, each at its place in the manuscript. scan: the manuscript's files as the run
-    found them."""
+    """The errors of TeX and of the bibliography's tool in a latexmk run, each at its place in the manuscript.
+
+    A bibliography that failed leaves a PDF whose citations are question marks, and latexmk stops at it, so it is an
+    error of the build as TeX's own are. scan: the manuscript's files as the run found them."""
     read = {
         os.path.normpath(D.out / name)
         for line in (said.recorder or "").splitlines()
@@ -893,7 +896,10 @@ def _errors_of_run(D: BuildDoc, scan: Mapping[str, build.ScannedSource], said: _
         )
     except OSError:
         tex = tex_log_parse.tex_errors(said.printed.splitlines(), is_read)
-    if not tex:
+    bibliography = tex_log_parse.bibliography_errors(said.bibliography or "")
+    if said.entries is None:
+        bibliography += tex_log_parse.missing_databases(said.printed)
+    if not tex and not bibliography:
         return []
     made = _build_reads(D, said.recorder) if said.recorder is not None else None
     named = {rel for error in tex if error.file is not None for rel in [_below(D, error.file)] if rel in scan}
@@ -906,7 +912,7 @@ def _errors_of_run(D: BuildDoc, scan: Mapping[str, build.ScannedSource], said: _
         folder=str(D.out),
         made={} if said.entries is None else {D.main.stem + ".bbl": split_lines(said.entries)},
     )
-    return mistake_parse.mistakes(tex, manuscript)
+    return mistake_parse.mistakes(mistake_parse.bibliography_first(tex, bibliography), manuscript)
 
 
 def _synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[str, source_parse.InputNames]:
@@ -1312,6 +1318,7 @@ def _compile(
             printed=out,
             log=texlog if written(texlog) else None,
             recorder=build.read_recorder(fls) if written(fls) else None,
+            bibliography=_read_text(blg) if written(blg) else None,
             entries=_read_text(bbl) if bbl.name in outputs.signatures else None,
         ),
     )

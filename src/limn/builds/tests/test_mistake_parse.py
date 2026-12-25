@@ -155,7 +155,7 @@ class ReadLate(unittest.TestCase):
 
 
 class Bibliography(unittest.TestCase):
-    """Mistakes in a .bib that TeX meets in the .bbl."""
+    """Mistakes in a .bib and those of the tools that read it."""
 
     BIB = "@book{a,\n  title = {Heat},\n  publisher = {R&D Pump}\n}\n@book{b,\n  title = {R&D of Pumps}\n}\n"
 
@@ -172,6 +172,47 @@ class Bibliography(unittest.TestCase):
         log = "./main.bbl:3: Misplaced alignment tab character &.\nl.3 \\newblock R&\n               D Pump, 2001.\n"
         self.assertEqual(told(log, files, made=made)[0][0], 3)
         self.assertEqual(told(log.replace("R&", "=").replace("D Pump, 2001", ""), files, made=made)[0][0], 1)
+
+    def test_the_reports_of_bibtex_and_biber(self):
+        """Errors have the file and the line the tool names; warnings are none."""
+        bibtex = (
+            "This is BibTeX, Version 0.99d\nI was expecting a `,' or a `}'---line 4 of file refs.bib\n :   year = {2001}\n"
+            "Warning--empty journal in b\n--line 9 of file refs.bib\n"
+            "I couldn't open style file nosuch.bst\n---line 3 of file main.aux\n"
+        )
+        errors = tex_log_parse.bibliography_errors(bibtex)
+        self.assertEqual(
+            [(error.message, error.file, error.line) for error in errors],
+            [
+                ("I was expecting a `,' or a `}'", "refs.bib", 4),
+                ("I couldn't open style file nosuch.bst", "main.aux", 3),
+            ],
+        )
+        biber = (
+            "[10] Biber.pm:4504> INFO - Found BibTeX data source 'bib/refs.bib'\n"
+            "[20] Utils.pm:411> WARN - Entry 'b' has no title\n"
+            '[30] Utils.pm:428> ERROR - BibTeX subsystem: /tmp/x/refs_1.utf8, line 7, syntax error: found "year"\n'
+        )
+        [error] = tex_log_parse.bibliography_errors(biber)
+        self.assertEqual((error.message, error.file, error.line), ('syntax error: found "year"', "bib/refs.bib", 7))
+
+    def test_a_missing_bib_is_an_error_when_a_citation_lacks_it(self):
+        """latexmk runs no BibTeX when a .bib is missing. A manuscript that cites nothing loses nothing by it."""
+        vetoed = (
+            "Latexmk: Bibliography file(s) not all found, and the rule is only to use bibtex/biber if all .bib files exist,\n"
+            "but the following didn't:\n  refs.bib\n  more.bib\n"
+        )
+        cited = "LaTeX Warning: Citation `a' on page 1 undefined on input line 6.\n"
+        found = [error.message for error in tex_log_parse.missing_databases(vetoed + cited)]
+        self.assertEqual(found, ["I couldn't open database file refs.bib", "I couldn't open database file more.bib"])
+        self.assertEqual(tex_log_parse.missing_databases(vetoed), [])
+
+    def test_a_style_an_aux_file_asks_for_is_asked_for_by_the_manuscript(self):
+        """BibTeX names the .aux, which nobody edits; its name is no package either."""
+        error = tex_log_parse.LoggedError("I couldn't open style file nosuch.bst", "book.aux", 1)
+        text = ["\\documentclass{book}", "\\begin{document}", "\\bibliographystyle{nosuch}"]
+        manuscript = mistake_parse.Manuscript({"book.tex": text}, "book.tex")
+        self.assertEqual(mistake_parse.mistakes([error], manuscript)[0]["line"], 3)
 
 
 class NamedPlaces(unittest.TestCase):

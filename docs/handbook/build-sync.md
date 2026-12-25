@@ -138,8 +138,8 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 | `state` | 조건 | 화면 |
 | --- | --- | --- |
-| `ok` | 새 PDF가 나왔고 TeX이 오류를 말하지 않았다(§오류의 자리). 또는 원고가 화면 빌드와 같아 아무것도 돌리지 않았다(`unchanged: true`, §따뜻한 LaTeX와 변경 없는 재빌드) | 새 쪽으로 교체. 변경 없음이면 그대로 |
-| `ok_errors` | 새 PDF는 나왔지만 오류가 있다. nonstopmode의 `\undefinedmacro` 등이다 | 새 쪽으로 교체 + 오류 패널 |
+| `ok` | 새 PDF가 나왔고 TeX도 BibTeX·biber도 오류를 말하지 않았다(§오류의 자리). 또는 원고가 화면 빌드와 같아 아무것도 돌리지 않았다(`unchanged: true`, §따뜻한 LaTeX와 변경 없는 재빌드) | 새 쪽으로 교체. 변경 없음이면 그대로 |
+| `ok_errors` | 새 PDF는 나왔지만 오류가 있다. nonstopmode의 `\undefinedmacro`, 참고문헌을 만들지 못해 인용이 `[?]` 로 남은 것 등이다 | 새 쪽으로 교체 + 오류 패널 |
 | `fail` | 원고 사본을 못 믿거나, 새 PDF가 없거나(이번 실행이 PDF를 쓰지 않았다. 실행 전후의 (mtime_ns, 크기, inode)가 같고, latexmk가 남긴 PDF를 믿을 조건(§따뜻한 LaTeX와 변경 없는 재빌드)도 맞지 않는다), 시간 초과, SyncTeX 파일이 없거나, 쪽을 못 그렸다. 그림 문서의 빌드 명령이 실패했거나 맞지 않는 지도와 PDF를 남겼다 | **이전 쪽 그대로** |
 
 비동기 조회(`GET /api/build`)에는 빌드 전의 `idle` 과 진행 중인 `running` 이 더 있다(§비동기 재빌드). 다섯 이름은 `limn/builds/values.py` 의 `BuildState`(`BUILD_STATES`)다.
@@ -195,7 +195,7 @@ LaTeX에서는 두 모듈이 나눠 맡는다. [`tex_log_parse.py`](../../src/li
 | `.bbl` 이나 `\printbibliography` | 그 `.bib` 항목의 줄 |
 | 파일의 끝(`File ended while …`)인데 연 곳을 못 찾음 | `null` |
 
-경고(정의되지 않은 `\ref`·`\cite`, 두 번 쓴 `\label`, 글꼴에 없는 글자)는 `errors` 에 들지 않고 `log` 에만 있다.
+BibTeX·biber의 오류와 없는 `.bib` 도 `errors` 에 든다. latexmk는 거기서 멈추고, PDF의 인용은 `[?]` 로 남는다. 경고(정의되지 않은 `\ref`·`\cite`, 두 번 쓴 `\label`, 글꼴에 없는 글자)는 `errors` 에 들지 않고 `log` 에만 있다.
 
 ### 쪽 교체
 

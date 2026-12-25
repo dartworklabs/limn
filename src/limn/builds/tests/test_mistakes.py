@@ -109,6 +109,16 @@ MISTAKES: dict[str, tuple[dict[str, str], int | None, str]] = {
         6,
         "Emergency stop. (job aborted, no legal \\end found)",
     ),
+    "a comma missing in the bibliography": (
+        {"main.tex": CITING, "refs.bib": BIB.replace("J.},", "J.}")},
+        3,
+        "refs.bib: I was expecting a `,' or a `}'",
+    ),
+    "a brace missing in the bibliography": (
+        {"main.tex": CITING, "refs.bib": BIB.replace("{Heat}", "{Heat") + "\n@book{b,\n  title = {Cold}\n}\n"},
+        2,
+        "refs.bib: I was expecting a `,' or a `}'",
+    ),
     "a misspelt command in the bibliography": (
         {"main.tex": CITING, "refs.bib": BIB.replace("{Heat}", "{\\misspelt{} Heat}")},
         2,
@@ -118,6 +128,16 @@ MISTAKES: dict[str, tuple[dict[str, str], int | None, str]] = {
         {"main.tex": CITING, "refs.bib": BIB.replace("{Pump}", "{R&D Pump}")},
         4,
         "refs.bib: Misplaced alignment tab character &.",
+    ),
+    "a bibliography style that is not there": (
+        {"main.tex": CITING.replace("{plain}", "{nosuchstyle}"), "refs.bib": BIB},
+        7,
+        "I couldn't open style file nosuchstyle.bst",
+    ),
+    "a bibliography that is not there": (
+        {"main.tex": CITING.replace("{refs}", "{nosuchbib}"), "refs.bib": BIB},
+        8,
+        "I couldn't open database file nosuchbib.bib",
     ),
 }
 
@@ -138,7 +158,8 @@ class RealMistakes(unittest.TestCase):
 
     @needs_tex("latexmk", "pdflatex", "bibtex", "pdftoppm", "pdfinfo")
     def test_the_first_error_names_the_file_and_the_line_to_change(self):
-        """The line is the mistake's own, and the message names the file when it is not the main one."""
+        """The line is the mistake's own, the message names the file when it is not the main one, and a build whose
+        bibliography failed is no clean build."""
         with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(6) as pool:
             built = {
                 name: pool.submit(build, Path(tmp) / str(n), files)

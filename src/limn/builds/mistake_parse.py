@@ -13,7 +13,7 @@ from functools import cached_property
 from posixpath import basename, join, normpath, splitext
 from typing import NamedTuple, final
 
-from limn.builds.tex_log_parse import MESSAGE_MAX, LoggedError
+from limn.builds.tex_log_parse import ERRORS_MAX, MESSAGE_MAX, LoggedError
 from limn.builds.values import LatexError
 from limn.platform.tex_code import Code, code_of, quoting
 
@@ -522,6 +522,45 @@ def _bibliographies(manuscript: Manuscript) -> list[str]:
     return [file for file in manuscript.files if file.lower().endswith(".bib")]
 
 
+_FIELD = re.compile(r"\s*[\w-]+\s*=")
+
+
+def _broken_entry(_error: LoggedError, at: Place | None, manuscript: Manuscript) -> Place | None:
+    """The line of a .bib that lacks a comma or a brace, which BibTeX and biber notice at a later one."""
+    if at is None or at.file not in _bibliographies(manuscript):
+        return None
+    lines = manuscript.files[at.file]
+    rest = [n for n in range(1, min(at.line, len(lines)) + 1) if lines[n - 1].strip()]
+    for n, following in reversed(list(zip(rest, rest[1:], strict=False))):
+        text, after = lines[n - 1], lines[following - 1]
+        if (
+            _FIELD.match(text)
+            and text.count("{") > text.count("}")
+            and (_FIELD.match(after) or after.strip()[0] in "}@")
+        ):
+            return Place(at.file, n)
+    if len(rest) > 1 and rest[-1] == at.line and _FIELD.match(lines[at.line - 1]):
+        before = lines[rest[-2] - 1].rstrip()
+        if not before.endswith(","):
+            return Place(at.file, rest[-2])
+    return None
+
+
+_MISSING = re.compile(r"I couldn't open (database|style) file (.+?)(?:\.bib|\.bst)?$")
+_ASKS = {"database": r"\\(?:bibliography|addbibresource)", "style": r"\\bibliographystyle"}
+
+
+def _asked(error: LoggedError, _at: Place | None, manuscript: Manuscript) -> Place | None:
+    """The line that asks for a bibliography or its style that is not there."""
+    said = _MISSING.match(error.message)
+    if said is None:
+        return None
+    asks = re.compile(
+        _ASKS[said[1]] + r"\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]*,)?\s*%s(?:\.bib)?\s*[,}]" % re.escape(said[2])
+    )
+    return _only(place for place, _text in manuscript.places(asks, manuscript.codes))
+
+
 def _no_end(error: LoggedError, at: Place | None, manuscript: Manuscript) -> Place | None:
     """The last line of a main file that never ends its document, or the one thing left open that hides its end."""
     if at is not None or "no legal \\end found" not in error.message or manuscript.main not in manuscript.codes:
@@ -543,5 +582,14 @@ _RULES = (
     _widest_row,
     _package,
     _entry,
+    _broken_entry,
+    _asked,
     _no_end,
 )
+
+
+def bibliography_first(tex: Sequence[LoggedError], bibliography: Sequence[LoggedError]) -> list[LoggedError]:
+    """The errors of TeX and of the bibliography's tool, ERRORS_MAX at most: what TeX says of the .bbl follows what the
+    tool that made it said."""
+    made = [error for error in tex if (error.file or "").endswith(".bbl")]
+    return [*(error for error in tex if error not in made), *bibliography, *made][:ERRORS_MAX]
