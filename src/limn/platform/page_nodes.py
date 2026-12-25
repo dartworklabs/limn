@@ -13,8 +13,8 @@ Kind = Literal["[", "(", "v", "h", "k", "g", "$", "r", "x", "f"]
 class Node:
     """A node of a page: its kind, the input (tag) and line TeX was reading when it made the node, and its place in points
     from the page's top left: `h` across, `v` down to the baseline, `w` wide, `up` above the baseline and `down` below. A
-    kern's `h` is where it ends. `late`: its line is the one TeX was reading when it put the page out, so it may have
-    been made then and says nothing of the text beside it. `at`: its place in the record's order."""
+    kern's `h` is where it ends. `late`: its line says nothing of the text beside it, as it is the one TeX was reading when
+    it put the page out, and the node may have been made then, or as TeX never set it. `at`: its place in the record's order."""
 
     kind: Kind
     tag: int

@@ -36,6 +36,9 @@ _RECORD = re.compile(
 _HEAD = re.compile(rb"^(Magnification|Unit|X Offset|Y Offset):(-?\d+)$", re.MULTILINE)
 _INPUT = re.compile(rb"^Input:(\d+):(.+)$", re.MULTILINE)
 _SHEET_EDGE = re.compile(rb"^(?:\{(?P<open>\d+)|\}\d+)$", re.MULTILINE)
+# A kern of input 0 or of line 0: its input and line were never set. LuaTeX 1.17 and 1.18 set those of no kern between two
+# letters, and write there whatever stood in memory.
+_UNSET_KERN = re.compile(rb"^k(?:0,|\d+,0:)", re.MULTILINE)
 _POINTS_PER_SP = 72 / 72.27 / 65536
 # The records of one page that are read; a page with more (a plot drawn point by point) has no tree.
 PAGE_RECORDS_MAX = 400_000
@@ -44,12 +47,13 @@ PAGE_RECORDS_MAX = 400_000
 @dataclass(slots=True)
 class _Read:
     """What is taken from a SyncTeX file for one page: its text before the first page, where it says how it measures, the
-    name of every input by its number, those opened after the page too, and the page's own text, None when the file does
-    not hold it whole."""
+    name of every input by its number, those opened after the page too, the page's own text, None when the file does not
+    hold it whole, and whether a kern of the file is unset."""
 
     head: bytes = b""
     names: dict[int, str] = field(default_factory=dict)
     page: bytes | None = None
+    unset: bool = False
 
 
 def _read(path: Path, page: int) -> _Read:
@@ -58,6 +62,7 @@ def _read(path: Path, page: int) -> _Read:
     held: list[bytes] = []
     here: int | None = None  # the page being read, 0 between two, None before the first
     for block in whole_lines(path):
+        read.unset = read.unset or _UNSET_KERN.search(block) is not None
         read.names.update((int(given[1]), os.fsdecode(given[2])) for given in _INPUT.finditer(block))
         at = 0
         for edge in _SHEET_EDGE.finditer(block) if read.page is None else ():
@@ -132,5 +137,5 @@ def page_record(pdf: Path, page: int) -> PageRecord | None:
         return None
     shipped = nodes[0].tag, nodes[0].line
     for node in nodes:
-        node.late = (node.tag, node.line) == shipped
+        node.late = (node.tag, node.line) == shipped or (read.unset and node.kind == "k")
     return PageRecord(nodes, read.names)

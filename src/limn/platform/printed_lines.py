@@ -616,7 +616,7 @@ class _Laying:
             texts = [list(self._runs(word)) for word in self._words]
             base = self._atoms.start
             pairs = [[(atom - base, weight) for atom, weight in run] for runs in texts for run in runs]
-            chosen = iter(_without_lone(pairs, _choices(pairs, len(self._atoms))))
+            chosen = iter(self._sure(pairs, _choices(pairs, len(self._atoms))))
             laid = [[[atom + base for atom in next(chosen)] for _ in runs] for runs in texts]
             for first, last in _passed_over(laid):
                 self._lay_apart(texts, laid, range(first, last), once=False)
@@ -635,6 +635,14 @@ class _Laying:
                 yield WordLines((), "page")
             else:
                 yield WordLines(_named(self._order, self._open(word, *between)), "between")
+
+    def _sure(self, pairs: Sequence[Sequence[Pair]], chosen: Sequence[list[int]]) -> Iterator[list[int]]:
+        """chosen, where each run is laid, without those that say nothing on their own. Of words less than half of which the
+        source holds, another program's or a class's, that is each that stands alone: a long word too is somewhere in a
+        long text."""
+        printed = sum(_weight(run) for word in self._words for run in _runs_in(word.text))
+        held = sum(max(weight for _, weight in run) for run, atoms in zip(pairs, chosen, strict=True) if atoms)
+        return _without_lone(pairs, chosen, LONE_WEIGHT_MAX if 2 * held >= printed else RUN_WEIGHT_MAX)
 
     def _lay_apart(
         self, texts: Sequence[Sequence[Sequence[Pair]]], laid: list[list[list[int]]], words: range, *, once: bool
@@ -688,16 +696,16 @@ class _Laying:
         return [place for place in range(first, last + 1) if self._order.prints[place]] or [last]
 
 
-def _without_lone(pairs: Sequence[Sequence[Pair]], chosen: Sequence[list[int]]) -> Iterator[list[int]]:
-    """chosen, where each run is laid, without the short runs that stand alone: a digit that is somewhere in the source,
-    but not beside what the runs printed around it are laid on, is as likely a number that TeX counted."""
+def _without_lone(pairs: Sequence[Sequence[Pair]], chosen: Sequence[list[int]], most: float) -> Iterator[list[int]]:
+    """chosen, where each run is laid, without those that stand alone and weigh `most` or less: a digit that is somewhere
+    in the source, but not beside what the runs printed around it are laid on, is as likely a number that TeX counted."""
     group: list[int] = []  # the runs laid one beside another
     lone: set[int] = set()
     for number in [number for number, atoms in enumerate(chosen) if atoms] + [-1]:
         if number >= 0 and group and _beside(chosen[group[-1]], chosen[number]):
             group.append(number)
             continue
-        if sum(max(weight for _, weight in pairs[each]) for each in group) <= LONE_WEIGHT_MAX:
+        if sum(max(weight for _, weight in pairs[each]) for each in group) <= most:
             lone.update(group)
         group = [number]
     yield from ([] if number in lone else atoms for number, atoms in enumerate(chosen))
