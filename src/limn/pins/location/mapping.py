@@ -1577,10 +1577,11 @@ class _Written:
     @classmethod
     def of(cls, lines: Sequence[str], first: int, last: int, read: Callable[[str], str]) -> "_Written":
         """The words lines first..last print (printable) as read takes each line."""
-        words, starts = "", []
+        words = ""
+        starts: list[int] = []
         for line in lines[first - 1 : last]:
             starts.append(len(words))
-            words += "".join(word + " " for word in _PRINTED_RE.findall(printable(read(line))))
+            words += "".join(m.group() + " " for m in _PRINTED_RE.finditer(printable(read(line))))
         return cls(words, first, starts)
 
     def places(self, said: Sequence[str]) -> list[tuple[int, int]]:
@@ -1618,7 +1619,7 @@ _PRINTED_RE = re.compile(r"[^\W_]+")  # a word or a number, the shortest too
 
 def _printed(text: str) -> list[str]:
     """The words and numbers of a text in order, in lower case, the shortest too."""
-    return [word.lower() for word in _PRINTED_RE.findall(text)]
+    return [m.group().lower() for m in _PRINTED_RE.finditer(text)]
 
 
 def leaves_paragraph(lines: Iterable[str]) -> bool:
