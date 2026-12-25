@@ -70,6 +70,8 @@ function assignOutcome(){return {kind:KIND_NEW,assignee:ASSIGN_NEW.v};}
 function selectionSnapshot(){return {};} function composeFields(){return {};}
 function composeOwns(){return true;} function cancelSelection(){COMPOSE.current=null;} function syncDraft(){}
 function savedDraftSnapshot(){return null;} function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+function removeDraft(){} function isRestoredDraft(){return false;}
 function restoreSelection(){} function focusClosed(){return null;} function focusPlace(){}
 function focusRun(){return {away:()=>false,stop(){}};}
 function translateTemplate(s){return s;} function translate(s){return s;} function endNotice(){}
