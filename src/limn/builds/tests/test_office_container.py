@@ -55,7 +55,8 @@ def test_the_tools_on_path_come_first_and_the_image_only_with_a_docker_that_answ
 
 @pytest.fixture
 def machine(monkeypatch, tmp_path):
-    """A machine whose PATH holds only the programs named: machine('rhwp', …) returns their folder."""
+    """A machine whose PATH holds only the programs named, with a cache folder of the test's own: machine('rhwp', …)
+    returns the programs' folder."""
 
     def make(*programs):
         """Put stubs of these programs on an otherwise empty PATH."""
@@ -67,6 +68,7 @@ def machine(monkeypatch, tmp_path):
         monkeypatch.setenv("PATH", str(folder))
         return folder
 
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))  # the commands of a run go there
     monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
     return make
 
