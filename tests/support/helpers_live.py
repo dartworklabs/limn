@@ -83,12 +83,16 @@ class LiveBase(BrowserBase):
         answering.set()
         self.finishing = finishing = threading.Event()
         finishing.set()
+        self.out_of_reach = out_of_reach = threading.Event()  # no browser reaches the server (LiveTab.cut_off)
         over = threading.Event()
 
         class Gated(ps.Handler):
             def parse_request(self):
                 parsed = super().parse_request()
                 answering.wait()
+                if parsed and out_of_reach.is_set() and "Mozilla" in self.headers.get("User-Agent", ""):
+                    self.close_connection = True
+                    return False
                 return parsed and not over.is_set()
 
             def end_headers(self):
@@ -220,11 +224,17 @@ class LiveTab:
 
     # ------------------------------------------------------------------------------------------------ the network
     def cut_off(self):
-        """The browser loses the network (navigator.onLine is false, every request fails)."""
+        """The browser loses the network (navigator.onLine is false, every request fails).
+
+        Playwright's switch does not always reach the service worker: its requests then still came to the server, and
+        a tab opened again "cut off" was handed a live answer. So the server also closes the connection on every
+        request of a browser, unanswered; the test's own requests (LiveBase.server) are still answered."""
+        self.test.out_of_reach.set()
         self.context.set_offline(True)
 
     def reconnect(self):
         """The network is back, and the page is told so as a browser does."""
+        self.test.out_of_reach.clear()
         self.context.set_offline(False)
         self.page.evaluate("window.dispatchEvent(new Event('online'))")
 
