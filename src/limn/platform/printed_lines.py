@@ -211,6 +211,7 @@ class _Bounds:
         page's head and foot."""
         lasts: list[int] = []
         firsts: list[int] = []
+        text = False  # whether a row around the word names, between its words, a line TeX read before this page was put out
         box, unit = row, row
         since = row.kids[before].at if before >= 0 else row.at
         until = row.kids[after].at if after < len(row.kids) else row.at + _size(row)
@@ -222,10 +223,15 @@ class _Bounds:
                 told = self._list(rows)
                 lasts += _within(told.after(until))
                 firsts += _within(told.before(since))
+                text = text or any(self._place(kid) for each in rows for kid in each.kids if not kid.is_box)
                 unit, since_box = rows[0], rows[0].at - 1
             since = since_box
             if own is not None:
                 lasts.append(own[1])
+                if box.kind == "[" and self.order.opened[own[1]] < own[0]:
+                    firsts.append(
+                        self.order.opened[own[1]]
+                    )  # a float, a minipage: it began where what closes there did
             above = box.parent
             if above is None or above.late:
                 break
@@ -233,7 +239,13 @@ class _Bounds:
                 firsts += _within(self._column(above).before(since))
             until = box.at + _size(box)
             box = above
-        return self._window(row, box, lasts, firsts, unit.at)
+        return self._window(row, box, lasts, firsts, unit.at) if lasts or text or self._beside(box) else None
+
+    def _beside(self, top: Node) -> list[tuple[Node, int]]:
+        """The rows of text in the column that holds top, the last box around a word that TeX did not make to put the page out,
+        and the first place of the line each names. A head and a foot have none beside them."""
+        kids = () if top.parent is None or top.parent.kind != "[" else top.parent.kids
+        return [(kid, place[0]) for kid in kids if kid.kind == "(" and (place := self._place(kid)) is not None]
 
     def of_page(self) -> _Window | None:
         """The window of every word of a page that TeX read whole before it printed any of it, a slide: what closes on the
@@ -248,12 +260,11 @@ class _Bounds:
         shipped = self.order.last(*self.record.shipped)
         stretch = self.order.stretch
         if not lasts:
-            # The paragraph ended on the very line the page was put out at, or a head, a foot: those have no row of the
-            # text beside them.
-            beside = [] if top.parent is None else [k for k in top.parent.kids if k.kind == "(" and not k.late]
-            if shipped is None or not (firsts or any(self._place(kid) for kid in beside)):
+            if shipped is None:
                 return None
-            above = [place[0] for kid in beside if kid.at < row.at and (place := self._place(kid)) is not None]
+            above = [
+                place for kid, place in self._beside(top) if kid.at < row.at
+            ]  # the paragraph ended as the page was put out
             firsts = [*firsts, *(self.order.opened[place] for place in above[-1:])]
             lasts = [shipped]
         near = stretch[lasts[0]]
@@ -472,7 +483,7 @@ def _placed(
         here.append((index, spot))
         if spot is None:
             continue
-        row, loose = spot.row, spot.before < 0 and spot.after == len(spot.row.kids)
+        row, loose = spot.row, spot.before < 0 < spot.after == len(spot.row.kids)
         text = folded(word.text)
         at = (row.at, float(index)) if loose else (spot.at, word.left)
         if (told := bounds.window(row, spot.before, spot.after)) is not None:
@@ -785,6 +796,7 @@ class _Laying:
         beside: set[int] = set()
         for at in moved:
             beside |= self._beside(laid[at], 1 if at == left else -1)
+            beside.update(atom for run in laid[at] for atom in run)  # what keeps a text may print a mark beside it
         places = self._order.atoms.places
         near = {places[atom] for atom in beside}
         if len(moved) == 2 and near:
