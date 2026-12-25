@@ -152,8 +152,8 @@ impl Project {
                 world.sources.insert(id, Source::new(id, text));
             }
         }
-        typst::compile::<PagedDocument>(&world)
-            .output
+        unharmed(|| typst::compile::<PagedDocument>(&world).output)
+            .ok_or_else(Vec::new)?
             .map_err(|errors| {
                 errors
                     .iter()
@@ -297,6 +297,12 @@ impl Project {
 /// by two fifths or more. In a displayed formula, a fraction, the limits of a sum or the rows of a matrix may stand
 /// further apart: such a formula has several boxes, though it is one source line.
 const SAME_ROW: f64 = 0.35;
+
+/// What `work` gives, None when it panics. The pages are made by then: a flaw of the compiler that only another wording
+/// of the manuscript meets must not cost them.
+fn unharmed<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
 
 /// How many of the boxes made since are looked at before a line's text goes on in its last box.
 const BETWEEN: usize = 64;
@@ -530,6 +536,13 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A layout that panics is one that tells nothing, and the build goes on.
+    #[test]
+    fn a_panic_of_the_compiler_ends_the_trial_alone() {
+        assert_eq!(unharmed(|| 3), Some(3));
+        assert_eq!(unharmed(|| -> u8 { panic!("a flaw") }), None);
     }
 
     /// Glyphs beside each other are one box; one across a gutter or on the next row begins another.
