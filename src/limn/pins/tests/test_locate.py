@@ -911,24 +911,22 @@ class PickOutcomes(Base):
         self.assertEqual((traced.via, traced.raw_lo, traced.raw_hi, traced.score), ("text", 4, 4, 1.0))
         self.assertEqual((traced.weak, traced.split, got.quote), (False, None, "AMBER VOLE"))
 
-    def test_an_author_repeated_in_prose_is_no_sure_pick(self):
-        """The same name in a sentence below: the drag's words are in two places. In a file long enough to weigh them
-        the answer names both lines; in a short one a name on two lines is too common to weigh, and SyncTeX's line keeps
-        its 0% and the warning."""
+    def test_an_author_repeated_in_prose_is_picked_at_its_line(self):
+        """The same name in a sentence below, which TeX had not read when it printed the title: \\maketitle printed what
+        stands above it, and there the name is written once. It is no weak match, however common the name is."""
         prose = self.ACMART.replace("Magenta otter body.", "Magenta otter body by Amber Vole.")
-        name = str(ps.APP.docs[0].build / "main.tex")
-        self.main.write_text(prose)
-        got = self.pick((name, 10, 10), "AMBER VOLE")
-        assert isinstance(got, pick_resolve.Picked), got
-        self.assertEqual(
-            (got.traced.via, got.traced.raw_lo, got.traced.score, got.traced.weak), ("synctex", 10, 0.0, True)
-        )
         filler = "\n" + "".join(f"Filler line {n} about walruses.\n" for n in range(40))
-        self.main.write_text(prose.replace("\\end{document}\n", filler + "\\end{document}\n"))
-        got = self.pick((name, 10, 10), "AMBER VOLE")
+        for text in (prose, prose.replace("\\end{document}\n", filler + "\\end{document}\n")):
+            self.main.write_text(text)
+            self.picked_as_the_author("AMBER VOLE")
+
+    def picked_as_the_author(self, printed):
+        """A drag that SyncTeX names by \\maketitle (line 10) and that printed these words is on the author's line."""
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), printed)
         assert isinstance(got, pick_resolve.Picked), got
-        self.assertEqual((got.traced.via, got.traced.weak), ("text", False))
-        self.assertEqual(sorted(got.traced.split or ()), [4, 12])
+        traced = got.traced
+        self.assertEqual((traced.via, traced.raw_lo, traced.raw_hi, traced.score), ("text", 4, 4, 1.0))
+        self.assertEqual((traced.weak, traced.split), (False, None))
 
     def acmart_with(self, body):
         """The acmart manuscript with body in place of its blank line after \\maketitle, and 40 filler lines to weigh by."""
@@ -936,24 +934,26 @@ class PickOutcomes(Base):
         text = self.ACMART.replace("\\maketitle\n\n", "\\maketitle\n" + body + "\n")
         self.main.write_text(text.replace("\\end{document}\n", filler + "\\end{document}\n"))
 
-    def test_a_name_also_written_in_lower_case_is_no_sure_pick(self):
-        """A sentence that writes the name in both cases: either spelling may be what was printed, so the words stay as
-        printed and SyncTeX's line keeps its 0% and the warning, for the name and for one word of it."""
+    def test_a_name_also_written_in_lower_case_is_picked_at_its_line(self):
+        """A sentence below writes the name in both cases: neither is what the title printed, for the name and for one
+        word of it."""
         self.acmart_with("\nAmber Vole used the words amber and vole.")
-        name = str(ps.APP.docs[0].build / "main.tex")
         for text in ("AMBER VOLE", "AMBER"):
             with self.subTest(text=text):
-                got = self.pick((name, 10, 10), text)
-                assert isinstance(got, pick_resolve.Picked), got
-                self.assertEqual((got.traced.via, got.traced.score, got.traced.weak), ("synctex", 0.0, True))
+                self.picked_as_the_author(text)
 
-    def test_a_name_repeated_next_to_maketitle_is_no_sure_pick(self):
+    def test_a_name_repeated_next_to_maketitle_is_picked_at_its_line(self):
         """The sentence right after \\maketitle repeats the author's name and lends SyncTeX's line its score, but that
-        line holds none of the words: the author's line, outside the answer, holds them as well and is named."""
+        line holds none of the words and TeX read the sentence later."""
         self.acmart_with("As Amber Vole showed, otters swim.")
+        self.picked_as_the_author("AMBER VOLE")
+
+    def test_a_name_written_twice_above_maketitle_is_no_sure_pick(self):
+        """The author's name in the title too: either may be what was dragged, so SyncTeX's line keeps its warning."""
+        self.main.write_text(self.ACMART.replace("Quartz Kestrel", "Quartz of Amber Vole"))
         got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "AMBER VOLE")
         assert isinstance(got, pick_resolve.Picked), got
-        self.assertEqual((got.traced.via, got.traced.weak, got.traced.split), ("synctex", False, (10, 4)))
+        self.assertEqual((got.traced.via, got.traced.weak), ("synctex", True))
 
     PREAMBLE_MAIN = (
         "\\documentclass{article}\n"

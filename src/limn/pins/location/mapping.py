@@ -2930,7 +2930,7 @@ def known_range(
     default, kind = holding_default(lines, lo, hi, envs)
     first, last = _ends(default)
     split = None if also is None or first <= also <= last else (lo, also)
-    return Traced("synctex", lo, hi, held(first, last), first, last, kind, levels, str(default["level"]), False, split)
+    return Traced("synctex", lo, hi, held(first, last), first, last, kind, levels, _name(default), False, split)
 
 
 def _ends(level: Mapping[str, object]) -> tuple[int, int]:
@@ -2938,6 +2938,11 @@ def _ends(level: Mapping[str, object]) -> tuple[int, int]:
     first, last = level["lo"], level["hi"]
     assert is_int(first) and is_int(last)
     return first, last
+
+
+def _name(level: Mapping[str, object]) -> str:
+    """What a rung is called, which rung_ladder always puts in."""
+    return str(level["level"])
 
 
 def trace_range(

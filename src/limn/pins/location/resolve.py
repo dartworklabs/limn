@@ -27,6 +27,7 @@ from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import (
     BOX_LIMIT,
     NO_CALLS,
+    WEAK_SCORE,
     Box,
     BuiltRange,
     InOtherFile,
@@ -508,8 +509,12 @@ def _pick_by_points(
             apart = [place.lo for place in carried_apart if place is not None]
         placed = _beside_far(placed, apart)
     answer = _picked(placed, rtext, request, publication, ctx)
-    by_words = said is not None and placed.file.path == found.path
-    return replace(answer, traced=replace(answer.traced, via="text")) if by_words else answer
+    if said is None or placed.file.path != found.path:
+        return answer
+    # The drag's words are written on those lines and nowhere else TeX may have printed them from, however common they are.
+    share = held_share(rtext, placed.lines, *placed.raw) or 0.0
+    score = max(answer.traced.score or 0.0, round(share, 2))
+    return replace(answer, traced=replace(answer.traced, via="text", score=score, weak=score < WEAK_SCORE))
 
 
 def _picked(placed: "_Placed", rtext: str, request: Selection, publication: BuildOnScreen, ctx: PickContext) -> Picked:
