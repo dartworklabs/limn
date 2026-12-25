@@ -37,10 +37,14 @@ class Node:
 
 @dataclass(frozen=True)
 class PageRecord:
-    """A page's nodes in the record's order, the outermost box first, and the inputs' names by their tag."""
+    """A page's nodes in the record's order, the outermost box first, and the inputs' names by their tag. `before` and
+    `after`: the input and the line TeX was reading as it put out the pages before this one, the nearest first, and those
+    after it, as far as the file read holds them."""
 
     nodes: tuple[Node, ...]
     names: dict[int, str]
+    before: tuple[tuple[int, int], ...] = ()
+    after: tuple[tuple[int, int], ...] = ()
 
     @property
     def shipped(self) -> tuple[int, int]:

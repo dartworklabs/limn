@@ -83,8 +83,32 @@ class Bounds:
 
     record: PageRecord
     order: ReadingOrder
+    shipped: Window | None = field(init=False)
+    whole: bool = field(init=False)
     _lists: dict[int, _Told] = field(default_factory=dict)
     _columns: dict[int, _Told] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Work out what holds for the page."""
+        self.whole = all(node.late for node in self.record.nodes if node.kind in TELLING)
+        self.shipped = self._shipped()
+
+    def _shipped(self) -> Window | None:
+        """The first and the last place of the manuscript that TeX can have read by the time it put the page out: the place
+        of the line it was reading, or where that is another file's, a bibliography's, one that is not before the page
+        before this one and what stands on this one, and not after the page after it. None when none of these tells."""
+        order, record = self.order, self.record
+        if (place := order.last(*record.shipped)) is not None:
+            return Window(place, place)
+        read = [place[1] for node in record.nodes if (place := self._place(node)) is not None]
+        read += [place for page in record.before if (place := order.last(*page)) is not None][:1]
+        later = next((place for page in record.after if (place := order.last(*page)) is not None), None)
+        if not read:
+            return None if later is None else Window(0, later)
+        first = max(read)
+        if later is None or later < first or order.stretch[later] != order.stretch[first]:
+            later = bisect_right(order.stretch, order.stretch[first]) - 1
+        return Window(first, later)
 
     def _place(self, node: Node) -> tuple[int, int] | None:
         """The first and the last place of the line a node names, None when it tells nothing or names no input here."""
@@ -97,7 +121,9 @@ class Bounds:
         """The input and the line that a node which tells the line it was made at names, when the input is not the
         manuscript's own; None for any other, for one that holds what the line that reads it closes (READ_RIGHT_BACK),
         and for a number that is no input's, which LuaTeX leaves in a node it never stamped."""
-        if node.late or node.kind not in TELLING or self.order.first(node.tag, node.line) is not None:
+        if node.late and not self.whole or node.kind not in TELLING:
+            return None
+        if self.order.first(node.tag, node.line) is not None:
             return None
         name = self.record.names.get(node.tag)
         return None if name is None or name.endswith(READ_RIGHT_BACK) else (node.tag, node.line)
@@ -204,15 +230,20 @@ class Bounds:
 
     def of_page(self) -> Window | None:
         """The window of every word of a page that TeX read whole before it printed any of it, a slide: what closes on the
-        line the page was put out at. None when nothing closes there."""
-        last = self.order.last(*self.record.shipped)
-        return None if last is None or self.order.opened[last] == last else Window(self.order.opened[last], last)
+        line the page was put out at, or for one put out as another file was read what may have been read by then. None when
+        nothing closes there."""
+        if self.shipped is None:
+            return None
+        first, last = self.shipped.first, self.shipped.last
+        if first < last:
+            return self.shipped if self.whole else None
+        return None if self.order.opened[last] == last else Window(self.order.opened[last], last)
 
     def _window(
         self, row: Node, top: Node, lasts: Sequence[int], firsts: Sequence[int], unit: int
     ) -> tuple[Window, int] | None:
         """The window that the bounds found from row up to top, the last box TeX did not make to put the page out, give."""
-        shipped = self.order.last(*self.record.shipped)
+        shipped = None if self.shipped is None else self.shipped.last
         stretch = self.order.stretch
         if not lasts:
             if shipped is None:

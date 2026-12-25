@@ -37,6 +37,7 @@ _RECORD = re.compile(
 _HEAD = re.compile(rb"^(Magnification|Unit|X Offset|Y Offset):(-?\d+)$", re.MULTILINE)
 _INPUT = re.compile(rb"^Input:(\d+):(.+)$", re.MULTILINE)
 _SHEET_EDGE = re.compile(rb"^(?:\{(?P<open>\d+)|\}\d+)$", re.MULTILINE)
+_OUTER_BOX = re.compile(rb"^[\[(](\d+),(\d+)", re.MULTILINE)
 # A kern of input 0 or of line 0: its input and line were never set. LuaTeX 1.17 and 1.18 set those of no kern between two
 # letters, and write there whatever stood in memory.
 _UNSET_KERN = re.compile(rb"^k(?:0,|\d+,0:)", re.MULTILINE)
@@ -51,12 +52,14 @@ PAGE_RECORDS_MAX = 400_000
 class _Read:
     """What is taken from a SyncTeX file for one page: its text before the first page, where it says how it measures, the
     name of every input by its number, those opened after the page too, the page's own text, None when the file does not
-    hold it whole, and whether a kern of the file is unset."""
+    hold it whole, whether a kern of the file is unset, and the input and the line that the first box of each page names,
+    by the page's number."""
 
     head: bytes = b""
     names: dict[int, str] = field(default_factory=dict)
     page: bytes | None = None
     unset: bool = False
+    shipped: dict[int, tuple[int, int]] = field(default_factory=dict)
 
 
 def _read(path: Path, page: int) -> _Read:
@@ -64,26 +67,38 @@ def _read(path: Path, page: int) -> _Read:
     read = _Read()
     held: list[bytes] = []
     here: int | None = None  # the page being read, 0 between two, None before the first
+    waits = 0  # the page whose first box is still to come
     for block in whole_lines(path):
         read.unset = read.unset or _UNSET_KERN.search(block) is not None
         read.names.update((int(given[1]), os.fsdecode(given[2])) for given in _INPUT.finditer(block))
         at = 0
-        for edge in _SHEET_EDGE.finditer(block) if read.page is None else ():
+        for edge in _SHEET_EDGE.finditer(block):
             if here is None:
                 read.head += block[at : edge.start()]
+            waits = _note_box(read, waits, block, at, edge.start())
             if edge["open"]:
-                here = int(edge["open"])
+                here = waits = int(edge["open"])
             else:
-                if here == page:
-                    read.page, here = b"".join((*held, block[at : edge.start()])), 0
-                    break
-                here = 0
+                if here == page and read.page is None:
+                    read.page = b"".join((*held, block[at : edge.start()]))
+                here = waits = 0
             at = edge.end() + 1
+        waits = _note_box(read, waits, block, at, len(block))
         if here is None:
             read.head += block[at:]
-        elif here == page:
+        elif here == page and read.page is None:
             held.append(block[at:])
     return read
+
+
+def _note_box(read: _Read, waits: int, text: bytes, start: int, end: int) -> int:
+    """Note the first box that text holds between start and end as that of the page `waits`, unless that is 0; the page
+    whose first box is still to come then."""
+    box = _OUTER_BOX.search(text, start, end) if waits else None
+    if box is None:
+        return waits
+    read.shipped.setdefault(waits, (int(box[1]), int(box[2])))
+    return 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,4 +172,8 @@ def page_record(pdf: Path, page: int) -> PageRecord | None:
                 node.h += node.w
     for node in nodes:
         node.late = (node.tag, node.line) == shipped or (read.unset and node.kind == "k")
-    return PageRecord(nodes, read.names)
+    pages = list(read.shipped)
+    here = pages.index(page) if page in read.shipped else 0
+    before = tuple(read.shipped[number] for number in reversed(pages[:here]))
+    after = tuple(read.shipped[number] for number in pages[here + 1 :])
+    return PageRecord(nodes, read.names, before, after)

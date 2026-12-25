@@ -14,12 +14,13 @@ from dataclasses import dataclass, replace
 from itertools import accumulate, chain, groupby, islice
 from pathlib import PurePath
 
+from limn.platform.kept_texts import beside_slide, lines_of_head
 from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
 from limn.platform.read_windows import TELLING, Bounds, Window
 from limn.platform.tex_order import ReadingOrder
 from limn.platform.tex_reader import folded
 from limn.platform.tex_words import LISTS
-from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices, lines_of_head
+from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices
 from limn.platform.word_matches import runs_in, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
@@ -61,8 +62,8 @@ def _placed(
 ) -> list[PlacedWord]:
     """The words of a page that stand somewhere (spots), that no other file prints (others), and that can be told a
     window."""
-    record, order = bounds.record, bounds.order
-    shipped = order.last(*record.shipped)
+    record = bounds.record
+    shipped = None if bounds.shipped is None else bounds.shipped.last
     placed: list[PlacedWord] = []
     here: list[tuple[int, Spot | None]] = []  # the words that are not another file's
     skipped = {index for other in others for index in other.words}
@@ -192,6 +193,26 @@ def _placed_on_whole(
             yield PlacedWord(index, text, WHOLE_PAGE, round(word.bottom), word.bottom, (index, 0.0), whole)
 
 
+def _blocks(
+    words: Sequence[OnPage], placed: Sequence[PlacedWord], spots: Sequence[Spot | None], bounds: Bounds
+) -> Iterator[list[PlacedWord]]:
+    """The words of a page that TeX read whole, block by block: a column's rows, or where the record has no row for some
+    (LuaTeX) each stretch of a row that has no wide gap."""
+    rows = [spot.row for word in placed if (spot := spots[word.index]) is not None]
+    if len(rows) == len(placed):
+        blocks: dict[int, list[PlacedWord]] = {}
+        for word, row in zip(placed, rows, strict=True):
+            line = next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
+            blocks.setdefault(bounds.paragraph(line)[0].at, []).append(word)
+        for block in blocks.values():
+            yield sorted(block, key=lambda word: word.order)
+        return
+    by = {word.index: word for word in placed}
+    for level in _levels(placed):
+        row = sorted((word.index for word in level), key=lambda index: words[index].left)
+        yield from ([by[index] for index in run] for run in _close_runs(words, row))
+
+
 def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrder) -> tuple[WordLines | None, ...]:
     """Where each of a page's words came from, None for one that no row or box of the record holds (the words of an image).
     record is the page's, and order that of the build's inputs."""
@@ -201,6 +222,11 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
     for index, lines in chain(_entries(words, bounds, others), _read_back(words, bounds, others)):
         out[index] = lines
     placed = _placed(words, bounds, spots, others)
+    if placed and placed[0].unit == WHOLE_PAGE:
+        beside = beside_slide(order, list(_blocks(words, placed, spots, bounds)), placed[0].window)
+        for index, lines in beside.items():
+            out[index] = lines
+        placed = [word for word in placed if word.index not in beside]
     _lay(placed, order, out)
     if placed and placed[0].unit == WHOLE_PAGE:
         frame = list(_frame(placed, out, placed[0].window.last))
