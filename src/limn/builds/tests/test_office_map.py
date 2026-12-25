@@ -213,7 +213,7 @@ def test_a_control_counted_differently_still_leads_to_the_one_cell_that_fits():
 def test_a_box_or_a_note_is_found_by_its_text_only_when_one_paragraph_fits(holder):
     """The layout does not say where these are anchored: the text must single one out, and the body does not count."""
     control = TextBox if holder == "TextBox" else Footnote
-    body = [Para(("본문",), (control(["상자 글"]),)), "상자 글", Para(("끝",), (control(["둘", "둘"]),))]
+    body = [Para(("본문",), (control(["상자 글"]),)), "상자 글", Para(("끝",), (control(["둘"]), control(["둘"])))]
     result, texts = mapped([body], page(node(holder, line("상자 글", 0), line("둘", 0, y=200))))
     assert texts[1] == "상자 글"
     assert (placed(result), result.missed) == ([(1, 2)], 1)
@@ -251,6 +251,94 @@ def test_a_table_in_a_text_box_is_found_by_its_text():
     beside = [Para(("앞",), (Table([[["칸"]]]), box))]  # the body's own table has the numbers the box's table gives
     result, texts = mapped([beside], page(tree))
     assert (texts, placed(result)) == (["앞", "칸", "상자", "칸"], [(1, 4)])
+
+
+def test_a_box_is_found_by_all_its_lines_together():
+    """Each line alone fits another box as well, and the number of a paragraph in the box is not known to be that of
+    another."""
+    boxes = (TextBox(["보기", "하나", "둘"]), TextBox(["보기", "둘", "하나"]), TextBox(["보기", "둘"]))
+    lines = [line("보기", 0, y=100), line("둘", 1, y=120), line("하나", 2, y=140)]
+    result, texts = mapped([[Para(("본문",), boxes)]], page(node("TextBox", *lines)))
+    assert texts[4:7] == ["보기", "둘", "하나"]
+    assert (placed(result), result.missed) == ([(1, 5), (1, 6), (1, 7)], 0)
+
+
+@pytest.mark.parametrize("holder", ["TextBox", "FootnoteArea"])
+def test_a_box_or_a_note_that_reads_as_another_is_the_one_that_hangs_on_a_paragraph_of_its_page(holder):
+    """Forms repeat the same box on every page, and a book is quoted again and again."""
+    control = TextBox if holder == "TextBox" else Footnote
+    body = [Para((text,), (control(["같은 글"]),)) for text in ("하나", "둘", "셋")]
+    pages = [
+        page(line(text, n), node(holder, line("같은 글", 0, y=900))) for n, text in enumerate(("하나", "둘", "셋"))
+    ]
+    result, _ = mapped([body], *pages)
+    assert (placed(result), result.missed) == ([(1, 1), (1, 2), (2, 3), (2, 4), (3, 5), (3, 6)], 0)
+
+
+def test_the_paragraphs_of_a_page_that_two_sections_share_say_nothing_about_a_box():
+    """Both count their paragraphs from the beginning, so the numbers of the one would point into the other."""
+    body = [Para((text,), (TextBox(["같은 글"]),)) for text in ("하나", "둘")]
+    result, _ = mapped(
+        [body, ["셋"]], page(line("둘", 1), line("셋", 0), node("TextBox", line("같은 글", 0))), page(), starts=[0, 1]
+    )
+    assert (placed(result), result.missed) == ([(1, 3), (1, 5)], 1)
+
+
+def test_the_boxes_between_two_that_are_known_are_those_the_file_has_there():
+    """A document made from a PDF has a box for every word, and most words come again."""
+    words = ["농가", "에", "서", "는", "농가", "에", "맞는", "농가", "에"]
+    body = [Para(("",), tuple(TextBox([word]) for word in words))]
+    result, texts = mapped([body], page(*[node("TextBox", line(w, 0, y=30.0 * n)) for n, w in enumerate(words)]))
+    assert (placed(result), result.missed) == ([(1, 2 + n) for n in range(len(words))], 0)
+    assert texts[1:] == words
+
+
+def test_boxes_that_are_not_printed_as_the_file_has_them_are_not_told_apart():
+    """One more or one less than the file has there, or another order: then nothing says which is which."""
+    body = [Para(("",), tuple(TextBox([word]) for word in ("앞", "글", "글", "뒤")))]
+    for words in (["앞", "글", "뒤"], ["앞", "글", "글", "글", "뒤"], ["뒤", "글", "글", "앞"]):
+        result, _ = mapped([body], page(*[node("TextBox", line(w, 0, y=30.0 * n)) for n, w in enumerate(words)]))
+        assert result.missed == words.count("글")
+
+
+def test_a_box_that_prints_only_a_part_of_one_in_the_file_does_not_decide_for_it():
+    """A box is on one page, all of it: a printed one with less text in it is more likely another."""
+    boxes = (TextBox(["2023 결산"]), TextBox(["", "결산"]))
+    result, texts = mapped([[Para(("",), boxes)]], page(node("TextBox", line("결산", 0))))
+    assert [texts[mark.line - 1] for mark in result.marks] == ["결산"]
+
+
+def test_the_notes_at_the_end_are_counted_on_behind_the_paragraphs_of_the_body():
+    """rhwp prints them as lines of the body whose numbers begin where the body's end; exam papers put the answers
+    there."""
+    notes = (Footnote(["답 ①", "풀이"], at_end=True), Footnote(["아래 글"]), Footnote(["답 ①"], at_end=True))
+    lines = [line("문제", 0), *(line(text, n) for n, text in enumerate(("1) 답 ①", "풀이", "2) 답 ①", "답 ①"), 2))]
+    result, texts = mapped([[Para(("문제",), notes), "끝"]], page(*lines))
+    assert texts == ["문제", "답 ①", "풀이", "아래 글", "답 ①", "끝"]
+    assert (placed(result), result.missed) == ([(1, 1), (1, 2), (1, 3), (1, 5)], 1)
+
+
+def test_a_line_of_a_note_says_which_paragraph_of_the_note_it_is():
+    """rhwp counts the paragraphs of a footnote down from a large number."""
+    first = (1 << 64) - 2001
+    notes = (Footnote(["가. 같은 말", "나. 다른 말"]), Footnote(["다. 또 다른 말", "같은 말"]))
+    lines = [line("같은 말", first - 1), line("다른 말", first - 1, y=200)]
+    result, _ = mapped([[Para(("본문",), notes)]], page(node("FootnoteArea", lines[0]), node("FootnoteArea", lines[1])))
+    assert (placed(result), result.missed) == ([(1, 5), (1, 3)], 0)
+
+
+def test_the_text_of_a_master_page_is_neither_marked_nor_counted():
+    """It is printed on every page and has no paragraph, as a header has none."""
+    result, _ = mapped(
+        [["하나"]], page(line("하나", 0), *[line("대외비", (1 << 64) - 1, y=300.0 + n) for n in range(9)])
+    )
+    assert (placed(result), result.missed) == ([(1, 1)], 0)
+
+
+def test_a_letter_alone_is_not_the_number_of_an_empty_paragraph():
+    """A number or a letter with a full stop is; a letter is a text that stands somewhere else."""
+    result, _ = mapped([["", "", ""]], page(line("S", 0), line("가.", 1), line("3", 2)))
+    assert (placed(result), result.missed) == ([(1, 2), (1, 3)], 1)
 
 
 def test_the_next_line_of_a_box_follows_the_line_before_it():

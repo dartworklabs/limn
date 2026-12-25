@@ -194,7 +194,7 @@ class _Part:
         elif own in ("footnote", "endnote"):
             anchor = self._anchor()
             self._rows[-1].count += 1
-            self._rows.append(Row(anchor, 0, Note()))
+            self._rows.append(Row(anchor, 0, Note(own == "endnote")))
 
     def _anchor(self) -> XmlParagraph:
         """What the place of a table cell or a note starts from: a table lies between paragraphs, so it takes the

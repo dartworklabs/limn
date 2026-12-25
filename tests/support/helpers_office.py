@@ -37,9 +37,10 @@ class TextBox:
 
 @dataclass(frozen=True)
 class Footnote:
-    """A footnote."""
+    """A footnote, or in a HWP document with at_end an endnote."""
 
     paragraphs: Sequence["str | Para"]
+    at_end: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,8 +147,9 @@ def _hwp_paragraph(given: "str | Para", level: int) -> bytes:
                 out += record(71, level + 1, b" osg") + record(76, level + 2, b"\0" * 8)
                 out += record(72, level + 3, struct.pack("<II", len(paragraphs), 0))
                 out += b"".join(_hwp_paragraph(p, level + 3) for p in paragraphs)
-            case Footnote(paragraphs=paragraphs):
-                out += record(71, level + 1, b"  nf") + record(72, level + 2, struct.pack("<II", len(paragraphs), 0))
+            case Footnote(paragraphs=paragraphs, at_end=at_end):
+                name = b"  ne" if at_end else b"  nf"
+                out += record(71, level + 1, name) + record(72, level + 2, struct.pack("<II", len(paragraphs), 0))
                 out += b"".join(_hwp_paragraph(p, level + 2) for p in paragraphs)
     return out
 
@@ -215,10 +217,10 @@ def hwpx_paragraph(given: "str | Para") -> str:
                 out += '<hp:run charPrIDRef="0"><hp:rect><hp:drawText>%s</hp:drawText></hp:rect></hp:run>' % _hwpx_list(
                     paragraphs
                 )
-            case Footnote(paragraphs=paragraphs):
-                out += '<hp:run charPrIDRef="0"><hp:ctrl><hp:footNote>%s</hp:footNote></hp:ctrl></hp:run>' % _hwpx_list(
-                    paragraphs
-                )
+            case Footnote(paragraphs=paragraphs, at_end=at_end):
+                name = "endNote" if at_end else "footNote"
+                note = "<hp:%s>%s</hp:%s>" % (name, _hwpx_list(paragraphs), name)
+                out += '<hp:run charPrIDRef="0"><hp:ctrl>%s</hp:ctrl></hp:run>' % note
     lines = '<hp:linesegarray><hp:lineseg textpos="0"/></hp:linesegarray>'
     return '<hp:p id="0" paraPrIDRef="0" styleIDRef="0">%s%s</hp:p>' % (out, lines)
 

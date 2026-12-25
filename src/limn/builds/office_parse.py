@@ -112,6 +112,8 @@ def label_in(printed: Form, paragraph: Form, placed: bool = False) -> int | None
     if said in whole:
         return 0
     if placed and len(whole) < 2:
+        if not whole and printed.solid.isalpha():
+            return None  # a letter alone is a text of its own rather than the number of an empty paragraph
         label = said[: len(said) - len(whole)]
         fits = printed.solid.endswith(paragraph.solid) and said.endswith(whole) and len(label) <= LABEL_MAX
         return len(label) if fits and _NUMBERED.search(label) else None

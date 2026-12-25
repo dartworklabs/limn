@@ -5,9 +5,10 @@ the paragraph it names (limn.builds.office_parse), so a disagreement of the two 
 paragraph and never a pin on the wrong one.
 """
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 from limn.builds.office_parse import (
     Key,
@@ -28,17 +29,58 @@ from limn.platform.paragraph_parts import Box, Caption, Cell, Inside, Note, Para
 from limn.platform.values import is_finite_num, is_int
 
 TREE_DEPTH = 256
+FROM_THE_END = 1 << 63  # rhwp writes a paragraph that the body does not count as a number down from 2^64
+NOTES_END = (1 << 64) - 2001
+T = TypeVar("T")
 
 
 class _Node(NamedTuple):
     """A node of the layout on the way down: where the paragraphs in it are, None when the layout does not say. bare is
-    the cell it stands in when the table of that cell is not in the layout."""
+    the cell it stands in when the table of that cell is not in the layout, ring the text box or the notes around it."""
 
     node: Mapping[str, object]
     holder: Place | None
     loose: bool
     depth: int
     bare: Cell | None = None
+    ring: "_Ring | None" = None
+
+
+@dataclass
+class _Row:
+    """Paragraphs by their places, all counted from the same holder: the body, or one text box. nth numbers the text
+    boxes of the document that have text, from 0 in file order, and size is how many characters one has, without
+    spaces."""
+
+    exact: dict[Place, list[int]] = field(default_factory=dict)
+    near: dict[Place, list[int]] = field(default_factory=dict)
+    under: dict[Place, list[int]] = field(default_factory=dict)
+    nth: int = 0
+    size: int = 0
+
+    def add(self, place: Place, index: int) -> None:
+        """Add the paragraph with this index."""
+        self.exact.setdefault(place, []).append(index)
+        self.near.setdefault(_any_control(place), []).append(index)
+        self.under.setdefault(_any_paragraph(place), []).append(index)
+
+
+class Held(NamedTuple):
+    """A text box that holds a printed one: its number among those of the document, the number of the paragraph of each
+    printed line, and whether the lines are as long as all of its text."""
+
+    nth: int
+    numbers: list[int]
+    whole: bool
+
+
+class Around(NamedTuple):
+    """What the page says about a line that names no place in the body: the kind of holder it is printed in, the number
+    of its paragraph in there, and the first and the last paragraph of the body on the page. None is not known."""
+
+    part: type[Box] | type[Note] | None = None
+    para: int | None = None
+    body: tuple[int, int] | None = None
 
 
 @dataclass
@@ -47,26 +89,51 @@ class HwpPlaces:
 
     paragraphs: Sequence[Paragraph]
     _keys: dict[int, Key] = field(default_factory=dict)
-    _exact: dict[Place, list[int]] = field(default_factory=dict)
-    _near: dict[Place, list[int]] = field(default_factory=dict)
-    _under: dict[Place, list[int]] = field(default_factory=dict)
+    _all: _Row = field(default_factory=_Row)
+    _boxes: dict[int, list[_Row]] = field(default_factory=dict)
+    _rows: list[_Row] = field(default_factory=list)
     _loose: dict[int, list[int]] = field(default_factory=dict)
+    _endnotes: dict[int, list[int]] = field(default_factory=dict)
+    _counts: Counter[int] = field(default_factory=Counter)
 
     def __post_init__(self) -> None:
         """Index the paragraphs."""
+        boxes: dict[Place, _Row] = {}
         for index, paragraph in enumerate(self.paragraphs):
             place = paragraph.place
-            self._exact.setdefault(place, []).append(index)
-            self._near.setdefault(_any_control(place), []).append(index)
-            self._under.setdefault(_any_paragraph(place), []).append(index)
+            self._all.add(place, index)
+            if not place.inside:
+                self._counts[place.section] += 1
             if any(type(step.part) in (Box, Note, Caption) for step in place.inside):
                 self._loose.setdefault(place.section, []).append(index)
+            if len(place.inside) == 1 and place.inside[0].part == Note(at_end=True):
+                self._endnotes.setdefault(place.section, []).append(index)
+            for depth, step in enumerate(place.inside):
+                if type(step.part) is Box:
+                    box = Place(place.section, place.para, (*place.inside[:depth], Inside(step.control, step.part, 0)))
+                    row = boxes.setdefault(box, _Row())
+                    row.add(Place(0, step.para, place.inside[depth + 1 :]), index)
+                    row.size += len("".join(paragraph.text.split()))
+        for box, row in boxes.items():
+            if row.size:
+                row.nth = len(self._rows)
+                self._rows.append(row)
+                self._boxes.setdefault(box.section, []).append(row)
+
+    @property
+    def box_count(self) -> int:
+        """How many text boxes with text the document has."""
+        return len(self._rows)
 
     def _key(self, index: int) -> Key:
         """The paragraph's text as belongs compares it."""
         if index not in self._keys:
             self._keys[index] = key_of(self.paragraphs[index].text)
         return self._keys[index]
+
+    def count(self, section: int) -> int:
+        """How many paragraphs the body of the section has."""
+        return self._counts[section]
 
     def reached(self, number: int, printed: Key, start: int | None = None) -> int | None:
         """How far into the paragraph the line reaches (see reach)."""
@@ -80,39 +147,102 @@ class HwpPlaces:
         """The number of the paragraph at place that holds the printed text. A control counted differently by the two
         programs still leaves the cell, so the one paragraph that fits without the control's number will do. So will the
         one in a table or a caption that stands in the same cell, wherever in it."""
-        for index in self._exact.get(place, ()):
-            forms = zip(printed, self._key(index), strict=True)
-            if any(label_in(*form, placed=True) is not None for form in forms):
+        return self._at(self._all, place, printed)
+
+    def _at(self, row: _Row, place: Place, printed: Key) -> int | None:
+        """What at says, for a place that is counted as those of the row are."""
+        for index in row.exact.get(place, ()):
+            if self._fits(index, printed):
                 return index + 1
-        for among in (self._near.get(_any_control(place), ()), self._under.get(_any_paragraph(place), ())):
+        for among in (row.near.get(_any_control(place), ()), row.under.get(_any_paragraph(place), ())):
             if (number := self._only(among, printed)) is not None:
                 return number
         return None
 
-    def loose(self, section: int, printed: Key, done: int | None) -> int | None:
+    def _fits(self, index: int, printed: Key) -> bool:
+        """Whether a line that names this paragraph holds its text."""
+        return any(label_in(*form, placed=True) is not None for form in zip(printed, self._key(index), strict=True))
+
+    def endnote(self, section: int, nth: int, printed: Key) -> int | None:
+        """The number of the nth paragraph, from 0, in the endnotes of the section if it holds the text."""
+        notes = self._endnotes.get(section, ())
+        return notes[nth] + 1 if nth < len(notes) and self._fits(notes[nth], printed) else None
+
+    def boxes(self, section: int, lines: Sequence[tuple[Place, Key]]) -> list[Held]:
+        """The text boxes of the section that hold every line of one printed box where the line says it stands, the
+        places of the lines counted from the box."""
+        held: list[Held] = []
+        for row in self._boxes.get(section, ()):
+            numbers: list[int] = []
+            for place, printed in lines:
+                number = self._at(row, place, printed)
+                if number is None:
+                    break
+                numbers.append(number)
+            else:
+                # a box is on one page, all of it
+                size = sum(len(printed.written.solid) for _, printed in lines)
+                held.append(Held(row.nth, numbers, size >= row.size))
+        return held
+
+    def best(self, held: list[Held], said: Sequence[Key], body: tuple[int, int] | None) -> Held | None:
+        """The one of these boxes that prints the lines and nothing else, None when nothing tells several apart: one
+        that is written as they are comes first, then one that says no more, then one that hangs on a paragraph of the
+        page."""
+        held = [box for box in _some(held, lambda box: self._written(box, said)) if box.whole]
+        if len(held) > 1:
+            size = sum(len(key.written.solid) for key in said)
+            held = _some(held, lambda box: self._rows[box.nth].size == size)
+            held = _some(held, lambda box: _on_page(self.paragraphs[box.numbers[0] - 1].place, body))
+        return held[0] if len(held) == 1 else None
+
+    def _written(self, box: Held, said: Sequence[Key]) -> bool:
+        """Whether the box holds the lines as they are written."""
+        forms = zip(box.numbers, said, strict=True)
+        return all(key.written.solid in self._key(number - 1).written.solid for number, key in forms)
+
+    def loose(self, section: int, printed: Key, done: int | None, around: Around) -> int | None:
         """The number of the one paragraph in a box, a note or a caption of the section that holds the text, or of the
         one that reads so when several hold it. done is a paragraph that is printed to its end already."""
         among = [index for index in self._loose.get(section, ()) if index + 1 != done]
-        return self._only(among, printed, or_whole=True)
+        if around.part is not None:
+            among = [
+                i for i in among if any(type(step.part) is around.part for step in self.paragraphs[i].place.inside)
+            ]
+        return self._only(among, printed, around)
 
     def continues(self, number: int, printed: Key) -> bool:
         """Whether the text can also be part of the paragraph the line before it belongs to."""
         return belongs(printed, self._key(number - 1))
 
-    def _only(self, among: Sequence[int], printed: Key, or_whole: bool = False) -> int | None:
+    def _only(self, among: Sequence[int], printed: Key, around: Around | None = None) -> int | None:
         """The number of the one of these paragraphs that holds the text, or None when none or several do; with
-        or_whole, of the one that reads so when several hold it. The plain form is asked only when no paragraph holds
-        the text as it is written: beside one that reads ① another can read 1, and in the plain form both read 1."""
-        for form in range(len(printed)):
-            labels = {index: label_in(printed[form], self._key(index)[form]) for index in among}
+        around, of the one that reads so when several hold it, or of the one that stands as around says. The plain form
+        is asked only when no paragraph holds the text as it is written: beside one that reads ① another can read 1, and
+        in the plain form both read 1."""
+        for nth in range(len(printed)):
+            forms = {index: self._key(index)[nth] for index in among}
+            labels = {index: label_in(printed[nth], form) for index, form in forms.items()}
             least = min((label for label in labels.values() if label is not None), default=None)
             held = [index for index, label in labels.items() if label is not None and label == least]
-            if or_whole and len(held) > 1:
-                whole = [index for index in held if is_whole(printed[form], self._key(index)[form])]
-                return whole[0] + 1 if len(whole) == 1 else None
+            if around is not None and len(held) > 1:
+                whole = {index for index in held if is_whole(printed[nth], forms[index])}
+                held = _some(held, whole.__contains__)
+                held = _some(held, lambda index: self.paragraphs[index].place.inside[-1].para == around.para)
+                held = _some(held, lambda index: _on_page(self.paragraphs[index].place, around.body))
             if held:
                 return held[0] + 1 if len(held) == 1 else None
         return None
+
+
+def _some(held: list[T], fits: Callable[[T], bool]) -> list[T]:
+    """Those that fit, or all when none does."""
+    return [one for one in held if fits(one)] or held
+
+
+def _on_page(place: Place, body: tuple[int, int] | None) -> bool:
+    """Whether the paragraph of the body that the place hangs on is on the page."""
+    return body is not None and body[0] <= place.para <= body[1]
 
 
 def _any_control(place: Place) -> Place:
@@ -152,77 +282,183 @@ def map_hwp(name: str, paragraphs: Sequence[Paragraph], sections: Sequence[int],
     """The line map of the HWP file `name`: trees are the pages of `rhwp export-render-tree` in order. Raises
     ValueError for output of another form."""
     places = HwpPlaces(paragraphs)
+    pages: list[_Page] = []
+    for number, (section, raw) in enumerate(zip(sections, trees, strict=True), 1):
+        lines, body = _hwp_page(number, _load_page(raw))
+        # a page that another section can end or begin on says nothing about the paragraphs of either
+        whole = all(near == section for near in sections[number : number + 1])
+        of_body = [para for para in body if para < places.count(section)] if whole else []
+        keys = [key_of(line.printed.text) for line in lines]
+        pages.append(_Page(section, lines, keys, (min(of_body), max(of_body)) if of_body else None))
+    boxed = _boxed(places, pages)
     marks: list[Mark] = []
     missed = 0
-    for page, (section, raw) in enumerate(zip(sections, trees, strict=True), 1):
-        # the paragraph of the line above and how far it is printed, when neither line names its place
-        before: tuple[int, int] | None = None
-        for line in _hwp_lines(page, load_json(raw)):
-            printed = key_of(line.printed.text)
-            follows = before if line.place is None else None
-            number = reached = None
-            if follows is not None and (reached := places.reached(follows[0], printed, follows[1])) is not None:
-                number = follows[0]
-            # a line of dots has no letters to say how far the paragraph is printed
-            out = follows is not None and bool(printed.plain.letters) and places.printed_out(*follows)
-            if number is None:
-                number = _number(places, section, line, printed, follows[0] if follows is not None and out else None)
-            if number is None and follows is not None and not out and places.continues(follows[0], printed):
-                number, reached = follows
-            if number is None or line.place is not None:
-                before = None
-            else:
-                before = number, places.reached(number, printed) or 0 if reached is None else reached
+    for nth, page in enumerate(pages):
+        for line, number in zip(page.lines, _numbers(places, page, boxed.get(nth, {})), strict=True):
             if number is None:
                 missed += 1
             else:
-                marks.append(Mark(name, number, page, line.printed.rect))
+                marks.append(Mark(name, number, line.printed.page, line.printed.rect))
     return MapResult(marks, len(marks), missed)
 
 
+class _Ring(NamedTuple):
+    """A text box or the notes of a page: its number among those of the page, and which of the two it is."""
+
+    nth: int
+    part: type[Box] | type[Note]
+
+
 class _Line(NamedTuple):
-    """A printed line of a HWP page: the place it names, with section 0, or None when the layout names none."""
+    """A printed line of a HWP page: the place it names, with section 0, or None when the layout names none. The place
+    is counted from the ring when the line is printed in one, else from the body."""
 
     printed: Printed
     place: Place | None
+    ring: _Ring | None
 
 
-def _number(places: HwpPlaces, section: int, line: _Line, printed: Key, done: int | None) -> int | None:
+class _Page(NamedTuple):
+    """The printed lines of a page with the keys of their texts, the section it begins in, and the first and the last
+    paragraph of the body on it, None when that is not known."""
+
+    section: int
+    lines: Sequence[_Line]
+    keys: Sequence[Key]
+    body: tuple[int, int] | None
+
+
+class _Shown(NamedTuple):
+    """A printed text box: the index of its page, the indexes of its lines there, and the boxes that hold them."""
+
+    page: int
+    lines: list[int]
+    held: list[Held]
+
+
+def _numbers(places: HwpPlaces, page: _Page, boxed: Mapping[int, int]) -> list[int | None]:
+    """The number of the paragraph each printed line of a page belongs to, None for a line without one. boxed has the
+    numbers that are known already, by the index of the line."""
+    out: list[int | None] = []
+    # the paragraph of the line above and how far it is printed, when neither line names its place
+    before: tuple[int, int] | None = None
+    for nth, (line, printed) in enumerate(zip(page.lines, page.keys, strict=True)):
+        placed = line.ring is None and line.place is not None
+        follows = None if placed else before
+        number = boxed.get(nth)
+        reached = None
+        if number is None:
+            if follows is not None and (reached := places.reached(follows[0], printed, follows[1])) is not None:
+                number = follows[0]
+            # a line of dots has no letters to say how far the paragraph is printed
+            done = follows is not None and bool(printed.plain.letters) and places.printed_out(*follows)
+            if number is None:
+                number = _number(places, page, line, printed, follows[0] if follows is not None and done else None)
+            if number is None and follows is not None and not done and places.continues(follows[0], printed):
+                number, reached = follows
+        if number is None or placed:
+            before = None
+        else:
+            before = number, places.reached(number, printed) or 0 if reached is None else reached
+        out.append(number)
+    return out
+
+
+def _boxed(places: HwpPlaces, pages: Sequence[_Page]) -> dict[int, dict[int, int]]:
+    """The numbers of the lines in text boxes that are found by all lines of the box together: by the index of the page
+    and that of the line."""
+    shown: list[_Shown] = []
+    for nth, page in enumerate(pages):
+        boxes: dict[_Ring, list[int]] = {}
+        for index, line in enumerate(page.lines):
+            if line.ring is not None and line.ring.part is Box and line.place is not None:
+                boxes.setdefault(line.ring, []).append(index)
+        for lines in boxes.values():
+            said = [(place, page.keys[index]) for index in lines if (place := page.lines[index].place) is not None]
+            held = places.boxes(page.section, said) or places.boxes(page.section + 1, said)
+            shown.append(_Shown(nth, lines, held))
+    found = [places.best(one.held, [pages[one.page].keys[i] for i in one.lines], pages[one.page].body) for one in shown]
+    out: dict[int, dict[int, int]] = {}
+    for one, box in zip(shown, _in_order(shown, found, places.box_count), strict=True):
+        if box is not None:
+            out.setdefault(one.page, {}).update(zip(one.lines, box.numbers, strict=True))
+    return out
+
+
+def _in_order(shown: Sequence[_Shown], found: Sequence[Held | None], count: int) -> list[Held | None]:
+    """The boxes that are found, and those between two of them that are printed as the file has them: as many, in the
+    same order, each with the text of its own. A document made from a PDF has a box for every word, so many read the
+    same."""
+    out = list(found)
+    known = [(-1, -1), *((at, box.nth) for at, box in enumerate(found) if box is not None), (len(shown), count)]
+    for (start, first), (end, last) in zip(known, known[1:], strict=False):
+        if end - start == last - first:
+            between = [
+                next((box for box in shown[at].held if box.whole and box.nth == first + at - start), None)
+                for at in range(start + 1, end)
+            ]
+            if all(box is not None for box in between):
+                out[start + 1 : end] = between
+    return out
+
+
+def _number(places: HwpPlaces, page: _Page, line: _Line, printed: Key, done: int | None) -> int | None:
     """The number of the paragraph a printed line belongs to. A section can end in the middle of a page, so the next
     one is asked too. done: see HwpPlaces.loose."""
-    for near in (section, section + 1):
-        if line.place is not None:
+    para = None if line.place is None or line.place.inside else line.place.para
+    for near in (page.section, page.section + 1):
+        if line.ring is None and line.place is not None:
             number = places.at(Place(near, line.place.para, line.place.inside), printed)
+            if number is None and para is not None and para >= places.count(near):
+                # rhwp counts the paragraphs of the endnotes on behind those of the body
+                number = places.endnote(near, para - places.count(near), printed)
         else:
-            number = places.loose(near, printed, done)
+            around = Around(None if line.ring is None else line.ring.part, para, page.body)
+            number = places.loose(near, printed, done, around)
         if number is not None:
             return number
     return None
 
 
-def _hwp_lines(page: int, tree: object) -> Iterator[_Line]:
-    """The printed lines of one page that hold text, without its header and footer."""
+def _load_page(raw: bytes) -> Mapping[str, object]:
+    """The layout of a page. Raises ValueError."""
+    tree = load_json(raw)
     if not is_object(tree):
         raise ValueError("rhwp gave no layout")
+    return tree
+
+
+def _hwp_page(page: int, tree: Mapping[str, object]) -> tuple[list[_Line], list[int]]:
+    """The printed lines of one page that hold text, without its header, its footer and its master page, and the numbers
+    of the paragraphs of the body on it."""
     _, _, width, height = _bbox(tree)
     if width <= 0 or height <= 0:
         raise ValueError("rhwp gave a page without a size")
+    lines: list[_Line] = []
+    body: list[int] = []
+    rings = 0
     waiting = [_Node(tree, None, False, 0)]
     while waiting:
-        node, holder, loose, depth, bare = waiting.pop()
+        node, holder, loose, depth, bare, ring = waiting.pop()
         kind = node.get("type")
         if kind in ("Header", "Footer"):
             continue
         if depth > TREE_DEPTH:
             raise ValueError("rhwp gave a layout that nests too deep")
+        para = node.get("pi")
+        if ring is None and holder is None and not loose and bare is None and is_int(para):
+            if para >= FROM_THE_END and kind == "TextLine":
+                continue  # the text of a master page
+            body.append(para)
         if kind == "TextLine":
-            line = _hwp_line(page, node, holder, loose or bare is not None, width, height)
+            line = _hwp_line(page, node, holder, loose or bare is not None, ring, width, height)
             if line is not None:
-                yield line
+                lines.append(line)
         if kind in ("TextBox", "FootnoteArea"):
-            holder, loose, bare = None, True, None
+            rings += 1
+            holder, loose, bare, ring = None, False, None, _Ring(rings, Box if kind == "TextBox" else Note)
         elif kind == "Table":
-            para, control = node.get("pi"), node.get("ci")
+            control = node.get("ci")
             if is_int(para) and is_int(control):
                 # the cells below fill in which part of the control they are
                 holder = _inside(holder, para, control, bare)
@@ -240,8 +476,9 @@ def _hwp_lines(page: int, tree: object) -> Iterator[_Line]:
         children = node.get("children")
         if is_list(children):
             waiting += [
-                _Node(child, holder, loose, depth + 1, bare) for child in reversed(children) if is_object(child)
+                _Node(child, holder, loose, depth + 1, bare, ring) for child in reversed(children) if is_object(child)
             ]
+    return lines, body
 
 
 def _inside(holder: Place | None, para: int, control: int, bare: Cell | None) -> Place:
@@ -261,7 +498,13 @@ def _at(holder: Place, para: int) -> Place:
 
 
 def _hwp_line(
-    page: int, node: Mapping[str, object], holder: Place | None, loose: bool, width: float, height: float
+    page: int,
+    node: Mapping[str, object],
+    holder: Place | None,
+    loose: bool,
+    ring: _Ring | None,
+    width: float,
+    height: float,
 ) -> _Line | None:
     """A line node as a printed line, or None for one that prints no text."""
     runs = node.get("children")
@@ -282,15 +525,19 @@ def _hwp_line(
     para, owner = node.get("pi"), node.get("captionOwner")
     if is_object(owner):
         anchor, control = owner.get("paraIdx"), owner.get("controlIdx")
-        if is_int(anchor) and is_int(control) and is_int(para):
+        if ring is None and is_int(anchor) and is_int(control) and is_int(para):
             caption = Inside(control, Caption(), para)
             if holder is not None:  # in a cell the numbers of the owner are those of the cell's own table
-                return _Line(printed, Place(0, holder.para, (*holder.inside, caption)))
-            return _Line(printed, Place(0, anchor, (caption,)))
-        return _Line(printed, None)
+                return _Line(printed, Place(0, holder.para, (*holder.inside, caption)), None)
+            return _Line(printed, Place(0, anchor, (caption,)), None)
+        return _Line(printed, None, ring)
     if loose or not is_int(para):
-        return _Line(printed, None)
-    return _Line(printed, Place(0, para) if holder is None else _at(holder, para))
+        return _Line(printed, None, ring)
+    if ring is not None and ring.part is Note and para >= FROM_THE_END:
+        para = NOTES_END - para  # rhwp counts the paragraphs of a note down from there
+        if para < 0:
+            return _Line(printed, None, ring)
+    return _Line(printed, Place(0, para) if holder is None else _at(holder, para), ring)
 
 
 def _said(run: Mapping[str, object]) -> str:

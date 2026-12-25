@@ -19,7 +19,7 @@ from limn.platform.docx_colours import NO_PARAGRAPH, colour_of, number_of
 from limn.platform.docx_marking import marked_copy, shown_copy
 from limn.platform.docx_text import read_parts
 from limn.platform.hwp_text import record_text
-from limn.platform.paragraph_parts import Box, Cell, Inside, Note, Place, Unreadable
+from limn.platform.paragraph_parts import Box, Caption, Cell, Inside, Note, Place, Unreadable
 from limn.platform.paragraphs import paragraph_lines, read_paragraphs
 from limn.platform.xml_paragraphs import Written
 
@@ -89,6 +89,35 @@ def test_a_place_says_where_a_paragraph_stands(name: str) -> None:
     assert found["안쪽"] == Place(0, 2, (Inside(0, Cell(1, 0), 0), Inside(0, Cell(0, 0), 0)))
     assert found["각주 글"] == Place(0, 3, (Inside(0, Note(), 0),))
     assert found["상자 둘"] == Place(0, 4, (Inside(0, Box(0), 1),))
+
+
+@pytest.mark.parametrize("name", ["a.hwp", "a.hwpx"])
+def test_an_endnote_is_told_from_a_footnote(name: str) -> None:
+    """A program prints the two in different places and counts them apart."""
+    body = [Para(("글",), (Footnote(["아래"]), Footnote(["끝"], at_end=True)))]
+    raw = hwp(body) if name == "a.hwp" else hwpx(body)
+    assert [p.place.inside for p in read_paragraphs(name, raw)[1:]] == [
+        (Inside(0, Note(), 0),),
+        (Inside(1, Note(at_end=True), 0),),
+    ]
+
+
+def test_the_text_of_a_drawing_is_not_in_the_caption_before_it() -> None:
+    """HWP writes the caption first, and its number is a control of its own; what follows belongs to the drawing."""
+    listing, text = struct.pack("<II", 1, 0), "가\r".encode("utf-16-le")
+    body = [(66, 0, b"\0" * 24), (71, 1, b" osg")]
+    body += [(72, 2, listing), (66, 2, b"\0" * 24), (67, 3, text), (71, 3, b"onta")]
+    body += [(76, 2, b"\0" * 8), (72, 3, listing), (66, 3, b"\0" * 24), (67, 4, text)]
+    raw = ole(
+        {
+            "FileHeader": (b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000300, 0)).ljust(256, b"\0"),
+            "BodyText/Section0": b"".join(record(tag, level, data) for tag, level, data in body),
+        }
+    )
+    assert [p.place.inside for p in read_paragraphs("a.hwp", raw)[1:]] == [
+        (Inside(0, Caption(), 0),),
+        (Inside(0, Box(0), 0),),
+    ]
 
 
 @pytest.mark.parametrize("write_sections", [hwp, hwpx])
