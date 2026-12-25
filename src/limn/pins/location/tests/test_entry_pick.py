@@ -298,13 +298,17 @@ class RealBibliographies(Base):
         """The box around each block of print below the heading, with its text, as pdftotext lays page 1 out."""
         words = pick_source.PageWordsCache().read(pdf, 1, None)
         heading = next(word for word in words if word.text == "References")
-        rows = {}
-        for word in words:
-            if word.top > heading.bottom and word.text != "1":
-                rows.setdefault(round(word.bottom), []).append(word)
+        rows = []
+        for word in sorted(
+            (w for w in words if w.top > heading.bottom and w.text != "1"), key=lambda w: w.top + w.bottom
+        ):
+            # A row is one of the middles of its words: an italic word's box is as tall as its font, not as the row.
+            if not rows or word.top + word.bottom > rows[-1][0].top + rows[-1][0].bottom + 8:
+                rows.append([])
+            rows[-1].append(word)
         blocks = []
-        left = min(word.left for row in rows.values() for word in row)
-        for _bottom, row in sorted(rows.items()):
+        left = min(word.left for row in rows for word in row)
+        for row in rows:
             if min(word.left for word in row) < left + 12 and (
                 not blocks or min(w.left for w in row) < min(w.left for w in blocks[-1][-1]) - 5 or len(blocks[-1]) > 1
             ):

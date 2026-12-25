@@ -347,7 +347,7 @@ CI는 uv `0.12.23`을 쓰고, 패키지 빌드는 Hatchling `1.32.4`를 요구�
 | 영역 | 없는 이유 | 메꾸는 법 |
 | --- | --- | --- |
 | 실제 테일넷 다중 사용자 접속 | CI 러너가 테일넷에 조인할 수 없다 | `--auth trusted-proxy`와 `src/limn/security/tests/test_access.py`의 헤더 시뮬레이션으로 대조 |
-| 실제 TeX 엔진의 다양한 원고 | §1의 선택 회귀 시험이 현재 CI에 설치된 도구와 문서 클래스를 쓴다. 전체 TeX Live를 설치하는 비용이 크다 | biblatex/biber, kotex/xeCJK, minted, 별도 글꼴이나 패키지가 필요한 클래스는 저장소 밖의 LaTeX 호환성 매트릭스로 수동 검증한다. [ADR-0061 D3](../adr/0061-real-tex-pick-corpus.md#결정) |
+| 실제 TeX 엔진의 다양한 원고 | §1의 선택 회귀 시험이 현재 CI에 설치된 도구와 문서 클래스를 쓴다. 전체 TeX Live를 설치하는 비용이 크다 | kotex/xeCJK, minted, 별도 글꼴이나 패키지가 필요한 클래스는 저장소 밖의 LaTeX 호환성 매트릭스로 수동 검증한다. [ADR-0061 D3](../adr/0061-real-tex-pick-corpus.md#결정) |
 | 브라우저 알림(Service Worker) 실기 동작 | 헤드리스 브라우저에서 푸시 알림 환경이 제한된다 | `sw.js` 구문 검사와 `test_notifications.py`의 이벤트 스트림 검사로 분할 |
 | 서비스 워커의 사본 응답과 끊긴 채 다시 연 탭 | 자동 검사가 있다([§실제 소켓의 브라우저 테스트](#실제-소켓의-브라우저-테스트)). 없는 것은 실제 기기다 | Chromium만 본다. iOS Safari·Firefox의 워커, 기기가 탭을 버리는 일, 실제 비행기 모드의 시계는 보지 못한다. 그 기기들은 손으로 확인한다([viewer.md](viewer.md) §끊긴 채 보기와 핀 쌓기) |
 | 뷰어 JS 단위 테스트 프레임워크 | 브라우저 JS 린터나 Jest 같은 별도 러너를 두지 않는다(타입 검사 `tsc`만 둔다, §9) | `test_viewer_source.py`의 AST 토큰 검사와 `test_viewer_browser.py`의 Playwright 통합으로 대체 |
