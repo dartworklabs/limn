@@ -16,6 +16,7 @@ from limn.pins.location.box_lines_rules import (
     BoxLines,
     CalledOn,
     NotTold,
+    OfAnotherFile,
     OfNoLine,
     OnLines,
     TracedWord,
@@ -24,7 +25,7 @@ from limn.pins.location.box_lines_rules import (
     sides,
 )
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.entry_service import EntryMarks, EntryPlace, PrintedWord, entry_at, named_bbl
+from limn.pins.location.entry_service import EntryMarks, EntryPlace, PrintedWord, entry_at, entry_read, named_bbl
 from limn.pins.location.mapping import (
     BOX_LIMIT,
     NO_CALLS,
@@ -379,6 +380,13 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     match known:
         case OfNoLine():
             return NoSourceHere()
+        case OfAnotherFile(input=number, lines=read):
+            references = publication.references()
+            if references is not None and named_bbl(names[number], references):
+                entry = entry_read(read, references, ctx.root, ctx.state)
+                if entry is not None:
+                    return _entry_pick(request, ctx, publication, turned, entry)
+            return _pick_by_points(D, request, turned, publication, ctx)
         case NotTold():
             return _pick_by_points(D, request, turned, publication, ctx)
         case OnLines(also=also):

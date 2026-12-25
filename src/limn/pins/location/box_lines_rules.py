@@ -35,8 +35,10 @@ class TracedWord:
 
     @property
     def at(self) -> tuple[tuple[InputNumber, SourceLine], ...]:
-        """The input and the line of each place the word may have come from."""
-        return () if self.came is None else tuple((InputNumber(tag), SourceLine(line)) for tag, line in self.came.at)
+        """The input and the line of each place of the manuscript the word may have come from."""
+        if self.came is None or self.came.how == "read":
+            return ()
+        return tuple((InputNumber(tag), SourceLine(line)) for tag, line in self.came.at)
 
     @property
     def is_read(self) -> bool:
@@ -86,16 +88,25 @@ class CalledOn:
 
 
 @dataclass(frozen=True, slots=True)
+class OfAnotherFile:
+    """Most of what the box holds is printed by a file that is not the manuscript's own. lines: the first line of that
+    input that each of its paragraphs was read at."""
+
+    input: InputNumber
+    lines: tuple[SourceLine, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class OfNoLine:
     """The box holds a page's number, which no line of the manuscript writes, and nothing else."""
 
 
 @dataclass(frozen=True, slots=True)
 class NotTold:
-    """The page does not say: the box holds no word, or most of them are an image's or another program's."""
+    """The page does not say: the box holds no word, or most of them are an image's."""
 
 
-BoxLines: TypeAlias = OnLines | AmongLines | CalledOn | OfNoLine | NotTold
+BoxLines: TypeAlias = OnLines | AmongLines | CalledOn | OfAnotherFile | OfNoLine | NotTold
 
 
 @dataclass(slots=True)
@@ -115,6 +126,8 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     """The lines of the words the box holds. words: all of the page's."""
     held = _of_a_list([word for word in words if word.side == "held"])
     told = _one_sentence([word for word in held if word.at], order)
+    if (read := _of_another_file(held)) is not None:
+        return read
     if not told:
         return OfNoLine() if held and all(word.came is not None and word.number for word in held) else NotTold()
     letters: dict[InputNumber, float] = {}
@@ -154,6 +167,21 @@ class _Text:
         """Whether nothing that prints is read between two lines."""
         last, first = self.order.last(self.input, above), self.order.first(self.input, below)
         return last is not None and first is not None and not any(self.order.prints[last + 1 : first])
+
+
+def _of_another_file(held: Sequence[TracedWord]) -> OfAnotherFile | None:
+    """The file that is not the manuscript's own which most of the letters of the words were read from; None when there is
+    none. A number, such as the next entry's, adds no paragraph to those of other words."""
+    read = [(word, word.came.at[0]) for word in held if word.came is not None and word.came.how == "read"]
+    letters: dict[int, float] = {}
+    for word, (tag, _) in read:
+        letters[tag] = letters.get(tag, 0.0) + word.letters
+    most = max(letters, key=lambda number: letters[number], default=None)
+    if most is None or 2 * letters[most] <= sum(word.letters for word in held):
+        return None
+    mine = [(word, line) for word, (tag, line) in read if tag == most]
+    lines = dict.fromkeys(line for word, line in mine if not word.number) or dict.fromkeys(line for _, line in mine)
+    return OfAnotherFile(InputNumber(most), tuple(map(SourceLine, lines)))
 
 
 def _of_a_list(held: Sequence[TracedWord]) -> list[TracedWord]:

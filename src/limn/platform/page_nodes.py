@@ -48,7 +48,7 @@ class PageRecord:
         return self.nodes[0].tag, self.nodes[0].line
 
 
-How = Literal["written", "called", "between", "listed", "page"]
+How = Literal["written", "called", "between", "listed", "read", "page"]
 
 
 class OnPage(Protocol):
@@ -87,6 +87,8 @@ class WordLines:
     ("called"), or it stands between what is ("between"), as a citation's number or a symbol does. One that TeX set as it
     put the page out, a page number or a head no line holds, is of no line ("page"). A word of a table of contents or
     another list is of the heading that its entry names ("listed"), and `by` are the lines whose command prints the list.
+    One of a file that is not the manuscript's own, such as a bibliography another program wrote, is of that input, and
+    the line is the first that its paragraph was read at ("read").
     `text`: the number of the list of text it is one word of, a paragraph or a line of its own; `seat`: its place in the
     order the page was put out in."""
 

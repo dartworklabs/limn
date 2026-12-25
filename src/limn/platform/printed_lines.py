@@ -16,7 +16,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import accumulate, islice
+from itertools import accumulate, chain, islice
 from pathlib import PurePath
 
 from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
@@ -44,6 +44,9 @@ WHOLE_PAGE = 0  # the unit of a page most words of which stand by nodes that tel
 # The endings of the files that TeX writes what an environment holds to and reads again where that ends: a slide with code
 # (beamer), a listing (tcolorbox), coloured code (minted), an argument with verbatim text (cprotect).
 READ_RIGHT_BACK = (".vrb", ".listing", ".pygtex", ".minted", ".cpt")
+COPIED_SHARE = (
+    0.8  # of the words of a paragraph another file prints, how many the manuscript holds where it is from there
+)
 PART_ATOMS_MAX = 6000  # the words of the source that are looked through for a part of a printed one
 
 _RUN = re.compile(r"[^\W_]+|[∑∏∂∇∞≤≥×±→∈≈≠∆]")
@@ -457,11 +460,13 @@ def _spotted(words: Sequence[OnPage], record: PageRecord) -> list[_Spot | None]:
 @dataclass(frozen=True, slots=True)
 class _OfAnother:
     """Words of one paragraph (their numbers) that a file which is not the manuscript's prints, that file's number among
-    the inputs, and the line of it."""
+    the inputs, and the line of it. since: the first line of that file that a node of the paragraph names; for one whose
+    nodes name none but the line that ended it, the line before that."""
 
     input: int
     line: int
     words: tuple[int, ...]
+    since: int
 
 
 def _placed(
@@ -502,20 +507,59 @@ def _of_other_files(bounds: _Bounds, spots: Sequence[_Spot | None]) -> list[_OfA
     """The words that a file which is not the manuscript's prints, paragraph by paragraph: those made as TeX read one, and
     all of a paragraph half of whose words were."""
     paragraphs: dict[int, list[int]] = {}
+    rows: dict[int, list[Node]] = {}
     read: dict[int, tuple[int, int]] = {}
     for index, spot in enumerate(spots):
         if spot is not None:
-            paragraphs.setdefault(bounds.paragraph(spot.row)[0].at, []).append(index)
+            row = next(box for box in _boxes_around(spot.row) if box.parent is None or box.parent.kind != "(")
+            whole = bounds.paragraph(row)  # with the boxes in it, such as an entry's number
+            rows[whole[0].at] = whole
+            paragraphs.setdefault(whole[0].at, []).append(index)
             beside = _nearest(spot.row.kids, spot.before, spot.after)
             named = [line for node in (*beside, spot.row) if (line := bounds.foreign(node)) is not None]
             if named:
                 read[index] = named[0]
     out: list[_OfAnother] = []
-    for words in paragraphs.values():
+    for at, words in paragraphs.items():
         made = [index for index in words if index in read]
         if made:
-            out.append(_OfAnother(*read[made[0]], tuple(words if 2 * len(made) >= len(words) else made)))
+            number, line = read[made[0]]
+            told = [found for row in rows[at] for kid in row.kids if (found := bounds.foreign(kid)) is not None]
+            ended = rows[at][0].line
+            since = min((here for tag, here in told if tag == number and here != ended), default=ended - 1)
+            out.append(_OfAnother(number, line, tuple(words if 2 * len(made) >= len(words) else made), since))
     return out
+
+
+def _read_back(
+    words: Sequence[OnPage], bounds: _Bounds, others: Iterable[_OfAnother]
+) -> Iterator[tuple[int, WordLines]]:
+    """The words of the paragraphs that a file prints which is not the manuscript's and no list of its headings, by their
+    number. One that the manuscript holds word for word in one place, or nearly so, was written to that file from there:
+    a note that is printed among the references or at the end. Any other is that file's."""
+    order = bounds.order
+    for other in others:
+        if PurePath(bounds.record.names.get(other.input, "")).suffix in LISTS:
+            continue
+        runs = [(index, run) for index in other.words for run in _runs_in(folded(words[index].text))]
+        pairs = [[(atom, _weight(run)) for atom in order.atoms.where.get(run, ())] for _, run in runs]
+        laid: dict[int, set[int]] = {}
+        held = 0.0
+        for start, atoms in _word_for_word(pairs):
+            for (index, run), at in zip(runs[start:], atoms, strict=False):
+                laid.setdefault(index, set()).update(order.atoms.places[atom] for atom in at)
+                held += _weight(run) if len(at) == 1 else 0.0
+        written = sum(_weight(run) for _, run in runs if not run.isdigit())
+        every = sorted({place for places in laid.values() for place in places})
+        copied = bool(every) and held >= COPIED_SHARE * written
+        for index in other.words:
+            seat = (0, float(index))
+            if copied:
+                places = sorted(laid.get(index, every))
+                how = "written" if index in laid and len(places) == 1 else "between"
+                yield index, WordLines(_named(order, places), how, -1 - other.words[0], seat)
+            else:
+                yield index, WordLines(((other.input, other.since),), "read", -1 - other.words[0], seat)
 
 
 def _entries(words: Sequence[OnPage], bounds: _Bounds, others: Iterable[_OfAnother]) -> Iterator[tuple[int, WordLines]]:
@@ -909,13 +953,12 @@ def _passed_over(laid: Sequence[Sequence[Sequence[int]]]) -> list[tuple[int, int
 
 
 def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrder) -> tuple[WordLines | None, ...]:
-    """Where each of a page's words came from, None for one that no row or box of the record holds (the words of an image)
-    and for one of a file that is not the manuscript's own (a bibliography another program wrote). record is the page's,
-    and order that of the build's inputs."""
+    """Where each of a page's words came from, None for one that no row or box of the record holds (the words of an image).
+    record is the page's, and order that of the build's inputs."""
     out: list[WordLines | None] = [None] * len(words)
     bounds, spots = _Bounds(record, order), _spotted(words, record)
     others = _of_other_files(bounds, spots)
-    for index, lines in _entries(words, bounds, others):
+    for index, lines in chain(_entries(words, bounds, others), _read_back(words, bounds, others)):
         out[index] = lines
     placed = _placed(words, bounds, spots, others)
     _lay(placed, order, out)
