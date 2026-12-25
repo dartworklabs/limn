@@ -75,6 +75,14 @@ class Carried(unittest.TestCase):
         new = ["Boilers burn gas.", "\\end{proof}", "Wind drives turbines."]
         self.assertIsNone(carried([*old, "Solar panels are black."], new, 1, 1))
 
+    def test_a_short_title_written_out_or_in_other_letters_is_carried(self):
+        """A title of two words keeps both in a longer one, between neighbours that stayed; capitals say nothing. The tag
+        that names it for a link holds its words and is not it."""
+        old = ["Linear Maps"]
+        self.assertEqual(carried(old, ["Linear maps"], 0, 0), (0, 0))
+        self.assertEqual(carried(old, ["An introduction to linear maps"], 0, 0), (0, 0))
+        self.assertIsNone(carried(old, ['<a id="linear-maps"></a>', "Matrices"], 0, 0))
+
     def test_a_line_split_over_two_is_carried_to_both(self):
         """Each half holds its own share of the words."""
         old = ["Heat pumps carry heat from a cold source to a warm room."]

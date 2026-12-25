@@ -404,6 +404,22 @@ class DiffFollow(unittest.TestCase):
             self.assertIsNone(position.follow_by_diff(prev, now, lo, lo, diff))
         self.assertLess(time.process_time() - started, cpu_budget(1.0))
 
+    def test_a_long_range_is_followed_by_its_ends(self):
+        """A chapter of many reworded paragraphs is pinned, and its last two lines become four, of which the last is the
+        old last one reworded: the chapter is too long to be compared as a whole, and the lines after its last unchanged
+        one are not. So it is with the chapter at the end of the file and before a neighbour that was reworded too."""
+        body = [
+            "Paragraph %d says that %s." % (k, " ".join("w%d" % (k * j % 97) for j in range(40))) for k in range(60)
+        ]
+        end = ["One line of heat pumps here.", "Two lines of cold water there."]
+        end_now = ["Something else.", "More of it.", "And more.", "Two lines of cold water now there."]
+        prev = ["Opening line.", "\\section{Heat}", *body, *end]
+        now = ["Opening line.", "", "\\section{Heat pumps}"]
+        now += [line if k % 3 else line.replace("says", "tells") for k, line in enumerate(body)] + end_now
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 64), (3, 67))
+        beside, beside_now = ["Boilers burn gas.", FILLER[0]], ["Boilers burn oil.", FILLER[0]]
+        self.assertEqual(position.follow_by_diff([*prev, *beside], [*now, *beside_now], 2, 64), (3, 67))
+
     def test_an_edited_line_of_any_script_is_followed_beside_an_edited_neighbour(self):
         """One word changes in a line and in the one above it, in scripts other than Latin and Hangul, in accented words
         and in a formula: the line is lost in none of them."""

@@ -43,10 +43,10 @@ _HAN = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
 _TOKEN_RE = re.compile(rf"\\[A-Za-z@]+|\\.|\d+(?:\.\d+)?|[{_HAN}]|[^\W\d_{_HAN}]+|[^\w\s]|_")
 _HANGUL_RE = re.compile(r"[가-힣]{2,}")
 _HAN_RE = re.compile(f"[{_HAN}]")
-# What a line is built with and does not say: an environment's ends, options, and the names of files and labels.
+# What a line is built with and does not say: an environment's ends, options, the names of files and labels, HTML's tags.
 _BUILT_RE = re.compile(
     r"\\(?:begin|end)\s*\{[^{}]*\}|\\(?:includegraphics|input|include|label|bibliography)\*?\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}"
-    r"|(?<=[\w}*])\[[^\]]*\]"
+    r"|(?<=[\w}*])\[[^\]]*\]|<[A-Za-z]+ [^<>]*=[^<>]*>"
 )
 _BUILDERS = frozenset(
     [
@@ -112,7 +112,8 @@ def _lengths(old: Sequence[WordText], new: Sequence[WordText]) -> list[list[int]
 
 @dataclass(frozen=True, slots=True)
 class _Word:
-    """One word or mark of a line: its text, the 0-based line it stands on, how much it says by itself (weight; a word of
+    """One word or mark of a line: its text (a word that has a weight in lower case, a word that is no
+    text behind a mark, so that a label is not the title it repeats), the 0-based line it stands on, how much it says by itself (weight; a word of
     a letter or two and a command's name say nothing by themselves), and whether it is text at all and not what the line
     is built with (said)."""
 
@@ -138,6 +139,7 @@ def _words_of(line: LineText, number: int) -> list[_Word]:
             weight = 0.5
         elif said and (_HANGUL_RE.match(text) or "." in text or (text.isalpha() and len(text) >= 4)):
             weight = 1.0
+        text = text.lower() if weight else text if said or not text[-1].isalnum() else "=" + text
         words.append(_Word(WordText(text), number, weight, said))
     return words
 
@@ -239,12 +241,19 @@ class SureStretch:
 
         An end that says nothing (\\begin{figure}) is on the line outward with the same words, the second one when the
         range held two up to there. One that said something and was written anew is on the last new line outward, up to a
-        blank line or one that came from elsewhere. None when the line beside the answer repeats some of what a line lost
-        at this end said: it may be that line, or a neighbour written alike."""
+        blank line or one that came from elsewhere. When the line beside the answer repeats some of what a line lost at
+        this end said, it may be that line, or a neighbour written alike: None. With no neighbour between the range and
+        the certain line beyond it, it is that line."""
         if end == nearest:
             return at
         lost = range(end, nearest, -way)
-        if any(self._is_echoed(line, at + way) for line in lost):
+        beyond = end + way
+        if beyond in (-1, self._sizes[0]):  # no line of this stretch is outside the range here
+            far = range(at + way * (2 * len(lost) + REACH), at, -way)
+            echo = next((new for new in far if any(self._is_echoed(line, new) for line in lost)), None)
+            if echo is not None:
+                return echo
+        elif any(self._is_echoed(line, at + way) for line in lost):
             return None
         if any(self._old[i].said for i in self._before.get(end, ())):
             line = at + way
@@ -279,7 +288,7 @@ class SureStretch:
     def _reworded(self, old: Sequence[int], new: Sequence[int], kept: Sequence[int]) -> bool:
         """Whether the words new after are the words old before written anew, by those of them that are sure to have been
         kept: they are KEPT of what either says, or, where one is much shorter, CUT of that one. Of a text of fewer than
-        ENOUGH words FEW_KEPT must be kept, its short words and numbers counted too."""
+        ENOUGH words FEW_KEPT must be kept, its short words and numbers counted too, or all it said."""
         was = [word for i in old if (word := self._old[i]).said]
         now = [word for j in new if (word := self._new[j]).said]
         both = [self._old[i] for i in kept]
@@ -287,7 +296,7 @@ class SureStretch:
             return False
         if sum(word.weight for word in was) < ENOUGH:
             before, after, stay = (self._share(word.text for word in words) for words in (was, now, both))
-            return stay >= FEW_KEPT * (before + after - stay)
+            return stay >= FEW_KEPT * (before + after - stay) or len(both) == len(was)
         before, after, stay = (
             sum(word.weight / self._holders[word.text] for word in words) for words in (was, now, both)
         )

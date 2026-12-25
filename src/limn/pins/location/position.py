@@ -533,7 +533,7 @@ class _Stretches:
         comment beside the new. So the stretch is read again without its comments, and when that tells nothing either, a
         line beside the comment that is not one and is new leaves the pin lost."""
         now = self._diff.now
-        place = self._place(first, last, False)
+        place = self._place(first, last, False) or self._by_ends(first, last)
         if place is None or any(map(_is_comment, self._diff.prev[first : last + 1])):
             return place
         if not all(_is_comment(line) for line in now[place[0] : place[1] + 1] if line.strip()):
@@ -542,23 +542,58 @@ class _Stretches:
         rewritten = any(now[j].strip() and not _is_comment(now[j]) for j in beside)
         return self._place(first, last, True) or (None if rewritten else place)
 
+    def _by_ends(self, first: int, last: int) -> tuple[int, int] | None:
+        """Where a range too long to be read as a whole is, by its lines before its first certain line and after its last
+        alone, when at least half of its lines are certain. An end that is no certain line is where its own lines are carried, or,
+        with none there now, at the certain line. When its words do not tell and no line outside the range stands before
+        the next certain one, all that is new there took the place of the range's lines."""
+        diff, certain = self._diff, self._diff.certain
+        a, b = bisect_left(certain, first), bisect_right(certain, last) - 1
+        if self._read_whole(first, last) or 2 * (b - a + 1) < sum(
+            map(bool, map(str.strip, diff.prev[first : last + 1]))
+        ):
+            return None
+        top, bottom = diff.pairs[certain[a]] or 0, diff.pairs[certain[b]] or 0
+        if first < certain[a]:
+            above = certain[a - 1] if a else -1
+            fresh = range((diff.pairs[above] or 0) + 1 if a else 0, top)
+            top = self._end(first, certain[a] - 1, above + 1 == first, [*fresh, top])[0]
+        if last > certain[b]:
+            below = certain[b + 1] if b + 1 < len(certain) else len(diff.prev)
+            fresh = range(bottom + 1, (diff.pairs[below] or 0) if below < len(diff.prev) else len(diff.now))
+            bottom = self._end(certain[b] + 1, last, below - 1 == last, [*reversed(fresh), bottom])[1]
+        return None if top < 0 or bottom < 0 else (top, bottom)
+
+    def _read_whole(self, first: int, last: int) -> bool:
+        """Whether _place has read the stretch around first..last, so that its answer was the words' own."""
+        return self._read.get(self._around(first, last), None) is not None
+
+    def _around(self, first: int, last: int, uncommented: bool = False) -> tuple[int, int, bool]:
+        """The previous lines between the certain lines around first..last, as the first and the one past the last."""
+        certain = self._diff.certain
+        a, b = bisect_left(certain, first), bisect_right(certain, last)
+        return certain[a - 1] + 1 if a else 0, certain[b] if b < len(certain) else len(self._diff.prev), uncommented
+
+    def _end(self, first: int, last: int, alone: bool, places: Sequence[int]) -> tuple[int, int]:
+        """The lines now of the previous lines first..last, which end a range before or after its certain line. places are
+        the lines now from the certain line outside to the one inside, that one included; alone says that first..last
+        are all that stood there. (-1, -1) when nothing tells."""
+        said = next((j for j in places if self._diff.now[j].strip()), places[-1])
+        if said == places[-1]:
+            return said, said
+        return self._place(first, last, False) or ((said, said) if alone else (-1, -1))
+
     def _place(self, first: int, last: int, uncommented: bool) -> tuple[int, int] | None:
         """carried() by one reading of the stretch, with the comments that are there now left out if uncommented."""
-        diff, certain = self._diff, self._diff.certain
-        a, b = bisect_left(certain, first), bisect_right(certain, last)
-        above = certain[a - 1] if a else -1
-        below = certain[b] if b < len(certain) else len(diff.prev)
-        start = (diff.pairs[above] or 0) + 1 if a else 0
-        stop = (diff.pairs[below] or 0) if b < len(certain) else len(diff.now)
-        key = (above + 1, below, uncommented)
+        diff = self._diff
+        key = top, below, _ = self._around(first, last, uncommented)
+        start = (diff.pairs[top - 1] or 0) + 1 if top else 0
         if key not in self._read:
-            now = diff.now[start:stop]
+            now = diff.now[start : (diff.pairs[below] or 0) if below < len(diff.prev) else len(diff.now)]
             now = ["" if _is_comment(line) else line for line in now] if uncommented else now
-            self._read[key] = self._stretch(diff.prev[above + 1 : below], now)
+            self._read[key] = self._stretch(diff.prev[top:below], now)
         stretch = self._read[key]
-        place = (
-            None if stretch is None else stretch.carried(SourceLine(first - above - 1), SourceLine(last - above - 1))
-        )
+        place = None if stretch is None else stretch.carried(SourceLine(first - top), SourceLine(last - top))
         return None if place is None else (start + place[0], start + place[1])
 
     def _stretch(self, old: Sequence[str], new: Sequence[str]) -> SureStretch | None:
