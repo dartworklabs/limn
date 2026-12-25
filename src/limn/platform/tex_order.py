@@ -28,6 +28,7 @@ _COMMENT = re.compile(r"(?<!\\)(?:\\\\)*(%)")
 _INPUT = re.compile(
     r"\\(?:input|include|subfile|subfileinclude|InputIfFileExists)(?![A-Za-z@])\s*(?:\{([^{}]*)\}|([^\s{}\\]+))"
     r"|\\(?:sub)?(?:import|includefrom|inputfrom)\*?\s*\{([^{}]*)\}\s*\{([^{}]*)\}"
+    r"|\\(bibliography|printbibliography)(?![A-Za-z@])"
 )
 _DEFINES = re.compile(
     r"\\(?:(?:re|provide|DeclareRobust)?newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator)\*?\s*"
@@ -451,6 +452,70 @@ _SILENT = frozenset(
         "texorpdfstring",
     ]
 )
+# Commands whose argument is printed after a number or a mark that TeX puts there.
+_NUMBERED = frozenset(
+    [
+        "caption",
+        "part",
+        "chapter",
+        "section",
+        "subsection",
+        "subsubsection",
+        "paragraph",
+        "subparagraph",
+        "footnote",
+        "footnotetext",
+        "thanks",
+        "item",
+    ]
+)
+# Environments that print nothing of their own.
+_SILENT_ENV = frozenset(
+    [
+        "document",
+        "figure",
+        "table",
+        "center",
+        "flushleft",
+        "flushright",
+        "minipage",
+        "tabular",
+        "tabularx",
+        "longtable",
+        "array",
+        "itemize",
+        "enumerate",
+        "description",
+        "quote",
+        "quotation",
+        "adjustbox",
+        "subfigure",
+        "subtable",
+        "wrapfigure",
+        "wraptable",
+        "multicols",
+        "landscape",
+        "small",
+        "footnotesize",
+        "scriptsize",
+        "spacing",
+        "threeparttable",
+        "split",
+        "aligned",
+        "gathered",
+        "cases",
+        "math",
+        "displaymath",
+        "matrix",
+        "pmatrix",
+        "bmatrix",
+        "vmatrix",
+        "frame",
+        "tikzpicture",
+        "axis",
+        "titlepage",
+    ]
+)
 _ENDS_OF_CODE = re.compile(r"\\end\s*\{document\}|\\endinput(?![A-Za-z@])")
 _FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
 _CONDITION = re.compile(r"\\(?:(if[A-Za-z@]*)|(fi|else))(?![A-Za-z@])")
@@ -458,18 +523,24 @@ _NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempt
 
 
 def folded(text: str) -> str:
-    """text as words are compared: compatibility forms (a ligature, a bold or script letter) as plain ones, no case."""
-    return unicodedata.normalize("NFKC", text).casefold()
+    """text as words are compared: compatibility forms (a ligature, a bold or script letter) as plain ones, no accent (a
+    formula writes it apart from its letter), no case."""
+    if text.isascii():
+        return text.lower()
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not "\u0300" <= c <= "\u036f")
+    return unicodedata.normalize("NFKC", plain).casefold()
 
 
 @dataclass(frozen=True, slots=True)
 class Atoms:
-    """The words, numbers and letters the code may print, in order: `texts`, folded, "" for a command whose print is not
-    known; `places`, the place of each, ascending; `lent`, whether it is a macro's text, put in at the macro's call."""
+    """The words, numbers and letters the code may print, in order: `texts`, folded, "" for a command that prints what no
+    line holds or what is not known; `places`, the place of each, ascending; `lent`, whether it is a macro's text, put in
+    at the macro's call; `where`, the atoms of each text."""
 
     texts: tuple[str, ...]
     places: tuple[int, ...]
     lent: tuple[bool, ...]
+    where: Mapping[str, Sequence[int]]
 
     def between(self, first: int, last: int) -> range:
         """The atoms of the places first to last."""
@@ -585,13 +656,15 @@ def _tail(name: str) -> tuple[str, ...]:
 class ReadingOrder:
     """The places of a build's inputs in the order TeX read them (reading_order). A place is a number; what no place is
     known for is None. `opened[p]` is the first place of what closes on p, `starts[p]` the first place a text can stand at
-    that is in one paragraph with p's, `stretch[p]` the run of places p is in: two places compare only within one."""
+    that is in one paragraph with p's, `stretch[p]` the run of places p is in: two places compare only within one.
+    `prints[p]` tells whether p's code may print anything, a sign or a mark too."""
 
     tags: tuple[int, ...]
     lines: tuple[int, ...]
     stretch: tuple[int, ...]
     opened: tuple[int, ...]
     starts: tuple[int, ...]
+    prints: tuple[bool, ...]
     atoms: Atoms
     _first: Mapping[tuple[int, int], int]
     _last: Mapping[tuple[int, int], int]
@@ -623,8 +696,10 @@ def _laid_out(codes: Mapping[int, _Code], names: Mapping[int, str]) -> _Layout:
         for number, (text, blank, literal) in enumerate(zip(code.lines, code.blank, code.literal, strict=True), 1):
             at = 0
             for call in () if literal or depth >= NESTED_INPUTS_MAX or "\\" not in text else _INPUT.finditer(text):
-                argument = f"{call[3]}/{call[4]}" if call[3] is not None else call[1] or call[2] or ""
-                child = named(argument)
+                if call[5]:
+                    child = next((tag for tag in waiting if names[tag].endswith(".bbl")), None)
+                else:
+                    child = named(f"{call[3]}/{call[4]}" if call[3] is not None else call[1] or call[2] or "")
                 if child is None:
                     continue
                 waiting.remove(child)
@@ -736,6 +811,7 @@ _DEFINING = {
 }
 _LET = re.compile(r"\s*\\[A-Za-z@]+\s*=?\s*(?:\\(?:[A-Za-z@]+|.)|.)")
 _BARE_NAME = re.compile(r"\s*[^\s{}\\]+")  # the file \input names without braces
+_FLOAT_PLACES = re.compile(r"\[[!htbpHTBcmsul]*\]")  # where a float may go, how a box stands on its line
 _OVERLAY = re.compile(r"<[\w,+.|: -]*>")  # the slides of a beamer frame an item or a text is on
 _VERBATIM = frozenset({"verb", "lstinline", "url", "path", "nolinkurl"})
 _OPTION_IN_MATH = frozenset({"sqrt", "\\", "xrightarrow", "xleftarrow", "begin"})
@@ -751,6 +827,7 @@ class _Reader:
         self.texts: list[str] = []
         self.places: list[int] = []
         self.lent: list[bool] = []
+        self.prints: list[bool] = []
         self.closed: list[str] = []  # the environments closed here that were not opened here
         self._macros = macros
         self._stack: list[_Open] = []
@@ -767,6 +844,7 @@ class _Reader:
         written; below: the code of the next lines, looked at for the end of an option."""
         place = len(self.opened)
         self.opened.append(place)
+        self.prints.append(False)
         self._joins = False
         if literal:
             for word in _WORD.findall(code):
@@ -815,6 +893,7 @@ class _Reader:
         """Note what is printed at place. joined: letters, which go on the word right before them and may be gone on."""
         if (self._stack and self._stack[-1].mute) or (self._call is not None and self._call.defines):
             return
+        self.prints[place] = True
         if joined and self._joins and self.places and self.places[-1] == place:
             self.texts[-1] += text
             return
@@ -873,7 +952,9 @@ class _Reader:
             self._print(place, "")
             self._call = _Call(place, name, 99)
             return end
-        if name not in _KEYS and name not in _SILENT and name not in _DEFINING:
+        if name in _NUMBERED:
+            self._print(place, "")
+        elif name not in _KEYS and name not in _SILENT and name not in _DEFINING:
             self._own(name, place)
         defines = _DEFINING.get(name, 0)
         self._call = _Call(place, name, _KEYS.get(name, 0), defines=defines, names=defines > 0)
@@ -897,9 +978,14 @@ class _Reader:
         self._call = None
         if begins:
             math = True if _MATH_ENV.fullmatch(name) else None
+            if not math and name.rstrip("*") not in _SILENT_ENV:
+                self._print(place, "")  # a theorem's name and number
             self._open(f"e:{name}", place, mute=name in _LITERAL_SILENT, math=math)
             self._call = _Call(place, "begin", _ENV_KEYS.get(name, 0))
-        elif self._close(f"e:{name}", place) is None:
+            return
+        if _MATH_ENV.fullmatch(name) and name.rstrip("*") not in _SILENT_ENV:
+            self._print(place, "")  # an equation's number
+        if self._close(f"e:{name}", place) is None:
             self.closed.append(name)
 
     def _dollar(self, mark: str, place: int) -> None:
@@ -923,6 +1009,10 @@ class _Reader:
             self._open(")" if sign == "(" else "\\]", place, math=True)
         elif sign in (")", "]"):
             self._close(")" if sign == ")" else "\\]", place)
+        elif sign == "\\" and self._stack and self._stack[-1].math:
+            self._print(place, "")  # the number of the row it ends
+        elif sign not in "\\ ,;:!-":
+            self.prints[place] = True
 
     def _mark(self, mark: str, code: str, at: int, place: int, below: Sequence[str]) -> None:
         """Take a brace, a bracket, or any other character that is no letter."""
@@ -948,12 +1038,15 @@ class _Reader:
             return
         self._joins = False
         if mark == "[" and call is not None and self._is_option(call, code, at, below):
-            self._open("]", call.place, mute=call.name != "item")
+            self._open("]", call.place, mute=_is_silent_option(call.name, code, at))
             self._stack[-1].call, self._call = call, None
         elif mark == "]" and (option := self._close("]", place, ("}", "e:"))) is not None:
             self._call = option.call
         else:
             self._end_call()
+            self.prints[place] = self.prints[place] or (
+                mark not in "&~#" and not (self._stack and self._stack[-1].mute)
+            )
 
     def _is_option(self, call: _Call, code: str, at: int, below: Sequence[str]) -> bool:
         """Whether the bracket at `at` in code opens an option of call: one that closes before a blank line and within
@@ -968,6 +1061,15 @@ class _Reader:
             if not line.strip():
                 return False
         return False
+
+
+def _is_silent_option(name: str, code: str, at: int) -> bool:
+    """Whether the option in brackets at `at` in code, of the command \\name, prints nothing for sure: a class's, a short
+    title, an image's size or where a float may go. A theorem's name, an axis's labels and a citation's note may print."""
+    if name in _PRINTS_ELSE:
+        return "cite" not in name.lower()
+    known = name != "item" and name != "begin" and (name in _KEYS or name in _SILENT or name == "\\")
+    return known or _FLOAT_PLACES.match(code, at) is not None
 
 
 def _argument_end(code: str, at: int) -> int | None:
@@ -1072,13 +1174,17 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
     for place, code in enumerate(layout.code):
         below = layout.code[place + 1 : place + OPTION_LINES_MAX]
         reader.read(code, blank=layout.blank[place], literal=layout.literal[place], below=below)
+    where: dict[str, list[int]] = {}
+    for atom, text in enumerate(reader.texts):
+        where.setdefault(text, []).append(atom)
     return ReadingOrder(
         tags=tuple(layout.tags),
         lines=tuple(layout.lines),
         stretch=tuple(layout.stretch),
         opened=tuple(reader.opened),
         starts=tuple(_starts(layout, reader.opened)),
-        atoms=Atoms(tuple(reader.texts), tuple(reader.places), tuple(reader.lent)),
+        prints=tuple(reader.prints),
+        atoms=Atoms(tuple(reader.texts), tuple(reader.places), tuple(reader.lent), where),
         _first=layout.first,
         _last=layout.last,
     )
