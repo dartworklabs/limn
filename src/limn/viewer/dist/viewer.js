@@ -16152,6 +16152,9 @@ function mayCite(name) {
   return name === undefined || (name.startsWith('cite.') && name.length > 5);
 }
 
+/** How far right of its anchor an entry without a label starts, in em: natbib sets the anchor over the empty label. */
+const UNLABELLED_INSET = 2.2;
+
 /** One printed row that can take part in an entry: its place, words and bracket label. */
 
 /**
@@ -16206,7 +16209,7 @@ function citationLines(lines, point, name) {
     const label = /^\[\s*(\d{1,6})\s*\]/.exec(text);
     return [{ box, text, label }];
   });
-  const candidates = rows.filter(({ box, text, label }) => {
+  const starts = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
     if (!name) {
       // Typst adds a fixed 10 PDF points above the top of the label, even in very small type.
@@ -16215,16 +16218,21 @@ function citationLines(lines, point, name) {
       return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
     }
     const drop = (point.y - box.y) / box.size;
-    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= 1.6)) return false;
-    if (label) return true;
-    if (inset > 0.3) return false;
-    if (numberedStart.test(text)) return true;
+    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= UNLABELLED_INSET)) return false;
+    if (label) return inset <= 1.6;
+    if (inset <= 0.3 && numberedStart.test(text)) return true;
     // An author-year entry has no label, and its year may stand on any of its lines: many styles end the entry with it.
     return (
       /^\p{L}/u.test(text) &&
       [text, ...continuationRows(rows, box, box.x1).map((row) => row.text)].some((words) => publicationYear.test(words))
     );
   });
+  // A printed label is the start. Without one, a wrapped line of an entry starts none, however much it looks like one.
+  const wrapped = new Set(
+    starts.flatMap((row) => (row.label ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
+  );
+  const labelled = starts.filter((row) => row.label);
+  const candidates = labelled.length ? labelled : starts.filter((row) => !wrapped.has(row.box));
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
   const { size, x0, y } = box;
