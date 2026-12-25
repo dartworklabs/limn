@@ -6,12 +6,16 @@ process gets:
 - an argument list, never a shell string, and a timeout the caller must choose;
 - no stdin (/dev/null) and a new session, so it has no controlling terminal: neither git nor the ssh it runs for a
   fetch can open /dev/tty to ask for a password, a passphrase or a host key;
-- GIT_TERMINAL_PROMPT=0, so git fails at once where it would have asked for HTTPS credentials;
+- GIT_TERMINAL_PROMPT=0, so git fails at once where it would have asked for HTTPS credentials, and no program that asks
+  in a window instead: an empty GIT_ASKPASS, which git reads before core.askPass and SSH_ASKPASS, and for ssh no
+  SSH_ASKPASS (SSH_ASKPASS_REQUIRE=never). The remote watch would open that window every minute;
 - the server's environment without its GIT_* variables. GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
-  GIT_CONFIG_* and the rest would point git at another repository or add configuration the manuscript does not have,
-  and GIT_ASKPASS would start a prompt. Kept are the ssh transport settings (GIT_SSH_COMMAND, GIT_SSH,
+  GIT_CONFIG_* and the rest would point git at another repository or add configuration the manuscript does not have.
+  Kept are the ssh transport settings (GIT_SSH_COMMAND, GIT_SSH,
   GIT_SSH_VARIANT): the systemd unit sets GIT_SSH_COMMAND to make ssh fail instead of prompting, and an operator may
   name a deploy key there. Everything else - HOME, PATH, SSH_AUTH_SOCK, the locale, proxy settings - passes unchanged;
+- GIT_OPTIONAL_LOCKS=0, so that a status never holds the index lock a person's `git commit` needs at that moment;
+- UNATTENDED, the settings that keep git from starting a program of the account or the repository, or from waiting;
 - PLAIN_OUTPUT, the display settings its output is read with. git still reads the account's and the repository's
   configuration (credentials, remotes, safe.directory), and a person's colour or prefix settings there would otherwise
   change the patches and history rows Limn reads.
@@ -19,7 +23,8 @@ process gets:
 run_git() is the one call for commands whose whole output is read; open_git() starts one whose output is streamed;
 git_until() runs one that may take minutes and has to end with the server;
 git_command() and git_env() are for limn.revisions.core' bounded reader, which runs git and the comparison-build sandbox
-through the same pipe loop. Credential helpers configured in git keep working; only prompts are off.
+through the same pipe loop. Credential helpers and filters (Git LFS) configured in git keep working; only prompts, hooks
+and the file monitor are off.
 
 A git call inside a read scope (a GET) gets the read-only environment by itself (limn.platform.effects.is_reading). The
 maintenance run reads history outside any read scope - the translation pairs' lag list - and names that environment
@@ -62,16 +67,28 @@ PLAIN_OUTPUT = (
     "log.showSignature=false",
 )
 
+# The configuration that lets git work with nobody there. Hooks and the file monitor are programs for a person's own git,
+# and core.hooksPath can name a folder the repository's commits fill: one that hangs would hold a pull, and with it every
+# build, for as long as a merge may take. A setting this git does not know is ignored.
+UNATTENDED = (
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "credential.interactive=false",  # read by credential helpers: no browser window of theirs
+    "gc.autoDetach=true",
+    "maintenance.autoDetach=true",  # what git 2.47 and later read in place of gc.autoDetach
+)
+
 
 def git_env(
     environ: Mapping[str, str] | None = None, extra: Mapping[str, str] | None = None, read_only: bool = False
 ) -> dict[str, str]:
     """The environment of a git process: environ (default os.environ) without GIT_* variables other than
-    KEPT_GIT_VARS, with GIT_TERMINAL_PROMPT=0, then extra (e.g. LC_ALL=C). HTTP reads - and a caller that asks for it
-    with read_only - finally impose non-overridable read restrictions."""
+    KEPT_GIT_VARS and without SSH_ASKPASS, with no way to ask a person and no optional lock, then extra (e.g. LC_ALL=C).
+    HTTP reads - and a caller that asks for it with read_only - finally impose non-overridable read restrictions."""
     source = os.environ if environ is None else environ
     env = {k: v for k, v in source.items() if not k.startswith("GIT_") or k in KEPT_GIT_VARS}
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.pop("SSH_ASKPASS", None)
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", SSH_ASKPASS_REQUIRE="never", GIT_OPTIONAL_LOCKS="0")
     env.update(extra or {})
     if read_only or is_reading():
         # Git 2.43 ignores GIT_NO_LAZY_FETCH. An empty protocol allowlist denies
@@ -86,11 +103,11 @@ def git_env(
 
 
 def git_command(args: Sequence[str]) -> list[str]:
-    """git with PLAIN_OUTPUT, then args. Raises TypeError for a single string: a command line is a list, never parsed
+    """git with PLAIN_OUTPUT and UNATTENDED, then args. Raises TypeError for a single string: a command line is a list, never parsed
     by a shell or split on spaces (a str is a Sequence[str] of its characters, so the type alone does not stop it)."""
     if isinstance(args, str):
         raise TypeError("git arguments are a list, not a string: %r" % args)
-    return ["git", *(part for setting in PLAIN_OUTPUT for part in ("-c", setting)), *args]
+    return ["git", *(part for setting in (*PLAIN_OUTPUT, *UNATTENDED) for part in ("-c", setting)), *args]
 
 
 def run_git(
