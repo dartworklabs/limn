@@ -12,15 +12,26 @@ what the page draws; the page's internals are read in helpers_live.LiveTab only.
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_offline_live.py
 """
 
+import json
+import re
+from dataclasses import replace
 from pathlib import Path
 
 from limn.builds import artifacts as build
 from limn.builds.artifacts import BuildOk
+from limn.viewer.assemble import script_key
 
 from helpers import needs_tex, ps
-from helpers_live import PDF_WORDS, LiveBase
+from helpers_live import PDF_WORDS, LiveBase, LiveTab
 
 CAUGHT_UP = "a note written at 35000 feet"
+
+
+def script_address(page):
+    """The address of the one script a viewer page loads."""
+    found = re.search(r'<script src="(/viewer\.js\?v=[^"]+)"', page)
+    assert found, "the page loads /viewer.js"
+    return found[1]
 
 
 class WorkerCopies(LiveBase):
@@ -95,6 +106,70 @@ class FirstVisit(LiveBase):
         tab.reopen()
         self.assertEqual(tab.build(), built)
         self.assertTrue(tab.stale_said())
+
+
+class NewVersion(LiveBase):
+    """A new version of Limn is on the server while a tab is open on the one before."""
+
+    def deploy(self, mark):
+        """Serve a viewer whose script differs, under its own key, as an update does -> the script's address."""
+        served = ps.APP.RT.viewer
+        script = served.script + "\nwindow.VERSION_MARK=%s;" % json.dumps(mark)
+        now = "/viewer.js?v=" + script_key(script)
+        self.serve(replace(served, page=served.page.replace(script_address(served.page), now), script=script))
+        return now
+
+    def serve(self, viewer):
+        """The server answers with this viewer from here on."""
+        ps.APP.RT = replace(ps.APP.RT, viewer=viewer)
+
+    def scripts(self, tab):
+        """The viewer scripts the browser holds copies of."""
+        return [url for url in tab.cache_urls() if url.split("?")[0] == "/viewer.js"]
+
+    def second_tab(self, tab):
+        """Another tab of the same browser, drawn."""
+        other = LiveTab(self, tab.context, tab.context.new_page())
+        other.page.set_default_timeout(30000)
+        other.page.goto(self.base, wait_until="domcontentloaded")
+        other.wait_drawn()
+        return other
+
+    def test_only_the_script_the_kept_page_names_is_kept(self):
+        """Two updates later the browser holds one script, not three. The tab still open on the first version
+        goes on cut off - a drag is kept as a pin - and opens again, on the version the browser saw last."""
+        tab = self.open_live()
+        tab.reopen()
+        first = script_address(ps.APP.RT.viewer.page)
+        tab.until(lambda: self.scripts(tab) == [first], what="the first version's script")
+        for mark in ("second", "third"):
+            latest = self.deploy(mark)
+            other = self.second_tab(tab)
+            tab.until(lambda latest=latest: self.scripts(tab) == [latest], what="only the script of " + mark)
+            other.page.close()
+        self.assertIsNone(tab.page.evaluate("window.VERSION_MARK||null"), "the first tab still runs the first version")
+        tab.cut_off()
+        tab.pin_offline("made on the old version")
+        tab.reopen()
+        tab.wait_for("OFF.n===1")
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "third")
+
+    def test_a_new_page_whose_script_never_came_does_not_replace_the_kept_one(self):
+        """The connection goes after the new version's page came and before its script did. Opened again cut off, the
+        tab is the version kept whole before, not a page without its script."""
+        tab = self.open_live()
+        tab.reopen()
+        first = script_address(ps.APP.RT.viewer.page)
+        tab.until(lambda: self.scripts(tab) == [first], what="the first version's script")
+        latest = self.deploy("second")
+        self.serve(replace(ps.APP.RT.viewer, script=""))  # the script's address answers 404: it never came
+        tab.page.goto(self.base, wait_until="domcontentloaded")
+        self.assertFalse(tab.page.evaluate("typeof META!=='undefined'"))
+        self.assertEqual(script_address(tab.page.content()), latest)
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(self.scripts(tab), [first])
+        self.assertIsNone(tab.page.evaluate("window.VERSION_MARK||null"))
 
 
 class CacheThatRefuses(LiveBase):

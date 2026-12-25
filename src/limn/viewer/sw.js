@@ -10,12 +10,17 @@
 // (/viewer.js?v=<key>) is kept under its own address like any other static file.
 const CACHE = 'limn-offline-v1';
 const SHELL = '/';
+// Where a page waits whose own script is not kept yet (keepShell).
+const NEXT_SHELL = '/?next-shell';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) =>
   e.waitUntil(
     (async () => {
       const names = await caches.keys();
       await Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)));
+      try {
+        await dropOldScripts(await caches.open(CACHE));
+      } catch (_) {}
       await self.clients.claim();
     })(),
   ),
@@ -45,6 +50,42 @@ function isShell(request, response) {
 function cacheKey(request, url, response) {
   return isShell(request, response) ? new Request(self.location.origin + SHELL) : new Request(url.href);
 }
+// The kept copy under this path, and the address of the script a page loads (index.html's one /viewer.js?v=<key>).
+const heldAt = (c, path) => c.match(new Request(self.location.origin + path));
+function scriptOf(page) {
+  const m = /<script src="(\/viewer\.js\?v=[^"]+)"/.exec(page);
+  return m ? m[1] : null;
+}
+// Keep the page. A page opens only with the script it names, so one whose script is not here yet waits under NEXT_SHELL
+// and the page kept before it goes on answering, whole; the script's arrival puts the new one in its place (keep). A
+// connection lost between the two leaves the version that opens.
+async function keepShell(c, page) {
+  const script = scriptOf(await page.clone().text());
+  if (script && !(await heldAt(c, script))) {
+    await c.put(new Request(self.location.origin + NEXT_SHELL), page.clone());
+    if (!(await heldAt(c, script))) return; // it may have come while the page was being written
+  }
+  await c.put(new Request(self.location.origin + SHELL), page);
+  await c.delete(new Request(self.location.origin + NEXT_SHELL));
+  await dropOldScripts(c);
+}
+// A script was kept: the page waiting for it, if that is the one, becomes the page.
+async function scriptKept(c, script) {
+  const next = await heldAt(c, NEXT_SHELL);
+  if (next && scriptOf(await next.clone().text()) === script) await keepShell(c, next);
+}
+// Drop the scripts of other versions (about 2 MB each) once the kept page's own is here. A tab open on an older version
+// runs the script it has loaded and never asks for that address again: opened again, it asks for the page, and gets the
+// kept one with its script.
+async function dropOldScripts(c) {
+  const page = await heldAt(c, SHELL),
+    script = page && scriptOf(await page.text());
+  if (!script || !(await heldAt(c, script))) return;
+  for (const request of await c.keys()) {
+    const url = new URL(request.url);
+    if (url.pathname === '/viewer.js' && url.pathname + url.search !== script) await c.delete(request);
+  }
+}
 // The copy is taken before anything is awaited: the answer goes to the page at the same moment, and a body it has begun
 // reading can no longer be cloned (observed - every copy was refused this way and the cache stayed empty).
 // Answers whether the copy was written: the cache may refuse it (the browser is out of room), and a file reported as
@@ -59,7 +100,11 @@ async function keep(request, url, response) {
   }
   try {
     const c = await caches.open(CACHE);
-    await c.put(cacheKey(request, url, response), copy);
+    if (isShell(request, response)) await keepShell(c, copy);
+    else {
+      await c.put(cacheKey(request, url, response), copy);
+      if (url.pathname === '/viewer.js') await scriptKept(c, url.pathname + url.search);
+    }
     return true;
   } catch (_) {
     return false;
