@@ -13,6 +13,10 @@ let BACK: { kind: string; w?: CloseWatcher } | null = null,
   BACK_SKIP = false;
 // What waits for the entry on its way out (afterLayerEntry).
 let AFTER_ENTRY: (() => void)[] = [];
+// How long the browser has to end the viewer's own step back. It takes milliseconds or never comes: a Chrome drops the
+// step without a word on a page that was reloaded out of a note being written.
+const STEP_BACK_MS = 1000;
+let STEP_BACK_TIMER: ReturnType<typeof setTimeout> | undefined = undefined;
 // Which layer covers the document for a band (overlay = MID_OVERLAY): an open bottom-sheet dialog on top (dialogOpen -
 // the caller passes it only without CloseWatcher, where a modal dialog takes the back gesture itself), then the outline
 // overlay (the mid bands and the tablet sheet), then a sheet (phone, tablet) or the overlay panel (mid-overlay, a short
@@ -90,14 +94,26 @@ function disarmBack() {
   }
   popLayerEntry();
 }
-// Pops the layer's entry on screen, if there is one and it is not on its way out already.
+// Pops the layer's entry on screen, if there is one and it is not on its way out already. A step the browser does not
+// end in time is given up and not asked for again: were it only late, a second one would leave Limn. The entry then
+// stays, for the next layer to use.
 function popLayerEntry() {
   if (BACK_SKIP || !onLayerEntry()) return;
   BACK_SKIP = true;
+  STEP_BACK_TIMER = setTimeout(endStepBack, STEP_BACK_MS);
   window.history.back();
 }
+// The viewer's own step back has ended or is given up: a layer opened meanwhile gets its entry, and what waited runs.
+function endStepBack() {
+  clearTimeout(STEP_BACK_TIMER);
+  BACK_SKIP = false;
+  if (BACK && BACK.kind === 'history') pushLayerEntry();
+  const waiting = AFTER_ENTRY;
+  AFTER_ENTRY = [];
+  for (const act of waiting) act();
+}
 /** Run an act that adds a history entry: now, or while a closed layer's entry is still on its way out, once that one has
- * gone - history.back() ends later, and would take the new entry in its place. */
+ * gone or is given up - history.back() ends later, and would take the new entry in its place. */
 function afterLayerEntry(act: () => void) {
   if (BACK_SKIP) AFTER_ENTRY.push(act);
   else act();
@@ -128,11 +144,7 @@ function watchBackLayer(closeTopLayer: () => void, setHash: (doc: string) => voi
     if (!ours || (!BACK_SKIP && namesPin())) return;
     if (DOC) setHash(DOC); // the entry below may carry an older #doc= - the document on screen stays
     if (BACK_SKIP) {
-      BACK_SKIP = false;
-      if (BACK && BACK.kind === 'history') pushLayerEntry();
-      const waiting = AFTER_ENTRY;
-      AFTER_ENTRY = [];
-      for (const act of waiting) act();
+      endStepBack();
       return;
     }
     BACK = null;

@@ -1348,7 +1348,7 @@ class DraftPersistence(ViewerBase):
         page.route("**/api/meta*", lambda route: route.fulfill(status=502, body="away"))
         page.reload()
         page.wait_for_function("LINE.length>0")
-        page.wait_for_function(LEFT_ENTRY_GONE)
+        page.wait_for_function("!BACK_SKIP")  # Chrome 158 drops the step here, and the entry stays for the sheet
         settle(page)
         page.unroute("**/api/meta*")
         page.evaluate("()=>{window.dispatchEvent(new Event('online'));}")  # asked again at once
@@ -1358,6 +1358,23 @@ class DraftPersistence(ViewerBase):
         self.assertTrue(page.evaluate("SIDE_OPEN&&BACK.kind==='history'"))
         page.go_back()
         page.wait_for_function("!SIDE_OPEN")
+        page.go_back()
+        self.assertEqual(page.url, "about:blank")
+
+    def test_a_step_back_the_browser_never_takes_holds_up_nothing(self):
+        """Phone, history fallback: the browser drops the history.back() that takes a closed sheet's entry away. What waits
+        for that step, as a followed link does, runs all the same, and the sheet opened next closes at the first back."""
+        page = self.view(PHONE, init=NO_CLOSE_WATCHER + "History.prototype.back=()=>{};")
+        page.evaluate("setSide(true)")
+        page.wait_for_function("!!(history.state&&history.state.limnLayer)")
+        page.evaluate("()=>{setSide(false); afterLayerEntry(()=>{window.__went=true;});}")
+        self.assertEqual(page.evaluate("[BACK_SKIP,!!window.__went]"), [True, False])
+        page.wait_for_function("window.__went", timeout=5000)
+        self.assertFalse(page.evaluate("BACK_SKIP"))
+        page.evaluate("setSide(true)")
+        settle(page)
+        page.go_back()
+        page.wait_for_function("!SIDE_OPEN", timeout=5000)
         page.go_back()
         self.assertEqual(page.url, "about:blank")
 
