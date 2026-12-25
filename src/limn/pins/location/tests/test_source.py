@@ -684,11 +684,11 @@ def test_the_first_and_the_last_word_from_the_left_are_asked_when_no_point_is_as
 
     def asked(lines, *points):
         """The lines of the box's words when its points this far from the left were named line 3, and where else SyncTeX
-        was asked."""
+        was asked, from the left: the two are asked at once, in either order."""
         started.clear()
         answers = {(x, 15.0): ("main.tex", 3) for x in points}
         named = source.named_lines(Path("x.pdf"), 1, answers, "main.tex", lines, words)
-        return named, [x for _, x, y in started if y != 0.0]
+        return named, sorted(x for _, x, y in started if y != 0.0)
 
     assert asked(lines, 305.0, 505.0) == ({1, 3, 7}, [105.0, 705.0])
     assert asked(lines, 105.0) == ({3, 7}, [705.0])
