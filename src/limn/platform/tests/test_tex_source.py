@@ -489,3 +489,43 @@ def test_a_command_takes_nine_arguments_at_most(defined):
     begun = time.process_time()
     assert printed("\\x{} heat", defined) == "claim heat"
     assert time.process_time() - begun < SECONDS_MAX
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "heat\n\\end{document}\ncold\n\\end{document}",
+        "heat % \\end{document}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat \\verb|\\end{document}| wall\n\\end{document}\ncold \\end{document}",
+        "heat\n\\begin{shown}\n\\end{document}\n\\end{shown}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat\n\\begin{shown}\n\\begin{document}\nx\n\\end{document}\n\\end{shown}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat\n\\end{document}\ncold \\begin{document} cold \\end{document}",
+        "heat \\texttt{\\string\\end{document}}\nwall\n\\end{document}\ncold \\end{document}",
+        "heat \\\\end{document}\nwall\n\\end{document}\ncold \\end{document}",
+    ],
+    ids=[
+        "two",
+        "a comment",
+        "quoted in a line",
+        "in a listing",
+        "a document in a listing",
+        "another below",
+        "by its letters",
+        "behind a line break",
+    ],
+)
+def test_nothing_below_the_first_end_of_the_document_is_read(body):
+    """TeX stops there. One in a comment, or quoted, ends nothing, and neither does one within an environment: TeX would
+    not have built that, so it is shown there as it is written."""
+    order = order_of(
+        f"\\newcommand{{\\be}}{{\\begin{{equation}}}}\n\\begin{{filecontents}}{{a.tex}}\n\\begin{{document}}\n\\end{{document}}\n"
+        f"\\end{{filecontents}}\n\\begin{{document}}\n{body}"
+    )
+    assert "cold" not in order.atoms.texts
+    assert order.atoms.texts.count("heat") == 1 and order.atoms.texts.count("wall") == body.count("wall")
+
+
+def test_a_document_whose_environments_are_not_told_ends_at_its_last_end():
+    """One that a command of the manuscript's closes looks open to the end: then nothing says which end is the first."""
+    order = order_of("\\begin{document}\n\\begin{equation}x\\ee\nheat\n\\end{document}\nwall\n\\end{document}")
+    assert "wall" in order.atoms.texts

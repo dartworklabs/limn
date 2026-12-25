@@ -8,6 +8,7 @@ later sees its words and none of its commands (docs/adr/0107-lines-by-reading-or
 
 import re
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -48,7 +49,8 @@ _LANGUAGE = re.compile(r"\s*\{[^{}]*\}")
 _IN_BRACES = frozenset({"url", "path", "nolinkurl", "href"})
 _BRACES = re.compile(r"\\.|[{}\[\]]", re.DOTALL)
 _ENDS_FILE = re.compile(r"\\endinput(?![A-Za-z@])")
-_ENDS_DOCUMENT = re.compile(r"\\end\s*\{document\}")
+# The first two are no edge: a line break, and a command that is printed by its letters.
+_ENVIRONMENT_EDGE = re.compile(r"\\\\|\\string\s*\\|\\(?:(begin)|end)\s*\{([^{}]*)\}")
 _FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
 _CONDITION = re.compile(r"\\(?:(if[A-Za-z@]*)|(fi|else))(?![A-Za-z@])")
 _NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
@@ -206,6 +208,43 @@ class _Lines:
         return code
 
 
+class _DocumentEnd:
+    """Where TeX stops reading a file: right behind the first \\end{document} that no other environment is open around.
+    One within an environment would be an error, so it is shown there as it is written. When a command of the
+    manuscript's opens or closes environments, each \\end{document} may look to be in one: then it is the last."""
+
+    def __init__(self) -> None:
+        """No line was read yet."""
+        self._open: Counter[str] = Counter()  # the environments that are open, but for those begun above the document
+        self._begun: bool = False
+        self._is_first: bool = False
+        self.line: int = 0
+        self.column: int = 0  # 0 where there was no end yet
+
+    def read(self, line: int, code: str) -> None:
+        """Take the code of the file's next line, whose number is line, 0 the first."""
+        for edge in () if self._is_first else _ENVIRONMENT_EDGE.finditer(code):
+            if edge[2] is None:
+                continue
+            name = edge[2].strip()
+            if edge[1]:
+                if name == "document" and not self._begun:
+                    self._open.clear()
+                    self._begun = True
+                else:
+                    self._open[name] += 1
+                continue
+            if name == "document":
+                self.line, self.column = line, edge.end()
+                if not self._open:
+                    self._is_first = True
+                    return
+            if self._open[name] > 1:
+                self._open[name] -= 1
+            else:
+                del self._open[name]
+
+
 def code_of(lines: Sequence[str], how: Quoting) -> Code:
     """The code of a file whose manuscript quotes so."""
     out: list[str] = []
@@ -216,7 +255,7 @@ def code_of(lines: Sequence[str], how: Quoting) -> Code:
     inside = ""  # the literal environment a line is in
     false = 0  # how many conditions deep a false one is
     ended = False
-    end = 0, 0  # where the last \\end{document} ends: its line and its column; one before that is a quoted one
+    end = _DocumentEnd()
     for line in lines:
         if inside:
             closes = "\\end{%s}" % inside in line
@@ -232,15 +271,14 @@ def code_of(lines: Sequence[str], how: Quoting) -> Code:
         inside = how.opened_in(code) or ""
         if (stop := _ENDS_FILE.search(code)) is not None:
             code, ended = code[: stop.end()], True
-        if (stop := _ENDS_DOCUMENT.search(code)) is not None:
-            end = len(out), stop.end()
+        end.read(len(out), code)
         out.append(code)
         blank.append(not ended and not line.strip())
         literal.append(False)
         goes_on.append(code[-1:].isalpha() and line.startswith(f"{code}%"))
-    if end[1]:
-        last, more = end[0], len(lines) - end[0] - 1
-        out[last:] = [out[last][: end[1]], *[""] * more]
+    if end.column:
+        last, more = end.line, len(lines) - end.line - 1
+        out[last:] = [out[last][: end.column], *[""] * more]
         for kept in (blank, literal, goes_on):
             kept[last:] = [False] * (more + 1)
     if lines and not lines[-1]:
