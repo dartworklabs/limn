@@ -1088,6 +1088,19 @@ class ManuscriptRevisions(Base):
                     self.assertIn(words, text)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_picture_inside_another_one_stays_whole(self):
+        """latexdiff ended a picture at the first \\end of that name, the inner one's. It compared what followed as running
+        text and wrote it back torn, so no comparison came of a document with such a picture anywhere."""
+        picture = (
+            "\\begin{tikzpicture}\\node at (0,0) {\\begin{tikzpicture}\\node {inner};\\end{tikzpicture}};\n"
+            "{\\node at (0,2) {behind WORD};}\\end{tikzpicture}"
+        )
+        text = self.reworded_text("\\usepackage{tikz}", "The WORD sentence.\n\n" + picture)
+        for words in ("oldword", "newword", "inner", "behind newword"):
+            self.assertIn(words, text)
+        self.assertNotIn("behind oldword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
         """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
         \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its

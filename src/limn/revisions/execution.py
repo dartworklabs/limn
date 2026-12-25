@@ -81,6 +81,10 @@ FORMULA_START = re.compile(
     rb"((?<!\\)\$\$|(?<!\\)\\\[|\\begin\{(?:(?:equation|eqnarray|align|gather|multline|flalign)\*?|displaymath|math)\})"
     rb"(?=[\[{])"
 )
+# A picture that holds another of its name, which latexdiff ends at the inner one's end; and what stands before the
+# inner one's name while latexdiff reads.
+PICTURE_EDGE = re.compile(rb"\\(begin|end)\{(?=(tikzpicture|picture)\})")
+INNER_PICTURE = b"LimnInner"
 # What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
 INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
@@ -510,15 +514,29 @@ def spell_snapshot_inputs(side: Path) -> None:
                 path.write_bytes(spelled)
 
 
+def name_inner_pictures(data: bytes) -> bytes:
+    """A TeX source in which every picture inside another one of its name has INNER_PICTURE before that name."""
+    depth: dict[bytes, int] = {}
+
+    def edge(m: re.Match[bytes]) -> bytes:
+        """The edge of a picture, renamed when another one of that name is open around it."""
+        opens = m[1] == b"begin"
+        around = depth.get(m[2], 0) - (not opens)
+        depth[m[2]] = max(0, around + opens)
+        return m[0] + (INNER_PICTURE if around > 0 else b"")
+
+    return PICTURE_EDGE.sub(edge, data)
+
+
 def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") -> bytes:
     """A TeX source as only latexdiff may read it: an \\import names its folder from folder, the main file's on this
     side, LINK_PERCENT stands for each bare percent sign in a link's address, so that the rest of the line is compared, a
-    space parts the start of a display formula from a bracket or a group (FORMULA_START), and a listing inside a line is
-    hidden (short_verbs: hide_inline_listings). TeX would not open that folder (openin_any=p), nor know those names: see
+    space parts the start of a display formula from a bracket or a group (FORMULA_START), a picture inside another has a
+    name of its own, and a listing inside a line is hidden (short_verbs: hide_inline_listings). TeX would not open that folder (openin_any=p), nor know those names: see
     spelled_back. The space may stay, as TeX skips it there."""
     data = hide_inline_listings(data, short_verbs)
     data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
-    data = FORMULA_START.sub(rb"\1 ", data)
+    data = name_inner_pictures(FORMULA_START.sub(rb"\1 ", data))
     return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
 
 
@@ -526,6 +544,7 @@ def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
     """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX."""
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
+    diff = diff.replace(b"{" + INNER_PICTURE, b"{")
     return show_inline_listings(diff.replace(LINK_PERCENT, b"%"))
 
 
