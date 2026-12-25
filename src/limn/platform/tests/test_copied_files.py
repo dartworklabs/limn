@@ -7,6 +7,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_copied_files.py
 import threading
 import time
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 
 from hypothesis import given, strategies as st
 
@@ -62,8 +63,9 @@ def test_the_row_tells_a_word_that_the_next_line_holds_too() -> None:
     assert [found[1] for found in told(words, manuscript)] == [[1], [1], [2], [2]]
 
 
-def test_a_sign_is_told_with_the_word_beside_it() -> None:
-    """A bracket stands on many lines; it is on that of the word before it or behind it, if it may be."""
+def test_a_sign_is_told_with_the_word_beside_it_in_its_row() -> None:
+    """A bracket stands on many lines; it is on that of the word in its row, if it may be. One in a row of its own is not
+    told the line of the row beside it, but all it may be on."""
     manuscript = ["heat of the wall", "{", "cold wall }", "loss"]
     words = [
         ReadWord(0, "heat", 1, (1,)),
@@ -71,9 +73,16 @@ def test_a_sign_is_told_with_the_word_beside_it() -> None:
         ReadWord(2, "{", 2, (3, 2)),
         ReadWord(3, "cold", 3, (3,)),
         ReadWord(4, "wall", 3, (3,)),
-        ReadWord(5, "}", 4, (4, 3)),
+        ReadWord(5, "}", 3, (4, 3)),
     ]
-    assert [found[1] for found in told(words, manuscript)] == [[1], [1], [3], [3], [3], [3]]
+    assert [found[1] for found in told(words, manuscript)] == [[1], [1], [2, 3], [3], [3], [3]]
+
+
+def test_two_places_a_line_apart_that_tell_a_word_one_line_leave_it_sure() -> None:
+    """Every word may be of the line its nodes name or of the next one, so the copy may begin at either of two places. By
+    both, each word is of the line that holds it."""
+    words = [replace(word, lines=(word.row, word.row + 1)) for word in words_of(MANUSCRIPT[4:6])]
+    assert told(words, MANUSCRIPT) == [(word.index, [word.row + 4], True) for word in words]
 
 
 def test_a_few_words_of_long_lines_are_no_copy() -> None:
@@ -124,12 +133,18 @@ def test_a_number_alone_tells_no_place() -> None:
     ),
     begin=st.integers(0, 8),
     count=st.integers(1, 6),
+    guesses=st.lists(st.sampled_from([(0,), (0, 1), (1, 0), (0, -1), (-1, 0)]), min_size=1, max_size=4),
 )
-def test_the_line_a_copied_word_is_written_on_is_among_those_told(lines: list[str], begin: int, count: int) -> None:
-    """However often the lines of a manuscript repeat, the true place of the copy is one of those told, and it is the
-    only one where the answer is called sure."""
+def test_the_line_a_copied_word_is_written_on_is_among_those_told(
+    lines: list[str], begin: int, count: int, guesses: list[tuple[int, ...]]
+) -> None:
+    """However often the lines of a manuscript repeat, and whichever of two lines the nodes beside a word name first, the
+    true place of the copy is one of those told, and it is the only one where the answer is called sure."""
     copy = lines[begin : begin + count]
-    words = words_of(copy)
+    words = [
+        replace(word, lines=tuple(word.row + off for off in guesses[word.index % len(guesses)]))
+        for word in words_of(copy)
+    ]
     for at, found, sure in told(words, lines):
         assert begin + words[at].row in found
         assert not sure or found == [begin + words[at].row]

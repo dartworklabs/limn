@@ -102,7 +102,8 @@ def _placed(
             unit = -1 - row.at if loose else told[1]
             line = _line(row)
             opens, counts = bool(line.kids) and line.kids[0].is_box, text.isdigit() and _labels(row)
-            placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], False, line.at, opens, counts))
+            level = (round(word.bottom), word.bottom) if loose else (row.at, row.v)
+            placed.append(PlacedWord(index, text, unit, *level, at, told[0], False, line.at, opens, counts))
         elif shipped is not None:
             level = -len(record.nodes) - 1 - round(row.v)  # one line of the head: XeTeX may give each word a box
             window = Window(shipped, shipped)
