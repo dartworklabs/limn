@@ -20,6 +20,8 @@ from limn.pins.pairing.model import (
     Span,
 )
 
+from helpers_cpu import cpu_budget
+
 FILE = FileRel("paper.tex")
 LEVELS = {"section": 2, "subsection": 3}
 
@@ -315,7 +317,7 @@ def test_many_ranges_in_a_long_document_are_looked_up_in_time():
     started = time.process_time()  # a busy machine lengthens the wait, not the work
     by_line = BlockLines(blocks)
     found = [overlapping(by_line, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
-    assert time.process_time() - started < 1.5
+    assert time.process_time() - started < cpu_budget(0.9)
     assert found[1] == (67, 68)
 
 

@@ -24,6 +24,8 @@ from limn.pins.location.position import Found
 from limn.pins.location.source import TokenCache
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
+from helpers_cpu import cpu_budget
+
 POSITION_PY = Path(position.__file__)
 PURE_IMPORTS = {
     "__future__",
@@ -207,7 +209,7 @@ class Overlap(unittest.TestCase):
         pins = parsed({"id": i, "file": "a", "lo": 3 * i, "hi": 3 * i + 1} for i in range(1, 10_001))
         started = time.process_time()  # a busy machine lengthens the wait, not the work
         rel = position.overlaps_by_id(pins, stored_file)
-        self.assertLess(time.process_time() - started, 1.0)
+        self.assertLess(time.process_time() - started, cpu_budget(0.6))
         self.assertEqual(sum(map(len, rel.values())), 0)
 
     def test_selection_relation_names_equal_separately(self):
@@ -944,7 +946,7 @@ class DiffFollow(unittest.TestCase):
                 diff = position.line_diff(prev, now)
                 started = time.process_time()  # a busy machine lengthens the wait, not the work
                 self.assertEqual(position.follow_by_diff(prev, now, 1, half, diff), follows)
-                self.assertLess(time.process_time() - started, 3.0)
+                self.assertLess(time.process_time() - started, cpu_budget(1.8))
 
     def test_a_row_edited_above_a_long_table_is_told_from_its_rows_quickly(self):
         """A pinned row takes a word of the rows of a long table below it, in the save that rewrites that table:
@@ -959,7 +961,7 @@ class DiffFollow(unittest.TestCase):
         diff = position.line_diff(prev, now)
         started = time.process_time()
         self.assertEqual(position.follow_by_diff(prev, now, 1, 1, diff), (1, 1))
-        self.assertLess(time.process_time() - started, 1.5)
+        self.assertLess(time.process_time() - started, cpu_budget(0.9))
 
     def test_a_pin_is_lost_when_the_steps_run_out_before_an_answer(self):
         """A row edited in place among other edited rows is followed; with no steps left to tell it from them, the same

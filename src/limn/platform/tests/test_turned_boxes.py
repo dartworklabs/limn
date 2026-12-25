@@ -16,6 +16,8 @@ from hypothesis import assume, given, strategies as st
 from limn.platform.page_nodes import Kind, Node, PageRecord
 from limn.platform.turned_boxes import Area, Turned, turned_boxes
 
+from helpers_cpu import cpu_budget
+
 LEFT, BASE = 100.0, 300.0  # where the changed box starts on the page, and its baseline
 
 
@@ -136,7 +138,7 @@ def test_a_text_in_thousands_of_boxes_one_in_the_other_is_measured_quickly():
     page.box(box, LEFT + 8, BASE, 60.0, 8.0, 3.0)
     begun = time.process_time()
     turned = page.turned().get(held.at)
-    assert time.process_time() - begun < 1.0
+    assert time.process_time() - begun < cpu_budget(0.6)
     assert turned is not None and (turned.xx, turned.xy) == pytest.approx((0, 1), abs=0.01)
 
 

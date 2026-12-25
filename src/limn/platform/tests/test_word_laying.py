@@ -19,6 +19,8 @@ from limn.platform.tex_reader import folded
 from limn.platform.word_laying import CHANGE_COST, JUMP_COST, Bounds, Laying, PlacedWord, Text, choices, claimed
 from limn.platform.word_matches import NEXT_BONUS, RUN_WEIGHT_MAX, Pair
 
+from helpers_cpu import cpu_budget
+
 SIZE = 6  # the words of the source
 
 
@@ -403,7 +405,7 @@ def test_a_note_whose_number_only_one_text_may_hold_is_taken_from_the_others():
     assert [text.told() for text in texts] == [[[1]], [[2]], [[3]]]
 
 
-SECONDS_MAX = 6.0  # of the processor's time, for a page that takes one or two on a busy machine
+SECONDS_MAX = 3.5  # of the processor's time (cpu_budget), for a page that takes less than one
 
 
 @pytest.mark.parametrize(
@@ -419,4 +421,4 @@ def test_a_page_is_laid_without_a_search_through_all_the_manuscript_for_each_wor
     """What a word may be is looked up, and each text is asked for in the lists that may hold it."""
     begun = time.process_time()
     assert len(told(rows, *lines, opens=range(1, len(rows) + 1))) == sum(len(row.split()) for row in rows)
-    assert time.process_time() - begun < SECONDS_MAX
+    assert time.process_time() - begun < cpu_budget(SECONDS_MAX)

@@ -10,7 +10,6 @@ is RealLuaLatex at the end.
 Run: uv run pytest -q src/limn/pins/location/tests/test_paragraph_ends.py
 """
 
-import functools
 import re
 import subprocess
 import tempfile
@@ -25,37 +24,9 @@ from hypothesis import example, given, settings, strategies as st
 from limn.pins.location import mapping, source
 
 from helpers import needs_tex
+from helpers_cpu import cpu_budget
 
 ENVS = ("figure", "table", "algorithm", "equation", "align", "itemize", "enumerate", "minipage")
-
-# CPU seconds reference_read took where the CPU budgets of the tests below were set (CPython 3.14): each budget is
-# counted in it (cpu_budget), so a slower machine or Python is given longer, and a regression these tests catch there
-# costs as many budgets anywhere.
-REFERENCE_READ = 0.008
-
-
-@functools.cache
-def reference_read() -> float:
-    """CPU seconds this interpreter takes to read 1,200,000 characters one at a time, the work the functions timed below
-    do: the least of three reads, so a busy moment counts less. It is read once a test process."""
-    text = "ab\\{[ " * 200_000
-    best = float("inf")
-    for _ in range(3):
-        start = time.process_time()
-        count = 0
-        for char in text:
-            if char == "\\":
-                count += 1
-        best = min(best, time.process_time() - start)
-    return best
-
-
-def cpu_budget(seconds: float) -> float:
-    """The CPU seconds a test may take here for one that took well under seconds where the budgets were set: seconds
-    times how many times longer reference_read takes here than REFERENCE_READ, and never less than seconds (a test of
-    3.10 on a CI runner read 5,000 runs of escaped brackets in 0.56 s against a fixed 0.5 s)."""
-    return seconds * max(1.0, reference_read() / REFERENCE_READ)
-
 
 # A proposal written one sentence per line, with the shapes the drags above went wrong on: a heading macro LaTeX's
 # \section rule does not know, a paragraph right before a list, a list, and a heading box right after a list.
@@ -2829,7 +2800,9 @@ class RealDisplays(unittest.TestCase):
 
     def build(self, text: str, engine: str = "pdflatex") -> None:
         """The PDF of a document (self.pdf) in a folder of the test, its source lines (self.lines) and fresh caches."""
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        made = tempfile.TemporaryDirectory()  # not enterContext: Python 3.10 has none
+        self.addCleanup(made.cleanup)
+        folder = Path(made.name)
         (folder / "d.tex").write_text(text, encoding="utf-8")
         for _ in range(2):  # the second run prints a reference's number
             subprocess.run(

@@ -13,6 +13,8 @@ import pytest
 
 from limn.platform.tex_conditions import test_end as end_of_test
 
+from helpers_cpu import cpu_budget
+
 
 def named(code: str) -> str:
     """The name of the condition that begins the code."""
@@ -78,4 +80,4 @@ def test_a_long_line_is_looked_at_once(code: str) -> None:
     name = named(code)
     begun = time.process_time()
     end_of_test(name, code, len(name) + 1)
-    assert time.process_time() - begun < 1.0
+    assert time.process_time() - begun < cpu_budget(0.6)

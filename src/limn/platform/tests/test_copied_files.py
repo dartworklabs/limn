@@ -11,8 +11,10 @@ from dataclasses import replace
 
 from hypothesis import given, strategies as st
 
-from limn.platform.copied_files import ReadWord, SourceLines, copied
+from limn.platform.copied_files import Line, ReadWord, SourceLines, copied
 from limn.platform.tex_reader import folded
+
+from helpers_cpu import cpu_budget
 
 MANUSCRIPT = [
     "\\documentclass{article}",
@@ -179,18 +181,20 @@ class Interrupted(list[str]):
 
 def test_a_second_request_is_told_all_lines_while_the_first_still_reads_them() -> None:
     """Two people pick on one page at once. What the second is answered with is what it would be alone, not what the first
-    had read by then."""
+    had read by then: it reads the lines itself, or waits for the first (cached_property has a lock before 3.12)."""
     lines = Interrupted(["heat wall", "cold wall", "warm wall"])
     source = SourceLines({1: lines})
+    answers: list[tuple[list[Line], list[Line]]] = []
     first = threading.Thread(target=lambda: source.holding("wall"))
+    second = threading.Thread(target=lambda: answers.append(([*source.holding("wall")], [*source.letters()])))
     first.start()
     assert lines.reached.wait(10)
-    try:
-        assert source.holding("wall") == [(1, 1), (1, 2), (1, 3)]
-        assert [*source.letters()] == [(1, 1), (1, 2), (1, 3)]
-    finally:
-        lines.goes_on.set()
-        first.join()
+    second.start()
+    second.join(0.5)  # as long as an answer without the first may take; one that waits for it comes after
+    lines.goes_on.set()
+    first.join()
+    second.join()
+    assert answers == [([(1, 1), (1, 2), (1, 3)],) * 2]
 
 
 def test_a_file_read_twice_is_looked_through_once() -> None:
@@ -207,4 +211,4 @@ def test_words_whose_lines_lie_far_apart_are_told_quickly() -> None:
     words += [ReadWord(4, "cold", 1, (50_000_000, 2)), ReadWord(5, "air", 1, (2,))]
     begun = time.process_time()
     assert [found[1] for found in told(words, manuscript)] == [[1]] * 4 + [[2]] * 2
-    assert time.process_time() - begun < 1.0
+    assert time.process_time() - begun < cpu_budget(0.6)
