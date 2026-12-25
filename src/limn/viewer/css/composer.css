@@ -135,7 +135,10 @@ body.lay-narrow #sel-pop{max-width:calc(100vw - 2 * var(--space-2));max-height:c
 body.lay-narrow #sel-pop textarea{font-size:var(--text-xl)}
 #sel-pop .sp-head{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-sm);line-height:16px}
 #sel-pop .sp-loc{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--primary)}
-#sel-pop .sp-src{font-family:var(--font-mono);color:var(--muted-foreground)}
+/* The reader's words stay whole and the file with its lines gives way: beside the three mode buttons on a phone the words just fit. Where not even
+   three letters of the file have room, it wraps out of the one line shown. */
+#sel-pop .sp-loc:has(.sp-src){display:flex;flex-wrap:wrap;align-items:baseline;column-gap:.3em;height:16px}
+#sel-pop .sp-src{flex:1 1 4ch;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--font-mono);color:var(--muted-foreground)}
 #sel-pop .sp-head>button{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);padding:0;color:var(--muted-foreground)}
 #sel-pop textarea{display:block;flex:none;width:100%;min-height:0;margin:var(--space-1) 0 var(--space-2);resize:none}
 /* One line each for the translation and note, with the location reachable by scrolling up. */
