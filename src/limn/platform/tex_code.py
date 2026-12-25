@@ -53,7 +53,7 @@ _ENDS_FILE = re.compile(r"\\endinput(?![A-Za-z@])")
 _ENVIRONMENT_EDGE = re.compile(r"\\\\|\\string\s*\\|\\(?:(begin)|end)\s*\{([^{}]*)\}")
 _FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
 _CONDITION = re.compile(r"\\(?:(if[A-Za-z@]*)|(fi|else))(?![A-Za-z@])")
-_NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
+NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +303,6 @@ def _without_false(code: str, depth: int) -> tuple[str, int]:
             return "".join(kept), depth
         at = step.end()
         if step[1]:
-            depth += step[1] not in _NOT_CONDITIONS
+            depth += step[1] not in NOT_CONDITIONS
         elif step[2] == "fi" or depth == 1:
             depth -= 1

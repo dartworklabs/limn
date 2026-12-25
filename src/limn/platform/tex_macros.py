@@ -2,10 +2,12 @@
 arguments it takes. The definitions are found in the code as it is written; TeX is not run."""
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TypeAlias
 
-from limn.platform.tex_code import Groups
+from limn.platform.tex_code import NOT_CONDITIONS, Groups
 
 NESTED_MAX = 8  # how many definitions deep one may stand in the texts of others and still be taken
 ARGUMENTS_MAX = 9  # TeX has no more
@@ -28,6 +30,14 @@ _OTHER = re.compile(r"\s*(?:=\s*)?\\([A-Za-z@]+)")
 _SPACE = re.compile(r"(?:\s|%)*")
 _PARAMETER = re.compile(r"[#\ue023]+(\d)")  # the other is the sign as tex_code masks it in a quotation
 _SPECIFIER = re.compile(r"[a-zA-Z]")
+# What opens or closes a group, an environment or a condition; the first of a control sequence's letters is enough to pass
+# over any other.
+_EDGE = re.compile(
+    r"[{}]|\\(?:(?P<edge>begin|end)\s*\{(?P<name>[^{}]*)\}"
+    r"|(?:(?P<new>newif\s*\\)[A-Za-z@]+|(?P<opens>begingroup|bgroup)|(?P<closes>endgroup|egroup|fi)"
+    r"|(?P<condition>if[A-Za-z@]*))(?![A-Za-z@])|.)",
+    re.DOTALL,
+)
 _COUNT = re.compile(r"\s*0*([1-9])\s*")
 _IN_TURN = tuple(range(1, ARGUMENTS_MAX + 1))  # each parameter is the argument of its number
 
@@ -46,12 +56,50 @@ class Definition:
 
 
 @dataclass(frozen=True, slots=True)
-class Definitions:
-    """All of them by name. `others`: the commands that \\let made the same as another, by name, and that one's name."""
+class SameAs:
+    """What \\let gives a name: what another command means where the \\let stands."""
 
-    commands: Mapping[str, Definition]
-    environments: Mapping[str, Definition]
-    others: Mapping[str, str]
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class NotTaken:
+    """A definition that is not looked into: what its command prints is not known."""
+
+
+Meaning: TypeAlias = Definition | SameAs | NotTaken
+
+
+@dataclass(frozen=True, slots=True)
+class Defined:
+    """One place of a file's code that gives a name a meaning: where in the code it stands, whether TeX may not come by
+    there, or what it defines may not hold behind it - it is in a group, an environment, a condition or the text of
+    another definition - and whether it gives way to a meaning that the name has."""
+
+    at: int
+    is_loose: bool
+    gives_way: bool
+    meaning: Meaning
+
+
+@dataclass(frozen=True, slots=True)
+class Definitions:
+    """What the code of one file defines, each by name in the order of the code. `outside`: the stretches of the code that
+    stand in no group, no environment and no condition, by where each begins and ends."""
+
+    commands: Mapping[str, Sequence[Defined]]
+    environments: Mapping[str, Sequence[Defined]]
+    outside: Sequence[tuple[int, int]]
+
+    def is_loose(self, at: int) -> bool:
+        """Whether something is open around the sign at `at` of the code."""
+        return _is_loose(self.outside, at)
+
+
+def _is_loose(outside: Sequence[tuple[int, int]], at: int) -> bool:
+    """Whether `at` is in none of the stretches outside, which stand in their order."""
+    before = bisect_right(outside, at, key=lambda stretch: stretch[0]) - 1
+    return before < 0 or at > outside[before][1]
 
 
 class _Text:
@@ -182,37 +230,65 @@ def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | 
     return None if not name or begins is None else (name, Definition(begins, ends or "", takes, defaults))
 
 
-def definitions(files: Iterable[str]) -> Definitions:
-    """What the code of a manuscript's files defines, in the order TeX opened them: of two definitions of one name the last,
-    but a \\providecommand only where there is none. One that stands deeper than NESTED_MAX in the texts of others is not
-    taken, which would copy its text once for each of them: what its command prints counts as not known."""
-    commands: dict[str, Definition] = {}
-    environments: dict[str, Definition] = {}
-    others: dict[str, str] = {}
-    for text in files:
-        groups = Groups(text)
-        within: list[int] = []  # where the definitions end that the place reached is in
-        for found in _DEFINER.finditer(text):
-            here = _Text(groups, found.end())
-            within = [end for end in within if end > found.start()]
-            if len(within) >= NESTED_MAX:
-                if (name := here.name(_NAME) or here.name(_NAME_IN_BRACES)) is not None:
-                    commands.pop(name, None)
-                    environments.pop(name, None)
-                continue
-            if found["let"]:
-                name, other = here.name(_NAME), here.name(_OTHER)
-                if name and other and name != other:
-                    others.setdefault(name, other)
-            elif found["environment"] or found["xenvironment"] or found["theorem"]:
-                environments.update(_as_pair(_environment(found, here)))
+def _outside(text: str) -> list[tuple[int, int]]:
+    """The stretches of text that stand in no group, no environment but the document and no condition (Definitions).
+    What a group in braces holds opens nothing beyond it. A sign that closes what is not open is passed over."""
+    out: list[tuple[int, int]] = []
+    braces = others = begins = 0
+    for found in _EDGE.finditer(text):
+        was_open = braces or others
+        if found[0] in "{}":
+            braces = max(0, braces + (1 if found[0] == "{" else -1))
+        elif braces or found["new"]:
+            continue
+        elif found["edge"] is not None:
+            if found["name"].strip() == "document":
+                others = 0
             else:
-                known = found["latex"] == "providecommand" or found["xparse"] and found["xparse"].startswith("Provide")
-                for name, definition in _as_pair(_command(found, here)):
-                    if not known or name not in commands:
-                        commands[name] = definition
-            within.append(here.at)
-    return Definitions(commands, environments, others)
+                others = max(0, others + (1 if found["edge"] == "begin" else -1))
+        elif found["opens"] or (found["condition"] and found["condition"] not in NOT_CONDITIONS):
+            others += 1
+        elif found["closes"]:
+            others = max(0, others - 1)
+        is_open = braces or others
+        if is_open and not was_open:
+            out.append((begins, found.start()))
+        elif was_open and not is_open:
+            begins = found.end()
+    if not (braces or others):
+        out.append((begins, len(text)))
+    return out
+
+
+def definitions(text: str) -> Definitions:
+    """What the code of a file defines. One that stands deeper than NESTED_MAX in the texts of others is not taken, which
+    would copy its text once for each of them."""
+    commands: dict[str, list[Defined]] = {}
+    environments: dict[str, list[Defined]] = {}
+    groups, outside = Groups(text), _outside(text)
+    within: list[int] = []  # where the definitions end that the place reached is in
+    for found in _DEFINER.finditer(text):
+        here, at = _Text(groups, found.end()), found.start()
+        within = [end for end in within if end > at]
+        is_loose = bool(within) or _is_loose(outside, at)
+        if len(within) >= NESTED_MAX:
+            if (name := here.name(_NAME) or here.name(_NAME_IN_BRACES)) is not None:
+                for names in (commands, environments):
+                    names.setdefault(name, []).append(Defined(at, True, False, NotTaken()))
+            continue
+        if found["let"]:
+            name, other = here.name(_NAME), here.name(_OTHER)
+            if name and other and name != other:
+                commands.setdefault(name, []).append(Defined(at, is_loose, False, SameAs(other)))
+        elif found["environment"] or found["xenvironment"] or found["theorem"]:
+            for name, definition in _as_pair(_environment(found, here)):
+                environments.setdefault(name, []).append(Defined(at, is_loose, False, definition))
+        else:
+            gives_way = found["latex"] == "providecommand" or (found["xparse"] or "").startswith("Provide")
+            for name, definition in _as_pair(_command(found, here)):
+                commands.setdefault(name, []).append(Defined(at, is_loose, gives_way, definition))
+        within.append(here.at)
+    return Definitions(commands, environments, outside)
 
 
 def _as_pair(found: tuple[str, Definition] | None) -> Iterator[tuple[str, Definition]]:

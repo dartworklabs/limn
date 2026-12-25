@@ -14,7 +14,7 @@ from itertools import accumulate
 from typing import Protocol
 
 from limn.platform.tex_code import OPTION, Groups
-from limn.platform.tex_macros import GIVEN
+from limn.platform.tex_macros import GIVEN, NotTaken
 from limn.platform.tex_words import (
     ACCENTS,
     DEFINES,
@@ -96,6 +96,8 @@ _FOR_TEX = {
 _FLOAT_PLACES = re.compile(r"\[[!htbpHTBcmsul]*\]")  # where a float may go, how a box stands on its line
 _OVERLAY = re.compile(r"<[\w,+.|: -]*>")  # the slides of a beamer frame an item or a text is on
 _OPTION_IN_MATH = frozenset({"sqrt", "\\", "xrightarrow", "xleftarrow", "begin"})
+
+_NO_ARGUMENTS: frozenset[int] = frozenset()
 
 
 def folded(text: str) -> str:
@@ -355,16 +357,13 @@ class Spent:
 class Templates(Protocol):
     """What the reader asks of the manuscript's definitions."""
 
-    def command(self, name: str) -> Template | None:
-        """What a call of \\name puts in, None for a command the manuscript does not define or whose text is not told."""
+    def command(self, name: str) -> tuple[str, Template | NotTaken | None]:
+        """The command that \\name is, itself or the one that \\let made it the same as, and what a call of it puts in at the
+        place that is read; None for one the manuscript does not define, NotTaken for one whose definition is not known."""
         ...
 
-    def environment(self, name: str) -> Template | None:
-        """The same of an environment."""
-        ...
-
-    def other(self, name: str) -> str | None:
-        """The command that \\let made \\name the same as, None when none did."""
+    def environment(self, name: str) -> Template | NotTaken | None:
+        """What an environment puts in there, as a command does."""
         ...
 
 
@@ -732,9 +731,11 @@ class Reader:
             return given.end()
         if name == "csname" and (named := _NAMED.match(code, end)) is not None:
             name, end = named[1], named.end()
-        other = None if name in KNOWN else self._templates.other(name)
-        name = name if other is None else other
-        own = None if other in KNOWN else self._templates.command(name)
+        called, own = self._templates.command(name)
+        if name in KNOWN and called != name:
+            own = None
+        else:
+            name = called
         if name in TEXT_LETTERS and not self._is_math():
             self._end_call()
             self._print(place, folded(LETTERS[name]), joined=True)
@@ -775,9 +776,16 @@ class Reader:
         begins = quotes.end()
         return (begins, code.index(quotes[1], begins)) if self._last[quotes[1]] >= begins else None
 
-    def _begin_call(self, name: str, place: int, own: Template | None) -> None:
+    def _begin_call(self, name: str, place: int, own: Template | NotTaken | None) -> None:
         """Begin the call of a command, by what the tables of tex_words or its own definition say that it prints."""
         call = _Call(place, name, KEYS.get(name, 0))
+        match own:
+            case NotTaken():
+                own = None
+                if name in KNOWN:
+                    self._print(place, "")  # a command of LaTeX's that the manuscript may have made anew
+            case Template() | None:
+                pass
         if name in PRINTS_LIST:
             self.lists.setdefault(PRINTS_LIST[name], []).append(place)
         if name in KNOWN and own is not None:
@@ -873,7 +881,7 @@ class Reader:
             self._put_in(own, part, place)
         own.done = len(parts)
 
-    def _put_in(self, own: _Expansion, part: Part, place: int, within: frozenset[int] = frozenset()) -> None:
+    def _put_in(self, own: _Expansion, part: Part, place: int, within: frozenset[int] = _NO_ARGUMENTS) -> None:
         """Put in at place a part of the text of own that its arguments do not hold: what the definition prints itself, by
         the call, on whose first line it is asked for, or what stands for an argument that was not given. within: the
         arguments for which such a text is being put in; one that stands for itself is left out."""
@@ -886,6 +894,8 @@ class Reader:
                 self._put_in_begin(name, place, is_told)
             case Ends(name):
                 self._end_told(name, place)
+            case Given(number) if number > len(own.template.takes):
+                self._print(place, "")  # an argument of the definition whose text this one stands in
             case Given(number):
                 known = number in own.given or number in within
                 for default in () if known else own.template.defaults.get(number, ()):
@@ -909,9 +919,14 @@ class Reader:
         self._begin(name, place, own, is_told=is_told)
         self._depth -= 1
 
-    def _begin(self, name: str, place: int, own: Template | None, *, is_told: bool = False) -> None:
+    def _begin(self, name: str, place: int, own: Template | NotTaken | None, *, is_told: bool = False) -> None:
         """Take the \\begin of an environment. own: what the manuscript's definition of it puts in. is_told: whether what it
         prints is told already."""
+        match own:
+            case NotTaken():
+                own = None  # and it prints something, as one that is not the manuscript's does
+            case Template() | None:
+                pass
         math = _MATH_ENVIRONMENT.fullmatch(name) is not None
         bare = name.rstrip("*")
         if name == "document" and not self._begun:
@@ -934,12 +949,17 @@ class Reader:
             self._stored = _Stored(place if self._stored is None else min(place, self._stored.place), lasts=True)
         self._call = call
 
-    def _end(self, name: str, place: int, own: Template | None) -> None:
+    def _end(self, name: str, place: int, own: Template | NotTaken | None) -> None:
         """Take the \\end of an environment. own: what the manuscript's definition of it puts in."""
-        if own is not None:
-            ended = _Expansion(own, place, len(self.printed.texts))
-            for part in own.ends:
-                self._put_in(ended, part, place)
+        match own:
+            case NotTaken():
+                self._print(place, "")
+            case Template(ends=ends):
+                ended = _Expansion(own, place, len(self.printed.texts))
+                for part in ends:
+                    self._put_in(ended, part, place)
+            case None:
+                pass
         if _MATH_ENVIRONMENT.fullmatch(name) and name.rstrip("*") not in SILENT_ENVIRONMENTS:
             self._print(place, "")  # an equation's number
         self._end_told(name, place)
@@ -1000,7 +1020,7 @@ class Reader:
             self._part()
             return
         self._part()
-        if mark == "[" and call is not None and self._is_option(call, code, at, below):
+        if mark == "[" and call is not None and self._is_option(call, at, below):
             self._begin_option(call, _is_silent_option(call.name, code, at))
         elif mark == "]" and (option := self._close("]", place, ("}", "e:"))) is not None:
             if option.call is not None:
@@ -1092,8 +1112,8 @@ class Reader:
                 self._over()
         self._store(call)
 
-    def _is_option(self, call: _Call, code: str, at: int, below: Sequence[str]) -> bool:
-        """Whether the bracket at `at` in code opens an option of call: one that closes before a blank line and within
+    def _is_option(self, call: _Call, at: int, below: Sequence[str]) -> bool:
+        """Whether the bracket at `at` in the code that is read opens an option of call: one that closes before a blank line and within
         the lines below, in a formula only after a command that takes one, and after one of the manuscript's own only
         where its definition has one."""
         if call.own is not None:

@@ -570,3 +570,97 @@ def test_the_code_of_a_sageblock_is_printed():
     """It is set as it is written, and run too; a sagesilent is only run."""
     code = "\\begin{sageblock}\nheat = 1\n\\end{sageblock}\n\\begin{sagesilent}\nloss = 2\n\\end{sagesilent}"
     assert "heat" in printed(code) and "loss" not in printed(code)
+
+
+@pytest.mark.parametrize(
+    ("preamble", "code", "words"),
+    [
+        ("\\newcommand{\\x}{heat}", "\\x\n\\renewcommand{\\x}{loss}\n\\x", "heat loss"),
+        ("\\newcommand{\\x}{heat}\n\\renewcommand{\\x}{loss}", "\\x", "loss"),
+        ("\\newcommand{\\x}{heat}", "\\x\n\\renewcommand{\\x}{loss}\\x\n\\x", "heat ? loss"),
+        ("\\newcommand{\\x}{heat}", "\\x\n{\\renewcommand{\\x}{loss}\n\\x}\n\\x", "heat ? ?"),
+        (
+            "\\newcommand{\\x}{heat}",
+            "\\x\n\\begin{center}\n\\renewcommand{\\x}{loss}\n\\x\n\\end{center}\n\\x",
+            "heat ? ?",
+        ),
+        ("\\ifpdf\n\\newcommand{\\x}{heat}\n\\else\n\\newcommand{\\x}{loss}\n\\fi", "\\x wall", "? wall"),
+        ("\\newcommand{\\x}{heat}\\newcommand{\\be}{\\renewcommand{\\x}{loss}}", "\\x\n\\be\n\\x", "? ? ?"),
+        ("\\newcommand{\\x}{heat}\n\\newcommand{\\x}{heat}", "{\\x} \\x", "heat heat"),
+        ("\\newcommand{\\x}{heat}\n\\providecommand{\\x}{loss}", "\\x", "heat"),
+        ("\\let\\x\\relax\n\\newcommand{\\x}{heat}", "\\x", "heat"),
+        ("\\newcommand{\\x}{heat}\n\\let\\old\\x\n\\renewcommand{\\x}{\\old{} loss}", "\\x", "heat loss"),
+        (
+            "\\newcommand{\\x}{heat}\n\\newcommand{\\y}{\\x{} loss}",
+            "\\y\n\\renewcommand{\\x}{wall}\n\\y",
+            "heat loss wall loss",
+        ),
+        ("\\newcommand{\\name}[1]{\\def\\x{of #1}}", "\\name{heat}\n\\x wall", "of ? wall"),
+        ("\\newif\\ifwarm\n\\newcommand{\\x}{heat}", "\\x\n\\renewcommand{\\x}{loss}\n\\x", "heat loss"),
+        (
+            "\\newenvironment{e}{Heat}{air}",
+            "\\begin{e}\n\\end{e}\n\\renewenvironment{e}{Loss}{wall}\n\\begin{e}\n\\end{e}",
+            "heat air loss wall",
+        ),
+        (
+            "\\newenvironment{e}{Heat}{air}",
+            "{\\renewenvironment{e}{Loss}{wall}}\n\\begin{e}\n cold\n\\end{e}",
+            "? cold ?",
+        ),
+    ],
+    ids=[
+        "made anew in the text",
+        "made anew above it",
+        "on the line of the second",
+        "in a group",
+        "in an environment",
+        "in a condition",
+        "in the text of another",
+        "the same twice",
+        "provided too late",
+        "let be nothing first",
+        "kept under another name",
+        "within the text of another",
+        "of what another was given",
+        "behind a new condition",
+        "an environment",
+        "an environment in a group",
+    ],
+)
+def test_a_call_prints_the_definition_that_stands_before_it(preamble, code, words):
+    """TeX takes the one it read last. Where that cannot be told from the code, the call prints something unknown on its
+    line, never the text of a definition that does not hold there."""
+    assert printed(code, preamble) == words
+
+
+def test_the_definitions_of_other_files_stand_where_those_are_read():
+    """A package is read where it is asked for, and a file at its \\input; one that nothing names may be read anywhere."""
+    names = {1: "/copy/main.tex", 2: "/copy/own.sty", 3: "/copy/a.tex", 4: "/copy/b.tex"}
+    main = [
+        "\\usepackage{own}",
+        "\\newcommand{\\y}{warm}",
+        "\\begin{document}",
+        "\\x \\y \\z",
+        "\\input{a}",
+        "\\x \\y \\z",
+    ]
+    texts = {
+        "/copy/main.tex": [*main, "\\end{document}"],
+        "/copy/own.sty": ["\\newcommand{\\x}{heat}", "\\newcommand{\\y}{cold}", "\\newcommand{\\z}{wall}"],
+        "/copy/a.tex": ["\\renewcommand{\\x}{loss}"],
+        "/copy/b.tex": ["\\renewcommand{\\z}{roof}"],
+    }
+    atoms = reading_order(names, texts.get).atoms
+    assert [atoms.texts[at] for at, place in enumerate(atoms.places) if place in (3, 7)] == [
+        *("heat", "warm", ""),
+        *("loss", "warm", ""),
+    ]
+
+
+def test_a_command_that_is_made_anew_again_and_again_is_looked_up_quickly():
+    """The one before the call is found without going through the others."""
+    lines = "\\renewcommand{\\x}{heat %d}\n\\y\n"
+    begun = time.process_time()
+    order = order_of_body("".join(lines % at for at in range(4_000)), "\\newcommand{\\x}{}\\newcommand{\\y}{\\x wall}")
+    assert time.process_time() - begun < SECONDS_MAX
+    assert order.atoms.texts[-3:] == ("heat", "3999", "wall")
