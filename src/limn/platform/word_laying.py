@@ -150,6 +150,7 @@ class Laying:
         self._laid: list[list[list[int]]] = [
             [run if any(self._holds(at) for at in run) else [] for run in runs] for runs in laid
         ]
+        self._unsure: set[int] = set()  # the words of a text that stands elsewhere in more places than one
         self._unwritten: list[list[int]] = [
             [] if any(kept) else [at for run in runs for at in run] for runs, kept in zip(laid, self._laid, strict=True)
         ]
@@ -293,13 +294,21 @@ class Laying:
         atoms = self._order.atoms
         for number, runs in enumerate(laid):
             held = [atom for run in runs for atom in run]
-            if held:
+            if number in self._unsure:
+                at = {self._order.atoms.written[atom] for atom in held}.union(
+                    self._inside(self._words[number], None, None)
+                )
+                yield WordLines(self._order.named(sorted(at)), "between")
+            elif held:
                 at = self._named(held)
                 lent = all(atoms.lent[atom] for atom in held)
                 unsure = len(at) > 1 and not all(map(self._holds, held))  # as likely a command's as a text's
                 yield WordLines(at, "between" if unsure else "called" if lent else "written")
             elif self._unwritten[number]:
-                yield WordLines(self._named(self._unwritten[number]), "between")
+                # by the command that may print it, or where the source holds it out of its turn
+                written = self._order.atoms.written
+                at = {written[atom] for atom in self._unwritten[number]}.union(self._out_of_turn(self._words[number]))
+                yield WordLines(self._order.named(sorted(at)), "between")
             else:
                 yield WordLines(self._order.named(self._open(number, laid, apart)), "between")
 
@@ -378,17 +387,25 @@ class Laying:
         return [[next(each) or [] for _ in word] for word in words]
 
     def _lay_apart(
-        self, start: int, texts: Sequence[Sequence[Sequence[Pair]]], laid: list[list[list[int]]], apart: list[int], *, once: bool
+        self,
+        start: int,
+        texts: Sequence[Sequence[Sequence[Pair]]],
+        laid: list[list[list[int]]],
+        apart: list[int],
+        *,
+        once: bool,
     ) -> None:
         """Lay words, from the number start on, on their own, those of them that stand word for word in the source and weigh
         more there than where they are laid: a text TeX printed out of its turn, such as one of the notes under a title or
         the second of its authors, or one it kept, such as the title itself. texts: by word and run what each may be;
-        once: only where they stand so in one place."""
+        once: only where they stand so in one place, or
+        in several when they are laid nowhere."""
         runs = [(number, at) for number, word in enumerate(texts, start) for at in range(len(word))]
         for match in word_for_word([run for word in texts for run in word], self._order.atoms):
             here = runs[match.start : match.start + match.size]
             first, last = here[0][0], here[-1][0] + 1
-            if once and len(self._lines(match)) > 1:
+            many = once and len(self._lines(match)) > 1
+            if many and (any(map(any, laid[first:last])) or match.weight - NEXT_BONUS * match.size < APART_WEIGHT_MIN):
                 continue
             gain = APART_GAIN_MIN if any(map(any, laid[first:last])) else 0.0
             if match.weight < self._value(laid[first:last]) + gain or self._is_known(first, last, laid, apart):
@@ -397,6 +414,8 @@ class Laying:
             for number in range(first, last):
                 laid[number] = [[] for _ in texts[number - start]]
                 apart[number] = name
+                if many:
+                    self._unsure.add(number)
             for (number, at), chosen in zip(here, zip(*match.places, strict=True), strict=True):
                 laid[number][at] = sorted(set(chosen))
 
