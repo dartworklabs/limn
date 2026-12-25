@@ -20,7 +20,17 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, NamedTuple, TypeAlias, final
 
-from limn.builds import artifacts as build, built_source, holds, png, source_parse, typst_parse, warm
+from limn.builds import (
+    artifacts as build,
+    built_source,
+    holds,
+    mistake_parse,
+    png,
+    source_parse,
+    tex_log_parse,
+    typst_parse,
+    warm,
+)
 from limn.builds.artifacts import (
     BUILD_EXCLUDE_DIRS,
     PAGES_DIR_RE,
@@ -68,58 +78,71 @@ from limn.runtime.documents import Doc as Manuscript
 Checkout: TypeAlias = Callable[[], AbstractContextManager[Json]]
 
 
-ERROR_LINE_WITHIN = 39  # lines after an error in which TeX's "l.<n>", the source line it stopped at, is looked for
-
-
-def latex_errors(lines: Iterable[str]) -> list[LatexError]:
-    """The first 5 '! ' lines of a TeX log's lines, each with the number of the first 'l.<n>' line that follows it before
-    the next error (no file guessing). Takes no more of lines than that needs."""
-    out: list[LatexError] = []
-    until = -1  # the last line in which the last error's number may still come
-    for n, line in enumerate(lines):
-        error = line.startswith("! ")
-        if len(out) == 5 and (error or n > until):
-            break
-        if error:
-            out.append({"line": None, "msg": line[2:].strip()[:200]})
-            until = n + ERROR_LINE_WITHIN
-        elif n <= until and (m := re.match(r"l\.(\d+)", line)):
-            out[-1]["line"] = int(m.group(1))
-            until = n
-    return out
-
-
-LOG_LINE = 1024  # bytes read of one line of TeX's log: TeX wraps at 79, and an error keeps 200 characters
-LOG_BLOCK = 1 << 20  # bytes of TeX's log searched for the next error at a time
-
-
-def _to_next_error(log: BinaryIO) -> bool:
-    """Move log from the start of a line to the start of the next line that begins with '! ', that one included. Whether
-    there is one."""
-    at = log.tell()
-    before = b"\n"  # what stands in front of the block, enough of it for a match across the two
-    while block := log.read(LOG_BLOCK):
-        found = (before + block).find(b"\n! ")
-        if found >= 0:
-            log.seek(at - len(before) + found + 1)
-            return True
-        at += len(block)
-        before = (before + block)[-2:]
+def _reads_none(_name: str) -> bool:
+    """IsRead of a log whose TeX is not known to have read any file."""
     return False
 
 
-def error_lines(log: Path) -> Iterator[str]:
-    """The lines of TeX's log that latex_errors has a use for, the first LOG_LINE bytes of each: every '! ' line and the
-    lines after it up to the first that its number cannot be in. Read as they are asked for: the log of a manuscript stuck
-    in a printing loop is many GB long, and may be one line. Raises OSError."""
+def latex_errors(
+    lines: Iterable[str],
+    is_read: tex_log_parse.IsRead = _reads_none,
+    manuscript: mistake_parse.Manuscript | None = None,
+) -> list[LatexError]:
+    """The first 5 errors of a TeX log's lines, each at the place in the manuscript it comes from (limn.builds.mistake_parse).
+    Takes no more of lines than that needs."""
+    errors = tex_log_parse.tex_errors(lines, is_read)
+    return mistake_parse.mistakes(errors, manuscript or mistake_parse.Manuscript({}))
+
+
+LOG_LINE = 1024  # bytes read of one line of TeX's log: an error keeps 200 characters
+LOG_BLOCK = 1 << 20  # bytes of TeX's log searched for the next error at a time
+_NUMBERED = re.compile(rb":\d+: ")
+_RUNAWAY = "Runaway "  # begins the lines before an error in which TeX shows an argument it read on and on
+
+
+def _first_error_in(text: bytes, is_read: tex_log_parse.IsRead) -> int | None:
+    """Where the first line of text that begins an error, or what TeX shows before one, begins. Such a line stands behind a
+    line end within text."""
+    found = [at for sign in (b"\n! ", b"\n" + _RUNAWAY.encode()) if (at := text.find(sign)) >= 0]
+    first = min(found, default=len(text))
+    for number in _NUMBERED.finditer(text, 0, first):
+        begins = text.rfind(b"\n", max(0, number.start() - LOG_LINE), number.start())
+        if begins >= 0 and is_read(text[begins + 1 : number.start()].decode("utf-8", "replace")):
+            return begins + 1
+    return first + 1 if found else None
+
+
+def _to_next_error(log: BinaryIO, is_read: tex_log_parse.IsRead) -> bool:
+    """Move log from the start of a line to the start of the next line that begins an error, that one included. Whether
+    there is one."""
+    kept = b"\n"  # the unfinished line in front of the block, with the line end before it; b"" when it is too long to
+    at = log.tell() - 1  # begin an error. at: where kept and the block begin in the log
+    while block := log.read(LOG_BLOCK):
+        text = kept + block
+        found = _first_error_in(text, is_read)
+        if found is not None:
+            log.seek(at + found)
+            return True
+        last = text.rfind(b"\n")
+        kept = text[last:] if last >= 0 and len(text) - last <= LOG_LINE else b""
+        at += len(text) - len(kept)
+    return False
+
+
+def error_lines(log: Path, is_read: tex_log_parse.IsRead = _reads_none) -> Iterator[str]:
+    """The lines of TeX's log that tex_errors has a use for, the first LOG_LINE bytes of each: every line that begins an
+    error or shows a runaway argument, and the lines after it up to the first that its number cannot be in. Read as they
+    are asked for: the log of a manuscript stuck in a printing loop is many GB long, and may be one line. Raises OSError."""
     with open(log, "rb") as f:
         left = 0
-        while left or _to_next_error(f):
+        while left or _to_next_error(f, is_read):
             piece = f.readline(LOG_LINE)
             if not piece:
                 return
-            left = ERROR_LINE_WITHIN + 1 if piece.startswith(b"! ") else left - 1
-            yield piece.decode("utf-8", "replace")
+            text = piece.decode("utf-8", "replace")
+            begins = text.startswith(_RUNAWAY) or tex_log_parse.error_at(text, is_read) is not None
+            left = tex_log_parse.ERROR_LINE_WITHIN + 1 if begins else left - 1
+            yield text
             while piece and not piece.endswith(b"\n"):
                 piece = f.readline(LOG_LINE)
 
@@ -221,7 +244,7 @@ def _copy_ignore(src: Path, state: Path, keep: frozenset[str]) -> Callable[[str,
 
 
 # latexmk's switches after the ones that choose how a PDF is made (latexmk_args); with them, part of every build's recipe
-LATEXMK_SWITCHES = ("-synctex=1", "-interaction=nonstopmode")
+LATEXMK_SWITCHES = ("-synctex=1", "-interaction=nonstopmode", "-file-line-error")
 # The switches every build ran with before the cold digest named them (_cold_digest): a build with exactly these keeps
 # the digest it had. Any other - another engine, a project rc's -e code, a changed LATEXMK_SWITCHES - is in the digest.
 PLAIN_SWITCHES = ("-pdf", "-synctex=1", "-interaction=nonstopmode")
@@ -247,6 +270,10 @@ MODE_SWITCHES = {1: ("-pdf",), 4: ("-pdflua",), 5: ("-pdfxe", "-xdv-")}
 ENGINE_RC_FILE = Path(__file__).with_name("limn_latexmkrc.pl")
 # Where ENGINE_RC_FILE finds the server's own LATEXMKRCSYS, which it reads in that variable's place.
 MACHINE_RCSYS = "LIMN_LATEXMKRCSYS"
+# How wide TeX makes a line of its log and of what it prints. It breaks a longer one anywhere, 79 letters by default: a
+# file's name, a line number or a message then goes on in the next line, and nothing says that it does.
+LOG_WIDTH = "max_print_line"
+LOG_WIDTH_WHOLE = "10000"
 
 
 def _is_file_in(folder: Path) -> Callable[[str], bool]:
@@ -325,12 +352,12 @@ def latexmk_args(D: BuildDoc, magic: int | None) -> tuple[str, ...]:
     return ("-e", after_rc(mode), *LATEXMK_SWITCHES)
 
 
-def latexmk_env(D: BuildDoc) -> dict[str, str] | None:
-    """The environment latexmk runs D's build in: the server's own (None) without a project rc; with one, the server's
-    with LATEXMKRCSYS naming ENGINE_RC_FILE and the server's LATEXMKRCSYS, if it has one, moved to MACHINE_RCSYS."""
+def latexmk_env(D: BuildDoc) -> dict[str, str]:
+    """The environment latexmk runs D's build in: the server's own, with the lines of TeX's log left whole. With a project
+    rc also LATEXMKRCSYS naming ENGINE_RC_FILE, and the server's LATEXMKRCSYS, if it has one, moved to MACHINE_RCSYS."""
+    env = {**os.environ, LOG_WIDTH: LOG_WIDTH_WHOLE}
     if _project_rc(D) is None:
-        return None
-    env = dict(os.environ)
+        return env
     env.pop(MACHINE_RCSYS, None)
     if "LATEXMKRCSYS" in env:
         env[MACHINE_RCSYS] = env["LATEXMKRCSYS"]
@@ -831,6 +858,63 @@ def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: wa
     return [rel for rel in scan if rel in read]
 
 
+class _RunSaid(NamedTuple):
+    """What a latexmk run says of itself: what it printed, TeX's log and recorder file, the report of BibTeX or biber
+    and the .bbl made by them; None for what this run did not write, or the copy does not hold."""
+
+    printed: str
+    log: Path | None
+    recorder: str | None
+    bibliography: str | None
+    entries: str | None
+
+
+def _below(D: BuildDoc, name: str) -> str:
+    """The path below the build copy of a file that TeX names so, '../…' for one outside it."""
+    return os.path.relpath(os.path.normpath(D.out / name), D.build)
+
+
+def _errors_of_run(D: BuildDoc, scan: Mapping[str, build.ScannedSource], said: _RunSaid) -> list[LatexError]:
+    """The errors of TeX and of the bibliography's tool in a latexmk run, each at its place in the manuscript.
+
+    A bibliography that failed leaves a PDF whose citations are question marks, and latexmk stops at it, so it is an
+    error of the build as TeX's own are. scan: the manuscript's files as the run found them."""
+    read = {
+        os.path.normpath(D.out / name)
+        for line in (said.recorder or "").splitlines()
+        for kind, _, name in [line.partition(" ")]
+        if kind in ("INPUT", "OUTPUT")
+    }
+
+    def is_read(name: str) -> bool:
+        path = os.path.normpath(D.out / name)
+        return path in read or os.path.isfile(path)
+
+    try:
+        tex = tex_log_parse.tex_errors(
+            said.printed.splitlines() if said.log is None else error_lines(said.log, is_read), is_read
+        )
+    except OSError:
+        tex = tex_log_parse.tex_errors(said.printed.splitlines(), is_read)
+    bibliography = tex_log_parse.bibliography_errors(said.bibliography or "")
+    if said.entries is None:
+        bibliography += tex_log_parse.missing_databases(said.printed)
+    if not tex and not bibliography:
+        return []
+    made = _build_reads(D, said.recorder) if said.recorder is not None else None
+    named = {rel for error in tex if error.file is not None for rel in [_below(D, error.file)] if rel in scan}
+    named |= {rel for rel in scan if rel.lower().endswith(".bib")} | {D.main_rel.as_posix()}
+    sources = {*_sources_read(D, scan, made), *named}
+    manuscript = mistake_parse.Manuscript(
+        built_source.lines_of(D.build, sorted(sources)),
+        main=D.main_rel.as_posix(),
+        roots=(str(D.build), str(D.build.resolve())),
+        folder=str(D.out),
+        made={} if said.entries is None else {D.main.stem + ".bbl": split_lines(said.entries)},
+    )
+    return mistake_parse.mistakes(mistake_parse.bibliography_first(tex, bibliography), manuscript)
+
+
 def _synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[str, source_parse.InputNames]:
     """The manuscript files this build's SyncTeX file syn names as its inputs (synctex.synctex_inputs), as
     'a/b.tikz' below the build copy: every file a SyncTeX answer of this build can point at, whatever its suffix - a
@@ -1220,17 +1304,24 @@ def _compile(
         tail = "%s\n%s" % (tail, advice)
     # From here on every output is read where the manuscript's code cannot put a link in its place.
     outputs = _take_outputs(D, names)
-    pdf, syn, texlog, aux, fls, bbl, *side_logs = (outputs.folder / name for name in names)
+    pdf, syn, texlog, aux, fls, bbl, ilg, blg = (outputs.folder / name for name in names)
 
     def written(f: Path) -> bool:
         """f is a plain file this latexmk run wrote (it is new or changed since before the run)."""
         now = outputs.signatures.get(f.name)
         return now is not None and now != before[f.name]
 
-    try:
-        errors = latex_errors(error_lines(texlog) if written(texlog) else out.splitlines())
-    except OSError:
-        errors = latex_errors(out.splitlines())
+    errors = _errors_of_run(
+        D,
+        scan or {},
+        _RunSaid(
+            printed=out,
+            log=texlog if written(texlog) else None,
+            recorder=build.read_recorder(fls) if written(fls) else None,
+            bibliography=_read_text(blg) if written(blg) else None,
+            entries=_read_text(bbl) if bbl.name in outputs.signatures else None,
+        ),
+    )
 
     # A warm copy where latexmk compiled nothing: the PDF, SyncTeX and .aux it left are the last run's, which matched the
     # manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone
@@ -1318,7 +1409,7 @@ def _compile(
             extra.append(bbl)
     # How this build made its pages, for the next build: its cold digest always (a document with the recorder off stays
     # warm on .tex edits), and what it read only with its .fls (no skip without one).
-    logs = [_read_text(log) for log in side_logs]
+    logs = [_read_text(log) for log in (ilg, blg)]
     styles = _resolve_styles(D, warm.log_styles(*logs), made.inside if made is not None else frozenset())
     recipe = warm.recipe(
         cfg.dpi,
@@ -1818,7 +1909,10 @@ def compile_typst(
             if timed_out:
                 return CompilerRun(tail, CompilerLate())
             if rc != 0:
-                raise ValueError(INSTALL if rc is None or "usage: limn-typst" in log else f"exit {rc}")
+                if rc is None or "usage: limn-typst" in log:
+                    raise ValueError(INSTALL)
+                named = built_source.lines_of(root, sorted(scan.keys() & typst_parse.error_files(log)))
+                return CompilerRun(tail, CompilerFailed(f"exit {rc}", typst_parse.errors(log, named, main)))
             return CompilerRun(tail, _typst_companions(out, root, scan, main))
         except (OSError, ValueError, OverflowError, RecursionError) as exc:
             return CompilerRun(tail, CompilerFailed(str(exc)))
@@ -1872,8 +1966,10 @@ def compile_mapped(
                 }
             case CompilerLate():
                 return BuildFailed("timeout", "", tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
-            case CompilerFailed(why=why):
-                return BuildFailed(phase, why, tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
+            case CompilerFailed(why=why, errors=errors):
+                return BuildFailed(
+                    phase, why, tail, [*errors], round(time.monotonic() - start, 1), pulled, when, src_hash
+                )
         if len(notes[built_source.SOURCE_NAME].encode()) > built_source.RECORD_MAX_BYTES:
             late = round(time.monotonic() - start, 1)
             return BuildFailed(phase, "Oversized source record", tail, [], late, pulled, when, src_hash)

@@ -1,8 +1,10 @@
 """What a compiler that writes a line map left (limn.builds.engine.compile_mapped)."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeAlias
+
+from limn.builds.values import LatexError
 
 
 @dataclass(frozen=True)
@@ -23,9 +25,10 @@ class CompilerLate:
 
 @dataclass(frozen=True)
 class CompilerFailed:
-    """The run gave nothing to publish, and why, for a person."""
+    """The run gave nothing to publish, and why, for a person. errors: what the compiler says is wrong in the manuscript."""
 
     why: str
+    errors: Sequence[LatexError] = ()
 
 
 Made: TypeAlias = Produced | CompilerLate | CompilerFailed

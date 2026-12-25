@@ -84,9 +84,15 @@ def collect(root: Path, sources: Iterable[str], named: Iterable[str] = ()) -> di
     that does not qualify is left out; a pick on it then uses the build's numbers as they are."""
     first = sorted({rel for rel in sources if _suffix(rel) in LINE_SUFFIXES and is_utf8(rel)})
     then = sorted({rel for rel in named if _suffix(rel) not in REFUSED_SUFFIXES and is_utf8(rel)} - set(first))
+    return lines_of(root, (*first, *then))
+
+
+def lines_of(root: Path, rels: Iterable[str]) -> dict[str, list[str]]:
+    """The lines of the text files at rels ('a/b.tex') below root, in their order: of those read_below reads within
+    FILE_MAX_BYTES, while the bytes read stay within TOTAL_MAX_BYTES. A file that does not qualify is left out."""
     kept: dict[str, list[str]] = {}
     total = 0
-    for rel in (*first, *then):
+    for rel in rels:
         raw = read_below(root, rel, min(FILE_MAX_BYTES, TOTAL_MAX_BYTES - total))
         lines = None if raw is None else text_lines(raw)
         if raw is None or lines is None:

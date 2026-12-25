@@ -7,10 +7,13 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
+from posixpath import basename
 from typing import NamedTuple, TypeGuard
 
 from limn.builds.line_map_rules import How
 from limn.builds.source_parse import is_object
+from limn.builds.tex_log_parse import ERRORS_MAX, MESSAGE_MAX
+from limn.builds.values import LatexError
 from limn.platform.values import is_finite_num, is_int
 
 MAPPED_SUFFIXES = (".typ", ".hwp", ".hwpx", ".docx")
@@ -92,13 +95,9 @@ def in_source_lines(data: dict[str, object], files: Mapping[str, Sequence[str]])
     of files (the sources' lines, limn.platform.text.split_lines), so its numbers run ahead past one. A row this cannot
     read is left as it is for parse to refuse, and so is a line past the file's last."""
     marks = data.get("marks")
-    odd = {name: lines for name, lines in files.items() if any(map(_TYPST_ONLY_ENDS.search, lines))}
-    if not odd or not _array(marks):
+    to_ours = _numbers(files)
+    if not to_ours or not _array(marks):
         return data
-    to_ours = {
-        name: [n for n, line in enumerate(lines, 1) for _ in range(1 + len(_TYPST_ONLY_ENDS.findall(line)))]
-        for name, lines in odd.items()
-    }
     ours = {**data, "marks": [_renumbered(row, to_ours, 7) for row in marks]}
     origins = data.get("origins")
     if _array(origins):
@@ -106,6 +105,44 @@ def in_source_lines(data: dict[str, object], files: Mapping[str, Sequence[str]])
             [*row[:2], _renumbered(row[2], to_ours, 2)] if _array(row) and len(row) == 3 else row for row in origins
         ]
     return ours
+
+
+def _numbers(files: Mapping[str, Sequence[str]]) -> dict[str, list[int]]:
+    """The line of ours that each line of Typst's is part of, for the files in which the two differ."""
+    return {
+        name: [n for n, line in enumerate(lines, 1) for _ in range(1 + len(_TYPST_ONLY_ENDS.findall(line)))]
+        for name, lines in files.items()
+        if any(map(_TYPST_ONLY_ENDS.search, lines))
+    }
+
+
+# How the helper prints an error: "<file>:<line>: <words>", or "error: <words>" when Typst gives it no place.
+_ERROR = re.compile(r"(?:error|(?P<file>.+?):(?P<line>\d+)): (?P<says>.*)")
+
+
+def error_files(printed: str) -> set[str]:
+    """The files that the lines of what the helper printed name as the place of an error or a warning."""
+    return {
+        told["file"] for line in printed.splitlines() if (told := _ERROR.fullmatch(line)) is not None and told["file"]
+    }
+
+
+def errors(printed: str, files: Mapping[str, Sequence[str]], main: str) -> list[LatexError]:
+    """The first ERRORS_MAX errors the helper printed; its warnings are none. files: the lines of the manuscript's files
+    by name. The words begin with the file and ": " when that is not main; an error outside the files has no line."""
+    to_ours = _numbers(files)
+    out: list[LatexError] = []
+    for told in filter(None, map(_ERROR.fullmatch, printed.splitlines())):
+        file, says = told["file"], told["says"]
+        if says.startswith("warning: ") or len(out) == ERRORS_MAX:
+            continue
+        line = int(told["line"]) if file in files else None
+        if line is not None and file in to_ours and line <= len(to_ours[file]):
+            line = to_ours[file][line - 1]
+        if file is not None and file != main:
+            says = f"{file if file in files else basename(file)}: {says}"
+        out.append({"line": line, "msg": says[:MESSAGE_MAX]})
+    return out
 
 
 def _renumbered(row: object, to_ours: Mapping[str, Sequence[int]], length: int) -> object:

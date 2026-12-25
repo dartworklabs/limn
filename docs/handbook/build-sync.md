@@ -113,7 +113,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 ## 신뢰 가정 — 원고 저장소는 믿는 코드다
 
-본 빌드는 원고를 믿는 코드로 다룬다. 서버는 원고 사본에서 `latexmk -pdf -synctex=1 -interaction=nonstopmode <main>` 을 서버 계정의 권한으로 돌린다. 엔진은 원고의 latexmkrc 가 고를 수 있다. latexmk 가 도는 폴더의 `.latexmkrc`·`latexmkrc` 가 `$pdf_mode` 를 정하면 그 길로 PDF를 만든다. 5면 XeLaTeX, 4면 LuaLaTeX, 2·3이면 DVI를 거친다. main 파일 첫 20줄 안의 편집기 엔진 줄(`% !TEX program = xelatex`, TeXShop 의 `TS-program` 도, `engine.magic_pdf_mode`)도 엔진을 고른다. 이름은 `pdflatex`·`xelatex`·`lualatex` 만 알아듣고, 값 전체(뒤에 붙은 `%` 주석 앞까지)를 이름으로 읽으며(`xelatex-dev` 는 `xelatex` 가 아니다), 첫 줄 하나만 본다. 파일 크기와 관계없이 앞 64 KiB 안의 온전한 줄만 읽고(그 끝에서 잘린 줄은 버린다), latexmk 를 돌리기 전에 사본에서 한 번 읽는다. rc 가 빌드 중에 사본의 main 파일을 고쳐도 스위치와 다이제스트는 같은 엔진을 적는다. rc 가 모드를 정하면 rc 가 이긴다. latexmk는 rc 파일을 명령줄 스위치보다 먼저 읽으므로 `-pdf` 를 그냥 주면 rc가 고른 엔진을 pdfLaTeX로 덮는다. 그래서 원고에 rc 가 있으면 `-pdf` 대신 `-e '<PDF 모드 채우기·출력 위치 되돌리기>'`(`engine.after_rc`)를 주고, 시스템 rc 자리(`LATEXMKRCSYS`)에 Limn의 rc(`builds/limn_latexmkrc.pl`, `engine.latexmk_env`)를 둔다. latexmk 는 이 파일을 다른 rc 와 명령줄보다 먼저 읽는다. 이 파일은 먼저 서버가 latexmk 에 준 `LATEXMKRCSYS`(없었으면 없음)와 시스템 rc 목록을 되돌려 놓아, 기계의 rc 와 그것이 띄우는 도구가 Limn 없이 돌 때와 같은 환경을 보게 한다. 그다음 latexmk 자신의 읽기 루틴으로 기계의 시스템 rc, 사용자 rc, 원고 rc 를 latexmk 와 같은 순서·같은 조건(`$auto_rc_use`)·같은 경고로 읽고, 원고 rc 가 실행되기 바로 앞에서 출력 모드를 latexmk 의 미설정 값 0으로 되돌린다. 원고 rc 가 시스템 rc 나 사용자 rc 자리에서 먼저 읽히면 그 앞에서 되돌리고, 그 뒤에 읽히는 기계의 rc 가 출력 모드를 바꿔도 원고 rc 가 남긴 값으로 되돌린다. 같은 파일을 두 번 읽지 않는다. 이 루틴이 없는 latexmk 에서는 rc 를 하나도 읽지 않고 빌드를 멈춘다. 그래서 기계의 `$pdf_mode` 는 엔진을 고르지 못한다. 시스템 rc 하나(`$pdf_mode = 4`)가 그 기계의 모든 원고를 LuaLaTeX로 바꾸지 않게 하려는 것이다. 원고 rc 가 정한 값은 Perl이 그대로 평가하고(`$pdf_mode ||= 5` 도 XeLaTeX다), 마지막 `-e` 코드가 모드가 비었으면 엔진 줄이 고른 모드나 1로 채우고, PDF가 아닌 출력을 끄고, `$out_dir`·`$aux_dir`·`$out2_dir`·`$jobname` 을 비운다. 빌드는 PDF·SyncTeX·`.aux`·`.fls` 를 latexmk 가 도는 폴더에서 main 파일 이름으로 읽기 때문이다. 원고에 rc 가 없으면 스위치는 예전 그대로 `-pdf -synctex=1 -interaction=nonstopmode` 이고, 엔진 줄이 XeLaTeX·LuaLaTeX 를 고르면 `-pdf` 자리에 `-pdfxe -xdv-`·`-pdflua` 가 선다(`-pdfxe` 는 기계 rc 의 `$xdv_mode` 를 끄지 않는다). XeLaTeX·DVI 길의 중간 파일(`.xdv`·`.dvi`·`.ps`)은 다른 부산물처럼 사본에 남고, latexmk 의 최신 줄이 PDF와 함께 그것을 대상으로 적어도 따뜻한 빌드로 인정한다(§따뜻한 LaTeX와 변경 없는 재빌드). `-norc` 를 주지 않고 격리(bwrap)도 없으므로, 원고 저장소에 든 `latexmkrc`·`.latexmkrc`(Perl)가 그 계정으로 그대로 실행되고, TeX은 배포판 기본값의 shell escape 설정으로 돈다. 원고 사본은 점 폴더도 함께 복사한다(§재빌드 (동기)). 그래서 **원고 저장소에 푸시할 수 있는 사람은 서버에서 코드를 돌릴 수 있다.** `--git-pull` 을 켜면 원격 `main` 에 푸시만 해도 1분 안에 자동 재빌드가 그것을 실행한다(§자동 확인). 끄더라도 editor·agent 의 재빌드 요청이나 다음 빌드에서 실행된다.
+본 빌드는 원고를 믿는 코드로 다룬다. 서버는 원고 사본에서 `latexmk -pdf -synctex=1 -interaction=nonstopmode -file-line-error <main>` 을 서버 계정의 권한으로 돌린다. 엔진은 원고의 latexmkrc 가 고를 수 있다. latexmk 가 도는 폴더의 `.latexmkrc`·`latexmkrc` 가 `$pdf_mode` 를 정하면 그 길로 PDF를 만든다. 5면 XeLaTeX, 4면 LuaLaTeX, 2·3이면 DVI를 거친다. main 파일 첫 20줄 안의 편집기 엔진 줄(`% !TEX program = xelatex`, TeXShop 의 `TS-program` 도, `engine.magic_pdf_mode`)도 엔진을 고른다. 이름은 `pdflatex`·`xelatex`·`lualatex` 만 알아듣고, 값 전체(뒤에 붙은 `%` 주석 앞까지)를 이름으로 읽으며(`xelatex-dev` 는 `xelatex` 가 아니다), 첫 줄 하나만 본다. 파일 크기와 관계없이 앞 64 KiB 안의 온전한 줄만 읽고(그 끝에서 잘린 줄은 버린다), latexmk 를 돌리기 전에 사본에서 한 번 읽는다. rc 가 빌드 중에 사본의 main 파일을 고쳐도 스위치와 다이제스트는 같은 엔진을 적는다. rc 가 모드를 정하면 rc 가 이긴다. latexmk는 rc 파일을 명령줄 스위치보다 먼저 읽으므로 `-pdf` 를 그냥 주면 rc가 고른 엔진을 pdfLaTeX로 덮는다. 그래서 원고에 rc 가 있으면 `-pdf` 대신 `-e '<PDF 모드 채우기·출력 위치 되돌리기>'`(`engine.after_rc`)를 주고, 시스템 rc 자리(`LATEXMKRCSYS`)에 Limn의 rc(`builds/limn_latexmkrc.pl`, `engine.latexmk_env`)를 둔다. latexmk 는 이 파일을 다른 rc 와 명령줄보다 먼저 읽는다. 이 파일은 먼저 서버가 latexmk 에 준 `LATEXMKRCSYS`(없었으면 없음)와 시스템 rc 목록을 되돌려 놓아, 기계의 rc 와 그것이 띄우는 도구가 Limn 없이 돌 때와 같은 환경을 보게 한다. 그다음 latexmk 자신의 읽기 루틴으로 기계의 시스템 rc, 사용자 rc, 원고 rc 를 latexmk 와 같은 순서·같은 조건(`$auto_rc_use`)·같은 경고로 읽고, 원고 rc 가 실행되기 바로 앞에서 출력 모드를 latexmk 의 미설정 값 0으로 되돌린다. 원고 rc 가 시스템 rc 나 사용자 rc 자리에서 먼저 읽히면 그 앞에서 되돌리고, 그 뒤에 읽히는 기계의 rc 가 출력 모드를 바꿔도 원고 rc 가 남긴 값으로 되돌린다. 같은 파일을 두 번 읽지 않는다. 이 루틴이 없는 latexmk 에서는 rc 를 하나도 읽지 않고 빌드를 멈춘다. 그래서 기계의 `$pdf_mode` 는 엔진을 고르지 못한다. 시스템 rc 하나(`$pdf_mode = 4`)가 그 기계의 모든 원고를 LuaLaTeX로 바꾸지 않게 하려는 것이다. 원고 rc 가 정한 값은 Perl이 그대로 평가하고(`$pdf_mode ||= 5` 도 XeLaTeX다), 마지막 `-e` 코드가 모드가 비었으면 엔진 줄이 고른 모드나 1로 채우고, PDF가 아닌 출력을 끄고, `$out_dir`·`$aux_dir`·`$out2_dir`·`$jobname` 을 비운다. 빌드는 PDF·SyncTeX·`.aux`·`.fls` 를 latexmk 가 도는 폴더에서 main 파일 이름으로 읽기 때문이다. 원고에 rc 가 없으면 스위치는 `-pdf -synctex=1 -interaction=nonstopmode -file-line-error` 이고, 엔진 줄이 XeLaTeX·LuaLaTeX 를 고르면 `-pdf` 자리에 `-pdfxe -xdv-`·`-pdflua` 가 선다(`-pdfxe` 는 기계 rc 의 `$xdv_mode` 를 끄지 않는다). XeLaTeX·DVI 길의 중간 파일(`.xdv`·`.dvi`·`.ps`)은 다른 부산물처럼 사본에 남고, latexmk 의 최신 줄이 PDF와 함께 그것을 대상으로 적어도 따뜻한 빌드로 인정한다(§따뜻한 LaTeX와 변경 없는 재빌드). `-norc` 를 주지 않고 격리(bwrap)도 없으므로, 원고 저장소에 든 `latexmkrc`·`.latexmkrc`(Perl)가 그 계정으로 그대로 실행되고, TeX은 배포판 기본값의 shell escape 설정으로 돈다. 원고 사본은 점 폴더도 함께 복사한다(§재빌드 (동기)). 그래서 **원고 저장소에 푸시할 수 있는 사람은 서버에서 코드를 돌릴 수 있다.** `--git-pull` 을 켜면 원격 `main` 에 푸시만 해도 1분 안에 자동 재빌드가 그것을 실행한다(§자동 확인). 끄더라도 editor·agent 의 재빌드 요청이나 다음 빌드에서 실행된다.
 
 - Limn은 푸시하는 사람을 모두 믿는 원고 저장소만 가리키게 한다. 자동 확인은 `main` 만 fast-forward 하므로 남의 PR 브랜치가 저절로 빌드되지는 않지만, `main` 에 머지되면 빌드된다.
 - 서버 계정에는 원고 빌드에 필요한 것만 둔다. 같은 계정의 다른 저장소 자격 증명이나 토큰 파일은 원고 쪽 코드가 읽을 수 있다.
@@ -138,8 +138,8 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 | `state` | 조건 | 화면 |
 | --- | --- | --- |
-| `ok` | 새 PDF가 나왔고 LaTeX 로그에 `! ` 줄이 없다. 또는 원고가 화면 빌드와 같아 아무것도 돌리지 않았다(`unchanged: true`, §따뜻한 LaTeX와 변경 없는 재빌드) | 새 쪽으로 교체. 변경 없음이면 그대로 |
-| `ok_errors` | 새 PDF는 나왔지만 `! ` 줄이 있다(nonstopmode의 `\undefinedmacro` 등) | 새 쪽으로 교체 + 오류 패널 |
+| `ok` | 새 PDF가 나왔고 TeX도 BibTeX·biber도 오류를 말하지 않았다(§오류의 자리). 또는 원고가 화면 빌드와 같아 아무것도 돌리지 않았다(`unchanged: true`, §따뜻한 LaTeX와 변경 없는 재빌드) | 새 쪽으로 교체. 변경 없음이면 그대로 |
+| `ok_errors` | 새 PDF는 나왔지만 오류가 있다. nonstopmode의 `\undefinedmacro`, 참고문헌을 만들지 못해 인용이 `[?]` 로 남은 것 등이다 | 새 쪽으로 교체 + 오류 패널 |
 | `fail` | 원고 사본을 못 믿거나, 새 PDF가 없거나(이번 실행이 PDF를 쓰지 않았다. 실행 전후의 (mtime_ns, 크기, inode)가 같고, latexmk가 남긴 PDF를 믿을 조건(§따뜻한 LaTeX와 변경 없는 재빌드)도 맞지 않는다), 시간 초과, SyncTeX 파일이 없거나, 쪽을 못 그렸다. 그림 문서의 빌드 명령이 실패했거나 맞지 않는 지도와 PDF를 남겼다 | **이전 쪽 그대로** |
 
 비동기 조회(`GET /api/build`)에는 빌드 전의 `idle` 과 진행 중인 `running` 이 더 있다(§비동기 재빌드). 다섯 이름은 `limn/builds/values.py` 의 `BuildState`(`BUILD_STATES`)다.
@@ -152,7 +152,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 | --- | --- | --- |
 | `BuildOk` | 새 쪽, LaTeX 오류 없음 | `ok` |
 | `BuildUnchanged` | 원고 사본이 화면 빌드와 같아 latexmk·쪽 그리기를 하지 않았다. 또는 그림 문서의 빌드 명령이 화면 빌드와 같은 지도와 PDF를 남겼다. 새 쪽도 `build_seq` 도 없다(§따뜻한 LaTeX와 변경 없는 재빌드, §그림 문서의 빌드 명령) | `ok` |
-| `BuildOkWithErrors` | 새 쪽, `! ` 줄 있음(`errors`) | `ok_errors` |
+| `BuildOkWithErrors` | 새 쪽, 오류 있음(`errors`) | `ok_errors` |
 | `CopyFailed` | 원고 사본을 못 믿어 컴파일하지 않았다 | `fail` |
 | `BuildFailed(kind)` | 컴파일했거나 빌드 명령을 돌렸지만 새 쪽이 없다. `kind` 는 `timeout`(latexmk나 빌드 명령이 시간을 넘김)·`no_pdf`·`no_synctex`·`render`(pdftoppm)·`pdf_copy`(PDF 사본을 쪽 옆에 못 둠)·`figure_build`(그림 문서의 빌드 명령이 0이 아닌 코드로 끝났거나, 시작하지 못했거나, 더 이상 원고 트리의 실행 파일이 아니다)·`figure_unready`(빌드 명령은 성공했지만 지도와 PDF가 맞지 않는다) | `fail` |
 | `BuildAborted(kind)` | 아무것도 재기 전에 멈췄다. `kind` 는 `pdf_missing`(보기 전용 PDF가 없다)·`figure_unready`(감시 밖에서 가져오기를 불렀는데 그림 문서의 지도와 PDF가 맞지 않는다. 감시는 여기까지 오지 않고 기다린다)·`crashed`(추적 빌드의 예상 밖 예외)·`worker_crashed`(백그라운드 스레드의 예상 밖 예외) | `fail` |
@@ -161,7 +161,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 실패 로그의 첫 문장은 빌드의 응답 모듈이 소유한다. [`src/limn/builds/answer.py`](../../src/limn/builds/answer.py)의 `BUILD_FAILURES` 표가 `kind` 마다 한국어 문장 하나를 갖고, `build_failure_log` 가 그 문장에 세부(사본 오류, `OSError`, PDF 경로, 빌드 명령의 종료 코드, 예외의 repr)를 채운 뒤 latexmk나 그림 문서의 빌드 명령이 돌았으면 줄바꿈과 그 마지막 줄을 붙인다. 조립 지점(`server.py`)이 이 함수를 추적 빌드(`run_tracked`)와 백그라운드 빌드(`build_in_background`)에 넘기므로, 응답의 `log`, `GET /api/build` 의 `log_tail`, `builds.json` 의 `last.log_tail`, 기동 거절 문구가 모두 같은 글이다. 비교 PDF는 `revisions/answer.py`의 `REVISION_FAILURES`가 같은 역할을 맡는다.
 
-latexmk와 빌드 명령의 출력(`build.log`)은 앞뒤 4 MiB(`engine.OUTPUT_END`)씩만 서버에 둔다. 가운데를 버렸으면 그 자리에 버린 바이트 수를 한 줄로 적는다. 끝나지 않고 찍기만 하는 원고는 시간 한도까지 초당 수십 MB를 쓸 수 있어서, 다 모으면 모든 문서를 맡은 서버의 메모리가 바닥난다. 같은 까닭으로 오류를 찾는 `<main>.log` 는 처음부터 `! ` 로 시작하는 줄만 찾아 그 줄과 줄 번호가 올 수 있는 다음 줄들(한 줄은 앞 1 KiB만)을 읽고, 다섯 번째 오류에서 멈춘다. 로그가 아무리 길어도 처음 다섯 오류를 찾으므로, 오류가 있는 빌드가 `ok` 로 끝나지 않는다.
+latexmk와 빌드 명령의 출력(`build.log`)은 앞뒤 4 MiB(`engine.OUTPUT_END`)씩만 서버에 둔다. 가운데를 버렸으면 그 자리에 버린 바이트 수를 한 줄로 적는다. 끝나지 않고 찍기만 하는 원고는 시간 한도까지 초당 수십 MB를 쓸 수 있어서, 다 모으면 모든 문서를 맡은 서버의 메모리가 바닥난다. 같은 까닭으로 오류를 찾는 `<main>.log` 는 처음부터 오류가 시작하는 줄만 찾아(`! `, `<TeX이 읽은 파일>:<줄>: `, 그리고 오류 앞에 나오는 `Runaway `) 그 줄과 줄 번호가 올 수 있는 다음 줄들(한 줄은 앞 1 KiB만)을 읽고, 다섯 번째 오류에서 멈춘다. 로그가 아무리 길어도 처음 다섯 오류를 찾으므로, 오류가 있는 빌드가 `ok` 로 끝나지 않는다.
 
 원격 main 감시(`sync/run.py`)는 문서의 마지막 빌드가 실패했는지를 공통 `builds/artifacts.py`의 `last_build_failed` 로 읽는다. 빌드 상태 dict를 직접 들여다보지 않는다.
 
@@ -171,10 +171,33 @@ latexmk와 빌드 명령의 출력(`build.log`)은 앞뒤 4 MiB(`engine.OUTPUT_E
 
 | 필드 | 뜻 |
 | --- | --- |
-| `errors` | `! ` 줄과 그 뒤 `l.<n>` 줄을 최대 5건 |
+| `errors` | 원고의 오류를 최대 5건. `line` 은 고칠 줄, `msg` 는 도구가 한 말이다(§오류의 자리) |
 | `head` | 그 빌드가 컴파일한 커밋의 짧은 해시. 원고 사본을 만들기 직전에 읽으므로, latexmk가 도는 사이 다른 문서의 pull이 HEAD를 옮겨도 복사한 커밋이다. 성공 때만 있고 `<state_dir>/head.txt` 와 같은 값이다 |
 | `pull` | `--git-pull` 일 때만 채워진다(§재빌드 전 원격 main 당겨오기 (`--git-pull`)) |
 | `log` | §에이전트 응답 다이어트를 따른다 |
+
+### 오류의 자리
+
+`errors` 의 `{line, msg}` 는 사람과 에이전트가 원고를 고칠 자리다. 틀린 자리를 자신 있게 대는 것이 모른다고 하는 것보다 나쁘므로, 원고가 증명하는 자리만 대고 나머지는 도구의 말을 그대로 둔다.
+
+- **파일.** `msg` 가 `<원고 폴더 아래 경로>: ` 로 시작하면 `line` 은 그 파일의 줄이다(`sections/one.tex: Undefined control sequence. \foo`). 앞머리가 없으면 메인 파일이다.
+- **줄이 없는 오류.** `line` 이 `null` 이면 자리를 모른다는 뜻이다. 원고 밖의 파일(패키지)에서 난 오류는 그 파일 이름만 앞에 붙고 줄은 없다. 패키지의 줄 번호는 원고의 줄로 읽히기 때문이다.
+- **말.** 도구의 영어 문장이다. 모르는 명령이면 그 이름을, 급히 멈춘 것이면 그 까닭을 덧붙인다. 200자에서 자른다.
+
+LaTeX에서는 두 모듈이 나눠 맡는다. [`tex_log_parse.py`](../../src/limn/builds/tex_log_parse.py)는 도구가 한 말을 읽는다. latexmk에 `-file-line-error` 를 주므로 오류 줄이 파일과 줄로 시작하고, `max_print_line`(`engine.latexmk_env`, 컨테이너의 TeX에도 넘긴다)으로 TeX이 로그 줄을 79자에서 끊지 못하게 한다. 원고가 같은 모양의 줄을 스스로 찍을 수 있으므로, TeX이 읽은 파일의 이름일 때만 오류로 본다. [`mistake_parse.py`](../../src/limn/builds/mistake_parse.py)는 그 말과 원고를 맞춰 고칠 줄을 찾는다. TeX은 읽다가 포기한 줄을 대는데, 그 줄이 잘못된 줄이 아닌 때가 많다.
+
+| TeX이 멈춘 곳 | 대는 줄 |
+| --- | --- |
+| 문단·파일·환경의 끝. 닫지 않은 `{`·`$`·`\begin` | 연 줄. 후보가 둘 이상이면 옮기지 않는다 |
+| 프레임, `align`, `tabularx`, 긴 인자의 끝. TeX이 통째로 읽은 뒤에야 처리한다 | TeX이 보여 주는 글이 그 안에서 한 번만 나오면 그 줄 |
+| 원고가 만든 명령을 쓴 줄 | 잘못이 든 정의의 줄 |
+| 패키지 안이나 다음 명령 | 패키지를 부른 줄 |
+| `.bbl` 이나 `\printbibliography` | 그 `.bib` 항목의 줄 |
+| 파일의 끝(`File ended while …`)인데 연 곳을 못 찾음 | `null` |
+
+BibTeX·biber의 오류와 없는 `.bib` 도 `errors` 에 든다. latexmk는 거기서 멈추고, PDF의 인용은 `[?]` 로 남는다. 경고(정의되지 않은 `\ref`·`\cite`, 두 번 쓴 `\label`, 글꼴에 없는 글자)는 `errors` 에 들지 않고 `log` 에만 있다.
+
+Typst에서는 `limn-typst` 가 오류를 `<파일>:<줄>: <말>` 로, 자리가 없으면 `error: <말>` 로 찍고 [`typst_parse.py`](../../src/limn/builds/typst_parse.py)의 `errors` 가 같은 규칙으로 옮긴다. 경고는 들지 않는다. HWP·Word 문서와 그림 문서의 실패에는 `errors` 가 비어 있고 `log` 가 까닭을 말한다.
 
 ### 쪽 교체
 

@@ -73,7 +73,7 @@ Lacking = NewType("Lacking", str)  # the file or the font by whose name LaTeX sa
 # How LaTeX, babel, BibTeX and fontspec name a file or a font they do not find. A file a manuscript brings itself, such
 # as a figure or a chapter, is not one of these: no image has it.
 LACKING = re.compile(
-    r"^! LaTeX Error: File `([^'\n]+\.(?:sty|cls|clo|ldf|fd))' not found"
+    r"^(?:! |.*?:\d+: )LaTeX Error: File `([^'\n]+\.(?:sty|cls|clo|ldf|fd))' not found"
     r"|^\(babel\).* language definition file (\S+\.ldf)$"
     r"|^I couldn't open style file (\S+\.bst)$"
     r"|^\(fontspec\) +The font \"([^\"\n]+)\" cannot be found",
