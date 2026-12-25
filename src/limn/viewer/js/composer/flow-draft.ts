@@ -9,7 +9,7 @@
 // first.
 import { DOC, KIND_NEW, META, COMPOSE } from '../app/state.ts';
 import { NOTICES, endTopic } from '../platform/notices.ts';
-import { NOTICE_TOPIC } from '../platform/tables.ts';
+import { NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
 import { ASSIGN_NEW } from './state-assignee.ts';
 import { $ } from '../platform/dom.ts';
 import { SUGGEST_DRAFT, suggestCopy } from './state-suggest.ts';
@@ -63,6 +63,45 @@ function removeDraft(key: string) {
   try {
     sessionStorage.removeItem(key);
   } catch (error) {}
+}
+/** What the composer last sent and has no answer to: the request as its save names it, and what tells whether the server
+ * took it - a new pin's key and the newest pin before it, or the note and revision an append was written on. */
+interface SentDraft {
+  readonly request: string;
+  readonly idem?: string;
+  readonly top?: number;
+  readonly note?: string;
+  readonly rev?: number;
+}
+/** The key of what was sent, beside its draft's: this tab's and that document's, as the draft is. */
+function sentKey() {
+  return (META ? draftKey(META.label, DOC) : 'limnDraft:').replace('limnDraft:', 'limnDraftSent:');
+}
+/** Note what is about to be sent, so that a page loaded before the answer came does not send it as something new. The
+ * draft that comes back with that page is only the words; this says that they may be on the server already. `key` is
+ * the sentKey() of the document it was written in: the page may show another one by the time it is dropped. */
+function keepSentDraft(key: string, sent: SentDraft) {
+  writeDraft(key, JSON.stringify(sent));
+}
+/** What was sent last from this document's composer, if it is `request`, else null. */
+function sentDraft(request: string): SentDraft | null {
+  let stored: unknown = null;
+  try {
+    stored = JSON.parse(readDraft(sentKey()) || 'null');
+  } catch (error) {}
+  if (!isRecord(stored) || stored.request !== request) return null;
+  const { idem, top, note, rev } = stored;
+  return {
+    request,
+    idem: typeof idem === 'string' ? idem : undefined,
+    top: typeof top === 'number' ? top : undefined,
+    note: typeof note === 'string' ? note : undefined,
+    rev: typeof rev === 'number' ? rev : undefined,
+  };
+}
+/** Whether the composer holds the selection a stored draft brought back, and no other. */
+function isRestoredDraft() {
+  return !!DRAFT.origin && !!COMPOSE.current && DRAFT.origin.current === COMPOSE.current;
 }
 // Keep a discarded draft until its undo (note, on the status line) leaves, unless a newer draft replaced it first.
 function holdDraftUntil(note: Notice) {
@@ -210,7 +249,8 @@ document.addEventListener('visibilitychange', () => {
 // it may have room by now. A discarded draft, waiting for its undo to end, is not asked about.
 window.addEventListener('beforeunload', (event) => {
   syncDraft();
-  const kept = [...UNSTORED].filter(([key]) => !DRAFT.holds.has(key));
+  // What was sent is no draft of its own: losing it loses no words.
+  const kept = [...UNSTORED].filter(([key]) => !DRAFT.holds.has(key) && !key.startsWith('limnDraftSent:'));
   for (const [key, value] of kept) writeDraft(key, value);
   if (!kept.some(([key]) => UNSTORED.has(key))) return;
   event.preventDefault();
@@ -219,10 +259,15 @@ window.addEventListener('beforeunload', (event) => {
 export {
   clearSavedDraft,
   holdDraftUntil,
+  isRestoredDraft,
+  keepSentDraft,
   parkDraft,
+  removeDraft,
   restoredDraftOwns,
   saveDraftSoon,
   savedDraftSnapshot,
+  sentDraft,
+  sentKey,
   syncDraft,
   openStoredDraft,
   rememberRestoredDraft,

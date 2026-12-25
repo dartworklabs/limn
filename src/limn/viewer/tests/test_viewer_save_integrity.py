@@ -34,6 +34,15 @@ class ComposerRetry(BrowserBase):
         (saved,) = ps.APP.snapshot_pins()
         return page, saved.core.id
 
+    def hold_answer(self, held):
+        """A route on which the server handles the write and its answer waits in held."""
+
+        def take(route):
+            self.answer(route.request)
+            held.append(route)
+
+        return take
+
     def drop_elsewhere(self, page, saved):
         """Send a competing delete through the server without updating the composer's visible pin list."""
         page.evaluate("id=>api('POST /api/pins/{id}/drop',{id,body:{}})", saved)
@@ -51,6 +60,35 @@ class ComposerRetry(BrowserBase):
         page.wait_for_function("!COMPOSE.saving")
         self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
         self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+
+    def test_a_save_whose_answer_was_lost_is_not_made_twice_after_a_reload(self):
+        """The server took the pin, the answer was lost and the page was loaded again: the draft that comes back is
+        that same pin, so saving it finds the pin instead of making a second one."""
+        page, saved = self.uncertain_save()
+        page.reload()
+        page.wait_for_function("!!COMPOSE.current&&$('#note').value==='Check wording'")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.evaluate("Object.keys(sessionStorage).filter(k=>k.startsWith('limnDraft'))"), [])
+
+    def test_a_page_reloaded_while_the_save_is_out_does_not_make_the_pin_twice(self):
+        """The page goes before the answer comes, with no failure said: the draft still knows the key it was sent
+        with. Other words are another pin."""
+        for later, pins in (("Check wording", 1), ("Check wording again", 2)):
+            with self.subTest(note=later):
+                page = self.open_note()
+                have = len(ps.APP.snapshot_pins())
+                held = []
+                page.route("**/api/pin", self.hold_answer(held), times=1)
+                page.click("#btn-save")
+                until(page, lambda held=held: held)
+                page.reload()
+                page.wait_for_function("!!COMPOSE.current&&$('#note').value==='Check wording'")
+                page.fill("#note", later)
+                page.click("#btn-save")
+                page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
+                self.assertEqual(len(ps.APP.snapshot_pins()) - have, pins)
 
     def test_unverified_replay_keeps_the_draft_until_a_retry_confirms_the_live_pin(self):
         """A replay identifies the pin but cannot show whether it is still live when the Trash read fails."""

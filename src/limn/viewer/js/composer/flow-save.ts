@@ -46,7 +46,18 @@ import {
   selectionSnapshot,
 } from './flow-selection.ts';
 import { renderOverlapBanner } from './view-overlap.ts';
-import { clearSavedDraft, restoredDraftOwns, saveDraftSoon, savedDraftSnapshot, syncDraft } from './flow-draft.ts';
+import {
+  clearSavedDraft,
+  isRestoredDraft,
+  keepSentDraft,
+  removeDraft,
+  restoredDraftOwns,
+  saveDraftSoon,
+  savedDraftSnapshot,
+  sentDraft,
+  sentKey,
+  syncDraft,
+} from './flow-draft.ts';
 import { assignOutcome, composeAsk, mentionHints } from './input-mentions.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE, NOTICE_TOPIC } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
@@ -254,9 +265,14 @@ async function savePin(verdict?: string) {
   const fields = composeFields(),
     draft = savedDraftSnapshot();
   // The same location in a later selection or the same text sent by another person is a new request.
-  const login = META?.me?.login,
+  const sentAt = sentKey(),
+    login = META?.me?.login,
     request = JSON.stringify([visit, intent, login, fields, body]),
-    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+    asked = JSON.stringify([login, 'pin', body]);
+  // A draft that came back with a page loaded since is the same request when it asks the same: its key is beside it.
+  const earlier = isRestoredDraft() ? sentDraft(asked) : null,
+    restored = earlier?.idem ? { request, idem: earlier.idem, top: earlier.top ?? 0 } : null,
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : restored;
   // Only an unambiguous server deletion at the press can authorize a replacement. A restore advances the revision.
   const droppedAtPress = new Map<number, number>(),
     activeAtPress = previous && DROPPED.length ? composerPins().serverActivePinIds() : null;
@@ -331,7 +347,10 @@ async function savePin(verdict?: string) {
     } finally {
       done();
     }
-    if (kept && finishDraft()) focusClosed();
+    if (kept) {
+      removeDraft(sentAt);
+      if (finishDraft()) focusClosed();
+    }
     return;
   }
   const snapshot = selectionSnapshot();
@@ -377,6 +396,7 @@ async function savePin(verdict?: string) {
       status = 200;
       data = got;
       sourceOk(SAVE_SOURCE);
+    if (idem) keepSentDraft(sentAt, { request: asked, idem, top });
     }
     // the expected 409 (the picked text is gone, a suggested edit's lines changed) is a refusal's body (isRefusal); a
     // pin saved is not
@@ -402,6 +422,7 @@ async function savePin(verdict?: string) {
       ? translate('서버에 닿지 않습니다')
       : serverLive || live
         ? translateTemplate('{name}{p} 바뀌었습니다', { name: translate('핀 목록'), p: '이' })
+            removeDraft(sentAt);
         : dropped
           ? translateTemplate('핀 #{id} 삭제됨', { id })
           : translateTemplate('핀 #{id} 이 없습니다', { id });
@@ -449,6 +470,7 @@ async function savePin(verdict?: string) {
             target: composerVerdict().figureShort(selection.page, figureRoot),
           })
         : translateTemplate('#{id} 저장됨 · {word} 판정', { id, word: word });
+    removeDraft(sentAt);
     const chip = verdict
       ? undoNote(
           NOTICE_PLACE.CHIP,
