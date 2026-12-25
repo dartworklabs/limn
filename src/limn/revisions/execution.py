@@ -91,6 +91,10 @@ FORMULA_START = re.compile(
 # inner one's name while latexdiff reads.
 PICTURE_EDGE = re.compile(rb"\\(begin|end)\{(?=(tikzpicture|picture)\})")
 INNER_PICTURE = b"LimnInner"
+# An \includeonly, which latexdiff knows on one line without spaces; and one in a comment, which it reads as well, with
+# what stands for its name.
+INCLUDE_ONLY = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\includeonly)[ \t]*\{([^{}]*)\}")
+COMMENTED_ONLY = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*%[^\n]*?\\)(?=includeonly)")
 # The line of latexdiff's preamble that loads ulem, and one that leaves a document's own ulem alone.
 LOADS_ULEM = b"\n\\RequirePackage[normalem]{ulem}"
 LOADS_ULEM_ONCE = b"\n\\makeatletter\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\\makeatother"
@@ -550,6 +554,17 @@ def name_inner_pictures(data: bytes) -> bytes:
     return PICTURE_EDGE.sub(edge, data)
 
 
+def spell_include_only(data: bytes) -> bytes:
+    """A TeX source whose \\includeonly latexdiff reads as TeX does: its files without the spaces, line ends and comments
+    between them, and none in a comment. Only before the body, where it belongs: a body may print one as an example."""
+    head, begin, body = data.partition(b"\\begin{document}")
+    if not begin:
+        return data
+    head = COMMENTED_ONLY.sub(rb"\1Limn", head)
+    head = INCLUDE_ONLY.sub(lambda m: b"%b{%b}" % (m[1], re.sub(rb"%[^\n]*|\s", b"", m[2]).strip(b",")), head)
+    return head + begin + body
+
+
 def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") -> bytes:
     """A TeX source as only latexdiff may read it: an \\import names its folder from folder, the main file's on this
     side, LINK_PERCENT stands for each bare percent sign in a link's address, so that the rest of the line is compared, a
@@ -559,6 +574,7 @@ def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") ->
     space may stay, as TeX skips it there."""
     data = hide_lengths(hide_inline_listings(data, short_verbs))
     data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
+    data = spell_include_only(data)
     data = name_inner_pictures(FORMULA_START.sub(rb"\1 ", data))
     return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
 
@@ -583,6 +599,7 @@ def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")
     diff = diff.replace(b"{" + INNER_PICTURE, b"{").replace(LOADS_ULEM, LOADS_ULEM_ONCE)
+    diff = diff.replace(b"\\Limnincludeonly", b"\\includeonly")
     return show_hidden(diff.replace(LINK_PERCENT, b"%"))
 
 

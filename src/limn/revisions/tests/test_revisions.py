@@ -1085,6 +1085,30 @@ class ManuscriptRevisions(Base):
                         self.assertIn(word, "".join(text.split()))
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_only_the_chapters_the_document_sets_are_compared(self):
+        """latexdiff reads \\includeonly on one line without spaces, and reads one in a comment too. With any other the
+        comparison held every chapter, with the ones that are not in the document's PDF, as if they were there, or the
+        changed chapter without a mark."""
+        doc = "\\documentclass{article}\n%s\n\\begin{document}\n\\include{one}\n\\include{two}\n\\include{three}\n\\end{document}\n"
+        for name, only, there in (
+            ("lines", "\\includeonly{%\n  one,\n  % two,\n  three, % last\n}", ("oldword", "newword", "Third")),
+            ("spaces", "\\includeonly{three, one}", ("oldword", "newword", "Third")),
+            ("a comment", "% \\includeonly{two}", ("oldword", "newword", "Second", "Third")),
+        ):
+            with self.subTest(name=name):
+                files = {"main.tex": (doc % only).encode(), "two.tex": b"Second.\n", "three.tex": b"Third.\n"}
+                self.commit_files({**files, "one.tex": b"The %s oldword.\n" % name.encode()})
+                text = self.comparison_text(self.commit_files({"one.tex": b"The %s newword.\n" % name.encode()}))
+                for word in ("oldword", "newword", "Second", "Third"):
+                    (self.assertIn if word in there else self.assertNotIn)(word, text)
+        with self.subTest(name="another choice"):
+            files = {"one.tex": b"First.\n", "two.tex": b"Second.\n", "three.tex": b"Third.\n"}
+            self.commit_files({**files, "main.tex": (doc % "\\includeonly{one, two}").encode()})
+            text = self.comparison_text(self.commit_files({"main.tex": (doc % "\\includeonly{one, three}").encode()}))
+            for word in ("First", "Second", "Third"):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
         """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.
         It then wrote a command TeX does not know, so no comparison came, or kept only the last of several groups, so a
