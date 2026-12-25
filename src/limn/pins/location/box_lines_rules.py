@@ -155,7 +155,7 @@ def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     pieces = _pieces([word for word, _ in mine if word.is_sure], beyond)
     for word, lines in mine:
         piece, line = min(((piece, line) for piece in pieces for line in lines), key=lambda pair: pair[0].off(pair[1]))
-        near = text.adjoins if word.is_read or not word.number else text.is_next
+        near = text.adjoins if word.is_read else text.is_next
         if near(line, piece.lo) or near(piece.hi, line):
             piece.lo, piece.hi = min(piece.lo, line), max(piece.hi, line)
     best, *others = sorted(pieces, key=lambda piece: -piece.letters)
