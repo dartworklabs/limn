@@ -4,14 +4,20 @@
 With that version a pin follows an edit of its own lines by the line diff; without it only the first and last line of
 its text can be looked for, and rewording one of them loses the pin.
 
-Run: uv run pytest -q src/limn/pins/tests/test_synced_versions.py
+Run: uv run pytest -q src/limn/pins/tests/test_synced_ruless.py
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 import unittest
+from unittest import mock
 
+from limn.pins.location import synced_service
+from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.synced_rules import Stood, version_matched
+from limn.platform.text import SourceLine
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import Base, add_pin, edit_pin, ps, records
@@ -67,6 +73,121 @@ class FirstPin(Versions):
         self.assertEqual(records(ps.APP.snapshot_pins())[-1]["lo"], 6)
         self.reword()
         self.assert_at(7, 7)
+
+
+class AfterRestart(Versions):
+    """A server that starts again keeps no version; the manuscript's repository has most of them."""
+
+    def commit(self) -> None:
+        """Commit every file half a minute after the last save, making the repository first when there is none."""
+        root = str(ps.APP.C.src)
+        at = "%d +0000" % (self.clock + 30)
+        env = {**os.environ, "GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at}
+        who = ["-c", "user.name=Alice", "-c", "user.email=alice@example.com"]
+        steps = [["add", "-A"], ["commit", "-q", "-m", "x"]]
+        if not (ps.APP.C.src / ".git").exists():
+            steps.insert(0, ["init", "-q", "-b", "main"])
+        for args in steps:
+            subprocess.run(["git", "-C", root, *who, *args], check=True, capture_output=True, env=env)
+
+    def restart(self) -> None:
+        """What the run remembers of the files is gone."""
+        SyncedCopies.__init__(ps.APP.assembly.pins.commands.RT.pin_copies)
+
+    def assert_lost(self) -> None:
+        """After an upkeep pass the last pin made is lost where it was."""
+        ps.APP.assembly.pins.startup.maintain()
+        pin = records(ps.APP.snapshot_pins())[-1]
+        self.assertEqual((pin["lo"], pin["hi"], pin.get("stale")), (6, 6, True), pin)
+
+    def test_a_pin_on_a_committed_version_follows_an_edit_made_while_no_server_ran(self):
+        """The file was checked out, so its time is after its commit; its sixth line is reworded and moved."""
+        self.commit()
+        self.clock += 600
+        self.write(LINES)
+        self.pin_on(6, 6)
+        self.restart()
+        self.reword()
+        self.assert_at(7, 7)
+
+    def test_a_pin_on_a_version_committed_later_follows_the_next_edit(self):
+        """The pin was made on lines not yet committed; the commit that came half a minute later has them."""
+        self.write(["Something else.", *LINES])
+        self.commit()
+        self.write(LINES)
+        self.pin_on(6, 6)
+        self.commit()
+        self.restart()
+        self.reword()
+        self.assert_at(7, 7)
+
+    def test_a_pin_on_a_version_that_was_never_committed_is_lost_as_before(self):
+        """No commit has the pinned line at its number: none of them is taken for the version."""
+        self.write(["Something else.", *LINES])
+        self.commit()
+        self.write(LINES)
+        self.pin_on(6, 6)
+        self.restart()
+        self.reword()
+        self.assert_lost()
+
+    def test_without_a_repository_the_pin_is_lost_as_before(self):
+        """git has nothing to say of a folder of files."""
+        self.pin_on(6, 6)
+        self.restart()
+        self.reword()
+        self.assert_lost()
+
+    def test_git_is_not_asked_about_a_version_that_is_kept_or_did_not_change(self):
+        """The upkeep runs every minute: a file that stands as its pins were matched, or whose version this run has,
+        costs no process."""
+        self.commit()
+        self.pin_on(6, 6)
+        with mock.patch.object(synced_service, "read_git", side_effect=AssertionError("git was run")):
+            self.assert_at(6, 6)
+            self.reword()
+            self.assert_at(7, 7)
+
+    def test_a_pass_stops_asking_git_when_its_time_is_up(self):
+        """A server that starts waits for the pass, so a slow repository costs it no more than RECALL_S."""
+        self.commit()
+        self.pin_on(6, 6)
+        self.restart()
+        self.reword()
+        with mock.patch.object(synced_service, "RECALL_S", 0.0):
+            self.assert_lost()
+
+
+class VersionMatched(unittest.TestCase):
+    """The decision over texts already read (synced_rules)."""
+
+    FIGURE = ("\\begin{figure}", "\\includegraphics{a}", "\\end{figure}")
+
+    def stood(self, text, lo, hi) -> Stood:
+        """A pin matched on lines lo..hi of text."""
+        first, last = SourceLine(lo), SourceLine(hi)
+        return Stood(first, last, text[lo - 1], first, text[hi - 1], last)
+
+    def test_every_pin_must_stand_on_the_version(self):
+        """One pin of three stands in the first version, all of them in the second."""
+        newer = ["A new opening.", *LINES]
+        pins = [self.stood(newer, k, k) for k in (1, 5, 9)]
+        self.assertEqual(version_matched([LINES, newer], pins), newer)
+        self.assertIsNone(version_matched([LINES], pins))
+
+    def test_lines_that_every_figure_has_tell_no_version(self):
+        """A figure's first and last line stand in many versions, whatever figure it was."""
+        text = [LINES[0], *self.FIGURE, LINES[1]]
+        self.assertIsNone(version_matched([text], [self.stood(text, 2, 4)]))
+        self.assertEqual(version_matched([text], [self.stood(text, 2, 4), self.stood(text, 5, 5)]), text)
+
+    def test_two_versions_that_differ_inside_a_pin_tell_nothing(self):
+        """Both hold the pin's first and last line where it stood, with another figure between them."""
+        text = [LINES[0], *self.FIGURE, LINES[1]]
+        other = [LINES[0], self.FIGURE[0], "\\includegraphics{b}", self.FIGURE[2], LINES[1]]
+        pins = [self.stood(text, 2, 4), self.stood(text, 5, 5)]
+        self.assertIsNone(version_matched([text, other], pins))
+        self.assertEqual(version_matched([text, [*text, "More."]], pins), text)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,8 @@ The other holds the versions whose line numbers an answer gave out (POST /api/pi
 a save that says which version its numbers were counted in (src_mtime) gets that version's lines, to follow the
 numbers to the file as it is when the pin is saved (limn.pins.editing.service).
 
-Nothing is written to disk: a restarted server starts without copies, finds its pins by their anchors once, and
+Nothing is written to disk: a restarted server starts without copies, takes the versions its pins were synced against
+from git where a commit tells them (limn.pins.location.synced_service), finds the other pins by their anchors once, and
 refuses a save counted in a version it never answered.
 """
 
