@@ -260,3 +260,27 @@ def test_the_text_of_a_command_defined_deep_within_others_is_not_known() -> None
         return printed(names[-1], "".join(f"\\newcommand{{{name}}}{{" for name in names) + "deep" + "}" * depth)
 
     assert (innermost(8), innermost(9)) == ("deep", "?")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "{" * 8_000 + "\\)" * 8_000,
+        "\\begin{a}" * 8_000 + "\\end{b}" * 8_000,
+        "{" * 30_000 + "\n" + "$x\n\n" * 1_500,
+        "\\(" * 8_000 + "\\]" * 8_000,
+        "\\end{q}" * 8_000 + "\\sw{a}{b} " * 8_000,
+    ],
+    ids=["groups", "environments", "formulas that a blank line ends", "formulas", "ends in a swapped call"],
+)
+def test_what_closes_is_found_without_a_search_through_all_that_is_open(code: str) -> None:
+    """Thousands of groups that stay open cost each sign that closes nothing."""
+    begun = time.process_time()
+    printed(code, "\\newcommand{\\sw}[2]{#2 #1}")
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+def test_a_blank_line_ends_the_formulas_and_leaves_the_groups_around_them_open() -> None:
+    """What closes behind it closes what was opened before the formula."""
+    order = order_of("\\begin{document}\nx {\\emph{$a {b\n\nc}\nd}\n$e$}\nf}\n\\end{document}")
+    assert [order.lines[place] for place in order.opened[1:8]] == [2, 3, 2, 2, 2, 7, 1]

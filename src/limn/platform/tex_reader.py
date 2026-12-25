@@ -394,6 +394,75 @@ class _Open:
     first: int = 0
 
 
+class _Stack:
+    """What the code opened and has not closed, the innermost last. What a sign closes is found by what each entry closes
+    with, so that thousands of groups that stay open cost nothing."""
+
+    def __init__(self) -> None:
+        """Nothing is open."""
+        self._entries: list[_Open | None] = []  # None where a blank line ended a formula
+        self._where: dict[str, list[int]] = {}  # by what closes them, the numbers of the entries, and of all the
+        # environments by "e:"
+
+    @property
+    def top(self) -> _Open | None:
+        """The innermost."""
+        return self._entries[-1] if self._entries else None
+
+    def push(self, entry: _Open) -> None:
+        """Open entry."""
+        for key in _keys_of(entry):
+            self._where.setdefault(key, []).append(len(self._entries))
+        self._entries.append(entry)
+
+    def close(self, closes: str, walls: Iterable[str]) -> _Open | None:
+        """Take the innermost entry that `closes` closes, and all it holds, away; None when there is none this side of
+        walls, "e:" for any environment."""
+        at = self._last(closes)
+        if at < 0 or any(self._last(wall) > at for wall in walls):
+            return None
+        closed = self._entries[at]
+        for entry in reversed(self._entries[at:]):
+            for key in () if entry is None else _keys_of(entry):
+                self._where[key].pop()
+        del self._entries[at:]
+        self._strip()
+        return closed
+
+    def end_formulas(self) -> None:
+        """End the formulas in the text and on display; what was opened in them stays open."""
+        for mark in ("$", "$$"):
+            for at in self._where.pop(mark, ()):
+                self._entries[at] = None
+        self._strip()
+
+    def clear(self) -> None:
+        """Forget all that is open."""
+        self._entries.clear()
+        self._where.clear()
+
+    def environments(self) -> Iterator[str]:
+        """The names of the environments that are open, but for those of an argument."""
+        for at in self._where.get("e:", ()):
+            if (entry := self._entries[at]) is not None and not entry.argument:
+                yield entry.closes[2:]
+
+    def _last(self, key: str) -> int:
+        """The number of the innermost entry of key, -1 when there is none."""
+        found = self._where.get(key)
+        return found[-1] if found else -1
+
+    def _strip(self) -> None:
+        """Let the last entry be one that is open."""
+        while self._entries and self._entries[-1] is None:
+            self._entries.pop()
+
+
+def _keys_of(entry: _Open) -> tuple[str, ...]:
+    """What entry is looked for by: what closes it, and for an environment that it is one."""
+    return (entry.closes, "e:") if entry.closes.startswith("e:") else (entry.closes,)
+
+
 @dataclass(frozen=True, slots=True)
 class _Stored:
     """The place of a call whose text TeX may not have printed yet when it reads on, and whether a blank line leaves it
@@ -420,7 +489,7 @@ class Reader:
         self.prints: list[bool] = []
         self.parts: list[tuple[int, Part]] = []  # of a definition: what stands before the atom of that number
         self._templates: Templates = templates
-        self._stack: list[_Open] = []
+        self._stack: _Stack = _Stack()
         self._call: _Call | None = None
         self._stored: _Stored | None = None
         self._loops: list[tuple[int, int]] = []
@@ -439,9 +508,7 @@ class Reader:
                 at, part = next(parts)
             if text is not None:
                 out.append(Lent(text))
-        out += [
-            Begins(entry.closes[2:]) for entry in self._stack if entry.closes.startswith("e:") and not entry.argument
-        ]
+        out += map(Begins, self._stack.environments())
         return tuple(out)
 
     def read(
@@ -465,7 +532,7 @@ class Reader:
             return
         if blank:
             self._over()
-            self._stack = [entry for entry in self._stack if not entry.closes.startswith("$")]
+            self._stack.end_formulas()
             if self._stored is not None and not self._stored.lasts:
                 self._stored = None
             return
@@ -503,6 +570,14 @@ class Reader:
         """Let a letter right here begin a word of its own."""
         self.printed.joins = self.listed.joins = self.kept.joins = self.moved.joins = False
 
+    def _is_mute(self) -> bool:
+        """Whether what is read is no text."""
+        return (top := self._stack.top) is not None and top.mute
+
+    def _is_math(self) -> bool:
+        """Whether what is read is set as mathematics."""
+        return (top := self._stack.top) is not None and top.math
+
     def _is_defining(self) -> bool:
         """Whether what is read is a definition."""
         return self._call is not None and self._call.defines > 0
@@ -520,7 +595,7 @@ class Reader:
 
     def _store(self, call: _Call) -> None:
         """Note that call may print what it was given only as TeX reads on."""
-        if self._stack and self._stack[-1].mute:
+        if self._is_mute():
             return
         if call.holds and (self._stored is None or call.place < self._stored.place or call.is_label):
             place = call.place if self._stored is None else min(call.place, self._stored.place)
@@ -538,9 +613,10 @@ class Reader:
         """Note what is printed at place. joined: letters, which go on the word right before them and may be gone on."""
         if self._is_defining():
             return
-        for also in self._stack[-1].also if text and self._stack else ():
+        top = self._stack.top
+        for also in top.also if text and top is not None else ():
             also.put(place, text, lent=lent, joined=joined)
-        if not (self._stack and self._stack[-1].mute):
+        if top is None or not top.mute:
             self._mark_printed(place)
             self.printed.put(place, text, written=written, lent=lent, joined=joined)
 
@@ -555,7 +631,7 @@ class Reader:
         elsewhere: bool = False,
     ) -> _Open:
         """Open something; math as around it when None. elsewhere: what it holds may be printed elsewhere, or not."""
-        above = self._stack[-1] if self._stack else None
+        above = self._stack.top
         entry = _Open(
             closes,
             place,
@@ -566,22 +642,17 @@ class Reader:
             self.printed.way_in() if elsewhere else None,
             first=len(self.printed.texts),
         )
-        self._stack.append(entry)
+        self._stack.push(entry)
         return entry
 
     def _close(self, closes: str, place: int, walls: tuple[str, ...] = ()) -> _Open | None:
         """Close the innermost thing that `closes` closes, and all it holds; None when there is none this side of walls."""
-        for index in range(len(self._stack) - 1, -1, -1):
-            entry = self._stack[index]
-            if entry.closes == closes:
-                del self._stack[index:]
-                self.opened[place] = min(self.opened[place], entry.place)
-                if entry.around is not None:
-                    self.printed.way_out(entry.around)
-                return entry
-            if entry.closes.startswith(walls or ("\0",)):
-                return None
-        return None
+        entry = self._stack.close(closes, walls)
+        if entry is not None:
+            self.opened[place] = min(self.opened[place], entry.place)
+            if entry.around is not None:
+                self.printed.way_out(entry.around)
+        return entry
 
     def _command(self, name: str, code: str, end: int, place: int) -> int:
         """Take a control word, whose name ends at end in code; where reading goes on."""
@@ -601,7 +672,7 @@ class Reader:
         other = None if name in KNOWN else self._templates.other(name)
         name = name if other is None else other
         own = None if other in KNOWN else self._templates.command(name)
-        if name in TEXT_LETTERS and not (self._stack and self._stack[-1].math):
+        if name in TEXT_LETTERS and not self._is_math():
             self._end_call()
             self._print(place, folded(LETTERS[name]), joined=True)
             return end + len(code[end:]) - len(code[end:].lstrip(" "))
@@ -706,7 +777,7 @@ class Reader:
             own.done = len(parts)
             return
         texts = self.printed
-        if own.done or any(at >= own.start for at, _ in self.parts):  # a definition's text, whose arguments are to come
+        if own.done or (self.parts and self.parts[-1][0] >= own.start):  # a definition's, whose arguments are to come
             return
         held = {
             number: [(texts.texts[atom], texts.written[atom], texts.lent[atom]) for atom in atoms]
@@ -791,7 +862,7 @@ class Reader:
             self._open(")" if sign == "(" else "\\]", place, math=True)
         elif sign in (")", "]"):
             self._close(")" if sign == ")" else "\\]", place)
-        elif sign == "\\" and self._stack and self._stack[-1].math:
+        elif sign == "\\" and self._is_math():
             self._print(place, "")  # the number of the row it ends
         elif sign not in "\\ ,;:!-":
             self._mark_printed(place)
@@ -812,7 +883,7 @@ class Reader:
             return
         if GIVEN < ord(mark) <= GIVEN + 9:
             self._end_call()
-            if not (self._stack and self._stack[-1].mute):
+            if not self._is_mute():
                 self.parts.append((len(self.printed.texts), Given(ord(mark) - GIVEN)))
             self._part()
             return
@@ -824,10 +895,15 @@ class Reader:
                 self._end_group(option, option.call, place)
         else:
             self._end_call()
-            if mark == "=" and self._stack and not self._stack[-1].math and _KEY_FOLLOWS.match(code, at) is not None:
+            if (
+                mark == "="
+                and (top := self._stack.top) is not None
+                and not top.math
+                and _KEY_FOLLOWS.match(code, at) is not None
+            ):
                 self.printed.pass_over()
             if mark not in "&~#":
-                self._mark_printed(place, prints=not (self._stack and self._stack[-1].mute))
+                self._mark_printed(place, prints=not self._is_mute())
 
     def _begin_group(self, call: _Call | None, place: int) -> None:
         """Open a group in braces, the next argument of call when there is one."""
@@ -909,7 +985,7 @@ class Reader:
         if call.own is not None:
             takes = call.own.template.takes
             return takes[call.own.taken : call.own.taken + 1] == "o"
-        if self._stack and self._stack[-1].math and call.name not in _OPTION_IN_MATH:
+        if self._is_math() and call.name not in _OPTION_IN_MATH:
             return False
         if "]" in code[at:]:
             return True
