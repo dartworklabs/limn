@@ -31,6 +31,7 @@ from limn.builds.tex_container_service import (
     command_folder,
     container_name,
     docker_refuses,
+    drop_other_commands,
     find_docker,
     folder_mounts,
     image_here,
@@ -294,6 +295,7 @@ def _start_poppler(docker: Docker, image: str, image_id: str, state: Path, tools
             raise OSError(why)
         for tool in tools:
             write_command(containers.commands, tool, docker.path, name, image_id, in_folder=False)
+        drop_other_commands(containers.commands, tools)
         containers.lead(tools, name)
     except BaseException:
         containers.close()

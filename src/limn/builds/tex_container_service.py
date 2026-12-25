@@ -298,8 +298,8 @@ def _commands_root() -> Path:
 
 
 def command_folder(state: Path) -> Path:
-    """The private folder of the commands of the run that holds `state`, made when missing, with its FIFO and without
-    commands an earlier run needed and this one may not."""
+    """The private folder of the commands of the run that holds `state`, made when missing, with its FIFO. It may hold
+    commands of an earlier run: drop_other_commands() before it goes on PATH."""
     folder = _commands_root() / run_name(state)
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
@@ -307,6 +307,14 @@ def command_folder(state: Path) -> Path:
         (folder / "hold").unlink(missing_ok=True)
         os.mkfifo(folder / "hold", 0o600)
     return folder
+
+
+def drop_other_commands(folder: Path, tools: Sequence[str]) -> None:
+    """Leave only the commands `tools`, this run's, in its command folder. One of an earlier run would stand before the
+    tool this machine has by now, and lead to a container that is gone."""
+    for file in folder.iterdir():
+        if file.name not in (*tools, "hold"):
+            file.unlink()
 
 
 def say_older(docker: Docker, image: str) -> None:
@@ -366,8 +374,7 @@ def start_containers(docker: Docker, image: str, image_id: str, state: Path, bui
                 raise OSError(why)
             for tool in tools:
                 write_command(commands, tool, docker.path, name, image_id, in_folder=role == "build")
-        for tool in host_poppler:
-            (commands / tool).unlink(missing_ok=True)
+        drop_other_commands(commands, ("latexmk", *short))
         tex.lead(short, container_name(state, "read"))
     except BaseException:
         tex.close()
