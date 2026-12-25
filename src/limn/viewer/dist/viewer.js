@@ -15504,17 +15504,17 @@ function wrapsTo(page, from, to) {
   if (from.centre >= to.centre || !nextInFlow(page, from, to)) return false;
   if (page.flow.t[page.flow.rows[to.index].at - 1] !== SEARCH_BREAK.HARD) return true;
   if (!onePitch(page, from, to) || !sameSize(page, from, to) || !sameMargin(page, from, to)) return false;
-  const em = (to.fontSize * page.h) / page.w,
+  const emWidth = (to.fontSize * page.h) / page.w,
     left = to.bounds[0];
-  if (left - from.bounds[0] > em / 2) return false;
+  if (left - from.bounds[0] > emWidth / 2) return false;
   const right = passageLines(page).reduce(
     (most, line) =>
-      line && Math.abs(line.bounds[0] - left) <= em / 2 && sameSize(page, line, to)
+      line && Math.abs(line.bounds[0] - left) <= emWidth / 2 && sameSize(page, line, to)
         ? Math.max(most, line.bounds[0] + line.bounds[2])
         : most,
     from.bounds[0] + from.bounds[2],
   );
-  return from.bounds[0] + from.bounds[2] + em / 5 + firstWord(page, to) > right;
+  return from.bounds[0] + from.bounds[2] + emWidth / 5 + firstWord(page, to) > right;
 }
 
 // The printed paragraph a press at a point is meant for, as the stroke of a drag from its first letter to its last: the
