@@ -11,7 +11,7 @@ No TeX is run: the code is read as written, with the text of the manuscript's ow
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 MACRO_DEPTH = 4  # how deep a macro's text may call other macros and still be put in
@@ -725,6 +725,10 @@ class ReadingOrder:
     def last(self, tag: int, line: int) -> int | None:
         """The place where it is read to its end: after the files it names."""
         return self._last.get((tag, line))
+
+    def named(self, places: Iterable[int]) -> tuple[tuple[int, int], ...]:
+        """The input and the line of each place, each once."""
+        return tuple(dict.fromkeys((self.tags[place], self.lines[place]) for place in places))
 
     def reader(self, tag: int, inner: int) -> int | None:
         """The line of input tag at which it read the input inner, itself or through another; None when it did not."""
