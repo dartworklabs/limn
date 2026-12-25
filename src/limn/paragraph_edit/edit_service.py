@@ -22,9 +22,19 @@ from limn.paragraph_edit.edit_values import (
     ReadsOtherwise,
     Refusal,
 )
+from limn.platform.lock_files import lock_names
 
 NAME_BYTES = 150  # of the document's name in that of a copy; a file name holds 255
 KEPT = 20  # the copies kept of one document
+
+
+@dataclass(frozen=True)
+class OtherNames:
+    """The hard links a changed file had. They keep the old text, because a new file took its place. beside are those in
+    the document's folder; elsewhere counts the rest, which only a search of the whole disk would find."""
+
+    beside: tuple[Path, ...]
+    elsewhere: int
 
 
 @dataclass(frozen=True)
@@ -33,6 +43,7 @@ class Changed:
 
     number: ParagraphNumber
     copy: Path
+    others: OtherNames
 
 
 @dataclass(frozen=True)
@@ -61,8 +72,7 @@ def change_file(path: Path, edit: Edit) -> Outcome:
     """Make the change in the file at path, through a link when it is one. Raises Unreadable for a document that
     cannot be read and OSError when a file cannot be written; the document is then as it was."""
     document = path.resolve(strict=True)
-    # Word puts "~$" before a short name and in place of the first one or two letters of a longer one
-    for mark in (*("~$" + document.name[cut:] for cut in range(3)), ".~lock.%s#" % document.name):
+    for mark in lock_names(document.name):
         beside = document.with_name(mark)
         if os.path.isfile(beside):  # False for a name that is too long, where Path.is_file can raise
             return OpenElsewhere(beside)
@@ -81,8 +91,24 @@ def change_file(path: Path, edit: Edit) -> Outcome:
         with _beside(document, data) as fresh:
             if document.read_bytes() != raw:
                 return ChangedMeanwhile()
+            others = _other_names(document)
             os.replace(fresh, document)
-        return Changed(number, copy)
+        return Changed(number, copy, others)
+
+
+def _other_names(document: Path) -> OtherNames:
+    """The other names of the file as it is now."""
+    file = document.stat()
+    if file.st_nlink == 1:
+        return OtherNames((), 0)
+    beside: list[Path] = []
+    with contextlib.suppress(OSError):  # a folder whose names this account may not list
+        for name in sorted(os.listdir(document.parent)):
+            entry = document.with_name(name)
+            with contextlib.suppress(OSError):  # gone meanwhile
+                if name != document.name and os.path.samestat(entry.lstat(), file):
+                    beside.append(entry)
+    return OtherNames(tuple(beside), max(0, file.st_nlink - 1 - len(beside)))
 
 
 @contextlib.contextmanager

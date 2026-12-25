@@ -200,10 +200,10 @@ cmd_add() {
             --extra) need_value "$@"; extra_args=$2; shift 2 ;;
             --no-serve) serve=0; shift ;;
             --no-start) start=0; serve=0; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
-    [[ -n "$manuscript" ]] || die "--manuscript <manuscript dir> is required"
+    [[ -n "$manuscript" ]] || misuse "--manuscript <manuscript dir> is required"
     [[ -d "$manuscript" ]] || die "manuscript dir does not exist: $manuscript"
     manuscript=$(cd "$manuscript" && pwd -P)
     [[ -z "$port" ]] || valid_port "$port" || die "--port must be a port number from 1024 to 65535: $port"
@@ -216,12 +216,14 @@ cmd_add() {
         validate_doc_specs "$manuscript" "${docs[@]}"
     elif [[ -n "$main" ]]; then
         [[ "$stage" == auto ]] || die "--stage is only used for auto-detection without --doc/--main"
-        [[ "$main" != *.[mM][dD] ]] || die "--main takes the LaTeX main (.tex) — a Markdown document is added with --doc <key>=<name>:$main"
-        ! main_is_figure_map "$main" || die "--main takes the LaTeX main (.tex) — a figure document is added with --doc <key>=<name>:$main"
-        [[ ! "$(name_suffix "$main")" =~ ^\.(hwp|hwpx|docx)$ ]] || die "--main takes the LaTeX main (.tex) — a HWP or Word document is added with --doc <key>=<name>:$main"
-        ! main_is_text_doc "$main" || die "--main takes the LaTeX main (.tex) — a text document is added with --doc <key>=<name>:$main"
+        [[ "$main" != *.[mM][dD] ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a Markdown document is added with --doc <key>=<name>:$main"
+        ! main_is_figure_map "$main" || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a figure document is added with --doc <key>=<name>:$main"
+        [[ ! "$(name_suffix "$main")" =~ ^\.(hwp|hwpx|docx)$ ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a HWP or Word document is added with --doc <key>=<name>:$main"
+        [[ "$(name_suffix "$main")" != .pdf ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a PDF document is added with --doc <key>=<name>:$main"
+        [[ "$(name_suffix "$main")" != .doc ]] || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — save the old Word format (.doc) as .docx in Word, and add that with --doc <key>=<name>:<path>"
+        ! main_is_text_doc "$main" || die "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript — a text document is added with --doc <key>=<name>:$main"
         [[ "$main" == */* ]] || main=$(basename "$(listed_file "$manuscript/$main")")
-        [[ "$main" != */* && -f "$manuscript/$main" ]] || die "main .tex is not at the top of the manuscript dir: $manuscript/$main"
+        [[ "$main" != */* && -f "$manuscript/$main" ]] || die "the main file is not at the top of the manuscript dir: $manuscript/$main"
         main_check_dot "$manuscript" "$manuscript/$main"
     elif detect_docs_layout "$manuscript" "$stage"; then
         docs=("${DETECTED_DOCS[@]}")
@@ -230,7 +232,7 @@ cmd_add() {
         local d
         for d in "${docs[@]}"; do say "  $d"; done
     else
-        main=$(detect_main "$manuscript") || die "automatic main .tex detection failed"
+        main=$(detect_main "$manuscript") || die "automatic main file detection failed"
         main_check_dot "$manuscript" "$manuscript/$main"
     fi
     [[ -z "$accent" || "$accent" =~ ^#[0-9a-fA-F]{6}$ ]] || die "--accent must be in #rrggbb format: $accent"
@@ -339,7 +341,7 @@ cmd_start() {
         case "$1" in
             --no-serve) serve=0; shift ;;
             --ignore-claims) ignore=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
@@ -368,7 +370,7 @@ cmd_start() {
 cmd_stop() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     # A unit left behind when its config was deleted by hand can still be stopped.
     load "$n" || unit_is_on "$(unit_of "$n")" || die "no config found: $n"
     stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
@@ -378,7 +380,7 @@ cmd_stop() {
 cmd_remove() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n"
     local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT rc=0
     stop_unit "$n" || rc=$?

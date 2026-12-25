@@ -11,7 +11,7 @@ use std::{
 };
 use typst::{
     Library, LibraryExt, World, WorldExt,
-    diag::{FileError, FileResult},
+    diag::{FileError, FileResult, SourceDiagnostic},
     foundations::{Bytes, Datetime, Duration},
     layout::{Abs, Frame, FrameItem, Point, Transform},
     syntax::{FileId, RootedPath, Source, Span, SyntaxNode, VirtualPath, VirtualRoot},
@@ -106,6 +106,16 @@ impl Project {
                 file.lines().ok()?.byte_to_line(at + usize::from(inside))
             }
         }
+    }
+
+    /// Where the compiler found what it says, as file:line. None when it names no file, as for a layout that does not settle.
+    fn place(&self, said: &SourceDiagnostic) -> Option<String> {
+        let id = said.span.id()?;
+        let row = self
+            .range(said.span)
+            .and_then(|range| self.line_of(id, range.start))
+            .unwrap_or(0);
+        Some(format!("{}:{}", id.vpath().get_without_slash(), row + 1))
     }
 
     /// Why a file the manuscript names cannot be given: the build error the author reads.
@@ -390,22 +400,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     world.read(Path::new("."), Path::new("."))?;
     let compiled = typst::compile::<PagedDocument>(&world);
-    for w in compiled.warnings {
-        eprintln!("{}", w.message);
+    for warning in &compiled.warnings {
+        let place = world.place(warning).map(|at| at + ": ").unwrap_or_default();
+        eprintln!("{place}warning: {}", warning.message);
     }
     let doc = compiled.output.map_err(|errors| {
-        for error in errors {
-            let name = error
-                .span
-                .id()
-                .map(|id| id.vpath().get_without_slash().to_owned())
-                .unwrap_or_else(|| args[1].clone());
-            let row = error
-                .span
-                .id()
-                .and_then(|id| world.line_of(id, world.range(error.span)?.start))
-                .unwrap_or(0);
-            eprintln!("{}:{}: {}", name, row + 1, error.message);
+        for error in &errors {
+            let place = world.place(error).unwrap_or_else(|| args[1].clone() + ":1");
+            eprintln!("{place}: {}", error.message);
         }
         "Typst compilation failed"
     })?;

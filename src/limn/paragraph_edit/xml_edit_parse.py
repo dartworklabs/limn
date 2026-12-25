@@ -10,9 +10,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from limn.paragraph_edit.edit_values import CannotChange, Reason, Splice, Wording
+from limn.paragraph_edit.edit_values import NO_LOOKS, CannotChange, Looks, Reason, Splice, StyleNumber, Wording
 from limn.platform.paragraph_parts import Box
-from limn.platform.xml_paragraphs import Fixed, Written, XmlParagraph
+from limn.platform.xml_paragraphs import Fixed, Run, Written, XmlParagraph
 
 _NAME = re.compile(rb"<(?!/)(?:[^\s/<>:]+:)?([^\s/>]+)")
 _LINES = re.compile(rb"<((?:[^\s/<>:]+:)?linesegarray)\b[^>]*>")
@@ -34,6 +34,8 @@ _TABLE_BEGINS = re.compile(_MARKS + rb"<(?:[^\s/<>:]+:)?tbl[\s>]")
 _CONTENT_BEGINS = re.compile(rb"<(?:[^\s/<>:]+:)?sdtContent\s*>" + _MARKS + rb"\Z")
 _CONTENT_ENDS = re.compile(_MARKS + rb"</(?:[^\s/<>:]+:)?sdtContent\s*>")
 _BREAKS = re.compile(rb"""\b(id|pageBreak|columnBreak|merged)\s*=\s*(?:"[^"]*"|'[^']*')""")
+_CHAR_SHAPE = re.compile(rb"""\bcharPrIDRef\s*=\s*["'](\d{1,9})["']""")
+_STYLE = re.compile(rb"""\bstyleIDRef\s*=\s*["'](\d{1,9})["']""")
 BETWEEN = "a table, a picture, a note, a field, a tab or a line break lies within the changed words"
 NEAR = 4000  # the bytes around a paragraph in which its neighbours are looked for
 INSIDE = "it lies in a field or a tracked change, which would take the change with it"
@@ -44,8 +46,9 @@ Change = tuple[int, int, bytes]  # the bytes from start to end of the part give 
 
 @dataclass(frozen=True)
 class HwpxForm:
-    """How a .hwpx part writes a paragraph."""
+    """How a .hwpx part writes a paragraph. looks are those of the document."""
 
+    looks: Looks = NO_LOOKS
     plain: frozenset[bytes] = frozenset(b"p run t tab lineBreak nbSpace fwSpace hyphen linesegarray lineseg".split())
 
     def text(self, prefix: str, text: str) -> bytes:
@@ -53,13 +56,26 @@ class HwpxForm:
         return ("<%st>%s</%st>" % (prefix, escape(text), prefix)).encode()
 
     def run(self, part: bytes, like: XmlParagraph, text: str) -> bytes:
-        """A run that reads text and looks as the last run of `like`."""
+        """A run that reads text and looks as the last text of `like` that stands in no link or computed field and is
+        neither raised nor lowered. When all its text is such a mark, it looks as its style says, and without text as its
+        last run."""
         name = _prefix(like.prefix)
-        start = '<%srun charPrIDRef="0">' % name
-        if like.runs:
-            tag = part[like.runs[-1].start : like.runs[-1].inner]
-            start = (tag[:-2] + b">" if tag.endswith(b"/>") else tag).decode()
-        return start.encode() + self.text(name, text) + ("</%srun>" % name).encode()
+        own = (
+            like.run_of(atom)
+            for atom in reversed(like.atoms)
+            if isinstance(atom, Written) and atom.text and not atom.link
+        )
+        plain = next((run for run in own if run and _shape(part, run) not in self.looks.raised), None)
+        start = b'<%srun charPrIDRef="0">' % name.encode()
+        style = _STYLE.search(part, like.start, like.inner)
+        shape = self.looks.of_style.get(StyleNumber(int(style[1]))) if style else None
+        if plain or like.runs and (shape is None or not like.text):
+            run = plain or like.runs[-1]
+            tag = part[run.start : run.inner]
+            start = tag[:-2] + b">" if tag.endswith(b"/>") else tag
+        elif shape is not None and like.text:
+            start = b'<%srun charPrIDRef="%d">' % (name.encode(), shape)
+        return start + self.text(name, text) + ("</%srun>" % name).encode()
 
     def beside_link(self, _part: bytes, paragraph: XmlParagraph, text: str) -> bytes:
         """What reads text next to a link of the paragraph: the marks that begin and end one stand inside a run."""
@@ -112,7 +128,13 @@ class WordForm:
         return ("<%sp>" % name).encode() + properties + run + ("</%sp>" % name).encode()
 
 
-HWPX, WORD = HwpxForm(), WordForm()
+WORD = WordForm()
+
+
+def _shape(part: bytes, run: Run) -> int | None:
+    """The number of a .hwpx run's character shape."""
+    found = _CHAR_SHAPE.search(part, run.start, run.inner)
+    return int(found[1]) if found else None
 
 
 def _prefix(prefix: str) -> str:

@@ -13,6 +13,7 @@ from limn.administration.doctor_values import (
     Hangul,
     Kind,
     Latex,
+    LockFile,
     NoDocument,
     NotADocument,
     OneDocument,
@@ -146,6 +147,22 @@ def test_the_file_word_keeps_beside_an_open_document_is_none(repo: Path) -> None
     write(repo, thesis_docx="PK")
     (repo / "~$thesis.docx").write_text("alice")
     assert locate(repo) == OneDocument(Candidate(repo / "thesis.docx", Word()))
+
+
+@pytest.mark.parametrize(
+    ("lock", "documents"),
+    [
+        ("~$port.docx", ["export.docx", "port.docx", "report.docx"]),
+        (".~lock.report.docx#", ["report.docx"]),
+        ("~$notes.txt", []),
+    ],
+)
+def test_a_lock_file_leads_to_the_documents_it_may_stand_beside(repo: Path, lock: str, documents: list[str]) -> None:
+    """Word puts ~$ before a short name and in place of the first letters of a long one, so the name leaves several."""
+    write(repo, port_docx="PK", report_docx="PK", export_docx="PK", support_docx="PK", notes_md="n")
+    (repo / lock).write_text("alice")
+    (repo / "~$report.docx").write_text("alice")
+    assert locate(repo / lock) == LockFile(repo / lock, tuple(repo / name for name in documents))
 
 
 def test_an_old_word_file_is_named_so_that_the_person_can_save_it_anew(repo: Path) -> None:

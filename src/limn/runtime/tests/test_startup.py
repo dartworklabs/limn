@@ -425,11 +425,11 @@ class Documents(unittest.TestCase):
         )
         self.assertEqual(
             startup_documents.pick_documents(self.ms, ["x=y:none.tex"], None),
-            StartupRefused("--doc x: 파일이 없습니다: %s" % (self.ms / "none.tex")),
+            StartupRefused("--doc x: the file does not exist: %s" % (self.ms / "none.tex")),
         )
         self.assertEqual(
             startup_documents.pick_documents(self.ms, [], "none.tex"),
-            StartupRefused("Top-level .tex does not exist: %s" % (self.ms / "none.tex")),
+            StartupRefused("The main file does not exist: %s" % (self.ms / "none.tex")),
         )
 
     def test_main_is_the_first_latex_document_or_the_detected_one(self):
@@ -1161,7 +1161,7 @@ class DocArgs(unittest.TestCase):
 
     def test_rejects_bad_specs(self):
         """Each malformed --doc returns the refusal naming the first rule it breaks (never raises), and
-        doc_refusal_message words it as the server always has."""
+        doc_refusal_message says it in English, the language of the command line."""
         ms = self.ms.resolve()
         rr, m2 = ms / "sub" / "rr", ms / "manuscript"
         name41 = "가" * 41
@@ -1169,72 +1169,72 @@ class DocArgs(unittest.TestCase):
             (
                 "rr답변서:sub/rr/rr.tex",
                 DocNotKeyed("rr답변서:sub/rr/rr.tex"),
-                "--doc 는 <키>=<표시 이름>:<경로> 형식입니다: 'rr답변서:sub/rr/rr.tex'",
+                "--doc takes <key>=<display name>:<path>: 'rr답변서:sub/rr/rr.tex'",
             ),
-            ("RR=답변서:sub/rr/rr.tex", DocKeyInvalid("RR"), "--doc 키는 영문 소문자·숫자·'-' 1–24자여야 합니다: 'RR'"),
+            ("RR=답변서:sub/rr/rr.tex", DocKeyInvalid("RR"), "a --doc key is 1 to 24 of a-z, 0-9 and '-': 'RR'"),
             (
                 "a" * 25 + "=x:sub/rr/rr.tex",
                 DocKeyInvalid("a" * 25),
-                "--doc 키는 영문 소문자·숫자·'-' 1–24자여야 합니다: '%s'" % ("a" * 25),
+                "a --doc key is 1 to 24 of a-z, 0-9 and '-': '%s'" % ("a" * 25),
             ),
             (
                 "rr=답변서",
                 DocNameUnseparated("rr", "rr=답변서"),
-                "--doc rr: 표시 이름과 경로 사이에 ':' 가 없습니다: 'rr=답변서'",
+                "--doc rr: no ':' between the display name and the path: 'rr=답변서'",
             ),
-            ("rr=:sub/rr/rr.tex", DocNameEmpty("rr"), "--doc rr: 표시 이름이 비었습니다"),
+            ("rr=:sub/rr/rr.tex", DocNameEmpty("rr"), "--doc rr: the display name is empty"),
             (
                 "rr=" + name41 + ":sub/rr/rr.tex",
                 DocNameTooLong("rr", name41),
-                "--doc rr: 표시 이름은 40자 이하여야 합니다: '%s'" % name41,
+                "--doc rr: the display name must be 40 characters or fewer: '%s'" % name41,
             ),
-            ("rr=답변서:", DocPathEmpty("rr"), "--doc rr: 경로가 비었습니다"),
+            ("rr=답변서:", DocPathEmpty("rr"), "--doc rr: the path is empty"),
             (
                 "rr=답변서:../outside.tex",
                 DocOutsideManuscript("rr", "path", ms, ms.parent / "outside.tex"),
-                "--doc rr: 경로 가 --manuscript(%s) 밖입니다: %s" % (ms, ms.parent / "outside.tex"),
+                "--doc rr: the path is outside --manuscript (%s): %s" % (ms, ms.parent / "outside.tex"),
             ),
             (
                 "ms=본문:..::outside.tex",
                 DocOutsideManuscript("ms", "root", ms, ms.parent),
-                "--doc ms: 빌드 루트 가 --manuscript(%s) 밖입니다: %s" % (ms, ms.parent),
+                "--doc ms: the build root is outside --manuscript (%s): %s" % (ms, ms.parent),
             ),
             (
                 "rr=답변서:sub/rr/none.tex",
                 DocFileMissing("rr", rr / "none.tex"),
-                "--doc rr: 파일이 없습니다: %s" % (rr / "none.tex"),
+                "--doc rr: the file does not exist: %s" % (rr / "none.tex"),
             ),
             (
                 "rr=답변서:notes.xlsx",
                 DocKindUnknown("rr", ms / "notes.xlsx"),
-                "--doc rr: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                "--doc rr: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
                 % (" ".join(sorted(TEXT_SUFFIXES)), ms / "notes.xlsx"),
             ),
             (
                 "rv=코멘트:sub::review.pdf",
                 DocExtendedWrongKind("rv", ms / "sub" / "review.pdf"),
-                "--doc rv: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(.limnmap.json)에만 씁니다: %s"
+                "--doc rv: the '::' form is only for LaTeX (.tex) and Typst (.typ) documents and figure maps (.limnmap.json): %s"
                 % (ms / "sub" / "review.pdf"),
             ),
             (
                 "ms=본문:manuscript::../outside.tex",
                 DocMainOutsideRoot("ms", ms / "outside.tex"),
-                "--doc ms: 메인 .tex 가 빌드 루트 밖입니다: %s" % (ms / "outside.tex"),
+                "--doc ms: the main file is outside the build root: %s" % (ms / "outside.tex"),
             ),
             (
                 "ms=본문:manuscript::/abs/m.tex",
                 DocMainAbsolute("ms", Path("/abs/m.tex")),
-                "--doc ms: '::' 뒤 메인은 빌드 루트 기준 상대경로입니다: /abs/m.tex",
+                "--doc ms: the main file after '::' must be relative to the build root: /abs/m.tex",
             ),
             (
                 "ms=본문:manuscript::2nd/m.tex::x",
                 DocExtendedMalformed("ms", "manuscript::2nd/m.tex::x"),
-                "--doc ms: 확장 표기는 <빌드 루트>::<메인.tex> 하나입니다: 'manuscript::2nd/m.tex::x'",
+                "--doc ms: the '::' form is one <build root>::<main file>: 'manuscript::2nd/m.tex::x'",
             ),
             (
                 "ms=본문:nope::2nd/m.tex",
                 DocRootMissing("ms", ms / "nope"),
-                "--doc ms: 빌드 루트 폴더가 없습니다: %s" % (ms / "nope"),
+                "--doc ms: the build root folder does not exist: %s" % (ms / "nope"),
             ),
         ]
         for spec, refusal, message in cases:
@@ -1252,30 +1252,28 @@ class DocArgs(unittest.TestCase):
         (ms / ".Private" / "main.tex").write_text(FIXTURE_TEX, encoding="utf-8")
         (ms / "sub" / "rr" / ".draft.tex").write_text(FIXTURE_TEX, encoding="utf-8")
         (ms / "linked").symlink_to(".Private", target_is_directory=True)
-        why = "원고 폴더에서 점 이름(.git·.env 같은) 아래의 파일은 Limn 이 읽지 않으므로 이 문서를 보일 수 없습니다"
+        why = "Limn never reads a file under a dot-named part of the manuscript (.git, .env, ...), so it cannot serve this document"
         cases = [
             (
                 "pp=논문:.Private/main.tex",
                 DocDotNamed("pp", "path", ".Private", ms / ".Private" / "main.tex"),
-                "--doc pp: 경로 에 점으로 시작하는 이름(.Private)이 있습니다 - %s: %s"
-                % (why, ms / ".Private" / "main.tex"),
+                "--doc pp: the path has a dot-named part (.Private) - %s: %s" % (why, ms / ".Private" / "main.tex"),
             ),
             (
                 "pp=논문:linked/main.tex",
                 DocDotNamed("pp", "path", ".Private", ms / ".Private" / "main.tex"),
-                "--doc pp: 경로 에 점으로 시작하는 이름(.Private)이 있습니다 - %s: %s"
-                % (why, ms / ".Private" / "main.tex"),
+                "--doc pp: the path has a dot-named part (.Private) - %s: %s" % (why, ms / ".Private" / "main.tex"),
             ),
             (
                 "rr=답변서:sub/rr/.draft.tex",
                 DocDotNamed("rr", "path", ".draft.tex", ms / "sub" / "rr" / ".draft.tex"),
-                "--doc rr: 경로 에 점으로 시작하는 이름(.draft.tex)이 있습니다 - %s: %s"
+                "--doc rr: the path has a dot-named part (.draft.tex) - %s: %s"
                 % (why, ms / "sub" / "rr" / ".draft.tex"),
             ),
             (
                 "pp=논문:.Private::main.tex",
                 DocDotNamed("pp", "root", ".Private", ms / ".Private"),
-                "--doc pp: 빌드 루트 에 점으로 시작하는 이름(.Private)이 있습니다 - %s: %s" % (why, ms / ".Private"),
+                "--doc pp: the build root has a dot-named part (.Private) - %s: %s" % (why, ms / ".Private"),
             ),
         ]
         for spec, refusal, message in cases:
@@ -1291,7 +1289,7 @@ class DocArgs(unittest.TestCase):
             startup_documents.make_docs(["rr=a:sub/rr/rr.tex", "rr=b:sub/rr/rr.tex"], self.ms, self.paths),
             DocKeyRepeated("rr"),
         )
-        self.assertEqual(startup_documents.doc_refusal_message(DocKeyRepeated("rr")), "--doc 키가 겹칩니다: rr")
+        self.assertEqual(startup_documents.doc_refusal_message(DocKeyRepeated("rr")), "--doc key is given twice: rr")
         self.assertEqual(
             startup_documents.make_docs(["rr=a:sub/rr/rr.tex", "RR=b:x.tex"], self.ms, self.paths), DocKeyInvalid("RR")
         )
@@ -1308,7 +1306,7 @@ class DocArgs(unittest.TestCase):
         self.assertEqual(startup_documents.make_docs(too_many, self.ms, self.paths), TooManyDocs(DOCS_MAX + 1))
         self.assertEqual(
             startup_documents.doc_refusal_message(TooManyDocs(DOCS_MAX + 1)),
-            "--doc 는 %d개까지입니다(지금 %d개)" % (DOCS_MAX, DOCS_MAX + 1),
+            "--doc allows at most %d documents (got %d)" % (DOCS_MAX, DOCS_MAX + 1),
         )
 
 

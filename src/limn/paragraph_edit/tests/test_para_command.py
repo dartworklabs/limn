@@ -168,6 +168,22 @@ def test_a_link_to_the_document_stays_a_link(document, para, tmp_path):
     assert link.is_symlink() and texts(document)[0] == "일"
 
 
+def test_the_other_name_of_a_changed_file_is_warned_about_once(document, para, tmp_path):
+    """A new file takes the place of the old one, so a hard link keeps the old text. The change is made all the same,
+    and one line says which name was left behind."""
+    beside, elsewhere = document.with_name("같은 글.hwp"), tmp_path / "먼 글.hwp"
+    os.link(document, beside)
+    status, said, why = para("set", document, 1, "--was", "하나", "--text", "일")
+    assert status == 0 and said.startswith("paragraph 1 changed\n")
+    assert why.count("\n") == 1 and why.startswith("limn para: ") and str(beside) in why and "old text" in why
+    assert texts(document)[0] == "일" and texts(beside)[0] == "하나"
+    assert para("set", document, 1, "--was", "일", "--text", "하나")[2] == ""
+    os.link(document, elsewhere)
+    why = para("set", document, 1, "--was", "하나", "--text", "일")[2]
+    assert why.count("\n") == 1 and "1 other name" in why and "old text" in why
+    assert para("set", document, 1, "--was", "일", "--text", "하나")[2] == ""
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any file")
 def test_a_read_only_document_is_left_alone(document, para, tmp_path):
     """Replacing the file would pass over the protection, which the folder's permissions allow."""
@@ -238,6 +254,18 @@ def test_a_file_that_is_no_readable_document_is_one_line_and_status_one(tmp_path
     for words in (("show", tmp_path / name), ("delete", tmp_path / name, 1, "--was", "")):
         status, said, why = para(*words)
         assert (status, said) == (1, "") and why.startswith("limn para: ") and why.count("\n") == 1
+        assert "Errno" not in why
+
+
+@pytest.mark.parametrize("lock", ["~$서.hwp", "~$port.docx", ".~lock.보고서.hwp#"])
+def test_a_lock_file_is_said_to_be_one(document, para, lock):
+    """It is not a damaged document, nor one of another type: the person took the wrong one of two names."""
+    file = document.with_name(lock)
+    file.write_bytes(b"alice")
+    for words in (("show", file), ("set", file, 1, "--was", "x", "--text", "y")):
+        status, said, why = para(*words)
+        assert (status, said) == (1, "") and "%s is not the document" % file in why and why.count("\n") == 1
+    assert file.read_bytes() == b"alice"
 
 
 def test_setup_passes_on_what_kept_the_image_from_being_made(para, monkeypatch):

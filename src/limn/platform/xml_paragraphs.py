@@ -117,6 +117,10 @@ class XmlParagraph:
             at = at.row.outer
         return Place(at.section, at.number, tuple(reversed(steps)))
 
+    def run_of(self, atom: Written) -> Run | None:
+        """The run the text stands in."""
+        return next((run for run in reversed(self.runs) if run.start <= atom.tag), None)
+
     def plain(self) -> Paragraph:
         """The paragraph without its bytes."""
         return Paragraph(self.text, self.place, self.worked_out)

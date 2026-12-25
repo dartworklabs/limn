@@ -198,12 +198,18 @@ die() {
     printf 'limn: %s\n' "$*" >&2
     exit 1
 }
+# misuse <what is wrong> — the command line itself is wrong, as opposed to something that could not be done: exit status 2, as for
+# every command that Python reads. limn update answers 1 for it, as its table of exit codes says (instances.md).
+misuse() {
+    printf 'limn: %s\n' "$*" >&2
+    exit 2
+}
 say() { printf '%s\n' "$*"; }
 warn() { printf 'limn: warning: %s\n' "$*" >&2; }
 
 # need_value <the arguments still to read> — dies when the option they start with is the last one, without its value. `shift 2`
 # would then remove nothing, and the loop that reads the options would never end.
-need_value() { (($# >= 2)) || die "$1 needs a value"; }
+need_value() { (($# >= 2)) || misuse "$1 needs a value"; }
 
 unit_of() { printf 'limn@%s.service' "$1"; }
 
@@ -240,7 +246,7 @@ valid_name() {
     [[ "$1" != serve ]]
 }
 need_name() {
-    [[ -n "${1:-}" ]] || die "a name is required"
+    [[ -n "${1:-}" ]] || misuse "a name is required"
     valid_name "$1" || die "name must match [a-z0-9-]+ (must start with a letter/digit, 'serve' is reserved): '$1'"
 }
 # No leading zero (bash reads 02000 as 1024, the server as 2000) and at most five digits (a longer number wraps around in (( ))).
@@ -1159,7 +1165,7 @@ change_serve() {
 
 # cmd_tailnet_setup — prints how an administrator installs limn-tailnet. It changes nothing and needs no root.
 cmd_tailnet_setup() {
-    [[ $# -eq 0 ]] || die "usage: limn tailnet-setup"
+    [[ $# -eq 0 ]] || misuse "usage: limn tailnet-setup"
     cat << SETUP
 # Run once per machine (Linux, with a /usr/bin/python3 of 3.10 or newer), as an administrator, with the limn of your own
 # account. The first command installs a program that runs as root: do not paste these lines from somebody else, and do not
