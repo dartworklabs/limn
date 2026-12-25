@@ -15,8 +15,10 @@ from limn.pins.location.mapping import (
     line_boxes,
     merge_boxes,
     range_pad,
+    said_once,
     strip_comment,
     trace_range,
+    whole_blocks,
 )
 
 PAGE_W, PAGE_H = 595.28, 841.89
@@ -320,3 +322,69 @@ def test_a_comment_after_a_row_end_is_no_text_of_the_row():
     traced = trace_range([("valve", 0.25)], lines, (4, 4), ("table",))
     assert traced is not None
     assert (traced.default_level[:3], traced.lo, traced.hi) == ("env", 1, 6)
+
+
+# A front matter and a first section without a blank line, as the classes' own templates write them.
+FRONT = (
+    r"\documentclass{article}",  # 1
+    r"\begin{document}",  # 2
+    r"\title{Velvet Ibex",  # 3
+    r"  on the Moor}",  # 4
+    r"\author[a]{Amber Vole\thanks{Heron Institute}}",  # 5
+    r"\affiliation{Marten College} \email{alice@example.com}",  # 6
+    r"\begin{abstract}",  # 7
+    r"\emph{Cinnamon} otters swim",  # 8
+    r"in cold water.",  # 9
+    r"\end{abstract}",  # 10
+    r"\maketitle",  # 11
+    r"\appendix",  # 12
+    r"\section{Cobalt Gecko}",  # 13
+    r"\label{sec:gecko}",  # 14
+    r"\emph{Ochre} badgers dig",  # 15
+    r"\textbf{deep burrows.}",  # 16
+    r"\paragraph{Sable Finch}",  # 17
+    r"sings at dawn.",  # 18
+    r"\end{document}",  # 19
+)
+
+
+def test_a_word_of_a_block_tex_reads_whole_is_on_the_line_that_writes_it():
+    """TeX sets a title at \\maketitle and a beamer frame at its \\end, and SyncTeX names that line for each of their
+    words. Every word of the block tells its line, too short or too common to weigh as it may be, and a word on two of
+    its lines tells none."""
+    assert whole_blocks(FRONT, 11) == [(1, 11)]
+    assert whole_blocks(FRONT, 9) == whole_blocks(FRONT, 10) == []
+    for text, at in (
+        ("the", (4, 4)),
+        ("Moor", (4, 4)),
+        ("Velvet Ibex on th", (3, 4)),
+        ("AMBER VOLE", (5, 5)),
+        ("Marten College", (6, 6)),
+        ("otters", (8, 8)),
+        ("in", (9, 9)),
+        ("In", None),
+        ("Heron Marten", None),
+        ("", None),
+    ):
+        assert said_once(FRONT, whole_blocks(FRONT, 11), text) == at, text
+    frame = [r"\title[Ibex]{Velvet Ibex}", r"\begin{frame}{Ibex}", r"\titlepage", "Two owls, two", r"\end{frame}"]
+    assert whole_blocks(frame, 5) == [(2, 5), (1, 5)]
+    assert said_once(frame, whole_blocks(frame, 5), "owls") == (4, 4)
+    assert said_once(frame, whole_blocks(frame, 5), "Velvet") == (1, 1)
+    assert said_once(frame, whole_blocks(frame, 5), "two") == (4, 4)
+    assert said_once([*frame[:4], "two", frame[4]], [(2, 6)], "two") is None
+
+
+def test_names_set_side_by_side_are_on_the_lines_of_all_their_commands():
+    """A class sets the authors in one row with marks and an "and" between them, which no line of the source writes: the
+    names are found one by one, and the answer goes from the first to the last. Fewer than most of the words found place
+    nothing."""
+    lines = (
+        r"\title{Ibex}",
+        r"\author{Amber Vole}",
+        r"\affiliation{Marten College}",
+        r"\author{Bram Heron}",
+        r"\maketitle",
+    )
+    assert said_once(lines, [(1, 5)], "Amber Vole 1 and Bram Heron 2") == (2, 4)
+    assert said_once(lines, [(1, 5)], "Amber Vole met the other two of them") is None

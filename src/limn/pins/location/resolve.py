@@ -41,11 +41,13 @@ from limn.pins.location.mapping import (
     prints_nothing,
     reaching,
     reads_files,
+    said_once,
     snippet,
     stands_beside,
     synctex_range,
     trace_range,
     truncate_quote,
+    whole_blocks,
 )
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.rotation_values import TurnedPage
@@ -392,9 +394,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # The one line named may only have ended the paragraph whose last word was dragged: that word is on the line above. A
     # print command is what its entries are named by, so there it is not asked.
     only = named or set(ranged)
+    # A line TeX set a whole block at stands for all of it: the drag's words, short and common ones too, tell which line
+    # of the block writes them.
+    whole = whole_blocks(numbered, min(only)) if command is None and len(only) == 1 else []
+    said = said_once(numbered, whole, rtext)
     if command is not None:
         synctex = command
-    elif len(only) == 1 and (ended := last_words_above(numbered, min(only), rtext)) is not None:
+    elif said is not None:
+        synctex, named, middle = said, set(range(said[0], said[1] + 1)), [said[0]]
+    elif not whole and len(only) == 1 and (ended := last_words_above(numbered, min(only), rtext)) is not None:
         synctex, named, middle = (ended, ended), {ended}, [ended]
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
@@ -441,10 +449,11 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         placed = _beside_far(placed, apart)
     ctx.counted.put(str(placed.file), placed.mtime, placed.lines)
     traced = placed.traced
+    by_words = said is not None and placed.file.path == found.path
     return Picked(
         file=placed.file.path,
         page=page,
-        traced=traced,
+        traced=replace(traced, via="text") if by_words else traced,
         n_lines=len(placed.lines),
         snippet=snippet(placed.lines, traced.lo, traced.hi),
         frac=frac,

@@ -1008,6 +1008,9 @@ BODY_END_RE = re.compile(r"\s*\\end\{\s*" + BODY_ENV_RE.pattern + r"\s*\}[\s.,;]
 # The \end line of an environment TeX reads whole and sets there, so that SyncTeX names it for each word of the
 # environment (last_words_above): a beamer frame, a verbatim block, a display or a table.
 WHOLE_END_RE = re.compile(r"\s*\\end\{\s*(?:frame|verbatim\*?|" + BODY_ENV_RE.pattern + r")\s*\}\s*")
+# What prints the title a manuscript gives above it (whole_blocks): the command, or the environment holding \title.
+MAKES_TITLE_RE = re.compile(r"\\(?:maketitle|titlepage)(?![A-Za-z@])")
+TITLE_RE = re.compile(r"\\title(?![A-Za-z@])")
 # A space of a given height or width, whose length is no text: \vspace{-1mm}.
 SPACE_RE = re.compile(r"\\[vh]space\*?\s*\{[^{}]*\}")
 # What stands beside an environment's \\begin or \\end and puts no ink on the page (sets_no_ink): a size, shape, family or
@@ -1515,9 +1518,105 @@ def last_words_above(lines: Sequence[str], number: int, text: str) -> int | None
     return above if above and _printed(printable(lines[above - 1]))[-len(said) :] == said else None
 
 
+def whole_blocks(lines: Sequence[str], number: int) -> list[tuple[int, int]]:
+    """The lines (1-based, inclusive) TeX read before it set any of them at line number of a file, so that SyncTeX names
+    that line for each word they print; the block to look in first comes first, and the list is empty where line number
+    is no such line.
+
+    They are the environment that closes on the line, where TeX reads it whole (WHOLE_END_RE) or it holds the \\title,
+    and all that stands above a command that prints the title (MAKES_TITLE_RE), on the line or in that environment (a
+    beamer frame's \\titlepage)."""
+    if not 1 <= number <= len(lines):
+        return []
+    code = strip_comment(lines[number - 1])
+    blocks: list[tuple[int, int]] = []
+    if ENV_TOK_RE.search(code):
+        closing = [(a, b) for a, b, name in env_spans(lines) if b == number and name != "document"]
+        blocks = [
+            (a, b)
+            for a, b in closing[-1:]
+            if WHOLE_END_RE.fullmatch(code) or any(TITLE_RE.search(strip_comment(line)) for line in lines[a - 1 : b])
+        ]
+    first = blocks[0][0] if blocks else number
+    if any(MAKES_TITLE_RE.search(strip_comment(line)) for line in lines[first - 1 : number]):
+        blocks.append((1, number))
+    return blocks
+
+
+def said_once(lines: Sequence[str], blocks: Sequence[tuple[int, int]], text: str) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) that write what a drag printed (text) in the first of blocks that writes it at all,
+    None where it writes it twice, no block does, or the drag printed no word.
+
+    What was printed is sought whole, the shortest words and the numbers too: its words in their order with nothing
+    printed between them. Of several words the first and the last may be cut, as a box cuts them; a word alone is a word
+    of its own. Where no block writes it whole - names a class sets side by side stand in commands of their own, and a
+    mark is printed after them - its runs of two words or more that a block writes once are its places, all of them
+    together, if they hold most of its words. A place in an option ([Short title], which a page's header prints) counts
+    only where there is no other, and a word printed in capitals is sought in any case, as a class prints a name
+    written otherwise."""
+    said = _PRINTED_RE.findall(text)
+    written = [_Written.of(lines, *block, read) for block in blocks for read in (strip_options, str)]
+    for place in written if said else ():
+        found = place.places(said)
+        if found:
+            return found[0] if len(found) == 1 else None
+    return next((runs for place in written if (runs := _runs_said(place, said)) is not None), None)
+
+
+@dataclass(frozen=True)
+class _Written:
+    """The words some lines of a file print, in order and each followed by a space (words), first the number (1-based) of
+    the first of the lines, and starts where in words each line begins."""
+
+    words: str
+    first: int
+    starts: Sequence[int]
+
+    @classmethod
+    def of(cls, lines: Sequence[str], first: int, last: int, read: Callable[[str], str]) -> "_Written":
+        """The words lines first..last print (printable) as read takes each line."""
+        words, starts = "", []
+        for line in lines[first - 1 : last]:
+            starts.append(len(words))
+            words += "".join(word + " " for word in _PRINTED_RE.findall(printable(read(line))))
+        return cls(words, first, starts)
+
+    def places(self, said: Sequence[str]) -> list[tuple[int, int]]:
+        """The lines (1-based, inclusive) of each place that writes the words said in their order (said_once)."""
+        asked = " ".join(f"(?i:{re.escape(w)})" if len(w) > 1 and w.isupper() else re.escape(w) for w in said)
+        if len(said) == 1:
+            asked = r"(?<!\S)" + asked + r"(?!\S)"
+        spans = (m.span() for m in re.finditer(asked, self.words))
+        return [(self._line(start), self._line(end - 1)) for start, end in spans]
+
+    def _line(self, at: int) -> int:
+        """The number of the line that holds index at of words."""
+        return self.first + bisect_right(self.starts, at) - 1
+
+
+def _runs_said(written: _Written, said: Sequence[str]) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) from the first to the last of the runs of said, of two words or more and each as
+    long as it can be, that written holds at one place, None where they hold no more than half of said's words."""
+    found: list[tuple[int, int]] = []
+    held = start = 0
+    while start < len(said) - 1:
+        end = start + 2
+        while end < len(said) and written.places(said[start : end + 1]):
+            end += 1
+        places = written.places(said[start:end])
+        if len(places) == 1:
+            found += places
+            held += end - start
+        start = end if places else start + 1
+    return (min(a for a, _ in found), max(b for _, b in found)) if held * 2 > len(said) else None
+
+
+_PRINTED_RE = re.compile(r"[^\W_]+")  # a word or a number, the shortest too
+
+
 def _printed(text: str) -> list[str]:
     """The words and numbers of a text in order, in lower case, the shortest too."""
-    return [word.group().lower() for word in re.finditer(r"[^\W_]+", text)]
+    return [word.lower() for word in _PRINTED_RE.findall(text)]
 
 
 def leaves_paragraph(lines: Iterable[str]) -> bool:
