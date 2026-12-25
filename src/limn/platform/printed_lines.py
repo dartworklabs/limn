@@ -77,7 +77,7 @@ def _placed(
             continue
         row, loose = spot.row, spot.before < 0 < spot.after == len(spot.row.kids)
         text = folded(word.text)
-        at = (row.at, float(index)) if loose else (spot.at, word.left)
+        at = (row.at, float(index)) if loose else (spot.at, spot.left)
         if (told := bounds.window(row, spot.before, spot.after)) is not None:
             unit = -1 - row.at if loose else told[1]
             placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], opens=_opens(row)))
@@ -203,7 +203,7 @@ def _placed_on_whole(
         word = words[index]
         text = folded(word.text)
         if recorded and spot is not None:
-            yield PlacedWord(index, text, WHOLE_PAGE, spot.row.at, spot.row.v, (spot.at, word.left), whole)
+            yield PlacedWord(index, text, WHOLE_PAGE, spot.row.at, spot.row.v, (spot.at, spot.left), whole)
         else:
             yield PlacedWord(index, text, WHOLE_PAGE, round(word.bottom), word.bottom, (index, 0.0), whole)
 
