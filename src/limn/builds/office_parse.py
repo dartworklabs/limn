@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from itertools import groupby
+from os.path import commonprefix
 from typing import NamedTuple, TypeAlias
 
 from limn.builds.typst_parse import Mark
@@ -33,8 +34,9 @@ LETTERS_ABOVE = 0.78  # the share of a line's height that lies above the line it
 
 Rect: TypeAlias = tuple[float, float, float, float]
 load_json: Callable[[bytes], object] = json.loads
-_NOT_WORD = re.compile(r"\W+")
-_SIGNS = re.compile(r"[^\w\s]+")
+# An underscore is a sign here: a line to fill in is often a tab that prints as a row of them.
+_NOT_WORD = re.compile(r"[\W_]+")
+_SIGNS = re.compile(r"(?:[^\w\s]|_)+")
 # Python before 3.14 sorts a row of combining signs in a time that grows with the square of its length. A joiner that
 # prints nothing, put behind every thirty, ends the row (the Stream-Safe Text Format of Unicode's UAX #15). The two
 # letters are Japanese sound marks, which become such signs when they are taken apart.
@@ -304,7 +306,8 @@ def map_word(
     A piece whose text is not the paragraph's belongs to it all the same when another in that colour reads as the
     paragraph does: a PDF gives the letters of an Arabic or Hebrew line in no order to rely on, with others for the
     strokes that lengthen a word, and the number of a note or the sound beside a sign is not in the text. A colour that
-    the author chose and that is a paragraph's by chance has no such piece."""
+    the author chose and that is a paragraph's by chance has no such piece, nor does all that is printed in it read as a
+    paragraph with hidden words (_threads)."""
     numbered = [(printed, number) for printed, number in pieces if 1 <= number <= len(paragraphs)]
     # what a field prints can differ between the copies, such as the time or the name of the file
     moved = _moved((printed for printed, number in numbered if not paragraphs[number - 1].worked_out), shown)
@@ -314,8 +317,13 @@ def map_word(
         if number not in trusted:
             if number not in keys:
                 keys[number] = key_of(paragraphs[number - 1].text)
-            if belongs(key_of(printed.text), keys[number]):
+            if belongs(key_of(printed.text), keys[number]) or _is_leader(printed.text, paragraphs[number - 1].text):
                 trusted.add(number)
+    said: dict[int, list[str]] = {}
+    for printed, number in numbered:
+        if number not in trusted:
+            said.setdefault(number, []).append(printed.text)
+    trusted |= {number for number, texts in said.items() if _threads(key_of("".join(texts)), keys[number])}
     marks: list[Mark] = []
     found = missed = 0
     for printed, number in numbered:
@@ -329,6 +337,25 @@ def map_word(
         else:
             marks[-1] = joined
     return MapResult(marks, found, missed)
+
+
+def _is_leader(printed: str, paragraph: str) -> bool:
+    """Whether the line is a row of one sign and the paragraph has only blanks, one of which can be a tab that prints as
+    such a row."""
+    return bool(paragraph) and not paragraph.strip() and len(printed.strip()) > 1 and len(set(printed.strip())) == 1
+
+
+def _threads(printed: Key, paragraph: Key) -> bool:
+    """Whether all that is printed is the paragraph with some letters left out or more put between: hidden words are in
+    the file and not on the page, and the form of a sign that only a newer Word knows is the other way round. Either the
+    shorter is the beginning and the end of the longer, or it has at least half of the longer's letters in their order."""
+    short, long = sorted((printed.plain.letters, paragraph.plain.letters), key=len)
+    if len(short) < 4:
+        return False
+    if len(commonprefix((short, long))) + len(commonprefix((short[::-1], long[::-1]))) >= len(short):
+        return True
+    rest = iter(long)
+    return 2 * len(short) >= len(long) and all(letter in rest for letter in short)
 
 
 def _joined(last: Mark, number: int, printed: Printed) -> Mark | None:

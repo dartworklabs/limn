@@ -709,6 +709,36 @@ def test_a_line_with_a_field_in_its_paragraph_belongs_to_it_by_the_colour_alone(
     assert (placed(result), result.missed) == ([(1, n) for n in range(1, 6)], 1)
 
 
+@pytest.mark.parametrize(
+    ("text", "said", "held"),
+    [
+        ("보이는 글 숨긴 긴 글이 여기에 아주 길게 있다 끝까지 간다", ["보이는 글 끝까지 간다"], True),
+        ("하나 숨김 둘 숨김 셋 넷", ["하나 둘 셋 넷"], True),
+        ("I prefer w16sdtflw16du", ["I prefer w14"], False),
+        ("I prefer ", ["I prefer w14"], True),
+        ("가나다라마바사", ["다가"], False),
+        ("값", ["값이 큰 다른 글"], False),
+    ],
+    ids=["one gap", "two gaps", "another word", "more than the file has", "another order", "too short"],
+)
+def test_a_paragraph_with_hidden_words_is_found_by_all_that_is_printed(text, said, held):
+    """The file has words that LibreOffice does not print, so no piece around them reads as the paragraph."""
+    pieces = [piece(one, 0, top=100 + 20 * n) for n, one in enumerate(said)]
+    result = word([text], pieces)
+    assert (bool(result.marks), result.missed) == (held, 0 if held else len(said))
+
+
+def test_a_line_to_fill_in_belongs_to_the_paragraph_of_its_tab():
+    """Word and LibreOffice print a tab as a row of signs, which are not in the text."""
+    texts = ["  forduló 20  ", " ", "", "다른 글"]
+    said = ["______ forduló", "20 ______", "______", "______", "______"]
+    pieces = [
+        piece(one, font, top=100 + 40 * n) for n, (one, font) in enumerate(zip(said, (0, 0, 1, 2, 3), strict=True))
+    ]
+    result = word(texts, pieces, fonts=(1, 2, 3, 4))
+    assert (placed(result), result.missed) == ([(1, 1), (1, 1), (1, 2)], 2)
+
+
 def test_a_bound_control_belongs_to_its_paragraph_by_the_colour_alone():
     """LibreOffice prints the document's title as it is now where Word left the one it last knew. That goes for the
     paragraphs the control stands in or holds, and not for the one a box with such a control hangs on."""
