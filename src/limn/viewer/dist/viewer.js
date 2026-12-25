@@ -15475,6 +15475,9 @@ function releaseReferences(host) {
   layer.remove();
   layers.delete(host);
 }
+function releaseAllReferences() {
+  for (const host of [...layers.keys()]) releaseReferences(host);
+}
 
 function closeVectorDocument(doc) {
   if (!doc) return;
@@ -15535,6 +15538,7 @@ function releaseAllVectorPages() {
   dismissReference();
   cancelVectorDraw();
   Array.from(VECTOR_PDF.st.keys()).forEach(releasePageCanvases);
+  releaseAllReferences();
 }
 function cancelVectorDraw() {
   const drawing = VECTOR_PDF.cur;

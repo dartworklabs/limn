@@ -158,5 +158,9 @@ function releaseReferences(host: HTMLElement) {
   layer.remove();
   layers.delete(host);
 }
+/** Take the links of every page down, also of pages that are no longer in the document: their boxes were replaced. */
+function releaseAllReferences() {
+  for (const host of [...layers.keys()]) releaseReferences(host);
+}
 
-export { readReferences, releaseReferences };
+export { readReferences, releaseAllReferences, releaseReferences };
