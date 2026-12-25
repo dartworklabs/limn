@@ -108,6 +108,25 @@ class FirstVisit(LiveBase):
         self.assertTrue(tab.stale_said())
 
 
+class FileOpenedByItself(LiveBase):
+    """A file of the document opened in a tab of its own is that file, not the viewer."""
+
+    def test_a_page_image_opened_by_itself_does_not_replace_the_kept_page(self):
+        """The browser's own 'open image in a new tab' is a navigation, as opening the viewer is. The viewer's tab
+        opened again cut off is still the viewer."""
+        tab = self.open_live()
+        tab.reopen()
+        built = tab.build()
+        image = tab.page.evaluate("'/pages/'+META.pages_build+'/'+META.pages[0].name")
+        other = tab.context.new_page()
+        answer = other.goto(self.base + image)
+        self.assertEqual(answer.headers["content-type"], "image/png")
+        tab.until(lambda: image in tab.cache_urls(), what="the image kept under its own address")
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.build(), built)
+
+
 class NewVersion(LiveBase):
     """A new version of Limn is on the server while a tab is open on the one before."""
 

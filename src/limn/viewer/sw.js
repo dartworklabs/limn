@@ -5,9 +5,9 @@
 // Online nothing changes: every request goes to the network first, and a copy of each successful same-origin GET of a
 // static file, this build's PDF or its page images is kept. A copy answers only when the network fails, so an online
 // visit never reads a stale screen. `/api/*` is neither kept nor answered from a copy - a stale pin list must never
-// read as the current one. A navigation the network refuses is answered with the kept page: the viewer is one HTML
-// page for every document and query (viewer/assemble.py), so one entry serves them all, and the script it loads
-// (/viewer.js?v=<key>) is kept under its own address like any other static file.
+// read as the current one. The page opened with no network is the kept one: the viewer is one HTML page for every
+// document (viewer/assemble.py) - which one is on screen rides in the hash (#doc=), which is never sent - so one entry
+// serves them all, and the script it loads (/viewer.js?v=<key>) is kept under its own address like any other file.
 const CACHE = 'limn-offline-v1';
 const SHELL = '/';
 // Where a page waits whose own script is not kept yet (keepShell).
@@ -38,17 +38,14 @@ function cacheable(url) {
 function docFile(url) {
   return url.pathname === '/pdf' || url.pathname.startsWith('/pages/');
 }
-// Whether this answer is the viewer page itself. The page is the same HTML for every document - which one is on screen
-// rides in the hash (#doc=), which is never sent - so every such answer, whatever its query, is kept under the one shell
-// key: a copy taken by [오프라인으로 받기] on `/#doc=ms` is then what a later visit to `/` or to another document gets.
-function isShell(request, response) {
-  if (request.mode === 'navigate') return true;
-  const t = (response && response.headers && response.headers.get('content-type')) || '';
-  return t.indexOf('text/html') === 0;
+// Whether this URL is the viewer page itself: '/', whatever its query, for the page is the same HTML for every document.
+// A file opened in a tab of its own (a page image, the PDF) is a navigation too, and is that file.
+function isShell(url) {
+  return url.pathname === SHELL;
 }
 // The key a response is kept under: the page is the shell whatever its query, everything else its full URL.
-function cacheKey(request, url, response) {
-  return isShell(request, response) ? new Request(self.location.origin + SHELL) : new Request(url.href);
+function cacheKey(url) {
+  return new Request(isShell(url) ? self.location.origin + SHELL : url.href);
 }
 // The kept copy under this path, and the address of the script a page loads (index.html's one /viewer.js?v=<key>).
 const heldAt = (c, path) => c.match(new Request(self.location.origin + path));
@@ -90,7 +87,7 @@ async function dropOldScripts(c) {
 // reading can no longer be cloned (observed - every copy was refused this way and the cache stayed empty).
 // Answers whether the copy was written: the cache may refuse it (the browser is out of room), and a file reported as
 // kept that is not there leaves a build recorded as whole with pages missing.
-async function keep(request, url, response) {
+async function keep(url, response) {
   if (!response || !response.ok || response.type === 'opaque' || response.type === 'error') return false;
   let copy;
   try {
@@ -100,9 +97,9 @@ async function keep(request, url, response) {
   }
   try {
     const c = await caches.open(CACHE);
-    if (isShell(request, response)) await keepShell(c, copy);
+    if (isShell(url)) await keepShell(c, copy);
     else {
-      await c.put(cacheKey(request, url, response), copy);
+      await c.put(cacheKey(url), copy);
       if (url.pathname === '/viewer.js') await scriptKept(c, url.pathname + url.search);
     }
     return true;
@@ -177,7 +174,7 @@ self.addEventListener('fetch', (e) => {
     (async () => {
       let copy;
       try {
-        copy = await caches.match(cacheKey(request, url, null));
+        copy = await caches.match(cacheKey(url));
       } catch (_) {}
       if (copy && Date.now() < downUntil) {
         written();
@@ -202,7 +199,7 @@ self.addEventListener('fetch', (e) => {
         // A conditional request this worker passed on can be answered 304, which is no body to answer the page with: the
         // kept copy is what 304 says is current. Without one the request is made again for the whole answer.
         if (r.status === 304) {
-          const hit = await caches.match(cacheKey(request, url, r));
+          const hit = await caches.match(cacheKey(url));
           if (hit) {
             downUntil = 0;
             written();
@@ -215,15 +212,11 @@ self.addEventListener('fetch', (e) => {
           if (!r) return down();
         }
         downUntil = 0;
-        keep(request, url, r).then(written, written);
+        keep(url, r).then(written, written);
         return r;
       } catch (err) {
         written();
         if (copy) return copy;
-        if (request.mode === 'navigate') {
-          const shell = await caches.match(new Request(self.location.origin + SHELL));
-          if (shell) return shell;
-        }
         throw err;
       }
     })(),
@@ -240,7 +233,7 @@ async function adopt(url, page) {
   let r = null;
   if (!page) r = await from('only-if-cached').catch(() => null);
   if ((!r || !r.ok) && (page || url.pathname === '/viewer.js')) r = await from('default');
-  return !!r && keep(new Request(url.href), url, r);
+  return !!r && keep(url, r);
 }
 // What the page asks of this worker (offline.js). Each reply goes back on the port the page sent, so a page never
 // waits on a worker that was replaced meanwhile.
@@ -283,7 +276,7 @@ self.addEventListener('message', (e) => {
               failed.push(u);
               continue;
             }
-            if (await keep(request, url, r)) kept++;
+            if (await keep(url, r)) kept++;
             else failed.push(u);
           } catch (_) {
             failed.push(u);
