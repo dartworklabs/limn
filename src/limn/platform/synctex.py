@@ -193,7 +193,7 @@ def read_pages(path: Path) -> PagesRecord:
     scale = {b"Unit": 1, b"Magnification": _MAGNIFICATION_ONE}
     blanks: dict[int, float] = {}
     gaps: list[int] = []
-    left: list[tuple[int, bytes, bool]] = []
+    left: list[tuple[int, bytes, int, bool]] = []
     page = 0
     stamp = b""
     sheet: _SheetBox | None = None
@@ -226,20 +226,20 @@ def read_pages(path: Path) -> PagesRecord:
                     scale[found["scale"]] = int(found["by"])
                 else:
                     if found["shut"] and sheet is not None:
-                        left.append((page, stamp, _holds_line(sheet)))
+                        tag, line = stamp.split(b",")
+                        left.append((page, tag, int(line), _holds_line(sheet)))
                         if gaps:
                             blanks[page] = _middle_gap(gaps, scale[b"Unit"], scale[b"Magnification"])
                     page = int(found["page"]) if found["page"] else 0
                     sheet = None
                     open_boxes = []
                     gaps = []
-    except (OSError, EOFError, ValueError, zlib.error):
+    except (OSError, EOFError, ValueError, OverflowError, zlib.error):  # OverflowError: a number no page has
         return PagesRecord()
     read = Counter(names.values())
     pages: list[PageShipped] = []
-    for number, at, holds_line in left:
-        tag, line = at.split(b",")
+    for number, tag, line, holds_line in left:
         name = names.get(tag)
         if name is not None and read[name] == 1:
-            pages.append(PageShipped(number, SyncTeXInputName(os.fsdecode(name)), int(line), holds_line))
+            pages.append(PageShipped(number, SyncTeXInputName(os.fsdecode(name)), line, holds_line))
     return PagesRecord(tuple(pages), blanks)
