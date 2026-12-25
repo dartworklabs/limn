@@ -1,9 +1,12 @@
 """What a finger's double tap and long press take from the printed text of a page (docs/handbook/viewer.md §모바일 레이아웃).
 
-A paper set in two columns, on a phone: the double tap makes the tapped column fill the screen.
+A paper set in two columns, on a phone: the double tap makes the tapped column fill the screen, and the long press marks
+and quotes the paragraph it picks.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_touch_text.py
 """
+
+from urllib.parse import urlparse
 
 from limn.viewer.tests.test_viewer_search import PDF_READY, build_dir, put_build, search_pdf
 
@@ -44,6 +47,14 @@ class TouchText(BrowserBase):
         page.wait_for_function(PDF_READY, timeout=20000)
         settle(page)
         return page
+
+    def route(self, route):
+        """The fixture's routes, with a pick answered for the rectangle it asked about, as the server does."""
+        request = route.request
+        if urlparse(request.url).path == "/api/pick":
+            self.asked = request.post_data_json
+            self.PICK = {"frac": self.asked["frac"], "pdf_build": self.asked["pdf_build"], "quote": ""}
+        return super().route(route)
 
     def at(self, page, x, y):
         """Where the point x, y of page 1, in points from its top left corner, stands on the screen."""
@@ -88,3 +99,42 @@ class TouchText(BrowserBase):
         fit = page.evaluate("PAGE_SCALE")
         self.double_tap(page, 250, 68)
         self.assertAlmostEqual(page.evaluate("PAGE_SCALE") / fit, 2, delta=0.02)
+
+    def long_press(self, page, x, y):
+        """A finger held on that point until the viewer picks; what is marked, quoted and asked about, in page points."""
+        cdp = page.context.new_cdp_session(page)
+        spot = self.at(page, x, y)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": spot[0], "y": spot[1]}]})
+        page.wait_for_function("COMPOSE.current&&!COMPOSE.picking", timeout=8000)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        settle(page)
+        marked = page.evaluate(
+            """() => { const page = document.querySelector('#p1').getBoundingClientRect();
+              return [COMPOSE.box, ...document.querySelectorAll('.sel-part')].map(e => { const r = e.getBoundingClientRect();
+                return [(r.left - page.left) / page.width * 612, (r.top - page.top) / page.height * 792].map(Math.round); }); }"""
+        )
+        quote = page.evaluate("COMPOSE.current.quote")
+        return marked, quote, [self.asked[key] for key in ("x0", "y0", "x1", "y1")]
+
+    def test_a_long_press_marks_and_quotes_the_paragraph_it_picks(self):
+        """Every line of the pressed paragraph is marked, no line of the next one or of the other column, and the quote is
+        the paragraph's words - from any of its lines, and from the white space over it."""
+        for name, x, y in (("on a line", LEFT_X + 60, 156), ("over the paragraph", LEFT_X + 60, 116)):
+            with self.subTest(press=name):
+                marked, quote, asked = self.long_press(self.view(), x, y)
+                self.assertEqual(quote, " ".join(FIRST))
+                self.assertEqual(len(marked), len(FIRST))
+                for left, _ in marked:
+                    self.assertAlmostEqual(left, LEFT_X, delta=1)
+                self.assertLess(asked[1], 132)
+                self.assertGreater(asked[3], 156)
+                self.assertLess(asked[3], 180)
+
+    def test_a_long_press_away_from_the_text_asks_about_the_point(self):
+        """The empty foot of the page has no paragraph: the small box around the point is asked about, as it is on a
+        figure."""
+        marked, quote, asked = self.long_press(self.view(), LEFT_X + 60, 600)
+        self.assertEqual(len(marked), 1)
+        self.assertFalse(quote)
+        self.assertAlmostEqual(asked[2] - asked[0], 0.14 * PAGE_WIDTH, delta=1)
+        self.assertAlmostEqual(asked[3] - asked[1], 0.012 * PAGE_HEIGHT, delta=1)

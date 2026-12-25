@@ -28,7 +28,7 @@ import { SWALLOW_CLICK, setSwallowClick } from '../platform/tooltip.ts';
 import { dragPage, followedText, inTime, initialChoice, selectMode } from './view-quote.ts';
 import type { DragChoice, Stroke } from './view-quote.ts';
 import type { SearchPage } from './flow.ts';
-import { columnAt, passageSeed, passageTextAt } from './view-passage.ts';
+import { columnAt, paragraphStroke, passageSeed, passageTextAt } from './view-passage.ts';
 import { fitScale, zoomTo } from './view-pages.ts';
 import { $, eventElement, namesButtons, releaseLost } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
@@ -399,7 +399,7 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
     return;
   }
   cancelLongPress();
-  dragPage(Number(pageElement.dataset.page)); // a double tap asks it for the column under the finger
+  dragPage(Number(pageElement.dataset.page)); // for a long press's paragraph and a double tap's column
   TAP = { id: event.pointerId, pg: pageElement, x: event.clientX, y: event.clientY, t: performance.now() };
   LONG_PRESS = {
     id: event.pointerId,
@@ -721,13 +721,30 @@ async function doubleTapZoom(host: HTMLElement, x: number, y: number) {
     middle = pageRect.left + ((column[0] + column[1]) / 2) * pageRect.width;
   pdfArea.scrollLeft += middle - (pdfArea.getBoundingClientRect().left + pdfArea.clientWidth / 2);
 }
-// Quick selection: calls the existing /api/pick with a small box around the pressed point (quickBox). The server's
-// default level is used as-is - 'paragraph' in body text, 'environment' inside a figure/table, the element under the
-// point on a figure document - and then widened or narrowed via the range ladder.
-function quickPick(pageElement: HTMLElement, clientX: number, clientY: number) {
-  const [x, y] = fracAt(pageElement, clientX, clientY),
-    quickFrac = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
-  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3], true);
+// Quick selection: a long press, or a tap in [선택] mode. On a printed paragraph it is a drag from the paragraph's first
+// letter to its last (quickParagraph), so the whole of what is picked is marked and quoted. Elsewhere - a figure, a table
+// cell, a page whose text is not read in time, a re-place - it asks /api/pick with a small box around the point
+// (quickBox), and the server's default level is used as it is: the environment inside a figure or table, the element
+// under the point on a figure document. Both are then widened or narrowed via the range ladder.
+function quickPick(host: HTMLElement, clientX: number, clientY: number) {
+  const [x, y] = fracAt(host, clientX, clientY),
+    read = REPICK ? null : dragPage(Number(host.dataset.page));
+  const pick = (page: SearchPage | null | undefined) => {
+    if (!host.isConnected || (page && quickParagraph(host, page, x, y))) return;
+    const [startX, startY, endX, endY] = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
+    finishRect(host, newBox(host), startX, startY, endX, endY, true);
+  };
+  if (!read || read.page) pick(read?.page);
+  else void inTime(read.ready).then(pick);
+}
+// Picks the printed paragraph at a point; false where the page has none there.
+function quickParagraph(host: HTMLElement, page: SearchPage, x: number, y: number) {
+  const stroke = REPICK ? null : paragraphStroke(page, x, y);
+  if (!stroke) return false;
+  const { frac, downhill } = stroke,
+    [left, top, width, height] = frac,
+    [startX, endX] = downhill ? [left, left + width] : [left + width, left];
+  return finishRect(host, newBox(host), startX, top, endX, top + height, false, initialChoice(page, frac, downhill));
 }
 // The box a quick selection sends around the point (x, y), as page fractions [x0, y0, x1, y1]: about one text line on a
 // manuscript page (page width +-7%, height +-0.6%); on a figure a small box of +-0.4% of the page width by +-0.4% of
