@@ -7,12 +7,14 @@ session or opens another, so calls at the same time do not wait for each other.
 import contextlib
 import math
 import os
+import re
 import select
 import subprocess
 import threading
 import time
 import zlib
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import final
 
 IDLE_MAX = 4  # sessions kept open between calls
@@ -21,6 +23,27 @@ GRACE_S = 5.0  # seconds past a call's own limit before the whole session is giv
 
 class SessionLost(Exception):
     """The session ended or broke off its answer; the call may be made again on another one."""
+
+
+@dataclass(frozen=True)
+class Head:
+    """The first line of an answer (tex_image/serve.pl): the tool's exit status, whether it ran out of time, how long its
+    two outputs are, and how long the first is as sent, 0 when it goes as it is."""
+
+    status: int
+    late: bool
+    said: int
+    warned: int
+    packed: int
+
+
+def read_head(line: bytes) -> Head:
+    """The head that line is, whole, as serve.pl writes it. Raises SessionLost for any other line."""
+    found = re.fullmatch(rb"(\d{1,3}) ([01]) (\d{1,10}) (\d{1,10}) (\d{1,10})\n", line)
+    if found is None:
+        raise SessionLost
+    status, late, said, warned, packed = (int(word) for word in found.groups())
+    return Head(status, late == 1, said, warned, packed)
 
 
 def unpacked(sent: bytes, size: int) -> bytes:
@@ -53,15 +76,19 @@ class Session:
         )
         self.unread = bytearray()
 
+    def speaks(self, seconds: float) -> bool:
+        """Whether within seconds the session has something to read, its end included."""
+        assert self.process.stdout is not None, "stdout is piped"
+        ready = select.poll()  # select() fails on a descriptor past 1023, which a long-lived server may hold
+        ready.register(self.process.stdout.fileno(), select.POLLIN)
+        return bool(ready.poll(max(0.0, seconds) * 1000))
+
     def more(self, deadline: float) -> None:
         """Add what arrives next to unread. Raises SessionLost when the session ended, TimeoutError at deadline."""
         assert self.process.stdout is not None, "stdout is piped"
-        source = self.process.stdout.fileno()
-        ready = select.poll()  # select() fails on a descriptor past 1023, which a long-lived server may hold
-        ready.register(source, select.POLLIN)
-        if not ready.poll(max(0.0, deadline - time.monotonic()) * 1000):
+        if not self.speaks(deadline - time.monotonic()):
             raise TimeoutError
-        piece = os.read(source, 1 << 20)
+        piece = os.read(self.process.stdout.fileno(), 1 << 20)
         if not piece:
             raise SessionLost
         self.unread += piece
@@ -86,27 +113,31 @@ class Session:
     def call(self, command: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
         """Run one tool. Raises subprocess.TimeoutExpired when it ran longer than timeout, rounded up to a second, or
         when the session did not say so within GRACE_S more, which ends the session; SessionLost when the session ended
-        before its answer did."""
+        before its answer did, or said anything but one answer in serve.pl's form: what it says after that is no
+        answer either, so the caller closes it."""
         request = b"\0".join(os.fsencode(part) for part in command)
         seconds = max(1, math.ceil(timeout))
         deadline = time.monotonic() + seconds + GRACE_S
         assert self.process.stdin is not None, "stdin is piped"
+        if self.speaks(0):
+            raise SessionLost  # it ended, or spoke without being asked
         try:
             self.process.stdin.write(b"%d %d\n" % (seconds, len(request)) + request)
         except OSError as error:
             raise SessionLost from error
         try:
-            status, late, said, warned, packed = (int(word) for word in self.line(deadline).split())
-            out = unpacked(self.read(packed, deadline), said) if packed else self.read(said, deadline)
-            err = self.read(warned, deadline)
-        except ValueError as error:
-            raise SessionLost from error
+            head = read_head(self.line(deadline))
+            sent = self.read(head.packed or head.said, deadline)
+            err = self.read(head.warned, deadline)
         except TimeoutError as error:
             self.close()
             raise subprocess.TimeoutExpired(list(command), timeout) from error
-        if late:
+        if self.unread:
+            raise SessionLost
+        out = unpacked(sent, head.said) if head.packed else sent
+        if head.late:
             raise subprocess.TimeoutExpired(list(command), timeout, out, err)
-        return subprocess.CompletedProcess(list(command), status, out, err)
+        return subprocess.CompletedProcess(list(command), head.status, out, err)
 
     def close(self) -> None:
         """End the session. Closing again does nothing."""

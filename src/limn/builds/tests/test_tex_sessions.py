@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import zlib
+from pathlib import Path
 
 import pytest
 
@@ -127,6 +128,67 @@ def test_a_whole_stream_unpacks_whatever_its_size():
                 unpacked(sent[:-1], size)
 
 
+@pytest.fixture
+def scripted(tmp_path):
+    """Makes Sessions of a program that answers its calls with the byte strings given, in turn, whatever is asked, and
+    then waits for its input to end; and the file that gets one line for each session opened."""
+    log = tmp_path / "scripted"
+    log.touch()
+    made: list[Sessions] = []
+    code = (
+        "import sys\nopen(sys.argv[1], 'a').write('opened\\n')\nask, say = sys.stdin.buffer, sys.stdout.buffer\n"
+        "for answer in sys.argv[2:]:\n"
+        "    ask.read(int(ask.readline().split()[1]))\n    say.write(bytes.fromhex(answer))\n    say.flush()\n"
+        "ask.read()\n"
+    )
+
+    def answering(*answers: bytes) -> tuple[Sessions, Path]:
+        """The sessions, each of which gives these answers, and the log."""
+        made.append(Sessions(python(code, str(log), *(answer.hex() for answer in answers))))
+        return made[-1], log
+
+    yield answering
+    for sessions in made:
+        sessions.close()
+
+
+GOOD = b"0 0 2 0 0\nOK"
+
+
+def lost_at_once(sessions: Sessions) -> bool:
+    """Whether a call is given up as one no session answers, without waiting for its time to run out."""
+    began = time.monotonic()
+    with pytest.raises(FileNotFoundError):
+        sessions.run(["tool"], 20)
+    return time.monotonic() - began < 15
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"0 0 -1 0 0\n" + GOOD,
+        b"0 0 2 -1 0\nOK" + GOOD,
+        b"0 0 2 0 -5\nOK" + GOOD,
+        b"-1 0 2 0 0\nOK",
+        b"0 2 2 0 0\nOK",
+        b"0 0 +2 0 0\nOK",
+        b"0 0 0_2 0 0\nOK",
+        b"0 0 2 0\nOK",
+        b"0 0 2 0 0 0\nOK",
+        b"\n",
+        b"0 0 2 0 " + b"0" * 5000 + b"\nOK",
+        GOOD + b"more",
+    ],
+)
+def test_a_session_that_answers_out_of_form_is_not_used_again(scripted, answer):
+    """What the container says is read whole or not at all: a count that is no count would hand on a part of the output
+    and leave the rest for the next call to take for its own answer."""
+    sessions, log = scripted(answer, GOOD)
+    for opened_so_far in (1, 2):
+        assert lost_at_once(sessions)
+        assert len(log.read_text().split()) == opened_so_far
+
+
 def test_calls_at_the_same_time_do_not_wait_for_each_other(opened, tmp_path):
     """Each of two calls ends only once the other has started."""
     sessions, log = opened
@@ -175,6 +237,28 @@ def test_a_session_that_ended_while_idle_is_replaced(opened):
     subprocess.run(["kill", "-9", str(first)], check=True)
     assert sessions.run(python("print('again')"), 20).stdout == b"again\n"
     assert len(log.read_text().split()) == 2
+
+
+def test_what_a_session_said_unasked_is_no_answer(tmp_path):
+    """Bytes that arrive while a session is idle would shift every later answer: the next call opens another."""
+    said, log = tmp_path / "said", tmp_path / "log"
+    code = (
+        "import pathlib, sys\nsaid, log = map(pathlib.Path, sys.argv[1:])\nfirst = not log.exists()\n"
+        "ask, say = sys.stdin.buffer, sys.stdout.buffer\nopen(log, 'a').write('opened\\n')\n"
+        "while head := ask.readline():\n"
+        "    ask.read(int(head.split()[1]))\n    say.write(b'0 0 2 0 0\\nOK')\n    say.flush()\n"
+        "    if first:\n        import time\n        time.sleep(0.2)\n"
+        "        say.write(b'0 0 3 0 0\\nBAD')\n        say.flush()\n        said.touch()\n"
+    )
+    sessions = Sessions(python(code, str(said), str(log)))
+    try:
+        assert sessions.run(["tool"], 20).stdout == b"OK"
+        while not said.exists():
+            time.sleep(0.01)
+        assert sessions.run(["tool"], 20).stdout == b"OK"
+        assert log.read_text().split() == ["opened", "opened"]
+    finally:
+        sessions.close()
 
 
 def test_a_tool_that_cannot_be_reached_is_a_missing_tool(opened, tmp_path):
