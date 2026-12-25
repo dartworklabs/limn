@@ -130,10 +130,10 @@ class Account:
 
     def doctor(self, path: Path | None = None) -> Answer:
         """Run `limn doctor` on the manuscript folder, or on `path`, and see that it changed nothing. A server that
-        runs meanwhile writes by itself, so then the files are not compared."""
-        before = self.files()
+        runs meanwhile writes by itself, and its files come and go, so then they are neither read nor compared."""
+        before = None if self.servers else self.files()
         ran = self.limn("doctor", str(path or self.paper))
-        assert self.servers or self.files() == before
+        assert before is None or self.files() == before
         assert "Traceback" not in ran.stderr
         return Answer(ran.returncode, ran.stdout, ran.stderr)
 
