@@ -34,6 +34,8 @@ HOLDERS = (
     "bdo",
     "dir",
 )  # of what is printed
+# Children of a run that make its look that of a mark, such as the raised number of a note
+MARKS = ("footnoteReference", "endnoteReference", "footnoteRef", "endnoteRef", "commentReference", "fldChar")
 NOTE_PARTS = ("footnotes", "endnotes")
 
 
@@ -213,6 +215,11 @@ class _Part:
         file, such as the document's title: LibreOffice prints that value in its place."""
         return bool(self._bound) and self._bound[-1]
 
+    def _in_link(self) -> bool:
+        """Whether what stands here is part of a link or of a field in one element, inside the innermost paragraph."""
+        inside = self._path[len(self._path) - self._path[::-1].index("p") :] if "p" in self._path else []
+        return "hyperlink" in inside or "fldSimple" in inside
+
     def _guarded(self) -> bool:
         """Whether text here belongs to a field or a tracked change."""
         return self._locked > 0 or self._fields > 0
@@ -222,11 +229,13 @@ class _Part:
         held = self._open[-1]
         held.worked_out |= own in ("fldChar", "fldSimple")
         if own == "r":
-            held.runs.append(Run(at, past(self._part, at), prefix))
+            held.runs.append(Run(at, past(self._part, at), prefix, marks=self._fields > 0 or self._in_link()))
         elif own == "sectPr" and parent == "pPr":
             held.breaks_section = True
         elif own == "color" and parent == "rPr" and self._path[-3:-2] == ["r"]:
             held.runs[-1].colour = (at, at)
+        elif own == "vertAlign" and parent == "rPr" and self._path[-3:-2] == ["r"]:
+            held.runs[-1].marks |= values.get("val") != "baseline"
         elif own == "rPr" and parent == "r":
             held.runs[-1].style = (at, at)
             inner = past(self._part, at)
@@ -237,6 +246,7 @@ class _Part:
             self._words, self._text_tag = [], at
             self._spaced = values.get("space") == "preserve"
         elif parent == "r" and own not in QUIET:
+            held.runs[-1].marks |= own in MARKS
             if own == "fldChar":
                 turn = {"begin": 1, "end": -1}.get(values.get("fldCharType", ""), 0)
                 self._fields = max(0, self._fields + turn)

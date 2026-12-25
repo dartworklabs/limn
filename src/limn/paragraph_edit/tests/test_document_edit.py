@@ -327,6 +327,35 @@ def test_a_new_paragraph_takes_the_looks_of_the_one_before_it():
     ) in parts(new)["Contents/section0.xml"][2].decode()
 
 
+BOLD = "<w:rPr><w:b/></w:rPr>"
+RAISED = '<w:rPr><w:rStyle w:val="Mark"/><w:vertAlign w:val="superscript"/></w:rPr>'
+TURN = '<w:r>%s<w:fldChar w:fldCharType="%%s"/></w:r>' % RAISED
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        '<w:r>%s<w:footnoteReference w:id="2"/></w:r>' % RAISED,
+        '<w:r>%s<w:commentReference w:id="2"/></w:r>' % RAISED,
+        '<w:hyperlink w:anchor="a"><w:r>%s<w:t>a link</w:t></w:r></w:hyperlink>' % RAISED,
+        "%s<w:r>%s<w:instrText>CITE</w:instrText></w:r>%s<w:r>%s<w:t>[1]</w:t></w:r>%s"
+        % (TURN % "begin", RAISED, TURN % "separate", RAISED, TURN % "end"),
+        '<w:fldSimple w:instr="CITE"><w:r>%s<w:t>[1]</w:t></w:r></w:fldSimple>' % RAISED,
+        "<w:r>%s<w:t>2</w:t></w:r>" % RAISED,
+    ],
+    ids=["footnote", "comment", "link", "field", "simple-field", "superscript"],
+)
+def test_a_new_word_paragraph_does_not_look_as_the_mark_at_the_end_of_the_one_before_it(end):
+    """The raised number of a footnote or a citation, the small sign of a comment and the blue of a link are the look of
+    what they mark, not of the paragraph. One that has nothing else gives the look of its own mark."""
+    raw = word_body("<w:p><w:r>%s<w:t>Text</w:t></w:r>%s</w:p>" % (BOLD, end))
+    new, _ = changed("a.docx", raw, InsertParagraph(1, "New"))
+    run = '<w:p><w:r>%s<w:t xml:space="preserve">New</w:t></w:r></w:p>'
+    assert run % BOLD in parts(new)["word/document.xml"][2].decode()
+    alone, _ = changed("a.docx", word_body("<w:p>%s</w:p>" % end), InsertParagraph(1, "New"))
+    assert run % "" in parts(alone)["word/document.xml"][2].decode()
+
+
 def rezipped(raw, entry, new):
     """The zipped document with one entry replaced by the text new, or by what new makes of it."""
     out = BytesIO()

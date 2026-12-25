@@ -82,10 +82,12 @@ class WordForm:
         return ('<%st xml:space="preserve">%s</%st>' % (prefix, escape(text), prefix)).encode()
 
     def run(self, part: bytes, like: XmlParagraph, text: str) -> bytes:
-        """A run that reads text and looks as the last run of `like`, or as the mark of a paragraph without one."""
+        """A run that reads text and looks as the last run of `like` that is neither a link nor a mark, such as a note's
+        raised number, or as the mark that ends a paragraph without such a run."""
         name = _prefix(like.prefix)
-        if like.runs:
-            style = part[slice(*like.runs[-1].style)] if like.runs[-1].style else b""
+        runs = [run for run in like.runs if not run.marks]
+        if runs:
+            style = part[slice(*runs[-1].style)] if runs[-1].style else b""
         else:
             mark = _MARK_STYLE.search(part[slice(*like.properties)] if like.properties else b"")
             style = _MARK_CHANGES.sub(b"", mark[0]) if mark else b""

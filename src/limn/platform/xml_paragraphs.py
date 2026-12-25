@@ -34,7 +34,8 @@ Atom: TypeAlias = Written | Fixed
 @dataclass
 class Run:
     """One run of a paragraph: the offsets of its start tag and of what follows it, the prefix of its element's name,
-    and the byte ranges of its properties element and of the colour in it, when it has them."""
+    and the byte ranges of its properties element and of the colour in it, when it has them. marks says that its look is
+    that of a mark or a link in a Word paragraph and not of the paragraph's text."""
 
     start: int
     inner: int
@@ -42,6 +43,7 @@ class Run:
     style: tuple[int, int] | None = None
     style_inner: int | None = None  # where the properties' content begins; None for an element without content
     colour: tuple[int, int] | None = None
+    marks: bool = False
 
 
 @dataclass
