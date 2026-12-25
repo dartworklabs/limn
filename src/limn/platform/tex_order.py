@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from limn.platform.copied_files import SourceLines
-from limn.platform.tex_code import Code, code_of, quoting
+from limn.platform.tex_code import OPTION, Code, code_of, quoting
 from limn.platform.tex_macros import Definition, Definitions, definitions
 from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Template, text_of
 
@@ -27,7 +27,7 @@ _UNREAD = (".sty", ".cls", ".clo", ".def")  # the endings of files that only def
 _INPUT = re.compile(
     r"\\(?:input|include|subfile|subfileinclude|InputIfFileExists)(?![A-Za-z@])\s*(?:\{([^{}]*)\}|([^\s{}\\]+))"
     r"|\\(?:sub)?(?:import|includefrom|inputfrom)\*?\s*\{([^{}]*)\}\s*\{([^{}]*)\}"
-    r"|\\(bibliography|printbibliography)(?![A-Za-z@])(?:\s*\[[^\]]*\])?(?:\s*\{[^{}]*\})?"
+    r"|\\(bibliography|printbibliography)(?![A-Za-z@])(?:\s*" + OPTION + r")?(?:\s*\{[^{}]*\})?"
 )
 
 

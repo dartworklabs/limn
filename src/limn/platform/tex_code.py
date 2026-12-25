@@ -15,30 +15,35 @@ from limn.platform.tex_words import LITERAL, UNPRINTED
 
 _MASKED = str.maketrans({sign: chr(0xE000 + ord(sign)) for sign in "\\%{}$[]&~#^_"})
 _MASKED_IN_URL = str.maketrans({sign: chr(0xE000 + ord(sign)) for sign in "%$&~#^_"})
+# An option in brackets of a command, as a pattern. A longer one is none: a bracket that nothing closes would else be read
+# to the end of the text by each command that has one.
+OPTION = r"\[[^\]]{0,2000}\]"
 # Commands that make such an environment of the manuscript's own, by where its name stands behind them.
 _OWN_LITERAL = re.compile(
     r"\\(?:Define|Recustom|Custom|New|Renew|Declare)VerbatimEnvironment(?:Copy)?\s*\{([^{}]*)\}"
     r"|\\(?:re)?lstnewenvironment\s*\{([^{}]*)\}"
-    r"|\\(?:re)?newtcblisting(?:\[[^\]]*\])?\s*\{([^{}]*)\}"
-    r"|\\(?:New|Renew|Provide|Declare)(?:TCBListing|TotalTCBListing|PitonEnvironment)(?:\[[^\]]*\])?\s*\{([^{}]*)\}"
-    r"|\\newminted\s*\[([^\]]*)\]"
+    r"|\\(?:re)?newtcblisting(?:" + OPTION + r")?\s*\{([^{}]*)\}"
+    r"|\\(?:New|Renew|Provide|Declare)(?:TCBListing|TotalTCBListing|PitonEnvironment)(?:"
+    + OPTION
+    + r")?\s*\{([^{}]*)\}"
+    r"|\\newminted\s*\[([^\]]{0,2000})\]"
 )
 _OWN_MINTED = re.compile(r"\\newminted\s*\{([^{}]*)\}")  # whose environment is named after its language
-_OWN_ENVIRONMENT = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([^{}]*)\}((?:\s*\[[^\]]*\])*)\s*\{")
+_OWN_ENVIRONMENT = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([^{}]*)\}((?:\s*" + OPTION + r")*)\s*\{")
 _BEGINS_LITERAL = re.compile(r"\\(?:verbatim|VerbatimEnvironment|begin\s*\{(?:%s)\*?\})" % "|".join(LITERAL))
 _OWN_SILENT = re.compile(r"\\(?:excludecomment|specialcomment|NewCollectedCode)\s*\{([^{}]*)\}")
 _SHORT_VERB = re.compile(
     r"\\(?:(MakeShortVerb|DefineShortVerb|lstMakeShortInline|MakeShortInline)|(DeleteShortVerb|UndefineShortVerb|lstDeleteShortInline))"
-    r"\*?\s*(?:\[[^\]]*\])?\s*\{?\s*\\?([^\sA-Za-z{}])\}?"
+    r"\*?\s*(?:" + OPTION + r")?\s*\{?\s*\\?([^\sA-Za-z{}])\}?"
 )
 _QUOTES_BY_CLASS = {"ltxdoc": "|", "ltxguide": "|", "ltnews": "|", "l3doc": "|"}
-_CLASS = re.compile(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+_CLASS = re.compile(r"\\documentclass\s*(?:" + OPTION + r")?\s*\{([^{}]*)\}")
 # A command that quotes what follows it, any other command, a sign, and what begins a comment.
 _STEP = re.compile(
     r"\\(?P<quotes>verb|Verb|spverb|lstinline|mintinline|url|path|nolinkurl|href)(?![A-Za-z@])\*?|\\.|(?P<comment>%)|(?P<sign>[^\w\s\\])",
     re.DOTALL,
 )
-_OPTION = re.compile(r"\s*\[[^\]]*\]")
+_OPTION = re.compile(r"\s*" + OPTION)
 _LANGUAGE = re.compile(r"\s*\{[^{}]*\}")
 _IN_BRACES = frozenset({"url", "path", "nolinkurl", "href"})
 _BRACES = re.compile(r"\\.|[{}\[\]]", re.DOTALL)

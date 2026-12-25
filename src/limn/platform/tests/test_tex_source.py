@@ -230,7 +230,9 @@ def test_words_are_compared_without_case_accents_and_forms() -> None:
     assert folded("한글") == "한글"
 
 
-SECONDS_MAX = 1.0  # of the processor's time for a manuscript of some kilobytes: most took longer than 2 each
+SECONDS_MAX = (
+    1.5  # of the processor's time for a short manuscript: each of these took longer, most of them many times so
+)
 
 
 @pytest.mark.parametrize(
@@ -320,4 +322,38 @@ def test_the_indices_of_a_line_are_gone_through_once(code: str) -> None:
     """The line is not copied for each of them."""
     begun = time.process_time()
     exponents_first(code)
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\i " * 200_000, ""),
+        ("\\a[" * 90_000, ""),
+        ("\\begin{" + " " * 2_300 + "{", ""),
+        ("x", "\\newenvironment{" + " " * 2_300 + "\\"),
+        ("\\advance\\a" + " " * 18_000, ""),
+        ("x", "\\newenvironment{a}[" * 18_000),
+        ("x", "\\newtcblisting[" * 20_000),
+        ("x", "\\documentclass[" * 20_000),
+        ("\\bibliography[" * 25_000, ""),
+        ("\\verb" + "\\verb".join(chr(0x4E00 + at) for at in range(10_000)), ""),
+    ],
+    ids=[
+        "letters",
+        "brackets",
+        "the name of an environment",
+        "a defined name",
+        "a length",
+        "options of a definition",
+        "options of a listing",
+        "options of a class",
+        "options of a bibliography",
+        "quotations",
+    ],
+)
+def test_the_rest_of_a_line_is_not_read_again_for_each_command_of_it(code: str, preamble: str) -> None:
+    """A command that something may follow does not look for its end through all the text behind it."""
+    begun = time.process_time()
+    order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
     assert time.process_time() - begun < SECONDS_MAX

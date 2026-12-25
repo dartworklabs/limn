@@ -38,9 +38,12 @@ from limn.platform.tex_words import (
 )
 
 NEAR_MAX = 64  # how many atoms are looked through for those that may be printed right beside one
+WORD_MAX = 200  # the letters of a word that is put together of parts
 ROUNDS_MAX = 8  # how many rounds of a \loop are laid out
 ROUND_ATOMS_MAX = 400  # and how many atoms they put in at most
 KNOWN = KEYS.keys() | PRINTS_ELSE | NUMBERED | SILENT | LISTED.keys() | PRINTS_LIST.keys() | KEEPS | PRINTS_KEPT
+
+_HOLDS_NOTHING = KEYS.keys() | SILENT | {"\\"}  # the commands that print nothing after their last argument
 
 # What the code is cut into. A letter with an accent command is one letter; a control word takes its star.
 _TOKEN = re.compile(
@@ -57,10 +60,10 @@ _MATH_ENVIRONMENT = re.compile(
     r"(?:display)?math\*?|equation\*?|align(?:at|ed)?\*?|x+alignat\*?|gather(?:ed)?\*?|multline\*?|flalign\*?|"
     r"eqnarray\*?|split|cases|[pbvBV]?(?:small)?matrix\*?|array|IEEEeqnarray\*?|dmath\*?"
 )
-_ENVIRONMENT_NAME = re.compile(r"\s*\{\s*([^{}]*?)\s*\}")
+_ENVIRONMENT_NAME = re.compile(r"\s*\{([^{}]*)\}")
 _SPACE = re.compile(r"\s*")
 _CONTROL_SEQUENCE = re.compile(r"\\(?:[A-Za-z@]+|.)")
-_VERB = re.compile(r"\*?([^A-Za-z*\s{}\[\]])(.*?)\1")
+_QUOTES = re.compile(r"\*?([^A-Za-z*\s{}\[\]])")  # the sign behind a \verb
 _WORD = re.compile(r"[^\W_]+")
 _WORD_OR_GIVEN = re.compile(r"[^\W_]+|[%s-%s]" % (chr(GIVEN + 1), chr(GIVEN + 9)))
 # Commands that print the name of the command right behind them, and what defines another when its name follows.
@@ -77,9 +80,9 @@ _DEFINING = {
 _CONTROL = r"(?:\\[A-Za-z@]+|-?\d+)"
 # What follows these commands is for TeX alone, up to where these patterns end.
 _FOR_TEX = {
-    "let": re.compile(r"\s*\\[A-Za-z@]+\s*=?\s*(?:\\(?:[A-Za-z@]+|.)|.)"),
+    "let": re.compile(r"\s*\\[A-Za-z@]+\s*(?:=\s*)?(?:\\(?:[A-Za-z@]+|.)|.)"),
     "input": re.compile(r"\s*[^\s{}\\]+"),  # the file \input names without braces
-    "advance": re.compile(r"\s*\\[A-Za-z@]+\s*(?:by)?\s*%s" % _CONTROL),
+    "advance": re.compile(r"\s*\\[A-Za-z@]+\s*(?:by\s*)?%s" % _CONTROL),
     "ifnum": re.compile(r"\s*%s\s*[<=>]\s*%s" % (_CONTROL, _CONTROL)),
     "ifodd": re.compile(r"\s*%s" % _CONTROL),
     "ifcase": re.compile(r"\s*%s" % _CONTROL),
@@ -179,8 +182,9 @@ class Texts:
         self, place: int, text: str, *, written: int | None = None, lent: bool = False, joined: bool = False
     ) -> None:
         """Add what is printed at place. written: the place that writes it, when that is another. joined: letters, which go
-        on the word right before them and may be gone on. A word that a comment cuts at the end of its line is on both."""
-        if joined and self.joins and self.places:
+        on the word right before them and may be gone on. A word that a comment cuts at the end of its line is on both. One
+        longer than WORD_MAX is none, and goes on as another."""
+        if joined and self.joins and self.places and len(self.texts[-1]) < WORD_MAX:
             self.texts[-1] += text
             if self.places[-1] == place:
                 return
@@ -363,9 +367,7 @@ class _Call:
     @property
     def holds(self) -> bool:
         """Whether it may print something after its last argument: a number, its label, what it was given."""
-        return not self.defines and (
-            self.own is not None or self.name in NUMBERED or not {self.name} & (KEYS.keys() | SILENT | {"\\"})
-        )
+        return not self.defines and (self.own is not None or self.name in NUMBERED or self.name not in _HOLDS_NOTHING)
 
     @property
     def is_label(self) -> bool:
@@ -497,6 +499,9 @@ class Reader:
         self._stored: _Stored | None = None
         self._loops: list[tuple[int, int]] = []
         self._cut: bool = False  # whether the line before ends within a word
+        # Where each sign, None until that is asked, and a closing bracket stand last in the code of the place that is read.
+        self._last: dict[str, int] | None = None
+        self._last_bracket: int = -1
         self._begun: bool = False  # whether the text has begun: a second \\begin{document} is a quoted one
 
     def template(self) -> tuple[Part, ...]:
@@ -541,6 +546,7 @@ class Reader:
             return
         at = 0
         code = exponents_first(code)
+        self._last, self._last_bracket = None, code.rfind("]")
         while (token := _TOKEN.match(code, at)) is not None:
             at = self._take(token, code, place, below)
 
@@ -678,29 +684,42 @@ class Reader:
         if name in TEXT_LETTERS and not self._is_math():
             self._end_call()
             self._print(place, folded(LETTERS[name]), joined=True)
-            return end + len(code[end:]) - len(code[end:].lstrip(" "))
+            while code.startswith(" ", end):
+                end += 1
+            return end
         self._part()
         if name in ("begin", "end"):
             named = _ENVIRONMENT_NAME.match(code, end)
             if named is not None:
                 self._over()
-                self._environment(name == "begin", named[1], place)
+                self._environment(name == "begin", named[1].strip(), place)
                 return named.end()
         self._over()
         if name in LETTERS or name in OPERATORS:
             self._print(place, folded(LETTERS.get(name, name)))
             return end
-        if name in VERBATIM and (written := _VERB.match(code, end)) is not None:
-            for found in _WORD_OR_GIVEN.finditer(written[2]):
+        if name in VERBATIM and (quoted := self._quoted(code, end)) is not None:
+            for found in _WORD_OR_GIVEN.finditer(code, *quoted):
                 word = found[0]
                 if GIVEN < ord(word[0]) <= GIVEN + 9:
                     self._mark(word, code, end, place, ())
                 else:
                     self._print(place, folded(word))
             self._mark_printed(place)
-            return written.end()
+            return quoted[1] + 1
         self._begin_call(name, place, own)
         return end
+
+    def _quoted(self, code: str, at: int) -> tuple[int, int] | None:
+        """From where to where what a \\verb quotes stands in code, whose name ends at `at`; None when the sign behind it
+        does not stand there again."""
+        quotes = _QUOTES.match(code, at)
+        if quotes is None:
+            return None
+        if self._last is None:
+            self._last = {sign: number for number, sign in enumerate(code)}
+        begins = quotes.end()
+        return (begins, code.index(quotes[1], begins)) if self._last[quotes[1]] >= begins else None
 
     def _begin_call(self, name: str, place: int, own: Template | None) -> None:
         """Begin the call of a command, by what the tables of tex_words or its own definition say that it prints."""
@@ -990,7 +1009,7 @@ class Reader:
             return takes[call.own.taken : call.own.taken + 1] == "o"
         if self._is_math() and call.name not in _OPTION_IN_MATH:
             return False
-        if "]" in code[at:]:
+        if at < self._last_bracket:
             return True
         for line in below:
             if "]" in line:

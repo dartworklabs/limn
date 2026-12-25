@@ -22,8 +22,8 @@ _DEFINER = re.compile(
 _NAME = re.compile(
     r"\s*(?:\{\s*\\([A-Za-z@]+)\s*\}|(?:\\expandafter\s*)?\\csname\s*([^\s\\{}]+?)\s*\\endcsname|\\([A-Za-z@]+))"
 )
-_NAME_IN_BRACES = re.compile(r"\s*\{\s*([^{}\\]*?)\s*\}")
-_OTHER = re.compile(r"\s*=?\s*\\([A-Za-z@]+)")
+_NAME_IN_BRACES = re.compile(r"\s*\{([^{}\\]*)\}")
+_OTHER = re.compile(r"\s*(?:=\s*)?\\([A-Za-z@]+)")
 _SPACE = re.compile(r"(?:\s|%)*")
 _PARAMETER = re.compile(r"[#\ue023]+(\d)")  # the other is the sign as tex_code masks it in a quotation
 _SPECIFIER = re.compile(r"[a-zA-Z]")
@@ -62,12 +62,12 @@ class _Text:
         self.at: int = at
 
     def name(self, pattern: re.Pattern[str]) -> str | None:
-        """What pattern finds here, its one group that took part."""
+        """What pattern finds here, its one group that took part, without the space around it."""
         found = pattern.match(self._text, self.at)
         if found is None:
             return None
         self.at = found.end()
-        return next((name for name in found.groups() if name is not None), None)
+        return next((name.strip() for name in found.groups() if name is not None), None)
 
     def _skip(self) -> None:
         """Go on to what is no space."""
