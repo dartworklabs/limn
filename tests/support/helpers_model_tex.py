@@ -145,8 +145,9 @@ class Sheet:
 class Writer:
     """Writes a manuscript and, as it goes, makes the lists TeX would make of it."""
 
-    def __init__(self) -> None:
-        """A manuscript with a class, the macros \\kept (prints "macro text") and nothing else yet."""
+    def __init__(self, counts_from: int = 1) -> None:
+        """A manuscript with a class, the macro \\kept (prints "macro text") and nothing else yet. counts_from: the first
+        number that TeX counts."""
         self.source: list[str] = [
             "\\documentclass{article}",
             "\\newcommand{\\kept}{macro text}",
@@ -156,7 +157,7 @@ class Writer:
         self.floats: list[Paragraph] = []
         self.text: list[Paragraph] = []
         self.notes: list[Paragraph] = []
-        self._numbers: Iterator[int] = iter(range(1, 1000))
+        self._numbers: Iterator[int] = iter(range(counts_from, 1000))
 
     @property
     def line(self) -> int:

@@ -104,3 +104,14 @@ def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
         if word.text.startswith("q"):
             assert source.count(word.text) == 1
             assert {line for _tag, line in came.at} == word.truth, (word, came, writer.source)
+
+
+def test_a_number_that_a_command_prints_is_not_told_as_the_same_number_of_the_caption_before_it(folder):
+    """The caption, whose last word is 12, is printed elsewhere, so the 12 that begins the paragraph may be \\ref's: it is
+    told both lines."""
+    writer = Writer(counts_from=12)
+    writer.figure([("12", False)])
+    writer.close([*writer.command("ref"), writer.space(breaks=True), writer.word("the")])
+    came = answered(folder, writer, writer.page([]))
+    number = next(at for word, at in came if word.text == "12" and word.truth == {7})
+    assert (number.how, [line for _tag, line in number.at]) == ("between", [5, 7])
