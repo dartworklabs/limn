@@ -75,6 +75,7 @@ from limn.pins.verdict import (
     whole_page_target,
 )
 from limn.platform.files import tex_lines, tree_part
+from limn.platform.sharing import SharedAnswers
 from limn.runtime import documents
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import DOC_KEY_RE, Doc, document_authority_target
@@ -246,6 +247,8 @@ class PinCommands:
     pin_editing: PinEditing = field(init=False)
     editing_requests: EditingRequests = field(init=False)
     pin_listing: PinListing = field(init=False)
+    # GET /api/pins answers given to the requests that waited for them together (limn.pins.listing.http.pins).
+    shared_lists: SharedAnswers[bytes] = field(init=False, default_factory=SharedAnswers)
     pin_markdown: PinMarkdown = field(init=False)
     geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
     page_words: PageWordsCache = field(default_factory=PageWordsCache, init=False)
