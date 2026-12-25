@@ -1130,6 +1130,19 @@ class ManuscriptRevisions(Base):
                 for word in ("oldword", "newword"):
                     self.assertIn(word, text)
 
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_error_in_the_words_a_commit_took_away_does_not_cost_its_comparison(self):
+        """The commit that repairs an error shows the old words, which bring the error back into the comparison. It is the old
+        side's own, so the picture comes and names it."""
+        doc = "\\documentclass{article}\n\\begin{document}\nThe %s.\n\\end{document}\n"
+        self.commit_main(doc % "zero\u200bwidth oldword", "first")
+        built, job = self.build_comparison(self.commit_main(doc % "newword", "repair"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertTrue(any("U+200B" in warning for warning in built.warnings), built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword"):
+            self.assertIn(word, text)
+
     @needs_tex("bwrap", "latexdiff", "latexmk")
     def test_an_error_the_marks_bring_still_ends_the_comparison(self):
         """Marks where TeX takes none are an error the manuscript does not have. Whether or not it has another one of its

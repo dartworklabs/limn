@@ -102,6 +102,7 @@ INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\(input|include)\{"
 )
 TEX_LACKS_FILE = "LaTeX Error: File `"
+BUILD_SWITCHES = ("-norc", "-pdf", "-no-shell-escape", "-interaction=nonstopmode")  # latexmk's, for every build here
 UNSETTLED = "needed too many passes"  # latexmk, of a document whose page numbers or index change with every pass
 TEX_LOG_MAX = 8 * 1024 * 1024  # bytes of an engine log read
 
@@ -663,24 +664,49 @@ def engine_log(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _latexmk_ran(spec: RevisionSpec, work: Path, args: list[str], deadline: float) -> bool:
+    """Whether latexmk with BUILD_SWITCHES and args came to an end in the comparison's sandbox before deadline
+    (time.monotonic), with or without errors."""
+    left = deadline - time.monotonic()
+    match revision_sandbox(work, spec.main.parent, "latexmk", [*BUILD_SWITCHES, *args]):
+        case StepFailed():
+            return False
+        case list() as cmd:
+            match core.revision_exec(cmd, work, max(0.01, left)):
+                case StepFailed():
+                    return False
+                case tuple():
+                    return True
+
+
+def _side_errors(spec: RevisionSpec, work: Path, side: str, deadline: float) -> list[str]:
+    """The TeX errors of one side of the comparison (old or new) set alone, one pass, in the comparison's sandbox; [] also
+    when it cannot be set before deadline."""
+    main = Path("/work") / side / spec.main
+    if not _latexmk_ran(spec, work, ["-cd", "-e", "$max_repeat=1", "-jobname=pin_own", main.as_posix()], deadline):
+        return []
+    return tex_errors(engine_log(work / side / spec.main.parent / "pin_own.log"))
+
+
 def _build_past_own_errors(spec: RevisionSpec, work: Path, deadline: float) -> list[str]:
-    """After a build that stopped at its first error: the errors the new side has by itself, when the comparison, built
-    past them, has no other; [] when it has, or there is no PDF. The new side is built once alone, one pass, and the
-    comparison only when that has errors, both in the same sandbox and before deadline (time.monotonic)."""
-    out = work / "new" / spec.main.parent
-    switches = ["-norc", "-pdf", "-no-shell-escape", "-interaction=nonstopmode"]
-    own: list[str] = []
-    for args in (["-e", "$max_repeat=1", "-jobname=pin_own", "./" + spec.main.name], ["-g", "-f", "pin_revision.tex"]):
-        cmd = revision_sandbox(work, spec.main.parent, "latexmk", [*switches, *args])
-        left = deadline - time.monotonic()
-        if isinstance(cmd, StepFailed) or left <= 0 or isinstance(core.revision_exec(cmd, work, left), StepFailed):
-            return []
-        if not own:
-            own = tex_errors(engine_log(out / "pin_own.log"))
-            if not own:
-                return []
-    errors = tex_errors(engine_log(out / "pin_revision.log"))
-    return errors if errors and set(errors) <= set(own) else []
+    """After a build that stopped at its first error: the errors of the comparison built past them, when the manuscript has
+    every one of them by itself; [] when it has not, or there is no PDF. The new side is asked first (_side_errors); the
+    old side, whose words the comparison shows too, when the new one does not have them all. Every build ends before
+    deadline (time.monotonic)."""
+    log = work / "new" / spec.main.parent / "pin_revision.log"
+    first = tex_errors(engine_log(log))[:1]
+    if not first:
+        return []
+    own = set(_side_errors(spec, work, "new", deadline))
+    asked_old = not own.issuperset(first)
+    if asked_old:
+        own.update(_side_errors(spec, work, "old", deadline))
+    if not own.issuperset(first) or not _latexmk_ran(spec, work, ["-g", "-f", "pin_revision.tex"], deadline):
+        return []
+    errors = tex_errors(engine_log(log))
+    if not asked_old and not own.issuperset(errors):
+        own.update(_side_errors(spec, work, "old", deadline))
+    return errors if own.issuperset(errors) else []
 
 
 def _diff_and_build(
@@ -689,7 +715,7 @@ def _diff_and_build(
     """One latexdiff + latexmk run over the snapshots in work, with the extra latexdiff arguments text_commands. On
     success the PDF is moved to jobdir/revision.pdf and the notes to show after COMPARISON_NOTE are returned (no
     marked difference, the commands and listings whose change has no mark, then up to 12 warning lines of the final
-    engine log). A build that stops at a TeX error counts when the new side has the same errors by itself
+    engine log). A build that stops at a TeX error counts when the manuscript has the same errors by itself
     (_build_past_own_errors), which a note names, as does one whose numbers never settle; otherwise the step that failed,
     which is diff_failed (its text names a missing file) also when TeX lacks a file after latexdiff did. Either way a run
     that got to latexdiff leaves its log tail, after log_note, in jobdir/build.log. Removes the previous run's
@@ -743,11 +769,13 @@ def _diff_and_build(
         notes.append(UNMARKED_TEXT_NOTE % shown_names(unmarked))
     out = work / "new" / spec.main.parent
     # Tracked artifacts (and a previous run's) must never satisfy the fresh-PDF check or influence latexmk.
-    for stale in chain(out.glob("pin_revision.*"), out.glob("pin_own.*")):
+    for stale in chain(
+        out.glob("pin_revision.*"), *((work / side / spec.main.parent).glob("pin_own.*") for side in ("old", "new"))
+    ):
         if stale.is_file():
             stale.unlink()
     (out / "pin_revision.tex").write_bytes(diff)
-    args = ["-norc", "-pdf", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "pin_revision.tex"]
+    args = [*BUILD_SWITCHES, "-halt-on-error", "pin_revision.tex"]
     cmd = revision_sandbox(work, spec.main.parent, "latexmk", args)
     if isinstance(cmd, StepFailed):
         return cmd
