@@ -241,6 +241,13 @@ class Bounds:
             return self.shipped if self.whole else None
         return None if self.order.opened[last] == last else Window(self.order.opened[last], last)
 
+    def ends_document(self) -> bool:
+        """Whether every node of the page names the line the document ends on, which closes the document: TeX does not read
+        that whole, and prints there what a package kept for the end, or another file holds, such as the bibliography."""
+        if self.shipped is None or not self.whole:
+            return False
+        return self.order.opened[self.shipped.last] == self.order.begins != self.shipped.last
+
     def _window(
         self, row: Node, top: Node, lasts: Sequence[int], firsts: Sequence[int], unit: int
     ) -> tuple[Window, int] | None:

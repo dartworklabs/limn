@@ -307,7 +307,14 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
         out[index] = lines
     placed = _placed(words, bounds, spots, others)
     if placed and placed[0].unit == WHOLE_PAGE:
-        beside = beside_slide(order, list(_blocks(words, placed, spots, bounds)), placed[0].window)
+        blocks = list(_blocks(words, placed, spots, bounds))
+        if bounds.ends_document():
+            foreign = {word.index for block in blocks if not _is_held(block, order) for word in block}
+            placed = [word for word in placed if word.index not in foreign]
+            blocks = [block for block in blocks if block[0].index not in foreign]
+            if not placed:
+                return tuple(out)
+        beside = beside_slide(order, blocks, placed[0].window)
         for index, lines in beside.items():
             out[index] = lines
         placed = [word for word in placed if word.index not in beside]
@@ -322,6 +329,14 @@ def printed_lines(words: Sequence[OnPage], record: PageRecord, order: ReadingOrd
                 out[word.index] = None  # as likely a formula as a page number
     _tell_heads(words, placed, out)
     return tuple(out)
+
+
+def _is_held(words: Iterable[PlacedWord], order: ReadingOrder) -> bool:
+    """Whether the manuscript holds words, a text of a page, word for word or nearly so."""
+    runs = [run for word in words for run in runs_in(word.text)]
+    pairs = [[(atom, weight_of(run)) for atom in order.atoms.where.get(run, ())] for run in runs]
+    held = sum(match.weight for match in word_for_word(pairs, order.atoms))
+    return held >= COPIED_SHARE * sum(weight_of(run) for run in runs if not run.isdigit())
 
 
 def _between_rows(
