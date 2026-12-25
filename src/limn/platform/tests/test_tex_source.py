@@ -461,3 +461,22 @@ def test_a_call_that_prints_its_argument_again_and_again_counts_as_not_known() -
 def test_what_puts_in_itself_ends(code: str, preamble: str) -> None:
     """TeX would not come to an end over it; the word beside it is read all the same."""
     assert "wall" in order_of_body(code, preamble).atoms.texts
+
+
+@pytest.mark.parametrize(
+    "defined",
+    [
+        "\\newcommand{\\x}[999999999999999999999999]{Claim}",
+        "\\newcommand{\\x}[9999999999]{Claim}",
+        "\\newcommand{\\x}[²]{Claim}",
+        "\\newenvironment{y}[9999999999]{}{}\\newcommand{\\x}{Claim}",
+        "\\NewDocumentCommand{\\x}{" + "m" * 1_200_000 + "}{Claim}",
+        "\\NewDocumentCommand{\\x}{" + "O{a}" * 100_000 + "}{Claim}",
+    ],
+    ids=["more than a machine counts", "more than it holds", "no digit", "an environment", "xparse", "options"],
+)
+def test_a_command_takes_nine_arguments_at_most(defined):
+    """TeX has no more. A count of more, or one that is no number, is read as any other text, and quickly."""
+    begun = time.process_time()
+    assert printed("\\x{} heat", defined) == "claim heat"
+    assert time.process_time() - begun < SECONDS_MAX

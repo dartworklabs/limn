@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from limn.platform.tex_code import Groups
 
 NESTED_MAX = 8  # how many definitions deep one may stand in the texts of others and still be taken
+ARGUMENTS_MAX = 9  # TeX has no more
 GIVEN = 0xF000  # the letter that stands for the first argument in a definition's code (Definition), less one
 _DEFINER = re.compile(
     r"\\(?:(?P<latex>(?:re)?newcommandx?|providecommand|DeclareRobustCommand|DeclareMathOperator)"
@@ -27,7 +28,8 @@ _OTHER = re.compile(r"\s*(?:=\s*)?\\([A-Za-z@]+)")
 _SPACE = re.compile(r"(?:\s|%)*")
 _PARAMETER = re.compile(r"[#\ue023]+(\d)")  # the other is the sign as tex_code masks it in a quotation
 _SPECIFIER = re.compile(r"[a-zA-Z]")
-_IN_TURN = tuple(range(1, 10))  # each parameter is the argument of its number
+_COUNT = re.compile(r"\s*0*([1-9])\s*")
+_IN_TURN = tuple(range(1, ARGUMENTS_MAX + 1))  # each parameter is the argument of its number
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,14 +102,18 @@ class _Text:
 
 
 def _taken(count: str | None, default: str | None) -> str:
-    """The arguments of a \\newcommand that takes `count`, the first of them in brackets when it has a default."""
-    number = int(count) if count is not None and count.strip().isdigit() else 0
-    return "o" * (default is not None and number > 0) + "m" * (number - (default is not None and number > 0))
+    """The arguments of a \\newcommand that takes `count`, the first of them in brackets when it has a default; none where
+    the count is no number that TeX takes."""
+    counted = _COUNT.fullmatch(count or "")
+    if counted is None:
+        return ""
+    return "m" * int(counted[1]) if default is None else "o" + "m" * (int(counted[1]) - 1)
 
 
 def _specified(specifiers: str) -> tuple[str, tuple[tuple[int, str], ...], list[int]]:
     """The arguments a \\NewDocumentCommand takes by its list of them, such as "s O{} m", and what stands for each that has a
-    default (Definition); and for each of the list which of them it is, 0 for one that is no text, such as a star."""
+    default (Definition); and for each of the list which of them it is, 0 for one that is no text, such as a star. What
+    the list holds after the last that TeX takes is left out."""
     out = ""
     defaults: list[tuple[int, str]] = []
     numbers: list[int] = []
@@ -117,6 +123,8 @@ def _specified(specifiers: str) -> tuple[str, tuple[tuple[int, str], ...], list[
         depth += (letter == "{") - (letter == "}")
         if depth or _SPECIFIER.fullmatch(letter) is None or specifiers[at - 1 : at] == "\\":
             continue
+        if len(numbers) == ARGUMENTS_MAX:
+            break
         out += "m" if letter in "mrRvb" else "" if letter in "st" else "o"
         numbers.append(0 if letter in "st" else len(out))
         if letter == "O" and (default := _code(_Text(groups, at + 1).group())):
