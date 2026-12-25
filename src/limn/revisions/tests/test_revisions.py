@@ -1063,6 +1063,30 @@ class ManuscriptRevisions(Base):
                     self.assertIn(word, text)
                 self.assertIn(revision_execution.UNMARKED_TEXT_NOTE % name, built.warnings)
 
+    def reworded_text(self, preamble: str, body: str) -> str:
+        """The text of the comparison that turns oldword into newword in a document of this preamble and body, whose every
+        WORD is that word."""
+        doc = "\\documentclass{article}\n" + preamble + "\n\\begin{document}\n" + body + "\n\\end{document}\n"
+        self.commit_main(doc.replace("WORD", "oldword"), "first")
+        return self.comparison_text(self.commit_main(doc.replace("WORD", "newword"), "a word"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
+        """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.
+        It then wrote a command TeX does not know, so no comparison came, or kept only the last of several groups, so a
+        part of an unchanged formula was missing on the page and nothing said so."""
+        for formula, printed in (
+            ("$$[A,B]=C$$", "[A, B] = C"),
+            ("\\[[A,B]=C\\]", "[A, B] = C"),
+            ("$${A}{B}{C}=D$$", "ABC = D"),
+            ("\\begin{equation*}{A}{B}[C]=D\\end{equation*}", "AB[C] = D"),
+            ("\\begin{align*}{A}{B}=D\\end{align*}", "AB = D"),
+        ):
+            with self.subTest(formula=formula):
+                text = self.reworded_text("\\usepackage{amsmath}", "The WORD sentence.\n" + formula + "\nThe end.")
+                for words in ("oldword", "newword", printed):
+                    self.assertIn(words, text)
+
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
         """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an

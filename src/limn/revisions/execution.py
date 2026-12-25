@@ -76,6 +76,11 @@ IMPORT_FOLDER = re.compile(rb"(?m)^((?:[^%\n\\]|\\.)*?\\" + IMPORTS + rb"\{)(?=(
 # while latexdiff reads.
 LINK_ADDRESS = re.compile(rb"\\(?:url|nolinkurl|path|href)[ \t]*(?:\[[^\]\n]*\])?[ \t]*\{[^{}\n]*\}")
 LINK_PERCENT = b"LimnLinkPercent"
+# A bracket or a group right behind the start of a display formula, which latexdiff takes for arguments of an environment.
+FORMULA_START = re.compile(
+    rb"((?<!\\)\$\$|(?<!\\)\\\[|\\begin\{(?:(?:equation|eqnarray|align|gather|multline|flalign)\*?|displaymath|math)\})"
+    rb"(?=[\[{])"
+)
 # What latexdiff --flatten says of an \input it leaves as it stands; the groups: the snapshot's side, the file under it.
 INPUT_LEFT = re.compile(
     r"Could not find included file /work/(old|new)/(.*)\. I will continue but not expand \|\\input\{"
@@ -507,11 +512,13 @@ def spell_snapshot_inputs(side: Path) -> None:
 
 def spell_for_latexdiff(data: bytes, folder: bytes, short_verbs: bytes = b"") -> bytes:
     """A TeX source as only latexdiff may read it: an \\import names its folder from folder, the main file's on this
-    side, LINK_PERCENT stands for each bare percent sign in a link's address, so that the rest of the line is compared,
-    and a listing inside a line is hidden (short_verbs: hide_inline_listings). TeX would not open that folder
-    (openin_any=p), nor know those names: see spelled_back."""
+    side, LINK_PERCENT stands for each bare percent sign in a link's address, so that the rest of the line is compared, a
+    space parts the start of a display formula from a bracket or a group (FORMULA_START), and a listing inside a line is
+    hidden (short_verbs: hide_inline_listings). TeX would not open that folder (openin_any=p), nor know those names: see
+    spelled_back. The space may stay, as TeX skips it there."""
     data = hide_inline_listings(data, short_verbs)
     data = LINK_ADDRESS.sub(lambda m: re.sub(rb"(?<!\\)%", LINK_PERCENT, m[0]), data)
+    data = FORMULA_START.sub(rb"\1 ", data)
     return IMPORT_FOLDER.sub(lambda m: m[1] + folder, IMPORT_ALIAS.sub(rb"\\\1import", data))
 
 
