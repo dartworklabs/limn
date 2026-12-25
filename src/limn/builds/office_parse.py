@@ -18,7 +18,6 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from itertools import groupby
-from os.path import commonprefix
 from typing import NamedTuple, TypeAlias
 
 from limn.builds.typst_parse import Mark
@@ -352,10 +351,15 @@ def _threads(printed: Key, paragraph: Key) -> bool:
     short, long = sorted((printed.plain.letters, paragraph.plain.letters), key=len)
     if len(short) < 4:
         return False
-    if len(commonprefix((short, long))) + len(commonprefix((short[::-1], long[::-1]))) >= len(short):
+    if _alike(short, long) + _alike(short[::-1], long[::-1]) >= len(short):
         return True
     rest = iter(long)
     return 2 * len(short) >= len(long) and all(letter in rest for letter in short)
+
+
+def _alike(short: str, long: str) -> int:
+    """How many letters the two begin with alike."""
+    return next((n for n, (one, other) in enumerate(zip(short, long, strict=False)) if one != other), len(short))
 
 
 def _joined(last: Mark, number: int, printed: Printed) -> Mark | None:
