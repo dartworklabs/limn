@@ -7,10 +7,12 @@ words repeat, the line a word is written on is among the lines answered; and a w
 Run: uv run pytest -q src/limn/platform/tests/test_printed_lines.py
 """
 
+import time
+
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from limn.platform.page_nodes import WordLines
+from limn.platform.page_nodes import Node, PageRecord, WordLines
 from limn.platform.printed_lines import printed_lines
 from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import reading_order
@@ -177,3 +179,26 @@ def test_the_last_number_of_a_note_that_equals_the_notes_own_is_told_its_line(fo
         items.append(writer.space(breaks=True))
     writer.close(items[:-1])
     assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_a_word_between_far_lines_of_another_file_is_told_that_file_and_quickly():
+    """A damaged record may name line 50,000,000. The lines in between are not gone through, and of a text that was copied
+    from the manuscript a word that may be on any of so many is not told the manuscript's line."""
+    sheet = Node("[", 1, 9, 0.0, 700.0, 600.0, 700.0, 0.0, 0, None)
+    row = Node("(", 2, 3, 10.0, 20.0, 200.0, 8.0, 0.0, 1, sheet)
+    lines = (1, 1, 1, 1, 1, 50_000_000, 50_000_000)
+    row.kids.extend(
+        Node("$", 2, line, 10.0 + 30 * at, 20.0, 0.0, 0.0, 0.0, 2 + at, row) for at, line in enumerate(lines)
+    )
+    sheet.kids.append(row)
+    record = PageRecord((sheet, row, *row.kids), {1: "/copy/main.tex", 2: "/copy/main.ent"})
+    source = ["\\begin{document}", "outer walls lose much heat", "\\end{document}"]
+    order = reading_order(record.names, lambda name: source if name.endswith("main.tex") else None)
+    words = [
+        Word(12.0 + 30 * at, 12.0, 38.0 + 30 * at, 20.0, text, frozenset())
+        for at, text in enumerate(["outer", "walls", "lose", "much", "heat"])
+    ]
+    begun = time.process_time()
+    came = printed_lines(words, record, order)
+    assert time.process_time() - begun < 1.0
+    assert [at is not None and (at.how, at.at) for at in came] == [("written", ((1, 2),))] * 4 + [("read", ((2, 1),))]

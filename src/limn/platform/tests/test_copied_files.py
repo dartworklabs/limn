@@ -5,6 +5,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_copied_files.py
 """
 
 import threading
+import time
 from collections.abc import Iterator, Sequence
 
 from hypothesis import given, strategies as st
@@ -174,3 +175,13 @@ def test_a_file_read_twice_is_looked_through_once() -> None:
     manuscript = ["heat of the wall"]
     source = SourceLines({1: manuscript, 3: manuscript}, again=frozenset({3}))
     assert [found for _, found, _ in copied(words_of(manuscript), source)] == [((1, 1),)] * 4
+
+
+def test_words_whose_lines_lie_far_apart_are_told_quickly() -> None:
+    """A damaged record may name any line, and the lines in between are not gone through one by one."""
+    manuscript = ["heat of the wall", "cold air", "warm floor"]
+    words = [ReadWord(at, text, 1, (1,)) for at, text in enumerate(["heat", "of", "the", "wall"])]
+    words += [ReadWord(4, "cold", 1, (50_000_000, 2)), ReadWord(5, "air", 1, (2,))]
+    begun = time.process_time()
+    assert [found[1] for found in told(words, manuscript)] == [[1]] * 4 + [[2]] * 2
+    assert time.process_time() - begun < 1.0

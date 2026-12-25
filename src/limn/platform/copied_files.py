@@ -137,7 +137,8 @@ def _lines_of(
     offsets: dict[int, int] = {}
     for row in rows.values():
         known = {word.index: _held(word, tag, begin, source) for word in row if words_in(word.text)}
-        shared = [read for read in range(*_ends(row)) if known and all(read in held for held in known.values())]
+        first, last = _ends(row)
+        shared = sorted(read for read in _shared(known.values()) if first <= read <= last)
         whole = max(shared, key=lambda read: sum(read == word.lines[0] for word in row), default=None)
         for word in row:
             likely = next((read for read in word.lines if read in known.get(word.index, ())), None)
@@ -151,10 +152,16 @@ def _lines_of(
         yield word.index, at, len(at) == 1
 
 
+def _shared(held: Iterable[set[int]]) -> set[int]:
+    """The lines that are in each of held, none when there is none of them."""
+    first, *others = [*held] or [set[int]()]
+    return first.intersection(*others)
+
+
 def _ends(row: Sequence[ReadWord]) -> tuple[int, int]:
-    """The first line the words of row may be on, and one past the last."""
+    """The first and the last line the words of row may be on."""
     lines = [read for word in row for read in word.lines]
-    return min(lines), max(lines) + 1
+    return min(lines), max(lines)
 
 
 def _held(word: ReadWord, tag: int, begin: int, source: SourceLines) -> set[int]:
