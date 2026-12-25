@@ -52,6 +52,35 @@ class PrintedReferences(Protocol):
         ...
 
 
+class LinesOfDrag(Protocol):
+    """The lines a drag is on, on a build with a line map."""
+
+    @property
+    def file(self) -> Path:
+        """The checkout path of the file."""
+        ...
+
+    @property
+    def lo(self) -> SourceLine:
+        """The first line, as that build read the file."""
+        ...
+
+    @property
+    def hi(self) -> SourceLine:
+        """The last line."""
+        ...
+
+    @property
+    def share(self) -> float:
+        """How much of the drag's letters come from the lines; 1.0 when no other line is known to have written any."""
+        ...
+
+    @property
+    def also(self) -> SourceLine | None:
+        """A line of the file that wrote some of the letters and is left out."""
+        ...
+
+
 class BuildOnScreen(Protocol):
     """The build a drag was made on - the one named in the request, not whichever is current now: the PDFs a pick
     reads and names, and what a pick reports about that build's freshness."""
@@ -78,7 +107,7 @@ class BuildOnScreen(Protocol):
         ...
 
     @property
-    def line_hit(self) -> Callable[[PageNumber, ElementFrac], tuple[Path, SourceLine, SourceLine] | None] | None:
+    def line_hit(self) -> Callable[[PageNumber, ElementFrac], LinesOfDrag | None] | None:
         """Project a drag onto one source file of this build."""
         ...
 

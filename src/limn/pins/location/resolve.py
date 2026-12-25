@@ -68,7 +68,7 @@ from limn.pins.location.mapping import (
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.rotation_values import TurnedPage
 from limn.pins.location.source import TokenCache
-from limn.pins.needs import BuildAnswers, BuildOnScreen, PrintedReferences
+from limn.pins.needs import BuildAnswers, BuildOnScreen, LinesOfDrag, PrintedReferences
 from limn.platform.files import (
     BadPath,
     ManuscriptFile,
@@ -870,11 +870,12 @@ def _line_map_pick(
     request: Selection,
     ctx: PickContext,
     publication: BuildOnScreen,
-    selected: tuple[Path, SourceLine, SourceLine],
+    selected: LinesOfDrag,
     text: str,
 ) -> Picked | None:
-    """Require a surviving range on the exact source snapshot that produced the drag."""
-    name, first, last = selected
+    """Require a surviving range on the exact source snapshot that produced the drag. When another line wrote part of the
+    drag, the answer says so: it names the line if the file has it, else it is weak."""
+    name, first, last = selected.file, selected.lo, selected.hi
     match file_in_tree(str(name), ctx.root, ctx.state):
         case ManuscriptFile() as found:
             if found.path != name:
@@ -889,7 +890,12 @@ def _line_map_pick(
     if carried is None or not carried.whole:
         return None
     lo, hi = carried.lo, carried.hi
-    traced = Traced(publication.line_via, lo, hi, None, lo, hi, "lines", [raw_rung(lines, lo, hi)], "raw", False, None)
+    also = None if selected.also is None else _line_now(built, lines, selected.also)
+    split = None if also is None or lo <= also <= hi else (lo, also)
+    weak = selected.share < 1 and split is None
+    score = selected.share if weak else None
+    rungs = [raw_rung(lines, lo, hi)]
+    traced = Traced(publication.line_via, lo, hi, score, lo, hi, "lines", rungs, "raw", weak, split)
     boxes = publication.line_boxes
     ctx.counted.put(str(found), mtime, lines)
     return Picked(

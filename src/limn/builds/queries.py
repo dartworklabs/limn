@@ -21,6 +21,7 @@ from limn.builds.contracts import (
     EntryMarkComputation,
     EntryMarks,
     Frac,
+    LineAnswer,
     LineBoxes,
     LinesHold,
     LineVia,
@@ -47,6 +48,7 @@ from limn.builds.figure_map import (
     map_source_files,
     pick_element,
 )
+from limn.builds.line_map_rules import Held, SourceFile, letters_in, lines_at_box
 from limn.builds.values import Json
 from limn.platform.files import PATH_MAX_CHARS, dot_named, read_below
 from limn.platform.text import PageNumber, SourceLine
@@ -338,7 +340,7 @@ class BuildQueries:
             running and b["phase"] == "latex",
             sources.lines,
             sources.names,
-            spans.hit if spans else None,
+            spans.answer if spans else None,
             spans.boxes if spans else None,
             line_via_of(doc),
             lambda: built_source.references_of(doc, pages),
@@ -651,7 +653,43 @@ class LineMapGeometry:
             return None
         return self.root / hits[0].file, SourceLine(lines[0]), SourceLine(lines[-1])
 
+    def held(self, page: PageNumber, rect: Frac) -> list[Held]:
+        """The marks a drag is on, each with how many of its letters are in it."""
+        out: list[Held] = []
+        for mark in self.marks:
+            if mark.page != page or mark.how is None:
+                continue
+            letters = letters_in(mark.rect, mark.letters, rect)
+            if letters is not None:
+                other = None if mark.other is None else (SourceFile(mark.other[0]), SourceLine(mark.other[1]))
+                out.append(Held(SourceFile(mark.file), SourceLine(mark.line), mark.how, letters, mark.letters, other))
+        return out
+
+    def printed_between(self, file: SourceFile, low: SourceLine, high: SourceLine) -> float:
+        """How many letters the lines between two lines of a file print; an image or a sign counts as one."""
+        return sum(
+            max(m.letters, 1) for m in self.marks if low < m.line < high and m.file == file and m.how != "beside"
+        )
+
+    def answer(self, page: PageNumber, rect: Frac) -> LineAnswer | None:
+        """The lines a drag is on. A map that says how it found each line is asked by line_map_rules, which also tells
+        what the answer leaves out; any other by hit."""
+        if self.marks and self.marks[0].how is not None:
+            at = lines_at_box(self.held(page, rect), self.printed_between)
+            if at is None:
+                return None
+            also = None if at.also is None else SourceLine(at.also)
+            return LineAnswer(self.root / at.file, SourceLine(at.lo), SourceLine(at.hi), at.share, also)
+        found = self.hit(page, rect)
+        return LineAnswer(*found) if found else None
+
     def boxes(self, file: Path, lo: int, hi: int) -> tuple[tuple[PageNumber, Frac], ...]:
-        """Return all fragments for built lines in page order, including wrapped rows."""
+        """Return all fragments for built lines in page order, including wrapped rows, and what those lines print that
+        another wrote or write that another prints."""
         key = built_source.source_key(self.root, file)
-        return tuple((PageNumber(m.page), m.rect) for m in self.marks if m.file == key and lo <= m.line <= hi)
+        return tuple(
+            (PageNumber(m.page), m.rect)
+            for m in self.marks
+            if (m.file == key and lo <= m.line <= hi)
+            or (m.other is not None and m.other[0] == key and lo <= m.other[1] <= hi)
+        )
