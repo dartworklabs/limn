@@ -476,13 +476,16 @@ class Changed:
     no blank line among them, so the lines around may still be one paragraph (removed_in_text) - and files every line
     of which is new (whole: no such file in the base). Blank lines and comments alone count as no change. hunks are
     every hunk of the diff it was read from, those of blank lines and comments too, for carrying a line of the older
-    version across them (none when it was put together from two diffs)."""
+    version across them (none when it was put together from two diffs). removed_running are those of removed_after
+    where nothing but running text went for sure: no blank line and no line that makes a block of its own, so what went
+    was a part of the block it stood in."""
 
     lines: frozenset[tuple[FileRel, LineNo]]
     removed_after: frozenset[tuple[FileRel, LineNo]]
     removed_in_text: frozenset[tuple[FileRel, LineNo]]
     whole: frozenset[FileRel] = frozenset()
     hunks: tuple[Hunk, ...] = ()
+    removed_running: frozenset[tuple[FileRel, LineNo]] = frozenset()
 
 
 @dataclass(frozen=True)

@@ -17,12 +17,10 @@ that saw only part of the history. Only that second look may stop short: what it
 
 from __future__ import annotations
 
-import bisect
 import threading
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 
 from limn.pins.pairing import git_queries
@@ -63,6 +61,8 @@ class LagComputed:
 
 
 DIFF_WORKERS = 4  # base diffs one computation runs at a time
+# The newest edits of a file looked through for the one that took lines out of a block: a diff each, as BASES_MAX.
+EDITS_MAX = 256
 
 
 @dataclass
@@ -270,9 +270,9 @@ def _removals_seen(
     counted: Mapping[FileRel, Sequence[LineNo]],
 ) -> tuple[tuple[Block, CommitId], ...]:
     """The translation blocks the listed rows are measured from that lost lines in a commit after their base, each
-    with the newest such commit. files_t is the translation files HEAD holds. A block whose commit cannot be told - git
-    failed, the budget is spent, the lines went in the working tree or in a merge - is left out, and so keeps its
-    base."""
+    with the newest such commit, a descendant of the base. files_t is the translation files HEAD holds. A block whose
+    commit cannot be told - git failed, the budget is spent, the lines went in the working tree, in a merge or before
+    the newest EDITS_MAX edits - is left out, and so keeps its base."""
     blocks = measured_from(alignment, facts)
     shrunk: list[tuple[Block, CommitId]] = []
     for block, base in blocks:
@@ -292,31 +292,47 @@ def _removals_seen(
         case Changed() as today:
             pass
 
-    def lost_since(block: Block, commit: CommitId) -> bool:
-        """Whether block lost lines after commit; False when git cannot say."""
-        diffs = history.committed(repo, [commit], files_t, budget)
-        match diffs:
-            case str():
-                return False
-            case Mapping():
-                return lost_lines(alignment, block, in_own_lines(compose(diffs[commit], today), counted))
+    since: dict[CommitId, Changed] = {}
 
-    found: list[tuple[Block, CommitId]] = []
-    for block, base in shrunk:
-        if not lost_since(block, base):
-            continue
+    def lost_since(block: Block, commit: CommitId) -> bool | LagError:
+        """Whether block lost lines after commit, or why git cannot say."""
+        if commit not in since:
+            diffs = history.committed(repo, [commit], files_t, budget)
+            match diffs:
+                case str() as error:
+                    return error
+                case Mapping():
+                    since[commit] = in_own_lines(compose(diffs[commit], today), counted)
+        return lost_lines(alignment, block, since[commit])
+
+    def lost_in(block: Block, base: CommitId) -> CommitId | None:
+        """The newest commit after base that took lines out of block, or None when none is sure to have. Every edit is
+        asked, newest first: a paragraph that lost a line, was given another and lost that one lost lines after some
+        commits and not after ones between them, so no half of them can be left out."""
         edits = git_queries.edits_since(repo, base, block.file, budget)
         match edits:
             case str():
-                continue
+                return None
             case tuple():
-                pass
-        # Newest first, the commits before the one that removed the lines see them gone; it and those after do not.
-        commits = [commit for commit, _before in edits]
-        first = bisect.bisect_left(commits, True, key=partial(lost_since, block))
-        if first == 0:
+                newest = edits[:EDITS_MAX]
+        for at, (commit, before) in enumerate(newest):
+            if at % DIFF_WORKERS == 0:  # read the next few at a time; one that fails is asked for again below
+                history.committed(repo, [older for _, older in newest[at : at + DIFF_WORKERS]], files_t, budget)
+            match lost_since(block, before), lost_since(block, commit):
+                case (True, False):
+                    return commit
+                case (bool(), bool()):
+                    pass
+                case (str(), _) | (_, str()):
+                    return None
+        return None
+
+    in_tree = in_own_lines(today, counted)
+    found: list[tuple[Block, CommitId]] = []
+    for block, base in shrunk:
+        if lost_lines(alignment, block, in_tree) or lost_since(block, base) is not True:
             continue
-        commit, before = edits[first - 1]
-        if lost_since(block, before):
+        commit = lost_in(block, base)
+        if commit is not None:
             found.append((block, commit))
     return tuple(found)

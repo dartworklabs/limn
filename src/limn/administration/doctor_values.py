@@ -339,9 +339,11 @@ class ToolsMissing:
 
 @dataclass(frozen=True)
 class DockerRefuses:
-    """These are not installed. Docker could stand in for them, but it turns this account away."""
+    """These are not installed. Docker could stand in for them, but it turns this account away. installs are those of
+    them that no container stands in for, which are installed either way."""
 
     missing: tuple[Tool, ...]
+    installs: tuple[Tool, ...] = ()
 
 
 Tools: TypeAlias = ToolsReady | ToolsInContainer | ContainerToMake | ToolsMissing | DockerRefuses
@@ -511,7 +513,9 @@ class OpenIt:
 
 @dataclass(frozen=True)
 class AskForDocker:
-    """Give this account access to the Docker that runs here, then ask again."""
+    """Give this account access to the Docker that runs here, and install these, then ask again."""
+
+    installs: tuple[Tool, ...] = ()
 
 
 NextStep: TypeAlias = (

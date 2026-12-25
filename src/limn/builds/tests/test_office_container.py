@@ -19,7 +19,14 @@ from limn.builds import office_build_service, office_container_service as office
 from limn.builds.compiler_run import CompilerFailed, Produced
 from limn.builds.office_parse import coloured_pieces
 from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
-from limn.builds.tex_container_service import Docker, image_name as tex_image_name, start_tex
+from limn.builds.tex_container_service import (
+    Docker,
+    command_folder,
+    image_name as tex_image_name,
+    runs_in_container,
+    start_tex,
+    write_command,
+)
 from limn.platform.docx_marking import marked_copy
 from limn.runtime.startup import StartupRefused
 
@@ -239,6 +246,26 @@ def test_a_document_that_only_needs_poppler_gets_it_from_docker(machine, tmp_pat
     try:
         assert ["build", "-t", office.image_name(), "-"] in calls(tmp_path / "log")
         assert all(shutil.which(tool) == str(containers.commands / tool) for tool in office.POPPLER)
+    finally:
+        containers.close()
+
+
+def test_commands_of_an_earlier_run_do_not_hide_the_tools_of_this_computer(machine, tmp_path, monkeypatch, capfd):
+    """The state folder was served from containers before; LaTeX and a part of Poppler were installed since. Only the
+    command this run needs stands before the computer's own tools: the old ones lead to containers that are gone."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    folder = machine("latexmk", "synctex", "pdfinfo", "pdftoppm")
+    fake_docker(folder, "sha256:1", tmp_path / "log")
+    state = tmp_path / "state"
+    for tool in ("latexmk", "synctex", *office.POPPLER):
+        write_command(command_folder(state), tool, "docker", "limn-tex-gone", "sha256:0", in_folder=False)
+    containers = office.start_office(["tex", "pdf"], state)
+    assert containers is not None
+    try:
+        for tool in ("latexmk", "synctex", "pdfinfo", "pdftoppm"):
+            assert shutil.which(tool) == str(folder / tool)
+        assert shutil.which("pdftotext") == str(containers.commands / "pdftotext")
+        assert not runs_in_container("latexmk")
     finally:
         containers.close()
 

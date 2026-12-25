@@ -168,6 +168,7 @@ class TexContainers:
     sessions: Sessions | None = None
     _runs: dict[str, tuple[str, ...]] = field(default_factory=dict)  # the docker command of each container
     _closing: threading.Event = field(default_factory=threading.Event)
+    _starting: threading.Lock = field(default_factory=threading.Lock)  # held to start a process, and to set _closing
     _turn: threading.Lock = field(default_factory=threading.Lock)  # held to start a container again, and to end them
 
     def start(self, name: str, image: str, user: str, mounts: Sequence[Mount]) -> str | None:
@@ -182,25 +183,31 @@ class TexContainers:
         return self._launch(name)
 
     def _launch(self, name: str) -> str | None:
-        """Run the docker command of container `name` in the place of a container of that name; as start()."""
+        """Run the docker command of container `name` in the place of a container of that name; as start(). A container
+        that runs no command by then is ended with its process."""
         self.docker.ask("rm", "--force", name)
-        process = subprocess.Popen(
-            self._runs[name],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-        self.running[name] = process
+        with self._starting:
+            if self._closing.is_set():
+                return "Limn is ending"
+            process = subprocess.Popen(
+                self._runs[name],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            self.running[name] = process
         deadline = time.monotonic() + START_S
         while time.monotonic() < deadline and not self._closing.is_set():
             if process.poll() is not None:
                 raw: bytes = process.stderr.read() if process.stderr else b""
+                self._end(name, process)
                 said = raw.decode("utf-8", "replace").strip()
                 return said[-500:] or "docker run ended with status %s" % process.returncode
             if self.docker.ask("exec", name, "true") is not None:
                 return None
             time.sleep(0.1)
+        self._end(name, process)
         return "the container did not start within %d seconds" % START_S
 
     def _keep(self, name: str) -> None:
@@ -228,8 +235,24 @@ class TexContainers:
         with self._turn:
             if self._closing.is_set():
                 return False
-            _let_go(self.running[name])
+            self._end(name, self.running[name])
             return self._launch(name) is None
+
+    def _end(self, name: str, process: subprocess.Popen[bytes]) -> None:
+        """End container `name` by its process: close the pipe that keeps it running, wait for the process and close its
+        other pipe. One that goes on for STOP_S is killed, and Docker removes what it had made by then. Doing it again
+        does nothing."""
+        with contextlib.suppress(OSError):
+            if process.stdin:
+                process.stdin.close()
+        try:
+            process.wait(STOP_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            self.docker.ask("rm", "--force", name)
+        if process.stderr:
+            process.stderr.close()
 
     def lead(self, tools: Sequence[str], container: str) -> None:
         """Put the commands first on this process's PATH, route the short tools to sessions in container, and keep the
@@ -241,7 +264,10 @@ class TexContainers:
         os.environ["PATH"] = os.pathsep.join(filter(None, (str(self.commands), os.environ.get("PATH", ""))))
 
     def close(self) -> None:
-        """Take the commands off PATH and the route away, and end the containers. Closing again does nothing."""
+        """Take the commands off PATH and the route away, and end the containers. No container is started once this
+        began. Closing again does nothing."""
+        with self._starting:
+            self._closing.set()
         if self.sessions is not None:
             drop_route(self.sessions.run)
             self.sessions.close()
@@ -249,25 +275,9 @@ class TexContainers:
         if str(self.commands) in entries:
             entries.remove(str(self.commands))
             os.environ["PATH"] = os.pathsep.join(entries)
-        self._closing.set()
         with self._turn:
             for name, process in self.running.items():
-                _let_go(process)
-                try:
-                    process.wait(STOP_S)
-                except subprocess.TimeoutExpired:
-                    self.docker.ask("rm", "--force", name)
-                    process.kill()
-                    process.wait()
-                if process.stderr:
-                    process.stderr.close()
-
-
-def _let_go(container: subprocess.Popen[bytes]) -> None:
-    """Close the pipe that keeps a container running. Closing it again does nothing."""
-    with contextlib.suppress(OSError):
-        if container.stdin:
-            container.stdin.close()
+                self._end(name, process)
 
 
 def write_command(folder: Path, tool: str, docker: str, container: str, image_id: str, in_folder: bool) -> None:
@@ -298,8 +308,8 @@ def _commands_root() -> Path:
 
 
 def command_folder(state: Path) -> Path:
-    """The private folder of the commands of the run that holds `state`, made when missing, with its FIFO and without
-    commands an earlier run needed and this one may not."""
+    """The private folder of the commands of the run that holds `state`, made when missing, with its FIFO. It may hold
+    commands of an earlier run: drop_other_commands() before it goes on PATH."""
     folder = _commands_root() / run_name(state)
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
@@ -307,6 +317,14 @@ def command_folder(state: Path) -> Path:
         (folder / "hold").unlink(missing_ok=True)
         os.mkfifo(folder / "hold", 0o600)
     return folder
+
+
+def drop_other_commands(folder: Path, tools: Sequence[str]) -> None:
+    """Leave only the commands `tools`, this run's, in its command folder. One of an earlier run would stand before the
+    tool this machine has by now, and lead to a container that is gone."""
+    for file in folder.iterdir():
+        if file.name not in (*tools, "hold"):
+            file.unlink()
 
 
 def say_older(docker: Docker, image: str) -> None:
@@ -366,8 +384,7 @@ def start_containers(docker: Docker, image: str, image_id: str, state: Path, bui
                 raise OSError(why)
             for tool in tools:
                 write_command(commands, tool, docker.path, name, image_id, in_folder=role == "build")
-        for tool in host_poppler:
-            (commands / tool).unlink(missing_ok=True)
+        drop_other_commands(commands, ("latexmk", *short))
         tex.lead(short, container_name(state, "read"))
     except BaseException:
         tex.close()

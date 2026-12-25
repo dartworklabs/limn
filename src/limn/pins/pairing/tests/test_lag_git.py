@@ -343,6 +343,125 @@ class LagOnRealRepositories(unittest.TestCase):
         rows = [row for row in self.repo.rows() if row.why == "changed"]
         self.assertEqual([row.since and row.since.commit for row in rows], [self.first])
 
+    def test_a_block_stays_listed_when_the_one_that_touched_it_is_removed(self):
+        """No blank line stands between the listed block and the one removed from the translation. The listed block's own
+        text is as it was, so its row stays, with its own base - whatever the removed block was, on either side."""
+        equation = "\\begin{equation}\nx = 1\n\\end{equation}"
+        ko, edited, own = (
+            "첫 문단은 \\cite{k1} 을 따른다.",
+            "첫 문단은 \\cite{k1} 을 새로 따른다.",
+            "First follows \\cite{k1}.",
+        )
+        item_ko, item_en = "\\begin{itemize}\n%s\n\\end{itemize}", "\\begin{itemize}\n%s\n\\end{itemize}"
+        other_ko, other_en = "여기서 \\cite{k9} 를 쓴다.", "Here \\cite{k9} is used."
+        cases = {
+            "an equation below": (f"{ko}\n{equation}", f"{edited}\n{equation}", f"{own}\n{equation}", own),
+            "an equation above": (f"{equation}\n{ko}", f"{equation}\n{edited}", f"{equation}\n{own}", own),
+            "an equation inside": (
+                f"{ko}\n{equation}\n뒤가 이어진다.",
+                f"{edited}\n{equation}\n뒤가 이어진다.",
+                f"{own}\n{equation}\nMore follows.",
+                f"{own}\nMore follows.",
+            ),
+            "a heading above": (
+                f"\\subsection{{하나}}\n{ko}",
+                f"\\subsection{{하나}}\n{edited}",
+                f"\\subsection{{One}}\n{own}",
+                own,
+            ),
+            "the item after": (
+                item_ko % f"\\item {ko}\n이어진다.\n\\item {other_ko}",
+                item_ko % f"\\item {edited}\n이어진다.\n\\item {other_ko}",
+                item_en % f"\\item {own}\nIt goes on.\n\\item {other_en}",
+                item_en % f"\\item {own}\nIt goes on.",
+            ),
+            "the text below an equation": (
+                f"\\begin{{equation}}\\label{{e}}\nx = 1\n\\end{{equation}}\n{other_ko}",
+                f"\\begin{{equation}}\\label{{e}}\nx = 2\n\\end{{equation}}\n{other_ko}",
+                f"\\begin{{equation}}\\label{{e}}\nx = 1\n\\end{{equation}}\n{other_en}",
+                "\\begin{equation}\\label{e}\nx = 1\n\\end{equation}",
+            ),
+        }
+        for name, (source, source_edited, translation, shortened) in cases.items():
+            with self.subTest(name):
+                repo = Repo(Path(self.tmp.name) / name.replace(" ", "-"))
+                repo.write(kr(b1=source), en(b1=translation))
+                first = repo.commit()
+                repo.write(kr(b1=source_edited))
+                repo.commit()
+                before = [row.since and row.since.commit for row in repo.rows() if row.why == "changed"]
+                self.assertEqual(before, [first])
+                repo.write(translation=en(b1=shortened))
+                repo.commit()
+                after = [row.since and row.since.commit for row in repo.rows() if row.why == "changed"]
+                self.assertEqual(after, [first])
+
+    def test_a_line_added_and_removed_again_is_measured_from_its_removal(self):
+        """The paragraph lost a line, and later another that both versions had for a while. Between the two it had lost
+        nothing, so the commits before and after its last edit cannot be told apart by halving them."""
+        short_en, short_kr = "The first paragraph follows \\cite{k1}.", "첫 문단은 \\cite{k1} 을 따른다."
+        for k in range(2):
+            self.repo.write(translation=en(b3="Version %d of the third, by \\cite{k3}." % k))
+            self.repo.commit()
+        third = "Version 1 of the third, by \\cite{k3}."
+        self.repo.write(translation=en(b1=short_en, b3=third))
+        self.repo.commit()
+        self.repo.write(kr(b1=short_kr + "\n잠시 있던 줄."), en(b1=short_en + "\nA line for a while.", b3=third))
+        self.repo.commit()
+        self.repo.write(kr(b1=short_kr), en(b1=short_en, b3=third))
+        last = self.repo.commit()
+        self.assertEqual(self.repo.rows(), ())
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다."))
+        self.repo.commit()
+        self.assertEqual([row.since and row.since.commit for row in self.repo.rows()], [last])
+
+    def test_a_removal_on_a_branch_older_than_the_last_edit_moves_no_base_back(self):
+        """A branch shortened the paragraph before the other branch added to it: the later edit stays what the row is
+        measured from after the merge."""
+        middle = "A line between.\nAnother one between.\nA third between."
+        long_en = "The first paragraph follows \\cite{k1}.\n%s\nIts second line says the value 7." % middle
+        self.repo.write(translation=en(b1=long_en))
+        self.repo.commit()
+        self.repo.git("switch", "-qc", "side")
+        self.repo.write(translation=en(b1=long_en.rsplit("\n", 1)[0]))
+        self.repo.commit()
+        self.repo.git("switch", "-q", "main")
+        self.repo.write(translation=en(b1="A new line comes first.\n" + long_en))
+        edited = self.repo.commit()
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다.\n둘째 줄은 값 7 을 말한다."))
+        self.repo.commit()
+        self.repo.seconds += 1
+        self.repo.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        self.assertEqual([row.since and row.since.commit for row in self.repo.rows()], [edited])
+
+    def test_a_git_that_fails_once_while_removals_are_looked_for_takes_no_row_off(self):
+        """One diff of the second look fails once and works afterwards: what it would have said is not known, and the
+        paragraph, which only lost a line in the working tree, keeps its row and base."""
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다."))
+        self.repo.commit()
+        edits = []
+        for k in range(4):
+            self.repo.write(translation=en(b3="Version %d of the third, by \\cite{k3}." % k))
+            edits.append(self.repo.commit())
+        self.repo.write(
+            translation=en(b1="The first paragraph follows \\cite{k1}.", b3="Version 3 of the third, by \\cite{k3}.")
+        )
+        real = git_queries.committed_since
+        for failing in edits[:-1]:
+            with self.subTest(edits.index(failing)):
+                left = [failing]
+
+                def once(repo, base, files, budget, left=left):
+                    """git, except that it fails for the first diff from one commit."""
+                    if base in left:
+                        left.remove(base)
+                        return "git_failed"
+                    return real(repo, base, files, budget)
+
+                with mock.patch.object(git_queries, "committed_since", once):
+                    rows = self.repo.rows()
+                self.assertEqual([row.since and row.since.commit for row in rows], [self.first])
+
     def test_a_translation_shortened_in_the_working_tree_stays_listed_until_it_is_committed(self):
         """Which came first cannot be told of a removal not committed, so the row stays; the commit takes it off."""
         self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."))

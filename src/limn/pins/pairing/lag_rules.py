@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from limn.pins.pairing.align_rules import from_place, place_of
+from limn.pins.pairing.block_rules import may_bound_block
 from limn.pins.pairing.model import (
     Alignment,
     Base,
@@ -63,6 +65,7 @@ from limn.pins.pairing.model import (
 from limn.platform.text import FreeText
 
 ROWS_HEAD = 80  # characters of a row's first source block a reader sees of it (source.head)
+_END_RE = re.compile(r"\\end\s*\{")  # what closes an environment on a line that may hold text before it
 _WORKTREE_AGE = -1  # the working tree is newer than HEAD (rank 0)
 
 
@@ -236,19 +239,27 @@ def measured_from(alignment: Alignment, facts: LagFacts) -> tuple[tuple[Block, C
     return tuple(found)
 
 
+def _open_ends(block: Block) -> list[int]:
+    """The lines after which running text of block itself may have stood at its two ends: the one before its first line
+    and its last. None at an end that a heading or an environment closes, nor before a list item's first line: text
+    beside those is another block's."""
+    if block.kind in ("heading", "env"):
+        return []
+    ends = [] if may_bound_block(block.lines[0]) else [block.lo - 1]
+    return ends if _END_RE.search(block.lines[-1]) else [*ends, block.hi]
+
+
 def lost_lines(alignment: Alignment, block: Block, changed: Changed) -> bool:
-    """Whether changed took lines out of the translation block: between two of its lines, or - text lines alone -
-    right before its first or after its last. A removal at an end where another block follows without a blank line may
-    have been from that one, and is not taken for this block's: a row stays listed rather than leave wrongly."""
-    if any((block.file, LineNo(k)) in changed.removed_after for k in range(block.lo, block.hi)):
+    """Whether changed took lines out of the translation block for sure: running text (Changed.removed_running) between
+    two of its lines, or right before its first or after its last where its text is open (_open_ends). Lines that made a
+    block of their own say nothing about the block they touched, even where the text before and after them is one
+    paragraph now; nor does a removal at an end where another block follows without a blank line. The answer is then no:
+    a row stays listed rather than leave wrongly."""
+    if any((block.file, LineNo(k)) in changed.removed_running for k in range(block.lo, block.hi)):
         return True
     others = [b for b in alignment.translation if b.file == block.file]
-    ends: list[int] = []
-    if not any(b.hi == block.lo - 1 for b in others):
-        ends.append(block.lo - 1)
-    if not any(b.lo == block.hi + 1 for b in others):
-        ends.append(block.hi)
-    return any((block.file, LineNo(k)) in changed.removed_in_text for k in ends)
+    ends = [k for k in _open_ends(block) if not any(b.hi == k if k < block.lo else b.lo == k + 1 for b in others)]
+    return any((block.file, LineNo(k)) in changed.removed_in_text & changed.removed_running for k in ends)
 
 
 def rebased(
@@ -312,11 +323,12 @@ def _beside(hunk: Hunk, k: int) -> bool:
     return hunk.old == k if hunk.old_n == 0 else hunk.old - 1 <= k <= hunk.old + hunk.old_n - 1
 
 
-def _carry_after(hunks: Sequence[Hunk], removals: Iterable[int]) -> set[int]:
+def _carry_after(hunks: Sequence[Hunk], removals: Iterable[int], sure: bool = False) -> set[int]:
     """Where removals after lines of the older version (0: before its first line) stand in the newer one, across hunks
     of their file in order of their old lines: moved like a line. A removal right beside lines a hunk added or put in
     place of others may have stood anywhere among them - the lines it was removed from are in neither version - so it
-    stands after the line before them and after each of them (after the line before, when the hunk only removed)."""
+    stands after the line before them and after each of them (after the line before, when the hunk only removed); with
+    sure, such a one is left out."""
     out: set[int] = set()
     named: set[int] = set()
     i = offset = 0
@@ -327,7 +339,7 @@ def _carry_after(hunks: Sequence[Hunk], removals: Iterable[int]) -> set[int]:
         near = [j for j in (i, i + 1) if j < len(hunks) and _beside(hunks[j], k)]
         if not near:
             out.add(k + offset)
-        for j in near:
+        for j in () if sure else near:
             if j in named:
                 continue
             named.add(j)
@@ -347,14 +359,15 @@ def compose(committed: Changed, worktree: Changed) -> Changed:
     def lines(found: Iterable[tuple[FileRel, LineNo]]) -> set[tuple[FileRel, LineNo]]:
         return {(f, LineNo(n)) for f, ks in _by_file(found).items() for n in _carry(by_file.get(f, ()), ks)}
 
-    def after(found: Iterable[tuple[FileRel, LineNo]]) -> set[tuple[FileRel, LineNo]]:
-        return {(f, LineNo(n)) for f, ks in _by_file(found).items() for n in _carry_after(by_file.get(f, ()), ks)}
+    def after(found: Iterable[tuple[FileRel, LineNo]], sure: bool = False) -> set[tuple[FileRel, LineNo]]:
+        return {(f, LineNo(n)) for f, ks in _by_file(found).items() for n in _carry_after(by_file.get(f, ()), ks, sure)}
 
     return Changed(
         frozenset(lines(committed.lines) | worktree.lines),
         frozenset(after(committed.removed_after) | worktree.removed_after),
         frozenset(after(committed.removed_in_text) | worktree.removed_in_text),
         committed.whole | worktree.whole,
+        removed_running=frozenset(after(committed.removed_running, sure=True) | worktree.removed_running),
     )
 
 
@@ -392,6 +405,7 @@ def in_own_lines(changed: Changed, git_lines: Mapping[FileRel, Sequence[LineNo]]
         after(changed.removed_in_text),
         changed.whole,
         changed.hunks,
+        frozenset((file, last(file, k)) for file, k in changed.removed_running if (file, k) not in changed.lines),
     )
 
 

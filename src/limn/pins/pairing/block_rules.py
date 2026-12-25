@@ -67,6 +67,18 @@ _OPENING_RE = re.compile(r"^\s*\\begin\s*\{[^{}]*\}")
 # Closing commands: what stands before a wrapper's \end on its last line, these taken away, is that line's body text.
 _CLOSING_RE = re.compile(r"\\end\s*\{[^{}]*\}")
 
+# Every command that may begin or end a block: an environment, a heading, a list item, a file read.
+_BLOCK_COMMAND_RE = re.compile(
+    r"\\(?:begin|end|part|chapter|(?:sub)*section|(?:sub)?paragraph|item|input|include)(?![A-Za-z@])"
+)
+
+
+def may_bound_block(line: SourceLine) -> bool:
+    """Whether line, as TeX reads it, may begin or end a block of its own, wherever in the line the command stands. Text
+    next to a line for which this is False, with no blank line between them, is in that line's block or is itself such
+    a line."""
+    return _BLOCK_COMMAND_RE.search(line) is not None
+
 
 def bare(name: EnvName) -> EnvName:
     """An environment's name without its trailing `*`."""
