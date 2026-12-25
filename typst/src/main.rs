@@ -95,6 +95,14 @@ impl World for Project {
 }
 
 impl Project {
+    /// The line, from 0, that byte `at` of a file stands on: in a Typst source, or in a data file such as a bibliography.
+    fn line_of(&self, id: FileId, at: usize) -> Option<usize> {
+        match self.sources.get(&id) {
+            Some(source) => source.lines().byte_to_line(at),
+            None => self.assets.get(&id)?.lines().ok()?.byte_to_line(at),
+        }
+    }
+
     /// Why a file the manuscript names cannot be given: the build error the author reads.
     fn unread(&self, id: FileId) -> FileError {
         let name = id.vpath().get_without_slash();
@@ -390,13 +398,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let row = error
                 .span
                 .id()
-                .and_then(|id| {
-                    world
-                        .sources
-                        .get(&id)?
-                        .lines()
-                        .byte_to_line(world.range(error.span)?.start)
-                })
+                .and_then(|id| world.line_of(id, world.range(error.span)?.start))
                 .unwrap_or(0);
             eprintln!("{}:{}: {}", name, row + 1, error.message);
         }

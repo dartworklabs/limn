@@ -489,6 +489,26 @@ class Typst(Base):
                 self.assertIsInstance(failed, BuildFailed)
                 self.assertIn("section.typ:2: " + reason + "\n", failed.output)
 
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_the_error_names_the_line_of_a_data_file(self):
+        """The author goes to the broken entry of a bibliography or a table, which can be hundreds of lines down."""
+        files = {
+            "refs.bib": (
+                '#bibliography("/refs.bib")',
+                "@article{a,\n title={가},\n}\n\n@article{b,\n title={U\n}\n",
+                7,
+            ),
+            "d.json": ('#json("/d.json")', '{\n "a": 1,\n "b": oops\n}\n', 3),
+            "d.csv": ('#csv("/d.csv")', "a,b\r\n1,2\r\n1,2,3\r\n", 3),
+        }
+        for name, (call, broken, line) in files.items():
+            with self.subTest(name=name):
+                (self.src / name).write_bytes(broken.encode())
+                self.section.write_text(call + "\n")
+                failed = self.builds.build_all(self.doc)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertRegex(failed.output, r"(?m)^%s:%d: " % (name, line))
+
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
         "needs limn-typst and Poppler",
