@@ -4,6 +4,7 @@ Run: uv run pytest -q src/limn/paragraph_edit/tests/test_para_command.py
 """
 
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -174,6 +175,31 @@ def test_a_read_only_document_is_left_alone(document, para, tmp_path):
     status, _, why = para("set", document, 2, "--was", "둘", "--text", "x")
     assert status == 1 and "read-only" in why
     assert texts(document)[1] == "둘" and copies(tmp_path) == []
+
+
+def test_people_who_share_the_document_can_still_open_it(document, para):
+    """A new file takes the place of the old one. It belongs to the same group and lets in the same people; its time is
+    that of the change."""
+    others = [group for group in os.getgroups() if group != document.stat().st_gid]
+    # the owner, user 1 as well, the group, the most that both may do, everyone else
+    people = ((1, 6, 0xFFFFFFFF), (2, 6, 1), (4, 4, 0xFFFFFFFF), (16, 6, 0xFFFFFFFF), (32, 0, 0xFFFFFFFF))
+    access = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *one) for one in people)
+    if others:
+        os.chown(document, -1, others[0])
+    try:
+        os.setxattr(document, "system.posix_acl_access", access)
+    except (AttributeError, OSError):
+        access = b""
+    if not (others or access):
+        pytest.skip("this account has one group and the disk keeps no access lists")
+    os.utime(document, (1, 1))
+    was = document.stat()
+    assert para("set", document, 2, "--was", "둘", "--text", "x")[0] == 0
+    now = document.stat()
+    assert (now.st_gid, now.st_mode) == (was.st_gid, was.st_mode) and now.st_ino != was.st_ino
+    assert now.st_mtime > 1
+    if access:
+        assert os.getxattr(document, "system.posix_acl_access") == access
 
 
 def test_a_copy_the_disk_has_no_room_for_does_not_stay(document, para, tmp_path):
