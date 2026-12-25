@@ -38,7 +38,9 @@ function markBadgeSides() {
 // that moment passed over, Tab from #3 would go past #4 and #5 to #6, whose scroll then shows the two it passed. No
 // stop: a badge under the overlay panel (it runs the pages' height), one at the last page's foot the pages end before
 // bringing above the sheet, every badge with the sheet pulled up to the document bar. A scroll moves a badge and the
-// room it can go to alike, so it moves no stop. A badge whose centre a cover is over now (or one out of view with
+// room it can go to alike, so it moves no stop. A badge off the view's side, on a page zoomed wider than the view, is
+// judged where a sideways scroll brings it (markSlide): off to the side it has no cover in its columns, and brought in
+// by the browser alone it came to stand under one. A badge whose centre a cover is over now (or one out of view with
 // nowhere to show) is hidden (MARK_HIDDEN): a script's focus or the person's scroll can leave the focus on it, and its
 // description does not show (platform/tooltip.ts showTip) - one standing over it goes. The boxes are compared, not
 // hit-tested: a hit test per badge is too slow for a pass that a scroll pays every frame with many badges on screen;
@@ -113,13 +115,54 @@ function markShift(
   }
   return best;
 }
-function markCoverSkip() {
+// How far the pages scroll sideways (px, left negative) to bring the badge's box into the view's columns, MARK_EDGE px
+// clear of their ends where there is room, the scroll kept within [minSlide, maxSlide]: 0 for a badge that stands in them
+// already. The columns of a cover that runs the view's height (the overlay panel) are not among them. Pure.
+function markSlide(
+  badge: { left: number; top: number; right: number; bottom: number },
+  view: { left: number; top: number; right: number; bottom: number },
+  covers: { left: number; top: number; right: number; bottom: number }[],
+  minSlide: number,
+  maxSlide: number,
+): number {
+  if (badge.left >= view.left && badge.right <= view.right) return 0;
+  let { left, right } = view;
+  for (const cover of covers) {
+    if (cover.top > view.top || cover.bottom < view.bottom) continue;
+    if (cover.left > left) right = Math.min(right, cover.left);
+    else left = Math.max(left, cover.right);
+  }
+  const margin = Math.max(0, Math.min(MARK_EDGE, (right - left - (badge.right - badge.left)) / 2));
+  const slide = badge.left < left + margin ? badge.left - left - margin : Math.max(0, badge.right - right + margin);
+  return Math.min(maxSlide, Math.max(minSlide, slide));
+}
+/** What the pages can still scroll, up and to the left negative. */
+function markReach() {
   const pane = $('#left');
-  if (!pane) return;
+  return {
+    left: -pane.scrollLeft,
+    right: pane.scrollWidth - pane.clientWidth - pane.scrollLeft,
+    up: -pane.scrollTop,
+    down: pane.scrollHeight - pane.clientHeight - pane.scrollTop,
+  };
+}
+/** How far the pages scroll sideways (markSlide) and down (markShift) to bring a badge to where it shows; down is null
+ * where they cannot. Pure. */
+function markWay(
+  badge: { left: number; top: number; right: number; bottom: number },
+  view: { left: number; top: number; right: number; bottom: number },
+  covers: { left: number; top: number; right: number; bottom: number }[],
+  reach: { left: number; right: number; up: number; down: number },
+) {
+  const slide = markSlide(badge, view, covers, reach.left, reach.right),
+    slid = { left: badge.left - slide, top: badge.top, right: badge.right - slide, bottom: badge.bottom };
+  return { slide, shift: markShift(slid, view, covers, reach.up, reach.down) };
+}
+function markCoverSkip() {
+  if (!$('#left')) return;
   const view = markView(),
     covers = markCoverBoxes(view),
-    minScroll = -pane.scrollTop,
-    maxScroll = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+    reach = markReach();
   const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
   const at = badges.map((badge) => {
     const rect = badge.getBoundingClientRect();
@@ -127,7 +170,7 @@ function markCoverSkip() {
     const centerX = rect.left + rect.width / 2,
       centerY = rect.top + rect.height / 2;
     // a stop while the pages can bring it to where it shows, whether in view or not
-    const stop = markShift(rect, view, covers, minScroll, maxScroll) === null ? -1 : 0;
+    const stop = markWay(rect, view, covers, reach).shift === null ? -1 : 0;
     return {
       stop,
       hid:
@@ -151,23 +194,17 @@ function markCoverSkip() {
       break;
     }
 }
-// Scrolls the pages to bring a badge to where it shows (markShift), when they can. It shows something, so a jump on its
+// Scrolls the pages to bring a badge to where it shows (markWay), when they can. It shows something, so a jump on its
 // way ends first (endJumpForScroll): its settling would glide the pages back.
 function markReveal(badge: HTMLElement) {
   const pane = $('#left'),
     view = markView(),
     rect = badge.getBoundingClientRect();
   if (!rect.width) return;
-  const shift = markShift(
-    rect,
-    view,
-    markCoverBoxes(view),
-    -pane.scrollTop,
-    pane.scrollHeight - pane.clientHeight - pane.scrollTop,
-  );
-  if (!shift) return;
+  const { slide, shift } = markWay(rect, view, markCoverBoxes(view), markReach());
+  if (shift === null || !(shift || slide)) return;
   endJumpForScroll();
-  pane.scrollBy({ top: shift, behavior: 'instant' });
+  pane.scrollBy({ left: slide, top: shift, behavior: 'instant' });
 }
 // Tab and Shift+Tab bring the badge they reach to where it shows. The browser scrolls a focused control into the pages'
 // box only, and on the tablet's or the phone's sheet, under its status line or its closed bar, that can be out of
