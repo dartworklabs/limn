@@ -2665,16 +2665,17 @@ class FigureDocuments(BrowserBase):
 
     def test_a_figure_documents_mark_is_a_frame_with_no_tint_over_the_figure(self):
         """A figure is judged by its colours, so the mark of a pin on a figure document paints nothing over what it
-        marks: its background is transparent and its 2px frame and badge stay. On the manuscript the same mark keeps
-        its tint (test_viewer_marks_hide reads it there)."""
+        marks: its background is transparent and its 2px frame and badge stay. The frame runs on the edge of the box, half
+        of it outside, so that two marks that meet share one line. On the manuscript the same mark keeps its tint
+        (test_viewer_marks_hide reads it there)."""
         page = self.open_fig()
         pid = self.saved_cell_pin(page, "7월 칸 색 고치기")
         got = page.evaluate(
             """s=>{const m=document.querySelector(s),c=getComputedStyle(m);
-            return [c.backgroundColor,c.borderTopWidth,c.borderTopStyle,getComputedStyle(m.querySelector('.mark-jump')).visibility];}""",
+            return [c.backgroundColor,c.outlineWidth,c.outlineStyle,c.outlineOffset,getComputedStyle(m.querySelector('.mark-jump')).visibility];}""",
             '.mark[data-pin="%d"]' % pid,
         )
-        self.assertEqual(got, ["rgba(0, 0, 0, 0)", "2px", "solid", "visible"])
+        self.assertEqual(got, ["rgba(0, 0, 0, 0)", "2px", "solid", "-1px", "visible"])
         self.assertTrue(page.evaluate("document.body.classList.contains('fig-doc')"))
         # the mark of a pin awaiting review (blue) and of a lost element (warning) are frames too
         for state in ("rv", "st"):

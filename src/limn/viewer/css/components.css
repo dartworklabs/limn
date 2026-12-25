@@ -132,10 +132,14 @@ input.n{width:58px;text-align:center}
   background:var(--primary);color:var(--primary-foreground)}
 .sel i .ic{width:14px;height:14px}
 .sel.in i{left:0;top:0}
-.mark{position:absolute;border:2px solid var(--status-open);background:color-mix(in srgb,var(--status-open) 8%,transparent);pointer-events:none}
-.mark.st{border-color:var(--warning);background:color-mix(in srgb,var(--status-warning) 8%,transparent)}
-.mark.est{border-style:dashed}
-.mark.hi{border-width:3px}
+/* A mark's frame is drawn on the edge of its box, half outside it. In tightly set text the boxes of two neighbouring lines
+   meet (docs/handbook/domain.md §줄 핀의 상자), and both frames are then one line in the blank between; drawn inside their
+   boxes they were a double line over the letters. The clear border under it keeps the place of what stands in a mark. */
+.mark{--frame:2px;position:absolute;border:var(--frame) solid transparent;outline:var(--frame) solid var(--status-open);outline-offset:calc(var(--frame) / -2);
+  background:color-mix(in srgb,var(--status-open) 8%,transparent);pointer-events:none}
+.mark.st{outline-color:var(--warning);background:color-mix(in srgb,var(--status-warning) 8%,transparent)}
+.mark.est{outline-style:dashed}
+.mark.hi{--frame:3px}
 /* The pin whose badge is being dragged to a new place (pdf/input-selection.ts): its marks stand back while the hand
    carries the probe, so the place it is leaving reads as the place it is leaving. */
 .mark.moving{opacity:.4}
@@ -169,14 +173,14 @@ body.marks-off :is(.mark,.qmark,.md-badges)>.nt-chip{visibility:visible}   /* an
    has it start at the mark's own left edge: further out, it would be clipped. */
 .mark.in button.mark-jump{left:-2px;right:auto}
 .mark.st button.mark-jump{background:var(--warning);color:var(--warning-foreground)}
-.mark.rv{border-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
+.mark.rv{outline-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
 /* A quote is ink on a line. Expanding it shows the source range with its usual outline. */
 .mark.quoted,.sel.quoted{
   --quote-color:var(--status-open);
-  border:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
-.mark.range-only{--range-color:var(--status-open);border:1px dashed color-mix(in srgb,var(--range-color) 70%,transparent);background:transparent}
+  border:0;outline:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
+.mark.range-only{--range-color:var(--status-open);outline:0;border:1px dashed color-mix(in srgb,var(--range-color) 70%,transparent);background:transparent}
 .mark.range-only.rv{--range-color:var(--status-review)}
-.mark.sentence{border:0;border-bottom:2px dotted var(--status-review);background:color-mix(in srgb,var(--status-review) 7%,transparent)}
+.mark.sentence{border:0;outline:0;border-bottom:2px dotted var(--status-review);background:color-mix(in srgb,var(--status-review) 7%,transparent)}
 .mark.quoted.est{border-bottom-style:dashed}
 .mark.quoted.rv{--quote-color:var(--status-review)}
 .sel.quoted{--quote-color:var(--primary)}
