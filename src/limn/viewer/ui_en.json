@@ -427,7 +427,7 @@
  "reason:verdict_page_target": "The figure on that page couldn't be confirmed. Drag over the figure to select it, then give the verdict.",
  "reason:verdict_unknown": "That isn't one of this document's verdict words.",
  "reason:verdict_unsupported": "This document has no verdict words.",
- "reason:view_only_no_rebuild": "This document is never rebuilt (a view-only PDF or a figure); its pages redraw when its PDF file changes.",
+ "reason:view_only_no_rebuild": "This document is never rebuilt; what you see follows its files by itself.",
  "reason:viewer_only": "This account is view-only, so it can't make changes such as pins, replies or closing.",
  "running 을 봤는가": "Whether \"running\" was seen",
  "테일넷이나 인증 프록시로 들어온 사람은 계정 이름으로, 토큰을 쓰는 에이전트는 토큰 이름으로 기록됩니다. 서버 컴퓨터에서 토큰 없이 온 요청은 로컬 인증(--auth local)이면 소유자 이름, tailscale 인증이면 '로컬/에이전트'입니다. 기록이 생기기 전 핀은 '기록 전'": "People who come in through the tailnet or an authenticating proxy are recorded by their account name, and agents with a token by the token's name. A request without a token from the server's own computer is the owner's name under local auth (--auth local) and \"Local/agent\" under Tailscale auth. Pins from before this record existed show \"Before records\"",

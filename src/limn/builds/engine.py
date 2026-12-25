@@ -50,6 +50,7 @@ from limn.platform.files import atomic_write, in_folder, read_below, state_in_so
 from limn.platform.git import run_git
 from limn.platform.pdf import Box, page_report, special_pages
 from limn.platform.process import run_logged
+from limn.platform.text import split_lines
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
 
@@ -259,7 +260,7 @@ def _project_rc(D: BuildDoc) -> Path | None:
 def magic_pdf_mode(text: str) -> int | None:
     """The $pdf_mode the first engine line among text's first MAGIC_LINES lines names (MAGIC_MODES), or None: no such
     line, or an engine Limn does not build with."""
-    for line in text.removeprefix("\ufeff").splitlines()[:MAGIC_LINES]:
+    for line in split_lines(text.removeprefix("\ufeff"))[:MAGIC_LINES]:
         if (found := _MAGIC_PROGRAM.match(line)) is not None:
             return MAGIC_MODES.get(found.group(1).split("%", 1)[0].strip().lower())
     return None
@@ -328,7 +329,18 @@ def latexmk_env(D: BuildDoc) -> dict[str, str] | None:
     return env
 
 
-def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool = False) -> FinishedBuild:
+def _untold(_told: object) -> None:
+    """Nobody asked what this build took or read."""
+
+
+def compile_tex(
+    D: BuildDoc,
+    cfg: BuildConfig,
+    pull: Checkout | None,
+    force: bool = False,
+    attempted: Callable[[bytes], None] = _untold,
+    read_outside: Callable[[frozenset[str]], None] = _untold,
+) -> FinishedBuild:
     """Builds D with -synctex=1 from a copy, leaving the original untouched, then renders pages into a new directory and only swaps the pointer.
 
     pull is the --git-pull step (None when the flag is off): entering it pulls and gives the pull record (the outcome's
@@ -347,6 +359,9 @@ def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: boo
     and BuildUnchanged, and a build that raises, clears them afterwards, so the next build is cold (docs/handbook/build-sync.md §따뜻한 LaTeX와 변경
     없는 재빌드).
 
+    attempted hears the signature of the files this build takes (copied_signature), right before the copy; read_outside
+    hears, when the build failed, which files outside the manuscript its run had read.
+
     The files another document owns (D.apart) are left out of the manuscript mtime and the fingerprint unless the build
     read them. Which it read is only known once latexmk has run, from the .fls this run wrote in the copy (or, when a
     warm latexmk found everything up to date, the one it vouched for): the copy is scanned once before latexmk (digest
@@ -359,12 +374,18 @@ def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: boo
     if force:
         clear_byproducts(D)
     try:
-        res = _compile(D, cfg, pull, force)
+        res = _compile(D, cfg, pull, force, attempted)
     except BaseException:
         clear_byproducts(D)  # a build that died is not ok either: the next one starts cold
         raise
-    if not isinstance(res, BuildOk | BuildUnchanged):
-        clear_byproducts(D)
+    match res:
+        case BuildOk() | BuildUnchanged():
+            pass
+        case BuildFailed():
+            read_outside(_build_reads(D, build.read_recorder(D.out / (D.main.stem + ".fls")) or "").outside)
+            clear_byproducts(D)
+        case BuildOkWithErrors() | CopyFailed() | BuildAborted():
+            clear_byproducts(D)
     return res
 
 
@@ -545,6 +566,58 @@ def _rc_paths(D: BuildDoc) -> list[tuple[str, Path | None]]:
             continue
         chosen.append((role, _first_existing([str(folder / ".latexmkrc"), str(folder / "latexmkrc")])))
     return [(role, Path(f) if f else None) for role, f in chosen]
+
+
+def copied_signature(D: BuildDoc, state: Path) -> bytes:
+    """Names and stat signatures of everything a LaTeX build copies (copy_manuscript), and of what a link in it leads
+    to: any file of the folder may be the one a failed run had missed, whatever its suffix. No content is read. A folder
+    that cannot be listed counts as empty."""
+    digest = hashlib.sha256()
+    held = state_in_source(D.src, state)
+    folders: list[tuple[str, ...]] = [()]
+    while folders:
+        parts = folders.pop()
+        try:
+            entries = sorted(os.scandir(D.src.joinpath(*parts)), key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            here = (*parts, e.name)
+            if e.is_dir(follow_symlinks=False):
+                if e.name not in BUILD_EXCLUDE_DIRS and e.name != ".git" and here not in held:
+                    folders.append(here)
+                continue
+            if e.name.endswith(".synctex.gz"):
+                continue
+            for follow in (False, True) if e.is_symlink() else (False,):
+                with contextlib.suppress(OSError):
+                    st = e.stat(follow_symlinks=follow)
+                    digest.update(repr((here, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)).encode())
+    return digest.digest()
+
+
+def tool_token(name: str) -> bytes:
+    """Which program PATH gives for name now, and its version as its stat tells it."""
+    found = shutil.which(name)
+    real = os.path.realpath(found) if found else ""
+    return b"%s=%s;" % (os.fsencode(real), _stat_token(real) or b"-")
+
+
+KPSEWHICH_S = 10.0  # seconds kpsewhich may take to name its lists
+
+
+def latex_tools(D: BuildDoc, outside: Iterable[str]) -> bytes:
+    """A signature of what compiles D on this machine now, besides its own files: the rc files and tools of the cold
+    digest as D's last copy chose them, the lists TeX looks its files up in (ls-R, which installing a package writes
+    anew), and the files outside the manuscript named in `outside`. Runs kpsewhich when there is one."""
+    lists: list[str] = []
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        found = subprocess.run(["kpsewhich", "-all", "ls-R"], capture_output=True, timeout=KPSEWHICH_S, check=False)
+        lists = os.fsdecode(found.stdout).split("\n")
+    digest = hashlib.sha256(_cold_digest(D, [], magic_mode(D)).encode())
+    for name in (*lists, *sorted(outside)):
+        digest.update(os.fsencode(name) + b"\0" + (_stat_token(name) or b"-") + b"\0")
+    return digest.digest()
 
 
 def _resolve_styles(D: BuildDoc, spelled: list[str], tracked: frozenset[str]) -> list[str]:
@@ -910,7 +983,9 @@ def _signature(f: Path) -> tuple[int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
 
-def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) -> FinishedBuild:
+def _compile(
+    D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool, attempted: Callable[[bytes], None]
+) -> FinishedBuild:
     """Pull and copy the manuscript, skip a proven unchanged build, otherwise compile and publish its pages.
 
     Changed or unknown recorded inputs force latexmk's rules while retaining warm byproducts, so unchanged file
@@ -937,6 +1012,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         compiled_at, apart_mtimes = build.src_mtime_reading_none_apart(D, cfg.state)
 
         keep = _kept(D)
+        attempted(copied_signature(D, cfg.state))  # before the copy: an edit during it is another input
         try:
             copy_manuscript(D.src, D.build, cfg.state, keep)
         except ManuscriptCopyError as e:
@@ -1523,8 +1599,11 @@ def _typst_companions(out: Path, root: Path, scan: dict[str, build.ScannedSource
     files = built_source.collect(root, (), names)
     if names != files.keys():
         raise ValueError("Typst sources exceed the source record limit")
-    pages, _ = typst_parse.parse(data, files)
-    return Produced(raw.decode(), files, pages, frozenset(inputs))
+    ours = typst_parse.in_source_lines(data, files)
+    pages, _ = typst_parse.parse(ours, files)
+    return Produced(
+        raw.decode() if ours is data else json.dumps(ours, ensure_ascii=False), files, pages, frozenset(inputs)
+    )
 
 
 # Compile the snapshot in folder `root` into `out`, whose files outlive the call: (out, root, scan) -> the run.

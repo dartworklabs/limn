@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TypeAlias
 
 from limn.platform.git import GIT_TIMEOUT
+from limn.platform.text import same_name
 from limn.revisions.image_service import GitRead
 
 TREE_ENTRY_MAX = 64 * 1024  # bytes of `git ls-tree` read for one path
@@ -53,14 +54,15 @@ def file_at(read: GitRead, repo: Path, sha: str, rel: str, limit: int) -> FileSi
     """The file rel (repository-relative) as it is at commit sha, a full SHA-1 the caller checked against the history
     window. `ls-tree` names the entry, `cat-file -s` its size, and `cat-file blob` reads it when it has at most limit
     bytes. rel goes to ls-tree as the history names it, a ':(literal)' pathspec: bare, a name such as ':plan.md' or
-    ':(glob)*.md' would read as pathspec magic. Only the entry of exactly that name is taken."""
+    ':(glob)*.md' would read as pathspec magic. Only the entry of that name is taken, which git on macOS
+    spells composed whatever rel is (limn.platform.text.same_name)."""
     listed = read(["ls-tree", "-z", "--full-tree", sha, "--", ":(literal)" + rel], repo, GIT_TIMEOUT, TREE_ENTRY_MAX)
     if listed is None:
         return NotRead()
     entry = None
     for item in listed.split(b"\0"):
         meta, _, name = item.partition(b"\t")
-        if name.decode("utf-8", errors="replace") == rel:
+        if same_name(name.decode("utf-8", errors="replace"), rel):
             entry = meta
     if entry is None:
         return NotThere()

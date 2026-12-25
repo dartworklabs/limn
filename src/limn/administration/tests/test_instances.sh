@@ -1052,6 +1052,28 @@ chk "DOCS keeps the figure entries as given" \
     "grep -qx 'DOCS=\"ms=본문:main.tex;fig=그림:figs::out/figures.limnmap.json;fg=그림 폴더:figs/out/figures.limnmap.json\"' '$T/src/docs-fig.env'"
 "$PV" remove docs-fig > /dev/null 2>&1
 
+# A name typed composed (NFC) finds the file and the folder the disk holds taken apart (NFD), as macOS hands names out.
+nfc=$(printf '\xea\xb0\x80')                         # 가
+nfd=$(printf '\xe1\x84\x80\xe1\x85\xa1')             # the same syllable in two letters
+mkdir -p "$ms/$nfd"
+printf '%s\n' '\documentclass{article}' > "$ms/$nfd/$nfd.tex"
+printf '%s\n' '\documentclass{article}' > "$ms/$nfd.tex"
+out=$("$PV" add docs-nfd --manuscript "$ms" --no-serve --doc "a=A:$nfc/$nfc.tex" --doc "b=B:$nfc::$nfc.tex" --no-start 2>&1)
+rc=$?
+chk "a document typed in another Unicode spelling of its name is added" "[[ $rc -eq 0 ]]"
+out=$("$PV" doc add docs-nfd --doc "c=C:$nfc/$nfc.md" 2>&1)
+rc=$?
+chk "a document in no spelling there is refused as missing" "[[ $rc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$out\""
+"$PV" remove docs-nfd > /dev/null 2>&1
+out=$("$PV" add main-nfd --manuscript "$ms" --no-serve --main "$nfc.tex" --no-start 2>&1)
+rc=$?
+chk "--main in another Unicode spelling of its name is added" "[[ $rc -eq 0 ]]"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run main-nfd 2>&1)
+rc=$?
+chk "an instance with such a main starts" "[[ $rc -eq 0 ]]"
+"$PV" remove main-nfd > /dev/null 2>&1
+rm -r "${ms:?}/$nfd" "${ms:?}/$nfd.tex"
+
 out=$("$PV" add docs-md --manuscript "$ms" --no-serve \
     --doc 'ms=본문:main.tex' \
     --doc 'nt=노트:readme.md' \

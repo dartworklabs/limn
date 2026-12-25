@@ -1,5 +1,8 @@
-"""Whitespace normalization and bounded text, independent of any capability."""
+"""Lines, whitespace normalization and bounded text, independent of any capability."""
 
+import re
+import unicodedata
+from collections.abc import Iterable
 from typing import NewType, TypeAlias
 
 SourceLine = NewType("SourceLine", int)
@@ -12,6 +15,43 @@ SyncTeXInputName = NewType("SyncTeXInputName", str)
 # modules name such a value FreeText instead of str; it is the reviewed exception of the primitive-type rule
 # (tools/check_fitness.py PRIMITIVE_ALIASES), so a str there otherwise means a domain value still to be typed.
 FreeText: TypeAlias = str
+
+
+# One line with its end: LF, CRLF or a lone CR; the last may have none.
+_LINE = re.compile("[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+
+def split_lines(text: str) -> list[str]:
+    """The lines of a manuscript, a diff's side or any text a person keeps in a file, without their ends: the one rule
+    by which Limn numbers lines.
+
+    A line ends at LF, CRLF or a lone CR, as TeX (so SyncTeX), Python and an editor read a file; git ends one at LF
+    alone, and what a lone CR sets apart is mapped where git's numbers are read. str.splitlines() also ends a line at a
+    form feed, a vertical tab, U+001C-U+001E, U+0085, U+2028 and U+2029, which none of them counts: past such a
+    character its numbers name other lines. Here they are characters of their line. An end after the last line starts no
+    further line. Pure."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
+def split_lines_with_ends(text: str) -> list[str]:
+    """split_lines with each line's end kept on it, so that the pieces joined are the text. Pure."""
+    return _LINE.findall(text)
+
+
+def same_name(one: str, other: str) -> bool:
+    """Whether two file names or paths are one but for how Unicode spells them: an accented letter or a Hangul syllable
+    composed (NFC, as git and Linux programs write it) or taken apart (NFD, as macOS hands it out). Letter case and
+    look-alike characters count. Pure."""
+    return one == other or unicodedata.normalize("NFC", one) == unicodedata.normalize("NFC", other)
+
+
+def name_among(name: str, names: Iterable[str]) -> str | None:
+    """The one of names that name means: name itself when it is there, else the only one that differs from it in
+    spelling alone (same_name). None when there is none or more than one - two files, of which neither is chosen.
+    Pure."""
+    alike = [other for other in names if same_name(name, other)]
+    return name if name in alike else alike[0] if len(alike) == 1 else None
 
 
 def truncate_quote(s: object, n: int = 60) -> str:

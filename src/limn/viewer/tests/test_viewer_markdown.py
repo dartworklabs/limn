@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from limn.administration import serve_documents as startup_documents
+from limn.platform.text import split_lines
 
 import helpers_csp
 from helpers import add_pin, jreq, ps, req
@@ -129,8 +130,8 @@ def fixture_line(text: str) -> int:
 
 
 def server_lines(path: Path) -> list[str]:
-    """The file's lines as the server numbers them (limn.platform.files.tex_lines: the UTF-8 text, str.splitlines())."""
-    return path.read_bytes().decode("utf-8").splitlines()
+    """The file's lines as the server numbers them (limn.platform.files.tex_lines: the UTF-8 text, split_lines)."""
+    return split_lines(path.read_bytes().decode("utf-8"))
 
 
 def records(state: Path) -> list[dict]:
@@ -283,13 +284,15 @@ class Drawing(MarkdownBase):
         )
 
     def test_line_numbers_match_the_server_for_every_separator(self):
-        """CRLF, a lone CR, form feed, vertical tab, U+2028, U+2029, the three record separators and NEL are line ends for
-        str.splitlines(): the server numbers lines so, and the viewer's data-line names the same line for every text."""
+        """CRLF and a lone CR end a line; a form feed, a vertical tab, U+2028, U+2029, the three record separators and NEL
+        are characters of theirs, as for an editor and git. The server numbers lines so, and the viewer's data-line names
+        the same line for every text."""
         seps = ["\r\n", "\r", "\f", "\v", " ", " ", "\x1c", "\x1d", "\x1e", "\x85"]
         body = "# 머리\n\n" + "".join("줄%d 글%s" % (i, s) for i, s in enumerate(seps)) + "끝 줄\n"
         self.write(body)
         page = self.open_md()
         lines = server_lines(self.md)
+        self.assertEqual(len(lines), 5)  # the heading, a blank line, one after the CRLF, one after the CR and the rest
         self.assertEqual(page.evaluate("MARKDOWN_VIEW.lines.length"), len(lines))
         got = page.evaluate(
             "[...document.querySelectorAll('#md [data-line],#md [data-lo]')].map(e=>[+(e.dataset.line||e.dataset.lo),+(e.dataset.line||e.dataset.hi),e.textContent])"

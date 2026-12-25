@@ -308,7 +308,7 @@ class CompareRules(unittest.TestCase):
         self.assertEqual(self.run_js("shapeLanguage(%s)" % json.dumps(b["shape"])), "py\u00031\u0003x")
 
     def test_git_lines_are_turned_into_the_sides_screen_lines(self):
-        """A side whose line 3 holds a form feed and line 5 a U+2028 ([[1,1],[4,5],[6,8]] from the server): git's lines
+        """A side whose lines 3 and 5 hold a lone CR ([[1,1],[4,5],[6,8]] from the server): git's lines
         4 and 6-7 are the screen's 5 and 8-9; without a map the numbers are the same."""
         got = self.run_js(
             "[gitToScreenRange([[1,1],[4,5],[6,8]],10,[4,4]),gitToScreenRange([[1,1],[4,5],[6,8]],10,[3,3]),"
@@ -316,7 +316,7 @@ class CompareRules(unittest.TestCase):
             "gitToScreenRange(undefined,10,[4,4]),gitToScreenRange([[1,1],[4,6]],5,[3,3]),gitToScreenRange([[1,1],[2,3]],2,[1,1])]"
         )
         # the last two: the server's end pair (git's count + 1 at the screen's + 1) gives the last git line its every
-        # screen line - first/(empty)/A\f\fB is git's 3 lines and the screen's 5; A\u2028B is git's 1 and the screen's 2
+        # screen line - first/(empty)/A\r\rB is git's 3 lines and the screen's 5; A\rB is git's 1 and the screen's 2
         self.assertEqual(got, [[5, 5], [3, 4], [8, 9], [9, 10], [4, 4], [3, 5], [1, 2]])
 
     def test_a_large_compare_stops_pairing_at_its_budget_and_marks_the_rest_added_and_taken_out(self):

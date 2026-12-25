@@ -16,6 +16,8 @@ and file_within are then tree_part and file_in_tree against those bounds - one r
 in_state_folder is the rule's state part for a caller that judges a path of its own (a recorded change, a picture, the
 startup): the state folder is told by the folder itself, never by how a path spells it. state_in_tree says at which
 places of the tree it stands, for what names it instead of asking path by path (a build copy, a Git pathspec).
+A file's name is the one its folder lists: resolve_below gives a path in that spelling, however Unicode composed the name
+it was asked by, and every judgment here goes through it.
 
 tex_lines is how every line number is counted when a manuscript file is read; ManuscriptFile.read_bounded reads a
 small producer file (a document's verdict words) without ever holding more than its limit - read_file_bounded reads
@@ -45,6 +47,7 @@ from typing import TypeAlias
 from limn.platform.effects import require_writer
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import keep_lines, kept_lines, paragraph_lines
+from limn.platform.text import name_among, split_lines
 
 SETTLED_NS = 2_000_000_000  # an identity older than this tells versions apart on a file system with a coarse clock
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
@@ -468,14 +471,51 @@ def tree_bounds(root: Path, state: Path) -> TreeBounds | None:
     return bounds
 
 
+def listed_path(base: Path, rel: Path) -> Path:
+    """rel, a path below the folder base, with each part spelled as its folder lists it: a name typed composed (NFC)
+    names the file a disk holds taken apart (NFD), and the other way round. A part its folder lists just so is kept, so
+    two files that differ only in spelling stay two; one that means neither of them (name_among), that nothing there
+    has, or whose folder cannot be listed stays as it is. An ASCII name has one spelling and its folder is not listed.
+    Reads folder listings only, and follows no link rel does not name."""
+    if str(rel).isascii():
+        return rel
+    at = base
+    for part in rel.parts:
+        if not part.isascii():
+            with contextlib.suppress(OSError):
+                part = name_among(part, os.listdir(at)) or part
+        at /= part
+    return at.relative_to(base)
+
+
+def _part_below(real: Path, base: Path) -> Path:
+    """real relative to the folder base, both resolved; base's own name may be spelled another way in real, when the
+    disk holds one folder of that name (listed_path). ValueError when real is not below base."""
+    if real.is_relative_to(base) or str(base).isascii():
+        return real.relative_to(base)
+    top = Path(base.anchor)
+    return listed_path(top, real.relative_to(top)).relative_to(listed_path(top, base.relative_to(top)))
+
+
+def resolve_below(p: Path, base: Path) -> Path:
+    """p with its symlinks resolved, below the resolved folder base, under the names the folders of base list
+    (listed_path): the one name of the file however p spelled it. p need not exist. ValueError when p leads outside
+    base; other errors of resolving propagate."""
+    real = p.resolve()
+    named = base / listed_path(base, _part_below(real, base))
+    # A name found in another spelling may be a link, which resolving p by the name it was asked by did not meet.
+    return named if named == real else base / _part_below(named.resolve(), base)
+
+
 def part_within(p: Path, bounds: TreeBounds) -> Path | None:
-    """p relative to the tree of bounds, p's symlinks resolved now, when p belongs to that tree; else None.
+    """p relative to the tree of bounds, p's symlinks resolved now, when p belongs to that tree; else None. Its parts
+    are spelled as the tree's folders list them (resolve_below).
 
     This is tree_part's rule with the root and the state folder already resolved (bounds): outside the root, under
     a dot-named part below it, or in the state folder is None, and so is a path that cannot be resolved. Reads file
     metadata only; p need not exist."""
     try:
-        real = p.resolve()
+        real = resolve_below(p, bounds.base)
         rel = real.relative_to(bounds.base)
     except (ValueError, OSError, RuntimeError):
         return None
@@ -712,7 +752,7 @@ class ManuscriptFile:
             with self._descriptor() as descriptor:
                 metadata = os.fstat(descriptor)
                 with os.fdopen(descriptor, encoding="utf-8", closefd=False) as stream:
-                    return stream.read().splitlines(), metadata.st_mtime
+                    return split_lines(stream.read()), metadata.st_mtime
         except (OSError, UnicodeDecodeError, ValueError) as error:
             raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
 

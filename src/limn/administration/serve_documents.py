@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, TypeAlias, TypedDict
 
 from limn.administration.main_file_service import main_candidates
-from limn.platform.files import executable_in_tree, read_below, tree_part
+from limn.platform.files import executable_in_tree, listed_path, read_below, resolve_below, tree_part
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable
 from limn.platform.paragraphs import read_paragraphs
 from limn.runtime.documents import (
@@ -272,6 +272,8 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
     rule as the shell's `limn add`/`limn doc add` (instance_documents.sh doc_check_path).
     The file must exist (DocFileMissing), except a figure map whose key is in built - the keys given a build command -
     while nothing is there yet and its document folder exists (map_awaits_build): the startup build writes it.
+    A name typed composed (NFC) names a file the disk holds taken apart (NFD) and the other way round, and the DocSpec has
+    the disk's (limn.platform.files.resolve_below).
     Returns the DocSpec, or the first rule the value breaks (DocSpecRefusal), checked in this order: form, key, name,
     path, then the files. Reads the file system only to resolve the paths and check that they exist."""
     if not isinstance(spec, str) or "=" not in spec:
@@ -295,12 +297,11 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
 
     def inside(p: Path, part: Literal["root", "path"]) -> Path | DocOutsideManuscript:
         """p resolved against --manuscript, or the refusal when it lands outside the manuscript tree."""
-        p = (p if p.is_absolute() else ms / p).resolve()
+        p = p if p.is_absolute() else ms / p
         try:
-            p.relative_to(ms)
+            return resolve_below(p, ms)
         except ValueError:
-            return DocOutsideManuscript(key, part, ms, p)
-        return p
+            return DocOutsideManuscript(key, part, ms, p.resolve())
 
     if "::" in path:
         root_s, main_s = path.split("::", 1)
@@ -316,11 +317,10 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         mp = Path(main_s.strip())
         if mp.is_absolute():
             return DocMainAbsolute(key, mp)
-        main = (root / mp).resolve()
         try:
-            main.relative_to(root)
+            main = resolve_below(root / mp, root)
         except ValueError:
-            return DocMainOutsideRoot(key, main)
+            return DocMainOutsideRoot(key, (root / mp).resolve())
         if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
             return DocExtendedWrongKind(key, main)
     else:
@@ -814,6 +814,12 @@ class RunDocuments:
 LATEX_OWN_SUFFIXES: frozenset[str] = frozenset({".bib", ".sty", ".cls", ".bst"})
 
 
+def _main_named(src: Path, main: Path) -> Path:
+    """The file --main names in the manuscript folder src, under the name the folder lists it by (listed_path); an
+    absolute path, which is no name in the folder, as it is."""
+    return main if main.is_absolute() else src / listed_path(src, main)
+
+
 def pick_documents(
     src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
 ) -> RunDocuments | StartupRefused:
@@ -856,7 +862,7 @@ def pick_documents(
         return StartupRefused(
             "--main takes the LaTeX main (.tex) - a text document is served with --doc <key>=<name>:%s" % main
         )
-    main_file = (src / main) if main else detect_main(src)
+    main_file = _main_named(src, Path(main)) if main else detect_main(src)
     if isinstance(main_file, StartupRefused):
         return main_file
     if not main_file.exists():

@@ -2,7 +2,7 @@
 docs/handbook/api.md §화면·PDF·정적 파일).
 
 SourceLinesRule holds source_lines to the text-mode read every other line consumer makes (tex_lines), over generated
-text and bytes and over a file holding every line end str.splitlines() knows. SourceStamp holds read_source's stamp to
+text and bytes and over a file holding every character some program ends a line at. SourceStamp holds read_source's stamp to
 the descriptor its bytes came from, across an atomic save that lands while it reads. SourceRoute drives the route through the
 handler on a Markdown document made directly: its answer, the 1 MiB limit, the path checks every file route makes, who may
 read it, that an edit reaches the viewer's light poll, and that no request writes the manuscript. TextSourceRoute runs
@@ -13,6 +13,7 @@ Run: uv run pytest -q src/limn/documents/tests/test_source.py
 
 import io
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -31,7 +32,8 @@ from limn.runtime.documents import Doc, RunPaths
 from helpers import ps, set_config
 from helpers_access import ALICE, BOB, CAROL, TS_HOST, AccessBase, token_create
 
-# Every line end str.splitlines() knows, a byte-order mark at the start, a blank line and no line end at the very end.
+# The three line ends of a file (CRLF, a lone CR, LF), every other character str.splitlines() ends a line at, a byte-order
+# mark at the start, a blank line and no line end at the very end.
 EVERY_LINE_END = (
     "﻿# Title\r\ncrlf\rlone cr\nlf\x0bvtab\x0cform feed\x1cfs\x1dgs\x1ers\x85nel line sep para sep\n\nlast, 한글"
 )
@@ -39,15 +41,7 @@ EVERY_LINE_END_LINES = [
     "﻿# Title",
     "crlf",
     "lone cr",
-    "lf",
-    "vtab",
-    "form feed",
-    "fs",
-    "gs",
-    "rs",
-    "nel",
-    "line sep",
-    "para sep",
+    "lf\x0bvtab\x0cform feed\x1cfs\x1dgs\x1ers\x85nel\u2028line sep\u2029para sep",
     "",
     "last, 한글",
 ]
@@ -56,9 +50,9 @@ LINE_ENDS = "\r\n\x0b\x0c\x1c\x1d\x1e\x85  "
 
 def text_mode_lines(data: bytes) -> list[str] | None:
     """What tex_lines would answer for a file holding data: the text-mode UTF-8 read its descriptor makes (universal
-    newlines), split with str.splitlines(); None where that read raises (the bytes are not UTF-8)."""
+    newlines), read line by line as Python itself reads a file; None where that read raises (the bytes are not UTF-8)."""
     try:
-        return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read().splitlines()
+        return [line.removesuffix("\n") for line in io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")]
     except UnicodeDecodeError:
         return None
 
@@ -78,17 +72,14 @@ class SourceLinesRule(unittest.TestCase):
 
     @given(st.text(alphabet=st.sampled_from(list(LINE_ENDS + "ab é한")), max_size=60))
     def test_the_other_line_ends_are_the_split_ends_that_are_not_lf_or_crlf(self, text):
-        """other_line_ends counts, by code point name and in the order they first appear, each line end that
-        splitlines(keepends=True) leaves on a line and that is not LF or CRLF - a lone CR among them."""
-        want: dict[str, int] = {}
-        for piece in text.splitlines(keepends=True):
-            end = piece[len((piece.splitlines() or [""])[0]) :]
-            if end and end not in ("\n", "\r\n"):
-                want["U+%04X" % ord(end)] = want.get("U+%04X" % ord(end), 0) + 1
-        self.assertEqual(list(other_line_ends(text)), list(want.items()))
+        """other_line_ends counts, by code point name, each line end that is not LF or CRLF - a lone CR, the only one:
+        with them the lines of the text are as many as its LFs, CRLFs and lone CRs."""
+        lone = len(re.findall("\r(?!\n)", text))
+        self.assertEqual(list(other_line_ends(text)), [("U+000D", lone)] if lone else [])
+        self.assertEqual(len(source_lines((text + "|").encode()) or []), 1 + text.count("\n") + lone)
 
     def test_a_file_with_every_line_end_is_numbered_as_tex_lines_numbers_it(self):
-        """A real file holding every line end: its lines are the fourteen written out above, and tex_lines reads the same."""
+        """A real file holding every line end: its lines are the six written out above, and tex_lines reads the same."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
@@ -197,17 +188,7 @@ class SourceRoute(AccessBase):
             "file": str(self.md),
             "src_mtime": os.stat(self.md).st_mtime,
             "lines": EVERY_LINE_END_LINES,
-            "line_ends": {
-                "U+000D": 1,
-                "U+000B": 1,
-                "U+000C": 1,
-                "U+001C": 1,
-                "U+001D": 1,
-                "U+001E": 1,
-                "U+0085": 1,
-                "U+2028": 1,
-                "U+2029": 1,
-            },
+            "line_ends": {"U+000D": 1},
         }
         self.assertEqual(body, want)
         self.assertEqual(body["lines"], tex_lines(checked))
