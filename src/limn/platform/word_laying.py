@@ -52,7 +52,9 @@ class PlacedWord:
     one word of (`unit`), how far down the page the row is (`baseline`), where the word stands in the record's order
     there, its window, whether it is part of the page itself, a head or a foot - then the window only ends where the page
     was put out - and the row of the unit it stands in when that begins with a box (`opens`): the space a paragraph
-    begins with, or a note's number, so the row may begin another text than the one above it. 0 for any other row."""
+    begins with, or a note's number, so the row may begin another text than the one above it. 0 for any other row.
+    `counts`: whether it is a number in the box its row begins with, that of a note or an item, which TeX counts: the
+    same number in the text tells nothing of it."""
 
     index: int
     text: str
@@ -63,6 +65,7 @@ class PlacedWord:
     window: Window
     furniture: bool = False
     opens: int = 0
+    counts: bool = False
 
 
 def _best(
@@ -207,6 +210,8 @@ class Laying:
                 texts.append(text)
                 pairs.append(found)
                 owner.append(number)
+                if word.counts:
+                    pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
         broken = self._broken(texts, pairs, owner)
         self._let_commands_print(texts, pairs, owner)
         base = self._atoms.start
@@ -215,7 +220,7 @@ class Laying:
         def beside(number: int, atom: int) -> Iterator[int]:
             """The atoms that a run laid on atom goes right on: none where it may begin another text."""
             word, above = self._words[owner[number]], self._words[owner[number - 1]]
-            if word.opens and word.opens != above.opens:
+            if above.counts or (word.opens and word.opens != above.opens):
                 return
             yield from (other - base for other in atoms.before(atom + base))
             if not atoms.texts[atom + base] or (number, atom + base) in broken:
@@ -294,7 +299,7 @@ class Laying:
         atoms = self._order.atoms
         for number, runs in enumerate(laid):
             held = [atom for run in runs for atom in run]
-            if number in self._unsure:
+            if number in self._unsure or (held and self._words[number].counts):
                 at = {self._order.atoms.written[atom] for atom in held}.union(
                     self._inside(self._words[number], None, None)
                 )

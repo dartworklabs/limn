@@ -11,7 +11,7 @@ head or foot, which TeX sets while it reads something else, with none.
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from itertools import accumulate, chain, groupby, islice
+from itertools import accumulate, chain, groupby, islice, pairwise
 from pathlib import PurePath
 
 from limn.platform.copied_files import ReadWord, copied
@@ -60,6 +60,19 @@ def _opens(row: Node) -> int:
     return line.at if line.kids and line.kids[0].is_box else 0
 
 
+def _labels(box: Node) -> bool:
+    """Whether box is what a line of text begins with, or in that: where the number of a note or of an item stands."""
+    inner = False
+    for one, outer in pairwise(boxes_around(box)):
+        if outer.kind != "(":
+            break
+        first = next((kid for kid in outer.kids if kid.kids or not (kid.is_box or kid.kind in ("k", "g"))), None)
+        if first is not one:
+            return False
+        inner = True
+    return inner
+
+
 def _placed(
     words: Sequence[OnPage],
     bounds: Bounds,
@@ -84,7 +97,8 @@ def _placed(
         at = (row.at, float(index)) if loose else (spot.at, spot.left)
         if (told := bounds.window(row, spot.before, spot.after)) is not None:
             unit = -1 - row.at if loose else told[1]
-            placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], opens=_opens(row)))
+            opens, counts = _opens(row), text.isdigit() and _labels(row)
+            placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], opens=opens, counts=counts))
         elif shipped is not None:
             level = -len(record.nodes) - 1 - round(row.v)  # one line of the head: XeTeX may give each word a box
             window = Window(shipped, shipped)
