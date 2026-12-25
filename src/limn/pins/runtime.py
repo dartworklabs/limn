@@ -728,6 +728,7 @@ class PinCommands:
             verdict_keys=self.verdict_keys,
             has_pages=self.has_pages,
             counted=self.RT.counted_copies,
+            synced=self.RT.pin_copies,
         )
 
     def render_pins_md(self, pins: Sequence[Pin]) -> None:

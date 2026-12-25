@@ -112,6 +112,9 @@ class PinContext:
     # The run's copies of the versions it answered line numbers from (RuntimeResources.counted_copies). By default an
     # empty one of this context's own: no earlier version is known.
     counted: SyncedCopies = field(default_factory=lambda: SyncedCopies(versions=SyncedCopies.COUNTED_VERSIONS))
+    # The versions the run's pins were last matched on (RuntimeResources.pin_copies): a save that gives a pin its lines
+    # keeps the version it counted them in, for the next re-sync to follow them from. By default one of its own.
+    synced: SyncedCopies = field(default_factory=SyncedCopies)
 
     @property
     def authority_scope(self) -> AuthorityScope:

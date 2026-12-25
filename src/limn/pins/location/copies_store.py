@@ -1,6 +1,6 @@
 """Earlier versions of each manuscript file's lines, kept in memory for one run (ADR-0064 D1). A run owns two.
 
-The re-sync (limn.pins.location.lookup.sync_all) puts the version of a file it read and, at the next edit, gets
+The re-sync (limn.pins.location.lookup.sync_all) and a save of a pin put the version of a file they read; the re-sync gets
 the version a pin was synced against by the pin's synced_at, to follow the pin's lines by a line diff.
 
 The other holds the versions whose line numbers an answer gave out (POST /api/pick, GET /api/snippet, GET /api/source):
