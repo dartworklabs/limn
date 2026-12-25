@@ -38,7 +38,7 @@ _SP_PER_POINT = 65536 * 72.27 / 72
 _MAGNIFICATION_ONE = 1000
 
 
-def _whole_lines(path: Path) -> Iterator[bytes]:
+def whole_lines(path: Path) -> Iterator[bytes]:
     """The SyncTeX file at path (gzip), decompressed, in blocks that end at the end of a line, the last one aside.
 
     Raises OSError when the path is not a plain file (a link is not followed) or cannot be read, EOFError or zlib.error
@@ -69,10 +69,10 @@ def synctex_inputs(path: Path) -> tuple[SyncTeXInputName, ...] | None:
     writes for each file it reads as input whatever the suffix - as the names stand there, each once, in the order
     listed. These are all the files a SyncTeX answer of that build can name.
 
-    None when the file cannot be read as a whole SyncTeX file (_whole_lines): the caller then knows of no input."""
+    None when the file cannot be read as a whole SyncTeX file (whole_lines): the caller then knows of no input."""
     names: dict[bytes, None] = {}
     try:
-        for block in _whole_lines(path):
+        for block in whole_lines(path):
             for found in _SYNCTEX_INPUT.finditer(block):
                 names.setdefault(found.group(1), None)
     except (OSError, EOFError, ValueError, zlib.error):
@@ -188,7 +188,7 @@ def read_pages(path: Path) -> PagesRecord:
 
     A page's line is left out when it has no box or no end, or when the input's name stands for more than one input of the
     file (a file read twice), whose lines tell no order. A record of nothing when the file cannot be read as a whole
-    SyncTeX file (_whole_lines). Only one page's boxes are held at a time."""
+    SyncTeX file (whole_lines). Only one page's boxes are held at a time."""
     names: dict[bytes, bytes] = {}
     scale = {b"Unit": 1, b"Magnification": _MAGNIFICATION_ONE}
     blanks: dict[int, float] = {}
@@ -199,7 +199,7 @@ def read_pages(path: Path) -> PagesRecord:
     sheet: _SheetBox | None = None
     open_boxes: list[_SheetBox] = []
     try:
-        for block in _whole_lines(path):
+        for block in whole_lines(path):
             for found in _SYNCTEX_PAGE_LINE.finditer(block):
                 if found["open"]:
                     if not page or (sheet is not None and not open_boxes):

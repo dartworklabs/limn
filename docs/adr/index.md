@@ -101,6 +101,7 @@
 | [ADR-0097](0097-mark-padding-from-the-pages-line-gap.md) | 마크가 자라는 폭은 그 쪽 글줄 사이 빈 틈의 절반까지다 | 조각은 범위의 여백과 그 쪽 글줄 사이 빈 틈 중앙값의 절반 가운데 작은 쪽만큼 자란다. 빈 틈은 `.synctex.gz`에서 거리로만 재고, 그리는 상자는 모두 `synctex view`의 답이다 | 제안 (2026-12-25) | 부분 대체: [ADR-0049](0049-pin-marks-follow-the-range.md) D6의 여백과 D3 가운데 글줄 사이의 거리, [ADR-0093](0093-page-ends-from-the-synctex-file.md) D2 가운데 거리 | — |
 | [ADR-0098](0098-comments-stay-in-the-sources.md) | 주석은 원본에 두고 브라우저로 보내지 않는다 | 지은 스크립트에서는 TypeScript의 파서로, 스타일시트에서는 서버가 조립할 때 주석만 뺀다. 이름·줄·들여쓰기는 그대로 두고, 고지(`/*!`·`@license` 등)는 남긴다 | 제안 (2026-12-25) | 부분 대체: [ADR-0043](0043-viewer-typescript.md) D3 가운데 지은 파일의 주석 | — |
 | [ADR-0099](0099-bibliography-entries.md) | 참고문헌 항목의 드래그는 찍힌 글로 `.bib` 항목을 찾고, 확실하지 않으면 답하지 않는다 | 빌드가 읽은 `.bbl`을 쪽과 함께 두고, 끌어 넣은 줄의 글이 한 항목에만 맞을 때 그 키의 `.bib` 줄을 `via: bib`로 답한다. 다시 빌드한 뒤의 마크도 같은 글로 찾는다. 확실하지 않으면 답은 전과 같다 | 제안 | — | — |
+| [ADR-0100](0100-synctex-pieces.md) | SyncTeX 파일을 쪽 묶음으로 나누어 두고, 묻는 쪽이 든 조각에만 묻는다 | 빌드가 `.synctex.gz`에서 다른 쪽의 기록만 뺀 조각을 쪽 폴더에 두고, 조각의 답이 전체와 같다고 말할 수 있을 때만 조각에 묻는다. 답은 모두 `synctex` 명령의 것이다 | 제안 (2026-12-25) | 명료화: [ADR-0093](0093-page-ends-from-the-synctex-file.md) D1 | — |
 
 ## 읽는 법
 
