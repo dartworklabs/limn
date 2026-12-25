@@ -134,7 +134,9 @@ def _coloured(part: bytes, coloured: Iterable[tuple[XmlParagraph, int]]) -> byte
     changes = _unwrapped(part, _WRAPPERS)
     changes += [(*found.span("name"), b"LIMNPLAIN") for found in _LINK_FIELD.finditer(part)]
     for paragraph, colour in coloured:
-        changes += [_colour(run, colour) for run in paragraph.runs]
+        changes += [(*paragraph.former, b"")] if paragraph.former is not None else []
+        for run in paragraph.runs:
+            changes += _colour(part, run, colour, not run.inserted and (paragraph.former or run.former) is not None)
     return _rewritten(part, changes)
 
 
@@ -151,14 +153,21 @@ def _rewritten(part: bytes, changes: Iterable[Change]) -> bytes:
     return b"".join(out)
 
 
-def _colour(run: Run, value: int) -> Change:
-    """The one change that colours a run: the bytes it replaces and what stands there after."""
+def _colour(part: bytes, run: Run, value: int, changed: bool) -> list[Change]:
+    """The changes that colour a run: the bytes each replaces and what stands there after. LibreOffice prints a tracked
+    insertion underlined and what a tracked change gave another look bold, both in the author's colour. The record of
+    the change goes, and with it that colour; the look stays, because bold letters are wider."""
     name = run.prefix + ":" if run.prefix else ""
     colour = '<%scolor %sval="%06X"/>' % (name, name, value)
-    if run.colour is not None:
-        return (*run.colour, colour.encode())
-    if run.style is not None and run.style_inner is not None:
-        return run.style_inner, run.style_inner, colour.encode()
-    if run.style is not None:  # <w:rPr/>
-        return (*run.style, ("<%srPr>%s</%srPr>" % (name, colour, name)).encode())
-    return run.inner, run.inner, ("<%srPr>%s</%srPr>" % (name, colour, name)).encode()
+    look = '<%su %sval="single"/>' % (name, name) if run.inserted else ""
+    look += "<%sb/><%sbCs/>" % (name, name) if changed else ""
+    if run.style is None or run.style_inner is None:  # none, or <w:rPr/>
+        at = (run.inner, run.inner) if run.style is None else run.style
+        return [(*at, ("<%srPr>%s%s</%srPr>" % (name, colour, look, name)).encode())]
+    changes: list[Change] = [(*(run.colour or (run.style_inner, run.style_inner)), colour.encode())]
+    if run.former is not None:
+        changes.append((*run.former, b""))
+    if look:  # behind what the run says of itself, which it takes the place of
+        end = part.rindex(b"</", *run.style)
+        changes.append((end, end, look.encode()))
+    return changes

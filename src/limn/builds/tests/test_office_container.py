@@ -465,6 +465,34 @@ def test_text_behind_controls_that_print_the_title_is_found_where_it_is_printed(
     assert all(found["담긴 글 %d" % n] for n in range(4))
 
 
+def word_body(paragraphs):
+    """A .docx whose body is these paragraphs of Word's XML."""
+    names = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    main = "<w:document %s><w:body>%s</w:body></w:document>" % (names, "".join(paragraphs))
+    return docx("x", extra={"word/document.xml": main})
+
+
+@needs_docker
+def test_text_whose_look_a_tracked_change_altered_is_found_where_it_is_printed(drawn):
+    """LibreOffice prints it bold in the colour of the author. It has to be bold in the marked copy too: every fourth
+    paragraph here fills its lines to the end, and one that took a line less would move all that follows."""
+    who = 'w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"'
+    run = "<w:r>%s<w:t>%s</w:t></w:r>"
+    was = "<w:rPr><w:rPrChange %s><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr>" % who
+    former = "<w:pPr><w:pPrChange %s><w:pPr><w:ind w:left='90'/></w:pPr></w:pPrChange></w:pPr>" % who
+    ways = [
+        lambda text: "<w:p>%s</w:p>" % run % (was, text),
+        lambda text: "<w:p>%s%s</w:p>" % (former, run % ("", text)),
+        lambda text: "<w:p>%s<w:ins %s>%s</w:ins></w:p>" % (former, who, run % (was, text)),
+        lambda text: "<w:p>%s</w:p>" % run % (was, text + " wide words of a line" * 20),
+    ]
+    ran, out = drawn("word", "a.docx", word_body(ways[n % 4](line) for n, line in enumerate(LINES)))
+    found = mapped(ran, "a.docx")
+    seen = printed(out, LINES)
+    pages = {line: next(on for text, on in found.items() if text.startswith(line)) for line in LINES}
+    assert {line for line in LINES if not seen[line] or not seen[line] <= pages[line]} == set()
+
+
 @needs_docker
 def test_a_link_beside_text_in_its_style_is_printed_in_the_colour_of_its_paragraph(docker_reached, tmp_path):
     """Word leaves the full stop behind a link in the link's style. Every way to write a link is found all the same."""

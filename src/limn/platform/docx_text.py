@@ -217,10 +217,10 @@ class _Part:
         file, such as the document's title: Word and LibreOffice print that value in its place."""
         return bool(self._bound) and self._bound[-1]
 
-    def _in_link(self) -> bool:
-        """Whether what stands here is part of a link or of a field in one element, inside the innermost paragraph."""
+    def _in_any(self, *names: str) -> bool:
+        """Whether what stands here is part of an element of one of these names, inside the innermost paragraph."""
         inside = self._path[len(self._path) - self._path[::-1].index("p") :] if "p" in self._path else []
-        return "hyperlink" in inside or "fldSimple" in inside
+        return any(name in inside for name in names)
 
     def _guarded(self) -> bool:
         """Whether text here belongs to a field, a tracked change or a bound content control."""
@@ -231,7 +231,9 @@ class _Part:
         held = self._open[-1]
         held.worked_out |= own in ("fldChar", "fldSimple")
         if own == "r":
-            held.runs.append(Run(at, past(self._part, at), prefix, marks=self._fields > 0 or self._in_link()))
+            marks = self._fields > 0 or self._in_any("hyperlink", "fldSimple")
+            inserted = self._in_any("ins", "moveTo")
+            held.runs.append(Run(at, past(self._part, at), prefix, marks=marks, inserted=inserted))
         elif own == "hyperlink":
             held.link = Link(at, len(held.atoms))
         elif own == "sectPr" and parent == "pPr":
@@ -244,8 +246,12 @@ class _Part:
             held.runs[-1].style = (at, at)
             inner = past(self._part, at)
             held.runs[-1].style_inner = None if self._part[inner - 2 : inner] == b"/>" else inner
+        elif own == "rPrChange" and parent == "rPr" and self._path[-3:-2] == ["r"]:
+            held.runs[-1].former = (at, at)
         elif own == "pPr" and parent == "p":
             held.properties = (at, at)
+        elif own == "pPrChange" and parent == "pPr":
+            held.former = (at, at)
         elif parent == "r" and own == "t":
             self._words, self._text_tag = [], at
             self._spaced = values.get("space") == "preserve"
@@ -295,8 +301,12 @@ class _Part:
             held.runs[-1].colour = (held.runs[-1].colour or (at, at))[0], past(self._part, at)
         elif own == "rPr" and parent == "r":
             held.runs[-1].style = (held.runs[-1].style or (at, at))[0], past(self._part, at)
+        elif own == "rPrChange" and parent == "rPr" and self._path[-2:-1] == ["r"]:
+            held.runs[-1].former = (held.runs[-1].former or (at, at))[0], past(self._part, at)
         elif own == "pPr" and parent == "p":
             held.properties = (held.properties or (at, at))[0], past(self._part, at)
+        elif own == "pPrChange" and parent == "pPr":
+            held.former = (held.former or (at, at))[0], past(self._part, at)
 
     def characters(self, text: str, _at: int) -> None:
         """Gather text that stands in a text element."""

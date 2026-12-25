@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import re
 import struct
 import time
 import tracemalloc
@@ -375,6 +376,32 @@ class TestMarkedCopy:
         assert main.count("<w:ins ") == 1 and "<w:ins w:id='1' w:author='A'/>" in main
         assert "</w:ins" not in main and "moveTo" not in main
         assert main.count('w:val="%06X"' % colour_of(1)) == 3
+
+    def test_what_a_tracked_change_did_to_a_look_stays_without_the_colour_of_its_author(self) -> None:
+        """LibreOffice prints an insertion underlined and changed text bold, an insertion in a changed paragraph only
+        underlined, and all of it in the author's colour. Bold letters are wider, so they stay bold for the lines to
+        end where people see them end; the record of the change, which brings the colour, goes."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        run, was = (
+            "<w:r>%s<w:t>가</w:t></w:r>",
+            '<w:rPrChange w:id="1"><w:rPr><w:color w:val="00FF00"/></w:rPr></w:rPrChange>',
+        )
+        looks = ["<w:rPr>%s</w:rPr>" % was, '<w:rPr><w:color w:val="FF0000"/><w:b w:val="0"/>%s</w:rPr>' % was]
+        inserted = '<w:ins w:id="2">%s</w:ins>' % (run % looks[0])
+        former = '<w:pPr><w:jc w:val="end"/><w:pPrChange w:id="3"><w:pPr><w:ind/></w:pPr></w:pPrChange></w:pPr>'
+        body = "<w:p>%s</w:p>" % "".join((run % looks[0], run % looks[1], inserted, run % ""))
+        body += "<w:p>%s</w:p>" % "".join((former, run % "", run % "<w:rPr/>", inserted))
+        copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
+        assert paragraph_lines("a.docx", copy) == ["가가가가", "가가가"]
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = archive.read("word/document.xml").decode()
+        assert "Change" not in main and "00FF00" not in main and '<w:pPr><w:jc w:val="end"/></w:pPr>' in main
+        one, two = ('<w:color w:val="%06X"/>' % colour_of(number) for number in (1, 2))
+        bold, line = "<w:b/><w:bCs/>", '<w:u w:val="single"/>'
+        assert re.findall("<w:rPr>(.*?)</w:rPr>", main) == [
+            *(one + bold, one + '<w:b w:val="0"/>' + bold, one + line, one),
+            *(two + bold, two + bold, two + line),
+        ]
 
     def test_links_print_as_ordinary_text(self) -> None:
         """LibreOffice prints a link in the colour of its style when text in that style follows. The words stay."""
