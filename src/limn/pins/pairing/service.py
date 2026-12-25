@@ -744,11 +744,6 @@ class PairService:
             case TooLarge() | Unreadable():
                 return None
 
-    def pin_place(self, pin: Pin, stands: AnchorStands) -> PinPlace | None:
-        """Where pin stands in the other document of its document's pair, or None (placer): one pin's ask."""
-        place = self.placer(self._doc_of(pin), stands)
-        return None if place is None else place(pin)
-
     def _pin_place(self, pair: PairDocs, now: Aligned, pin: Pin, stands: AnchorStands) -> PinPlace | None:
         """Where pin stands in the other document of pair by the alignment now, or None: not a line pin of one of the
         pair's documents, its file not among the files read (a partial read's file past the limit too), its anchor
@@ -932,17 +927,20 @@ def _point_blocks(
 ) -> tuple[BlockIndex, ...] | NoPlace:
     """The blocks of the document read that a point traces to: each probe point (PROBES, a point already asked is not
     asked again) is traced in turn (placing.locate) and the first whose lines overlap a block wins - lines in no block,
-    or in a file the read did not reach, are passed over. A build that is gone ends the probing (pdf_build_gone);
+    or in a file the read did not reach, are passed over. So is a float that prints elsewhere (_beside_float): the
+    first of those wins only when no other probe does. A build that is gone ends the probing (pdf_build_gone);
     otherwise, with no win, the first of PROBE_FAILURES a probe met (a file past the limit of a partial read counts as
     pair_too_large), else no_text_here."""
     met: set[NoPlace] = set()
     asked: set[tuple[float, float]] = set()
+    elsewhere: tuple[BlockIndex, ...] = ()
     for dx, dy in PROBES:
         at = (_clamped(point.x + dx), _clamped(point.y + dy))
         if at in asked:
             continue
         asked.add(at)
-        match placing.locate(doc, PointRequest(point.page, at[0], at[1], point.pdf_build)):
+        probe = PointRequest(point.page, at[0], at[1], point.pdf_build)
+        match placing.locate(doc, probe):
             case BuildGone():
                 return "pdf_build_gone"
             case Located(file=file, lo=lo, hi=hi):
@@ -951,7 +949,9 @@ def _point_blocks(
                         met.add("pair_too_large")
                     continue
                 blocks = overlapping(read.by_line, Span(file, lo, hi))
-                if blocks:
+                if blocks and _beside_float(read, doc, blocks, probe, placing):
+                    elsewhere = elsewhere or blocks
+                elif blocks:
                     return blocks
             case NoTextHere():
                 pass
@@ -959,20 +959,41 @@ def _point_blocks(
                 met.add("no_source_here")
             case SourceUnreadable():
                 met.add("source_unreadable")
+    if elsewhere:
+        return elsewhere
     for why in PROBE_FAILURES:
         if why in met:
             return why
     return "no_text_here"
 
 
+def _beside_float(
+    read: ReadDoc, doc: Doc, blocks: tuple[BlockIndex, ...], probe: PointRequest, placing: PairPlacing
+) -> bool:
+    """Whether blocks are one floating block (a figure, a table) that prints away from probe. SyncTeX answers a point
+    with no text at it - the gap between two columns - with the lines read last beside it, and those may be a float's,
+    set in the other column or on another page. False where the build on screen, the one that can be measured, is not
+    the probe's or does not print the float."""
+    block = read.blocks[blocks[0]]
+    if len(blocks) > 1 or not block.floating:
+        return False
+    match placing.printed(doc, Span(block.file, block.lo, block.hi), read.lines.get(block.file, ())):
+        case NotPrinted():
+            return False
+        case Printed(pdf_build=build, boxes=boxes):
+            return probe.pdf_build in (None, build) and not any(
+                box.page == probe.page and box.x <= probe.x <= box.x + box.w and box.y <= probe.y <= box.y + box.h
+                for box in boxes
+            )
+
+
 def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDoc) -> PrintResult:
     """Where spans (a place's ranges, not empty) print on doc's build on screen, measured on the lines read has of
-    each file (the alignment's): page and top are where the first span's first line prints, measured on that line
-    alone (spec §4) - a range running into the next column or page can hold a box above it - and the boxes are the
-    pieces of every span, the first included, that prints on that build. No build is no_build; a first line that does
-    not print is not_in_build, whatever the rest of the first span and the later spans do."""
-    head = spans[0]
-    match _at_edge(placing, doc, Edge(head.file, head.lo), read):
+    each file (the alignment's): page and top are where the first span starts to print (_first_print) - a range running
+    into the next column or page can hold a box above it - and the boxes are the pieces of every span, the first
+    included, that prints on that build. No build is no_build; a start that does not print is not_in_build, whatever
+    the rest of the first span and the later spans do."""
+    match _first_print(placing, doc, spans[0], read):
         case Printed() as first:
             pass
         case NotPrinted() as missing:
@@ -986,6 +1007,21 @@ def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDo
             case NotPrinted():
                 pass
     return Printed(first.page, first.y, first.pdf_build, tuple(boxes))
+
+
+def _first_print(placing: PairPlacing, doc: Doc, head: Span, read: ReadDoc) -> PrintResult:
+    """Where head starts to print on doc's build on screen, with no boxes: where its first line prints, measured on
+    that line alone, unless head opens with a floating block (a figure, a table) that prints there: then that block's
+    first piece. TeX sets a float where it finds room, and its \\begin line answers the text it stands beside in the
+    manuscript, or nothing."""
+    for block in read.blocks:
+        if block.floating and block.file == head.file and block.lo == head.lo:
+            match placing.printed(doc, Span(block.file, block.lo, block.hi), read.lines.get(block.file, ())):
+                case Printed() as got:
+                    return Printed(got.page, got.y, got.pdf_build, ())
+                case NotPrinted():
+                    break
+    return _at_edge(placing, doc, Edge(head.file, head.lo), read)
 
 
 def _at_edge(placing: PairPlacing, doc: Doc, edge: Edge | None, read: ReadDoc) -> PrintResult:

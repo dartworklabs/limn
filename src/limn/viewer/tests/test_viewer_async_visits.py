@@ -163,6 +163,8 @@ class VisitLocalContinuations(unittest.TestCase):
                 function cancelSelection(){clears++;COMPOSE.current=null;}
                 function syncDraft(){drafts++;}
                 function savedDraftSnapshot(){return null;} function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+                function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+                function removeDraft(){} function isRestoredDraft(){return false;}
                 function restoreSelection(){restores++;}
                 function dropPin(){drops++;}
                 function focusRun(){return {away:()=>false,stop(){}};}   // a retry's own focus watch (platform/notices.ts)
@@ -269,8 +271,11 @@ class VisitLocalContinuations(unittest.TestCase):
                 let finish,removed=0,cleared=0,said=0,loads=0;
                 function api(){return new Promise(resolve=>{finish=resolve;});}
                 function cancelSelection(){cleared++;COMPOSE.current=null;}
+                const META=null;
                 function syncDraft(){} function savedDraftSnapshot(){return null;}
                 function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+                function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+                function removeDraft(){} function isRestoredDraft(){return false;}
                 function undoNote(){said++;return null;}function settleChip(){}function translateTemplate(s){return s;}function translate(s){return s;}
                 function loadPins(){loads++;return Promise.resolve();}
                 function undoAppend(){} function mentionHints(){return [];}

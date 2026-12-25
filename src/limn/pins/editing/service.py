@@ -102,7 +102,7 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
     lines other than the version it was counted in is answered with them (MovedPin).
 
     A request with a suggested edit is decided next (limn.pins.editing.rules.decide_new_suggestion): only a line pin
-    of a document that takes suggestions (D.takes_suggestions: LaTeX, Markdown and text) takes one, within its limits, and
+    of a document that takes suggestions (D.takes_suggestions) takes one, within its limits, and
     its base must be what the pin's lines read in the same snapshot the anchor is taken from. A refusal is returned and nothing is written - no id is
     allocated and no transaction runs.
 
@@ -294,7 +294,7 @@ def edit_pin(
     the file's kind, comment_marker), the note's @-tags, edited_at/by and rev (evolve_edit); mention/assigned notices
     are emitted after the write. An edit that sets a suggested edit also has the pin's file read under the lock - the
     file the pin will point at - so its base is compared with the lines it replaces after this edit; suggestions says
-    the pin's document takes suggested edits (Doc.takes_suggestions: LaTeX, Markdown and text), the only ones whose line
+    the pin's document takes suggested edits (Doc.takes_suggestions), the only ones whose line
     pins take a suggestion. pages
     says the pin's document has pages (not Doc.renders_in_browser): on one without, the edit removes every page field
     the record carries (limn.pins.editing.rules.evolve_edit).

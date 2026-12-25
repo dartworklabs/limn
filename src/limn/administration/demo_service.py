@@ -20,6 +20,7 @@ from pathlib import Path
 
 from limn.administration.api_answer_parse import created_pin
 from limn.administration.api_client_service import call
+from limn.platform.text import split_lines
 
 SAMPLE = Path(__file__).resolve().parent / "demo" / "notes.md"
 AGENT = "demo-agent"
@@ -113,7 +114,7 @@ def demo_folder(keep: str | None) -> Generator[Path]:
 
 def write_original(source: Path, pins: Sequence[SamplePin]) -> None:
     """Write the sample as it was before the agent's edits: each handled line holds its `before` text."""
-    lines = SAMPLE.read_text(encoding="utf-8").splitlines()
+    lines = split_lines(SAMPLE.read_text(encoding="utf-8"))
     for pin in pins:
         if pin.before is not None:
             lines[pin.line - 1] = pin.before

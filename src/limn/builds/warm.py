@@ -11,7 +11,7 @@ import hashlib
 import os
 import re
 from collections.abc import Callable, Collection, Sequence
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 # What latexmk, pdflatex, bibtex/biber and makeindex write next to the main file, named <stem><suffix>.
@@ -44,8 +44,6 @@ BYPRODUCT_SUFFIXES = (
 # allowed in that line (main_targets).
 STEP_ROUTES = ((), (".xdv",), (".dvi",), (".dvi", ".ps"))
 OUTPUT_SUFFIXES = (".pdf", ".synctex.gz")  # the build's own output; the copy already never touches *.synctex.gz
-# The project rc files latexmk reads from the folder it runs in; the build root's are counted too (warm.cold_digest).
-LATEXMKRC_NAMES = ("latexmkrc", ".latexmkrc")
 # The tools a latexmk run may start, as rc variables whose command's first word names the program: -pdf runs $pdflatex,
 # and bibtex, biber and makeindex run when the document needs them. Each defaults to its own name.
 TOOL_VARS = ("pdflatex", "bibtex", "biber", "makeindex")
@@ -255,6 +253,15 @@ def _cold_part(stored: object) -> tuple[list[str], str] | None:
         return None
     styles, cold = _strings(stored.get("styles")), stored.get("cold")
     return (styles, cold) if styles is not None and isinstance(cold, str) else None
+
+
+def fls_lists(text: str, folder: Path, name: str) -> bool:
+    """Does a .fls say its run, started in folder, read the file `name` of that folder?"""
+    file = os.path.normpath(folder / name)
+    return any(
+        line.startswith("INPUT ") and os.path.normpath(folder / line[len("INPUT ") :]) == file
+        for line in text.splitlines()
+    )
 
 
 def stored_reads(stored: object) -> Reads | None:

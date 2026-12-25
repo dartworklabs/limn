@@ -7,6 +7,7 @@ and LibreOffice in test_edited_documents.py.
 Run: uv run pytest -q src/limn/paragraph_edit/tests/test_document_edit.py
 """
 
+import re
 import struct
 import time
 import zipfile
@@ -327,6 +328,35 @@ def test_a_new_paragraph_takes_the_looks_of_the_one_before_it():
     ) in parts(new)["Contents/section0.xml"][2].decode()
 
 
+BOLD = "<w:rPr><w:b/></w:rPr>"
+RAISED = '<w:rPr><w:rStyle w:val="Mark"/><w:vertAlign w:val="superscript"/></w:rPr>'
+TURN = '<w:r>%s<w:fldChar w:fldCharType="%%s"/></w:r>' % RAISED
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        '<w:r>%s<w:footnoteReference w:id="2"/></w:r>' % RAISED,
+        '<w:r>%s<w:commentReference w:id="2"/></w:r>' % RAISED,
+        '<w:hyperlink w:anchor="a"><w:r>%s<w:t>a link</w:t></w:r></w:hyperlink>' % RAISED,
+        "%s<w:r>%s<w:instrText>CITE</w:instrText></w:r>%s<w:r>%s<w:t>[1]</w:t></w:r>%s"
+        % (TURN % "begin", RAISED, TURN % "separate", RAISED, TURN % "end"),
+        '<w:fldSimple w:instr="CITE"><w:r>%s<w:t>[1]</w:t></w:r></w:fldSimple>' % RAISED,
+        "<w:r>%s<w:t>2</w:t></w:r>" % RAISED,
+    ],
+    ids=["footnote", "comment", "link", "field", "simple-field", "superscript"],
+)
+def test_a_new_word_paragraph_does_not_look_as_the_mark_at_the_end_of_the_one_before_it(end):
+    """The raised number of a footnote or a citation, the small sign of a comment and the blue of a link are the look of
+    what they mark, not of the paragraph. One that has nothing else gives the look of its own mark."""
+    raw = word_body("<w:p><w:r>%s<w:t>Text</w:t></w:r>%s</w:p>" % (BOLD, end))
+    new, _ = changed("a.docx", raw, InsertParagraph(1, "New"))
+    run = '<w:p><w:r>%s<w:t xml:space="preserve">New</w:t></w:r></w:p>'
+    assert run % BOLD in parts(new)["word/document.xml"][2].decode()
+    alone, _ = changed("a.docx", word_body("<w:p>%s</w:p>" % end), InsertParagraph(1, "New"))
+    assert run % "" in parts(alone)["word/document.xml"][2].decode()
+
+
 def rezipped(raw, entry, new):
     """The zipped document with one entry replaced by the text new, or by what new makes of it."""
     out = BytesIO()
@@ -613,6 +643,161 @@ def test_the_words_of_a_link_or_a_form_field_can_be_changed(name, raw):
     assert texts(name, new) == ["앞밖뒤"]
 
 
+LINKED = '<w:r><w:rPr><w:rStyle w:val="Link"/></w:rPr><w:t>%s</w:t></w:r>'
+LINKS = {
+    "a.hwp": (
+        lambda text, before, after: hwp_with(
+            [(0, 1), (len(before), 2), (len(before + hwp_field("%hlk") + text), 1)],
+            before + hwp_field("%hlk") + text + hwp_end("%hlk") + after,
+        )
+    ),
+    "a.hwpx": (
+        lambda text, before, after: in_hwpx(
+            (before + hwpx_field("HYPERLINK") + text + HWPX_END + after).replace("<hp:t></hp:t>", "")
+        )
+    ),
+    "a.docx": (
+        lambda text, before, after: in_word(
+            "%s<w:hyperlink w:anchor='a'>%s</w:hyperlink>%s"
+            % ("{%s}" % before if before else "", "".join(LINKED % c for c in text), "{%s}" % after if after else "")
+        )
+    ),
+}
+
+
+def link_of(name, raw):
+    """What the only link of the document reads."""
+    if name.endswith(".hwp"):
+        text = section(raw)[1][2].decode("utf-16-le")
+        return text[text.index(hwp_field("%hlk")) + 8 : text.index(hwp_end("%hlk"))]
+    entry = "word/document.xml" if name.endswith(".docx") else "Contents/section0.xml"
+    inside = re.search("<w:hyperlink.*</w:hyperlink>|<hp:fieldBegin.*<hp:fieldEnd", parts(raw)[entry][2].decode())
+    return re.sub("<[^>]*>?", "", inside[0])
+
+
+@pytest.mark.parametrize("name", LINKS)
+@pytest.mark.parametrize(("before", "after"), [("", ""), ("앞", ""), ("", "뒤"), ("앞", "뒤")])
+def test_words_put_beside_a_link_do_not_become_part_of_it(name, before, after):
+    """As when a person types there: a sentence that goes on behind an address is not blue and does not open it. Words
+    put between the characters of a link belong to it."""
+    raw = LINKS[name]("주소", before, after)
+    was = before + "주소" + after
+    assert texts(name, raw) == [was] and link_of(name, raw) == "주소"
+    for text, link in (("X주소", "주소"), ("주소X", "주소"), ("주X소", "주X소"), ("주소들", "주소")):
+        new, _ = changed(name, raw, SetWording(1, was, before + text + after))
+        assert (texts(name, new), link_of(name, new)) == ([before + text + after], link)
+
+
+@pytest.mark.parametrize("name", LINKS)
+@pytest.mark.parametrize(
+    ("link", "text", "want"),
+    [
+        ("https://a.b", "https://a.b/c", "https://a.b/c"),
+        ("https://a.b", "https://a.b.kr", "https://a.b.kr"),
+        ("a.b", "https://a.b", "https://a.b"),
+        ("Table 1", "Table 12", "Table 12"),
+        ("https://a.b", "https://a.b.", "https://a.b"),
+        ("https://a.b", "https://a.b는", "https://a.b"),
+        ("https://a.b", "https://a.b and c", "https://a.b"),
+        ("https://a.b", "(https://a.b", "https://a.b"),
+        ("https://a.b", "see https://a.b", "https://a.b"),
+    ],
+)
+def test_the_rest_of_an_address_or_a_word_stays_in_its_link(name, link, text, want):
+    """Half an address outside of the link would look broken."""
+    new, _ = changed(name, LINKS[name](link, "", ""), SetWording(1, link, text))
+    assert (texts(name, new), link_of(name, new)) == ([text], want)
+
+
+def test_words_behind_a_link_have_the_look_of_the_paragraph():
+    """Not the blue of the link, in a paragraph that begins or ends with one."""
+    new, _ = changed("a.hwp", LINKS["a.hwp"]("주소", "앞", ""), SetWording(1, "앞주소", "앞주소 끝"))
+    assert shapes_of(new)[-1][1] == 1
+    new, _ = changed("a.docx", LINKS["a.docx"]("주소", "", ""), SetWording(1, "주소", "주소 끝"))
+    assert '<w:r><w:t xml:space="preserve"> 끝</w:t></w:r></w:p>' in parts(new)["word/document.xml"][2].decode()
+
+
+# The marks a paragraph can end in, as (its text around them, the character shape of each part). 1 is the look of the text,
+# 2 that of a link, 5 a superscript, 6 a subscript; 3 is the look of the paragraph's style.
+RAISED_SHAPES = {5: 1 << 15, 6: 1 << 16}
+ENDS = {
+    "superscript": [("본문", 1), ("2", 5)],
+    "subscript": [("본문", 1), ("2", 6)],
+    "link": [("본문 ", 1), ("[", 2), ("주소", 2), ("]", 2)],
+    "citation": [("본문 ", 1), ("{", 1), ("[1]", 4), ("}", 4)],
+    "both": [("본문", 1), ("2", 5), ("[", 2), ("주소", 2), ("]", 2)],
+}
+
+
+def hwp_with_looks(pieces):
+    """A .hwp file of one paragraph with these (text, shape) pieces; brackets alone begin and end a link, braces a
+    cross-reference. The shapes and the style are in the document's tables."""
+    marks = {"[": hwp_field("%hlk"), "]": hwp_end("%hlk"), "{": hwp_field("%xrf"), "}": hwp_end("%xrf")}
+    text, shapes = "", []
+    for piece, shape in pieces:
+        shapes += [(len(text), shape)]
+        text += marks.get(piece, piece)
+    looks = [struct.pack("<42xiI", 1000, 3 | RAISED_SHAPES.get(n, 0)) + b"\0" * 22 for n in range(7)]
+    style = "바탕글".encode("utf-16-le")
+    styles = [struct.pack("<H", 3) + style + struct.pack("<HBBhHH", 0, 0, 0, 1042, 0, shape) for shape in (0, 0, 0, 3)]
+    tables = b"".join(record(21, 1, look) for look in looks) + b"".join(record(26, 1, one) for one in styles)
+    raw = Ole(hwp_with(shapes, text))
+    return ole({**{name: raw.read(name) for name in ("FileHeader", "BodyText/Section0")}, "DocInfo": tables})
+
+
+def hwpx_with_looks(pieces):
+    """The same as a .hwpx file."""
+    marks = {
+        "[": '<hp:ctrl><hp:fieldBegin id="1" type="HYPERLINK"/></hp:ctrl>',
+        "{": '<hp:ctrl><hp:fieldBegin id="1" type="CROSSREF"/></hp:ctrl>',
+        **dict.fromkeys("]}", '<hp:ctrl><hp:fieldEnd beginIDRef="1"/></hp:ctrl>'),
+    }
+    runs = "".join(
+        '<hp:run charPrIDRef="%d">%s</hp:run>' % (shape, marks.get(piece) or "<hp:t>%s</hp:t>" % piece)
+        for piece, shape in pieces
+    )
+    raw = hwpx_body('<hp:p id="1" styleIDRef="3">%s</hp:p>' % runs)
+    looks = "".join(
+        '<hh:charPr id="%d"><hh:bold/>%s</hh:charPr>' % (n, {5: "<hh:supscript/>", 6: "<hh:subscript/>"}.get(n, ""))
+        for n in range(7)
+    )
+    head = '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head">%s<hh:style id="3" charPrIDRef="3"/></hh:head>'
+    return rezipped(raw, "Contents/header.xml", lambda _: head % looks)
+
+
+def look_of_the_new(name, raw):
+    """The character shape of the paragraph `limn para insert` puts behind the only one of the document."""
+    new, _ = changed(name, raw, InsertParagraph(1, "새 글"))
+    if name.endswith(".hwp"):
+        return struct.unpack("<II", section(new)[-1][2])[1]
+    return int(re.findall('charPrIDRef="([0-9]+)"', parts(new)["Contents/section0.xml"][2].decode())[-1])
+
+
+@pytest.mark.parametrize("name", ["a.hwp", "a.hwpx"])
+@pytest.mark.parametrize("end", ENDS)
+def test_a_new_hwp_paragraph_does_not_look_as_the_mark_at_the_end_of_the_one_before_it(name, end):
+    """The raised 2 of a square, the blue of a link and the look of a citation are what they mark, not the paragraph. One
+    that has nothing else gives the look of its style, and one without a character its only look."""
+    made = hwp_with_looks if name == "a.hwp" else hwpx_with_looks
+    assert look_of_the_new(name, made(ENDS[end])) == 1
+    assert look_of_the_new(name, made([*ENDS[end], (" 끝", 4)])) == 4
+    assert look_of_the_new(name, made([piece for piece in ENDS[end] if "본문" not in piece[0]])) == 3
+    assert look_of_the_new(name, made([("", 2)])) == 2
+
+
+@pytest.mark.parametrize("name", ["a.hwp", "a.hwpx"])
+def test_a_hwp_document_with_damaged_tables_still_takes_a_new_paragraph(name):
+    """What the tables of looks say only chooses between two looks: without them the last words give theirs."""
+    raw = (hwp_with_looks if name == "a.hwp" else hwpx_with_looks)([("본문", 1), ("2", 5)])
+    if name == "a.hwp":
+        old = Ole(raw)
+        kept = {stream: old.read(stream) for stream in ("FileHeader", "BodyText/Section0")}
+        damaged = ole({**kept, "DocInfo": b"\xff" * 9})
+    else:
+        damaged = rezipped(raw, "Contents/header.xml", lambda _: "<hh:head")
+    assert look_of_the_new(name, damaged) == 5
+
+
 def test_a_hwp_field_at_the_beginning_stays_behind_new_words():
     """There is no character before it that says where they go."""
     raw = hwp_with([(0, 1)], hwp_field("%xrf") + "안" + HWP_END)
@@ -765,6 +950,26 @@ def test_the_only_paragraph_of_a_content_control_is_not_deleted():
         assert isinstance(edited("a.docx", word_body(form % content), DeleteParagraph(1, "글")), CannotChange)
     changed("a.docx", word_body(form % two), DeleteParagraph(1, "글"))
     changed("a.docx", word_body(form % ("<w:p/>" + one)), DeleteParagraph(2, "글"))
+
+
+@pytest.mark.parametrize("space", ["w", "w15"])
+def test_the_words_of_a_control_bound_to_a_value_elsewhere_are_never_changed(space):
+    """Word and LibreOffice print the value the control is bound to, such as the document's title, so words written in
+    its place would be lost while the command says it changed them. The words around it can be changed."""
+    named = "xmlns:w15='http://schemas.microsoft.com/office/word/2012/wordml'"
+    control = "<w:sdt><w:sdtPr><%s:dataBinding %s w:xpath='/a'/></w:sdtPr><w:sdtContent>%%s</w:sdtContent></w:sdt>" % (
+        space,
+        named,
+    )
+    title = "<w:r><w:t>Title</w:t></w:r>"
+    raw = word_body("<w:p><w:r><w:t>A </w:t></w:r>%s<w:r><w:t> end</w:t></w:r></w:p>" % (control % title))
+    assert isinstance(edited("a.docx", raw, SetWording(1, "A Title end", "A Topic end")), CannotChange)
+    new, _ = changed("a.docx", raw, SetWording(1, "A Title end", "The Title end"))
+    new, _ = changed("a.docx", new, SetWording(1, "The Title end", "The Title end."))
+    assert texts("a.docx", new)[0] == "The Title end."
+    block = word_body(control % ("<w:p>%s</w:p>" % title) + "<w:p/>")
+    for edit in (SetWording(1, "Title", "Topic"), SetWording(1, "Title", "Title 2"), InsertParagraph(1, "More")):
+        assert isinstance(edited("a.docx", block, edit), CannotChange), edit
 
 
 def test_a_new_word_paragraph_does_not_begin_a_page():

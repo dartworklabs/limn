@@ -2,7 +2,7 @@
 
 import os
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -10,8 +10,9 @@ from typing import Any, NamedTuple, Protocol, TypeAlias
 
 from limn.pins.editing.values import PDF_QUOTE_MAX
 from limn.pins.element import PinElement
-from limn.pins.location import figure, source
+from limn.pins.location import entry_service, figure, source
 from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.entry_service import EntryMarks, EntryPlace, PrintedWord, entry_at, named_bbl
 from limn.pins.location.mapping import (
     BOX_LIMIT,
     NO_CALLS,
@@ -50,7 +51,7 @@ from limn.pins.location.mapping import (
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.rotation_values import TurnedPage
 from limn.pins.location.source import TokenCache
-from limn.pins.needs import BuildAnswers, BuildOnScreen
+from limn.pins.needs import BuildAnswers, BuildOnScreen, PrintedReferences
 from limn.platform.files import (
     BadPath,
     ManuscriptFile,
@@ -192,7 +193,8 @@ class PickedRegion:
 
 @dataclass(frozen=True)
 class GeneratedFile:
-    """SyncTeX points into a generated file (a .bbl or .bib, by its suffix): the fix belongs in the .bib or the text."""
+    """SyncTeX points into a generated file (a .bbl or .bib, by its suffix) and no one entry of it is certain: the fix
+    belongs in the .bib or the text."""
 
     suffix: str
 
@@ -295,6 +297,9 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     leaves SyncTeX without an answer: the text path may still find the words, and NoSourceHere is the answer when it
     does not. A build without the record (made by an older Limn) is answered with SyncTeX's numbers as they are.
 
+    A drag on a bibliography is weighed against the entries that build printed before anything else is said of it, and
+    answers the entry's lines in the .bib when one is certain (_entry_place).
+
     biblatex's entries are numbered by the .tex line that printed them, which holds none of their words. They are
     still answered as that line, so a reviewer can leave a note on an entry, but the text path does not compete: a
     sentence that repeats an entry's title would otherwise take the pin with a full score. The print command is
@@ -355,7 +360,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
 
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
-        return GeneratedFile(src.suffix)
+        entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
+        return GeneratedFile(src.suffix) if entry is None else _entry_pick(request, ctx, publication, turned, entry)
     found = file_in_tree(str(src), ctx.root, ctx.state)
     if not isinstance(found, ManuscriptFile):
         if found in (NotAFile(), OutsideTree()) and sy:
@@ -393,6 +399,9 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # print command is what its entries are named by, so there it is not asked.
     only = named or set(ranged)
     if command is not None:
+        entry = _entry_place(request, ctx, publication, turned)
+        if entry is not None:
+            return _entry_pick(request, ctx, publication, turned, entry)
         synctex = command
     elif len(only) == 1 and (ended := last_words_above(numbered, min(only), rtext)) is not None:
         synctex, named, middle = (ended, ended), {ended}, [ended]
@@ -734,6 +743,64 @@ def _line_map_pick(
         building=publication.running,
         boxes=line_map_mark(boxes(found.path, first, last)) if boxes else (),
         src_mtime=mtime,
+    )
+
+
+def _boxed(words: Iterable[source.PageWord]) -> list[PrintedWord]:
+    """Words as entry_service weighs them."""
+    return [((word.left, word.top, word.right, word.bottom), word.text) for word in words]
+
+
+def entry_marks(
+    references: PrintedReferences,
+    pdf: Path,
+    pages: Sequence[tuple[float, float]],
+    *,
+    geometry_cache: source.PageGeometryCache | None = None,
+) -> EntryMarks:
+    """The asker for where the entries of a .bib print on one build (builds.contracts.EntryMarkComputation)."""
+    geometry = geometry_cache or source.PageGeometryCache()
+    return entry_service.entry_marks(
+        references, lambda: map(_boxed, source.displayed_words(pdf, pages, geometry)), pages
+    )
+
+
+def _entry_place(
+    request: Selection, ctx: PickContext, publication: BuildOnScreen, turned: TurnedPage | None, bbl: str | None = None
+) -> EntryPlace | None:
+    """The .bib entry the drag is on, None when that is not certain (entry_service.entry_at). bbl is the .bbl SyncTeX
+    named, where it named one: only the build's own is known. A point holds no line of print, so it asks for nothing:
+    GET /api/pair-place traces up to nine of them (#612)."""
+    if request.box[1] == request.box[3]:
+        return None
+    references = publication.references()
+    if references is None or (bbl is not None and not named_bbl(bbl, references)):
+        return None
+    words = ctx.words.read(publication.pdf, request.page, turned)
+    return entry_at(_boxed(words), request.box, references, ctx.root, ctx.state)
+
+
+def _entry_pick(
+    request: Selection, ctx: PickContext, publication: BuildOnScreen, turned: TurnedPage | None, entry: EntryPlace
+) -> Picked:
+    """The answer for a drag on that entry: its lines in the .bib as it is now, without a ladder. It is not stale,
+    as the entry was found by its key today, and carries no boxes: the mark is the dragged rectangle."""
+    lo, hi = entry.lo, entry.hi
+    text = source.region_text(publication.pdf, request.page, *request.box, ctx.words, turned)
+    ctx.counted.put(str(entry.file), entry.mtime, entry.lines)
+    return Picked(
+        file=entry.file.path,
+        page=request.page,
+        traced=Traced("bib", lo, hi, None, lo, hi, "lines", [raw_rung(entry.lines, lo, hi)], "raw", False, None),
+        n_lines=len(entry.lines),
+        snippet=snippet(entry.lines, lo, hi),
+        frac=request.frac,
+        quote=truncate_quote(norm(text), PDF_QUOTE_MAX),
+        overlaps=ctx.overlaps(str(entry.file), lo, hi),
+        pdf_build=request.pdir.name,
+        stale=False,
+        building=publication.latex_running,
+        src_mtime=entry.mtime,
     )
 
 

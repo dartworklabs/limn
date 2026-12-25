@@ -56,6 +56,18 @@ class ParagraphDocument(BrowserBase):
                 self.assertIn(says, text)
                 self.assertNotIn(never, text)
 
+    def test_the_note_by_a_selection_names_the_chosen_paragraph(self):
+        """The place in the note box says a paragraph was picked, never a line."""
+        page = self.view("보고서.docx")
+        box = page.locator("#p1").bounding_box()
+        page.mouse.move(box["x"] + 100, box["y"] + 100)
+        page.mouse.down()
+        page.mouse.move(box["x"] + 300, box["y"] + 140, steps=4)
+        page.mouse.up()
+        page.wait_for_function("COMPOSE.current&&!COMPOSE.picking")
+        page.evaluate("Object.assign(COMPOSE.current,{scope:'raw',levels:[]});drawSelectionPopover()")
+        self.assertRegex(page.locator("#sel-pop .sp-loc").text_content(), r"^1쪽 · 문단 보고서\.docx L\d")
+
     def test_the_changes_view_says_what_a_text_document_says_outside_git(self):
         """The tab is there, and a folder without a history is told in one sentence."""
         page = self.view("보고서.hwpx")

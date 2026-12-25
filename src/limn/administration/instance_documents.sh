@@ -157,6 +157,24 @@ dot_part() {
 
 DOT_NAMED_WHY="Limn never reads a file under a dot-named part of the manuscript (.git, .env, …)"
 
+# listed_file <absolute path> — the path as the folders on its way list it: a name typed composed (NFC) finds the file or folder
+# the disk holds taken apart (NFD) and the other way round, by the server's own rule (limn.platform.files.listed_path). A path
+# that opens something, or that is all ASCII, is the answer itself. Printed.
+listed_file() {
+    if [[ -e "$1" ]] || matches_ascii "$1" '^[ -~]*$'; then
+        printf '%s' "$1"
+        return 0
+    fi
+    "$PYTHON" -I -c 'import os
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from limn.platform.files import listed_path
+
+root = Path("/")
+sys.stdout.buffer.write(os.fsencode(root / listed_path(root, Path(sys.argv[2]).relative_to(root))))' "$_PKG_ROOT" "$1"
+}
+
 # main_check_dot <absolute manuscript path> <main file> — dies when the single document's main file (--main, or the
 # detected one), its links followed, has a dot-named part below the manuscript, as serve_documents.main_dot_refusal does.
 main_check_dot() {
@@ -184,6 +202,7 @@ doc_check_path() {
         [[ "$main_s" != *::* ]] || die "--doc $key: extended notation takes exactly one <build root>::<main.tex>: $path"
         [[ -n "$root_s" && -n "$main_s" ]] || die "--doc $key: malformed extended notation (build root or main is empty): $path"
         if [[ "$root_s" == /* ]]; then root="$root_s"; else root="$ms/$root_s"; fi
+        root=$(listed_file "$root")
         [[ -d "$root" ]] || die "--doc $key: build root dir does not exist: $root"
         root_c=$(cd "$root" && pwd -P) || die "--doc $key: could not resolve the build root path: $root"
         case "$root_c" in
@@ -194,11 +213,12 @@ doc_check_path() {
             die "--doc $key: the build root has a dot-named part ($part) — $DOT_NAMED_WHY, so it cannot serve this document: $root_c"
         fi
         [[ "$main_s" != /* ]] || die "--doc $key: the main after '::' must be relative to the build root: $main_s"
-        main="$root_c/$main_s"
+        main=$(listed_file "$root_c/$main_s")
         [[ "$(name_suffix "$main")" == .tex || "$(name_suffix "$main")" == .typ || "$main" == *.limnmap.json ]] ||
             die "--doc $key: '::' notation is only for LaTeX documents (.tex), Typst (.typ) and figure maps (.limnmap.json): $main"
     else
         if [[ "$path" == /* ]]; then main="$path"; else main="$ms/$path"; fi
+        main=$(listed_file "$main")
         # The kind by name_suffix, as serve_documents.parse_doc_arg reads it (a figure map by its exact-case suffix).
         if [[ "$main" != *.limnmap.json ]]; then
             case "$(name_suffix "$main")" in
@@ -433,7 +453,7 @@ doc_build_check() {
     [[ -n "$path" ]] || die "build command of $key: the path is empty"
     [[ "$path" != /* ]] || die "build command of $key: the path must be relative to MANUSCRIPT($ms): $path"
     [[ "$path" != *';'* ]] || die "build command of $key: the path cannot contain ';' (the DOC_BUILDS separator): $path"
-    f=$(physical_file "$ms/$path") || die "build command of $key: could not resolve the path: $ms/$path"
+    f=$(physical_file "$(listed_file "$ms/$path")") || die "build command of $key: could not resolve the path: $ms/$path"
     case "$f" in
         "$ms"/*) ;;
         *) die "build command of $key: the file, its links followed, is outside MANUSCRIPT($ms): $f" ;;
@@ -637,7 +657,7 @@ doc_restart_or_hint() {
 cmd_doc_list() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n"
     if [[ -z "$C_DOCS" ]]; then
         say "single document (MAIN=${C_MAIN:-auto-detected})"
@@ -662,10 +682,10 @@ cmd_doc_suggest() { # read-only — prints only the DOCS string that would be au
         case "$1" in
             --manuscript) need_value "$@"; manuscript=$2; shift 2 ;;
             --stage) need_value "$@"; stage=$2; shift 2 ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
-    [[ -n "$manuscript" ]] || die "--manuscript <manuscript dir> is required"
+    [[ -n "$manuscript" ]] || misuse "--manuscript <manuscript dir> is required"
     [[ -d "$manuscript" ]] || die "manuscript dir does not exist: $manuscript"
     manuscript=$(cd "$manuscript" && pwd -P)
     detect_docs_layout "$manuscript" "$stage" \
@@ -699,10 +719,10 @@ cmd_doc_add() {
                 ;;
             --restart) restart=1; shift ;;
             --ignore-claims) ignore=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
-    ((${#newdocs[@]} > 0)) || die "at least one --doc <key>=<display name>:<path> is required"
+    ((${#newdocs[@]} > 0)) || misuse "at least one --doc <key>=<display name>:<path> is required"
     load_to_change "$n"
     [[ -n "$C_MANUSCRIPT" && -d "$C_MANUSCRIPT" ]] || die "MANUSCRIPT dir does not exist: '$C_MANUSCRIPT'"
     local specs=()
@@ -750,13 +770,13 @@ cmd_doc_remove() {
     local n=${1:-}
     need_name "$n"
     local key=${2:-}
-    [[ -n "$key" ]] || die "a key to remove is required: limn doc remove <name> <key>"
+    [[ -n "$key" ]] || misuse "a key to remove is required: limn doc remove <name> <key>"
     shift 2
     local restart=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     load_to_change "$n"
@@ -797,14 +817,14 @@ cmd_doc_build() {
     local n=${1:-}
     need_name "$n"
     local key=${2:-} path=${3:-}
-    [[ -n "$key" && -n "$path" ]] || die "usage: limn doc build <name> <key> <path> [--restart] [--ignore-claims] | limn doc build <name> <key> --clear [--restart]"
+    [[ -n "$key" && -n "$path" ]] || misuse "usage: limn doc build <name> <key> <path> [--restart] [--ignore-claims] | limn doc build <name> <key> --clear [--restart]"
     shift 3
     local restart=0 ignore=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
             --ignore-claims) ignore=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     [[ "$path" != --clear || "$ignore" == 0 ]] || die "--ignore-claims goes with setting a build command: --clear serves no new document"
@@ -847,7 +867,7 @@ cmd_doc_pair() {
     local n=${1:-}
     need_name "$n"
     local source=${2:-} translation=${3:-}
-    [[ -n "$source" && -n "$translation" ]] || die "usage: limn doc pair <name> <source key> <translation key> [--restart]"
+    [[ -n "$source" && -n "$translation" ]] || misuse "usage: limn doc pair <name> <source key> <translation key> [--restart]"
     valid_doc_key "$source" || die "pair: the source key must match [a-z0-9-]{1,24}: $source"
     valid_doc_key "$translation" || die "pair: the translation key must match [a-z0-9-]{1,24}: $translation"
     shift 3
@@ -855,7 +875,7 @@ cmd_doc_pair() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     load_to_change "$n"
@@ -874,13 +894,13 @@ cmd_doc_unpair() {
     local n=${1:-}
     need_name "$n"
     local key=${2:-}
-    [[ -n "$key" ]] || die "usage: limn doc unpair <name> <key> [--restart]"
+    [[ -n "$key" ]] || misuse "usage: limn doc unpair <name> <key> [--restart]"
     shift 2
     local restart=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     load_to_change "$n"
@@ -904,6 +924,7 @@ cmd_doc() {
         pair) cmd_doc_pair "$@" ;;
         unpair) cmd_doc_unpair "$@" ;;
         suggest) cmd_doc_suggest "$@" ;;
-        *) die "limn doc list|add|remove|build|pair|unpair <name> ... | suggest --manuscript <manuscript dir> (unknown subcommand: '$sub')" ;;
+        "") misuse "doc needs a command (list, add, remove, build, pair, unpair or suggest)" ;;
+        *) misuse "unknown doc command: $sub (list, add, remove, build, pair, unpair or suggest)" ;;
     esac
 }

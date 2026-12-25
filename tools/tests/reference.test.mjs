@@ -42,10 +42,59 @@ test('a separately typeset label joins only its own row, and a named author-year
   const label = line('[1]', 72, 585, 10, 10);
   const title = line('A sufficiently long title. 2025.', 95, 585);
   const next = line('[2] Next.', 72, 570);
+  const beside = line('A title two ems from the label. 2025.', 91, 585);
+  assert.equal(citationLines([label, beside, next], { x: 72, y: 600 }, 'cite.key')?.number, '1');
   assert.deepEqual(citationLines([label, title, next], { x: 72, y: 600 }), {
     boxes: [{ ...label.box, x1: title.box.x1 }],
     number: '1',
   });
+});
+
+test('an author-year entry is known by a year on any of its own lines, never by one of the next entry', () => {
+  // plainnat ends an entry with its year, so a first line of names alone is the usual one
+  const names = line('Mina Kim, Joon Park, and Ada Reyes. A field study of', 72, 588);
+  const wrapped = [line('classroom ventilation. Building Notes, 12(3):', 82, 576), line('45-61, 2021.', 82, 564)];
+  const next = line('Sora Lee. Another title.', 72, 546);
+  const point = { x: 72, y: 600 };
+  assert.deepEqual(citationLines([names, ...wrapped, next], point, 'cite.kim'), {
+    boxes: [names, ...wrapped].map((item) => item.box),
+    number: null,
+  });
+  const undated = line('Mina Kim. A title with no year', 72, 588);
+  const following = [line('Sora Lee. Another title.', 72, 576), line('Notes, 2020.', 82, 564)];
+  assert.equal(citationLines([undated, ...following], point, 'cite.kim'), null);
+  assert.equal(citationLines([names, line('45-61, 2021.', 82, 540)], point, 'cite.kim'), null);
+});
+
+test('a link set over the empty label of an author-year entry finds the entry that starts right of it', () => {
+  // natbib in a 10pt article: the anchor stands two ems left of the entry and an em and a half over its first line
+  const entry = (y, ...words) =>
+    words.map((text, index) => line(text, index ? 61.93 : 51.02, y - 13.93 * index, 10.91));
+  const lee = entry(
+    495.81,
+    'sora lee and jun han. heating energy in korean apart-',
+    'ments. energy, 240:110-121, 2021.',
+  );
+  const park = entry(
+    454.86,
+    'jisoo park and hyun moon. window opening after',
+    'renovation. building, 158:12-24,',
+    '2019.',
+  );
+  for (const [y, target] of [
+    [511.795, lee],
+    [470.853, park],
+  ]) {
+    assert.deepEqual(citationLines([...lee, ...park], { x: 29.205, y }, 'cite.key'), {
+      boxes: target.map((item) => item.box),
+      number: null,
+    });
+  }
+  // An anchor at the entry's own edge, close over its first line: the second line starts no entry.
+  const near = { x: 51.02, y: 495.81 + 0.7 * 10.91 };
+  const dated = entry(495.81, 'sora lee, 2021. heating energy in korean apart-', 'ments. energy, 240:110-121, 2021.');
+  dated[1].box.y = 495.81 - 1.1 * 10.91;
+  assert.equal(citationLines(dated, near, 'cite.key')?.boxes.length, 2);
 });
 
 test('direct links follow the printed label even when the fixed top margin spans more than a line', () => {

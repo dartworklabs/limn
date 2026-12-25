@@ -45,6 +45,7 @@ from limn.platform.files import (
     ReadRefused,
     file_in_tree,
 )
+from limn.platform.text import split_lines, split_lines_with_ends
 
 FILES_MAX = 64  # files one document reads; past it the rest is not followed and the read is partial
 TEXT_MAX = 4 * 1024 * 1024  # bytes one document reads in all; past it the document is too large to align
@@ -102,10 +103,10 @@ class Unreadable:
 
 
 def git_lines_of(text: str) -> tuple[LineNo, ...]:
-    """The line of git (1-based, ended by LF alone) each line str.splitlines() gives of text stands in; empty when the
-    two count alike, as they do without a lone CR, a form feed, U+2028 or another line end git does not know."""
+    """The line of git (1-based, ended by LF alone) each line split_lines gives of text stands in; empty when the
+    two count alike, as they do without a lone CR, the one line end git does not know."""
     ends = text.count("\n") + (not text.endswith("\n") and text != "")
-    pieces = text.splitlines(keepends=True)
+    pieces = split_lines_with_ends(text)
     if len(pieces) == ends:
         return ()
     before = itertools.accumulate((piece.endswith("\n") for piece in pieces), initial=1)
@@ -170,7 +171,7 @@ class _Reader:
         self.files.append(got.identity)
         self.reach(Reached(name, got.identity))
         rel = FileRel(file.path.relative_to(self.root).as_posix())
-        raw = text.splitlines()
+        raw = split_lines(text)
         self.lines[rel] = tuple(SourceLine(line) for line in raw)
         counted = git_lines_of(text)
         if counted:

@@ -68,7 +68,33 @@ test('invalid messages, syntax errors and unavailable diagrams return no source 
   assert.deepEqual(await send({ code: 'pie\n"검토": 1' }), { error: 'unsupported' });
 });
 
-test('reject directives, HTML, images, clicks, links and styling even inside groups', async () => {
+test('a program with its own colours is drawn as the same program without them', async () => {
+  const drawn = async (code) => {
+    const { svg, error } = await send({ code });
+    assert.equal(error, undefined, code);
+    return svg;
+  };
+  const plain = await drawn('graph LR\nsubgraph test\nA[초안] --> B{검토}\nend\nB & C --> D["a:::b"]');
+  for (const code of [
+    'graph LR\nsubgraph test\nA[초안] --> B{검토}\nstyle A fill:red,stroke-width:4px\nend\nB & C --> D["a:::b"]',
+    'graph LR\nsubgraph test\nA[초안]:::hot --> B{검토}:::cold\nend\nB:::cold & C --> D["a:::b"]:::hot',
+    'graph LR\nclassDef hot,cold fill:#fdd,stroke:#900,color:#000;\nsubgraph test\nA[초안] --> B{검토}\nend\n' +
+      'B & C --> D["a:::b"]; class A,B hot;\nclass C cold\nstyle test fill:#eee %% paper',
+    'graph LR\nsubgraph test\nA[초안] --> B{검토}\nend\nB & C --> D["a:::b"]\n' +
+      'classDef default fill:#fff\nlinkStyle 0,1 stroke:red,stroke-width:4px\nlinkStyle default stroke:blue',
+  ])
+    assert.equal(await drawn(code), plain, code);
+  // What is not paint stays refused beside it, and a program is still read whole.
+  for (const code of [
+    'graph LR\nA:::hot --> B\nclassDef hot fill:red\nclick A "/local"',
+    'graph LR\nA --> B\nstyle A fill:red\nA@{ img: "/image.png" }',
+    'graph LR\nA --> B\nclassDef hot background:url(https://example.com/a.png)',
+  ])
+    assert.deepEqual(await send({ code }), { error: 'unsupported' }, code);
+  assert.deepEqual(await send({ code: 'graph LR\nstyle A fill:red\nA[broken' }), { error: 'invalid' });
+});
+
+test('reject directives, HTML, images, clicks and links even inside groups', async () => {
   for (const code of [
     '---\nconfig:\n  theme: dark\n---\nflowchart LR\nA-->B',
     'flowchart LR\n%%{init: {"securityLevel":"loose"}}%%\nA-->B',
@@ -76,10 +102,6 @@ test('reject directives, HTML, images, clicks, links and styling even inside gro
     'graph LR\nA@{ img: "/image.png", label: "test" }',
     'graph LR\nA --> B\nclick A "/local"',
     'graph LR\nA --> B\nclick A call onClick()',
-    'graph LR\nsubgraph test\nA --> B\nstyle A fill:red\nend',
-    'graph LR\nA:::named --> B',
-    'graph LR\nA --> B\nclassDef named fill:red',
-    'graph LR\nA --> B\nlinkStyle 0 stroke:red',
     'sequenceDiagram\nA->>B: [link](/local)',
     'sequenceDiagram\nloop 다시\nlink A: local @ /local\nA->>B: 검토\nend',
     'sequenceDiagram\nA->>B: test\nproperties A: {"action":"test"}',

@@ -29,6 +29,7 @@ from limn.pins.location.mapping import (
     drawing_lines,
     line_boxes,
     merge_boxes,
+    page_pad,
     range_pad,
     sets_no_ink,
     sets_nothing,
@@ -41,14 +42,15 @@ from limn.pins.location.mapping import (
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report, special_pages
-from limn.platform.synctex import PageShipped, pages_shipped
+from limn.platform.synctex import PageShipped, PagesRecord, read_pages
+from limn.platform.synctex_pieces import piece_of_line, piece_of_page
 from limn.platform.tool_route import run_text_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 # SyncTeX runs at one time for one answer: as many as a TeX container keeps sessions open for (builds.tex_sessions_service).
 SYNCTEX_WORKERS = 4
 # SyncTeX runs at one time in this process, whoever asks (_synctex): room for a second answer beside a long one, and no
-# more for a dozen drags at once, each run being a process that reads the record of the whole build.
+# more for a dozen drags at once, each run being a process that reads the record of a part of the build or all of it.
 SYNCTEX_PROCESSES = 8
 _synctex_turns = threading.BoundedSemaphore(SYNCTEX_PROCESSES)
 NUMBER_RE = re.compile(r"\d+\.\d+")
@@ -56,6 +58,7 @@ NUMBER_RE = re.compile(r"\d+\.\d+")
 # author names and section headings, amsart's title, a running head).
 CAPITALS_RE = re.compile(r"[A-Z]{4,}")
 # One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
+DOCUMENT_WORDS_TIMEOUT_S = 30  # reading the words of every page of a PDF
 WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
 
 
@@ -68,7 +71,7 @@ Told = TypeVar("Told")
 
 def each(ask: Callable[[Asked], Told], items: Sequence[Asked]) -> list[Told]:
     """What ask answers for each of items, in their order, SYNCTEX_WORKERS of them asked at one time. Every start of
-    SyncTeX reads the record of the whole build, so the starts for one answer do not wait for each other. ask must be
+    SyncTeX reads all of the record it is given, so the starts for one answer do not wait for each other. ask must be
     safe to call from several threads; the first of items it raises for raises here, once those running are done."""
     if len(items) < 2:
         return [ask(item) for item in items]
@@ -89,8 +92,9 @@ def _synctex(*asked: str) -> str | None:
 
 def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | None:
     """The (input file, line) SyncTeX gives for one point of a page (in points), or None when it gives none, is
-    missing or times out (10 s)."""
-    out = _synctex("edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf))
+    missing or times out (10 s). It is asked about the piece of the build that holds the page, which answers as the whole
+    does (synctex_pieces.piece_of_page)."""
+    out = _synctex("edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, piece_of_page(pdf, page)))
     if out is None:
         return None
     inp = line = None
@@ -110,6 +114,7 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     exactly as read and in printed order; empty when the line has none, the tool is missing or it times out (10 s).
 
     `tex` is passed to `-i` untouched: SyncTeX selects the file by that name, so the caller owns choosing it.
+    The build is asked by the piece of it that answers this line as the whole does (synctex_pieces.piece_of_line).
     A record is the lines from one `Output:` to the next, and only `Page`, `h`, `v`, `W`, `H` are read (the
     lowercase `x`/`y` are a different pair, and the banner and `before:`/`offset:`/`middle:`/`after:` lines are
     ignored). `v` is the box's bottom reference and `H` its height, so its top edge is `v - H` (measured: `y` in
@@ -121,9 +126,8 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     whole answer stops being JSON and the viewer's JSON.parse throws, which loses every pin of that read and not only
     this box. TeX dimensions are bounded, so the real tool prints no such record - and every other number on this
     wire is guarded the same way (limn.platform.values.wire_value for a stored one)."""
-    out = _synctex(
-        "view", "-i", f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}", "-o", str(pdf)
-    )
+    asked = f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}"
+    out = _synctex("view", "-i", asked, "-o", str(piece_of_line(pdf, tex, line)))
     if out is None:
         return []
     records: list[dict[str, str]] = []
@@ -398,21 +402,22 @@ def build_copy_name(build: Path, src: Path, file: Path) -> str:
 
 
 @lru_cache(maxsize=16)
-def _shipped(key: _FileKey) -> tuple[PageShipped, ...]:
-    """The line TeX was reading as each page left it (pages_shipped), read once per version of a SyncTeX file."""
-    return pages_shipped(key[0])
+def _read_pages(key: _FileKey) -> PagesRecord:
+    """What a SyncTeX file records of its pages (read_pages), read once per version of the file."""
+    return read_pages(key[0])
 
 
-def _pages_left(pdf: Path, spelled: Iterable[str]) -> dict[int, PageShipped]:
-    """The pages of `pdf` that left while TeX was reading the file its build knows by the names `spelled`, by number.
-
-    Read from the .synctex.gz beside the PDF, which the build published with it. Empty when there is none, and for a
-    name of the file that differs from every one of `spelled` in more than dots and slashes."""
+def _pages_record(pdf: Path) -> PagesRecord:
+    """What the .synctex.gz beside `pdf`, which the build published with it, records of the pages; nothing without one."""
     key = _file_key(pdf.with_suffix(".synctex.gz"))
-    if key is None:
-        return {}
+    return PagesRecord() if key is None else _read_pages(key)
+
+
+def _pages_left(record: PagesRecord, spelled: Iterable[str]) -> dict[int, PageShipped]:
+    """The pages of `record` that left while TeX was reading the file its build knows by the names `spelled`, by number.
+    None of them for a name of the file that differs from every one of `spelled` in more than dots and slashes."""
     own = {os.path.normpath(name) for name in spelled}
-    return {left.page: left for left in _shipped(key) if os.path.normpath(left.name) in own}
+    return {left.page: left for left in record.shipped if os.path.normpath(left.name) in own}
 
 
 def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, float] | None:
@@ -536,7 +541,8 @@ def boxes_for_range(
     such a page in the wrong place and clip it to the first page's box - and would answer a pick (which knows the
     page dragged on) and a snippet (which knows no page) different fractions for the same lines. Upright pages share
     the range's leading. A range with a turned page measures padding per page and frame, so differing coordinate
-    origins never become line spacing. The piece count is the whole answer's, checked
+    origins never become line spacing. That padding joins the range's lines; a piece grows by no more than half the blank
+    between the lines of its own page (page_pad). The piece count is the whole answer's, checked
     after the pages are joined, so a range that crosses a page cannot answer twice the limit; the pieces come page by
     page in ascending order, so the (page, y, x) order mapping.merge_boxes gives inside a page is the order of the
     answer, and the first piece is still the topmost piece of the earliest page.
@@ -596,7 +602,8 @@ def boxes_for_range(
     if line_count * len(aliases) > FORWARD_EXTRA_ATTEMPTS:
         aliases = ()
     read = synctex_view if view is None else view
-    left = _pages_left(pdf, (tex, *names))
+    record = _pages_record(pdf)
+    left = _pages_left(record, (tex, *names))
 
     def gone(page: int, line: int) -> bool:
         """Whether `page` had left before any text of `line` could be set on it."""
@@ -654,7 +661,8 @@ def boxes_for_range(
         for p in sorted(by_page):
             page_w, page_h = sizes[p]
             here = by_page[p]
-            for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here)):
+            grow = page_pad(pad, record.line_gaps.get(p))
+            for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here), grow=grow):
                 upright.append((p, (x / page_w, y / page_h, w / page_w, h / page_h)))
         return () if len(upright) > piece_limit else tuple(upright)
 
@@ -691,7 +699,8 @@ def boxes_for_range(
     for (page, plane), here in kept.items():
         pad = range_pad(here)
         page_w, page_h = sizes[page]
-        for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here)):
+        grow = page_pad(pad, record.line_gaps.get(page))
+        for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here), grow=grow):
             x, y, w, h = plane.display((x, y, w, h))
             pieces.append((page, (x / page_w, y / page_h, w / page_w, h / page_h)))
     pieces.sort(key=lambda piece: (piece[0], piece[1][1], piece[1][0]))
@@ -722,6 +731,29 @@ def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple
     width, height = turned.shown_size
     moved = (PageWord(w.left - left, w.top - top, w.right - left, w.bottom - top, w.text) for w in words)
     return tuple(w for w in moved if w.left < width and w.right > 0 and w.top < height and w.bottom > 0)
+
+
+def displayed_words(
+    pdf: Path, pages: Sequence[tuple[float, float]], geometry_cache: PageGeometryCache
+) -> list[tuple[PageWord, ...]]:
+    """The words of every page of pdf as the page is displayed, read by one pdftotext; empty when it fails."""
+    try:
+        run = run_text_tool(["pdftotext", "-bbox", str(pdf), "-"], DOCUMENT_WORDS_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return []
+    if run.returncode != 0:
+        return []
+    turns = geometry_cache.read(pdf)
+    return [
+        shown_words(
+            tuple(
+                PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
+                for m in WORD_BOX_RE.finditer(page)
+            ),
+            rendered_turn(turns, number, size),
+        )
+        for number, (page, size) in enumerate(zip(run.stdout.split("<page ")[1:], pages, strict=False), 1)
+    ]
 
 
 def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:

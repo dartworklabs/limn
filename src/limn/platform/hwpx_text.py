@@ -5,7 +5,7 @@ from collections.abc import Mapping
 
 from limn.platform.open_fields import OpenFields
 from limn.platform.paragraph_parts import Box, Caption, Cell, HasPassword, Margin, Meter, Note, Paragraph, Unreadable
-from limn.platform.xml_paragraphs import Fixed, Row, Run, Written, XmlParagraph
+from limn.platform.xml_paragraphs import Fixed, Link, Row, Run, Written, XmlParagraph
 from limn.platform.zip_parts import Package, past, walk
 
 SECTION_RE = re.compile(r"Contents/section(\d{1,5})\.xml")
@@ -61,6 +61,7 @@ class _Section:
         self._fields: OpenFields[str | None] = OpenFields()
         self._from: int = 0
         self._text_tag: int = 0
+        self._control: int = 0  # where the last control element begins
 
     def opened(self, space: str, name: str, prefix: str, values: Mapping[str, str], at: int) -> None:
         """Note the start of an element."""
@@ -74,7 +75,9 @@ class _Section:
         if not self._open or not own:
             return
         held = self._open[-1]
-        self._guard(own, values)
+        if own == "ctrl":
+            self._control = at
+        self._guard(own, values, held)
         if own == "run" and parent == "p":
             held.runs.append(Run(at, past(self._part, at), prefix))
         elif parent == "run" and own not in ("t", "ctrl") or parent == "ctrl":
@@ -93,13 +96,17 @@ class _Section:
         elif own == "cellAddr" and parent == "tc" and (row := self._cells[-1]) is not None:
             row.part = Cell(_number(values.get("rowAddr")), _number(values.get("colAddr")))
 
-    def _guard(self, own: str, values: Mapping[str, str]) -> None:
-        """Note where a field or a tracked change begins or ends."""
+    def _guard(self, own: str, values: Mapping[str, str], held: XmlParagraph) -> None:
+        """Note where a field, a link in the paragraph `held` or a tracked change begins or ends."""
         self._tracked = max(0, self._tracked + TRACKED.get(own, 0))
         if own == "fieldBegin":
             self._fields.begin(values.get("id"), values.get("type") not in AUTHORS_FIELDS)
+            if values.get("type") == "HYPERLINK":
+                held.link = Link(self._control, len(held.atoms), values.get("id"))
         elif own == "fieldEnd":
             self._fields.end(values.get("beginIDRef"))
+            if held.link is not None and held.link.name == values.get("beginIDRef"):
+                held.link.last = len(held.atoms)
 
     def _guarded(self) -> bool:
         """Whether text here belongs to a field or a tracked change."""
@@ -135,6 +142,9 @@ class _Section:
         """Note the end of an element."""
         own = self._path.pop()
         self._flush(at)
+        if own == "ctrl" and self._open and (link := self._open[-1].link) is not None and link.last:
+            link.end = past(self._part, at)
+            self._open[-1].link = None
         if own == "p":
             paragraph = self._open.pop()
             self._boxes.pop()
@@ -158,7 +168,7 @@ class _Section:
             if self._guarded():
                 held.atoms.append(Fixed(words))
             elif self._from <= at:
-                held.atoms.append(Written(words, self._from, at, self._text_tag))
+                held.atoms.append(Written(words, self._from, at, self._text_tag, link=held.link))
             self._words = None
 
     def characters(self, text: str, _at: int) -> None:

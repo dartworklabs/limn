@@ -4,6 +4,7 @@ Run: uv run pytest -q src/limn/paragraph_edit/tests/test_para_command.py
 """
 
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -167,6 +168,22 @@ def test_a_link_to_the_document_stays_a_link(document, para, tmp_path):
     assert link.is_symlink() and texts(document)[0] == "일"
 
 
+def test_the_other_name_of_a_changed_file_is_warned_about_once(document, para, tmp_path):
+    """A new file takes the place of the old one, so a hard link keeps the old text. The change is made all the same,
+    and one line says which name was left behind."""
+    beside, elsewhere = document.with_name("같은 글.hwp"), tmp_path / "먼 글.hwp"
+    os.link(document, beside)
+    status, said, why = para("set", document, 1, "--was", "하나", "--text", "일")
+    assert status == 0 and said.startswith("paragraph 1 changed\n")
+    assert why.count("\n") == 1 and why.startswith("limn para: ") and str(beside) in why and "old text" in why
+    assert texts(document)[0] == "일" and texts(beside)[0] == "하나"
+    assert para("set", document, 1, "--was", "일", "--text", "하나")[2] == ""
+    os.link(document, elsewhere)
+    why = para("set", document, 1, "--was", "하나", "--text", "일")[2]
+    assert why.count("\n") == 1 and "1 other name" in why and "old text" in why
+    assert para("set", document, 1, "--was", "일", "--text", "하나")[2] == ""
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any file")
 def test_a_read_only_document_is_left_alone(document, para, tmp_path):
     """Replacing the file would pass over the protection, which the folder's permissions allow."""
@@ -174,6 +191,50 @@ def test_a_read_only_document_is_left_alone(document, para, tmp_path):
     status, _, why = para("set", document, 2, "--was", "둘", "--text", "x")
     assert status == 1 and "read-only" in why
     assert texts(document)[1] == "둘" and copies(tmp_path) == []
+
+
+def test_people_who_share_the_document_can_still_open_it(document, para):
+    """A new file takes the place of the old one. It belongs to the same group and lets in the same people; its time is
+    that of the change."""
+    others = [group for group in os.getgroups() if group != document.stat().st_gid]
+    # the owner, user 1 as well, the group, the most that both may do, everyone else
+    people = ((1, 6, 0xFFFFFFFF), (2, 6, 1), (4, 4, 0xFFFFFFFF), (16, 6, 0xFFFFFFFF), (32, 0, 0xFFFFFFFF))
+    access = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *one) for one in people)
+    if others:
+        os.chown(document, -1, others[0])
+    try:
+        os.setxattr(document, "system.posix_acl_access", access)
+    except (AttributeError, OSError):
+        access = b""
+    if not (others or access):
+        pytest.skip("this account has one group and the disk keeps no access lists")
+    os.utime(document, (1, 1))
+    was = document.stat()
+    assert para("set", document, 2, "--was", "둘", "--text", "x")[0] == 0
+    now = document.stat()
+    assert (now.st_gid, now.st_mode) == (was.st_gid, was.st_mode) and now.st_ino != was.st_ino
+    assert now.st_mtime > 1
+    if access:
+        assert os.getxattr(document, "system.posix_acl_access") == access
+
+
+def test_a_copy_the_disk_has_no_room_for_does_not_stay(document, para, tmp_path):
+    """Half a document under the name of a copy would be taken for the file as it was."""
+    script = (
+        "import resource, signal, sys\n"
+        "from limn import cli\n"
+        "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+        "resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))\n"
+        "sys.exit(cli.main(sys.argv[1:]))\n"
+    )
+    before = document.read_bytes()
+    words = ["para", "set", str(document), "2", "--was", "둘", "--text", "x"]
+    ended = subprocess.run(
+        [sys.executable, "-c", script, *words], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert ended.returncode == 1 and ended.stderr.startswith("limn para: "), ended.stderr
+    assert document.read_bytes() == before and copies(tmp_path) == []
+    assert [file.name for file in document.parent.iterdir()] == [document.name]
 
 
 def test_a_document_with_the_longest_name_is_kept_too(document, para, tmp_path):
@@ -193,6 +254,18 @@ def test_a_file_that_is_no_readable_document_is_one_line_and_status_one(tmp_path
     for words in (("show", tmp_path / name), ("delete", tmp_path / name, 1, "--was", "")):
         status, said, why = para(*words)
         assert (status, said) == (1, "") and why.startswith("limn para: ") and why.count("\n") == 1
+        assert "Errno" not in why
+
+
+@pytest.mark.parametrize("lock", ["~$서.hwp", "~$port.docx", ".~lock.보고서.hwp#"])
+def test_a_lock_file_is_said_to_be_one(document, para, lock):
+    """It is not a damaged document, nor one of another type: the person took the wrong one of two names."""
+    file = document.with_name(lock)
+    file.write_bytes(b"alice")
+    for words in (("show", file), ("set", file, 1, "--was", "x", "--text", "y")):
+        status, said, why = para(*words)
+        assert (status, said) == (1, "") and "%s is not the document" % file in why and why.count("\n") == 1
+    assert file.read_bytes() == b"alice"
 
 
 def test_setup_passes_on_what_kept_the_image_from_being_made(para, monkeypatch):

@@ -988,3 +988,59 @@ class EnglishChrome(ChromiumTestCase):
                 self.assertEqual(
                     page.locator("#btn-rebuild").evaluate("e=>getComputedStyle(e).borderColor"), "rgba(0, 0, 0, 0)"
                 )
+
+
+class HelpSaysWhereThingsAre(unittest.TestCase):
+    """What the help dialog says about the tools window and about closing a pin, in both languages."""
+
+    #: Control in the tools window: its Korean and its English name in the help text.
+    TOOLS = {
+        'data-act="theme"': ("테마", "Theme"),
+        'data-act="lang"': ("언어", "language"),
+        'id="m-notify"': ("알림", "notifications"),
+        'id="update-check"': ("업데이트 확인", "Check for updates"),
+        'data-act="zoom-out"': ("배율", "zoom"),
+        'id="m-marks"': ("핀 표시", "pin marks"),
+        'id="m-split"': ("나란히 보기", "Side by side"),
+        'data-act="reload"': ("핀 다시 읽기", "Reload pins"),
+        'id="m-trash"': ("휴지통", "Trash"),
+        'id="m-rebuild"': ("재빌드", "rebuilding"),
+        'id="m-download"': ("내려받기", "downloading"),
+    }
+    #: Tools group: its Korean and its English name, as the window's own tabs and the help text write them.
+    GROUPS = {"view": ("[보기]", "[View]"), "pins": ("[핀]", "[Pin]"), "document": ("[문서]", "[Document]")}
+
+    def row(self, term):
+        """The Korean text of the help table row whose first cell is `term`."""
+        found = re.search(rf"<tr><td>(?:<kbd>)?{term}(?:</kbd>)?</td><td>(.*?)</td>", HTML)
+        self.assertIsNotNone(found, term)
+        return found[1]
+
+    def test_the_settings_row_puts_each_tool_in_the_group_that_holds_it(self):
+        """Every tool the row names stands behind the name of its own group; settings come first, unnamed."""
+        korean = self.row("설정")
+        for language, text in enumerate((korean, UI_EN[korean])):
+            heads = {"settings": 0}
+            for group, names in self.GROUPS.items():
+                self.assertIn(names[language], text)
+                heads[group] = text.index(names[language])
+            for control, names in self.TOOLS.items():
+                tag = next(line for line in HTML.splitlines() if "data-tools=" in line and control in line)
+                before = tag[: tag.index(control)]
+                group = re.findall(r'data-tools="(\w+)"', before + tag[tag.index(control) :].split(">")[0])[-1]
+                with self.subTest(language=language, control=control):
+                    self.assertIn(names[language], text)
+                    at = text.index(names[language])
+                    self.assertEqual(max((h, g) for g, h in heads.items() if h <= at)[1], group)
+
+    def test_the_first_step_reads_as_a_sentence_in_english(self):
+        """The bold "drag" follows the English of the words before it, so those words may not hold the verb."""
+        found = re.search(r'<li><span class="kbd-only">([^<]+)<b>([^<]+)</b>([^<]+)</span>', HTML)
+        words = [UI_EN.get(part.strip(), part.strip()) for part in found.groups()]
+        self.assertEqual(" ".join(words[:2]), "To pick the spot to fix on the PDF, drag")
+
+    def test_a_person_who_closes_a_pin_need_not_be_on_the_tailnet(self):
+        """Any person's [완료] is final, with every --auth mode, so the glossary does not name the tailnet."""
+        korean = self.row("검토 대기")
+        self.assertNotIn("테일넷", korean)
+        self.assertNotIn("tailnet", UI_EN[korean])

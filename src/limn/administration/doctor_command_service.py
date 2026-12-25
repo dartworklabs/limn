@@ -46,6 +46,7 @@ from limn.administration.doctor_values import (
     KeptAccess,
     Kind,
     Latex,
+    LockFile,
     Login,
     MainBelow,
     MainFile,
@@ -89,6 +90,7 @@ from limn.administration.doctor_values import (
 )
 from limn.administration.document_claims_service import DocumentsOf
 from limn.administration.instance_config_store import CliError, config_dir
+from limn.platform.lock_files import not_the_document
 from limn.runtime.documents import DOC_NAME_MAX
 
 LISTED = 12  # documents named when there are several
@@ -571,7 +573,7 @@ def choice_lines(candidates: Sequence[Candidate]) -> list[str]:
     return lines
 
 
-def nothing_lines(found: NoDocument | NotADocument | SectionWithoutMain | TooManyFolders) -> list[str]:
+def nothing_lines(found: NoDocument | NotADocument | LockFile | SectionWithoutMain | TooManyFolders) -> list[str]:
     """Why there is nothing to open, and what a person can do."""
     save = [
         "Save it as .docx, or as PDF, and run `limn doctor` on that file. In a .docx a pin holds paragraph numbers;",
@@ -594,6 +596,14 @@ def nothing_lines(found: NoDocument | NotADocument | SectionWithoutMain | TooMan
             ]
         case NotADocument(file):
             return ["Limn does not open %s." % file.name, *save]
+        case LockFile(file, ()):
+            return ["%s." % not_the_document(file), "Run `limn doctor` on the document."]
+        case LockFile(file, documents):
+            return [
+                "%s." % not_the_document(file),
+                "Name the document itself:",
+                *("  limn doctor %s" % shlex.quote(str(document)) for document in documents[:LISTED]),
+            ]
         case SectionWithoutMain(file):
             return [
                 "%s has no \\documentclass, and no main file near it reads it." % file,
@@ -608,7 +618,7 @@ def report(
     match found:
         case SeveralDocuments(candidates):
             return 1, section("Next", choice_lines(candidates))
-        case NoDocument() | NotADocument() | SectionWithoutMain() | TooManyFolders():
+        case NoDocument() | NotADocument() | LockFile() | SectionWithoutMain() | TooManyFolders():
             return 1, section("Next", nothing_lines(found))
         case OneDocument(chosen):
             installed = installed_programs()

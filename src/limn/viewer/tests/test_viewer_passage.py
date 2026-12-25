@@ -29,7 +29,16 @@ def passage():
     source = [helpers_js.module_declaration(flow, name) for name in constants]
     source.extend(
         helpers_js.module_declaration(selection, name)
-        for name in ("PARAGRAPH_INDENT", "PITCH_JOIN", "PITCH_MAX", "passagePages", "widestPitches")
+        for name in (
+            "LONE_LINE_MIN",
+            "PARAGRAPH_INDENT",
+            "PITCH_JOIN",
+            "PITCH_MAX",
+            "PRESS_REACH",
+            "PRESS_REACH_BETWEEN",
+            "passagePages",
+            "widestPitches",
+        )
     )
     for module in (flow, selection, fold):
         source.extend(
@@ -302,6 +311,66 @@ def test_paragraphs_of_a_numbered_manuscript_join_without_their_numbers(passage)
       return [quote(p, [.22, .14, .5, .24]), quote(p, [.22, .26, .5, .12]), quote(table, [.22, .14, .2, .12])];
     })()""")
     assert result == ["ABCDEFGHIJ kl MNOPQRST", "kl MNOPQRST", None]
+
+
+def test_the_column_under_a_point_is_as_wide_as_its_widest_line(passage):
+    """On a page set in two columns a point names its column's edges, wherever down the page it is and however short the
+    line under it, and the page number between the columns belongs to neither; a title across both names none, nor does a
+    page set in one column."""
+    result = passage("""(() => {
+      const rows = [70, 60, 50, 40, 30];
+      const title = run('A TITLE ACROSS BOTH', 5, 90);
+      const two = page(title, ...rows.map(y => run(y === 50 ? 'AB' : 'ABCDEFGH', 5, y)),
+                       ...rows.map(y => run(y === 40 ? 'uvwxyzab' : 'uvw', 55, y)));
+      const one = page(title, ...rows.map(y => run('ABCDEFGHIJKLMNOP', 5, y)));
+      const numbered = page(...rows.flatMap(y => [run('ABCDEFGH', 5, y), run('uvwxyzab', 55, y)]), run('7', 47.5, 5));
+      return [[.1, .5], [.3, .98], [.9, .5], [.1, .1]].map(([x, y]) => columnAt(two, x, y))
+        .concat([columnAt(one, .1, .5), columnAt(numbered, .1, .5), columnAt(numbered, .9, .5)]);
+    })()""")
+    assert result[0] == result[1] == result[5] == pytest.approx([0.05, 0.45])
+    assert result[2] == result[6] == pytest.approx([0.55, 0.95])
+    assert result[3:5] == [None, None]
+
+
+def test_a_press_on_any_line_of_a_paragraph_is_a_drag_over_all_of_it(passage):
+    """The stroke runs from the paragraph's first letter to its last, the last line shorter than the first or not, and
+    stops at the next paragraph; a press in the white space over the paragraph or beside its short last line means it."""
+    quotes = passage("""(() => {
+      const p = page(run('ABCDEFGHIJKLMNOP', 5, 88), run('abcdefghijklmnop', 5, 76), run('qrs', 5, 64),
+                     run('ABCDEFGHIJKLMNOP', 5, 40), run('tuvwxyzabcdefghi', 5, 28));
+      return [[.2, .08], [.7, .2], [.07, .32], [.6, .34], [.3, .45], [.3, .68], [.3, .95]].map(([x, y]) => {
+        const stroke = paragraphStroke(p, x, y);
+        return stroke && passageText(p, stroke.frac, stroke.downhill).quote;
+      });
+    })()""")
+    first, second = "ABCDEFGHIJKLMNOP abcdefghijklmnop qrs", "ABCDEFGHIJKLMNOP tuvwxyzabcdefghi"
+    assert quotes == [first, first, first, first, second, second, None]
+
+
+def test_a_press_on_text_set_flush_left_takes_the_lines_its_words_wrapped_over(passage):
+    """A line ends short of the widest one where the next word did not fit there. A line with room for the next line's
+    first word was ended on purpose: it is a list's or a paragraph's end."""
+    quotes = passage("""(() => {
+      const wrapped = page(run('AB CDE FGHI', 5, 88), run('klmnop qr stuvw', 5, 76), run('xyz', 5, 64),
+                           run('Another one', 5, 52));
+      const list = page(run('AB CDE FG', 5, 88), run('klmnop qr stuvwxyz', 5, 76), run('xy', 5, 64));
+      return [[wrapped, .08], [wrapped, .32], [wrapped, .44], [list, .08]].map(([p, y]) => {
+        const stroke = paragraphStroke(p, .1, y);
+        return stroke && passageText(p, stroke.frac, stroke.downhill).quote;
+      });
+    })()""")
+    first = "AB CDE FGHI klmnop qr stuvw xyz"
+    assert quotes == [first, first, "Another one", "AB CDE FG"]
+
+
+def test_a_press_on_a_cell_or_a_short_label_is_no_paragraph(passage):
+    """A cell with others beside it and a line of a few letters keep the small box around the point, which the table's
+    or the figure's own source answers; a heading alone in its row is a paragraph."""
+    strokes = passage("""(() => {
+      const p = page(run('Room A', 5, 80, false), run('21.4 C', 60, 80), run('0.5', 40, 60), run('A heading here', 5, 30));
+      return [[.1, .18], [.7, .18], [.42, .38], [.2, .68]].map(([x, y]) => !!paragraphStroke(p, x, y));
+    })()""")
+    assert strokes == [False, False, False, True]
 
 
 def test_two_columns_of_indented_paragraphs_never_mix(passage):

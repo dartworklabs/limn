@@ -19,16 +19,21 @@ from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.service import FAILED_FOR, LAG_EVERY, PairDocs, PairService
 from limn.pins.pairing.tests.cases import PARSER
 from limn.pins.pairing.tests.test_lag_git import KR_BLOCKS, Repo, en, kr, summary
+from limn.platform.text import split_lines
 from limn.runtime.documents import Doc, PairDecl, RunPaths
 
 NEWER_B2 = "둘째 문단은 식 \\ref{eq:a} 와 값 42 를 쓰고 하나를 더한다."
 NEWER_B3 = "셋째 문단은 \\cite{k3} 의 새 결과다."
-# Line ends str.splitlines() counts and git does not: a lone CR, a vertical tab, a form feed, U+0085, U+2028.
-OTHER_ENDS = ("\r", "\v", "\f", "\x85", "\u2028")
+# The line end Limn counts and git does not.
+OTHER_ENDS = ("\r",)
+# Characters some programs end a line at, and neither Limn nor git: each with a lone CR and the three lines more that
+# with_comment gives with that one.
+MORE_LINES = {"\r": 3, "\v": 0, "\f": 0, "\x85": 0, "\u2028": 0}
 
 
 def with_comment(text: str, end: str) -> str:
-    """text with one more line for git above its first heading - four for Limn: comments, end between two of them."""
+    """text with one more line for git above its first heading - four for Limn when end is a lone CR: comments, end
+    between two of them."""
     return text.replace("\\section", "%" + end.join(["note"] + ["%note"] * 3) + "\n\\section", 1)
 
 
@@ -135,18 +140,18 @@ class LagMemory(unittest.TestCase):
         return summary(lag.rows)
 
     def test_line_ends_git_does_not_count_do_not_move_the_list_in_the_source(self):
-        """A source whose comment holds line ends only Limn counts: the paragraph edited is the one listed, on Limn's
-        lines, and a paragraph removed stands where it stood."""
-        for end in OTHER_ENDS:
+        """A source whose comment holds line ends only Limn counts, or characters no one of the two counts: the
+        paragraph edited is the one listed, on Limn's lines, and a paragraph removed stands where it stood."""
+        for end, more in MORE_LINES.items():
             old = with_comment(kr(), end)
             with self.subTest(end=end, change="edited"):
                 got = self.listed((old, en()), (with_comment(kr(b2=NEWER_B2), end), None))
-                self.assertEqual(got, [("changed", "block", 12, 8)])
+                self.assertEqual(got, [("changed", "block", 9 + more, 8)])
             with self.subTest(end=end, change="removed"):
                 got = self.listed((old, en()), (with_comment(kr(b2=""), end), None))
                 self.assertEqual(got, [("source_removed", "group", None, 8)])
                 after = self.service.lag(self.pair).rows[0].source.after
-                self.assertEqual(after and after.line, 10)
+                self.assertEqual(after and after.line, 7 + more)
 
     def test_a_paragraph_removed_from_the_middle_of_a_line_of_gits_is_listed(self):
         """Paragraphs that only line ends git does not count set apart are one line to git, rewritten when one of them
@@ -175,12 +180,12 @@ class LagMemory(unittest.TestCase):
                 with self.subTest(end=end, sentence=name):
                     before, after = (kr(b2=text) for text in (whole, without))
                     got = self.listed((before, en(b2="\n\n".join(pair))), (after, None))
-                    self.assertIn(("changed", "block", after.splitlines().index(kept) + 1), [row[:3] for row in got])
+                    self.assertIn(("changed", "block", split_lines(after).index(kept) + 1), [row[:3] for row in got])
 
     def test_line_ends_git_does_not_count_do_not_move_the_list_in_the_translation(self):
-        """A translation whose comment holds line ends only Limn counts: once one of two late paragraphs is translated
-        again, the other alone is listed."""
-        for end in OTHER_ENDS:
+        """A translation whose comment holds line ends only Limn counts, or characters no one of the two counts: once
+        one of two late paragraphs is translated again, the other alone is listed."""
+        for end, more in MORE_LINES.items():
             with self.subTest(end=end):
                 newer = en(b3="The third is the new result of \\cite{k3}.")
                 got = self.listed(
@@ -188,7 +193,7 @@ class LagMemory(unittest.TestCase):
                     (kr(b2=NEWER_B2, b3=NEWER_B3), None),
                     (None, with_comment(newer, end)),
                 )
-                self.assertEqual(got, [("changed", "block", 8, 12)])
+                self.assertEqual(got, [("changed", "block", 8, 9 + more)])
 
     def test_text_after_a_comment_that_a_lone_cr_ends_is_text(self):
         """A lone CR ends a comment, for TeX and for Limn's blocks: an edit of the text behind it is listed although git

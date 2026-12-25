@@ -52,12 +52,14 @@ def find_words(words, *texts: str) -> tuple[int, float, float, float, float]:
 class PairPlaceTex(Base):
     """The made-up pair served as ms (paper_kr.tex) and en (paper_en.tex) from one folder, linked, and built."""
 
-    def serve(self, twocolumn=False):
-        """Write both papers (one column, or two), serve them as the pair ms=en and build both."""
+    def serve(self, twocolumn=False, papers=None):
+        """Write both papers (one column, or two; the text of papers by name in place of the corpus's), serve them as
+        the pair ms=en and build both."""
         folder = self.src / "paper"
         folder.mkdir()
         for name in ("paper_kr.tex", "paper_en.tex"):
-            text = FIGURE.sub(r"\\rule{0.8\\linewidth}{3cm}", (CORPUS / name).read_text(encoding="utf-8"))
+            text = papers[name] if papers else (CORPUS / name).read_text(encoding="utf-8")
+            text = FIGURE.sub(r"\\rule{0.8\\linewidth}{3cm}", text)
             if twocolumn:
                 text = text.replace("\\documentclass[11pt]{article}", "\\documentclass[11pt,twocolumn]{article}", 1)
             (folder / name).write_text(text, encoding="utf-8")
@@ -132,6 +134,36 @@ class PairPlaceTex(Base):
         self.assertEqual(again["to"]["ranges"], body["to"]["ranges"])
         self.assertEqual((again["to"]["page"], again["to"]["pdf_build"]), (body["to"]["page"], body["to"]["pdf_build"]))
         self.assertEqual(again["from"]["ranges"], [{"file": KR_FILE, "lo": KR_LINE + 2, "hi": KR_LINE + 2}])
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_float_is_placed_where_the_build_set_it(self):
+        """A figure or table asked by its lines, whatever its placement says, answers a page and top at or above its own
+        caption and not above its box: not the paragraph it stands beside in the manuscript, and never not_in_build. The
+        caption is read from the page independently of the code under test."""
+        floats = [("figure", "t"), ("figure", "b"), ("table", "t"), ("figure", "h")]
+        prose = "Prose that runs on for some while and fills a few printed lines of the page it is on. " * 4
+        lines = ["\\documentclass[11pt]{article}", "\\begin{document}"]
+        begins = []
+        for number, (name, where) in enumerate(floats, 1):
+            lines += [prose, ""] * 5
+            begins.append(len(lines) + 1)
+            lines += ["\\begin{%s}[%s]" % (name, where), "\\centering", "\\rule{5cm}{4cm}"]
+            lines += ["\\caption{Caption%d}" % number, "\\label{float:%d}" % number, "\\end{%s}" % name, ""]
+            lines += [prose, ""] * 5
+        text = "\n".join([*lines, "\\end{document}", ""])
+        self.serve(papers=dict.fromkeys(("paper_kr.tex", "paper_en.tex"), text))
+        _, pdf, sizes = self.build_of("en")
+        words = word_boxes(pdf)
+        for number, begin in enumerate(begins, 1):
+            with self.subTest(float=floats[number - 1]):
+                side = self.ask("doc=ms&file=%s&lo=%d&hi=%d" % (KR_FILE, begin, begin))["to"]
+                self.assertEqual(side["ranges"], [{"file": EN_FILE, "lo": begin, "hi": begin + 5}])
+                page, _, y0, _, y1 = find_words(words, "Caption%d" % number)
+                self.assertEqual(side.get("page"), page, side)
+                caption = (y0 + y1) / 2 / sizes[page - 1][1]
+                box = next(piece["frac"] for piece in side["boxes"] if piece["page"] == page)
+                self.assertEqual(side["y"], box[1])
+                self.assertTrue(box[1] < caption < box[1] + box[3], side)
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_the_middle_of_a_two_column_page_takes_the_left_column(self):

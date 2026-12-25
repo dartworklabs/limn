@@ -1,8 +1,8 @@
 // ------------------------------------------------ Side by side: a PDF document's pages
 // A LaTeX, view-only or figure document in the side pane is its build's page images (GET /pages/<build>/<page>, the
 // images the main pane shows before PDF.js draws), each page box the width it is drawn from (drawnWidths) times one
-// scale, as the page surface sizes them (pdf/view-pages.ts): it opens at the scale the main pane would open it at for
-// the pane's width (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). Search draws boxes over the
+// scale, as the page surface sizes them (pdf/view-pages.ts): it opens with its widest page fitted to the pane's width,
+// and [−]/[+] zoom it within the main pane's bounds (widthBounds); the width chosen so is the pane's from then on. Search draws boxes over the
 // images without making them editable or adding a text layer (flow-search.ts).
 import { isFigureKind } from '../app/state.ts';
 import { translateTemplate } from '../platform/i18n.ts';
@@ -10,8 +10,8 @@ import { $, findAll, findMaybe } from '../platform/dom.ts';
 import { withDocQuery } from '../documents/state.ts';
 import { ZOOM_STEP } from '../pdf/rules-zoom-step.ts';
 import { drawnWidths } from '../pdf/rules-page-widths.ts';
-import { POINT_PX, commonWidth, openScale, pageWidth, widthBounds } from '../pdf/view-pages.ts';
-import { SPLIT, setSplitScale } from './state.ts';
+import { POINT_PX, pageWidth, widthBounds } from '../pdf/view-pages.ts';
+import { SPLIT, setSplitChosen, setSplitScale } from './state.ts';
 import { sideTopSpot } from './rules.ts';
 
 // The address of a page's image in meta's build of document doc, as pageSrc() writes the main pane's.
@@ -39,17 +39,12 @@ function sideRoom() {
     style = getComputedStyle(body);
   return Math.max(0, Math.floor(body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
 }
-// The scale meta's document opens at in the pane, as the main pane's wide layout opens one (openScale).
-function sideOpenScale(meta: Meta) {
-  const widest = sideWidest(meta),
-    common = commonWidth(meta.pages.map((page) => page.pt_w));
-  return openScale(isFigureKind(meta.kind), common > 0 ? common : widest, widest, sideRoom(), true);
-}
-// scale held within the bounds the page surface holds a zoom in (widthBounds) for the pane's width.
-function sideBoundedScale(meta: Meta, scale: number) {
+// The scale that gives meta's widest page the width `width` (CSS px), held within the bounds the page surface holds a
+// zoom in (widthBounds) for the pane's width.
+function sideScale(meta: Meta, width: number) {
   const widest = sideWidest(meta),
     bounds = widthBounds(sideRoom(), widest * POINT_PX);
-  return Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest;
+  return Math.min(bounds[1], Math.max(bounds[0], width)) / widest;
 }
 // Draws meta's pages of document doc in the pane, at its scale, and puts the pane's top at spot (or the top).
 function drawSidePages(meta: Meta, doc: string, spot: { page: number; frac: number } | null) {
@@ -74,13 +69,12 @@ function drawSidePages(meta: Meta, doc: string, spot: { page: number; frac: numb
   $('#split-body').replaceChildren(column);
   standSidePages(meta, spot);
 }
-/** Fit the scale to the pane's width, or hold a chosen one within the new bounds, give the pages their widths and put the
+/** Fit the widest page to the pane's width, or give it the width the person chose within the new bounds, give the pages their widths and put the
  * pane's top at spot (or the top). Behind the changes view the pane has no width to fit to: its scale and pages wait for
  * the pane to show again (sideResized). */
 function standSidePages(meta: Meta, spot: { page: number; frac: number } | null) {
   if (!sideRoom()) return;
-  if (SPLIT.fit || !SPLIT.scale) setSplitScale(sideOpenScale(meta), true);
-  else setSplitScale(sideBoundedScale(meta, SPLIT.scale), false);
+  setSplitScale(sideScale(meta, SPLIT.chosen ?? sideRoom()));
   sizeSidePages();
   placePageSpot(spot);
   drawSidePage();
@@ -100,12 +94,16 @@ function refitSidePages(spot: { page: number; frac: number } | null) {
   if (SPLIT.meta && findMaybe($('#split-body'), '.sp-pg', HTMLElement)) standSidePages(SPLIT.meta, spot);
 }
 // Zooms the pane's pages by `steps` zoom steps (ZOOM_STEP each; negative zooms out), keeping the page and place at the
-// top; the scale is a chosen one from then on.
+// top. The width the widest page takes is the pane's chosen one from then on, unless it is the fitted one again.
 function zoomSidePages(steps: number) {
   const meta = SPLIT.meta;
   if (!meta) return;
-  const spot = readPageSpot();
-  setSplitScale(sideBoundedScale(meta, SPLIT.scale * Math.pow(ZOOM_STEP, steps)), false);
+  const spot = readPageSpot(),
+    widest = sideWidest(meta),
+    fitted = sideRoom();
+  setSplitScale(sideScale(meta, SPLIT.scale * widest * Math.pow(ZOOM_STEP, steps)));
+  const width = SPLIT.scale * widest;
+  setSplitChosen(Math.abs(width - fitted) > fitted * 1e-3 ? width : null);
   sizeSidePages();
   placePageSpot(spot);
 }

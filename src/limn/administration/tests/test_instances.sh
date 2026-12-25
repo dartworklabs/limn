@@ -279,8 +279,10 @@ for args in "add ok1 --manuscript" "add ok1 --manuscript $ms --label" "add ok1 -
     # shellcheck disable=SC2086 # the words of a command line
     out=$(ends_in 20 "$PV" $args 2>&1)
     rc=$?
-    chk "limn ${args/"$ms"/<dir>} ends at once and names the option" \
-        "[[ $rc -eq 1 ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
+    want=2
+    [[ "$args" != update* ]] || want=1 # its table of exit codes gives 1 for a wrong argument
+    chk "limn ${args/"$ms"/<dir>} ends at once with $want and names the option" \
+        "[[ $rc -eq $want ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
 done
 chk "an option without its value leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
 
@@ -328,6 +330,10 @@ for pair in \
 done
 chk "the snippet tells agents to compare origins without their user info" "grep -qF 'user@\` or \`user:password@' <<< \"\$out\""
 git -C "$ms" remote remove origin
+# An agent compares this line with its own checkout, and a repository without a remote is still a repository.
+out=$("$PV" snippet paper-a 2>&1)
+chk "the snippet of a repository without a remote says so, not that it is no repository" \
+    "grep -qF '(this git repo has no origin remote)' <<< \"\$out\" && ! grep -qF 'not a git repo' <<< \"\$out\""
 # The label the server would show for the same repository: its name, cut to 40 characters (limn.runtime.startup.run_label).
 for name in proceedings-of-the-example-society-2025-paper "논문 가나다라마바사아자차카타파하 가나다라마바사아자차카타파하 가나다라마바사아"; do
     git -C "$ms" remote add origin "https://example.com/lab/$name.git"
@@ -432,12 +438,12 @@ chk "list shows both instances and labels" "grep -qE '^paper-a +Paper A +18108 +
 chk "url prints the tailnet address" "[[ \$('$PV' url paper-a) == 'https://box.tail0000.ts.net:18008/' ]]"
 
 for args in "list paper-a" "ls --json" "status paper-a paper-b" "url paper-a paper-b" "snippet paper-a paper-b" \
-    "doc list paper-a paper-b" "version --json"; do
+    "doc list paper-a paper-b"; do
     # shellcheck disable=SC2086 # the words of a command line
     out=$("$PV" $args 2>&1)
     rc=$?
     chk "limn $args is refused, not answered as if the last word were not there" \
-        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
+        "[[ $rc -eq 2 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
 done
 
 echo "── 5. remove ──"
@@ -523,7 +529,7 @@ for args in "remove off-t --dry-run" "remove off-t other" "stop off-t other"; do
     out=$("$PV" $args 2>&1)
     rc=$?
     chk "limn $args is refused before anything is stopped or removed" \
-        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
+        "[[ $rc -eq 2 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
 done
 # The folder of the config cannot be written: the file that reserves the ports is still there.
 chmod u-w "$T/src"
@@ -953,6 +959,12 @@ chk "an old Word document is refused with what to do" "[[ $drc -ne 0 ]] && grep 
 hout=$("$PV" add docs-x --manuscript "$ms" --main report.HWP --no-start 2>&1)
 hrc=$?
 chk "--main refuses a HWP document (any case) and names the --doc form" "[[ $hrc -ne 0 ]] && grep -q -- '--doc <key>=<name>:report.HWP' <<< \"\$hout\""
+for args in "readme.docx" "submission/submission_ready/manuscript.pdf"; do
+    hout=$("$PV" add docs-x --manuscript "$ms" --main "$args" --no-start 2>&1)
+    hrc=$?
+    chk "--main refuses $args, names LaTeX and Typst and the --doc form" \
+        "[[ $hrc -ne 0 ]] && grep -q -- 'LaTeX (.tex) or Typst (.typ) .*--doc <key>=<name>:$args' <<< \"\$hout\""
+done
 chk "HWP and Word documents are registered (any case)" \
     "'$PV' add office --manuscript '$ms' --doc 'a=보고서:report.HWP' --doc 'b=서식:form.hwpx' --doc 'c=계약:readme.docx' --no-serve --no-start >/dev/null 2>&1"
 rm -f "$T/src/office.env" "$T/config/office.env"
@@ -1047,6 +1059,28 @@ chk "a figure map is accepted in the ROOT:: form and as a plain path" "[[ $rc -e
 chk "DOCS keeps the figure entries as given" \
     "grep -qx 'DOCS=\"ms=본문:main.tex;fig=그림:figs::out/figures.limnmap.json;fg=그림 폴더:figs/out/figures.limnmap.json\"' '$T/src/docs-fig.env'"
 "$PV" remove docs-fig > /dev/null 2>&1
+
+# A name typed composed (NFC) finds the file and the folder the disk holds taken apart (NFD), as macOS hands names out.
+nfc=$(printf '\xea\xb0\x80')                         # 가
+nfd=$(printf '\xe1\x84\x80\xe1\x85\xa1')             # the same syllable in two letters
+mkdir -p "$ms/$nfd"
+printf '%s\n' '\documentclass{article}' > "$ms/$nfd/$nfd.tex"
+printf '%s\n' '\documentclass{article}' > "$ms/$nfd.tex"
+out=$("$PV" add docs-nfd --manuscript "$ms" --no-serve --doc "a=A:$nfc/$nfc.tex" --doc "b=B:$nfc::$nfc.tex" --no-start 2>&1)
+rc=$?
+chk "a document typed in another Unicode spelling of its name is added" "[[ $rc -eq 0 ]]"
+out=$("$PV" doc add docs-nfd --doc "c=C:$nfc/$nfc.md" 2>&1)
+rc=$?
+chk "a document in no spelling there is refused as missing" "[[ $rc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$out\""
+"$PV" remove docs-nfd > /dev/null 2>&1
+out=$("$PV" add main-nfd --manuscript "$ms" --no-serve --main "$nfc.tex" --no-start 2>&1)
+rc=$?
+chk "--main in another Unicode spelling of its name is added" "[[ $rc -eq 0 ]]"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run main-nfd 2>&1)
+rc=$?
+chk "an instance with such a main starts" "[[ $rc -eq 0 ]]"
+"$PV" remove main-nfd > /dev/null 2>&1
+rm -r "${ms:?}/$nfd" "${ms:?}/$nfd.tex"
 
 out=$("$PV" add docs-md --manuscript "$ms" --no-serve \
     --doc 'ms=본문:main.tex' \
@@ -1605,12 +1639,12 @@ out=$(SCAN_FAIL_MODE=candidates LIMN_PYTHON="$T/bin/python-scan-fails" \
     "$PV" add scan-broken --manuscript "$scan_ms" --port 19430 --ts-port 19330 --no-start 2>&1)
 rc=$?
 chk "a failed round scanner stops registration before writing a config" \
-    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken.env' && ! -e '$T/config/scan-broken.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken.env' && ! -e '$T/config/scan-broken.env' ]] && grep -q 'automatic main .* detection failed' <<< \"\$out\""
 out=$(SCAN_FAIL_MODE=one LIMN_PYTHON="$T/bin/python-scan-fails" \
     "$PV" add scan-broken-root --manuscript "$ms" --port 19431 --ts-port 19331 --no-start 2>&1)
 rc=$?
 chk "a failed top-level scanner stops registration before writing a config" \
-    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken-root.env' && ! -e '$T/config/scan-broken-root.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken-root.env' && ! -e '$T/config/scan-broken-root.env' ]] && grep -q 'automatic main .* detection failed' <<< \"\$out\""
 
 out=$("$PV" add std-explicit --manuscript "$std" --port 19103 --ts-port 19003 --no-serve --no-start \
     --doc 'x=문서:submission/highlights/highlights.tex' 2>&1)

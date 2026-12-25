@@ -19,8 +19,10 @@ from urllib.parse import parse_qs, urlparse
 from limn.administration import serve_documents as startup_documents
 
 import helpers_figure
-from helpers import blank_png, minimal_pdf, ps
+from helpers import add_pin, blank_png, minimal_pdf, ps
+from helpers_access import ALICE, actor
 from helpers_browser import VIEWPORTS, BrowserBase, Finger, booted, settle, watch_idle
+from helpers_trace import restyled, traced
 
 BUILD = helpers_figure.BUILD1
 DOCS = ["ms=본문:main.tex", "rv=리뷰어:reviewer.pdf", "nt=노트:note.md", "tx=코드:check.py"]
@@ -594,7 +596,46 @@ class SidePages(SplitBase):
         )
         self.assertEqual(page.evaluate("SPLIT.meta.pages.map(p=>p.pt_w)"), [612, 792])
         self.assertEqual(widths[0], widths[1])
-        self.assertEqual(widths[0], page.evaluate("Math.min(900,sideRoom())"))
+        self.assertEqual(widths[0], page.evaluate("sideRoom()"))
+
+    def widest_page(self, page):
+        """The pane's widest page and the pane's room for it (CSS px)."""
+        return page.evaluate(
+            "[Math.max(...[...document.querySelectorAll('#split-body .sp-pg')].map(p => p.offsetWidth)), sideRoom()]"
+        )
+
+    def test_a_document_opens_fitted_to_the_panes_width(self):
+        """The widest page of a figure document - which the main pane opens at its print size - and of a manuscript on a
+        wide screen fills the pane."""
+        for device, doc in ((DESKTOP, "fig"), (dict(viewport={"width": 2560, "height": 1300}), "rv"), (PHONE, "fig")):
+            with self.subTest(device=device["viewport"], doc=doc):
+                page = self.view(device=device)
+                self.open_split(page, doc)
+                widest, room = self.widest_page(page)
+                self.assertAlmostEqual(widest, room, delta=1)
+
+    def test_a_chosen_zoom_stays_with_the_pane(self):
+        """The width the pages were zoomed to holds for the next document chosen, whose paper is smaller, and after the
+        pane was closed; zoomed back to the fitted width, the pages follow the pane's width again."""
+        page = self.view()
+        self.open_split(page, "rv")
+        fitted = self.widest_page(page)[0]
+        page.click("#split-zoom-in")
+        settle(page)
+        chosen = self.widest_page(page)[0]
+        self.assertGreater(chosen, fitted + 10)
+        self.choose(page, "fig")
+        self.assertAlmostEqual(self.widest_page(page)[0], chosen, delta=1)
+        page.click("#split-close")
+        self.open_split(page)
+        self.assertAlmostEqual(self.widest_page(page)[0], chosen, delta=1)
+        page.click("#split-zoom-out")
+        page.focus("#split-grip")
+        page.keyboard.press("End")
+        settle(page)
+        widest, room = self.widest_page(page)
+        self.assertGreater(room, fitted + 10)
+        self.assertAlmostEqual(widest, room, delta=1)
 
     def test_the_main_pane_scrolls_alone(self):
         page = self.view()
@@ -1406,6 +1447,35 @@ class Bands(SplitBase):
                 self.assertEqual(page.locator(selector).evaluate("i => getComputedStyle(i).transform"), expected)
                 if page.is_visible("#more"):
                     page.keyboard.press("Escape")
+
+    def test_telling_the_launch_button_its_direction_restyles_no_card(self):
+        """With several documents, so that [나란히 보기] is offered: the bar's place in the document drawn again, a status badge
+        shown and a button added to the bar, as the steps of a scroll and the light poll do, make the browser work out the
+        styles of what changed. The rule that turns the button's icon asked body with :has(), and at each of these every
+        button and number of all the cards and page marks was worked out again."""
+        for i in range(40):
+            add_pin(
+                {"file": str(self.docs["ms"].main), "lo": 3 + i % 20, "hi": 3 + i % 20, "page": 1, "note": "n%d" % i},
+                actor(ALICE),
+            )
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")  # no poll's redraw is counted
+        page.evaluate("setSide(true)")
+        settle(page)
+        self.assertTrue(page.is_visible("#split-open"))
+        buttons = page.evaluate("document.querySelectorAll('#pins .pin.card button').length")
+        self.assertGreater(buttons, 40)
+        _, events = traced(
+            page,
+            """async () => {const frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const badge = document.querySelector('#meta-sync'), was = badge.hidden, button = document.createElement('button');
+              drawPos(); await frame(); badge.hidden = !was; await frame(); badge.hidden = was; await frame();
+              button.hidden = true; document.querySelector('#doc-links').append(button); await frame(); button.remove(); await frame();}""",
+            None,
+        )
+        counts = restyled(events)
+        self.assertTrue(counts, "no style work in the trace")
+        self.assertLess(max(counts), buttons // 2, "elements restyled at each change: %s" % counts)
 
     def test_overlay_is_counted_before_both_panes_are_visible(self):
         page = self.view(device={"viewport": {"width": 877, "height": 901}})

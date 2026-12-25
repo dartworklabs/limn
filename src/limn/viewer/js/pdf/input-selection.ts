@@ -25,10 +25,10 @@ import {
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate } from '../platform/i18n.ts';
 import { SWALLOW_CLICK, setSwallowClick } from '../platform/tooltip.ts';
-import { dragPage, followedText, initialChoice, selectMode } from './view-quote.ts';
+import { dragPage, followedText, inTime, initialChoice, selectMode } from './view-quote.ts';
 import type { DragChoice, Stroke } from './view-quote.ts';
 import type { SearchPage } from './flow.ts';
-import { passageSeed, passageTextAt } from './view-passage.ts';
+import { columnAt, paragraphStroke, passageSeed, passageTextAt } from './view-passage.ts';
 import { fitScale, zoomTo } from './view-pages.ts';
 import { $, eventElement, namesButtons, releaseLost } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
@@ -205,7 +205,7 @@ $('#doc').addEventListener('mousedown', (event: MouseEvent) => {
 // swallowed (SWALLOW_CLICK). LONG_PRESS_PICKED = the pointer whose long-press already picked. TAP/LAST_TAP = double-tap
 // zoom (touch, outside [선택] mode).
 let LONG_PRESS_PICKED: number | null = null,
-  TAP: { id: number; x: number; y: number; t: number } | null = null,
+  TAP: { id: number; pg: HTMLElement; x: number; y: number; t: number } | null = null,
   LAST_TAP: { t: number; x: number; y: number } | null = null;
 // ------------------------------------------------ A pin's number badge dragged to place the pin again
 // docs/adr/0051-pin-badge-drag-reposition.md. The badge is the handle (D1); the mark boxes keep pointer-events:none, so
@@ -399,7 +399,8 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
     return;
   }
   cancelLongPress();
-  TAP = { id: event.pointerId, x: event.clientX, y: event.clientY, t: performance.now() };
+  dragPage(Number(pageElement.dataset.page)); // for a long press's paragraph and a double tap's column
+  TAP = { id: event.pointerId, pg: pageElement, x: event.clientX, y: event.clientY, t: performance.now() };
   LONG_PRESS = {
     id: event.pointerId,
     pg: pageElement,
@@ -534,7 +535,7 @@ window.addEventListener('pointerup', (event) => {
         LAST_TAP = null;
         doubled = true;
         clickOffStop();
-        doubleTapZoom(tapNow.x, tapNow.y);
+        void doubleTapZoom(tap.pg, tapNow.x, tapNow.y);
       } else LAST_TAP = tapNow;
     }
   }
@@ -674,8 +675,8 @@ function clickOffSoon(box: HTMLElement | null) {
   }, CLICKOFF_WAIT_MS);
 }
 // Double-tap on the PDF (touch, outside [선택] mode - the browser's own double-tap zoom is off there): a second tap
-// within 300ms and 24px of the first. At fit width it zooms to 2x, from any other width back to fit width - both around
-// the tapped point.
+// within 300ms and 24px of the first. At fit width it zooms to the tapped column of a page set in two, or to 2x, from
+// any other width back to fit width - all around the tapped point.
 function isDoubleTap(
   previous: { t: number; x: number; y: number } | null,
   latest: { t: number; x: number; y: number },
@@ -687,22 +688,63 @@ function isDoubleTap(
     Math.hypot(latest.x - previous.x, latest.y - previous.y) <= 24
   );
 }
-// The scale (or width) a double tap goes to: 2x from fit width (within 5%), fit width from any other. Pure.
+// Whether a scale (or width) is the fit width, within 5%. Pure.
+function atFitWidth(width: number, fit: number) {
+  return Math.abs(width - fit) <= fit * 0.05;
+}
+// The scale (or width) a double tap goes to: 2x from fit width, fit width from any other. Pure.
 function doubleTapWidth(width: number, fit: number) {
-  return Math.abs(width - fit) <= fit * 0.05 ? fit * 2 : fit;
+  return atFitWidth(width, fit) ? fit * 2 : fit;
 }
-// Zooms around (x, y) to doubleTapWidth() of the scale; landing on the screen's own scale, compact stops counting as
-// zoomed and re-fits again (markZoomed, in zoomTo).
-function doubleTapZoom(x: number, y: number) {
-  zoomTo(doubleTapWidth(PAGE_SCALE, fitScale()), x, y);
+// The white space left on each side of a column that fills the PDF area, and the most a column is enlarged by: one of a
+// few short entries would fill the screen with a word.
+const COLUMN_EDGE_PX = 12;
+const COLUMN_GAIN_MAX = 3;
+// Zooms around (x, y): from fit width to the column of text under it, whole between the PDF area's edges - at 2x the
+// lines of a two-column page are cut at both - and otherwise to doubleTapWidth() of the scale. The first tap has begun
+// reading the page; one that is not read in time has no known column. Landing on the screen's own scale, compact stops
+// counting as zoomed and re-fits again (markZoomed, in zoomTo).
+async function doubleTapZoom(host: HTMLElement, x: number, y: number) {
+  const scale = PAGE_SCALE,
+    fit = fitScale(),
+    [across, down] = fracAt(host, x, y),
+    read = atFitWidth(scale, fit) ? dragPage(Number(host.dataset.page)) : null,
+    text = read && (read.page ?? (await inTime(read.ready)));
+  if (PAGE_SCALE !== scale || !host.isConnected) return; // another zoom or a new build came first
+  const column = text && columnAt(text, across, down);
+  if (!column) return zoomTo(doubleTapWidth(scale, fit), x, y);
+  const pdfArea = $('#left'),
+    width = (column[1] - column[0]) * host.getBoundingClientRect().width,
+    gain = Math.min(COLUMN_GAIN_MAX, (pdfArea.clientWidth - 2 * COLUMN_EDGE_PX) / width);
+  zoomTo(PAGE_SCALE * gain, x, y);
+  const pageRect = host.getBoundingClientRect(),
+    middle = pageRect.left + ((column[0] + column[1]) / 2) * pageRect.width;
+  pdfArea.scrollLeft += middle - (pdfArea.getBoundingClientRect().left + pdfArea.clientWidth / 2);
 }
-// Quick selection: calls the existing /api/pick with a small box around the pressed point (quickBox). The server's
-// default level is used as-is - 'paragraph' in body text, 'environment' inside a figure/table, the element under the
-// point on a figure document - and then widened or narrowed via the range ladder.
-function quickPick(pageElement: HTMLElement, clientX: number, clientY: number) {
-  const [x, y] = fracAt(pageElement, clientX, clientY),
-    quickFrac = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
-  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3], true);
+// Quick selection: a long press, or a tap in [선택] mode. On a printed paragraph it is a drag from the paragraph's first
+// letter to its last (quickParagraph), so the whole of what is picked is marked and quoted. Elsewhere - a figure, a table
+// cell, a page whose text is not read in time, a re-place - it asks /api/pick with a small box around the point
+// (quickBox), and the server's default level is used as it is: the environment inside a figure or table, the element
+// under the point on a figure document. Both are then widened or narrowed via the range ladder.
+function quickPick(host: HTMLElement, clientX: number, clientY: number) {
+  const [x, y] = fracAt(host, clientX, clientY),
+    read = REPICK ? null : dragPage(Number(host.dataset.page));
+  const pick = (page: SearchPage | null | undefined) => {
+    if (!host.isConnected || (page && quickParagraph(host, page, x, y))) return;
+    const [startX, startY, endX, endY] = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
+    finishRect(host, newBox(host), startX, startY, endX, endY, true);
+  };
+  if (!read || read.page) pick(read?.page);
+  else void inTime(read.ready).then(pick);
+}
+// Picks the printed paragraph at a point; false where the page has none there.
+function quickParagraph(host: HTMLElement, page: SearchPage, x: number, y: number) {
+  const stroke = REPICK ? null : paragraphStroke(page, x, y);
+  if (!stroke) return false;
+  const { frac, downhill } = stroke,
+    [left, top, width, height] = frac,
+    [startX, endX] = downhill ? [left, left + width] : [left + width, left];
+  return finishRect(host, newBox(host), startX, top, endX, top + height, false, initialChoice(page, frac, downhill));
 }
 // The box a quick selection sends around the point (x, y), as page fractions [x0, y0, x1, y1]: about one text line on a
 // manuscript page (page width +-7%, height +-0.6%); on a figure a small box of +-0.4% of the page width by +-0.4% of

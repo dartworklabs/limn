@@ -11,6 +11,7 @@ Run: uv run pytest -q src/limn/administration/tests/test_document_claims.py
 import json
 import os
 import shutil
+import unicodedata
 from argparse import Namespace
 from pathlib import Path
 
@@ -43,9 +44,9 @@ from limn.administration.document_claims_rules import (
     Unclaimed,
     blocking,
     claimable,
+    here,
     judge,
     judge_all,
-    served_here,
 )
 from limn.administration.document_claims_service import (
     CLAIMS_REFUSED_STATUS,
@@ -58,6 +59,8 @@ from limn.administration.document_claims_service import (
     repository_root,
     startup_claims,
 )
+
+from helpers_folder_names import two_spellings
 
 HERE_URL = "https://box.example.ts.net:18011/"
 OTHER_URL = "https://host.example.ts.net:18011/"
@@ -244,7 +247,7 @@ class TestJudge:
         )
         assert [j.document.key for j in blocking(judged)] == ["rr", "cl"]
         assert claimable(judged) == ("paper/highlights.tex",)
-        assert [j.document.key for j in served_here(judged)] == ["main"]
+        assert [j.document.key for j in judged if here(j.verdict)] == ["main"]
 
 
 # ---------------------------------------------------------------- reading the repository
@@ -414,6 +417,29 @@ class TestStartupClaims:
         root = repo(tmp_path, claims_bytes({"url": SIBLING_URL, "documents": ["paper/main.tex"]}))
         got = start(root / "paper", docs(root, "main.tex"), HERE_URL, (), False)
         assert got.refusal is not None and "on this machine" in got.refusal and "--ts-port 18012" in got.refusal
+
+    @pytest.mark.parametrize(("typed", "listed"), [("NFC", "NFD"), ("NFD", "NFC")])
+    def test_a_claim_and_a_file_that_spell_one_name_two_ways_meet(self, tmp_path, typed, listed):
+        """A claim written on Linux names the file macOS made, and the other way round: another instance's claim stops
+        the start, this instance's lets it go on, and the document is not offered for a claim again."""
+        claim = "paper/" + unicodedata.normalize(typed, "본문.tex")
+        for url, stops in ((OTHER_URL, True), (HERE_URL, False)):
+            root = repo(tmp_path / str(stops), claims_bytes({"url": url, "documents": [claim]}))
+            name = unicodedata.normalize(listed, "본문.tex")
+            (root / "paper" / name).write_text("x", encoding="utf-8")
+            got = start(root / "paper", docs(root, name), HERE_URL, (), False)
+            assert (got.refusal is not None) is stops, got
+            assert stops or got.notes[0].startswith("claims      1 of 1 documents claimed by this instance"), got
+
+    def test_a_claim_is_for_the_file_of_its_own_spelling_when_both_are_there(self, tmp_path):
+        """Two files that differ only in how Unicode spells the name are two documents: a claim stops one of them."""
+        two_spellings(tmp_path)
+        names = [unicodedata.normalize(form, "본문.tex") for form in ("NFC", "NFD")]
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/" + names[0]]}))
+        for name in names:
+            (root / "paper" / name).write_text(ascii(name), encoding="utf-8")
+        assert start(root / "paper", docs(root, names[0]), HERE_URL, (), False).refusal is not None
+        assert start(root / "paper", docs(root, names[1]), HERE_URL, (), False).refusal is None
 
     def test_ignore_claims_warns_and_goes_on(self, tmp_path):
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))

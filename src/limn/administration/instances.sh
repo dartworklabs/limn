@@ -65,7 +65,7 @@
 # Multiple documents (--doc, DOCS=): a single instance switches between tabs for the body, response
 # letter, a view-only PDF, a Markdown document (.md), and so on. Format is <key>=<display name>:<path>. Keys are [a-z0-9-]{1,24},
 # no duplicates, up to 12 documents, and paths must be inside --manuscript. `<build root>::<main.tex or main.typ>`
-# is an extended notation (LaTeX only) that widens the copy scope to the build root. In the config file
+# is an extended notation (LaTeX and Typst) that widens the copy scope to the build root. In the config file
 # this is written as DOCS="<key1>=<name1>:<path1>;<key2>=..." (split on `;`). MAIN and DOCS are not
 # used together — see docs/handbook/operations.md §여러 문서 for the full contract.
 #
@@ -198,12 +198,18 @@ die() {
     printf 'limn: %s\n' "$*" >&2
     exit 1
 }
+# misuse <what is wrong> — the command line itself is wrong, as opposed to something that could not be done: exit status 2, as for
+# every command that Python reads. limn update answers 1 for it, as its table of exit codes says (instances.md).
+misuse() {
+    printf 'limn: %s\n' "$*" >&2
+    exit 2
+}
 say() { printf '%s\n' "$*"; }
 warn() { printf 'limn: warning: %s\n' "$*" >&2; }
 
 # need_value <the arguments still to read> — dies when the option they start with is the last one, without its value. `shift 2`
 # would then remove nothing, and the loop that reads the options would never end.
-need_value() { (($# >= 2)) || die "$1 needs a value"; }
+need_value() { (($# >= 2)) || misuse "$1 needs a value"; }
 
 unit_of() { printf 'limn@%s.service' "$1"; }
 
@@ -240,7 +246,7 @@ valid_name() {
     [[ "$1" != serve ]]
 }
 need_name() {
-    [[ -n "${1:-}" ]] || die "a name is required"
+    [[ -n "${1:-}" ]] || misuse "a name is required"
     valid_name "$1" || die "name must match [a-z0-9-]+ (must start with a letter/digit, 'serve' is reserved): '$1'"
 }
 # No leading zero (bash reads 02000 as 1024, the server as 2000) and at most five digits (a longer number wraps around in (( ))).
@@ -1159,7 +1165,7 @@ change_serve() {
 
 # cmd_tailnet_setup — prints how an administrator installs limn-tailnet. It changes nothing and needs no root.
 cmd_tailnet_setup() {
-    [[ $# -eq 0 ]] || die "usage: limn tailnet-setup"
+    [[ $# -eq 0 ]] || misuse "usage: limn tailnet-setup"
     cat << SETUP
 # Run once per machine (Linux, with a /usr/bin/python3 of 3.10 or newer), as an administrator, with the limn of your own
 # account. The first command installs a program that runs as root: do not paste these lines from somebody else, and do not
@@ -1380,7 +1386,7 @@ main() {
         run) cmd_run "$@" ;;
         -h | --help | help | "") usage ;;
         *)
-            usage >&2
+            printf 'limn: unknown command: %s (limn --help lists the commands)\n' "$c" >&2
             exit 2
             ;;
     esac

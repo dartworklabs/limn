@@ -13,8 +13,8 @@
 // - A character that would hide or reorder text (the repertoire of platform/hidden-chars.ts) stays in the text, so a
 //   copy keeps it, inside an isolating span that shows its name (hiddenBox); a line of the view never reads in another
 //   order than its source. A notice above the lines counts them. Another notice names the line ends the server split on
-//   that are not LF or CRLF (/api/source line_ends): Limn numbers lines past them as str.splitlines() does, an editor
-//   that counts LF alone does not.
+//   that are not LF or CRLF (/api/source line_ends): a lone CR ends a line for Limn and TeX, not
+//   for git or an editor that counts LF alone.
 // - A wrapped line's continuation hangs under its indentation, rounded down to a tab stop (hangColumns), so a tab lands
 //   on the same stop as in an editor whose tabs are TAB_COLUMNS columns wide.
 // - The ladder is: the chosen lines -> the paragraph between blank lines (para, or the paragraphs the lines meet:
@@ -202,7 +202,7 @@ function textArticle(body: HTMLElement, ends: Record<string, number> | undefined
   return root;
 }
 // The notice for the line ends of the source that are not LF or CRLF (ends: {name: count}, /api/source line_ends -
-// 'U+000C', 'U+2028', a lone CR as 'U+000D'), or '' when there are none. Limn numbers lines past them; an editor or git
+// a lone CR as 'U+000D'), or '' when there are none. Limn numbers lines past them; an editor or git
 // that counts LF alone does not, and a copy joins the lines with LF.
 function lineEndsText(ends: Record<string, number> | undefined) {
   const oddEnds = Object.entries(ends || {}).filter(

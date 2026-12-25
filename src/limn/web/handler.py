@@ -17,6 +17,7 @@ import io
 import re
 import socket
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext, suppress
@@ -579,7 +580,14 @@ class Handler(BaseHTTPRequestHandler):
         # A document-scoped path takes ?doc=<key> (the first document if absent) and is handled for that document (§Multiple documents).
         D = self._request_doc(accepted(parse.parse_doc_choice(q)))
         request = GetRequest(
-            path, q, D, actor, self.principal, self.headers.get("Host") or "", self.headers.get("If-None-Match")
+            path,
+            q,
+            D,
+            actor,
+            self.principal,
+            self.headers.get("Host") or "",
+            self.headers.get("If-None-Match"),
+            time.monotonic_ns(),
         )
         bundle = self.app.routes.bundle
         with ANSWER_SLOTS:

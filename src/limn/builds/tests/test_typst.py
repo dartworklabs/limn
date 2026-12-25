@@ -1,6 +1,7 @@
 """The offline Typst boundary, publication lifecycle and HTTP pin contract."""
 
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -69,6 +70,20 @@ def test_invalid_fragment_rejects_publication(fragment):
     """A corrupt map cannot supply a partial match."""
     with pytest.raises(ValueError):
         typst_parse.parse({"version": 1, "pages": 1, "marks": [fragment]}, {"a.typ": ["text"]})
+
+
+def test_typst_lines_become_the_lines_of_every_reader():
+    """Typst ends a line at a form feed, U+2028 and three more characters that stand inside a line for every reader of
+    the file: its line 3 of 'x', 'a FF b', 'c' is the file's line 2, its 4 the file's 3. A file without such a character,
+    a line past the end and a row that is no mark keep what the helper said."""
+    box = [1, 0.1, 0.1, 0.2, 0.1]
+    files = {"odd.typ": ["x", "a\x0cb", "c\x0b\x85\u2028\u2029d", "e"], "plain.typ": ["x", "y"]}
+    given = [["odd.typ", n, *box] for n in (1, 2, 3, 4, 8, 9, 10)] + [["plain.typ", 2, *box], ["odd.typ"]]
+    got = typst_parse.in_source_lines({"version": 1, "pages": 1, "marks": given}, files)["marks"]
+    assert [row[1] for row in got[:-1]] == [1, 2, 2, 3, 3, 4, 10, 2]
+    assert got[-1] == ["odd.typ"]
+    plain = {"version": 1, "pages": 1, "marks": given[-2:]}
+    assert typst_parse.in_source_lines(plain, {"plain.typ": ["x", "y"]}) is plain
 
 
 class Typst(Base):
@@ -217,6 +232,17 @@ class Typst(Base):
         self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
         self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
 
+    def test_the_file_word_keeps_beside_an_open_one_is_no_change_of_the_manuscript(self):
+        """Opening the text a Typst manuscript reads in Word writes `~$notes.txt` beside it. Nothing was edited."""
+        (self.src / "notes.txt").write_text("n")
+        saved = artifacts.src_mtime(self.doc, ps.APP.C.state, force=True)
+        watched = engine.mapped_signature(self.doc, ps.APP.C.state)
+        lock = self.src / "~$notes.txt"
+        lock.write_text("alice")
+        os.utime(lock, (saved + 3600, saved + 3600))
+        self.assertEqual(artifacts.src_mtime(self.doc, ps.APP.C.state, force=True), saved)
+        self.assertEqual(engine.mapped_signature(self.doc, ps.APP.C.state), watched)
+
     def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
         """Do not render a helper's map for another PDF."""
         out = self.src.parent
@@ -224,6 +250,26 @@ class Typst(Base):
         (out / "typst.json").write_text('{"pdf_sha256":"different"}')
         with self.assertRaisesRegex(ValueError, "do not match"):
             engine._typst_companions(out, self.src, {}, "paper.typ")
+
+    def test_a_published_map_is_in_the_files_own_lines(self):
+        """A build of a source with a form feed publishes the map, the record and the page count of one numbering: the
+        helper's line 3 is the file's line 2, where a pick must land."""
+        self.section.write_bytes(b"First.\nSecond\x0cstill second.\n")
+        out = self.src.parent / "out"
+        out.mkdir()
+        (out / "document.pdf").write_bytes(b"%PDF-1.4")
+        made = {
+            "version": 1,
+            "pages": 1,
+            "pdf_sha256": hashlib.sha256(b"%PDF-1.4").hexdigest(),
+            "inputs": ["paper.typ", "section.typ"],
+            "marks": [["section.typ", 3, 1, 0.1, 0.1, 0.2, 0.1]],
+        }
+        (out / "typst.json").write_text(json.dumps(made))
+        scan = {name: artifacts.ScannedSource(b"", 0.0) for name in made["inputs"]}
+        got = engine._typst_companions(out, self.src, scan, "paper.typ")
+        self.assertEqual(json.loads(got.lines)["marks"], [["section.typ", 2, 1, 0.1, 0.1, 0.2, 0.1]])
+        self.assertEqual(got.sources["section.typ"], ["First.", "Second\x0cstill second."])
 
     def post(self, route, body):
         """Use a real request so document inference and the suggestion checks both run."""
@@ -488,6 +534,37 @@ class Typst(Base):
                 failed = self.builds.build_all(self.doc)
                 self.assertIsInstance(failed, BuildFailed)
                 self.assertIn("section.typ:2: " + reason + "\n", failed.output)
+
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_the_error_names_the_line_of_a_data_file(self):
+        """The author goes to the broken entry of a bibliography or a table, which can be hundreds of lines down."""
+        files = {
+            "refs.bib": (
+                '#bibliography("/refs.bib")',
+                "@article{a,\n title={가},\n}\n\n@article{b\n title={U}\n}\n\n@article{c,\n title={V},\n}\n",
+                6,
+            ),
+            "d.json": ('#json("/d.json")', '{\n "a": 1,\n "b": oops\n}\n', 3),
+            "d.csv": ('#csv("/d.csv")', "a,b\r\n1,2\r\n1,2,3\r\n", 3),
+        }
+        for name, (call, broken, line) in files.items():
+            with self.subTest(name=name):
+                (self.src / name).write_bytes(broken.encode())
+                self.section.write_text(call + "\n")
+                failed = self.builds.build_all(self.doc)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertRegex(failed.output, r"(?m)^%s:%d: " % (name, line))
+
+    @unittest.skipUnless(shutil.which("limn-typst"), "needs limn-typst")
+    def test_a_warning_names_its_file_and_line_and_is_told_from_the_error(self):
+        """A failed build's report lists the warnings above the errors. The author finds the place of each, and which of
+        them stopped the build."""
+        (self.src / "look.typ").write_text('\n\n#set text(font: "No Such Font")\nWords.\n')
+        self.section.write_text('#include "look.typ"\n#unknown-name\n')
+        failed = self.builds.build_all(self.doc)
+        self.assertIsInstance(failed, BuildFailed)
+        self.assertIn("look.typ:3: warning: unknown font family: no such font\n", failed.output)
+        self.assertIn("section.typ:2: unknown variable: unknown-name", failed.output)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),

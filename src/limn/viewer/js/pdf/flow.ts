@@ -1685,6 +1685,7 @@ export {
   searchPages,
   searchPattern,
   searchFind,
+  searchGutter,
   searchHeight,
   searchPieceBox,
   searchLines,

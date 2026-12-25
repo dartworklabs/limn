@@ -478,16 +478,18 @@ class SyncWatch:
         *,
         command_due: Callable[[Doc], bool] = lambda D: False,
         last_failed: Callable[[Doc], bool] = lambda D: False,
+        worth_building: Callable[[Doc], bool] = lambda D: True,
     ) -> Json:
         """One round: pull remote main and start the build of each rebuildable document the pull calls for - a document
-        built from source the pull left behind (needs_rebuild), a figure document with a build command whose command is
+        built from source the pull left behind (needs_rebuild) unless its input is the one whose build failed already
+        (worth_building, asked only of a document that is behind; by default every one is worth it), a figure document with a build command whose command is
         due (needs_figure_build with command_due: its last run was for another commit than the one checked out after the
         pull; by default none is), whether this pull moved HEAD or found nothing new. Also run on a --no-build startup.
 
         A round that found nothing new and started nothing is "current" only when no rebuildable document is still
         behind the commit with its last build failed (last_failed; by default none has) - the rule an "updating" status
-        settles by (status, rules.settled). Otherwise it stays ("error", build_failed): a figure document whose command
-        failed for this commit is not due again, so without this the next round would report the failure gone.
+        settles by (status, rules.settled). Otherwise it stays ("error", build_failed): a document whose build failed for
+        this commit is not built again, so without this the next round would report the failure gone.
 
         A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock
         of every such document is held during the pull, so a fast-forward never lands while a build is mid-copy or a
@@ -538,7 +540,7 @@ class SyncWatch:
             head = out.get("head_after") or ""
             for D in source_docs:
                 due = (
-                    needs_rebuild(outcome, head, built_head(D))
+                    needs_rebuild(outcome, head, built_head(D)) and worth_building(D)
                     if D.builds_from_source
                     else needs_figure_build(outcome, command_due(D))
                 )

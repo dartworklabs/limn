@@ -7,7 +7,7 @@
 // [자세히] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
 // (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
-import { DOC, KIND_NEW, LAYOUT, REPICK, COMPOSE, SIDE_OPEN } from '../app/state.ts';
+import { DOC, KIND_NEW, LAYOUT, META, REPICK, COMPOSE, SIDE_OPEN, isFigureKind, paragraphWords } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { applySide, setSide, showComposerPanel } from '../layout/flow.ts';
 import { saveDraftSoon } from './flow-draft.ts';
@@ -15,7 +15,10 @@ import { MENTION, mentionClose, mentionEdited, mentionPlace, renderAssignNew } f
 import { $, findElement } from '../platform/dom.ts';
 import { NOTICES } from '../platform/notices.ts';
 import { LAYOUT_MODE, REQUEST_KIND } from '../app/rules-tables.ts';
-import { lineRange } from '../app/rules-pins.ts';
+import { entryKey, lineRange, objectWord } from '../app/rules-pins.ts';
+import { html, setHtml } from '../platform/markup.ts';
+import type { Html } from '../platform/markup.ts';
+import { kindFor, scopeLabel } from './view-levels.ts';
 import { isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
@@ -138,6 +141,27 @@ function isSelectionPopoverOpen() {
 function isDrawnOver(selection: ComposerSelection | null) {
   return !!SELECTION_POPOVER_SPOT && !!selection && isMarkdownDoc() && selection.doc === DOC;
 }
+// The chosen place in a reader's words, then the source lines the agent opens: '2쪽 · 그림' and 'method.tex L9-L20'. An
+// area says whether it holds any text, which is all the agent gets of it besides the box; a figure document's name and
+// lines are its element's. A bibliography entry is its key, as it is cited, and its file.
+function selectedPlace(selection: ComposerSelection): Html {
+  const page =
+      selection.page && !isMarkdownDoc() ? translateTemplate('{page}쪽', { page: selection.page }) + ' · ' : '',
+    source = html`<span class="sp-src" translate="no">${selection.name + ' ' + lineRange(selection.lo, selection.hi)}</span>`;
+  if (isRegion(selection))
+    return html`${page}${translate('영역')} · ${translate(selection.quote || selection.n_chars ? '글자 포함' : '글자 없음')}`;
+  if (isFigureKind(META ? META.kind : undefined)) return source;
+  const key = entryKey(selection.via, selection.snippet);
+  if (key)
+    return html`<span class="sp-key">${translateTemplate('문헌 {key}', { key })}</span> <span class="sp-src" translate="no">${selection.name}</span>`;
+  const object = objectWord(kindFor(selection.scope, selection.env)),
+    what = object
+      ? translate(object)
+      : selection.scope === 'raw'
+        ? translate(paragraphWords('줄'))
+        : scopeLabel(selection);
+  return html`${page}${what || translate(paragraphWords('줄'))} ${source}`;
+}
 // Draws the popover from the selection: the location (or '찾는 중' while the pick runs), the note's placeholder, its
 // place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed;
 // a box that a redraw of the same Markdown document took off the page leaves it open where it stood
@@ -156,11 +180,10 @@ function drawSelectionPopover() {
     return;
   }
   const loc = findElement(SELECTION_POPOVER, '.sp-loc', HTMLElement);
-  loc.textContent = !selection
-    ? translate('찾는 중')
-    : isRegion(selection)
-      ? translateTemplate('쪽 {page} 영역', { page: selection.page })
-      : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  if (selection) setHtml(loc, selectedPlace(selection));
+  else loc.textContent = translate('찾는 중');
+  // a narrow head cuts the lines off: they are whole in its description
+  loc.dataset.tip = selection && !isRegion(selection) ? loc.textContent : '';
   SELECTION_POPOVER_FIELD.placeholder = $('#note').placeholder;
   findElement(SELECTION_POPOVER, '[data-act=pop-question]', HTMLElement).setAttribute(
     'aria-pressed',

@@ -14,6 +14,7 @@ import subprocess
 import time
 
 from limn.administration import serve_documents as startup_documents
+from limn.platform.text import split_lines
 
 from helpers import blank_png, ps, req
 from helpers_browser import BrowserBase, settle, until
@@ -464,9 +465,9 @@ class Layout(CompareBase):
 
 
 STRUCT = "# 구조\n\n{warn}\n\n{quote}인용한 문장이다.\n\n{n}. 첫 항목\n{m}. 둘째 항목\n\n![{alt}](figs/v1.png)\n\n끝 문단이다.\n"
-FF = "# 줄 끝\n\nA 문단이다.\x0c이어지는 A.\n\nB 첫 줄이다.\u2028B 둘째 줄.\n\nC 문단이다.\n\n{d}\n"
+FF = "# 줄 끝\n\nA 문단이다.\r이어지는 A.\n\nB 첫 줄이다.\rB 둘째 줄.\n\nC 문단이다.\n\n{d}\n"
 CODE = "# 코드\n\n```{lang}\nfunction f() {{\n  return {v};\n}}\n```\n\n끝 문단이다.\n"
-TAIL = "# 끝\n\n첫 문단이다.\n\nA 문단이다.\x0c\x0c{b}{end}"
+TAIL = "# 끝\n\n첫 문단이다.\n\nA 문단이다.\r\r{b}{end}"
 
 
 class OneNote(CompareBase):
@@ -542,15 +543,15 @@ class SameWordsOtherStructure(OneNote):
 
 
 class PinPastOtherLineEnds(OneNote):
-    """A note with a form feed in its first paragraph and a U+2028 in its second, whose last paragraph D the commit
+    """A note with a lone CR in its first paragraph and another in its second, whose last paragraph D the commit
     rewrites: git's line of D is the screen's minus two."""
 
     def texts(self):
         return [FF.format(d="D 문단이다."), FF.format(d="D 문단을 고쳤다.")]
 
-    def test_a_pins_hunk_rings_the_block_it_changed_past_a_form_feed(self):
+    def test_a_pins_hunk_rings_the_block_it_changed_past_a_lone_cr(self):
         """A pin on D closed with that commit: its [그린 비교] rings D (changed), not C two lines above in git's numbering."""
-        lines = self.md.read_text(encoding="utf-8").splitlines()
+        lines = split_lines(self.md.read_bytes().decode("utf-8"))
         lo = next(i for i, ln in enumerate(lines, 1) if ln.startswith("D "))
         page = self.pin_rendered(self.pin_on(lo, lo, self.c[1]))
         self.assertEqual(self.ringed_rows(page), [["mod", "D 문단을 고쳤다."]])
@@ -612,7 +613,7 @@ class EmptyFence(OneNote):
 
 
 class PinInTheLastGitLine(OneNote):
-    """A note whose last git line holds two form feeds, so its paragraph B is the screen's line 7 and git's line 5, with no
+    """A note whose last git line holds two lone CRs, so its paragraph B is the screen's line 7 and git's line 5, with no
     git line after it: the commit rewrites B, with and without a final newline."""
 
     def texts(self):
@@ -625,7 +626,7 @@ class PinInTheLastGitLine(OneNote):
     def ringed(self, commit):
         """The blocks a pin on B closed with commit rings in its [그린 비교], as [kind, text]."""
         self.md.write_text(self.texts()[self.c.index(commit)], encoding="utf-8")
-        lines = self.md.read_text(encoding="utf-8").splitlines()
+        lines = split_lines(self.md.read_bytes().decode("utf-8"))
         lo = next(i for i, ln in enumerate(lines, 1) if ln.startswith("B "))
         self.assertEqual(lo, 7)
         page = self.pin_rendered(self.pin_on(lo, lo, commit))

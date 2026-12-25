@@ -448,11 +448,13 @@ jobs:
         # (src/limn/pins/location/tests/test_paragraph_ends.py).
         # texlive-lang-korean holds kotex, which the source paper of the made-up translation pair loads
         # (tests/data/pair-corpus/made-up/paper_kr.tex, built by src/limn/pins/location/tests/test_pair_place_tex.py).
+        # texlive-bibtex-extra holds biblatex, and biber sorts its entries: a drag on a printed bibliography is tried on
+        # both ways of making one (src/limn/pins/location/tests/test_entry_pick.py).
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             latexmk texlive-latex-base texlive-plain-generic texlive-xetex texlive-luatex texlive-publishers \
-            texlive-fonts-recommended texlive-lang-korean latexdiff poppler-utils bubblewrap
+            texlive-fonts-recommended texlive-lang-korean texlive-bibtex-extra biber latexdiff poppler-utils bubblewrap
       - name: Let bwrap create user namespaces
         # Ubuntu 24.04 (kernel.apparmor_restrict_unprivileged_userns=1) denies unprivileged user namespaces to any
         # program without an AppArmor profile that grants them, and bwrap then fails at its first step ("loopback:

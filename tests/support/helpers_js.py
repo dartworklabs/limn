@@ -771,6 +771,7 @@ def closed_set_prelude(sets: dict[str, ClosedSet], js: str) -> str:
 
 ROOT = Path(__file__).resolve().parents[2]
 STRIP_TYPES = ROOT / "tools" / "strip_types.mjs"  # what the build takes a module's types out with
+STRIP_COMMENTS = ROOT / "tools" / "strip_comments.mjs"  # what the build takes the joined script's comments out with
 
 
 @functools.lru_cache(maxsize=8)
@@ -814,6 +815,37 @@ def module_texts(paths: list[Path]) -> list[str]:
     if failed:
         raise AssertionError("tools/strip_types.mjs refused:\n" + "\n".join(failed))
     return [text for _, text in results]
+
+
+@functools.lru_cache(maxsize=8)
+def without_comments(codes: tuple[str, ...]) -> tuple[str, ...]:
+    """Each script in codes without its comments, taken out by the build's own tools/strip_comments.mjs in one node run.
+    Raises AssertionError with node's message when a script does not parse. Its callers have the code from module_texts(),
+    which has already skipped a machine without node or the viewer's dev tools."""
+    script = (
+        "import { readFileSync } from 'node:fs';\n"
+        "import { stripComments } from %s;\n"
+        "const codes = JSON.parse(readFileSync(0, 'utf8'));\n"
+        "process.stdout.write(JSON.stringify(codes.map((code) => stripComments(code))));\n"
+    ) % json.dumps(STRIP_COMMENTS.as_uri())
+    r = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        input=json.dumps(codes),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        cwd=ROOT,
+    )
+    if r.returncode != 0:
+        raise AssertionError("tools/strip_comments.mjs failed:\n%s" % r.stderr)
+    return tuple(json.loads(r.stdout))
+
+
+def built_codes(paths: list[Path]) -> list[str]:
+    """The code of each viewer module in paths as the built script holds it: module_texts() without the import and export
+    statements (module_code) and without comments (without_comments). Each is in the served script byte for byte."""
+    return list(without_comments(tuple(module_code(text) for text in module_texts(paths))))
 
 
 def module_text(path: Path) -> str:

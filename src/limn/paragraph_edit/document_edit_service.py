@@ -22,10 +22,10 @@ from limn.paragraph_edit.edit_values import (
     SetWording,
     Wording,
 )
+from limn.paragraph_edit.hangul_looks_service import hwp_looks, hwpx_looks
 from limn.paragraph_edit.hwp_edit_parse import HwpBody
 from limn.paragraph_edit.wording_rules import differing_middle
 from limn.paragraph_edit.xml_edit_parse import (
-    HWPX,
     WORD,
     HwpxForm,
     WordForm,
@@ -177,7 +177,7 @@ def _hwp(raw: bytes, before: list[Paragraph], edit: Edit) -> bytes | CannotChang
         case SetWording(was=was, text=text):
             refused = body.set(index - first, differing_middle(was, text))
         case InsertParagraph(text=text):
-            refused = body.insert(index - first, text)
+            refused = body.insert(index - first, text, hwp_looks(ole, section.packed))
         case DeleteParagraph():
             above = _neighbour(before, index, -1)
             refused = body.delete(index - first, None if above is None else above - first)
@@ -193,7 +193,7 @@ def _hwp(raw: bytes, before: list[Paragraph], edit: Edit) -> bytes | CannotChang
 def _zipped(name: str, raw: bytes, edit: Edit) -> bytes | CannotChange:
     """A .hwpx or .docx file with the change."""
     word = PurePath(name).suffix.lower() == ".docx"
-    form: HwpxForm | WordForm = WORD if word else HWPX
+    form: HwpxForm | WordForm = WORD if word else HwpxForm(hwpx_looks(raw))
     index = _index(edit)
     for part, paragraphs in docx_text.read_parts(raw) if word else hwpx_text.read_sections(raw):
         if index < len(paragraphs):

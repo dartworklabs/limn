@@ -83,6 +83,15 @@ class RangeBoxCacheReads(unittest.TestCase):
                 self.cache.answer(other, self.compute())
         self.assertEqual(self.runs, 6)
 
+    def test_a_list_of_thousands_of_pins_read_again_computes_nothing(self):
+        """The viewer reads every live pin, the closed ones included, after each change of the list. Three thousand
+        ranges asked in the same order twice are computed once each: were fewer kept, each answer would be dropped just
+        before it is asked for again and every read would compute them all."""
+        for _read in range(2):
+            for i in range(3000):
+                self.cache.answer(key(lo=i, hi=i), self.compute())
+        self.assertEqual(self.runs, 3000)
+
     def test_the_oldest_entry_goes_first_beyond_the_cap(self):
         """MARK_CACHE_MAX + 1 ranges asked in turn: the first is computed again, the last is still cached."""
         for i in range(MARK_CACHE_MAX + 1):
@@ -94,9 +103,9 @@ class RangeBoxCacheReads(unittest.TestCase):
 
 
 class RangeBoxCacheThreads(unittest.TestCase):
-    """Request threads share the run's one cache, so a key two of them miss at the same moment must leave each of them
-    with an equal answer and the cache with one entry - the computation runs outside the lock, as parsing a map does
-    (limn.builds.artifacts.BuildMapCache)."""
+    """Request threads share the run's one cache, and after a build every open viewer asks it for the same list at the
+    same moment. A key several of them miss is computed for all of them once, each gets that answer, and a computation
+    that fails fails its own caller alone."""
 
     THREADS = 8
 
@@ -108,19 +117,21 @@ class RangeBoxCacheThreads(unittest.TestCase):
         self.addCleanup(sys.setswitchinterval, switch)
 
     def test_threads_that_miss_one_key_get_equal_answers_and_a_consistent_cache(self):
-        """Every thread gets the pieces of that range, nothing raises, and the cache holds the one entry.
-
-        More than one thread may run the computation - it runs outside the lock - and that is allowed, because the
-        entry is a function of its key: what they are not allowed to do is answer differently or leave the cache
-        holding more than the one question they asked."""
+        """Every thread gets the pieces of that range, nothing raises, the computation ran once, and the cache holds the
+        one entry."""
         start = threading.Barrier(self.THREADS)
         answers: list[object] = []
         problems: list[str] = []
         runs: list[int] = []
 
+        beside = threading.Event()
+
         def compute() -> tuple[tuple[int, tuple[float, float, float, float]], ...]:
-            """Count this run and answer the range's pieces."""
+            """Count this run, leave a second one half a second to begin beside it, and answer the range's pieces."""
             runs.append(1)
+            if len(runs) > 1:
+                beside.set()
+            beside.wait(0.5)
             return PIECES
 
         def ask() -> None:
@@ -140,7 +151,40 @@ class RangeBoxCacheThreads(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(answers, [PIECES] * self.THREADS)
         self.assertEqual(self.cache.held(), 1)
-        self.assertTrue(1 <= len(runs) <= self.THREADS, len(runs))
+        self.assertEqual(len(runs), 1)
+
+    def test_a_computation_that_raises_fails_its_own_caller_and_leaves_the_key_to_the_next(self):
+        """The thread that waited for a computation that raised computes the key itself, and nobody waits for ever."""
+        begun = threading.Event()
+        answers: list[object] = []
+        problems: list[str] = []
+
+        def broken():
+            """Say that the first computation runs, leave the other thread time to ask, and raise."""
+            begun.set()
+            follower.join(0.2)
+            raise OSError("no room")
+
+        def first() -> None:
+            """Ask with the computation that raises and keep what it raised."""
+            try:
+                self.cache.answer(key(), broken)
+            except OSError as exc:
+                problems.append(str(exc))
+
+        def second() -> None:
+            """Ask for the same key once the first computation runs."""
+            begun.wait(30)
+            answers.append(self.cache.answer(key(), lambda: PIECES))
+
+        follower = threading.Thread(target=second)
+        leader = threading.Thread(target=first)
+        follower.start()
+        leader.start()
+        leader.join(60)
+        follower.join(60)
+        self.assertEqual((leader.is_alive(), follower.is_alive()), (False, False))
+        self.assertEqual((problems, answers), (["no room"], [PIECES]))
 
 
 class DocumentsWithoutMarks(unittest.TestCase):

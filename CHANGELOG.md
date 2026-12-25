@@ -1,5 +1,108 @@
 # Changelog
 
+## 0.7.0 — 2026-12-25
+
+If you review Typst manuscripts, install `limn-typst` again from this version
+(`cargo install --locked --path typst` in its source folder). The one you have
+still draws the pages, but the lines it names in a build's messages need the
+new one.
+
+New:
+
+- Drag over an entry of the printed bibliography, and the pin points to that
+  entry in your `.bib` file. It used to be refused, or to point to the line that
+  prints the whole list. When Limn cannot tell which entry it is, it answers as
+  before.
+- A Mermaid flowchart that sets its own colours is drawn, in the colours of the
+  viewer. It used to be shown as its source.
+- When the file of a pin is renamed or moved, the pin goes with it, if Git or
+  the text says for certain where it went. When the file is gone, the pin says
+  that its place is lost instead of naming a file that is not there.
+
+Changed in the viewer:
+
+- A folded pin in the list says its page and the first words you chose, or
+  that it is a figure, a table or an equation, instead of line numbers. The note
+  box says the same before the file and the lines.
+- A long press on a phone or tablet marks the whole paragraph it picks, and the
+  quote is that paragraph. It used to mark a small box and quote a few cut words.
+- A double tap on a page in two columns fits the column you tapped to the screen.
+- Pressing an author-year citation such as "[Kim, 2024]" shows that entry alone,
+  not the whole last page.
+- The marks of two pins on neighbouring lines meet in one line instead of
+  lying over each other.
+- When you go from a figure to the translation, the same figure is on the screen.
+- The side pane opens fitted to its width, and keeps the width you chose when
+  you open another document in it.
+
+Changed:
+
+- A commit that does not compile is built once, not every minute. Limn builds
+  it again when the commit, a file or a tool changes, or when you press
+  rebuild. A failure of the machine (time, memory, disk, Docker) is tried again
+  after a minute, then less and less often, at most once an hour.
+- Lines are counted as editors, Git and TeX count them. A form feed or a Unicode
+  line separator no longer starts a line of its own. Pins that an earlier
+  version numbered the other way get today's numbers of the same text.
+- A command line written wrongly ends with status 2 instead of 1, and says what
+  is wrong with it; `limn update` keeps 1. What `limn serve` says when it cannot
+  start is in English, as the rest of the command line is.
+
+Faster:
+
+- Picking a place and opening the pin list take the same time in a book as in a
+  paper. On 531 pages a pick went from 1.8 to 0.1 seconds, and the first list of
+  60 pins after a build from 13 seconds to less than one. A build made by an
+  earlier version stays as slow as it was until the next one.
+- Projects with many pins: with more than about 500 pins on lines, every save made
+  each open page wait up to half a minute for the list. Marks once measured are
+  now kept, and pages that ask for the list at the same moment share one answer.
+  A change of one pin no longer redraws the whole list of finished pins, which
+  stopped the page for a second or more.
+- The viewer's script is sent without its comments: 480 instead of 886 KB on a
+  first visit.
+
+Fixed:
+
+- Saving a pin or a note:
+  - a pin is not saved twice when the page is loaded again before the answer
+    came, and words added to a note are not written twice when the answer was lost;
+  - a pin kept while the connection was lost is sent only in the name of the
+    person who wrote it, and one that the server refuses is kept with the reason
+    instead of waiting for ever;
+  - a paragraph picked while the connection was lost keeps all its words;
+  - after a save with Ctrl+Enter, the description of the new pin no longer
+    covers the button that takes the save back.
+- Word, HWP and HWPX documents changed with `limn para`:
+  - words added beside a footnote or a link no longer look like a footnote or a
+    link, and a new paragraph does not take the look of a link or a raised letter;
+  - text that Word takes from elsewhere is refused instead of being changed for
+    one opening;
+  - no half copy stays when the disk is full, people who share the file can still
+    open it, and the command says when another hard link of it keeps the old text.
+- Typst: a build names the right line of a data file (`.bib`, `.json`, `.csv`) it
+  cannot read, and its warnings say the file and line and are told from the
+  error that stopped the build.
+- A file whose name has Hangul or accented letters is found whether the disk
+  spells them composed or taken apart, as macOS does.
+- Two quick choices in the outline: the second one keeps its mark.
+- The refusal to rebuild a document says why for its kind.
+- The small file Word or LibreOffice keeps beside an open document is named as
+  what it is, by `limn doctor`, `limn serve` and `limn para`, and no longer
+  counts as a change of a Typst manuscript.
+- `limn serve --help` says what each option does, an unknown command is named
+  instead of half the commands being printed, and `--main` names what it takes
+  (`.tex` and `.typ`) and points a Word, HWP or PDF file to `--doc`.
+
+For agents, the HTTP API and `pins.md` keep what they had and gain:
+
+- `via: "bib"` in the answer of a pick and in a pin on a bibliography entry. Its
+  `file`, `lo` and `hi` are the entry's lines in the `.bib` file, and `score` is
+  `null`;
+- `stale: true` and `sync: "lost"`, which a pin without its text has had, also
+  for a pin whose file is gone. `file`, `lo` and `hi` are then its last place, and
+  `rel_path` is not there.
+
 ## 0.6.0 — 2026-12-25
 
 New:

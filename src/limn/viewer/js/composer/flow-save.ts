@@ -46,7 +46,18 @@ import {
   selectionSnapshot,
 } from './flow-selection.ts';
 import { renderOverlapBanner } from './view-overlap.ts';
-import { clearSavedDraft, restoredDraftOwns, saveDraftSoon, savedDraftSnapshot, syncDraft } from './flow-draft.ts';
+import {
+  clearSavedDraft,
+  isRestoredDraft,
+  keepSentDraft,
+  removeDraft,
+  restoredDraftOwns,
+  saveDraftSoon,
+  savedDraftSnapshot,
+  sentDraft,
+  sentKey,
+  syncDraft,
+} from './flow-draft.ts';
 import { assignOutcome, composeAsk, mentionHints } from './input-mentions.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE, NOTICE_TOPIC } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
@@ -58,9 +69,19 @@ import { composerPins, composerQueue, composerVerdict } from './state-seams.ts';
 // The source of a failed save's message (platform/notices.ts). Queued pins and the pages' verdicts are written by the
 // same request, and the message of the note still in the composer must not end with one of theirs.
 const SAVE_SOURCE = 'composer-save';
+/** Whether `pin` has the append of `text` that was written on `note` at `revision`: a later revision whose note goes
+ * on from that one with the server's stamp and those words (api.md §메모 덧붙이기). Others may have added more since. */
+function hasAppend(pin: Pin | null | undefined, note: string, revision: number, text: string) {
+  const head = note ? note + '\n' : '',
+    now = pin?.note || '';
+  if (!pin || (pin.rev || 0) <= revision || !now.startsWith(head)) return false;
+  const added = /^\(추가 \d{2}:\d{2}\) ([^]*)$/.exec(now.slice(head.length))?.[1];
+  return added === text || !!added?.startsWith(text + '\n');
+}
 /**
  * Append once to the displayed pin revision; conflicts keep the draft, and undo can restore only that verified prior
- * note.
+ * note. An append whose answer was lost is looked for in the pin before it is called failed, and again when it is
+ * pressed again - also on a page loaded since (keepSentDraft): the same words are not written twice.
  */
 async function appendToPin(id: number, text: string) {
   if (COMPOSE.saving || viewerBlocked()) return;
@@ -82,26 +103,13 @@ async function appendToPin(id: number, text: string) {
   const hints = [...new Set((prior.mentions || []).concat(mentionHints($('#note'))))],
     body: Record<string, unknown> = { note_append: text, base_rev: prior.rev || 0 };
   if (hints.length) body.mentions = hints;
-  try {
-    const { status, data } = await api('POST /api/pins/{id}/edit', {
-      id,
-      body,
-      what: '메모 덧붙이기',
-      where: NOTICE_HOST.COMPOSER,
-      intent: 'append',
-      expect: [409],
-    });
-    if (status === 409) {
-      bannerNote(
-        NOTICE_HOST.COMPOSER,
-        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
-        NOTICE_KIND.WARN,
-        null,
-        { source: 'POST /api/pins/' + id + '/edit append' },
-      );
-      await composerPins().load();
-      return;
-    }
+  const source = 'POST /api/pins/' + id + '/edit append',
+    sentAt = sentKey(),
+    request = JSON.stringify([META?.me?.login, 'append', id, text]),
+    earlier = sentDraft(request);
+  /** The append is in the pin, `revision` of it, written on the note `written`: close what sent it and offer its undo. */
+  const appended = async (written: string, revision: number) => {
+    removeDraft(sentAt);
     const closed = composeOwns(selection, box, visit, fields) || restoredDraftOwns(draft);
     if (composeOwns(selection, box, visit, fields)) {
       setComposeBox(null);
@@ -116,13 +124,52 @@ async function appendToPin(id: number, text: string) {
     const chip = undoNote(
       NOTICE_PLACE.CHIP,
       translateTemplate('#{id} 에 덧붙였습니다', { id }),
-      { label: '되돌리기', wait: true, fn: () => undoAppend(id, priorNote, data.pin.rev) },
+      { label: '되돌리기', wait: true, fn: () => undoAppend(id, written, revision) },
       { pin: id, pending: true, label: translate('덧붙임') },
     );
     await composerPins().load();
     settleChip(chip);
     if (after) focusPlace(selection, id, after); // a focus the closed composer took goes to that pin's mark
+  };
+  try {
+    if (earlier?.note !== undefined && earlier.rev !== undefined && hasAppend(prior, earlier.note, earlier.rev, text)) {
+      sourceOk(source); // the failure said of it is over
+      await appended(earlier.note, earlier.rev + 1);
+      return;
+    }
+    const revision = prior.rev || 0;
+    keepSentDraft(sentAt, { request, note: priorNote, rev: revision });
+    const { status, data } = await api('POST /api/pins/{id}/edit', {
+      id,
+      body,
+      what: '메모 덧붙이기',
+      where: NOTICE_HOST.COMPOSER,
+      intent: 'append',
+      expect: [409],
+    });
+    // A browser sends a request again by itself when a kept connection ends unanswered: the second copy is refused by
+    // the revision the first one made.
+    if (status === 409 && !hasAppend(data.pin, priorNote, revision, text)) {
+      bannerNote(
+        NOTICE_HOST.COMPOSER,
+        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
+        NOTICE_KIND.WARN,
+        null,
+        { source },
+      );
+      await composerPins().load();
+      return;
+    }
+    await appended(priorNote, status === 409 ? revision + 1 : (data.pin.rev ?? revision + 1));
   } catch (error) {
+    if (isApiError(error) && error.status && error.status < 500) return;
+    // No answer is no refusal, nor is an error of a server or of a proxy before it: the list says whether the words are
+    // there.
+    if (!(await composerPins().load())) return;
+    const revision = prior.rev || 0;
+    if (!hasAppend(findAnyPin(id), priorNote, revision, text)) return;
+    sourceOk(source);
+    await appended(priorNote, revision + 1);
   } finally {
     setComposeSaving(false);
     syncComposeSaveButtons();
@@ -254,9 +301,14 @@ async function savePin(verdict?: string) {
   const fields = composeFields(),
     draft = savedDraftSnapshot();
   // The same location in a later selection or the same text sent by another person is a new request.
-  const login = META?.me?.login,
+  const sentAt = sentKey(),
+    login = META?.me?.login,
     request = JSON.stringify([visit, intent, login, fields, body]),
-    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+    asked = JSON.stringify([login, 'pin', body]);
+  // A draft that came back with a page loaded since is the same request when it asks the same: its key is beside it.
+  const earlier = isRestoredDraft() ? sentDraft(asked) : null,
+    restored = earlier?.idem ? { request, idem: earlier.idem, top: earlier.top ?? 0 } : null,
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : restored;
   // Only an unambiguous server deletion at the press can authorize a replacement. A restore advances the revision.
   const droppedAtPress = new Map<number, number>(),
     activeAtPress = previous && DROPPED.length ? composerPins().serverActivePinIds() : null;
@@ -331,7 +383,10 @@ async function savePin(verdict?: string) {
     } finally {
       done();
     }
-    if (kept && finishDraft()) focusClosed();
+    if (kept) {
+      removeDraft(sentAt);
+      if (finishDraft()) focusClosed();
+    }
     return;
   }
   const snapshot = selectionSnapshot();
@@ -341,6 +396,7 @@ async function savePin(verdict?: string) {
     setComposeRetrySave(attempt);
     const idem = composerQueue().keyed() ? attempt?.idem || composerQueue().key() : undefined,
       top = attempt?.top ?? topPinId();
+    if (idem) keepSentDraft(sentAt, { request: asked, idem, top });
     let status = 0,
       data: PinSaved | SaveConflict | null = null;
     const ask = {
@@ -366,6 +422,7 @@ async function savePin(verdict?: string) {
           sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
           if (await composerQueue().save(selection, note, out, hints, { idem, top })) {
             endFailedSaves();
+            removeDraft(sentAt);
             if (finishDraft()) focusClosed();
             return null;
           }
@@ -413,6 +470,7 @@ async function savePin(verdict?: string) {
     data = await write(previous);
     if (!data) return;
     setComposeRetrySave(null);
+    removeDraft(sentAt);
     const id = data.id;
     endFailedSaves(); // this save went through: its earlier failure is over
     const closed = finishDraft(),

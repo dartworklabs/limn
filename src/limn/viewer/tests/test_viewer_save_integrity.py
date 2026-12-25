@@ -34,6 +34,15 @@ class ComposerRetry(BrowserBase):
         (saved,) = ps.APP.snapshot_pins()
         return page, saved.core.id
 
+    def hold_answer(self, held):
+        """A route on which the server handles the write and its answer waits in held."""
+
+        def take(route):
+            self.answer(route.request)
+            held.append(route)
+
+        return take
+
     def drop_elsewhere(self, page, saved):
         """Send a competing delete through the server without updating the composer's visible pin list."""
         page.evaluate("id=>api('POST /api/pins/{id}/drop',{id,body:{}})", saved)
@@ -51,6 +60,35 @@ class ComposerRetry(BrowserBase):
         page.wait_for_function("!COMPOSE.saving")
         self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
         self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+
+    def test_a_save_whose_answer_was_lost_is_not_made_twice_after_a_reload(self):
+        """The server took the pin, the answer was lost and the page was loaded again: the draft that comes back is
+        that same pin, so saving it finds the pin instead of making a second one."""
+        page, saved = self.uncertain_save()
+        page.reload()
+        page.wait_for_function("!!COMPOSE.current&&$('#note').value==='Check wording'")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.evaluate("Object.keys(sessionStorage).filter(k=>k.startsWith('limnDraft'))"), [])
+
+    def test_a_page_reloaded_while_the_save_is_out_does_not_make_the_pin_twice(self):
+        """The page goes before the answer comes, with no failure said: the draft still knows the key it was sent
+        with. Other words are another pin."""
+        for later, pins in (("Check wording", 1), ("Check wording again", 2)):
+            with self.subTest(note=later):
+                page = self.open_note()
+                have = len(ps.APP.snapshot_pins())
+                held = []
+                page.route("**/api/pin", self.hold_answer(held), times=1)
+                page.click("#btn-save")
+                until(page, lambda held=held: held)
+                page.reload()
+                page.wait_for_function("!!COMPOSE.current&&$('#note').value==='Check wording'")
+                page.fill("#note", later)
+                page.click("#btn-save")
+                page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
+                self.assertEqual(len(ps.APP.snapshot_pins()) - have, pins)
 
     def test_unverified_replay_keeps_the_draft_until_a_retry_confirms_the_live_pin(self):
         """A replay identifies the pin but cannot show whether it is still live when the Trash read fails."""
@@ -690,6 +728,74 @@ class SaveIntegrity(BrowserBase):
         page.locator('[data-act="notice-act"]').filter(has_text="되돌리기").click()
         settle(page)
         self.assertEqual(self.stored_note(), remote_note)
+
+    def lose_append(self, page, times=1):
+        """The next append reaches the server and its answer never comes back."""
+
+        def lose(route):
+            self.answer(route.request)
+            route.abort()
+
+        page.route("**/api/pins/%d/edit" % self.pid, lose, times=times)
+
+    def test_an_append_whose_answer_was_lost_is_found_in_the_pin(self):
+        """The server took the append and the answer was lost: the list read after it has the words, so the composer
+        closes as after an append that was answered, and its undo takes them back."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        before = self.stored_note()
+        self.open_composer(page)
+        page.locator("#note").fill("Append once")
+        self.lose_append(page)
+        page.locator('[data-act="overlap-append"]').click()
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(self.stored_note().count("Append once"), 1)
+        self.assertTrue(page.locator("#composer").evaluate("node=>node.hidden"))
+        self.assertEqual(page.evaluate("[...BANNERS.values()].filter(Boolean).length"), 0)
+        page.locator('[data-act="notice-act"]').filter(has_text="되돌리기").click()
+        settle(page)
+        self.assertEqual(self.stored_note(), before)
+
+    def test_an_append_pressed_again_after_a_lost_answer_is_not_written_twice(self):
+        """The list could not be read either, so the failure is said and the words stay; pressed again - on the same
+        page or after a reload - the pin already has them."""
+        for reload in (False, True):
+            with self.subTest(reload=reload):
+                page = self.open(1)
+                page.evaluate("clearInterval(LIGHT_TIMER)")
+                words = "Append once, reload %s" % reload
+                self.open_composer(page)
+                page.locator("#note").fill(words)
+                self.lose_append(page)
+                page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+                page.locator('[data-act="overlap-append"]').click()
+                page.wait_for_function("!COMPOSE.saving")
+                self.assertEqual(page.locator("#note").input_value(), words)
+                if reload:
+                    page.reload()
+                    page.wait_for_function("!!COMPOSE.current&&!!$('#note').value")
+                page.evaluate("async id=>{await loadPins(); await appendToPin(id,$('#note').value.trim());}", self.pid)
+                self.assertEqual(self.stored_note().count(words), 1)
+                self.assertTrue(page.locator("#composer").evaluate("node=>node.hidden"))
+
+    def test_an_append_the_browser_sent_twice_is_not_blamed_on_another_writer(self):
+        """A browser sends a request again by itself when a kept connection ends with no answer: the second copy is
+        refused by the first one's revision, and the pin it carries has the words."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.open_composer(page)
+        page.locator("#note").fill("Append once")
+
+        def twice(route):
+            self.answer(route.request)
+            route.fallback()
+
+        page.route("**/api/pins/%d/edit" % self.pid, twice, times=1)
+        page.locator('[data-act="overlap-append"]').click()
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(self.stored_note().count("Append once"), 1)
+        self.assertTrue(page.locator("#composer").evaluate("node=>node.hidden"))
+        self.assertEqual(page.evaluate("[...BANNERS.values()].filter(Boolean).length"), 0)
 
     def test_append_keeps_note_typed_while_the_submission_is_pending(self):
         """A successful append retains later composer text without appending it implicitly."""

@@ -1,6 +1,6 @@
 import { OFFUI, offUiDraw, offUiReveal, toggleQueueSection, type OffUiUndo } from './view.ts';
 import { DEFAULT_DOC, DOC, LAYOUT } from '../app/state.ts';
-import { translate } from '../platform/i18n.ts';
+import { translate, translateTemplate } from '../platform/i18n.ts';
 import { NOTICE_HOLD_MAX, NOTICE_MS, announce, lineNote } from '../platform/notices.ts';
 import { switchDoc } from '../documents/flow-switch.ts';
 import { setSide } from '../layout/flow.ts';
@@ -76,7 +76,13 @@ async function offUiRedo(rec: QueuedPin, button: HTMLElement) {
     return;
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
-    if (!docInfo(docName)) return;
+    if (!docInfo(docName)) {
+      lineNote(translateTemplate('{doc} (설정에 없는 문서)', { doc: docName }), NOTICE_KIND.WARN, null, {
+        life: NOTICE_LIFE.CLICK,
+        literal: true,
+      });
+      return;
+    }
     await switchDoc(docName, {
       retry: () => {
         const still = offUiRec(rec.id); // it may have been sent since

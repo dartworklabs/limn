@@ -1610,6 +1610,24 @@ class OutlineFilter(OutlineBase):
         self.assertEqual(page.evaluate(KEYS_STATE)["focus"], "outline-search")
         self.assertEqual(page.evaluate("OUTLINE_PINNED.index"), 1)
 
+    def test_a_second_choice_outlives_the_first_ones_glide(self):
+        """An entry of page 2 is chosen, and at once one of page 1, which is still being read. The first glide carries the
+        pages onto page 2 before the second brings them back: the second choice stays the one marked, all the way and at
+        rest. Left by hand after that, page 1 lets go of it."""
+        page = self.figures()
+        on_the_way = page.evaluate(
+            """() => {pickOutline(2); pickOutline(1);
+              document.querySelector('#left').scrollTop = document.querySelector('#p2').offsetTop + 40;
+              updateSectionStrip();
+              return {moving: jumpOnItsWay(), page: readingSpot().page, pinned: OUTLINE_PINNED && OUTLINE_PINNED.index};}"""
+        )
+        self.assertEqual(on_the_way, {"moving": True, "page": 2, "pinned": 1})
+        page.evaluate("pickOutline(1)")  # the test's own scroll ended the glide, as a hand on the pages does
+        page.wait_for_function("!jumpOnItsWay() && readingSpot().page === 1")
+        self.assertEqual(page.evaluate("OUTLINE_PINNED && OUTLINE_PINNED.index"), 1)
+        page.evaluate("document.querySelector('#left').scrollTop = document.querySelector('#p2').offsetTop + 40")
+        page.wait_for_function("OUTLINE_PINNED === null && OUTLINE_ACTIVE_PAGE === 2", timeout=6000)
+
     def test_enter_in_an_empty_filter_chooses_nothing_and_the_arrow_still_goes_to_the_list(self):
         """With nothing typed (or only spaces) the filter lists every entry and Enter in the field does nothing - it used to go
         to the first of them; ↓ still moves the focus to the first entry without choosing it. Typing then Enter chooses."""

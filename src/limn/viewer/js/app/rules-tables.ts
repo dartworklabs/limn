@@ -33,7 +33,15 @@ const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a p
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
 // how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst', HWP: 'hwp', WORD: 'word' });
+const VIA = Object.freeze({
+  SYNCTEX: 'synctex',
+  TEXT: 'text',
+  MAP: 'map',
+  TYPST: 'typst',
+  HWP: 'hwp',
+  WORD: 'word',
+  BIB: 'bib',
+});
 // a document's `kind` in /api/docs and /api/meta (limn.runtime.documents.DocKind)
 const DOC_KIND = Object.freeze({
   TEX: 'tex',

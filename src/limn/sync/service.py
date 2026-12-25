@@ -28,7 +28,9 @@ class SyncContext:
     goes back; with refresh_budget it bounds a close's refresh. build_timeout (--build-timeout, seconds) is added to
     that bound for a document with a build command. git runs the pulls, git_until the watch's long fetch. command_due
     says whether a figure document's build command is due (the builds' command_due: its last run was for another commit
-    than the one checked out); by default none is."""
+    than the one checked out); by default none is. worth_building says whether a document built from source is worth a
+    build nobody asked for (the builds' worth_building: not while the input is the one that just failed); by default
+    every one is."""
 
     manuscript: Path
     enabled: bool
@@ -46,6 +48,7 @@ class SyncContext:
     ticks: run.Clock = time.monotonic
     build_timeout: float = 0.0
     command_due: Callable[[Doc], bool] = lambda doc: False
+    worth_building: Callable[[Doc], bool] = lambda doc: True
 
 
 @dataclass
@@ -100,6 +103,7 @@ class SyncService:
             c.built_head,
             ticks=c.ticks,
             command_due=c.command_due,
+            worth_building=c.worth_building,
             last_failed=c.last_failed,
         )
 
@@ -132,6 +136,7 @@ class SyncService:
                 c.stamp,
                 c.built_head,
                 command_due=c.command_due,
+                worth_building=c.worth_building,
                 last_failed=c.last_failed,
                 deadline=deadline,
                 ticks=c.ticks,
