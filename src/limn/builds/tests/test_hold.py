@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_hold.py
 """
 
 import json
+import shutil
 import subprocess
 import threading
 from datetime import datetime, timedelta
@@ -15,7 +16,9 @@ from unittest import mock
 
 from limn.builds import artifacts as build, engine as build_engine, holds
 from limn.builds.artifacts import BuildOk
-from limn.platform import files
+from limn.pins.location import source as pick_source
+from limn.platform import files, synctex_pieces
+from limn.platform.tool_route import run_text_tool
 
 from helpers import blank_png, needs_tex, pick, ps
 from helpers_access import CAROL, TS_HOST, AccessBase
@@ -577,3 +580,54 @@ class HeldPick(AccessBase):
         self.assertIn("quote", after)
         self.assertEqual(after.get("lo"), before.get("lo"))
         self.assertEqual(after.get("hi"), before.get("hi"))
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_long_builds_pieces_are_published_and_kept_with_its_pages(self):
+        """A build of ten pages is published with the pieces of its SyncTeX file, and a pick on its ninth page is
+        answered from one. Held and slimmed it keeps them and answers the same, from the whole file too once they are
+        gone; let go, it takes them along. A build whose pieces cannot be written is published without them."""
+        D = ps.APP.docs[0]
+        body = "\n\\newpage\n".join("Words of page %d in the manuscript.\n" % n for n in range(1, 11))
+        D.main.write_text("\\documentclass{article}\n\\begin{document}\n%s\\end{document}\n" % body, encoding="utf-8")
+        asked = []
+
+        def run(command, timeout):
+            """Note the path SyncTeX is asked with, and run it."""
+            if command[0] == "synctex":
+                asked.append(command[-1])
+            return run_text_tool(command, timeout)
+
+        def ninth(name):
+            """The lines of a pick on the words of page 9 of the build `name`, and what SyncTeX was asked with for it."""
+            asked.clear()
+            answer = pick({"page": 9, "x0": 130, "y0": 110, "x1": 340, "y1": 145, "pdf_build": name})
+            return (answer.get("lo"), answer.get("hi")), {"synctex-pages/" in path for path in asked}
+
+        with (
+            mock.patch.object(synctex_pieces, "_long_enough", return_value=True),
+            mock.patch.object(synctex_pieces, "PIECE_PAGES", 4),
+            mock.patch.object(synctex_pieces, "PIECE_SHARED", 1),
+            mock.patch.object(pick_source, "run_text_tool", run),
+        ):
+            self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
+            b1 = build.cur_pages(D).name
+            pieces = D.dir / b1 / "synctex-pages"
+            kept = {"1-4.synctex.gz", "4-7.synctex.gz", "7-10.synctex.gz", "index"}
+            self.assertEqual({path.name for path in pieces.iterdir()}, kept)
+            line = 3 + 3 * 8
+            self.assertEqual(ninth(b1), ((line, line), {True}))
+            code, d = self.call("POST", "/api/hold", {"build": b1})
+            self.assertEqual(code, 200, d)
+            with mock.patch.object(synctex_pieces.GzipFile, "writelines", side_effect=OSError("disk full")):
+                for _ in range(2):
+                    self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
+            self.assertFalse((build.cur_pages(D) / "synctex-pages").exists())
+            self.assertEqual(ninth(build.cur_pages(D).name), ((line, line), {False}))
+            self.assertTrue(build.is_slimmed(D.dir / b1))
+            self.assertEqual({path.name for path in pieces.iterdir()}, kept)
+            self.assertEqual(ninth(b1), ((line, line), {True}))
+            shutil.rmtree(pieces)
+            self.assertEqual(ninth(b1), ((line, line), {False}))
+            self.assertEqual(self.call("POST", "/api/hold", {"build": b1, "days": 0})[0], 200)
+            self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
+            self.assertFalse((D.dir / b1).exists())
