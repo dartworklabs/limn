@@ -1238,6 +1238,9 @@ class ReviewRegressions(ViewerBase):
 DRAFT_KEYS = "Object.keys(sessionStorage).filter(k=>k.startsWith('limnDraft:'))"
 # The debounced draft save has run and stored a draft whose note is the argument (no save left pending).
 DRAFT_SAVED = "n=>DRAFT.timer===0&&%s.some(k=>JSON.parse(sessionStorage.getItem(k)).note===n)" % DRAFT_KEYS
+# The history entry of a sheet that a reload closed is gone. The viewer takes it with history.back(), which the browser
+# ends later: a press of back that comes first is the same step, and the viewer would take it for its own.
+LEFT_ENTRY_GONE = "!BACK_SKIP&&!(history.state&&history.state.limnLayer)"
 
 
 class DraftPersistence(ViewerBase):
@@ -1328,6 +1331,7 @@ class DraftPersistence(ViewerBase):
         page.route("**/api/meta*", lambda route: route.fulfill(status=500, json={"error": "no answer"}))
         page.reload()
         page.wait_for_function("LINE.length>0")
+        page.wait_for_function(LEFT_ENTRY_GONE)
         settle(page)
         self.assertFalse(page.evaluate("SIDE_OPEN"))
         page.go_back()
@@ -1344,6 +1348,7 @@ class DraftPersistence(ViewerBase):
         page.route("**/api/meta*", lambda route: route.fulfill(status=502, body="away"))
         page.reload()
         page.wait_for_function("LINE.length>0")
+        page.wait_for_function(LEFT_ENTRY_GONE)
         settle(page)
         page.unroute("**/api/meta*")
         page.evaluate("()=>{window.dispatchEvent(new Event('online'));}")  # asked again at once
@@ -1371,7 +1376,7 @@ class DraftPersistence(ViewerBase):
         away = re.compile(r"/api/(meta|docs)")
         page.route(away, lambda route: route.fulfill(status=502, body="away"))
         page.reload()
-        page.wait_for_function("LINE.length>0&&!(history.state&&history.state.limnLayer)")
+        page.wait_for_function("LINE.length>0&&" + LEFT_ENTRY_GONE)
         self.assertEqual(page.evaluate("location.hash"), "#doc=fig")
         page.unroute(away)
         page.evaluate("()=>{window.dispatchEvent(new Event('online'));}")  # asked again at once
