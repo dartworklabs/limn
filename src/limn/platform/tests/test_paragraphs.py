@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import re
 import struct
 import time
 import tracemalloc
@@ -18,7 +19,7 @@ from limn.platform.docx_colours import NO_PARAGRAPH, colour_of, number_of
 from limn.platform.docx_marking import marked_copy, shown_copy
 from limn.platform.docx_text import read_parts
 from limn.platform.hwp_text import record_text
-from limn.platform.paragraph_parts import Box, Cell, Inside, Note, Place, Unreadable
+from limn.platform.paragraph_parts import Box, Caption, Cell, Inside, Note, Place, Unreadable
 from limn.platform.paragraphs import paragraph_lines, read_paragraphs
 from limn.platform.xml_paragraphs import Written
 
@@ -88,6 +89,35 @@ def test_a_place_says_where_a_paragraph_stands(name: str) -> None:
     assert found["안쪽"] == Place(0, 2, (Inside(0, Cell(1, 0), 0), Inside(0, Cell(0, 0), 0)))
     assert found["각주 글"] == Place(0, 3, (Inside(0, Note(), 0),))
     assert found["상자 둘"] == Place(0, 4, (Inside(0, Box(0), 1),))
+
+
+@pytest.mark.parametrize("name", ["a.hwp", "a.hwpx"])
+def test_an_endnote_is_told_from_a_footnote(name: str) -> None:
+    """A program prints the two in different places and counts them apart."""
+    body = [Para(("글",), (Footnote(["아래"]), Footnote(["끝"], at_end=True)))]
+    raw = hwp(body) if name == "a.hwp" else hwpx(body)
+    assert [p.place.inside for p in read_paragraphs(name, raw)[1:]] == [
+        (Inside(0, Note(), 0),),
+        (Inside(1, Note(at_end=True), 0),),
+    ]
+
+
+def test_the_text_of_a_drawing_is_not_in_the_caption_before_it() -> None:
+    """HWP writes the caption first, and its number is a control of its own; what follows belongs to the drawing."""
+    listing, text = struct.pack("<II", 1, 0), "가\r".encode("utf-16-le")
+    body = [(66, 0, b"\0" * 24), (71, 1, b" osg")]
+    body += [(72, 2, listing), (66, 2, b"\0" * 24), (67, 3, text), (71, 3, b"onta")]
+    body += [(76, 2, b"\0" * 8), (72, 3, listing), (66, 3, b"\0" * 24), (67, 4, text)]
+    raw = ole(
+        {
+            "FileHeader": (b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000300, 0)).ljust(256, b"\0"),
+            "BodyText/Section0": b"".join(record(tag, level, data) for tag, level, data in body),
+        }
+    )
+    assert [p.place.inside for p in read_paragraphs("a.hwp", raw)[1:]] == [
+        (Inside(0, Caption(), 0),),
+        (Inside(0, Box(0), 0),),
+    ]
 
 
 @pytest.mark.parametrize("write_sections", [hwp, hwpx])
@@ -376,19 +406,89 @@ class TestMarkedCopy:
         assert "</w:ins" not in main and "moveTo" not in main
         assert main.count('w:val="%06X"' % colour_of(1)) == 3
 
-    def test_links_print_as_ordinary_text(self) -> None:
-        """LibreOffice prints a link in the colour of its style when text in that style follows. The words stay."""
+    def test_what_a_tracked_change_did_to_a_look_stays_without_the_colour_of_its_author(self) -> None:
+        """LibreOffice prints an insertion underlined and changed text bold, an insertion in a changed paragraph only
+        underlined, and all of it in the author's colour. Bold letters are wider, so they stay bold for the lines to
+        end where people see them end; the record of the change, which brings the colour, goes."""
         start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
-        body = "<w:p><w:hyperlink w:anchor='a' w:tooltip='a > b'><w:r><w:t>가</w:t></w:r></w:hyperlink >"
-        body += '<w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com" </w:instrText></w:r>'
-        body += '<w:fldSimple w:dirty="1" w:instr=" hyperlink \\l a "><w:r><w:t>나</w:t></w:r></w:fldSimple>'
-        body += '<w:fldSimple w:instr=" PAGEREF HYPERLINK "><w:r><w:t>HYPERLINK</w:t></w:r></w:fldSimple></w:p>'
+        run, was = (
+            "<w:r>%s<w:t>가</w:t></w:r>",
+            '<w:rPrChange w:id="1"><w:rPr><w:color w:val="00FF00"/></w:rPr></w:rPrChange>',
+        )
+        looks = ["<w:rPr>%s</w:rPr>" % was, '<w:rPr><w:color w:val="FF0000"/><w:b w:val="0"/>%s</w:rPr>' % was]
+        inserted = '<w:ins w:id="2">%s</w:ins>' % (run % looks[0])
+        former = '<w:pPr><w:jc w:val="end"/><w:pPrChange w:id="3"><w:pPr><w:ind/></w:pPr></w:pPrChange></w:pPr>'
+        body = "<w:p>%s</w:p>" % "".join((run % looks[0], run % looks[1], inserted, run % ""))
+        body += "<w:p>%s</w:p>" % "".join((former, run % "", run % "<w:rPr/>", inserted))
         copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
-        assert paragraph_lines("a.docx", copy) == ["가나HYPERLINK"]
+        assert paragraph_lines("a.docx", copy) == ["가가가가", "가가가"]
         with zipfile.ZipFile(io.BytesIO(copy)) as archive:
             main = archive.read("word/document.xml").decode()
-        assert "w:hyperlink" not in main and "tooltip" not in main and ">HYPERLINK<" in main
-        assert '> LIMNPLAIN "https' in main and '" LIMNPLAIN \\l a "' in main and '" PAGEREF HYPERLINK "' in main
+        assert "Change" not in main and "00FF00" not in main and '<w:pPr><w:jc w:val="end"/></w:pPr>' in main
+        one, two = ('<w:color w:val="%06X"/>' % colour_of(number) for number in (1, 2))
+        bold, line = "<w:b/><w:bCs/>", '<w:u w:val="single"/>'
+        assert re.findall("<w:rPr>(.*?)</w:rPr>", main) == [
+            *(one + bold, one + '<w:b w:val="0"/>' + bold, one + line, one),
+            *(two + bold, two + bold, two + line),
+        ]
+
+    def test_links_print_as_ordinary_text(self) -> None:
+        """LibreOffice prints a link in the colour of its style when text in that style follows. The words stay, and
+        nothing of the field that made them a link: its marks would take a line of their own where its text is hidden."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        mark, said = '<w:r><w:fldChar w:fldCharType="%s"/></w:r>', "<w:r><w:instrText>%s</w:instrText></w:r>"
+        text = "<w:r><w:t>%s</w:t></w:r>"
+        page = mark % "begin" + said % " PAGEREF HYPERLINK " + mark % "separate" + text % "7" + mark % "end"
+        link = mark % "begin" + said % " HYPER" + said % 'LINK "https://example.com" ' + mark % "separate"
+        body = "<w:p><w:hyperlink w:anchor='a' w:tooltip='a > b'>%s</w:hyperlink >" % text % "가"
+        body += link + text % "나" + page + mark % "end"
+        body += '<w:fldSimple w:dirty="1" w:instr=" hyperlink \\l a ">%s</w:fldSimple>' % text % "다"
+        body += '<w:fldSimple w:instr=" PAGEREF HYPERLINK ">%s</w:fldSimple></w:p>' % text % "HYPERLINK"
+        copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
+        assert paragraph_lines("a.docx", copy) == ["가나7다HYPERLINK"]
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = re.sub("<w:rPr>.*?</w:rPr>", "", archive.read("word/document.xml").decode())
+        assert "w:hyperlink" not in main and "tooltip" not in main and "example.com" not in main
+        assert main.count(page.removesuffix(mark % "end")) == 1 and main.count("<w:instrText>") == 2
+
+    def test_a_field_in_one_element_is_written_as_runs_in_the_colour_of_its_paragraph(self) -> None:
+        """LibreOffice prints what it works out for one element in black, such as the number of a caption. A box in the
+        field has a paragraph of its own, and one without words gets the marks all the same."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        text = "<w:r><w:t>%s</w:t></w:r>"
+        box = "<w:r><w:pict><w:txbxContent><w:p>%s</w:p></w:txbxContent></w:pict></w:r>"
+        body = '<w:p>%s<w:fldSimple w:instr=" SEQ &quot;a&lt;b&quot; ">%s</w:fldSimple></w:p>' % (
+            text % "표 ",
+            text % "1",
+        )
+        body += '<w:p><w:fldSimple w:instr=" PAGE ">%s</w:fldSimple></w:p>' % (box % '<w:fldSimple w:instr=" DATE "/>')
+        copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
+        assert paragraph_lines("a.docx", copy) == ["표 1", "", ""]
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = archive.read("word/document.xml").decode()
+        assert "fldSimple" not in main and '> SEQ "a&lt;b" <' in main
+        for number, instruction in ((1, "SEQ"), (2, "PAGE"), (3, "DATE")):
+            look = '<w:r><w:rPr><w:color w:val="%06X"/></w:rPr>' % colour_of(number)
+            begin = look + '<w:fldChar w:fldCharType="begin"/></w:r>' + look + "<w:instrText> " + instruction
+            assert begin in main and main.count(look + '<w:fldChar w:fldCharType="end"/>') == 1
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<w:p>{begin}{link}{separate}{run}</w:p>",
+            "<w:p>{link}{run}{end}</w:p>",
+            "<w:p>{begin}{separate}{run}{link}{end}{end}</w:p>",
+        ],
+        ids=["never ended", "never begun", "named late"],
+    )
+    def test_a_field_that_is_not_whole_leaves_its_words(self, body: str) -> None:
+        """A program may write a field in half, or one may end in a part of the file that is not read."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        marks = {kind: '<w:r><w:fldChar w:fldCharType="%s"/></w:r>' % kind for kind in ("begin", "separate", "end")}
+        link = "<w:r><w:instrText>HYPERLINK a</w:instrText></w:r>"
+        body = body.format(run="<w:r><w:t>가</w:t></w:r>", link=link, **marks) + start.decode()
+        raw = replaced(docx("x"), "word/document.xml", start, body.encode())
+        assert paragraph_lines("a.docx", marked_copy(raw)) == ["가", "x"]
 
     def test_the_text_of_a_content_control_prints_as_ordinary_text(self) -> None:
         """Some versions of LibreOffice print a form's controls in black, whatever colour the text has. The words and
@@ -514,6 +614,26 @@ class TestShownCopy:
             assert archive.read("word/footer1.xml").decode() == footer % paragraph
             assert archive.read("word/document.xml").decode() == body.replace("<w:p>", paragraph + "<w:p>", 1)
             assert archive.read("word/footnotes.xml").decode() == notes.replace("<w:p>", paragraph + "<w:p>", 1)
+
+    @pytest.mark.parametrize("what", ["Ins", "Del", "MoveFrom", "MoveTo"])
+    def test_a_tracked_change_of_a_control_goes_with_it(self, what: str) -> None:
+        """LibreOffice takes everything up to the end of the document for changed when the control alone goes."""
+        start = '<w:customXml%sRangeStart w:id="%%d" w:author="A"/>' % what
+        end = '<w:customXml%sRangeEnd w:id="%%d"></w:customXml%sRangeEnd>' % (what, what)
+        run = "<w:r><w:t>가</w:t></w:r>"
+        for control in (PLAIN, BOUND):
+            inside = control.format(end % 1 + run + start % 2)
+            raw = replaced(
+                docx("x"),
+                "word/document.xml",
+                self.START,
+                ("<w:p>%s%s%s</w:p>" % (start % 1, inside, end % 2)).encode(),
+            )
+            for copy in (shown_copy(raw), marked_copy(raw)):
+                with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+                    main = archive.read("word/document.xml").decode()
+                assert "customXml" not in main and "가" in main
+                assert read_paragraphs("a.docx", copy) == read_paragraphs("a.docx", raw)
 
     def test_what_is_no_control_stays_as_it_is(self) -> None:
         """People see a tracked insertion and a link in the colours LibreOffice gives them, and no colour of Limn's."""

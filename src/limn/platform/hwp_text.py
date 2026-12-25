@@ -191,7 +191,7 @@ class _Control:
     def part(self, listing: bytes) -> Part:
         """What the list header `listing` of this control opens."""
         if self.name in (b"fn  ", b"en  "):
-            return Note()
+            return Note(self.name == b"en  ")
         if self.name in (b"head", b"foot"):
             return Margin()
         if self.name in (b"tbl ", b"gso ") and not self.described:
@@ -232,8 +232,10 @@ class _Section:
                 self._controls[level - 1].open(raw[3::-1])
             elif tag == LIST:
                 self._listing(level, raw)
-            elif tag in (SHAPE, TABLE) and (held := self._holder(level)) is not None:
-                held.described = True
+            elif tag in (SHAPE, TABLE):
+                self._leave(max(0, level - 1))  # the caption of the control stands before this and ends here
+                if (held := self._holder(level)) is not None:
+                    held.described = True
         return [Paragraph("".join(text), place) for text, place in zip(self._texts, self._places, strict=True)]
 
     def _holder(self, level: int) -> _Control | None:

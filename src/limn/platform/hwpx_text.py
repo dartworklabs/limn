@@ -120,7 +120,7 @@ class _Section:
         elif parent == "caption":
             row.part = Caption()
         elif parent in ("footNote", "endNote"):
-            row.part = Note()
+            row.part = Note(parent == "endNote")
         elif parent in ("header", "footer"):
             row.part = Margin()
         elif parent == "drawText":

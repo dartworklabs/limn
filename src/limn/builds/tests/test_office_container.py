@@ -465,6 +465,118 @@ def test_text_behind_controls_that_print_the_title_is_found_where_it_is_printed(
     assert all(found["담긴 글 %d" % n] for n in range(4))
 
 
+def word_body(paragraphs):
+    """A .docx whose body is these paragraphs of Word's XML, with one list."""
+    names = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    level = '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%1."/>'
+    level += '<w:pPr><w:ind w:left="2160" w:hanging="360"/></w:pPr></w:lvl>'
+    listed = '<w:abstractNum w:abstractNumId="1">%s</w:abstractNum>' % level
+    listed += '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+    relation = '<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s"'
+    relations = "http://schemas.openxmlformats.org/package/2006/relationships"
+    parts: dict[str, str | bytes] = {
+        "word/document.xml": "<w:document %s><w:body>%s</w:body></w:document>" % (names, "".join(paragraphs)),
+        "word/numbering.xml": "<w:numbering %s>%s</w:numbering>" % (names, listed),
+        "word/_rels/document.xml.rels": '<Relationships xmlns="%s">%s</Relationships>'
+        % (relations, relation % "numbering" + ' Target="numbering.xml"/>'),
+    }
+    return docx("x", extra=parts)
+
+
+def plain_run(text):
+    """A run of Word's XML without a look of its own."""
+    return "<w:r><w:t>%s</w:t></w:r>" % text
+
+
+@needs_docker
+def test_text_whose_look_a_tracked_change_altered_is_found_where_it_is_printed(drawn):
+    """LibreOffice prints it bold in the colour of the author. It has to be bold in the marked copy too: every fourth
+    paragraph here fills its lines to the end, and one that took a line less would move all that follows."""
+    who = 'w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"'
+    run = "<w:r>%s<w:t>%s</w:t></w:r>"
+    was = "<w:rPr><w:rPrChange %s><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr>" % who
+    former = "<w:pPr><w:pPrChange %s><w:pPr><w:ind w:left='90'/></w:pPr></w:pPrChange></w:pPr>" % who
+    ways = [
+        lambda text: "<w:p>%s</w:p>" % run % (was, text),
+        lambda text: "<w:p>%s%s</w:p>" % (former, run % ("", text)),
+        lambda text: "<w:p>%s<w:ins %s>%s</w:ins></w:p>" % (former, who, run % (was, text)),
+        lambda text: "<w:p>%s</w:p>" % run % (was, text + " wide words of a line" * 20),
+    ]
+    ran, out = drawn("word", "a.docx", word_body(ways[n % 4](line) for n, line in enumerate(LINES)))
+    found = mapped(ran, "a.docx")
+    seen = printed(out, LINES)
+    pages = {line: next(on for text, on in found.items() if text.startswith(line)) for line in LINES}
+    assert {line for line in LINES if not seen[line] or not seen[line] <= pages[line]} == set()
+
+
+@needs_docker
+def test_text_behind_a_list_of_links_in_narrow_cells_is_found_where_it_is_printed(drawn):
+    """A list item begins with a link, in a cell with no room behind the number. Under a name LibreOffice does not know,
+    the field took a line for its number and one for its text, and all that follows lay lower than on the page."""
+    mark = '<w:r><w:fldChar w:fldCharType="%s"/></w:r>'
+    link = mark % "begin" + '<w:r><w:instrText>HYPERLINK "https://example.com"</w:instrText></w:r>'
+    link += mark % "separate" + "<w:r><w:t>table of </w:t></w:r>" + mark % "end"
+    numbered = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+    cell = '<w:tc><w:tcPr><w:tcW w:w="%d" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
+    rows = ["<w:tr>%s%s</w:tr>" % (cell % (1500, numbered + link), cell % (6000, plain_run(n))) for n in LINES]
+    grid = '<w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="6000"/></w:tblGrid>'
+    ran, out = drawn("word", "a.docx", word_body(["<w:tbl>%s%s</w:tbl><w:p/>" % (grid, "".join(rows))]))
+    found = mapped(ran, "a.docx")
+    assert {line: found[line] for line in LINES} == printed(out, LINES)
+
+
+@needs_docker
+def test_text_behind_a_control_that_was_deleted_is_found_where_it_is_printed(drawn):
+    """Word says so of the control and prints the text as it is. LibreOffice printed all that follows as deleted, in the
+    colour of the author."""
+    ranges = '<w:customXmlDelRange%s w:id="%d" w:author="A" w:date="2026-01-01T00:00:00Z"/>'
+    control = "%s<w:sdt><w:sdtContent>%s%s%s</w:sdtContent></w:sdt>%s" % (
+        ranges % ("Start", 1),
+        ranges % ("End", 1),
+        plain_run("word "),
+        ranges % ("Start", 2),
+        ranges % ("End", 2),
+    )
+    ran, out = drawn("word", "a.docx", word_body("<w:p>%s%s</w:p>" % (control, plain_run(line)) for line in LINES))
+    found = mapped(ran, "a.docx")
+    assert {line: found["word " + line] for line in LINES} == printed(out, LINES)
+
+
+@needs_docker
+@pytest.mark.parametrize("way", ["btLr", "tbRl"])
+def test_text_that_is_turned_in_a_cell_is_found_where_it_is_printed(drawn, way):
+    """pdftohtml gives turned text no width, so the lines of a turned cell had no place. The marks stand beside each
+    other in reading order, one for each line, and none reaches into the cell beside it."""
+    turn = '<w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:textDirection w:val="%s"/></w:tcPr>' % way
+    names = ["Outer face", "Inner face", "Heat flow of the whole wall and of all its layers"]
+    cells = "<w:tc>%s%s</w:tc>" % (turn, "".join("<w:p>%s</w:p>" % plain_run(name) for name in names))
+    cells += '<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>' % plain_run("beside")
+    row = '<w:tr><w:trPr><w:trHeight w:val="2400" w:hRule="exact"/></w:trPr>%s</w:tr>' % cells
+    grid = '<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>'
+    ran, _ = drawn("word", "a.docx", word_body(["<w:tbl>%s%s</w:tbl><w:p/>" % (grid, row)]))
+    assert isinstance(ran.made, Produced), ran.log
+    _, marks = typst_parse.parse(typst_parse.decode(ran.made.lines.encode()))
+    rects = {n: [mark.rect for mark in marks if mark.line == n] for n in (1, 2, 3, 4)}
+    assert len(rects[1]) == len(rects[2]) == len(rects[4]) == 1 <= len(rects[3])
+    lines = rects[1] + rects[2] + rects[3]
+    lefts = [x for x, _, _, _ in lines]
+    assert lefts == sorted(lefts, reverse=way == "tbRl")
+    assert all(tall > wide for _, _, wide, tall in rects[1] + rects[2])
+    assert max(x + wide for x, _, wide, _ in lines) < rects[4][0][0]
+
+
+@needs_docker
+def test_a_field_written_as_one_element_is_found_where_it_is_printed(drawn):
+    """LibreOffice works the number of a caption out and prints it in the colour of the field, not of the words Word
+    left in it."""
+    field = '<w:p><w:fldSimple w:instr=" SEQ Table \\* ARABIC ">%s</w:fldSimple></w:p>'
+    numbers = [str(n) for n in range(1, 81)]
+    ran, _ = drawn("word", "a.docx", word_body(field % plain_run(n) for n in numbers))
+    found = mapped(ran, "a.docx")
+    assert [number for number, pages in found.items() if len(pages) != 1] == []
+    assert set().union(*found.values()) == set(range(1, ran.made.pages + 1))
+
+
 @needs_docker
 def test_a_link_beside_text_in_its_style_is_printed_in_the_colour_of_its_paragraph(docker_reached, tmp_path):
     """Word leaves the full stop behind a link in the link's style. Every way to write a link is found all the same."""
