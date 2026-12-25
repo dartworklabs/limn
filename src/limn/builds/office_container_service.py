@@ -17,6 +17,7 @@ from typing import Literal, TypeAlias
 
 from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
 from limn.builds.tex_container_service import (
+    ACCESS_PAGE,
     IMAGE_DIR as TEX_IMAGE_DIR,
     POPPLER,
     RUNNER,
@@ -25,9 +26,13 @@ from limn.builds.tex_container_service import (
     ImageHere,
     Mount,
     TexContainers,
+    access_advice,
     command_folder,
     container_name,
+    docker_refuses,
+    find_docker,
     folder_mounts,
+    image_here,
     image_name as tex_image_name,
     time_zone,
     write_command,
@@ -51,27 +56,18 @@ def image_name() -> str:
 
 def docker_here() -> Docker | None:
     """The docker command when its daemon answers, else None."""
-    found = shutil.which("docker")
-    docker = Docker(os.path.abspath(found)) if found else None
-    if docker is None or docker.ask("version", "--format", "{{.Server.Version}}") is None:
-        return None
-    return docker
+    docker = find_docker()
+    return docker if docker is not None and docker.answers() else None
 
 
 def container_office() -> ImageHere:
-    """Look for the image without starting or making anything. It may take ASK_S twice."""
-    docker = docker_here()
-    if docker is None:
-        return ImageHere(answers=False, image_present=False)
-    return ImageHere(answers=True, image_present=docker.image_id(image_name()) is not None)
+    """Whether the tools for HWP and Word documents could run in a container of the image."""
+    return image_here(lambda _: image_name())
 
 
 def container_poppler() -> ImageHere:
-    """Look for an image of Limn's that has Poppler without making one, as container_tex does."""
-    docker = docker_here()
-    if docker is None:
-        return ImageHere(answers=False, image_present=False)
-    return ImageHere(answers=True, image_present=docker.image_id(_poppler_image(docker)) is not None)
+    """Whether Poppler could run in a container of one of Limn's images."""
+    return image_here(_poppler_image)
 
 
 def _poppler_image(docker: Docker) -> str:
@@ -180,6 +176,11 @@ def _tools(found: bool) -> OfficeTools:
             return NoOfficeTools(
                 "문서를 그리는 도구를 아직 준비하지 않았습니다. 터미널에서 `%s`을 한 번 실행하세요." % SETUP
             )
+        case NeedDocker() if docker_refuses():
+            return NoOfficeTools(
+                "문서를 그리는 도구를 Docker에서 돌려야 하는데, 이 계정에 Docker를 쓸 권한이 없습니다. "
+                "권한을 준 뒤(%s) 다시 로그인하고 터미널에서 `%s`을 실행하세요." % (ACCESS_PAGE, SETUP)
+            )
         case NeedDocker():
             return NoOfficeTools(
                 "문서를 그리는 도구가 없습니다. Docker를 설치하고 켠 뒤 터미널에서 `%s`을 실행하세요." % SETUP
@@ -219,6 +220,8 @@ def make_office_image(docker: Docker) -> str | None:
 def set_up_office() -> str | None:
     """Make the image now, for `limn para setup`: None, or why there is none, for a person."""
     docker = docker_here()
+    if docker is None and docker_refuses():
+        return access_advice("try again")
     if docker is None:
         return "Docker does not answer: install it or start it, then try again"
     print("making the image %s (takes minutes the first time)" % image_name(), flush=True)
@@ -244,7 +247,10 @@ def start_office(served: Iterable[DocKind], state: Path) -> TexContainers | None
         return None
     docker = docker_here()
     if docker is None:
-        if office:
+        if docker_refuses():
+            then = "run `%s`" % SETUP if office else "start Limn again"
+            print("warning     the tools for this document are not here. %s" % access_advice(then))
+        elif office:
             print("warning     HWP and Word documents need Docker: start it, then run `%s`" % SETUP)
         else:
             print(

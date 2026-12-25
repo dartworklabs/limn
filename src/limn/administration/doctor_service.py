@@ -39,6 +39,7 @@ from limn.administration.doctor_values import (
     CommandLine,
     ContainerToMake,
     DockerImage,
+    DockerRefuses,
     DocKey,
     FigureMap,
     Hangul,
@@ -112,6 +113,7 @@ class NoDocker:
 
     answers: bool = False
     image_present: bool = False
+    refuses: bool = False
 
 
 def said(*command: str) -> str | None:
@@ -158,7 +160,7 @@ def tools_here(document: Candidate, installed: frozenset[Tool], ask: AskDocker) 
         case ToolsMissing(missing), (Typst() | ViewOnlyPdf() | FigureMap()) if set(missing) & set(POPPLER):
             return tools_for(kind, installed, ask.poppler())
         case (
-            (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing()),
+            (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing() | DockerRefuses()),
             (Latex() | Typst() | Hangul() | Word() | ViewOnlyPdf() | FigureMap() | BrowserText()),
         ):
             return without

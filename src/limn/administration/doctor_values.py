@@ -307,6 +307,11 @@ class DockerImage(Protocol):
         """The image is on this machine already."""
         ...
 
+    @property
+    def refuses(self) -> bool:
+        """Docker does not reply, because it turns this account away."""
+        ...
+
 
 @dataclass(frozen=True)
 class ToolsReady:
@@ -332,7 +337,14 @@ class ToolsMissing:
     missing: tuple[Tool, ...]
 
 
-Tools: TypeAlias = ToolsReady | ToolsInContainer | ContainerToMake | ToolsMissing
+@dataclass(frozen=True)
+class DockerRefuses:
+    """These are not installed. Docker could stand in for them, but it turns this account away."""
+
+    missing: tuple[Tool, ...]
+
+
+Tools: TypeAlias = ToolsReady | ToolsInContainer | ContainerToMake | ToolsMissing | DockerRefuses
 
 
 # ── where the document is open already ──
@@ -497,4 +509,11 @@ class OpenIt:
     place: Openable
 
 
-NextStep: TypeAlias = AlreadyOpen | TurnOn | OpenElsewhere | RepairClaims | MoveFirst | InstallFirst | OpenIt
+@dataclass(frozen=True)
+class AskForDocker:
+    """Give this account access to the Docker that runs here, then ask again."""
+
+
+NextStep: TypeAlias = (
+    AlreadyOpen | TurnOn | OpenElsewhere | RepairClaims | MoveFirst | InstallFirst | AskForDocker | OpenIt
+)

@@ -28,6 +28,7 @@ from limn.administration.doctor_state_service import (
 from limn.administration.doctor_values import (
     AccessUnusable,
     AlreadyOpen,
+    AskForDocker,
     BehindProxy,
     BrowserText,
     Candidate,
@@ -38,6 +39,7 @@ from limn.administration.doctor_values import (
     ClaimsUnreadable,
     CommandLine,
     ContainerToMake,
+    DockerRefuses,
     FigureMap,
     Found,
     Hangul,
@@ -200,6 +202,8 @@ def tools_lines(tools: Tools, kind: Kind) -> list[str]:
             return list(container_lines(kind))
         case ToolsMissing(missing):
             return ["missing: %s" % ", ".join(missing)]
+        case DockerRefuses(missing):
+            return ["missing: %s" % ", ".join(missing), "Docker runs here, but this account may not use it."]
 
 
 def reach_line(reach: Reach) -> str:
@@ -463,7 +467,7 @@ def open_lines(line: CommandLine, tools: Tools, reach: Publishing, kind: Kind) -
     match reach, tools:
         case CanPublish(), ContainerToMake():
             lines += image_lines(kind)
-        case _, (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing()):
+        case _, (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing() | DockerRefuses()):
             pass
     return [*lines, *elsewhere_lines(line, reach, is_built(kind))]
 
@@ -565,6 +569,12 @@ def next_lines(
             return 1, move_lines(where)
         case InstallFirst(missing):
             return 1, install_lines(missing, document.kind)
+        case AskForDocker():
+            return 1, [
+                "Let this account use Docker, and Limn runs the tools in a container. An administrator does it:",
+                "  https://docs.docker.com/engine/install/linux-postinstall/",
+                "Then sign out and in, and run this command again.",
+            ]
         case OpenIt(where):
             return 0, open_lines(command_line(document, where, in_use), tools, reach, document.kind)
 

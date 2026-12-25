@@ -21,7 +21,7 @@ import shlex
 import shutil
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +45,8 @@ RUNNER = "/limn/run.pl"  # tex_image/run.pl inside the containers
 SERVER = "/limn/serve.pl"  # tex_image/serve.pl inside the `read` container
 POPPLER = ("pdfinfo", "pdftoppm", "pdftotext")
 ASK_S = 15.0  # seconds a question to the Docker daemon may take
+# Docker's own page on letting an account use it, which says what that account may then do.
+ACCESS_PAGE = "https://docs.docker.com/engine/install/linux-postinstall/"
 START_S = 60.0  # seconds a container may take to run its first command
 STOP_S = 5.0  # seconds a container gets to end by itself once its pipe closed
 
@@ -93,8 +95,13 @@ class Docker:
 
     def ask(self, *args: str) -> str | None:
         """What `docker <args>` prints, stripped, or None when it fails or takes longer than ASK_S."""
+        done = self._run(*args)
+        return done.stdout.strip() if done is not None and done.returncode == 0 else None
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[str] | None:
+        """`docker <args>` with its outputs as text, or None when it cannot run or takes longer than ASK_S."""
         try:
-            done = subprocess.run(
+            return subprocess.run(
                 [self.path, *args],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -105,11 +112,15 @@ class Docker:
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
-        return done.stdout.strip() if done.returncode == 0 else None
 
     def answers(self) -> bool:
         """Whether a daemon replies."""
         return self.ask("version", "--format", "{{.Server.Version}}") is not None
+
+    def refuses(self) -> bool:
+        """Whether a daemon that does not reply runs and turns this account away. Starting Docker would not help then."""
+        done = self._run("version", "--format", "{{.Server.Version}}")
+        return done is not None and done.returncode != 0 and "permission denied" in done.stderr.lower()
 
     def image_id(self, image: str) -> str | None:
         """The id of an image on this machine, or None when it is not here."""
@@ -270,19 +281,47 @@ def start_containers(docker: Docker, image: str, image_id: str, state: Path, bui
 
 @dataclass(frozen=True)
 class ImageHere:
-    """What Docker offers on this machine: whether it answers, and whether the image asked about is made."""
+    """What Docker offers on this machine: whether it answers, whether the image asked about is made, and whether Docker
+    runs but turns this account away."""
 
     answers: bool
     image_present: bool
+    refuses: bool = False
+
+
+def find_docker() -> Docker | None:
+    """The docker command on PATH, whether or not a daemon answers it."""
+    found = shutil.which("docker")
+    return Docker(os.path.abspath(found)) if found else None
+
+
+def docker_refuses() -> bool:
+    """Whether Docker runs here and turns this account away (Docker.refuses). For a message about a Docker that did not
+    answer: it asks once more."""
+    docker = find_docker()
+    return docker is not None and docker.refuses()
+
+
+def access_advice(then: str) -> str:
+    """What a person whose account Docker turns away does, and `then` what comes after it."""
+    return "Docker runs, but this account may not use it: give it access (%s), sign out and in, then %s" % (
+        ACCESS_PAGE,
+        then,
+    )
+
+
+def image_here(image_of: Callable[[Docker], str]) -> ImageHere:
+    """Look for the image that image_of names, asked only of a Docker that answers, without starting or making anything.
+    Each question may take ASK_S."""
+    docker = find_docker()
+    if docker is None or not docker.answers():
+        return ImageHere(answers=False, image_present=False, refuses=docker is not None and docker.refuses())
+    return ImageHere(answers=True, image_present=docker.image_id(image_of(docker)) is not None)
 
 
 def container_tex() -> ImageHere:
-    """Look for Limn's own TeX image without starting or making anything. It may take ASK_S twice."""
-    found = shutil.which("docker")
-    docker = Docker(os.path.abspath(found)) if found else None
-    if docker is None or not docker.answers():
-        return ImageHere(answers=False, image_present=False)
-    return ImageHere(answers=True, image_present=docker.image_id(image_name()) is not None)
+    """Whether TeX could run in a container of Limn's own image."""
+    return image_here(lambda _: image_name())
 
 
 def start_tex(
@@ -294,8 +333,7 @@ def start_tex(
     None: the tools on PATH are used, or there are none and a line on stdout says what to do. A refusal: --tex docker
     could not be met. Under auto the same failure is a warning, since the server is still of use without a build.
     Making the image the first time takes minutes and about 1.3 GB of disk; its progress goes to the terminal."""
-    found = shutil.which("docker")
-    docker = Docker(os.path.abspath(found)) if found else None
+    docker = find_docker()
     # Docker is asked nothing on the ordinary machine: LaTeX installed, or no LaTeX document.
     asks = mode == "docker" or (mode == "auto" and shutil.which("latexmk") is None)
     if not builds or not asks:
@@ -313,12 +351,17 @@ def start_tex(
     match choose_tools(mode, machine):
         case HostTools():
             return None
+        case NoTools() if docker_refuses():
+            print("warning     latexmk not found. %s" % access_advice("start Limn again"))
+            return None
         case NoTools():
             print("warning     latexmk not found: install TeX, or start Docker and Limn runs TeX in a container")
             return None
         case ImageNotMade():
             print("warning     latexmk not found and the TeX image is not made yet: run `limn serve --tex docker` once")
             return None
+        case DockerNeeded() if docker_refuses():
+            return StartupRefused("--tex docker: %s" % access_advice("start Limn again"))
         case DockerNeeded():
             return StartupRefused("--tex docker: no Docker answers; install or start Docker, or use --tex host")
         case ContainerTools():

@@ -25,6 +25,7 @@ from limn.builds import tex_container_service as tex
 from limn.platform import tool_route
 from limn.runtime.startup import StartupRefused
 
+from helpers_docker import refusing_docker
 from helpers_process import process_gone
 
 IMAGE = os.environ.get("LIMN_TEST_TEX_IMAGE", "")
@@ -173,6 +174,21 @@ def test_a_machine_without_docker(private_env, monkeypatch, capsys):
     assert isinstance(refused, StartupRefused)
     assert "no Docker answers" in refused.message
     assert os.environ["PATH"] == str(private_env)
+
+
+def test_an_account_that_may_not_use_docker_is_told_so(private_env, monkeypatch, capsys):
+    """ "Start Docker" sends a person in circles whose Docker runs and only turns this account away."""
+    refusing_docker(private_env)
+    monkeypatch.setenv("PATH", "%s:/usr/bin:/bin" % private_env)
+    monkeypatch.setattr(tex.shutil, "which", lambda tool: str(private_env / tool) if tool == "docker" else None)
+    builds = [private_env / "state" / "build"]
+    assert tex.start_tex("auto", None, private_env / "state", builds) is None
+    warned = capsys.readouterr().out
+    refused = tex.start_tex("docker", None, private_env / "state", builds)
+    assert isinstance(refused, StartupRefused)
+    for said in (warned, refused.message):
+        assert "this account may not use it" in said and "https://docs.docker.com/" in said
+        assert "start Docker" not in said and "no Docker answers" not in said
 
 
 def test_docker_is_not_asked_when_latexmk_is_installed(private_env, monkeypatch):

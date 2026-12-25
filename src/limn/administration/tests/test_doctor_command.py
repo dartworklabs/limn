@@ -26,6 +26,8 @@ import pytest
 
 from limn.administration import doctor_service
 
+from helpers_docker import refusing_docker
+
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
 SYSTEM = (
@@ -654,6 +656,17 @@ def test_docker_stands_in_for_a_missing_tex(account):
     made = account.doctor()
     assert "Nothing to install" in made.section("Tools")
     assert "Run that once first" not in made.text
+
+
+def test_an_account_that_may_not_use_docker_is_told_so(account):
+    """Docker runs, so "start Docker" would send the person in circles."""
+    latex(account)
+    refusing_docker(account.programs)
+    found = account.doctor()
+    assert found.status == 1
+    assert "this account may not use it" in found.section("Tools")
+    assert "https://docs.docker.com/engine/install/linux-postinstall/" in found.section("Next")
+    assert "start Docker" not in found.text and "limn serve" not in found.text
 
 
 def test_docker_is_not_asked_where_tex_is_installed(account):

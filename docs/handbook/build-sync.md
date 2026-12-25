@@ -36,7 +36,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 
 | `--tex` | 동작 |
 | --- | --- |
-| `auto` (기본) | `latexmk`가 있으면 호스트의 도구를 쓰고 Docker를 부르지 않는다. 없으면 컨테이너를 쓴다. Docker도 없거나 컨테이너를 못 띄우면 경고를 찍고 빌드 없이 뜬다 |
+| `auto` (기본) | `latexmk`가 있으면 호스트의 도구를 쓰고 Docker를 부르지 않는다. 없으면 컨테이너를 쓴다. Docker도 없거나 컨테이너를 못 띄우면 경고를 찍고 빌드 없이 뜬다. Docker는 돌지만 이 계정에 쓸 권한이 없으면 켜라고 하지 않고 권한을 주는 길을 알린다 |
 | `host` | 늘 호스트의 도구를 쓴다 |
 | `docker` | 늘 컨테이너를 쓴다. 못 쓰면 이유를 알리고 시작을 거부한다. TeX가 있는 컴퓨터에서도 원고 코드를 가두는 데 쓸 수 있다 |
 
@@ -68,7 +68,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 | 하나라도 없고, Docker와 Limn의 이미지가 있다 | 빌드마다 컨테이너를 하나 띄운다 |
 | PATH의 도구로 그리지 못했거나 문단이 맞지 않는다(아래 「맞지 않을 때」) | Docker와 이미지가 있으면 남은 제한 시간 안에 이미지로 다시 그린다. 없으면 빌드가 실패하고 `limn para setup`을 권한다. 옛 LibreOffice(7.3)는 이미지의 판이 맞게 그리는 문서도 줄을 다르게 놓을 때가 있다 |
 | 이미지가 없다 | 빌드가 실패하고 `limn para setup`을 실행하라고 알린다 |
-| Docker도 없다 | 빌드가 실패하고 Docker를 설치하라고 알린다 |
+| Docker도 없다 | 빌드가 실패하고 Docker를 설치하라고 알린다. Docker가 이 계정을 거절하면(`permission denied`) 권한을 주는 길을 알린다 |
 
 이미지는 [`office_image/Dockerfile`](../../src/limn/builds/office_image/Dockerfile)로 만드는 `limn-office:<Dockerfile 해시>` 하나다. rhwp, LibreOffice Writer, Poppler, 한글 글꼴이 들어 있고 디스크를 0.7 GB쯤 쓴다. `limn serve`를 터미널에서 띄우면 처음 한 번 만든다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 만들지 않고 명령만 알린다. 이미지를 만든 뒤에는 서버를 다시 띄우지 않고 재빌드하면 된다. 다만 호스트에 Poppler가 없으면 쪽 이미지와 드래그한 글도 이 이미지의 컨테이너가 읽는데, 이 연결은 기동할 때만 만든다. 이미지를 나중에 만들었다면 그때는 서버를 다시 띄운다. 이 컨테이너는 상태 폴더를 읽기 전용으로 본다.
 

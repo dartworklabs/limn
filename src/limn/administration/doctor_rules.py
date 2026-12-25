@@ -7,12 +7,14 @@ from pathlib import Path, PurePath
 
 from limn.administration.doctor_values import (
     AlreadyOpen,
+    AskForDocker,
     BrowserText,
     Candidate,
     ClaimedElsewhere,
     ClaimsUnreadable,
     ContainerToMake,
     DockerImage,
+    DockerRefuses,
     DocKey,
     FigureMap,
     ForeignPin,
@@ -224,13 +226,19 @@ def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerImage) -> T
     missing = tuple(tool for tool in needed if tool not in installed)
     if not missing:
         return ToolsReady(needed)
-    if docker.answers and (LATEXMK in missing or kind in (Hangul(), Word())):
+    # What a container does not stand in for here, so that a person installs it.
+    match kind:
+        case Hangul() | Word():
+            installs: tuple[Tool, ...] = ()
+        case Latex():
+            installs = () if LATEXMK in missing else missing
+        case Typst() | ViewOnlyPdf() | FigureMap() | BrowserText():
+            installs = tuple(tool for tool in missing if tool not in POPPLER)
+    if installs:
+        return ToolsMissing(installs if docker.answers else missing)
+    if docker.answers:
         return ToolsInContainer() if docker.image_present else ContainerToMake()
-    if docker.answers and kind in (Typst(), ViewOnlyPdf(), FigureMap()):
-        if missing := tuple(tool for tool in missing if tool not in POPPLER):
-            return ToolsMissing(missing)
-        return ToolsInContainer() if docker.image_present else ContainerToMake()
-    return ToolsMissing(missing)
+    return DockerRefuses(missing) if docker.refuses else ToolsMissing(missing)
 
 
 def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextStep:
@@ -264,5 +272,7 @@ def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextSte
             return MoveFirst(where)
         case ((MainFile() | MainBelow() | SingleDoc()), ToolsMissing(missing)):
             return InstallFirst(missing)
+        case ((MainFile() | MainBelow() | SingleDoc()), DockerRefuses()):
+            return AskForDocker()
         case ((MainFile() | MainBelow() | SingleDoc()), (ToolsReady() | ToolsInContainer() | ContainerToMake())):
             return OpenIt(where)

@@ -22,6 +22,7 @@ from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseCo
 from limn.builds.tex_container_service import Docker, image_name as tex_image_name
 from limn.platform.docx_marking import marked_copy
 
+from helpers_docker import refusing_docker
 from helpers_office import Footnote, Para, Table, docx, hwp, hwpx
 from helpers_office_image import IMAGE, docker_reached as docker_reached, in_image, needs_docker
 
@@ -234,6 +235,20 @@ def test_a_pdf_without_poppler_and_docker_says_what_to_install(machine, tmp_path
     assert office.start_office(["pdf"], tmp_path) is None
     said = capsys.readouterr().out
     assert "Poppler" in said and "Docker" in said and "HWP" not in said
+
+
+@pytest.mark.parametrize("kind", ["hwp", "word", "pdf"])
+def test_an_account_that_may_not_use_docker_is_told_so(machine, tmp_path, kind, capsys):
+    """At the start, by `limn para setup` and in the panel of a failed build: starting Docker again would not help."""
+    refusing_docker(machine())
+    assert office.start_office([kind], tmp_path) is None
+    told = [capsys.readouterr().out, office.set_up_office()]
+    if kind != "pdf":
+        tools = office.find_tools(kind)
+        assert isinstance(tools, office.NoOfficeTools) and "권한이 없습니다" in tools.advice
+        assert "Docker를 설치" not in tools.advice and "https://docs.docker.com/" in tools.advice
+    for said in told:
+        assert said is not None and "this account may not use it" in said and "start it" not in said
 
 
 def test_a_managed_server_does_not_make_the_image(machine, tmp_path, monkeypatch, capsys):
