@@ -18,7 +18,7 @@
 
 ## Typst 확인
 
-`cargo test --locked --manifest-path typst/Cargo.toml`로 조각 묶기를 검사한다. 같은 경로에 `cargo build --locked --manifest-path typst/Cargo.toml`로 도구를 만들고 `PATH="$PWD/typst/target/debug:$PATH" uv run pytest -q -rs src/limn/builds/tests/test_typst.py`를 실행한다. CI의 `typst` 작업은 Poppler와 도구를 모두 확인한다. 실제 PDF에서 독립적으로 얻은 좌표, 포함 파일, 제안 충돌, 이전 화면, 실패 후 복구를 검사한다. 같은 PATH에서 Chromium을 설치하고 `LIMN_TEST_REQUIRE_BROWSER=1 uv run pytest -q -rs src/limn/viewer/tests/test_typst_browser.py`를 실행하면 실제 PDF에서 드래그한 줄의 수정 제안이 새로고침 뒤에도 보이는지 검사한다.
+`cargo test --locked --manifest-path typst/Cargo.toml`로 조각 묶기와 찍힌 글의 줄([ADR-0108](../adr/0108-typst-lines-by-trial.md))을 검사한다. 무작위로 지은 문서에서 쓰지 않은 줄을 썼다고 하지 않는지도 본다. 드래그의 답을 고르는 규칙은 [`test_line_map_rules.py`](../../src/limn/builds/tests/test_line_map_rules.py)가 속성 시험과 함께 본다. 같은 경로에 `cargo build --locked --manifest-path typst/Cargo.toml`로 도구를 만들고 `PATH="$PWD/typst/target/debug:$PATH" uv run pytest -q -rs src/limn/builds/tests/test_typst.py`를 실행한다. CI의 `typst` 작업은 Poppler와 도구를 모두 확인한다. 실제 PDF에서 독립적으로 얻은 좌표, 포함 파일, 제안 충돌, 이전 화면, 실패 후 복구를 검사한다. 같은 PATH에서 Chromium을 설치하고 `LIMN_TEST_REQUIRE_BROWSER=1 uv run pytest -q -rs src/limn/viewer/tests/test_typst_browser.py`를 실행하면 실제 PDF에서 드래그한 줄의 수정 제안이 새로고침 뒤에도 보이는지 검사한다.
 
 ## 컨테이너의 TeX 확인
 
