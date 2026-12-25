@@ -130,11 +130,11 @@ def is_whole(printed: Form, paragraph: Form) -> bool:
 
 def _box(x: float, y: float, w: float, h: float, width: float, height: float) -> Rect | None:
     """The part of a box that lies on its page, in fractions of the page, or None when nothing does."""
-    left, top = max(0.0, x / width), max(0.0, y / height)
-    right, bottom = min(1.0, (x + w) / width), min(1.0, (y + h) / height)
-    if right - left <= 0 or bottom - top <= 0:
+    left, top = round(max(0.0, x / width), 6), round(max(0.0, y / height), 6)
+    right, bottom = round(min(1.0, (x + w) / width), 6), round(min(1.0, (y + h) / height), 6)
+    if right <= left or bottom <= top:
         return None
-    return round(left, 6), round(top, 6), round(right - left, 6), round(bottom - top, 6)
+    return left, top, round(right - left, 6), round(bottom - top, 6)
 
 
 # ---------------------------------------------------------------- HWP
@@ -509,8 +509,9 @@ def _joined(last: Mark, number: int, printed: Printed) -> Mark | None:
     shared = min(y + h, top + height) - max(y, top)
     if shared < 0.5 * min(h, height) or left < x + w - 0.01 or left > x + w + 0.05:
         return None
-    y0, y1 = min(y, top), max(y + h, top + height)
-    return Mark(last.file, number, last.page, (x, y0, round(left + width - x, 6), round(y1 - y0, 6)))
+    # a mark that is thinner than what may overlap can hold a piece behind it that begins and ends before it
+    x0, y0, x1, y1 = min(x, left), min(y, top), max(x + w, left + width), max(y + h, top + height)
+    return Mark(last.file, number, last.page, (x0, y0, round(x1 - x0, 6), round(y1 - y0, 6)))
 
 
 def encode_map(result: MapResult, pages: int) -> str:

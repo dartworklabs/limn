@@ -14,7 +14,7 @@ import time
 import unicodedata
 
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 
 from limn.builds import typst_parse
 from limn.builds.office_parse import (
@@ -656,6 +656,25 @@ def test_a_piece_that_reads_otherwise_belongs_to_a_paragraph_that_was_read_in_it
         [piece("12", 1), piece("셋", 2, top=140)],
     )
     assert (placed(result), result.missed) == ([(1, 1), (1, 1), (1, 2), (2, 2)], 1)
+
+
+def told(low, high):
+    """A length as pdftohtml writes one."""
+    return st.integers(low * 10_000, high * 10_000).map(lambda parts: parts / 10_000)
+
+
+PLACED = st.tuples(told(-20, 820), told(-20, 1020), told(0, 60), told(0, 60))
+
+
+@given(st.lists(st.tuples(PLACED, st.integers(0, 1)), max_size=8))
+@example([((391.4264, 298.0, 0.0008, 10.8), 0), ((384.0, 298.0, 6.05, 10.8), 0)])  # a combining sign before its letter
+@example([((800 - 0.0004, 100.0, 60.0, 0.0004), 0)])
+def test_every_map_of_a_word_document_can_be_read_again(found):
+    """One mark without a width makes the whole map unreadable, and then no drag in the document finds a paragraph."""
+    pieces = [piece("가", font, left=x, top=y, width=w, height=h) for (x, y, w, h), font in found]
+    result = word(["가", "가"], pieces)
+    _, marks = typst_parse.parse(typst_parse.decode(encode_map(result, 1).encode()))
+    assert marks == result.marks
 
 
 def test_output_without_pages_is_an_error():
