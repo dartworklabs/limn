@@ -7,6 +7,7 @@ The drivers re-sync every open pin after every save through a given sync functio
 """
 
 import collections
+import functools
 import random
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -50,12 +51,25 @@ class Line:
     bid: int
 
 
+@functools.lru_cache(maxsize=256)
+def _vocabulary(seed: int) -> tuple[Sequence[str], tuple[object, ...]]:
+    """2500 made-up words drawn from seed, in order, and the state of the random source after them. Kept, because the
+    tests start from the same few hundred seeds, and making the words takes longer than the save that is measured."""
+    rng = random.Random(seed)
+    found: set[str] = set()
+    while len(found) < 2500:
+        word = "".join(rng.choice(SYLLABLES) for _ in range(rng.randint(2, 4)))
+        if len(word) >= 4:
+            found.add(word)
+    return tuple(sorted(found)), rng.getstate()
+
+
 @dataclass
 class Corpus:
     """One chain's generator: its random source, vocabulary and id counters, and which line was copied from which."""
 
     rng: random.Random
-    words: list[str]
+    words: Sequence[str]
     next_id: int = 0
     figures: int = 0
     copy_of: dict[int, int] = field(default_factory=dict)  # a copied line's id -> the id of the line it copies
@@ -63,13 +77,10 @@ class Corpus:
     @classmethod
     def seeded(cls, seed: int) -> "Corpus":
         """A generator drawing from seed, with 2500 made-up words."""
-        rng = random.Random(seed)
-        found: set[str] = set()
-        while len(found) < 2500:
-            word = "".join(rng.choice(SYLLABLES) for _ in range(rng.randint(2, 4)))
-            if len(word) >= 4:
-                found.add(word)
-        return cls(rng, sorted(found))
+        words, state = _vocabulary(seed)
+        rng = random.Random()
+        rng.setstate(state)
+        return cls(rng, words)
 
     def new_id(self) -> int:
         """A fresh line or block id."""
@@ -672,7 +683,7 @@ def run_cells(sync: Sync, documents: int, op: str, seed0: int) -> collections.Co
     tally: collections.Counter[str] = collections.Counter()
     names, values = ["steel", "brick", "glass", "timber"], ["TBD", "4.1", "4.2", "n/a"]
     for c in range(documents):
-        corpus = Corpus.seeded(seed0 + c)
+        corpus = Corpus(random.Random(seed0 + c), words=())  # a table of cells has no sentence
         rng = corpus.rng
         cells = [
             Line(rng.choice(kind), corpus.new_id(), 0) for _ in range(rng.randint(3, 6)) for kind in (names, values)
