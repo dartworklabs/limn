@@ -18,6 +18,10 @@ from dataclasses import dataclass
 from typing import final
 
 IDLE_MAX = 4  # sessions kept open between calls
+# Bytes one answer may hold, as sent and unpacked. The largest is the picture of a page, three bytes a pixel: 6 MB for A4
+# at 150 dpi, 420 MB for an A0 poster at 300 dpi. The words of a book are some tens of MB.
+ANSWER_MAX = 512 << 20
+HEAD_MAX = 64  # bytes the first line of an answer may have; the longest read_head takes has fewer
 GRACE_S = 5.0  # seconds past a call's own limit before the whole session is given up
 
 
@@ -38,11 +42,14 @@ class Head:
 
 
 def read_head(line: bytes) -> Head:
-    """The head that line is, whole, as serve.pl writes it. Raises SessionLost for any other line."""
+    """The head that line is, whole, as serve.pl writes it. Raises SessionLost for any other line, and for one that
+    announces more than ANSWER_MAX."""
     found = re.fullmatch(rb"(\d{1,3}) ([01]) (\d{1,10}) (\d{1,10}) (\d{1,10})\n", line)
     if found is None:
         raise SessionLost
     status, late, said, warned, packed = (int(word) for word in found.groups())
+    if said + warned > ANSWER_MAX or packed + warned > ANSWER_MAX:
+        raise SessionLost
     return Head(status, late == 1, said, warned, packed)
 
 
@@ -94,8 +101,10 @@ class Session:
         self.unread += piece
 
     def line(self, deadline: float) -> bytes:
-        """The next line of the answer. Raises as more() does."""
-        while b"\n" not in self.unread:
+        """The next line of the answer. Raises as more() does, and SessionLost for one longer than HEAD_MAX."""
+        while b"\n" not in self.unread[:HEAD_MAX]:
+            if len(self.unread) >= HEAD_MAX:
+                raise SessionLost
             self.more(deadline)
         end = self.unread.index(b"\n") + 1
         answer = bytes(self.unread[:end])

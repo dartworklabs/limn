@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from limn.builds import tex_sessions_service
 from limn.builds.tex_container_service import IMAGE_DIR
 from limn.builds.tex_sessions_service import IDLE_MAX, SessionLost, Sessions, unpacked
 from limn.platform import tool_route
@@ -153,14 +154,13 @@ def scripted(tmp_path):
 
 
 GOOD = b"0 0 2 0 0\nOK"
+BOMB = zlib.compress(b"\0" * 1_000_001)
 
 
-def lost_at_once(sessions: Sessions) -> bool:
-    """Whether a call is given up as one no session answers, without waiting for its time to run out."""
-    began = time.monotonic()
+def assert_lost(sessions: Sessions) -> None:
+    """A call is given up as one that no session answers, rather than waited for until its time runs out."""
     with pytest.raises(FileNotFoundError):
-        sessions.run(["tool"], 20)
-    return time.monotonic() - began < 15
+        sessions.run(["tool"], 5)
 
 
 @pytest.mark.parametrize(
@@ -185,7 +185,7 @@ def test_a_session_that_answers_out_of_form_is_not_used_again(scripted, answer):
     and leave the rest for the next call to take for its own answer."""
     sessions, log = scripted(answer, GOOD)
     for opened_so_far in (1, 2):
-        assert lost_at_once(sessions)
+        assert_lost(sessions)
         assert len(log.read_text().split()) == opened_so_far
 
 
@@ -237,6 +237,31 @@ def test_a_session_that_ended_while_idle_is_replaced(opened):
     subprocess.run(["kill", "-9", str(first)], check=True)
     assert sessions.run(python("print('again')"), 20).stdout == b"again\n"
     assert len(log.read_text().split()) == 2
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"0 0 1000001 0 0\n",
+        b"0 0 0 1000001 0\n",
+        b"0 0 600000 600000 0\n",
+        b"0 0 10 0 1000001\n",
+        b"0 0 1000001 0 %d\n%s" % (len(BOMB), BOMB),
+        b"0" * 200,
+    ],
+    ids=["output", "warnings", "both", "packed", "unpacked", "head"],
+)
+def test_an_answer_past_what_a_tool_can_say_is_not_waited_for(scripted, monkeypatch, answer):
+    """The container draws files Limn does not trust: it cannot make the server hold as much as it likes, sent as it is,
+    packed, or as a first line that never ends."""
+    monkeypatch.setattr(tex_sessions_service, "ANSWER_MAX", 1_000_000)
+    sessions, _log = scripted(answer)
+    assert_lost(sessions)
+
+
+def test_a_poster_drawn_finely_is_an_answer():
+    """The largest thing asked for in earnest, an A0 page at 300 dpi, stays under what an answer may hold."""
+    assert tex_sessions_service.ANSWER_MAX > 3 * 9934 * 14044
 
 
 def test_what_a_session_said_unasked_is_no_answer(tmp_path):
