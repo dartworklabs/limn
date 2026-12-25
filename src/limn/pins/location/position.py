@@ -324,8 +324,12 @@ def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
 
 def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
     """For each line of prev the 0-based line of now it is paired with, or None - the pairing pick carries ranges by
-    (paired_lines), each unpaired run paired again within itself (pair_stretches)."""
-    return pair_stretches(prev, now, paired_lines(prev, now))
+    (paired_lines), each unpaired run paired again within itself (pair_stretches), and once more without regard to
+    spaces: a line that was indented is the same line."""
+    pairs = pair_stretches(prev, now, paired_lines(prev, now))
+    return (
+        pair_stretches([norm(line) for line in prev], [norm(line) for line in now], pairs) if None in pairs else pairs
+    )
 
 
 @final

@@ -372,6 +372,14 @@ def align(rows, first):
 class DiffFollow(unittest.TestCase):
     """follow_by_diff: a range of the previous copy carried to the file now, only when the diff can vouch for it."""
 
+    def test_indented_lines_are_the_same_lines(self):
+        """An equation is put into an environment, every line of it indented, and one line is edited: the others say what
+        they said, though each says too little for its words to vouch for the range."""
+        prev = [FILLER[0], "\\begin{align}", "a &= b \\\\", "c &= d", "\\end{align}", FILLER[1]]
+        block = ["  \\begin{align}", "    a &= b \\\\", "    c &= d + e", "  \\end{align}"]
+        now = [FILLER[0], "\\begin{proof}", *block, "\\end{proof}", FILLER[1]]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 5), (3, 6))
+
     def test_lines_inserted_above_move_the_range(self):
         """Twenty-five lines above two figures with the same structure lines: beta's pin goes to beta, not alpha."""
         self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 12, 16), (37, 41))
