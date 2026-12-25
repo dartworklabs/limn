@@ -194,6 +194,64 @@ files.replace_files({folder / "pins.jsonl": b"new", folder / "pins.md": b"new"})
             self.assertEqual(files.unfinished_writes(folder / "missing"), ())
 
 
+class BelowARoot(unittest.TestCase):
+    """opened_below and stat_below: a regular file named below a folder, and no link on the way to it."""
+
+    def setUp(self):
+        """A folder root holding a/b/plain.txt, and a folder beside it with a file of the same name."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.root, self.beside = self.top / "root", self.top / "beside"
+        self.file = self.root / "a" / "b" / "plain.txt"
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text("inside")
+        self.beside.mkdir()
+        (self.beside / "plain.txt").write_text("outside")
+
+    def assert_refused(self, path: Path) -> None:
+        """Neither opens nor answers for path."""
+        with self.assertRaises(OSError), files.opened_below(self.root, path):
+            pass
+        with self.assertRaises(OSError):
+            files.stat_below(self.root, path)
+
+    def test_a_plain_file_is_opened_and_answered_for(self):
+        """The descriptor is the file's, and the stat is the one the system gives; the root may be reached by a link."""
+        linked = self.top / "linked"
+        linked.symlink_to(self.root)
+        for root in (self.root, linked):
+            path = root / "a" / "b" / "plain.txt"
+            with files.opened_below(root, path) as opened:
+                self.assertEqual(os.read(opened, 100), b"inside")
+            self.assertTrue(os.path.samestat(files.stat_below(root, path), self.file.stat()))
+
+    def test_a_link_in_the_place_of_the_file_or_of_a_folder_is_refused(self):
+        """Whatever it leads to, the file and each folder below the root must be there themselves."""
+        self.file.unlink()
+        self.file.symlink_to(self.beside / "plain.txt")
+        self.assert_refused(self.file)
+        self.file.unlink()
+        self.file.parent.rmdir()
+        self.file.parent.symlink_to(self.beside)
+        self.assertEqual(self.file.read_text(), "outside")
+        self.assert_refused(self.file)
+
+    def test_what_is_no_regular_file_below_the_root_is_refused(self):
+        """A folder, a FIFO (which would keep an open waiting), a missing name, and a name that leaves the root."""
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        for path in (
+            self.root / "a",
+            fifo,
+            self.root / "none",
+            self.beside / "plain.txt",
+            self.root / "../beside/plain.txt",
+        ):
+            with self.subTest(path=path.name):
+                self.assert_refused(path)
+
+
 class VendorLeafNames(unittest.TestCase):
     """vendor_file(base, name, suffixes) is the name guard of GET /vendor/<library>/<name>: a request's name is either
     one regular file directly in base whose real name ends in an admitted suffix, or None."""

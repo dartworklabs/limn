@@ -974,32 +974,59 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
             raise
 
 
+@contextlib.contextmanager
+def folder_below(root: Path, folder: Path) -> Generator[int, None, None]:
+    """Yield a descriptor of `folder`, which is root or a folder below it by name, and close every opened one on exit.
+
+    Each folder below root is opened by name from the descriptor of the one above with O_NOFOLLOW, so a link put in the
+    place of one of them fails the walk however late it came; root itself is opened as its path says. OSError for a
+    folder that is not named below root, and for whatever the system refuses."""
+    if ".." in folder.parts or not folder.is_relative_to(root):
+        raise OSError(errno.EINVAL, "not a folder below the root", str(folder))
+    opened = [os.open(root, os.O_RDONLY | os.O_DIRECTORY)]
+    try:
+        for part in folder.relative_to(root).parts:
+            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
+        yield opened[-1]
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+
+
+@contextlib.contextmanager
+def opened_below(root: Path, path: Path) -> Generator[int, None, None]:
+    """Yield a descriptor of the regular file at `path`, named below root, following no link below root (folder_below,
+    _leaf_of), and close it on exit. OSError for anything else there and for what the system refuses."""
+    with folder_below(root, path.parent) as directory, _leaf_of(directory, path.name) as leaf:
+        yield leaf
+
+
+def stat_below(root: Path, path: Path) -> os.stat_result:
+    """What the system says of the regular file at `path`, named below root, following no link below root. The file is
+    not opened. OSError for anything else there and for what the system refuses."""
+    with folder_below(root, path.parent) as directory:
+        found = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(found.st_mode):
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
+    return found
+
+
 def read_below(root: Path, rel: str, limit: int) -> bytes | None:
     """The bytes of the plain file at rel ('a/b.tex', POSIX) below the folder root, when it holds at most limit of them.
 
-    Every folder on the way and the file itself are opened by name from the descriptor of the folder above with
-    O_NOFOLLOW, so no symlink below root is followed, and the file is checked on its own descriptor: it must be a
+    No symlink below root is followed (opened_below), and the file is checked on its own descriptor: it must be a
     regular file. None for an empty or absolute path, a part that is empty, '.', '..' or dot-named (the manuscript
     tree's rule for dot names), a missing file, a link, a folder, a device, a file over limit (never read) and any
     read error."""
     parts = rel.split("/")
     if not rel or any(not part or part.startswith(".") or "\x00" in part for part in parts):
         return None
-    opened: list[int] = []
     try:
-        opened.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
-        for part in parts[:-1]:
-            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
-        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1])
-        opened.append(leaf)
-        found = os.fstat(leaf)
-        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
-            return None
-        with os.fdopen(leaf, "rb", closefd=False) as stream:
-            data = stream.read(limit + 1)
+        with opened_below(root, root / rel) as leaf:
+            if os.fstat(leaf).st_size > limit:
+                return None
+            with os.fdopen(leaf, "rb", closefd=False) as stream:
+                data = stream.read(limit + 1)
     except OSError:
         return None
-    finally:
-        for descriptor in reversed(opened):
-            os.close(descriptor)
     return None if len(data) > limit else data

@@ -155,6 +155,16 @@ class PlainDoc:
         return self.main.relative_to(self.src)
 
     @property
+    def registered_main(self) -> Path:
+        """main as it was given."""
+        return self.main
+
+    @property
+    def registered_manuscript(self) -> Path:
+        """The build root stands for the whole manuscript here."""
+        return self.src
+
+    @property
     def out(self) -> Path:
         """latexmk runs next to the main .tex inside the copy."""
         return self.build / self.main_rel.parent

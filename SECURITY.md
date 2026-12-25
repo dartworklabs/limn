@@ -63,6 +63,8 @@ What the server does defend against:
   from their merge base, which git chooses, and only when its text of the document is in that history.
   With `images=1` a Markdown document's history also takes the commits that changed only its pictures, and only those
   whose text of the document is of a commit in that history.
+- A view-only PDF is the file registered at startup: a symlink that a pull or a sync puts in its place, or in the place of
+  a folder on the way to it, is not followed, and the pages already drawn stay.
 - Images a Markdown document shows: `GET /api/asset?doc=&path=` serves an image of the manuscript tree and nothing
   else ([ADR-0030](docs/adr/0030-markdown-tree-images-and-document-links.md), Korean). It takes only a normalized
   path relative to `--manuscript` with an image suffix (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`): a leading `/`, a

@@ -47,7 +47,7 @@ from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, 
 from limn.builds.tex_container_service import lacking_advice
 from limn.builds.values import LineMapPhase
 from limn.platform import synctex, synctex_pieces
-from limn.platform.files import atomic_write, in_folder, read_below, state_in_source
+from limn.platform.files import atomic_write, in_folder, opened_below, read_below, stat_below, state_in_source
 from limn.platform.git import run_git
 from limn.platform.pdf import Box, page_report, special_pages
 from limn.platform.process import run_logged
@@ -1372,16 +1372,18 @@ class _PdfSnapshot:
     signature: str
 
 
-def _stage_pdf(source: Path, target: Path) -> _PdfSnapshot:
+def _stage_pdf(source: Path, target: Path, below: Path) -> _PdfSnapshot:
     """Copy one opened PDF into staging and hash exactly those bytes; propagate read, write or metadata errors.
+
+    source is a regular file named below the folder `below`, and no link below that folder is followed (opened_below).
 
     The signature is taken from that open descriptor before copying, so an atomic source replacement cannot
     make the captured PDF inherit the replacement's signature. The staged file keeps the opened source's
     mode and timestamps; later rendering and publication use only this private copy.
     """
     digest = hashlib.sha256()
-    with source.open("rb") as original:
-        captured = os.fstat(original.fileno())
+    with opened_below(below, source) as opened, os.fdopen(opened, "rb", closefd=False) as original:
+        captured = os.fstat(opened)
         with target.open("wb") as staged:
             for chunk in iter(lambda: original.read(1 << 20), b""):
                 staged.write(chunk)
@@ -1401,8 +1403,11 @@ def render_pages(
     on_snapshot: Callable[[_PdfSnapshot], None] | None = None,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
     beside: Callable[[Path], object] | None = None,
+    below: Path | None = None,
 ) -> Path | PagesNotRendered:
     """Stage one immutable PDF input, render its pages and publish it with companions and notes.
+
+    The PDF is a regular file, not a link; with `below`, a folder above it, no folder between the two is one either.
 
     The PDF is copied into the hidden folder before pdfinfo and every page worker open that same copy. Extra
     companions (SyncTeX, .aux, a figure map) and notes (text files by name: recipe.json, the source record
@@ -1427,7 +1432,7 @@ def render_pages(
         build.state_update(D, phase="render", drawn=None)
         staged_pdf = part / D.pdf_name
         try:
-            snapshot = _stage_pdf(pdf, staged_pdf)
+            snapshot = _stage_pdf(pdf, staged_pdf, pdf.parent if below is None else below)
         except OSError as e:
             return PagesNotRendered("pdf_copy", str(e))
         if on_snapshot is not None:
@@ -1519,10 +1524,11 @@ def stat_signature(st: os.stat_result) -> str:
 
 def pdf_signature(D: BuildDoc) -> str | None:
     """stat_signature ("<mtime_ns>:<size>:<inode>") of view-only document D's PDF, or None when it cannot be read
-    (missing). pdf_sig.txt holds it as of the last render, and a value in the older "<mtime_ns>:<size>" format differs
+    (missing). The document is the file registered at startup: a link that came in its place, or in a folder's on the way
+    to it, leads to another file and counts as missing. pdf_sig.txt holds it as of the last render, and a value in the older "<mtime_ns>:<size>" format differs
     from every new one, so the first watch pass after an upgrade renders each view-only PDF once more."""
     try:
-        return stat_signature(D.main.stat())
+        return stat_signature(stat_below(D.registered_manuscript, D.registered_main))
     except OSError:
         return None
 
@@ -1544,7 +1550,15 @@ def render_pdf_doc(D: BuildDoc, cfg: BuildConfig) -> BuildOk | BuildFailed | Bui
         nonlocal snapshot
         snapshot = _PdfSnapshot(source_parse.bind_registration(build.registration(D), value.src_hash), value.signature)
 
-    newdir = render_pages(D, D.main, [], cfg.dpi, on_snapshot=captured, remember_geometry=cfg.remember_geometry)
+    newdir = render_pages(
+        D,
+        D.registered_main,
+        [],
+        cfg.dpi,
+        on_snapshot=captured,
+        remember_geometry=cfg.remember_geometry,
+        below=D.registered_manuscript,
+    )
     src_hash = None if snapshot is None else snapshot.src_hash
     if snapshot is not None:
         sig = snapshot.signature

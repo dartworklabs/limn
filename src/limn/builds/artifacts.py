@@ -59,6 +59,7 @@ from limn.platform.files import (
     atomic_write,
     dot_named,
     in_state_folder,
+    opened_below,
     read_below,
     resolve_below,
     state_in_source,
@@ -115,6 +116,16 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def main(self) -> Path:
         """The main .tex for LaTeX, or the PDF file for view-only."""
+
+    @property
+    def registered_main(self) -> Path:
+        """main as startup resolved it: a link that comes in its place later leads to another file."""
+        ...
+
+    @property
+    def registered_manuscript(self) -> Path:
+        """The manuscript root as startup resolved it, the folder registered_main is below."""
+        ...
 
     @property
     def paths(self) -> RunPaths:
@@ -1457,7 +1468,10 @@ def doc_fingerprint(D: BuildDoc, state_dir: Path) -> str:
     build on screen saw it (build_inputs): the files another document owns that this build read are part of it."""
     if not D.builds_from_source:  # one file, hashed whole
         h = hashlib.sha256()
-        with open(D.main, "rb") as fh:
+        with (
+            opened_below(D.registered_manuscript, D.registered_main) as opened,
+            os.fdopen(opened, "rb", closefd=False) as fh,
+        ):
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
         return source_parse.bind_registration(registration(D), h.hexdigest()[:32])
