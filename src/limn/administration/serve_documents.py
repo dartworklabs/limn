@@ -356,52 +356,55 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
 
 
 def doc_refusal_message(r: DocsRefusal) -> str:
-    """The text the server refuses to start with for each --doc refusal (Korean, worded as it always was)."""
+    """The text the server refuses to start with for each --doc refusal (English, as the CLI is)."""
     match r:
         case DocNotKeyed(spec=spec):
-            return "--doc 는 <키>=<표시 이름>:<경로> 형식입니다: %r" % (spec,)
+            return "--doc takes <key>=<display name>:<path>: %r" % (spec,)
         case DocKeyInvalid(key=key):
-            return "--doc 키는 영문 소문자·숫자·'-' 1–24자여야 합니다: %r" % key
+            return "a --doc key is 1 to 24 of a-z, 0-9 and '-': %r" % key
         case DocNameUnseparated(key=key, spec=spec):
-            return "--doc %s: 표시 이름과 경로 사이에 ':' 가 없습니다: %r" % (key, spec)
+            return "--doc %s: no ':' between the display name and the path: %r" % (key, spec)
         case DocNameEmpty(key=key):
-            return "--doc %s: 표시 이름이 비었습니다" % key
+            return "--doc %s: the display name is empty" % key
         case DocNameTooLong(key=key, name=name):
-            return "--doc %s: 표시 이름은 %d자 이하여야 합니다: %r" % (key, DOC_NAME_MAX, name)
+            return "--doc %s: the display name must be %d characters or fewer: %r" % (key, DOC_NAME_MAX, name)
         case DocPathEmpty(key=key):
-            return "--doc %s: 경로가 비었습니다" % key
+            return "--doc %s: the path is empty" % key
         case DocOutsideManuscript(key=key, part=part, manuscript=ms, path=path):
-            what = "빌드 루트" if part == "root" else "경로"
-            return "--doc %s: %s 가 --manuscript(%s) 밖입니다: %s" % (key, what, ms, path)
+            what = "the build root" if part == "root" else "the path"
+            return "--doc %s: %s is outside --manuscript (%s): %s" % (key, what, ms, path)
         case DocExtendedMalformed(key=key, path=text):
-            return "--doc %s: 확장 표기는 <빌드 루트>::<메인.tex> 하나입니다: %r" % (key, text)
+            return "--doc %s: the '::' form is one <build root>::<main file>: %r" % (key, text)
         case DocRootMissing(key=key, root=root):
-            return "--doc %s: 빌드 루트 폴더가 없습니다: %s" % (key, root)
+            return "--doc %s: the build root folder does not exist: %s" % (key, root)
         case DocMainAbsolute(key=key, main=main):
-            return "--doc %s: '::' 뒤 메인은 빌드 루트 기준 상대경로입니다: %s" % (key, main)
+            return "--doc %s: the main file after '::' must be relative to the build root: %s" % (key, main)
         case DocMainOutsideRoot(key=key, main=main):
-            return "--doc %s: 메인 .tex 가 빌드 루트 밖입니다: %s" % (key, main)
+            return "--doc %s: the main file is outside the build root: %s" % (key, main)
         case DocExtendedWrongKind(key=key, main=main):
-            return "--doc %s: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(%s)에만 씁니다: %s" % (
-                key,
-                MAP_SUFFIX,
-                main,
+            return (
+                "--doc %s: the '::' form is only for LaTeX (.tex) and Typst (.typ) documents and figure maps (%s): %s"
+                % (
+                    key,
+                    MAP_SUFFIX,
+                    main,
+                )
             )
         case DocFileMissing(key=key, main=main):
-            return "--doc %s: 파일이 없습니다: %s" % (key, main)
+            return "--doc %s: the file does not exist: %s" % (key, main)
         case DocDotNamed(key=key, part=part, dot=dot, path=path):
-            what = "빌드 루트" if part == "root" else "경로"
+            what = "the build root" if part == "root" else "the path"
             return (
-                "--doc %s: %s 에 점으로 시작하는 이름(%s)이 있습니다 - 원고 폴더에서 점 이름(.git·.env 같은) 아래의 파일은 "
-                "Limn 이 읽지 않으므로 이 문서를 보일 수 없습니다: %s" % (key, what, dot, path)
+                "--doc %s: %s has a dot-named part (%s) - Limn never reads a file under a dot-named part of the manuscript "
+                "(.git, .env, ...), so it cannot serve this document: %s" % (key, what, dot, path)
             )
         case DocNotReadable(key=key, main=main, why=why):
-            return "--doc %s: 이 문서를 읽을 수 없습니다(%s): %s" % (key, why, main)
+            return "--doc %s: this document cannot be read (%s): %s" % (key, why, main)
         case DocKindUnknown(key=key, main=main) if name_suffix(main.name) == ".doc":
-            return "--doc %s: 옛 Word 형식(.doc)은 받지 않습니다. Word에서 .docx로 저장해 주세요: %s" % (key, main)
+            return "--doc %s: the old Word format (.doc) is not accepted; save it as .docx in Word: %s" % (key, main)
         case DocKindUnknown(key=key, main=main):
             return (
-                "--doc %s: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), %s(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                "--doc %s: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), %s (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
                 % (
                     key,
                     MAP_SUFFIX,
@@ -410,9 +413,9 @@ def doc_refusal_message(r: DocsRefusal) -> str:
                 )
             )
         case TooManyDocs(count=count):
-            return "--doc 는 %d개까지입니다(지금 %d개)" % (DOCS_MAX, count)
+            return "--doc allows at most %d documents (got %d)" % (DOCS_MAX, count)
         case DocKeyRepeated(key=key):
-            return "--doc 키가 겹칩니다: %s" % key
+            return "--doc key is given twice: %s" % key
 
 
 def parse_docs(specs: Sequence[str], ms: Path, built: Collection[str] = ()) -> list[DocSpec] | DocsRefusal:
@@ -624,26 +627,29 @@ def doc_build_refusal_message(r: DocBuildRefusal) -> str:
     """The text the server refuses to start with for each --doc-build refusal."""
     match r:
         case DocBuildNotKeyed(spec=spec):
-            return "--doc-build 는 <키>=<경로> 형식입니다: %r" % (spec,)
+            return "--doc-build takes <key>=<path>: %r" % (spec,)
         case DocBuildUnknownKey(key=key, known=known):
-            return "--doc-build %s: 이 실행에 그 키의 문서가 없습니다(문서: %s)" % (key, ", ".join(known))
+            return "--doc-build %s: this run has no document with that key (documents: %s)" % (key, ", ".join(known))
         case DocBuildNotFigure(key=key):
-            return "--doc-build %s: 빌드 명령은 그림 문서(%s)에만 정합니다" % (key, MAP_SUFFIX)
+            return "--doc-build %s: only a figure document (%s) takes a build command" % (key, MAP_SUFFIX)
         case DocBuildRepeated(key=key):
-            return "--doc-build 키가 겹칩니다: %s" % key
+            return "--doc-build key is given twice: %s" % key
         case DocBuildPathEmpty(key=key):
-            return "--doc-build %s: 경로가 비었습니다" % key
+            return "--doc-build %s: the path is empty" % key
         case DocBuildAbsolute(key=key, path=path):
-            return "--doc-build %s: 경로는 --manuscript 기준 상대 경로입니다: %s" % (key, path)
+            return "--doc-build %s: the path must be relative to --manuscript: %s" % (key, path)
         case DocBuildOutsideTree(key=key, path=path):
             return (
-                "--doc-build %s: 링크를 푼 경로가 원고 트리 밖입니다(원고 폴더 밖, 점으로 시작하는 이름 아래, "
-                "상태 폴더 안): %s" % (key, path)
+                "--doc-build %s: the path, its links followed, is not in the manuscript (outside the folder, under a "
+                "dot-named part, or in the state folder): %s" % (key, path)
             )
         case DocBuildNotExecutable(key=key, path=path):
-            return "--doc-build %s: 실행할 수 있는 일반 파일이 아닙니다(없거나 폴더이거나 실행 권한이 없음): %s" % (
-                key,
-                path,
+            return (
+                "--doc-build %s: not a regular file that can be executed (missing, a folder, or no execute permission): %s"
+                % (
+                    key,
+                    path,
+                )
             )
 
 
@@ -734,15 +740,15 @@ def pair_refusal_message(r: PairRefusal) -> str:
     """The text the server refuses to start with for each --pair refusal."""
     match r:
         case PairBadShape(raw=raw):
-            return "--pair 는 <원문 키>=<번역문 키> 형식입니다: %r" % (raw,)
+            return "--pair takes <source key>=<translation key>: %r" % (raw,)
         case PairUnknownKey(raw=raw, key=key):
-            return "--pair %s: 이 실행에 키 %s 의 문서가 없습니다" % (raw, key)
+            return "--pair %s: this run has no document with the key %s" % (raw, key)
         case PairSameDocument(raw=raw):
-            return "--pair %s: 원문과 번역문은 서로 다른 문서입니다" % raw
+            return "--pair %s: the source and the translation must be two documents" % raw
         case PairNotLatex(raw=raw, key=key):
-            return "--pair %s: %s 는 원고에서 빌드하는 LaTeX 문서가 아닙니다" % (raw, key)
+            return "--pair %s: %s is not a LaTeX document built from the manuscript" % (raw, key)
         case PairDocumentTwice(raw=raw, key=key):
-            return "--pair %s: %s 는 이미 다른 짝에 들어 있습니다(한 문서는 짝 하나에만 속합니다)" % (raw, key)
+            return "--pair %s: %s is in another pair already (a document belongs to one pair)" % (raw, key)
 
 
 def make_docs(
@@ -869,14 +875,14 @@ def pick_documents(
         # Preserve a top-level symlink's filename, which is the name latexmk receives inside the build copy.
         main_file = main_file.parent.resolve() / main_file.name
         if main_file.parent != src:
-            message = "--main은 원고 폴더 바로 아래의 파일이어야 합니다."
+            message = "--main takes a file at the top of the manuscript folder."
             if name_suffix(main_file.resolve().name) not in (".tex", ".typ"):
                 folder = shlex.quote(str(main_file.parent))
                 filename = shlex.quote(main_file.name)
-                message += f" 파일이 있는 폴더를 --manuscript {folder} --main {filename} 형식으로 지정하세요."
+                message += f" Name the folder it is in: --manuscript {folder} --main {filename}"
             elif main_file.is_relative_to(src):
                 doc = shlex.quote(f"main=본문:.::{main_file.relative_to(src)}")
-                message += f" 하위 폴더의 메인은 --doc {doc} 형식으로 지정하세요."
+                message += f" For a main file in a folder below, use --doc {doc}"
             return StartupRefused(message)
     if name_suffix(main_file.name) == ".typ":
         if main_file.is_symlink() or not main_file.is_file():

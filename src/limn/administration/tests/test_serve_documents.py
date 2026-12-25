@@ -89,7 +89,7 @@ class DocumentKindFromPath(StartupTree):
                 self.assertEqual(got, DocKindUnknown("nt", self.ms / rel))
                 self.assertEqual(
                     serve_documents.doc_refusal_message(got),
-                    "--doc nt: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                    "--doc nt: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
                     % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
                 )
 
@@ -398,7 +398,7 @@ class FigureRegistration(unittest.TestCase):
         )
         self.assertEqual(
             serve_documents.pick_documents(self.ms, ["ms=본문:main.tex", "fig=그림:figs/out/none.limnmap.json"], None),
-            StartupRefused("--doc fig: 파일이 없습니다: %s" % missing),
+            StartupRefused("--doc fig: the file does not exist: %s" % missing),
         )
 
     def test_only_the_exact_map_suffix_names_a_figure(self):
@@ -410,7 +410,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocKindUnknown("fig", self.ms / rel))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc fig: .tex(LaTeX), .typ(Typst), .hwp·.hwpx(HWP), .docx(Word), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+            "--doc fig: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
             % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
         )
         got = serve_documents.parse_doc_arg("fig=그림:figs/out/figures.json", self.ms)
@@ -423,7 +423,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocExtendedWrongKind("rv", self.ms / "review.pdf"))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc rv: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(.limnmap.json)에만 씁니다: %s"
+            "--doc rv: the '::' form is only for LaTeX (.tex) and Typst (.typ) documents and figure maps (.limnmap.json): %s"
             % (self.ms / "review.pdf"),
         )
 
@@ -623,7 +623,7 @@ class DocBuildsAtStartup(unittest.TestCase):
         )
 
     def test_every_refusal_has_a_message(self):
-        """doc_build_refusal_message answers a sentence naming --doc-build for every refusal."""
+        """doc_build_refusal_message answers an English sentence naming --doc-build for every refusal: the command line speaks English."""
         for refusal in (
             serve_documents.DocBuildNotKeyed("x"),
             serve_documents.DocBuildUnknownKey("x", ("ms",)),
@@ -635,7 +635,9 @@ class DocBuildsAtStartup(unittest.TestCase):
             serve_documents.DocBuildNotExecutable("x", Path("x")),
         ):
             with self.subTest(refusal=type(refusal).__name__):
-                self.assertIn("--doc-build", serve_documents.doc_build_refusal_message(refusal))
+                said = serve_documents.doc_build_refusal_message(refusal)
+                self.assertIn("--doc-build", said)
+                self.assertTrue(said.isascii(), said)
 
 
 class PairsAtStartup(unittest.TestCase):
@@ -734,7 +736,7 @@ class PairsAtStartup(unittest.TestCase):
         self.assertEqual(serve_documents.run_pairs(["ms=en"], self.docs), (PairDecl("ms", "en"),))
 
     def test_every_refusal_has_a_message(self):
-        """pair_refusal_message answers a sentence naming --pair for every refusal."""
+        """pair_refusal_message answers an English sentence naming --pair for every refusal: the command line speaks English."""
         for refusal in (
             serve_documents.PairBadShape("x"),
             serve_documents.PairUnknownKey("x=y", "x"),
@@ -743,7 +745,9 @@ class PairsAtStartup(unittest.TestCase):
             serve_documents.PairDocumentTwice("x=y", "y"),
         ):
             with self.subTest(refusal=type(refusal).__name__):
-                self.assertIn("--pair", serve_documents.pair_refusal_message(refusal))
+                said = serve_documents.pair_refusal_message(refusal)
+                self.assertIn("--pair", said)
+                self.assertTrue(said.isascii(), said)
 
     def test_no_pair_argument_gives_no_pairs(self):
         """A command line without --pair gives no pairs (pair_values, RunConfig.pairs), and pair_of finds nothing."""
