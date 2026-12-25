@@ -275,10 +275,28 @@ def test_notes_that_repeat_a_part_of_the_one_above_are_not_given_to_it():
 
 
 def test_a_line_that_ends_in_the_text_of_another_box_is_not_that_box():
-    """What stands in front of a paragraph's whole text must look as a label does."""
-    body = [Para(("본문",), (TextBox(["자료 분석 보고서작성"]), TextBox(["분석"])))]
-    result, _ = mapped([body], page(node("TextBox", line("자료 분석"))))
-    assert (result.marks, result.missed) == ([], 1)
+    """What stands in front of a paragraph's own text must look as a label does, so words in front of it do not. A line
+    that is part of one paragraph as it stands is that one's, whatever another is with a label."""
+    body = [Para(("본문",), (TextBox(["자료 분석 보고서작성"]), TextBox(["분석"]), TextBox(["조항"])))]
+    result, _ = mapped([body], page(node("TextBox", line("자료 분석")), node("TextBox", line("다른 조항", y=200))))
+    assert (placed(result), result.missed) == ([(1, 2)], 1)
+    notes = [Para(("본문",), (Footnote(["미주입니다."]), Footnote(["둘째 각주입니다."]), Footnote(["니다."])))]
+    result, _ = mapped([notes], page(node("Footnote", line("1) 미주입니다."), line("ii) 둘째 각주입니다.", y=200))))
+    assert (placed(result), result.missed) == ([(1, 2), (1, 3)], 0)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [("1", "ⅱ. 1"), ("f", "사. f"), ("", "1."), ("", "제12조"), ("1", "1.1"), ("표", "표 7 표"), ("가", "나 가")],
+    ids=["a number", "a letter", "nothing", "nothing, a long label", "itself", "a caption", "any letter"],
+)
+def test_a_line_that_names_its_place_holds_a_short_text_behind_a_label(text, said):
+    """A cell can say no more than a number, and a list item can be empty: the layout says which paragraph it is, and
+    its text is all there is behind the number."""
+    result, _ = mapped([["앞", text, "뒤"]], page(line(said, 1)))
+    assert (placed(result), result.missed) == ([(1, 2)], 0)
+    other, _ = mapped([["앞", text, "뒤"]], page(line("앞의 글이 아닌 것", 1), line("길고 긴 다른 글이 여기 있다", 2)))
+    assert (other.marks, other.missed) == ([], 2)
 
 
 def test_a_line_of_dots_belongs_to_the_line_above():
@@ -389,7 +407,8 @@ def test_a_mark_always_names_a_paragraph_that_holds_the_printed_text(outline, pr
     result, texts = mapped([body], page(*nodes))
     said = {round((10.0 + at) / TALL, 6): text for at, (text, _) in enumerate(printed)}
     for mark in result.marks:
-        assert belongs(key_of(said[mark.rect[1]]), key_of(texts[mark.line - 1]))
+        seen, own = said[mark.rect[1]], texts[mark.line - 1]
+        assert belongs(key_of(seen), key_of(own)) or seen.endswith(own.strip()) and len(key_of(own).plain.letters) < 2
     assert result.found + result.missed == sum(1 for text, _ in printed if text.strip())
 
 

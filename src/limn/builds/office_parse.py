@@ -40,6 +40,8 @@ _SIGNS = re.compile(r"[^\w\s]+")
 _ROW = re.compile("(?:[^\\w\\s]|[\uff9e\uff9f]){30}")
 _JOINER = "\u034f"
 _BLANK = re.compile(r"[\s\u034f]+")
+# What a number or a bullet has: a digit, or nothing but one letter or a Roman number.
+_NUMBERED = re.compile(r"\d|^(?:\w|[ivxlcdmIVXLCDM]+)$")
 _LAM_ALEF = re.compile("[\u0622\u0623\u0625\u0627\u0644]{2,}")  # Arabic letters that are printed as one sign
 
 
@@ -94,19 +96,31 @@ def key_of(text: str) -> Key:
 def belongs(printed: Key, paragraph: Key) -> bool:
     """Whether a printed line is part of a paragraph, in either form: a letter at the end of a line can read otherwise
     beside the one that follows it in the paragraph."""
-    return _within(printed.written, paragraph.written) or _within(printed.plain, paragraph.plain)
+    return any(_label(*forms) is not None for forms in zip(printed, paragraph, strict=True))
 
 
-def _within(printed: Form, paragraph: Form) -> bool:
-    """Whether a printed line is part of a paragraph in this form. Letters and digits decide where there are any; a full
-    stop that was printed as a piece of its own is looked for as it is. A number the program printed before the
-    paragraph's own text is passed over."""
+def _label(printed: Form, paragraph: Form, placed: bool = False) -> int | None:
+    """How many letters a program printed in front of the paragraph's own text on this line, or None when the line is no
+    part of the paragraph in this form. Letters and digits decide where there are any; a full stop that was printed as a
+    piece of its own is looked for as it is.
+
+    Only the line a paragraph begins with has a number or a bullet in front, so behind one the text is that of the
+    beginning, two letters of it or more, and what stands in front looks like one. When the layout names the paragraph
+    (placed), other text in front is passed over too, such as the reading of a word, and a paragraph with one letter or
+    none can stand behind a number."""
     said, whole = printed.letters, paragraph.letters
     if not said:
-        return printed.solid in paragraph.solid
+        return 0 if printed.solid in paragraph.solid else None
     if said in whole:
-        return True
-    return any(said[cut:] in whole for cut in range(1, min(LABEL_MAX, len(said) - 2) + 1))
+        return 0
+    if placed and len(whole) < 2:
+        label = said[: len(said) - len(whole)]
+        fits = printed.solid.endswith(paragraph.solid) and said.endswith(whole) and len(label) <= LABEL_MAX
+        return len(label) if fits and _NUMBERED.search(label) else None
+    cuts = range(1, min(LABEL_MAX, len(said) - 2) + 1)
+    if placed:
+        return next((cut for cut in cuts if said[cut:] in whole), None)
+    return next((cut for cut in cuts if whole.startswith(said[cut:]) and _NUMBERED.search(said[:cut])), None)
 
 
 def reach(printed: Key, paragraph: Key, start: int | None = None) -> int | None:
@@ -115,17 +129,16 @@ def reach(printed: Key, paragraph: Key, start: int | None = None) -> int | None:
     said, whole = printed.plain.letters, paragraph.plain.letters
     if start is not None:
         return start + len(said) if said and whole.startswith(said, start) else None
-    for cut in range(min(LABEL_MAX, max(0, len(said) - 2)) + 1):
-        if (at := whole.find(said[cut:])) >= 0:
-            return at + len(said) - cut
-    return None
+    label = _label(printed.plain, paragraph.plain)
+    if label is None:
+        return None
+    return (0 if label else whole.find(said)) + len(said) - label
 
 
 def is_whole(printed: Form, paragraph: Form) -> bool:
-    """Whether the line prints all of the paragraph, with or without a label in front: a number or one letter."""
-    said, whole = printed.letters, paragraph.letters
-    label = said[: max(0, len(said) - len(whole))]
-    return bool(whole) and said.endswith(whole) and (len(label) < 2 or label.isdigit())
+    """Whether the line prints all of the paragraph, with or without a label in front."""
+    label = _label(printed, paragraph)
+    return bool(paragraph.letters) and label is not None and len(printed.letters) - label == len(paragraph.letters)
 
 
 def _box(x: float, y: float, w: float, h: float, width: float, height: float) -> Rect | None:
@@ -186,7 +199,8 @@ class HwpPlaces:
         """The number of the paragraph at place that holds the printed text. A control counted differently by the two
         programs still leaves the cell, so the one paragraph that fits without the control's number will do."""
         for index in self._exact.get(place, ()):
-            if belongs(printed, self._key(index)):
+            forms = zip(printed, self._key(index), strict=True)
+            if any(_label(*form, placed=True) is not None for form in forms):
                 return index + 1
         return self._only(self._near.get(_any_control(place), ()), printed)
 
@@ -205,7 +219,9 @@ class HwpPlaces:
         or_whole, of the one that reads so when several hold it. The plain form is asked only when no paragraph holds
         the text as it is written: beside one that reads ① another can read 1, and in the plain form both read 1."""
         for form in range(len(printed)):
-            held = [index for index in among if _within(printed[form], self._key(index)[form])]
+            labels = {index: _label(printed[form], self._key(index)[form]) for index in among}
+            least = min((label for label in labels.values() if label is not None), default=None)
+            held = [index for index, label in labels.items() if label is not None and label == least]
             if or_whole and len(held) > 1:
                 whole = [index for index in held if is_whole(printed[form], self._key(index)[form])]
                 return whole[0] + 1 if len(whole) == 1 else None
