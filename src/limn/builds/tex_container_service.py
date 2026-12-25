@@ -17,6 +17,7 @@ Docker removes them.
 import contextlib
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -132,6 +133,12 @@ class Docker:
     def image_id(self, image: str) -> str | None:
         """The id of an image on this machine, or None when it is not here."""
         return self.ask("image", "inspect", "--format", "{{.Id}}", image) or None
+
+    def older_images(self, image: str) -> list[str]:
+        """The images other versions of Limn made for what `image` is for: those of its name whose tag is a digest."""
+        name = image.partition(":")[0]
+        listed = self.ask("image", "ls", "--format", "{{.Repository}}:{{.Tag}}", name) or ""
+        return [other for other in listed.split() if other != image and re.fullmatch(name + ":[0-9a-f]{12}", other)]
 
     def make_image(self, image: str, own: bool) -> bool:
         """Build Limn's own image, or pull one the owner named, with Docker's progress on the terminal. The build gets
@@ -300,6 +307,14 @@ def command_folder(state: Path) -> Path:
     return folder
 
 
+def say_older(docker: Docker, image: str) -> None:
+    """Say on the terminal which images of other versions stand beside `image`, just made, and how to remove them. Limn
+    removes none: another Limn of this computer may use them."""
+    if older := docker.older_images(image):
+        print("            older versions of Limn left %s, about 1 GB each." % ", ".join(older))
+        print("            No other Limn here needs them? docker image rm %s" % " ".join(older), flush=True)
+
+
 def runs_in_container(tool: str) -> bool:
     """Whether PATH leads this process's `tool` to one of the commands above, and so into a container."""
     found = shutil.which(tool)
@@ -451,6 +466,8 @@ def start_tex(
                     image_id = docker.image_id(name) if docker.make_image(name, own=image is None) else None
                     if image_id is None:
                         raise OSError("the image %s could not be made" % name)
+                    if image is None:
+                        say_older(docker, name)
                 tex = start_containers(docker, name, image_id, state, builds)
             except OSError as error:
                 if mode == "docker":

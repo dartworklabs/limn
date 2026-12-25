@@ -85,7 +85,8 @@ def test_the_machine_needs_every_tool_of_the_kind(machine, kind, programs, enoug
 def fake_docker(folder: Path, image: str | None, log: Path, status: int = 0, known: str = "") -> Path:
     """A program in docker's place: it answers `version`, knows the images whose name holds `known` by the id given
     (None: not yet made), writes down every other call and ends a `run` with `status` - one that keeps a container open,
-    whose first process is `cat`, when its input ends. `build` makes the image known."""
+    whose first process is `cat`, when its input ends. `build` makes the image known. The file `images` beside it lists
+    the images `image ls` finds."""
     program = folder / "docker"
     program.write_text(
         "#!%s\nimport json, os, sys\n"
@@ -95,11 +96,13 @@ def fake_docker(folder: Path, image: str | None, log: Path, status: int = 0, kno
         "    if %r not in args[-1] or image is None and not os.path.exists(made): sys.exit(1)\n"
         "    print(image or 'sha256:made')\n"
         "elif args[0] == 'info': print('[]')\n"
+        "elif args[:2] == ['image', 'ls']:\n"
+        "    if os.path.exists(%r): print(open(%r).read())\n"
         "else:\n"
         "    open(%r, 'a').write(json.dumps(args) + '\\n')\n"
         "    if args[0] == 'build' or 'cat' in args: open(made, 'a').write(sys.stdin.read())\n"
         "    sys.exit(%d if args[0] == 'run' else 0)\n"
-        % (sys.executable, image, str(folder / "made"), known, str(log), status)
+        % (sys.executable, image, str(folder / "made"), known, *[str(folder / "images")] * 2, str(log), status)
     )
     program.chmod(0o755)
     return program
@@ -194,7 +197,22 @@ def test_the_first_start_at_a_terminal_makes_the_image(machine, tmp_path, capfd)
     assert office.start_office(["word"], tmp_path) is None
     assert calls(tmp_path / "log") == [["build", "-t", office.image_name(), "-"]]
     assert (folder / "made").read_bytes() == (office.IMAGE_DIR / "Dockerfile").read_bytes()
-    assert "first time only" in capfd.readouterr().out
+    said = capfd.readouterr().out
+    assert "first time only" in said and "older" not in said
+
+
+def test_an_image_made_after_an_update_names_the_ones_it_replaces(machine, tmp_path, capfd):
+    """An update that needs another image leaves the old one, about 1 GB, and nobody would know. Only images Limn named
+    are listed, never the one just made, and none is removed: another Limn of the computer may use it."""
+    folder = machine(*office.POPPLER)
+    fake_docker(folder, None, tmp_path / "log")
+    old = "limn-office:0123456789ab"
+    (folder / "images").write_text(
+        "\n".join((office.image_name(), old, "limn-office:dev", "limn-office-x:0123456789ab"))
+    )
+    office.start_office(["word"], tmp_path)
+    assert "docker image rm %s\n" % old in capfd.readouterr().out
+    assert [call[0] for call in calls(tmp_path / "log")] == ["build"]
 
 
 @pytest.mark.parametrize("kind", ["pdf", "figure", "typst"])

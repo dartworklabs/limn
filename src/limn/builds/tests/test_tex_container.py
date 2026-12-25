@@ -209,6 +209,26 @@ def test_a_server_of_another_test_reaches_no_docker(private_env):
     assert "no Docker answers" in refused.message
 
 
+def test_a_new_tex_image_names_the_older_ones(private_env, monkeypatch, capsys):
+    """The same for the image that runs LaTeX (test_office_container.py has the rest); an image the owner named with
+    --tex-image replaces none of Limn's."""
+    bin_folder = private_env / "bin"
+    bin_folder.mkdir()
+    (bin_folder / "docker").write_text(
+        "#!/bin/sh\ncase \"$1 $2\" in\n'image ls') echo limn-tex:0123456789ab ;;\n"
+        "'image inspect') test -e '%(made)s' && echo sha256:1 ;;\n'build -t'|pull*) touch '%(made)s' ;;\nrun*) exit 1 ;;\nesac\n"
+        % {"made": private_env / "made"}
+    )
+    (bin_folder / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", "%s:/usr/bin:/bin" % bin_folder)
+    for image, told in ((None, True), ("mine", False)):
+        (private_env / "made").unlink(missing_ok=True)
+        assert isinstance(
+            tex.start_tex("docker", image, private_env / "state", [private_env / "build"]), StartupRefused
+        )
+        assert ("docker image rm limn-tex:0123456789ab" in capsys.readouterr().out) is told
+
+
 # ---------------------------------------------------------------- a container that ends while the server runs
 
 

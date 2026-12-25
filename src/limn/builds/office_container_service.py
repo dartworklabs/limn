@@ -34,6 +34,7 @@ from limn.builds.tex_container_service import (
     folder_mounts,
     image_here,
     image_name as tex_image_name,
+    say_older,
     time_zone,
     write_command,
 )
@@ -214,7 +215,10 @@ def make_office_image(docker: Docker) -> str | None:
         return present
     with (IMAGE_DIR / "Dockerfile").open("rb") as recipe:
         done = subprocess.run([docker.path, "build", "-t", image, "-"], stdin=recipe, check=False)
-    return docker.image_id(image) if done.returncode == 0 else None
+    if done.returncode != 0:
+        return None
+    say_older(docker, image)
+    return docker.image_id(image)
 
 
 def set_up_office() -> str | None:

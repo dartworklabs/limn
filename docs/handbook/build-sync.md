@@ -40,7 +40,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 | `host` | 늘 호스트의 도구를 쓴다 |
 | `docker` | 늘 컨테이너를 쓴다. 못 쓰면 이유를 알리고 시작을 거부한다. TeX가 있는 컴퓨터에서도 원고 코드를 가두는 데 쓸 수 있다 |
 
-**이미지.** 처음 쓸 때 [`tex_image/Dockerfile`](../../src/limn/builds/tex_image/Dockerfile)로 `limn-tex:<Dockerfile 해시>`를 만든다. 몇 분이 걸리고 디스크를 1.3 GB쯤 쓰며, 진행 상황은 터미널에 나온다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 `auto`에서 이미지를 만들지 않는다. 기동 확인이 기다리다 실패로 끝나기 때문이다. 그때는 `limn serve --tex docker`를 터미널에서 한 번 실행한다. 이미지에 없는 패키지가 필요하면 `--tex-image`로 `latexmk`·`synctex`·Perl·Poppler가 든 다른 이미지를 준다. 컨테이너의 빌드가 패키지·클래스·스타일이나 글꼴을 찾지 못하면, 빌드 로그 끝에 그 이름과 두 길(원고 폴더에 넣기, 다른 이미지)을 한 줄로 더한다. 호스트의 TeX로 돌린 빌드에는 더하지 않는다.
+**이미지.** 처음 쓸 때 [`tex_image/Dockerfile`](../../src/limn/builds/tex_image/Dockerfile)로 `limn-tex:<Dockerfile 해시>`를 만든다. 몇 분이 걸리고 디스크를 1.3 GB쯤 쓰며, 진행 상황은 터미널에 나온다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 `auto`에서 이미지를 만들지 않는다. 기동 확인이 기다리다 실패로 끝나기 때문이다. 그때는 `limn serve --tex docker`를 터미널에서 한 번 실행한다. 이미지를 만든 뒤 다른 판의 Limn이 만든 `limn-tex:<해시>`가 남아 있으면 그 이름과 지우는 명령을 알린다. 이 컴퓨터의 다른 Limn이 쓸 수 있으므로 Limn이 지우지는 않는다. 이미지에 없는 패키지가 필요하면 `--tex-image`로 `latexmk`·`synctex`·Perl·Poppler가 든 다른 이미지를 준다. 컨테이너의 빌드가 패키지·클래스·스타일이나 글꼴을 찾지 못하면, 빌드 로그 끝에 그 이름과 두 길(원고 폴더에 넣기, 다른 이미지)을 한 줄로 더한다. 호스트의 TeX로 돌린 빌드에는 더하지 않는다.
 
 **격리.** 컨테이너는 둘이다. `build`는 `latexmk`를 돌리고 빌드 사본만 쓰기로 본다. `read`는 SyncTeX와, 호스트에 없는 Poppler 도구를 돌리고 상태 폴더를 읽기 전용으로 본다. 원고의 `latexmkrc`가 상태 폴더의 토큰 해시를 읽지 못하게 나눈 것이다. 둘 다 네트워크와 capability가 없고 홈 폴더를 보지 못한다. 폴더는 호스트와 같은 경로에 마운트한다. SyncTeX와 `latexmk`가 절대 경로를 기록하고 묻기 때문이다.
 
@@ -70,7 +70,7 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 | 이미지가 없다 | 빌드가 실패하고 `limn para setup`을 실행하라고 알린다 |
 | Docker도 없다 | 빌드가 실패하고 Docker를 설치하라고 알린다. Docker가 이 계정을 거절하면(`permission denied`) 권한을 주는 길을 알린다 |
 
-이미지는 [`office_image/Dockerfile`](../../src/limn/builds/office_image/Dockerfile)로 만드는 `limn-office:<Dockerfile 해시>` 하나다. rhwp, LibreOffice Writer, Poppler, 한글 글꼴이 들어 있고 디스크를 0.7 GB쯤 쓴다. `limn serve`를 터미널에서 띄우면 처음 한 번 만든다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 만들지 않고 명령만 알린다. 이미지를 만든 뒤에는 서버를 다시 띄우지 않고 재빌드하면 된다. 다만 호스트에 Poppler가 없으면 쪽 이미지와 드래그한 글도 이 이미지의 컨테이너가 읽는데, 이 연결은 기동할 때만 만든다. 이미지를 나중에 만들었다면 그때는 서버를 다시 띄운다. 이 컨테이너는 상태 폴더를 읽기 전용으로 본다.
+이미지는 [`office_image/Dockerfile`](../../src/limn/builds/office_image/Dockerfile)로 만드는 `limn-office:<Dockerfile 해시>` 하나다. rhwp, LibreOffice Writer, Poppler, 한글 글꼴이 들어 있고 디스크를 0.7 GB쯤 쓴다. `limn serve`를 터미널에서 띄우면 처음 한 번 만든다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 만들지 않고 명령만 알린다. 남은 옛 이미지는 TeX 이미지처럼 알린다. 이미지를 만든 뒤에는 서버를 다시 띄우지 않고 재빌드하면 된다. 다만 호스트에 Poppler가 없으면 쪽 이미지와 드래그한 글도 이 이미지의 컨테이너가 읽는데, 이 연결은 기동할 때만 만든다. 이미지를 나중에 만들었다면 그때는 서버를 다시 띄운다. 이 컨테이너는 상태 폴더를 읽기 전용으로 본다.
 
 원본 없는 PDF, 그림 문서, Typst 문서는 Poppler만 있으면 쪽을 보인다. 호스트에 Poppler가 없고 Docker가 응답하면 같은 컨테이너를 띄운다. TeX 이미지만 만들어져 있으면 그것을 쓰고, 둘 다 없으면 이 이미지를 만든다. LaTeX 문서는 여기 들지 않는다. 그 도구의 자리는 `--tex`가 정한다(§컨테이너의 TeX).
 
