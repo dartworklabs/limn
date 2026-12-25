@@ -216,7 +216,7 @@ def test_a_new_tex_image_names_the_older_ones(private_env, monkeypatch, capsys):
     bin_folder.mkdir()
     (bin_folder / "docker").write_text(
         "#!/bin/sh\ncase \"$1 $2\" in\n'image ls') echo limn-tex:0123456789ab ;;\n"
-        "'image inspect') test -e '%(made)s' && echo sha256:1 ;;\n'build -t'|pull*) touch '%(made)s' ;;\nrun*) exit 1 ;;\nesac\n"
+        "'image inspect') test -e '%(made)s' && echo sha256:1 ;;\n'build -t'|pull*) touch '%(made)s' ;;\nrun*|exec*) exit 1 ;;\nesac\n"
         % {"made": private_env / "made"}
     )
     (bin_folder / "docker").chmod(0o755)
