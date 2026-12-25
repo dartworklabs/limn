@@ -14,6 +14,7 @@ from itertools import accumulate
 from typing import Protocol
 
 from limn.platform.tex_code import OPTION, Groups
+from limn.platform.tex_conditions import test_end
 from limn.platform.tex_macros import GIVEN, NotTaken
 from limn.platform.tex_words import (
     ACCENTS,
@@ -90,9 +91,6 @@ _FOR_TEX = {
     "newif": re.compile(r"\s*\\[A-Za-z@]+"),
     "input": re.compile(r"\s*[^\s{}\\]+"),  # the file \input names without braces
     "advance": re.compile(r"\s*\\[A-Za-z@]+\s*(?:by\s*)?%s" % _CONTROL),
-    "ifnum": re.compile(r"\s*%s\s*[<=>]\s*%s" % (_CONTROL, _CONTROL)),
-    "ifodd": re.compile(r"\s*%s" % _CONTROL),
-    "ifcase": re.compile(r"\s*%s" % _CONTROL),
     "cmidrule": re.compile(r"\s*(?:%s)?\s*(?:\([^()]{0,200}\))?\s*\{[^{}]{0,200}\}" % OPTION),
 }
 # The commands that TeX's \fi ends; not a sign, nor one that takes its branches in braces, as those of ifthen and etoolbox.
@@ -124,11 +122,12 @@ class Atoms:
     line holds or what is not known; `places`, the place at which TeX sets each, ascending; `written`, the place that
     writes it; `lent`, whether it is a macro's text, put in at the macro's call; `pieces`, those that begin a text of its
     own, such as one of several authors; `aside`, those of a group whose text may be printed elsewhere, such as a caption;
-    `refers`, those of a command that prints what it refers to and no text TeX kept, such as a citation; `counts`, those of
-    one that prints a number of its own, such as a footnote; `homes`, the number of the float, the caption or the note
-    each stands in, 0 for none: its text is a list of its own on the page, which no word around it is printed in; `labels`,
-    by that number, the command that prints the caption's or the note's number in both; `where`, the atoms of each text.
-    Which may be printed right beside which other: before, after."""
+    `refers`, those of a command that prints what it refers to and no text TeX kept, such as a citation, or one of the
+    manuscript's own of which the code does not tell what it prints; `counts`, those of one that prints a number of its
+    own, such as a footnote; `homes`, the number of the float, the caption or the note each stands in, 0 for none: its
+    text is a list of its own on the page, which no word around it is printed in; `labels`, by that number, the command
+    that prints the caption's or the note's number in both; `where`, the atoms of each text. Which may be printed right
+    beside which other: before, after."""
 
     texts: tuple[str, ...]
     places: tuple[int, ...]
@@ -144,10 +143,22 @@ class Atoms:
     _doors: Mapping[int, Sequence[int]]
     _exits: Mapping[int, Sequence[int]]
     _before: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    _alike: dict[tuple[bool, str], list[int]] = field(default_factory=dict)
 
     def between(self, first: int, last: int) -> range:
         """The atoms of the places first to last."""
         return range(bisect_left(self.places, first), bisect_right(self.places, last))
+
+    def alike(self, text: str, among: range) -> list[int]:
+        """The atoms of `among` that begin or end with the two letters that text begins or ends with."""
+        if not self._alike:
+            for atom, written in enumerate(self.texts):
+                for key in ((True, written[:2]), (False, written[-2:])) if len(written) > 1 else ():
+                    self._alike.setdefault(key, []).append(atom)
+        found = [self._alike.get(key, ()) for key in ((True, text[:2]), (False, text[-2:]))]
+        return sorted(
+            {atom for run in found for atom in run[bisect_left(run, among.start) : bisect_left(run, among.stop)]}
+        )
 
     def before(self, atom: int) -> tuple[int, ...]:
         """The atoms that what is printed right before atom may be: the one before it in the code or, where a group ends
@@ -231,7 +242,7 @@ class Texts:
         """Add what is printed at place. written: the place that writes it, when that is another. home: as Atoms has it.
         joined: letters, which go on the word right before them and may be gone on. A word that a comment cuts at the end of
         its line is on both. One longer than WORD_MAX is none, and goes on as another."""
-        if joined and self.joins and self.places and len(self.texts[-1]) < WORD_MAX:
+        if joined and self.joins and self.places and len(self.texts[-1]) < WORD_MAX and self.homes[-1] == home:
             self.texts[-1] += text
             if self.places[-1] == place:
                 return
@@ -263,10 +274,9 @@ class Texts:
 
     def _let_in(self, ways: dict[int, set[int]], around: Iterable[int]) -> None:
         """Add around, those of them that are left, to what may stand right before what comes now."""
-        doors = ways.setdefault(len(self.texts), set())
-        doors.update(atom for atom in around if atom < len(self.texts))
-        while len(doors) > NEAR_MAX:
-            doors.remove(min(doors))
+        here = len(self.texts)
+        doors = {*ways.get(here, ()), *(atom for atom in around if atom < here)}
+        ways[here] = doors if len(doors) <= NEAR_MAX else {*sorted(doors)[-NEAR_MAX:]}
 
     def pass_over(self) -> None:
         """Let what comes now stand right behind what stood before the last atom, a key, which may print nothing."""
@@ -516,9 +526,11 @@ class _Open:
 
 @dataclass(slots=True)
 class _Condition:
-    """An \\if that is not closed: what stood before it, and what each of its branches ended with, those that are over."""
+    """An \\if that is not closed: what stood before it, whether it is told where its test ends, and what each of its
+    branches ended with, those that are over."""
 
     around: frozenset[int]
+    is_told: bool
     ends: set[int] = field(default_factory=set)
     turned: bool = False  # whether it has an \\else
 
@@ -848,11 +860,16 @@ class Reader:
         if name in _DEFINING and _NAME_FOLLOWS.match(code, end) is None:
             return end
         if name in _FOR_TEX and (given := _FOR_TEX[name].match(code, end)) is not None:
-            self._branch(name, code, end)
             return given.end()
         if name == "csname" and (named := _NAMED.match(code, end)) is not None:
             name, end = named[1], named.end()
         called, own = self._templates.command(name)
+        if name.startswith("if") and _CONDITION.match(code, end - len(name) - 1) is not None:
+            match own:
+                case None | NotTaken():
+                    return self._condition(called, code, end, place)
+                case Template():
+                    pass  # a command of the manuscript's whose name only begins like that of a condition
         if name in KNOWN and called != name:
             own = None
         else:
@@ -884,21 +901,29 @@ class Reader:
             self._mark_printed(place)
             return quoted[1] + 1
         self._begin_call(name, place, own)
-        self._branch(name, code, end)
+        self._branch(name)
         return end
 
-    def _branch(self, name: str, code: str, end: int) -> None:
-        """Take the \\if, the \\else or the end of a condition: TeX reads one of the branches between them, so that what
-        stands behind one may be printed right behind what stood before it. What the condition is, is not
-        known. The command's name ends at end in code."""
+    def _condition(self, name: str, code: str, end: int, place: int) -> int:
+        """Take an \\if, whose name ends at end in code; where reading goes on: behind its test, where that is told."""
+        self._part()
+        self._over()
+        tested = test_end(name, code, end)
+        self._conditions.append(_Condition(self.printed.way_in(), is_told=tested is not None))
+        if tested is None:
+            self._begin_call(name, place, None)
+        return end if tested is None else tested
+
+    def _branch(self, name: str) -> None:
+        """Take the \\else or the end of a condition: TeX reads one of the branches between them, so that what stands behind
+        one may be printed right behind what stood before it. Which TeX read is not known. Where the test of the \\if is
+        not told, words of it may stand before the first branch: then no other is told to follow what stood before."""
         printed = self.printed
-        if name.startswith("if") and _CONDITION.match(code, end - len(name) - 1) is not None:
-            self._conditions.append(_Condition(printed.way_in()))
-        elif name in ("else", "or") and self._conditions:
+        if name in ("else", "or") and self._conditions:
             here = self._conditions[-1]
             here.ends |= printed.way_in()
             here.turned = here.turned or name == "else"
-            printed.turn(here.around)
+            printed.turn(here.around if here.is_told else ())
         elif name in ("fi", "repeat") and self._conditions:
             here = self._conditions.pop()
             printed.turn(here.ends if here.turned else here.ends | here.around)
@@ -917,9 +942,10 @@ class Reader:
     def _begin_call(self, name: str, place: int, own: Template | NotTaken | None) -> None:
         """Begin the call of a command, by what the tables of tex_words or its own definition say that it prints."""
         call = _Call(place, name, KEYS.get(name, 0))
+        is_loose = False
         match own:
             case NotTaken():
-                own = None
+                own, is_loose = None, True
                 if name in KNOWN:
                     self._print(place, "")  # a command of LaTeX's that the manuscript may have made anew
             case Template() | None:
@@ -948,7 +974,7 @@ class Reader:
             elif name in NUMBERED:
                 call.number = self._print_number(place, self.printed.counts)
         elif own is None or not (own.parts or own.takes):
-            self._print(place, "")
+            self._print_number(place, self.printed.refers if is_loose else set())
         else:
             self.heads = self.heads or own.heads
             call.own = _Expansion(own, place, len(self.printed.texts))

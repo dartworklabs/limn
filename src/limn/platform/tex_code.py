@@ -51,7 +51,8 @@ _BRACES = re.compile(r"\\.|[{}\[\]]", re.DOTALL)
 _ENDS_FILE = re.compile(r"\\endinput(?![A-Za-z@])")
 # The first two are no edge: a line break, and a command that is printed by its letters.
 _ENVIRONMENT_EDGE = re.compile(r"\\\\|\\string\s*\\|\\(?:(begin)|end)\s*\{([^{}]*)\}")
-_FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
+# What TeX reads as an \iffalse, or passes over as the meaning that a \let gives another name.
+_FALSE = re.compile(r"\\let\s*\\[A-Za-z@]+\s*=?\s*\\iffalse(?![A-Za-z@])|(?P<opens>\\iffalse)(?![A-Za-z@])")
 _CONDITION = re.compile(r"\\(?:(if[A-Za-z@]*)|(fi|else))(?![A-Za-z@])")
 NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
 
@@ -292,11 +293,11 @@ def _without_false(code: str, depth: int) -> tuple[str, int]:
     at = 0
     while True:
         if not depth:
-            opens = _FALSE.search(code, at)
+            opens = next((found for found in _FALSE.finditer(code, at) if found["opens"]), None)
             if opens is None:
                 kept.append(code[at:])
                 return "".join(kept), 0
-            kept.append(code[at : opens.start()])
+            kept.append(code[at : opens.start("opens")])
             depth, at = 1, opens.end()
         step = _CONDITION.search(code, at)
         if step is None:

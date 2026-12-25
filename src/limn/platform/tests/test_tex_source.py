@@ -53,10 +53,14 @@ def printed(code: str, preamble: str = "") -> str:
         ("\\iffalse hidden \\fi shown", "shown"),
         ("\\iffalse hidden \\ifnum hidden \\fi hidden \\else shown \\fi too", "shown too"),
         ("\\iffalse hidden\nhidden\n\\fi shown", "shown"),
+        ("\\ifdim 2pt>1pt shown\\fi", "shown"),
+        ("\\ifnum\\value{page}=0 one\\else two\\fi", "one two"),
+        ("\\ifx ab one\\else two\\fi", "one two"),
         ("shown \\endinput hidden\nhidden", "shown"),
         ("\\begin{comment}\nhidden\n\\end{comment}\nshown", "shown"),
         ("\\begin{tabular}{lcr} one & two \\\\[2pt] three & four \\end{tabular}", "one two three four"),
         ("\\item[Heat] loss", "? heat loss"),
+        ("a \\footnote{air}mass", "a ? air mass"),
         ("\\unknowncommand", "?"),
     ],
 )
@@ -76,7 +80,7 @@ def test_a_line_may_print_what_it_says(code: str, words: str) -> None:
         ("\\NewDocumentCommand{\\doc}{o m}{#2}", "\\doc[hidden]{shown}", "shown"),
         ("\\NewDocumentCommand{\\doc}{s m}{\\emph{#2}}", "\\doc{one} \\doc*{two}", "one two"),
         ("\\NewDocumentCommand{\\doc}{O{usual} m}{#2 #1}", "\\doc{case} \\doc[rare]{case}", "case usual case rare"),
-        ("\\providecommand{\\co}{one}\n\\providecommand{\\co}{two}", "\\co", "one"),
+        ("\\providecommand{\\co}{one}", "\\co", "?"),  # a package may have given it a meaning before
         ("\\newcommand{\\co}{one}\n\\renewcommand{\\co}{two}", "\\co", "two"),
         ("\\expandafter\\def\\csname co\\endcsname{one}", "\\co", "one"),
         ("\\makeatletter\\@namedef{co}{one}\\makeatother", "\\co", "one"),
@@ -211,6 +215,14 @@ def test_the_branches_of_a_condition_are_printed_one_or_the_other(code: str, aft
     """Behind an \\else stands what stood before the \\if, and behind the \\fi what ends any branch, or what stood before the
     \\if where no branch may be read."""
     assert beside(code, after) == near
+
+
+def test_many_branches_are_read_without_going_back_over_them() -> None:
+    """Each may stand before what comes behind the condition, and is noted for that once."""
+    branches = "a\\or " * 40_000
+    begun = time.process_time()
+    order_of(f"\\begin{{document}}\n\\ifcase1 {branches}\\fi\n\\end{{document}}")
+    assert time.process_time() - begun < SECONDS_MAX
 
 
 def test_the_same_words_in_both_branches_of_a_condition_are_told_both_lines() -> None:
@@ -638,8 +650,15 @@ def test_the_code_of_a_sageblock_is_printed():
             "\\y\n\\renewcommand{\\x}{wall}\n\\y",
             "heat loss wall loss",
         ),
-        ("\\newcommand{\\name}[1]{\\def\\x{of #1}}", "\\name{heat}\n\\x wall", "of ? wall"),
+        ("\\newcommand{\\name}[1]{\\def\\x{of #1}}", "\\name{heat}\n\\x wall", "? wall"),
         ("\\newif\\ifwarm\n\\newcommand{\\x}{heat}", "\\x\n\\renewcommand{\\x}{loss}\n\\x", "heat loss"),
+        ("\\newcommand{\\y}{\\x wall}\n\\newcommand{\\x}{heat}", "\\y", "heat wall"),
+        ("", "\\x\n\\renewcommand{\\x}{loss}\n\\x", "? loss"),
+        ("", "\\x\n{\\renewcommand{\\x}{loss}}\n\\x", "? ?"),
+        ("", "\\ifnum 0=1\n\\renewcommand{\\x}{loss}\n\\fi\n\\x", "?"),
+        ("\\let\\ifdraft\\iffalse", "heat loss", "heat loss"),
+        ("\\let\\ifdraft=\\relax\n\\def\\x{heat}", "\\x", "heat"),
+        ("\\ifx\\ifdraft\\iftrue\\fi\n\\ifdefined\\ifdraft\\fi\n\\def\\x{heat}", "\\x", "heat"),
         (
             "\\newenvironment{e}{Heat}{air}",
             "\\begin{e}\n\\end{e}\n\\renewenvironment{e}{Loss}{wall}\n\\begin{e}\n\\end{e}",
@@ -666,6 +685,13 @@ def test_the_code_of_a_sageblock_is_printed():
         "within the text of another",
         "of what another was given",
         "behind a new condition",
+        "the text of another that is made first",
+        "one of a package made anew",
+        "one of a package made anew in a group",
+        "one of a package made anew in a condition",
+        "a condition that is let be another",
+        "behind a condition that is let be nothing",
+        "behind conditions on the names of others",
         "an environment",
         "an environment in a group",
     ],
@@ -698,6 +724,21 @@ def test_the_definitions_of_other_files_stand_where_those_are_read():
         *("heat", "warm", ""),
         *("loss", "warm", ""),
     ]
+
+
+def test_a_style_file_that_the_record_names_first_is_read():
+    """The record of a build numbers its files as TeX opened them, and its first may be one without a document."""
+    texts = {"/copy/own.sty": ["\\newcommand{\\x}{heat}"], "/copy/main.tex": ["\\begin{document}", "\\x"]}
+    atoms = reading_order({1: "/copy/own.sty", 2: "/copy/main.tex"}, texts.get).atoms
+    assert atoms.texts[-1] == "heat"
+
+
+def test_a_listing_of_the_manuscript_itself_defines_nothing_again():
+    """TeX opens the file a second time to print its lines, and no line names it for that in a way that is known."""
+    lines = ["\\begin{document}", "\\def\\x{heat}", "\\x", "\\listme", "\\x"]
+    names = {1: "/copy/main.tex", 2: "/copy/main.tex"}
+    atoms = reading_order(names, lambda _: lines).atoms
+    assert [atoms.texts[at] for at, place in enumerate(atoms.places) if place in (2, 4)] == ["heat", "heat"]
 
 
 def test_a_command_that_is_made_anew_again_and_again_is_looked_up_quickly():

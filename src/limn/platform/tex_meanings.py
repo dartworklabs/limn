@@ -1,11 +1,12 @@
 """Which of the definitions of a name holds where it is called. TeX takes the one it read last, and reads a manuscript in
 the order that tex_order lays out.
 
-A name with one definition, or with several that are the same, has that one wherever it is called. Of several the last
-one read before the call holds, where the code tells that. It does not where one of those read before stands in a group,
-an environment, a condition or another definition's text, where it stands on the line of the call, or where two files that
-one line reads both have one: then what the call prints is not known (NotTaken), and no line is told by a text that may
-not be there."""
+The last definition read before the call holds, where the code tells that. It does not where one of those read before
+stands in a group, an environment, a condition or another definition's text, where it stands on the line of the call, or
+where two files that one line reads both have one: then what the call prints is not known (NotTaken), and no line is told
+by a text that may not be there. Only where the name is new with a definition (\\newcommand) and all others are the same is
+it that one everywhere: a call elsewhere would be an error. Any other may stand in for one of LaTeX's or of a package's,
+which holds before it and where it does not."""
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -33,43 +34,48 @@ _Moment: TypeAlias = tuple[int, int]  # a place, and how far TeX is in the code 
 @dataclass(frozen=True, slots=True)
 class _Known:
     """The definitions of one name in the order they are read, each with the moment, what is known of the name behind it
-    up to the next, and whether that is known on the line of the definition too."""
+    up to the next, and whether that is known on the line of the definition too. before: what is known ahead of them all.
+    settles: the first place from which the name means the same for good."""
 
     moments: Sequence[_Moment]
     meanings: Sequence[Definition | SameAs | NotTaken]
-    is_one: Sequence[bool]
-
-    @property
-    def varies(self) -> bool:
-        """Whether the name has several meanings."""
-        return not self.is_one[-1]
+    is_told: Sequence[bool]
+    before: Definition | SameAs | NotTaken | None
+    settles: int
 
 
 def _known(read: Iterable[tuple[int, int, Defined, bool]]) -> _Known:
-    """What is known of a name defined so: of each definition its place, its file, itself and whether it is loose. One
-    that gives way is left out behind another, or is loose where that one is."""
+    """What is known of a name defined so: of each definition its place, its file, itself and whether that file is loose.
+    One that gives way is left out behind another that holds, or else is loose."""
     moments: list[_Moment] = []
     meanings: list[Definition | SameAs | NotTaken] = []
-    is_one: list[bool] = []
+    is_told: list[bool] = []
     first: Definition | SameAs | NotTaken | None = None
-    any_loose = False
+    any_loose = is_held = is_anywhere = False  # is_held: whether the name has a meaning of the manuscript's for sure
+    is_one, settles = True, 0
     for place, same_place in groupby(
         sorted(read, key=lambda each: (each[0], each[1], each[2].at)), lambda each: each[0]
     ):
         here = [*same_place]
         files = {file for _, file, _, _ in here}
         clashes = len(files) > 1 and any(each[2].meaning != here[0][2].meaning for each in here)
-        for _, _, defined, is_loose in here:
+        was, was_held = meanings[-1] if meanings else None, is_held
+        for _, _, defined, of_loose in here:
             if defined.gives_way and first is not None and not any_loose:
                 continue
-            is_loose = is_loose or (defined.gives_way and first is not None)
+            is_anywhere = is_anywhere or (of_loose and first is None)
             first = defined.meaning if first is None else first
-            any_loose = any_loose or is_loose or clashes
-            one = defined.meaning == first and (not is_one or is_one[-1])
+            any_loose = any_loose or defined.is_loose or of_loose or defined.gives_way or clashes
+            is_held = is_held or defined.is_first or not any_loose
+            was_held = was_held or defined.is_first
+            is_one = is_one and defined.meaning == first
             moments.append((place, defined.at))
-            is_one.append(one)
-            meanings.append(defined.meaning if one or not any_loose else NotTaken())
-    return _Known(moments, meanings, is_one)
+            is_told.append(is_one and was_held)
+            meanings.append(defined.meaning if (is_one and is_held) or not any_loose else NotTaken())
+        if meanings and (meanings[-1] != was or not is_told[-1]):
+            settles = place + (not is_told[-1])
+    before = meanings[0] if is_anywhere and is_one else None
+    return _Known(moments, meanings, is_told, before, settles)
 
 
 class Meanings:
@@ -81,8 +87,8 @@ class Meanings:
         self._environments: Mapping[str, _Known] = _by_name(files, lambda defined: defined.environments)
         self._place: int = 0
         self._turns: list[int] = sorted(
-            {place for names in (self._commands, self._environments) for known in names.values() if known.varies
-             for place, _ in known.moments}
+            {place for names in (self._commands, self._environments) for known in names.values()
+             for place, _ in known.moments if place <= known.settles}
         )  # fmt: skip
         self._now: tuple[int, int] = 0, 0
 
@@ -97,20 +103,17 @@ class Meanings:
         return self._now
 
     def varies(self, name: str, *, is_environment: bool) -> bool:
-        """Whether name means one thing here and another there."""
+        """Whether name means one thing here and another further down."""
         known = (self._environments if is_environment else self._commands).get(name)
-        return known is not None and known.varies
+        return known is not None and self._place < known.settles
 
     def environment(self, name: str) -> Definition | NotTaken | None:
         """What the environment name does here, None when the manuscript does not define it."""
         known = self._environments.get(name)
-        found = None if known is None else _found(known, self._place, None)
-        if known is None or found is None:
-            return None
-        match _held(known, found, self._place, None):
+        match None if known is None else _held(known, self._place, None)[0]:
             case SameAs():
                 return NotTaken()  # \let makes no environment
-            case (Definition() | NotTaken()) as meaning:
+            case (Definition() | NotTaken() | None) as meaning:
                 return meaning
 
     def command(self, name: str) -> tuple[str, Definition | NotTaken | None]:
@@ -119,31 +122,26 @@ class Meanings:
         place, at = self._place, None
         for _ in range(SAME_AS_MAX):
             known = self._commands.get(name)
-            found = None if known is None else _found(known, place, at)
-            if known is None or found is None:
+            if known is None:
                 return name, None
-            match _held(known, found, place, at):
+            meaning, moment = _held(known, place, at)
+            match meaning:
                 case SameAs(name=other):
-                    name, (place, at) = other, known.moments[found]
-                case (Definition() | NotTaken()) as meaning:
+                    name, (place, at) = other, moment
+                case Definition() | NotTaken() | None:
                     return name, meaning
         return name, NotTaken()
 
 
-def _found(known: _Known, place: int, at: int | None) -> int | None:
-    """The number of the last definition read before the sign at `at` of what is read at place, or before the next place
-    for None; when none is, the first for a call of a name of one meaning, else None."""
-    behind = bisect_left(known.moments, (place + 1, -1) if at is None else (place, at))
-    if behind:
-        return behind - 1
-    return None if known.varies or at is not None else 0
-
-
-def _held(known: _Known, found: int, place: int, at: int | None) -> Definition | SameAs | NotTaken:
-    """What the definition of that number (_found) says of the name there: nothing on its own line, where a call may stand
-    before it."""
-    is_told = known.is_one[found] or at is not None or known.moments[found][0] != place
-    return known.meanings[found] if is_told else NotTaken()
+def _held(known: _Known, place: int, at: int | None) -> tuple[Definition | SameAs | NotTaken | None, _Moment]:
+    """What the name means before the sign at `at` of what is read at place, or anywhere there for None, and the moment it
+    was given that. That is not known on the line of a definition, where a call may stand before it."""
+    found = bisect_left(known.moments, (place + 1, -1) if at is None else (place, at)) - 1
+    if found < 0:
+        return known.before if at is None else None, known.moments[0]
+    moment = known.moments[found]
+    is_told = known.is_told[found] or at is not None or moment[0] != place
+    return known.meanings[found] if is_told else NotTaken(), moment
 
 
 def _by_name(
@@ -154,6 +152,5 @@ def _by_name(
     for number, (definitions, where) in enumerate(files):
         for name, places in of(definitions).items():
             for defined in places:
-                is_loose = defined.is_loose or where.is_loose
-                read.setdefault(name, []).append((where.place(defined.at), number, defined, is_loose))
+                read.setdefault(name, []).append((where.place(defined.at), number, defined, where.is_loose))
     return {name: _known(places) for name, places in read.items()}

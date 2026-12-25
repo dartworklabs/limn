@@ -31,13 +31,15 @@ _SPACE = re.compile(r"(?:\s|%)*")
 _PARAMETER = re.compile(r"[#\ue023]+(\d)")  # the other is the sign as tex_code masks it in a quotation
 _SPECIFIER = re.compile(r"[a-zA-Z]")
 # What opens or closes a group, an environment or a condition; the first of a control sequence's letters is enough to pass
-# over any other.
+# over any other. A name that \newif, \let, \ifx or \ifdefined takes opens and closes nothing, whatever it is.
 _EDGE = re.compile(
     r"[{}]|\\(?:(?P<edge>begin|end)\s*\{(?P<name>[^{}]*)\}"
-    r"|(?:(?P<new>newif\s*\\)[A-Za-z@]+|(?P<opens>begingroup|bgroup)|(?P<closes>endgroup|egroup|fi)"
-    r"|(?P<condition>if[A-Za-z@]*))(?![A-Za-z@])|.)",
+    r"|(?:(?P<names>newif\s*\\[A-Za-z@]+|let\s*\\[A-Za-z@]+\s*(?:=\s*)?(?:\\[A-Za-z@]+)?)"
+    r"|(?P<opens>begingroup|bgroup)|(?P<closes>endgroup|egroup|fi)"
+    r"|(?P<condition>ifx\s*\\[A-Za-z@]+\s*(?:\\[A-Za-z@]+)?|ifdefined\s*\\[A-Za-z@]+|if[A-Za-z@]*))(?![A-Za-z@])|.)",
     re.DOTALL,
 )
+_FIRST = ("\\new", "\\New", "\\spnew")  # how the definitions begin that TeX takes for a new name alone
 _COUNT = re.compile(r"\s*0*([1-9])\s*")
 _IN_TURN = tuple(range(1, ARGUMENTS_MAX + 1))  # each parameter is the argument of its number
 
@@ -74,12 +76,14 @@ Meaning: TypeAlias = Definition | SameAs | NotTaken
 class Defined:
     """One place of a file's code that gives a name a meaning: where in the code it stands, whether TeX may not come by
     there, or what it defines may not hold behind it - it is in a group, an environment, a condition or the text of
-    another definition - and whether it gives way to a meaning that the name has."""
+    another definition - and whether it gives way to a meaning that the name has. is_first: whether TeX takes it only for a
+    name that has no meaning yet, as \\newcommand; another may stand in for that of LaTeX or a package."""
 
     at: int
     is_loose: bool
     gives_way: bool
     meaning: Meaning
+    is_first: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,7 +243,7 @@ def _outside(text: str) -> list[tuple[int, int]]:
         was_open = braces or others
         if found[0] in "{}":
             braces = max(0, braces + (1 if found[0] == "{" else -1))
-        elif braces or found["new"]:
+        elif braces or found["names"]:
             continue
         elif found["edge"] is not None:
             if found["name"].strip() == "document":
@@ -271,6 +275,7 @@ def definitions(text: str) -> Definitions:
         here, at = _Text(groups, found.end()), found.start()
         within = [end for end in within if end > at]
         is_loose = bool(within) or _is_loose(outside, at)
+        is_first = found[0].startswith(_FIRST)
         if len(within) >= NESTED_MAX:
             if (name := here.name(_NAME) or here.name(_NAME_IN_BRACES)) is not None:
                 for names in (commands, environments):
@@ -282,11 +287,11 @@ def definitions(text: str) -> Definitions:
                 commands.setdefault(name, []).append(Defined(at, is_loose, False, SameAs(other)))
         elif found["environment"] or found["xenvironment"] or found["theorem"]:
             for name, definition in _as_pair(_environment(found, here)):
-                environments.setdefault(name, []).append(Defined(at, is_loose, False, definition))
+                environments.setdefault(name, []).append(Defined(at, is_loose, False, definition, is_first))
         else:
             gives_way = found["latex"] == "providecommand" or (found["xparse"] or "").startswith("Provide")
             for name, definition in _as_pair(_command(found, here)):
-                commands.setdefault(name, []).append(Defined(at, is_loose, gives_way, definition))
+                commands.setdefault(name, []).append(Defined(at, is_loose, gives_way, definition, is_first))
         within.append(here.at)
     return Definitions(commands, environments, outside)
 

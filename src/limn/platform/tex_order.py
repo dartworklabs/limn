@@ -194,6 +194,7 @@ class _Source:
     def __init__(self, codes: Mapping[int, Code], names: Mapping[int, str], layout: _Layout) -> None:
         """codes: the files by the number of the input; names: how the build called them."""
         self._layout: _Layout = layout
+        self._names: Mapping[int, str] = names
         self._texts: Mapping[int, str] = {
             tag: "\n".join("" if literal else line for line, literal in zip(code.lines, code.literal, strict=True))
             for tag, code in codes.items()
@@ -240,13 +241,19 @@ class _Source:
 
     def files(self) -> Iterator[tuple[Definitions, Read]]:
         """What each file defines and where it is read, in the order TeX opened them. One that no line asks for may be
-        read anywhere, and one asked for in a group or a condition not at all."""
+        read anywhere, and one asked for in a group or a condition not at all. A file that is opened again, and no line
+        asks for that, is one that a listing prints."""
+        root = min((tag for tag in self._defined if (tag, 1) in self._layout.first), default=None)
+        opened = set[str]()
         for tag, defined in sorted(self._defined.items()):
+            if self._names[tag] in opened and tag not in self._asked:
+                continue
+            opened.add(self._names[tag])
             is_loose, by = False, tag
             while by in self._asked:
                 by, at = self._asked[by]
                 is_loose = is_loose or self._defined[by].is_loose(at)
-            if by == min(self._defined):
+            if by == root:
                 yield defined, Read(partial(self._place, tag), is_loose)
             else:
                 yield defined, Read(lambda _: -1, is_loose=True)
