@@ -213,7 +213,7 @@ def _render(fields: Record, order: Sequence[str], lifted: Record) -> dict[str, A
     return {**{key: merged[key] for key in order if key in merged}, **merged}
 
 
-def _copied(written: Record, core: PinCore) -> dict[str, Any]:
+def _copied(written: Record, core: PinCore) -> dict[str, object]:
     """A caller's own copy of a pin's stored record: a new dict with a new thread list of new entries, so a step that
     builds the pin's next record may set a field or append to the thread. Every other value is the pin's own, as it
     is among its fields. A rendering reads each record several times, so only the copy is made per call."""
@@ -269,7 +269,7 @@ class ThreadEntry:
         return cls(**taken, fields=_others(entry, _fitting(entry, THREAD_ENTRY_SHAPES)), order=tuple(entry))
 
     @cached_property
-    def _written(self) -> dict[str, Any]:
+    def _written(self) -> Record:
         """The entry as stored, put together once. Never handed out: record copies it."""
         return _render(self.fields, self.order, _stored(self, THREAD_ENTRY_SHAPES))
 
@@ -502,7 +502,7 @@ class OpenPin:
         return cls(core, claim, _others(record, lifted), tuple(record))
 
     @cached_property
-    def _written(self) -> dict[str, Any]:
+    def _written(self) -> Record:
         """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
         return _render(self.fields, self.order, self._lifted())
 
@@ -540,7 +540,7 @@ class ReviewPin:
         return cls(core, close, _others(record, lifted), tuple(record))
 
     @cached_property
-    def _written(self) -> dict[str, Any]:
+    def _written(self) -> Record:
         """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
         return _render(self.fields, self.order, self._lifted())
 
@@ -585,7 +585,7 @@ class DonePin:
         return cls(core, close, confirmation, _others(record, lifted), tuple(record))
 
     @cached_property
-    def _written(self) -> dict[str, Any]:
+    def _written(self) -> Record:
         """The pin as stored, put together once. Never handed out: record copies it (_copied)."""
         return _render(self.fields, self.order, self._lifted())
 
