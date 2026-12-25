@@ -109,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if cmd in ("version", "--version", "-V"):
         if len(args) > 1:
             print(f"limn: unknown argument: {args[1]}", file=sys.stderr)
-            return 1
+            return 2
         print("limn %s" % __version__)
         return 0
     if cmd == "serve":

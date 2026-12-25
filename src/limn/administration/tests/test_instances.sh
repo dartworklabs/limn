@@ -436,7 +436,7 @@ chk "list shows both instances and labels" "grep -qE '^paper-a +Paper A +18108 +
 chk "url prints the tailnet address" "[[ \$('$PV' url paper-a) == 'https://box.tail0000.ts.net:18008/' ]]"
 
 for args in "list paper-a" "ls --json" "status paper-a paper-b" "url paper-a paper-b" "snippet paper-a paper-b" \
-    "doc list paper-a paper-b" "version --json"; do
+    "doc list paper-a paper-b"; do
     # shellcheck disable=SC2086 # the words of a command line
     out=$("$PV" $args 2>&1)
     rc=$?

@@ -85,6 +85,27 @@ def test_an_unknown_command_is_named_and_sent_to_the_overview():
     assert r.stderr == "limn: unknown command: sevre (limn --help lists the commands)\n"
 
 
+@pytest.mark.parametrize(
+    ("line", "said"),
+    [
+        ("version extra", "limn: unknown argument: extra"),
+        ("auto-update enabel", "limn: unknown auto-update command: enabel"),
+        ("auto-update status paper", "limn: unknown argument: paper"),
+        ("auto-update allow-viewer paper", "limn: allow-viewer needs INSTANCE, PROVIDER and LOGIN"),
+    ],
+)
+def test_a_command_written_wrongly_says_what_it_takes_and_ends_with_2(tmp_path, line, said):
+    """A script tells a wrong command line (2) from a command that could not be done (1), and a person reads on stderr
+    which word was wrong. Nothing is written."""
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "PYTHONPATH": str(SRC), "LC_ALL": "C.UTF-8"}
+    r = subprocess.run(
+        [sys.executable, "-m", "limn", *line.split()], capture_output=True, text=True, timeout=60, env=env, check=False
+    )
+    assert (r.returncode, r.stdout) == (2, ""), r.stderr
+    assert r.stderr.startswith(said)
+    assert not list(tmp_path.iterdir())
+
+
 def test_the_overview_says_a_build_root_is_for_typst_too():
     """`<build root>::<main.typ>` is accepted, so the text beside it does not say LaTeX only."""
     assert "LaTeX only" not in limn("--help").stdout

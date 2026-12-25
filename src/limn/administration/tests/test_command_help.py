@@ -52,7 +52,7 @@ def every_command() -> list[tuple[str, ...]]:
         "doc": case_labels(ADMINISTRATION / "instance_documents.sh", "cmd_doc"),
         "token": compared_names(ADMINISTRATION / "tokens.py", "cmd_token", "sub"),
         "member": compared_names(ADMINISTRATION / "members.py", "cmd_member", "sub"),
-        "auto-update": compared_names(ADMINISTRATION / "update_schedule_service.py", "cmd_auto_update", "args[0]"),
+        "auto-update": compared_names(ADMINISTRATION / "update_schedule_service.py", "_misused", "command"),
     }
     top = compared_names(SRC / "limn" / "cli.py", "main", "cmd") | case_labels(ADMINISTRATION / "instances.sh", "main")
     return [(name,) for name in public(top)] + [
