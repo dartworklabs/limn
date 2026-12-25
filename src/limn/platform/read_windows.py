@@ -212,13 +212,17 @@ class Bounds:
                         self.order.opened[own[1]]
                     )  # a float, a minipage: it began where what closes there did
             above = box.parent
-            if above is None or above.late:
+            if above is None or (above.late and not self._is_last_row(above)):
                 break
             if above.kind == "[":
                 firsts += within(self._column(above).before(since))
             until = box.at + size_of(box)
             box = above
         return self._window(row, box, lasts, firsts, unit.at) if lasts or text or self._beside(box) else None
+
+    def _is_last_row(self, box: Node) -> bool:
+        """Whether box, whose own line is the one the page was put out at, is a row of a paragraph that ended there."""
+        return box.kind == "(" and any(self._place(kid) for kid in box.kids if not kid.is_box)
 
     def _beside(self, top: Node) -> list[tuple[Node, int]]:
         """The rows of text in the column that holds top, the last box around a word that TeX did not make to put the page out,
