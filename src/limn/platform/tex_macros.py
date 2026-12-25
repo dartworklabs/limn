@@ -5,8 +5,9 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
-from limn.platform.tex_code import group_end
+from limn.platform.tex_code import Groups
 
+NESTED_MAX = 8  # how many definitions deep one may stand in the texts of others and still be taken
 GIVEN = 0xF000  # the letter that stands for the first argument in a definition's code (Definition), less one
 _DEFINER = re.compile(
     r"\\(?:(?P<latex>(?:re)?newcommandx?|providecommand|DeclareRobustCommand|DeclareMathOperator)"
@@ -51,22 +52,13 @@ class Definitions:
     others: Mapping[str, str]
 
 
-def _bracket_end(text: str, start: int) -> int | None:
-    """Where the option in brackets that opens at start ends, right behind its bracket; None when it never does."""
-    depth = 0
-    for found in re.compile(r"\\.|[{}\]]", re.DOTALL).finditer(text, start):
-        depth += (found[0] == "{") - (found[0] == "}")
-        if found[0] == "]" and not depth:
-            return found.end()
-    return None
-
-
 class _Text:
     """The code of a file and how far it was taken."""
 
-    def __init__(self, text: str, at: int) -> None:
-        """at: right behind the command that defines."""
-        self._text: str = text
+    def __init__(self, groups: Groups, at: int) -> None:
+        """groups: those of the file's code. at: right behind the command that defines."""
+        self._groups: Groups = groups
+        self._text: str = groups.text
         self.at: int = at
 
     def name(self, pattern: re.Pattern[str]) -> str | None:
@@ -84,17 +76,16 @@ class _Text:
 
     def option(self) -> str | None:
         """The option in brackets here, None when there is none."""
-        self._skip()
-        end = _bracket_end(self._text, self.at) if self._text.startswith("[", self.at) else None
-        if end is None:
-            return None
-        held, self.at = self._text[self.at + 1 : end - 1], end
-        return held
+        return self._held("[")
 
     def group(self) -> str | None:
         """The group in braces here, None when there is none."""
+        return self._held("{")
+
+    def _held(self, opens: str) -> str | None:
+        """What the sign opens here, None when it does not stand here or nothing closes it."""
         self._skip()
-        end = group_end(self._text, self.at) if self._text.startswith("{", self.at) else None
+        end = self._groups.end(self.at) if self._text.startswith(opens, self.at) else None
         if end is None:
             return None
         held, self.at = self._text[self.at + 1 : end - 1], end
@@ -121,13 +112,14 @@ def _specified(specifiers: str) -> tuple[str, tuple[tuple[int, str], ...], list[
     defaults: list[tuple[int, str]] = []
     numbers: list[int] = []
     depth = 0
+    groups = Groups(specifiers)
     for at, letter in enumerate(specifiers):
         depth += (letter == "{") - (letter == "}")
         if depth or _SPECIFIER.fullmatch(letter) is None or specifiers[at - 1 : at] == "\\":
             continue
         out += "m" if letter in "mrRvb" else "" if letter in "st" else "o"
         numbers.append(0 if letter in "st" else len(out))
-        if letter == "O" and (default := _code(_Text(specifiers, at + 1).group())):
+        if letter == "O" and (default := _code(_Text(groups, at + 1).group())):
             defaults.append((len(out), default))
     return out, tuple(defaults), numbers
 
@@ -184,13 +176,22 @@ def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | 
 
 def definitions(files: Iterable[str]) -> Definitions:
     """What the code of a manuscript's files defines, in the order TeX opened them: of two definitions of one name the last,
-    but a \\providecommand only where there is none."""
+    but a \\providecommand only where there is none. One that stands deeper than NESTED_MAX in the texts of others is not
+    taken, which would copy its text once for each of them: what its command prints counts as not known."""
     commands: dict[str, Definition] = {}
     environments: dict[str, Definition] = {}
     others: dict[str, str] = {}
     for text in files:
+        groups = Groups(text)
+        within: list[int] = []  # where the definitions end that the place reached is in
         for found in _DEFINER.finditer(text):
-            here = _Text(text, found.end())
+            here = _Text(groups, found.end())
+            within = [end for end in within if end > found.start()]
+            if len(within) >= NESTED_MAX:
+                if (name := here.name(_NAME) or here.name(_NAME_IN_BRACES)) is not None:
+                    commands.pop(name, None)
+                    environments.pop(name, None)
+                continue
             if found["let"]:
                 name, other = here.name(_NAME), here.name(_OTHER)
                 if name and other and name != other:
@@ -202,6 +203,7 @@ def definitions(files: Iterable[str]) -> Definitions:
                 for name, definition in _as_pair(_command(found, here)):
                     if not known or name not in commands:
                         commands[name] = definition
+            within.append(here.at)
     return Definitions(commands, environments, others)
 
 

@@ -7,6 +7,7 @@ later sees its words and none of its commands (docs/adr/0107-lines-by-reading-or
 """
 
 import re
+from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -40,6 +41,7 @@ _STEP = re.compile(
 _OPTION = re.compile(r"\s*\[[^\]]*\]")
 _LANGUAGE = re.compile(r"\s*\{[^{}]*\}")
 _IN_BRACES = frozenset({"url", "path", "nolinkurl", "href"})
+_BRACES = re.compile(r"\\.|[{}\[\]]", re.DOTALL)
 _ENDS_FILE = re.compile(r"\\endinput(?![A-Za-z@])")
 _ENDS_DOCUMENT = re.compile(r"\\end\s*\{document\}")
 _FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
@@ -74,14 +76,42 @@ class Code:
     goes_on: tuple[bool, ...]
 
 
-def group_end(text: str, start: int) -> int | None:
-    """Where the group in braces that opens at start in text ends, right behind its brace; None when it never does."""
-    depth = 0
-    for found in re.compile(r"\\.|[{}]", re.DOTALL).finditer(text, start):
-        depth += (found[0] == "{") - (found[0] == "}")
-        if not depth:
-            return found.end()
-    return None
+class Groups:
+    """Where the groups in braces and the options in brackets of a text end. The text is gone through once, when the first
+    is asked for: thousands of groups that never close cost no more than one."""
+
+    def __init__(self, text: str) -> None:
+        """text: code, a line of it or a whole file."""
+        self.text: str = text
+        self._ends: dict[int, int] | None = None
+
+    def end(self, start: int) -> int | None:
+        """Where what opens at start ends, right behind its brace or bracket; None when it never does or nothing opens
+        there. An option ends at the first bracket that no group in it holds."""
+        if self._ends is None:
+            self._ends = _ends_of(self.text)
+        return self._ends.get(start)
+
+
+def _ends_of(text: str) -> dict[int, int]:
+    """For each brace and bracket of text that opens something, where that ends (Groups.end)."""
+    ends: dict[int, int] = {}
+    groups: list[int] = []
+    options: list[list[int]] = [[]]  # the brackets open in the text itself and in each of groups
+    for found in _BRACES.finditer(text):
+        sign, at = found[0], found.start()
+        if sign == "{":
+            groups.append(at)
+            options.append([])
+        elif sign == "[":
+            options[-1].append(at)
+        elif sign == "]":
+            ends.update(dict.fromkeys(options[-1], at + 1))
+            options[-1].clear()
+        elif sign == "}" and groups:
+            ends[groups.pop()] = at + 1
+            options.pop()
+    return ends
 
 
 def quoting(files: Iterable[Sequence[str]]) -> Quoting:
@@ -95,9 +125,11 @@ def quoting(files: Iterable[Sequence[str]]) -> Quoting:
             literal.update(name.strip() for name in found.groups() if name)
         literal.update(f"{found[1].strip()}code" for found in _OWN_MINTED.finditer(text))
         silent.update(found[1].strip() for found in _OWN_SILENT.finditer(text))
-        for found in _OWN_ENVIRONMENT.finditer(text):
-            end = group_end(text, found.end() - 1)
-            if end is not None and _BEGINS_LITERAL.search(text, found.end(), end) is not None:
+        groups, literals = Groups(text), [found.span() for found in _BEGINS_LITERAL.finditer(text)]
+        for found in _OWN_ENVIRONMENT.finditer(text) if literals else ():
+            end = groups.end(found.end() - 1)
+            first = bisect_left(literals, (found.end(), 0))
+            if end is not None and first < len(literals) and literals[first][1] <= end:
                 literal.add(found[1].strip())
         for found in _CLASS.finditer(text):
             signs.update(_QUOTES_BY_CLASS.get(found[1].strip(), ""))
@@ -110,9 +142,10 @@ def quoting(files: Iterable[Sequence[str]]) -> Quoting:
     return Quoting(frozenset(literal), frozenset(silent), frozenset(signs), begins)
 
 
-def _quoted(line: str, start: int, command: str) -> tuple[int, int] | None:
-    """From where to where what a command quotes stands in line, whose name ends at start; None when it quotes nothing
-    there: its name alone is given, or it goes on in the next line."""
+def _quoted(groups: Groups, start: int, command: str) -> tuple[int, int] | None:
+    """From where to where what a command quotes stands in the line that groups are of, whose name ends at start; None
+    when it quotes nothing there: its name alone is given, or it goes on in the next line."""
+    line = groups.text
     if command in ("lstinline", "mintinline", "Verb") and (option := _OPTION.match(line, start)) is not None:
         start = option.end()
     if command == "mintinline":
@@ -124,7 +157,7 @@ def _quoted(line: str, start: int, command: str) -> tuple[int, int] | None:
     if not sign or sign.isalpha() or sign in " }]":
         return None
     if sign == "{" and command not in ("verb", "spverb"):
-        end = group_end(line, start)
+        end = groups.end(start)
         return None if end is None else (start + 1, end - 1)
     end = line.find(sign, start + 1)
     return None if end < 0 or command in _IN_BRACES and sign in "[,.;:)" else (start + 1, end)
@@ -144,12 +177,13 @@ class _Lines:
             return line
         out: list[str] = []
         done = at = 0
+        groups = Groups(line)
         while (step := _STEP.search(line, at)) is not None:
             at = step.end()
             if step["comment"]:
                 return "".join((*out, line[done : step.start()]))
             if step["quotes"]:
-                held, table = _quoted(line, at, step["quotes"]), _MASKED
+                held, table = _quoted(groups, at, step["quotes"]), _MASKED
                 if step["quotes"] in _IN_BRACES:
                     table = _MASKED_IN_URL
             elif step["sign"] in self.signs:

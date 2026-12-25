@@ -7,6 +7,8 @@ missing here gets no line, and one that is not printed and stands here draws ano
 Run: uv run pytest -q src/limn/platform/tests/test_tex_source.py
 """
 
+import time
+
 import pytest
 
 from limn.platform.tex_order import ReadingOrder, reading_order
@@ -226,3 +228,35 @@ def test_words_are_compared_without_case_accents_and_forms() -> None:
     assert folded("𝐱") == "x"
     assert folded("Café") == "cafe" == folded("Cafe\u0301")
     assert folded("한글") == "한글"
+
+
+SECONDS_MAX = 1.0  # of the processor's time for a manuscript of some kilobytes: most took longer than 2 each
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("x", "\\def\\a{" * 4_000),
+        ("x", "\\newcommand{\\a}{" * 2_500),
+        ("x", "\\newcommand{\\a}[" * 2_500),
+        ("x", "\\newenvironment{a}{" * 1_500 + "}{}" * 1_500),
+        ("\\url{a " * 5_000, ""),
+    ],
+    ids=["def", "newcommand", "option", "nested environments", "url"],
+)
+def test_a_group_that_many_commands_open_and_none_closes_is_read_once(code: str, preamble: str) -> None:
+    """The end of a group is looked for once, not from each command again."""
+    begun = time.process_time()
+    order_of(f"{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
+    assert time.process_time() - begun < SECONDS_MAX
+
+
+def test_the_text_of_a_command_defined_deep_within_others_is_not_known() -> None:
+    """It is not taken again for each text it stands in: what the command prints is left open."""
+
+    def innermost(depth: int) -> str:
+        """What the last of so many commands prints, each defined in the text of the one before it."""
+        names = [f"\\q{letter}" for letter in "abcdefghijkl"[:depth]]
+        return printed(names[-1], "".join(f"\\newcommand{{{name}}}{{" for name in names) + "deep" + "}" * depth)
+
+    assert (innermost(8), innermost(9)) == ("deep", "?")
