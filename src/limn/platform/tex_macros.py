@@ -24,7 +24,7 @@ _NAME = re.compile(
 _NAME_IN_BRACES = re.compile(r"\s*\{\s*([^{}\\]*?)\s*\}")
 _OTHER = re.compile(r"\s*=?\s*\\([A-Za-z@]+)")
 _SPACE = re.compile(r"(?:\s|%)*")
-_PARAMETER = re.compile(r"#+(\d)")
+_PARAMETER = re.compile(r"[#\ue023]+(\d)")  # the other is the sign as tex_code masks it in a quotation
 _SPECIFIER = re.compile(r"[a-zA-Z]")
 
 

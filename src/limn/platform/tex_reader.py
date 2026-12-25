@@ -58,6 +58,12 @@ _MATH_ENVIRONMENT = re.compile(
 _ENVIRONMENT_NAME = re.compile(r"\s*\{\s*([^{}]*?)\s*\}")
 _VERB = re.compile(r"\*?([^A-Za-z*\s{}\[\]])(.*?)\1")
 _WORD = re.compile(r"[^\W_]+")
+_WORD_OR_GIVEN = re.compile(r"[^\W_]+|[%s-%s]" % (chr(GIVEN + 1), chr(GIVEN + 9)))
+# Commands that print the name of the command right behind them, and what defines another when its name follows.
+_NAMES_NEXT = frozenset({"string", "meaning", "cmd", "DescribeMacro", "cs"})
+_NEXT = re.compile(r"\s*\{?\s*\\([A-Za-z@]+)")
+_KEY_FOLLOWS = re.compile(r"=\s*\{")  # behind a key: city={Paris}
+_NAME_FOLLOWS = re.compile(r"\*?\s*(?:$|[\\{%])")
 _NAMED = re.compile(r"\s*([^\s\\{}]+?)\s*\\endcsname")
 # Commands that define another, by how many groups follow its name: its text, after what its arguments are.
 _DEFINING = {
@@ -191,6 +197,12 @@ class Texts:
     def way_out(self, around: Iterable[int]) -> None:
         """Let what comes now stand right behind what stood before a group that ends here (way_in, as it was opened)."""
         self.doors.setdefault(len(self.texts), set()).update(around)
+
+    def pass_over(self) -> None:
+        """Let what comes now stand right behind what stood before the last atom, a key, which may print nothing."""
+        last = len(self.texts) - 1
+        if last > 0:
+            self.way_out({last - 1, *self.doors.get(last, ())})
 
     def cut(self, start: int) -> None:
         """Take the atoms from the number start on away."""
@@ -548,6 +560,12 @@ class Reader:
         if self._call is not None and self._call.defines:
             self._call.names = False
             return end
+        if name in _NAMES_NEXT and (named := _NEXT.match(code, end)) is not None:
+            self._end_call()
+            self._print(place, folded(named[1]))
+            return named.end()
+        if name in _DEFINING and _NAME_FOLLOWS.match(code, end) is None:
+            return end
         if name in _FOR_TEX and (given := _FOR_TEX[name].match(code, end)) is not None:
             return given.end()
         if name == "csname" and (named := _NAMED.match(code, end)) is not None:
@@ -571,8 +589,11 @@ class Reader:
             self._print(place, folded(LETTERS.get(name, name)))
             return end
         if name in VERBATIM and (written := _VERB.match(code, end)) is not None:
-            for word in words_in(written[2]):
-                self._print(place, folded(word))
+            for word in _WORD_OR_GIVEN.findall(written[2]):
+                if GIVEN < ord(word[0]) <= GIVEN + 9:
+                    self._mark(word, code, end, place, ())
+                else:
+                    self._print(place, folded(word))
             self._mark_printed(place)
             return written.end()
         self._begin_call(name, place, own)
@@ -770,6 +791,8 @@ class Reader:
                 self._end_group(option, option.call, place)
         else:
             self._end_call()
+            if mark == "=" and self._stack and not self._stack[-1].math and _KEY_FOLLOWS.match(code, at) is not None:
+                self.printed.pass_over()
             if mark not in "&~#":
                 self._mark_printed(place, prints=not (self._stack and self._stack[-1].mute))
 

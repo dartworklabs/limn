@@ -19,8 +19,9 @@ from limn.platform.word_matches import NEXT_BONUS, RUN_WEIGHT_MAX, Match, Pair, 
 PART_WEIGHT = 0.6  # what a part of a word weighs beside the whole: one hyphenated over two rows, a joined macro
 JUMP_COST = 8.0  # what a way weighs less for each row at which it goes on with a text read before the one above
 AGAIN_COST = 0.5  # what a second long word on one word of the source weighs less
-# What a word weighs less that a command prints whose text no line holds, where the source holds the word too, and a number
-UNWRITTEN_COST, UNWRITTEN_NUMBER_COST = 0.5, 0.0
+# What a word weighs, whatever its length, that a command prints whose text no line holds, and one the source holds too: it
+# is never laid there at the cost of a word that stands where it may have been read.
+UNWRITTEN_WEIGHT, UNWRITTEN_WEIGHT_OF_HELD = 1.0, 0.5
 UNWRITTEN_MAX = 200  # the commands that are looked through for one that prints a text of which the source holds no word
 LONE_WEIGHT_MAX = 2.0  # what a run weighs at most that says nothing on its own: a digit, a letter, 12, of
 LONE_REACH = 2  # the atoms such a run may be away from one its neighbour in print is laid on
@@ -251,10 +252,10 @@ class Laying:
             every = [atom for atom in atoms.where.get("", ()) if atom in self._atoms]
             found = [{*every} if len(every) <= UNWRITTEN_MAX and not run else set() for run in pairs]
         for number, (text, more) in enumerate(zip(texts, found, strict=True)):
-            cost = 0.0 if not pairs[number] else UNWRITTEN_NUMBER_COST if text.isdigit() else UNWRITTEN_COST
+            most = UNWRITTEN_WEIGHT if not pairs[number] or text.isdigit() else UNWRITTEN_WEIGHT_OF_HELD
             window = self._words[owner[number]].window
             held = atoms.between(window.first, window.last)
-            extra = [(atom, max(0.0, weight_of(text) - cost)) for atom in more if atom in held]
+            extra = [(atom, min(weight_of(text), most)) for atom in more if atom in held]
             pairs[number] = sorted([*pairs[number], *extra])
 
     def lines(self) -> Iterator[WordLines]:
