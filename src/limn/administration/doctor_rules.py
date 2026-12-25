@@ -234,11 +234,13 @@ def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerImage) -> T
             installs = () if LATEXMK in missing else missing
         case Typst() | ViewOnlyPdf() | FigureMap() | BrowserText():
             installs = tuple(tool for tool in missing if tool not in POPPLER)
+    if docker.refuses and installs != missing:
+        return DockerRefuses(missing, installs)
     if installs:
         return ToolsMissing(installs if docker.answers else missing)
     if docker.answers:
         return ToolsInContainer() if docker.image_present else ContainerToMake()
-    return DockerRefuses(missing) if docker.refuses else ToolsMissing(missing)
+    return ToolsMissing(missing)
 
 
 def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextStep:
@@ -272,7 +274,7 @@ def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextSte
             return MoveFirst(where)
         case ((MainFile() | MainBelow() | SingleDoc()), ToolsMissing(missing)):
             return InstallFirst(missing)
-        case ((MainFile() | MainBelow() | SingleDoc()), DockerRefuses()):
-            return AskForDocker()
+        case ((MainFile() | MainBelow() | SingleDoc()), DockerRefuses(installs=installs)):
+            return AskForDocker(installs)
         case ((MainFile() | MainBelow() | SingleDoc()), (ToolsReady() | ToolsInContainer() | ContainerToMake())):
             return OpenIt(where)

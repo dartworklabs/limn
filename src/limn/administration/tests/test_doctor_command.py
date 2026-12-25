@@ -669,6 +669,19 @@ def test_an_account_that_may_not_use_docker_is_told_so(account):
     assert "start Docker" not in found.text and "limn serve" not in found.text
 
 
+def test_an_account_that_may_not_use_docker_is_told_so_beside_a_program_to_install(account):
+    """A Typst document needs limn-typst, which no container stands in for, and Poppler, which one does. The person
+    hears of both, and not that Docker, which runs, has to be started."""
+    (account.paper / "main.typ").write_text("= Title\n")
+    refusing_docker(account.programs)
+    found = account.doctor(account.paper / "main.typ")
+    assert found.status == 1
+    assert "this account may not use it" in found.section("Tools")
+    assert "limn-typst" in found.section("Next")
+    assert "https://docs.docker.com/engine/install/linux-postinstall/" in found.section("Next")
+    assert "start Docker" not in found.text
+
+
 def test_docker_is_not_asked_where_tex_is_installed(account):
     """A Docker that is slow to answer costs the ordinary machine nothing."""
     latex(account)

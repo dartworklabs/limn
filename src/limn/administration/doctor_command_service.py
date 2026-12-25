@@ -569,8 +569,10 @@ def next_lines(
             return 1, move_lines(where)
         case InstallFirst(missing):
             return 1, install_lines(missing, document.kind)
-        case AskForDocker():
+        case AskForDocker(installs):
+            by_hand = ["Install what no container stands in for:", *install_lines(installs, document.kind)[1:]]
             return 1, [
+                *(by_hand if installs else ()),
                 "Let this account use Docker, and Limn runs the tools in a container. An administrator does it:",
                 "  https://docs.docker.com/engine/install/linux-postinstall/",
                 "Then sign out and in, and run this command again.",
