@@ -1359,6 +1359,15 @@ class InputEndsAGlide(AssetsBase):
         page.keyboard.press("ArrowDown")
         self.ends_where_seen(page, dest, 45, 30)
 
+    def test_a_scroll_key_on_a_bars_button_ends_the_moving_scroll_too(self):
+        """ArrowDown with the focus on the button of the manuscript's view, which the viewer gives to the pages
+        (js/layout/input-scroll-keys.ts): the same rest. The jump went on before, to the heading or a step past it."""
+        page, dest = self.glide()
+        page.evaluate("document.querySelector('#view-manuscript').focus({preventScroll:true})")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "view-manuscript")
+        page.keyboard.press("ArrowDown")
+        self.ends_where_seen(page, dest, 45, 30)
+
     def test_a_press_on_the_pane_ends_the_moving_scroll_there(self):
         """A mouse press on the document area beside the column - no scroll of its own, and nothing there to pick: the pane
         comes to rest where the press found it, to the pixel. Same mutation -> Firefox's scroll goes on to the heading,

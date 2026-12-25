@@ -43152,6 +43152,8 @@ const CHANGES_SCROLLERS = [
 const BAR_BUTTONS = '#doc-nav button,#section-strip button,#revision-controls button,.panel-reopen,.outline-close';
 /** What the last press of the pointer landed on, or null before the first. */
 let pressed = null;
+/** Told that the person's key scrolls the pages (listenToScrollKeys). */
+let onPages = () => {};
 
 /** Whether an element has more than it shows and scrolls it up and down. */
 function scrollsDown(element) {
@@ -43188,12 +43190,17 @@ function scrollDocumentByKey(event) {
   const scroller = documentScroller(),
     own = scrollerAround(focused || pressed);
   if (!scroller || (own && own !== scroller)) return;
-  if (scroller === $('#left')) searchToPage();
-  else focusHold(scroller);
+  if (scroller === $('#left')) {
+    searchToPage();
+    onPages();
+  } else focusHold(scroller);
 }
 
-/** Register the rule. After the other key listeners, so that a key one of them took is left alone. */
-function listenToScrollKeys() {
+/** Register the rule. After the other key listeners, so that a key one of them took is left alone. They read the key by
+ * where it was pressed, so a bar's button is no scroll of the pages to them: handOnPages is called when this rule makes
+ * it one, before the pages move. */
+function listenToScrollKeys(handOnPages) {
+  onPages = handOnPages;
   window.addEventListener(
     'pointerdown',
     (event) => {
@@ -51244,7 +51251,8 @@ $('#left').addEventListener(
 
 // A scrolling key is the person's hand on the pages only where it scrolls them: on the PDF area, on a control in it (a
 // line's word lets the arrows through) or on nothing - not in a text field, and not Space on a button, which it
-// presses. ↓ in the outline's filter or list moves to a result, and the Enter after it starts a jump the guard must not
+// presses. One pressed on a bar's button is told of by the rule that gives it to the pages (layout/input-scroll-keys.ts).
+// ↓ in the outline's filter or list moves to a result, and the Enter after it starts a jump the guard must not
 // take for the person's own scroll, or a digit pressed while it glides would save on a page passed.
 window.addEventListener(
   'keydown',
@@ -56429,5 +56437,10 @@ async function boot() {
   dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
-listenToScrollKeys(); // the last key listener: a key any other one took is left alone
+// The last key listener: a key any other one took is left alone. What a wheel over the pages ends, such a key ends too.
+listenToScrollKeys(() => {
+  HAND_ON_PAGES();
+  dropOutlinePick();
+  stopHeadingJump();
+});
 boot();

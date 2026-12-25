@@ -124,7 +124,7 @@ import {
 } from './documents/view-status.ts';
 import { dropLeftLayer } from './layout/flow-back.ts';
 import { applySideWidth, outlineOverlay } from './layout/flow-panel-size.ts';
-import { arrivalLetGo } from './layout/flow-scroll.ts';
+import { HAND_ON_PAGES, arrivalLetGo } from './layout/flow-scroll.ts';
 import { listenToScrollKeys } from './layout/input-scroll-keys.ts';
 import {
   actualSize,
@@ -182,7 +182,7 @@ import { toggleHtmlRun } from './markdown/view-html.ts';
 import { MARKDOWN_VIEW } from './markdown/state.ts';
 import { buildMarkdownDoc, retryMarkdownParser } from './markdown/view.ts';
 import { checkTreeImages } from './markdown/flow-image-refresh.ts';
-import { lineLeaves, readingAnchor, keepReadingSpot, goToHeading } from './markdown/view-reading.ts';
+import { lineLeaves, readingAnchor, keepReadingSpot, goToHeading, stopHeadingJump } from './markdown/view-reading.ts';
 import { markdownPositionLabel, showMarkdownHint, updateMarkdownStrip } from './markdown/view-outline.ts';
 import { showLines } from './markdown/view-marks.ts';
 import { stepChangeGroup } from './revisions/view-rendered-compare.ts';
@@ -1729,5 +1729,10 @@ async function boot() {
   dropLeftLayer(); // the page was reloaded with a sheet open (layout/flow-back.ts)
   void offerUnsentReplies(); // the replies an earlier page of this browser could not send (pins/flow-unsent.ts)
 }
-listenToScrollKeys(); // the last key listener: a key any other one took is left alone
+// The last key listener: a key any other one took is left alone. What a wheel over the pages ends, such a key ends too.
+listenToScrollKeys(() => {
+  HAND_ON_PAGES();
+  dropOutlinePick();
+  stopHeadingJump();
+});
 boot();

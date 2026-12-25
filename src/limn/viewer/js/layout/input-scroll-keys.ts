@@ -15,6 +15,8 @@ const CHANGES_SCROLLERS = [
 const BAR_BUTTONS = '#doc-nav button,#section-strip button,#revision-controls button,.panel-reopen,.outline-close';
 /** What the last press of the pointer landed on, or null before the first. */
 let pressed: Element | null = null;
+/** Told that the person's key scrolls the pages (listenToScrollKeys). */
+let onPages: () => void = () => {};
 
 /** Whether an element has more than it shows and scrolls it up and down. */
 function scrollsDown(element: Element): boolean {
@@ -51,12 +53,17 @@ function scrollDocumentByKey(event: KeyboardEvent) {
   const scroller = documentScroller(),
     own = scrollerAround(focused || pressed);
   if (!scroller || (own && own !== scroller)) return;
-  if (scroller === $('#left')) searchToPage();
-  else focusHold(scroller);
+  if (scroller === $('#left')) {
+    searchToPage();
+    onPages();
+  } else focusHold(scroller);
 }
 
-/** Register the rule. After the other key listeners, so that a key one of them took is left alone. */
-function listenToScrollKeys() {
+/** Register the rule. After the other key listeners, so that a key one of them took is left alone. They read the key by
+ * where it was pressed, so a bar's button is no scroll of the pages to them: handOnPages is called when this rule makes
+ * it one, before the pages move. */
+function listenToScrollKeys(handOnPages: () => void) {
+  onPages = handOnPages;
   window.addEventListener(
     'pointerdown',
     (event) => {

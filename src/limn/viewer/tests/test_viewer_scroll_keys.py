@@ -69,6 +69,21 @@ class ScrollKeys:
         self.assertGreater(self.moved(page, "PageDown"), 100)
         self.assertEqual(page.evaluate(FOCUS), "left")
 
+    def test_a_key_pressed_on_a_bars_button_is_the_persons_hand_on_the_pages(self):
+        """The pages it moves are not taken for a jump gliding (which would refuse a verdict key pressed on the way), and an
+        outline entry picked but not reached yet is let go, as by a wheel over the pages."""
+        page = self.read()
+        page.evaluate(
+            "()=>{window.GLIDES=[];document.querySelector('#left').addEventListener('scroll',()=>GLIDES.push(isAutoScrolling()));"
+            "OUTLINE_PINNED={index:0,page:META.pages.length,reached:false};}"
+        )
+        hand = page.evaluate("HAND_SCROLL_AT")
+        page.focus("#section-page")
+        self.assertGreater(self.moved(page, "ArrowDown"), 10)
+        self.assertEqual(set(page.evaluate("GLIDES")), {False})
+        self.assertGreater(page.evaluate("HAND_SCROLL_AT"), hand)
+        self.assertIsNone(page.evaluate("OUTLINE_PINNED"))
+
     def test_a_key_that_is_something_elses_leaves_the_document_where_it_is(self):
         """In a text field, over an open dialog whose text was pressed, and with a modifier."""
         page = self.read()

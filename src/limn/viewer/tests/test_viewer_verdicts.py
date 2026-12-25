@@ -12089,11 +12089,11 @@ class EdgeKeys(VerdictBase):
         self.assertEqual(page.evaluate("document.activeElement.id"), "btn-more")
 
     def test_a_scrolling_key_outside_the_pages_leaves_the_glide_guard_on(self):
-        """↓ in the outline's filter and on a control outside the pages just before a jump is not the person's hand on the
-        pages, so the jump's glide still holds the keys: 2 while it glides saves nothing and says why (↓ there turned the
-        guard off, and 2 saved 보류 on a page the jump passed). A real PageDown on the PDF area still is the person's
-        scroll. The page's clock stands still from before the ↓ (clock_still): a ↓ taken for the hand would be 0 ms
-        before the glide's first scroll, which is held open while 2 is pressed (GLIDE_HELD)."""
+        """↓ in the outline's filter and on a button of the pin list just before a jump is not the person's hand on the
+        pages, which it does not move, so the jump's glide still holds the keys: 2 while it glides saves nothing and says
+        why (↓ there turned the guard off, and 2 saved 보류 on a page the jump passed). A real PageDown on the PDF area
+        still is the person's scroll. The page's clock stands still from before the ↓ (clock_still): a ↓ taken for the
+        hand would be 0 ms before the glide's first scroll, which is held open while 2 is pressed (GLIDE_HELD)."""
         page = self.on("fig", clock=clock_now())
         page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
         settle(page)
@@ -12101,7 +12101,7 @@ class EdgeKeys(VerdictBase):
         clock_still(page)
         page.focus("#outline-search")
         page.keyboard.press("ArrowDown")
-        page.focus("#section-page")  # where an outline or page-list jump leaves a keyboard focus outside the pages
+        page.focus("#list-tools [data-act=reload]")  # one of the bars' would give the key to the pages
         page.keyboard.press("ArrowDown")
         self.assertEqual(page.evaluate("HAND_SCROLL_AT"), hand)
         at = page.evaluate("LAST_SCROLL_AT")  # after the arrows: only the glide's scroll moves it on the still clock
