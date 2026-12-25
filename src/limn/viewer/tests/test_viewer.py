@@ -1392,8 +1392,9 @@ class FrontendMobileLogic(unittest.TestCase):
             [
                 consts,
                 r"""
-            const out=[]; let META=null;
-            const pg={getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
+            const out=[], REPICK=null; let META=null;
+            function dragPage(){return null;}   // the page's text cannot be read, so no paragraph is looked for
+            const pg={isConnected:true,dataset:{page:'1'},getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
             function newBox(){return {};} function finishRect(pg,box,x0,y0,x1,y1){out.push([x0,y0,x1,y1].map(v=>+v.toFixed(4)));}
             """,
                 extract_js_fn("fracAt"),
