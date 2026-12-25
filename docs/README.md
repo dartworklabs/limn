@@ -157,7 +157,7 @@ While the link is on, Limn also notes the paragraphs whose source changed after 
 
 - **Search the text** (⌘F or Ctrl+F) highlights each match on the page. Enter goes to the next match.
 - Select the **page count** above the document to see which sections start on each page. Choose a page or type its number at the top of the list and press Enter.
-- Hover over a linked citation, figure, table or equation to preview it without leaving your place. On a touchscreen, tap the link.
+- Hover over a linked citation, or over words such as "Figure 3" or "Eq. (2)" even without a link, to preview it without leaving your place. On a touchscreen, tap it.
 - **Find pins** (the magnifier above the pin list, or `/`) looks for words in notes, replies, quoted text and author names, or for a pin number such as `#12`. Each tab shows how many pins it found. Turn on **All documents** to look in every document. Enter goes to the first result and Esc brings back the whole list.
 - Select a pin's number on the page to open its card. Select the number on a card to go to the passage.
 - **H** hides pin marks so you can read the page. Press it again or choose **Show again**.
