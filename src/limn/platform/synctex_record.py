@@ -8,8 +8,9 @@ docs/adr/0107-lines-by-reading-order.md.
 import os
 import re
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 from limn.platform.page_nodes import Kind, Node, PageRecord
@@ -39,6 +40,8 @@ _SHEET_EDGE = re.compile(rb"^(?:\{(?P<open>\d+)|\}\d+)$", re.MULTILINE)
 # A kern of input 0 or of line 0: its input and line were never set. LuaTeX 1.17 and 1.18 set those of no kern between two
 # letters, and write there whatever stood in memory.
 _UNSET_KERN = re.compile(rb"^k(?:0,|\d+,0:)", re.MULTILINE)
+_KERN_TELLS = 1.0  # points a kern is wide at least that tells which of its ends is recorded, and
+_KERN_NEAR = 0.05  # how near that is to the box before it
 _POINTS_PER_SP = 72 / 72.27 / 65536
 # The records of one page that are read; a page with more (a plot drawn point by point) has no tree.
 PAGE_RECORDS_MAX = 400_000
@@ -121,6 +124,18 @@ def _nodes(text: bytes, measure: _Measure) -> Iterator[Node]:
         yield node
 
 
+def _kerns_begin(nodes: Iterable[Node]) -> bool:
+    """Whether the kerns of a page are recorded where they begin, as LuaTeX does, not where they end, as pdfTeX and XeTeX
+    do: a kern right after a box tells, by the end of that box."""
+    votes = 0
+    for row in nodes:
+        for before, kern in pairwise(row.kids if row.kind == "(" else ()):
+            if kern.kind == "k" and before.is_box and abs(kern.w) > _KERN_TELLS:
+                end = before.h + before.w
+                votes += (abs(kern.h - end) < _KERN_NEAR) - (abs(kern.h - kern.w - end) < _KERN_NEAR)
+    return votes > 0
+
+
 def page_record(pdf: Path, page: int) -> PageRecord | None:
     """The record of page `page` (1-based) of the build whose PDF is pdf, read from the piece that holds the page where the
     build has pieces (piece_of_page), else from the whole file; None when there is no SyncTeX file, it is not one, or
@@ -136,6 +151,10 @@ def page_record(pdf: Path, page: int) -> PageRecord | None:
     if not nodes or not nodes[0].is_box:
         return None
     shipped = nodes[0].tag, nodes[0].line
+    if _kerns_begin(nodes):
+        for node in nodes:
+            if node.kind == "k" and node.parent is not None and node.parent.kind == "(":
+                node.h += node.w
     for node in nodes:
         node.late = (node.tag, node.line) == shipped or (read.unset and node.kind == "k")
     return PageRecord(nodes, read.names)

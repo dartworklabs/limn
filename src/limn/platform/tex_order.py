@@ -417,14 +417,6 @@ _SILENT = frozenset(
         "mainmatter",
         "backmatter",
         "title",
-        "author",
-        "date",
-        "affiliation",
-        "address",
-        "email",
-        "abstract",
-        "keywords",
-        "thanks",
         "substack",
         "hline",
         "cdots@",
@@ -452,7 +444,7 @@ _SILENT = frozenset(
         "texorpdfstring",
     ]
 )
-# Commands whose argument is printed after a number or a mark that TeX puts there.
+# Commands whose argument is printed after a number, a mark or a word that TeX puts there.
 _NUMBERED = frozenset(
     [
         "caption",
@@ -467,6 +459,13 @@ _NUMBERED = frozenset(
         "footnotetext",
         "thanks",
         "item",
+        "author",
+        "affiliation",
+        "address",
+        "email",
+        "date",
+        "abstract",
+        "keywords",
     ]
 )
 # Commands whose text TeX writes to the file of a list too - a table of contents, a list of figures - and which of its
@@ -532,7 +531,6 @@ _SILENT_ENV = frozenset(
         "vmatrix",
         "frame",
         "tikzpicture",
-        "axis",
         "titlepage",
     ]
 )
@@ -808,6 +806,11 @@ class _Call:
     groups: int = 0
     lists: bool = False
 
+    @property
+    def holds(self) -> bool:
+        """Whether it may print something after its last argument: a number, its label, what it was given."""
+        return not self.defines and (self.name in _NUMBERED or not {self.name} & (_KEYS.keys() | _SILENT | {"\\"}))
+
 
 @dataclass(slots=True)
 class _Open:
@@ -916,7 +919,9 @@ class _Reader:
         """Take the next place. blank: a blank line, which ends every formula and call; literal: a line printed as it is
         written; below: the code of the next lines, looked at for the end of an option."""
         place = len(self.opened)
-        self.opened.append(place)
+        held = self._call
+        # A command whose arguments ended the line above may have looked at this one before it printed them.
+        self.opened.append(held.place if held is not None and held.holds else place)
         self.prints.append(False)
         self._part()
         if literal:
