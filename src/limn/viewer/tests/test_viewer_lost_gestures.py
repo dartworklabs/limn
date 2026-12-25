@@ -264,7 +264,8 @@ LANDSCAPE = {"viewport": {"width": 841, "height": 673}, "has_touch": True, "is_m
 
 
 class HandleByTouch(LostGesture):
-    """A finger on the panel's handle or on the sheet's, and what comes between its press and its release."""
+    """A finger on the panel's handle or on the sheet's, and what comes between its press and its release. The browser
+    hands a move to the page with its next frame, after it has answered the test, so what a move did is waited for."""
 
     def fingers(self, page):
         """touch(kind, *points): one touch event with a finger on each of points, the first finger first."""
@@ -295,7 +296,7 @@ class HandleByTouch(LostGesture):
         touch("touchMove", (x - 40, y))
         touch("touchStart", (x - 40, y), (x - 40, y + 60))
         touch("touchMove", (x - 60, y), (x - 40, y + 60))
-        self.assertAlmostEqual(page.evaluate(PANEL)["wide"], began + 60, delta=1)
+        page.wait_for_function("wide => Math.abs((%s)().wide - wide) <= 1" % PANEL, arg=began + 60)
         touch("touchEnd")
         settle(page)
         now = page.evaluate(PANEL)
@@ -312,7 +313,7 @@ class HandleByTouch(LostGesture):
         touch("touchStart", (x, y))
         touch("touchMove", (x, y - 80))
         touch("touchMove", (x, y - 240))
-        self.assertTrue(page.evaluate(SHEET)["open"])
+        page.wait_for_function("SIDE_OPEN")
         touch("touchCancel")
         settle(page)
         self.assertEqual(page.evaluate(SHEET), began)
@@ -339,7 +340,7 @@ class HandleByTouch(LostGesture):
                 touch("touchStart", (x, y))
                 for step in range(1, 6):
                     touch("touchMove", (x, y + 24 * step))
-                self.assertGreater(page.evaluate(SHEET)["top"], began["top"] + 60)
+                page.wait_for_function("top => (%s)().top > top" % SHEET, arg=began["top"] + 60)
                 touch("touchCancel")
                 settle(page)
                 self.assertEqual(page.evaluate(SHEET), began)
@@ -357,7 +358,7 @@ class HandleByTouch(LostGesture):
                 touch("touchStart", (x, y))
                 touch("touchMove", (x, y + 15 * way))
                 touch("touchMove", (x, y + 30 * way))
-                self.assertTrue(page.evaluate("document.body.classList.contains('resizing')"))
+                page.wait_for_function("document.body.classList.contains('resizing')")
                 page.set_viewport_size({"width": 841, "height": 673})
                 page.wait_for_function("LAYOUT === LAYOUT_MODE.MID")
                 settle(page)
@@ -381,7 +382,7 @@ class HandleByTouch(LostGesture):
         touch("touchStart", (x, y))
         for moved in (20, 60, 150):
             touch("touchMove", (x + moved, y))
-        self.assertTrue(page.evaluate("document.body.classList.contains('side-swiping')"))
+        page.wait_for_function("document.body.classList.contains('side-swiping')")
         page.set_viewport_size({"width": 1000, "height": 800})
         page.wait_for_function("LAYOUT === LAYOUT_MODE.MID && !MID_OVERLAY")
         settle(page)
