@@ -40,7 +40,8 @@ _STEP = re.compile(
 _OPTION = re.compile(r"\s*\[[^\]]*\]")
 _LANGUAGE = re.compile(r"\s*\{[^{}]*\}")
 _IN_BRACES = frozenset({"url", "path", "nolinkurl", "href"})
-_ENDS_OF_CODE = re.compile(r"\\end\s*\{document\}|\\endinput(?![A-Za-z@])")
+_ENDS_FILE = re.compile(r"\\endinput(?![A-Za-z@])")
+_ENDS_DOCUMENT = re.compile(r"\\end\s*\{document\}")
 _FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
 _CONDITION = re.compile(r"\\(?:(if[A-Za-z@]*)|(fi|else))(?![A-Za-z@])")
 _NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
@@ -104,7 +105,8 @@ def quoting(files: Iterable[Sequence[str]]) -> Quoting:
     literal |= {f"{name}*" for name in literal if not name.endswith("*")}
     silent = (silent | {f"{name}*" for name in silent if not name.endswith("*")}) - {""}
     names = "|".join(re.escape(name) for name in sorted(literal | silent, key=lambda name: (-len(name), name)))
-    begins = re.compile(r"\\begin\s*\{(%s)\}" % names)
+    # A class may have more of them, all but always named after the first of all: smallverbatim, codeverbatim.
+    begins = re.compile(r"\\begin\s*\{(%s|[A-Za-z]*[vV]erbatim[A-Za-z]*\*?)\}" % names)
     return Quoting(frozenset(literal), frozenset(silent), frozenset(signs), begins)
 
 
@@ -175,6 +177,7 @@ def code_of(lines: Sequence[str], how: Quoting) -> Code:
     inside = ""  # the literal environment a line is in
     false = 0  # how many conditions deep a false one is
     ended = False
+    end = 0, 0  # where the last \\end{document} ends: its line and its column; one before that is a quoted one
     for line in lines:
         if inside:
             closes = "\\end{%s}" % inside in line
@@ -188,13 +191,19 @@ def code_of(lines: Sequence[str], how: Quoting) -> Code:
         if false or _FALSE.search(code):
             code, false = _without_false(code, false)
         inside = how.opened_in(code) or ""
-        stop = _ENDS_OF_CODE.search(code)
-        if stop:
+        if (stop := _ENDS_FILE.search(code)) is not None:
             code, ended = code[: stop.end()], True
+        if (stop := _ENDS_DOCUMENT.search(code)) is not None:
+            end = len(out), stop.end()
         out.append(code)
         blank.append(not ended and not line.strip())
         literal.append(False)
         goes_on.append(code[-1:].isalpha() and line.startswith(f"{code}%"))
+    if end[1]:
+        last, more = end[0], len(lines) - end[0] - 1
+        out[last:] = [out[last][: end[1]], *[""] * more]
+        for kept in (blank, literal, goes_on):
+            kept[last:] = [False] * (more + 1)
     if lines and not lines[-1]:
         blank[-1] = False  # what follows the file's last line break is no line, and ends no paragraph
     return Code(tuple(out), tuple(blank), tuple(literal), tuple(goes_on))

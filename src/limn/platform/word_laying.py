@@ -25,6 +25,7 @@ UNWRITTEN_MAX = 200  # the commands that are looked through for one that prints 
 LONE_WEIGHT_MAX = 2.0  # what a run weighs at most that says nothing on its own: a digit, a letter, 12, of
 LONE_REACH = 2  # the atoms such a run may be away from one its neighbour in print is laid on
 WHOLE_PAGE = 0  # the unit of a page most words of which stand by nodes that tell nothing (Bounds.of_page)
+HEAD_LINES_MAX = 4  # the lines that may each hold the words of a page's head, where none of them is one TeX keeps
 PART_ATOMS_MAX = 6000  # the words of the source that are looked through for a part of a printed one
 _PIECE = re.compile(r"[^\W\d_]+|\d+")
 _HYPHENS = ("-", "\u00ad", "\u2010")
@@ -451,7 +452,8 @@ class Laying:
 
 def lines_of_head(order: ReadingOrder, words: Sequence[PlacedWord]) -> Iterator[WordLines]:
     """Where the words of a page's head or foot came from: what TeX keeps for it - a title, a heading - and else any text
-    read by then that holds them word for word on one line only. Of no line where neither does: a page's number."""
+    read by then that holds them word for word, on HEAD_LINES_MAX lines at most. Of no line where neither does: a page's
+    number."""
     runs = [(number, run) for number, word in enumerate(words) for run in runs_in(word.text)]
     last = max(word.window.last for word in words)
     found: list[dict[int, bool]] = [{} for _ in words]  # by place written at, whether a macro's text
@@ -463,7 +465,7 @@ def lines_of_head(order: ReadingOrder, words: Sequence[PlacedWord]) -> Iterator[
         ]
         for match in word_for_word([[] if at in known else pair for at, pair in enumerate(pairs)], atoms):
             named = {order.named(sorted({atoms.written[atom] for atom in path})) for path in match.places}
-            if once and len(named) > 1:
+            if once and len(named) > HEAD_LINES_MAX:
                 continue
             for path in match.places:
                 for at, atom in enumerate(path, match.start):

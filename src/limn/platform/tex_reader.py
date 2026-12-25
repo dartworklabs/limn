@@ -385,6 +385,7 @@ class Reader:
         self._stored: _Stored | None = None
         self._loops: list[tuple[int, int]] = []
         self._cut: bool = False  # whether the line before ends within a word
+        self._begun: bool = False  # whether the text has begun: a second \\begin{document} is a quoted one
 
     def template(self) -> tuple[Part, ...]:
         """What was read, one definition's text, as the parts a call puts in."""
@@ -687,6 +688,9 @@ class Reader:
         math = _MATH_ENVIRONMENT.fullmatch(name) is not None
         bare = name.rstrip("*")
         if begins:
+            if name == "document" and not self._begun:
+                self._stack.clear()  # no group holds it: one still open is of a sign the preamble gave another meaning
+                self._begun = True
             silent = bare in SILENT_ENVIRONMENTS
             if not (math or silent or own):
                 self._print(place, "")  # a theorem's name and number

@@ -1,5 +1,6 @@
 """Lines, whitespace normalization and bounded text, independent of any capability."""
 
+import contextlib
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -22,6 +23,49 @@ FreeText: TypeAlias = str
 
 # One line with its end: LF, CRLF or a lone CR; the last may have none.
 _LINE = re.compile("[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+
+_CONTROL = re.compile(rb"[\x00-\x08\x0e-\x1a\x1c-\x1f]")  # what no text holds; an escape, \x1b, stands in some mail
+_HIGH = re.compile(rb"[\x80-\xff]+")
+_DECLARED = re.compile(rb"\\(?:usepackage\s*\[([a-z0-9-]+)\]\s*\{inputenc\}|inputencoding\s*\{([a-z0-9-]+)\})")
+# The encodings of inputenc that a byte beyond ASCII is one letter in, by the name Python has for each. Of latin1 and
+# latin9 the quotation marks and dashes of Windows are read too, which TeX leaves out.
+_ENCODINGS = {
+    b"latin2": "iso8859-2",
+    b"cp1250": "cp1250",
+    b"cp1251": "cp1251",
+    b"koi8-r": "koi8-r",
+    b"iso-8859-7": "iso8859-7",
+    b"cp1257": "cp1257",
+    b"latin4": "iso8859-4",
+    b"latin5": "iso8859-9",
+    b"applemac": "mac-roman",
+}
+
+
+def manuscript_text(raw: bytes) -> str | None:
+    """The text of a TeX file by its bytes; None for bytes that are no text, a picture's.
+
+    TeX reads bytes, whatever they are, so a manuscript of before UTF-8 builds and has lines like any other. Bytes that
+    are not UTF-8 are read as the encoding the file declares, as Korean (CP949) where every stretch of them could be, and
+    else as Western European; the numbers of the lines hold in each. A few stray bytes do not make a UTF-8 file one of
+    those. Pure."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff") or _CONTROL.search(raw.rstrip(b"\x1a")) is not None:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    stray = text.count("\ufffd")
+    if sum(letter > "\x7f" for letter in text) > 2 * stray:
+        return text
+    declared = _DECLARED.search(raw)
+    if declared is None and all(len(found[0]) % 2 == 0 for found in _HIGH.finditer(raw)):
+        with contextlib.suppress(UnicodeDecodeError):
+            return raw.decode("cp949")
+    named = b"" if declared is None else declared[1] or declared[2]
+    return raw.decode(_ENCODINGS.get(named, "cp1252"), errors="replace")
 
 
 def split_lines(text: str) -> list[str]:
