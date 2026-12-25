@@ -1315,6 +1315,13 @@ class ReasonFieldKeys(PanelBase):
         page.locator(line + ' [data-act="pv-reason-open"]').click()
         page.wait_for_function("()=>isReasonField(document.activeElement)")
 
+    def hold_edit(self, page):
+        """The next edits held unanswered for as long as the test presses keys. The viewer gives a write to a pin up after
+        API_WAIT.SAVE, ten seconds, and makes the field writable again: sixteen keys took 6.6s on a fast machine and more
+        than the ten on a macOS runner, so the limit is lifted here (test_viewer_pin_write_wait.py is what tests it)."""
+        page.evaluate("()=>{API_WAIT.SAVE=600000;}")
+        self.held_edit = []
+
 
 class ReasonFieldStill(ReasonFieldKeys):
     """A key that would move the pages, pressed in the reason field while a syllable is composing or while its save is out,
@@ -1366,7 +1373,7 @@ class ReasonFieldStill(ReasonFieldKeys):
         settle(page)
         self.reason(page, 2)
         page.keyboard.type("가나")
-        self.held_edit = []
+        self.hold_edit(page)
         page.keyboard.press("Enter")
         page.wait_for_function("()=>isReasonField(document.activeElement)&&document.activeElement.readOnly")
         page.evaluate("()=>{const L=document.querySelector('#left'); L.scrollLeft=(L.scrollWidth-L.clientWidth)/2;}")
@@ -1528,7 +1535,7 @@ class ReasonFieldLong(ReasonFieldKeys):
         the field only."""
         page = self.on()
         self.long_reason(page)
-        self.held_edit = []
+        self.hold_edit(page)
         page.keyboard.press("Enter")
         page.wait_for_function("()=>isReasonField(document.activeElement)&&document.activeElement.readOnly")
         page.evaluate(KEYDOWNS)
@@ -1582,7 +1589,7 @@ class ReasonFieldLong(ReasonFieldKeys):
         page.evaluate("zoomTo(PAGE_SCALE*1.6)")
         settle(page)
         self.long_reason(page, 2)
-        self.held_edit = []
+        self.hold_edit(page)
         page.keyboard.press("Enter")
         page.wait_for_function("()=>isReasonField(document.activeElement)&&document.activeElement.readOnly")
         page.evaluate("()=>{const L=document.querySelector('#left'); L.scrollLeft=(L.scrollWidth-L.clientWidth)/2;}")
