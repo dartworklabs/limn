@@ -44,10 +44,15 @@ class _Sheet:
     def under(self, area: Area, size: float = 1.0) -> Iterator[tuple["_Sheet", Area, float]]:
         """This sheet and those in it that an area of the page may be on: the area as each records it, and how many times
         as large what it records is on the page."""
-        yield self, area, size
-        for sheet in self.inner:
-            if (turned := sheet.turned) is not None and turned.holds(area):
-                yield from sheet.under(turned.undone(area), size * turned.size)
+        left = [(self, area, size)]  # what is still to be told, the first of it last
+        while left:
+            sheet, seen, larger = left.pop()
+            yield sheet, seen, larger
+            left += [
+                (inner, turned.undone(seen), larger * turned.size)
+                for inner in reversed(sheet.inner)
+                if (turned := inner.turned) is not None and turned.holds(seen)
+            ]
 
 
 def _page_sheet(record: PageRecord) -> _Sheet:

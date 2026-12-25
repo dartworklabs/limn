@@ -358,6 +358,16 @@ def test_a_text_that_stands_in_a_note_and_in_the_paragraph_is_told_both_where_no
     assert [set(how.split()[1:]) >= {"2"} for _, how in came[2:]] == [True, True]
 
 
+def test_a_number_that_fills_a_page_is_told_by_the_words_around_it():
+    """To weigh each of a thousand noughts on each of a thousand would take minutes. What a row holds beside them tells its
+    line still; where a page holds nothing else, a nought may be of any."""
+    noughts = ["0 " * 25] * 40
+    rows = [f"row{chr(97 + at // 26)}{chr(97 + at % 26)} {row}0.{at + 100}" for at, row in enumerate(noughts)]
+    line = [str(number) for number, row in enumerate(rows, 1) for _ in row.split()]
+    assert [how.split()[1:] for _, how in told(rows, *rows)] == [[at] for at in line]
+    assert {how for _, how in told(noughts, *noughts)} == {f"between {' '.join(map(str, range(1, 41)))}"}
+
+
 def _numbered(*homes: int) -> Text:
     """A text of one word that is printed with a number, which may be that of each of these lists of the page."""
     return Text({home: [[home]] for home in homes}, set(homes), others=set(), laid=[[*homes]], rest=[[]])
