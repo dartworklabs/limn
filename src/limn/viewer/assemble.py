@@ -9,7 +9,7 @@ they are known (server.start): the template (ViewerFiles) and the served page (S
 nothing here runs at import.
 
 Placeholders filled in the page (viewer_html):
-- __APP_CSS__: the stylesheets in STYLESHEETS, joined in order (load_viewer_html).
+- __APP_CSS__: the stylesheets in STYLESHEETS, joined in order without their comments (load_viewer_html).
 - __VIEWER_JS_KEY__: the content key of the script (script_key), the ?v= of the page's one <script src="/viewer.js">.
 - __PDFJS_VERSION__: the vendored PDF.js version, the ?v= that busts the browser cache for /vendor/pdfjs/.
 - __KATEX_VERSION__: the vendored KaTeX version, the ?v= of every /vendor/katex/ URL the Markdown surface asks for.
@@ -289,10 +289,47 @@ def load_ui_messages(path: Path) -> dict[str, Message]:
     return {k: v for k, v in d.items() if isinstance(k, str) and k and ok(v)}
 
 
+# A comment of a stylesheet, or a token that may hold what looks like one: a string, or a url() with no quotes.
+_CSS_COMMENT = re.compile(
+    r"""(/\*.*?\*/)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|url\([^"')]*\)""",
+    re.S,
+)
+# A comment that must stay: a licence notice, as the script's build reads one (tools/strip_comments.mjs).
+_NOTICE = re.compile(r"/\*!|.*@(?:licen[sc]e|preserve|copyright)\b", re.S)
+
+
+def without_css_comments(css: str) -> str:
+    """The stylesheet without its comments but the licence notices: they are for the reader of the source, and the page is
+    sent whole at every load. A line of nothing but a comment goes with it; between two characters that are no white
+    space an empty comment is left, which parts them as the one before did. Strings and url() keep what they hold."""
+    kept: list[str] = []
+    at = 0
+    for found in _CSS_COMMENT.finditer(css):
+        comment = found[1]
+        if comment is None or _NOTICE.match(comment):
+            continue
+        start, end = found.span()
+        before = css[at:start]
+        line = before[before.rfind("\n") + 1 :]
+        line_end = css.find("\n", end)
+        ends_line = line_end >= 0 and not css[end:line_end].strip()
+        opens_line = not line.strip() and (len(line) < len(before) or css[at - 1 : at] in ("", "\n"))
+        if ends_line and opens_line:
+            before, end = before[: len(before) - len(line)], line_end + 1
+        elif ends_line:
+            before, end = before.rstrip(" \t"), line_end
+        elif not css[start - 1 : start].isspace() and not css[end : end + 1].isspace() and start > 0 and end < len(css):
+            before += "/**/"
+        kept.append(before)
+        at = end
+    return "".join(kept) + css[at:]
+
+
 def load_viewer_html(directory: Path) -> str:
-    """Inline the stylesheets in cascade order. The page loads its classic script from the same origin."""
+    """Inline the stylesheets in cascade order, without their comments (without_css_comments). The page loads its classic
+    script from the same origin."""
     page = (directory / "index.html").read_text(encoding="utf-8")
-    css = "".join((directory / name).read_text(encoding="utf-8") for name in STYLESHEETS)
+    css = without_css_comments("".join((directory / name).read_text(encoding="utf-8") for name in STYLESHEETS))
     if page.count(CSS_MARKER) != 1 or "__APP_JS__" in page or any(m in css for m in (CSS_MARKER, "__APP_JS__")):
         raise ValueError("invalid viewer template marker in index.html or its stylesheets")
     return page.replace(CSS_MARKER, css)

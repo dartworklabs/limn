@@ -96,6 +96,7 @@
 | [ADR-0092](0092-a-split-paragraph-keeps-its-pin.md) | 문단을 나누거나 줄이거나 옆에 문단을 넣어도, 함께 바뀐 이웃이 없으면 핀은 글이 남은 줄로 간다 | 줄이 늘어난 구간의 옛 줄이 모두 범위의 것이면 옛 글을 지닌 새 줄들로 옮기고, 이웃도 바뀌었으면 `lost` 다. 제안 수정을 그대로 넣은 줄은 낱말을 견주지 않고 핀의 줄로 본다. 크게 줄이거나 늘린 줄은 짧은 쪽 낱말로 잰다 | 승인됨 (2026-12-25) | ADR-0064 D2의 `lost` 조건과 낱말 잣대(부분 대체) | — |
 | [ADR-0093](0093-page-ends-from-the-synctex-file.md) | 각 쪽이 나간 줄은 `.synctex.gz`에서 읽고, 상자의 좌표는 읽지 않는다 | 쪽이 나갈 때 TeX이 읽던 줄을 `.synctex.gz`에서 읽어, 그때 아직 읽지 않은 줄의 답에서 그 쪽의 상자를 뺀다. 그리는 상자는 모두 `synctex view`의 답이다 | 승인됨 (2026-12-25) | 부분 대체: [ADR-0049](0049-pin-marks-follow-the-range.md) D3 가운데 줄 번호와 상자의 겹침 | — |
 | [ADR-0097](0097-mark-padding-from-the-pages-line-gap.md) | 마크가 자라는 폭은 그 쪽 글줄 사이 빈 틈의 절반까지다 | 조각은 범위의 여백과 그 쪽 글줄 사이 빈 틈 중앙값의 절반 가운데 작은 쪽만큼 자란다. 빈 틈은 `.synctex.gz`에서 거리로만 재고, 그리는 상자는 모두 `synctex view`의 답이다 | 제안 (2026-12-25) | 부분 대체: [ADR-0049](0049-pin-marks-follow-the-range.md) D6의 여백과 D3 가운데 글줄 사이의 거리, [ADR-0093](0093-page-ends-from-the-synctex-file.md) D2 가운데 거리 | — |
+| [ADR-0098](0098-comments-stay-in-the-sources.md) | 주석은 원본에 두고 브라우저로 보내지 않는다 | 지은 스크립트에서는 TypeScript의 파서로, 스타일시트에서는 서버가 조립할 때 주석만 뺀다. 이름·줄·들여쓰기는 그대로 두고, 고지(`/*!`·`@license` 등)는 남긴다 | 제안 (2026-12-25) | 부분 대체: [ADR-0043](0043-viewer-typescript.md) D3 가운데 지은 파일의 주석 | — |
 
 ## 읽는 법
 
