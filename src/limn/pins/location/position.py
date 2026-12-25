@@ -24,6 +24,7 @@ from functools import cached_property
 from typing import Any, Literal, TypeAlias, final
 
 from limn.pins.location.mapping import (
+    STRETCH_CELLS,
     TOKEN_RE,
     TokenWeights,
     anchor_holds,
@@ -355,11 +356,30 @@ def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
 def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
     """For each line of prev the 0-based line of now it is paired with, or None - the pairing pick carries ranges by
     (paired_lines), each unpaired run paired again within itself (pair_stretches), and once more without regard to
-    spaces: a line that was indented is the same line."""
+    spaces: a line that was indented is the same line. A run too long for that, such as a whole file indented, is
+    paired as paired_lines pairs a file."""
     pairs = pair_stretches(prev, now, paired_lines(prev, now))
-    return (
-        pair_stretches([norm(line) for line in prev], [norm(line) for line in now], pairs) if None in pairs else pairs
-    )
+    if None not in pairs:
+        return pairs
+    before, after = [norm(line) for line in prev], [norm(line) for line in now]
+    for first, last, start, stop in _unpaired(pairs, len(now)):
+        if (last - first) * (stop - start) > STRETCH_CELLS:
+            found = paired_lines(before[first:last], after[start:stop])
+            pairs[first:last] = [None if j is None else start + j for j in found]
+    return pair_stretches(before, after, pairs)
+
+
+def _unpaired(pairs: Sequence[int | None], size: int) -> list[tuple[int, int, int, int]]:
+    """Each run of previous lines without a pair as first, last + 1, and the lines of now between the pairs around it,
+    start, stop. size is len(now)."""
+    runs: list[tuple[int, int, int, int]] = []
+    first, start = 0, 0
+    for i, pair in enumerate([*pairs, size]):
+        if pair is not None:
+            if i > first:
+                runs.append((first, i, start, pair))
+            first, start = i + 1, pair + 1
+    return runs
 
 
 @final

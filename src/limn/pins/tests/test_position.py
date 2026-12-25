@@ -382,6 +382,14 @@ class DiffFollow(unittest.TestCase):
         now = [FILLER[0], "\\begin{proof}", *block, "\\end{proof}", FILLER[1]]
         self.assertEqual(position.follow_by_diff(prev, now, 2, 5), (3, 6))
 
+    def test_a_whole_file_indented_is_the_same_file(self):
+        """A long file put into an environment by a formatter, one line of the pinned block edited in the same save: the
+        run of changed lines is too long to be compared line by line, and the lines are still known."""
+        prev = [line for k in range(300) for line in ("Item %d is." % k, "x = %d" % k, "y = 0")]
+        now = ["  " + line for line in prev]
+        now[401] = "  z = 7"
+        self.assertEqual(position.follow_by_diff(prev, ["Opening.", *now], 400, 402), (401, 403))
+
     def test_an_edited_line_of_any_script_is_followed_beside_an_edited_neighbour(self):
         """One word changes in a line and in the one above it, in scripts other than Latin and Hangul, in accented words
         and in a formula: the line is lost in none of them."""
