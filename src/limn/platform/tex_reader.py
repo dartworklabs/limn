@@ -38,6 +38,9 @@ from limn.platform.tex_words import (
 )
 
 NEAR_MAX = 64  # how many atoms are looked through for those that may be printed right beside one
+CALL_ADDS_MAX = 1_000  # how many atoms a call may print beyond what it is given, for its text to count as known
+PUT_IN_MAX = 400_000  # how many atoms a whole manuscript may put in that no line writes there (Spent)
+PUT_IN_DEPTH = 8  # how many environments deep the texts of environments that begin others are put in
 WORD_MAX = 200  # the letters of a word that is put together of parts
 ROUNDS_MAX = 8  # how many rounds of a \loop are laid out
 ROUND_ATOMS_MAX = 400  # and how many atoms they put in at most
@@ -218,10 +221,10 @@ class Texts:
             self.way_out({last - 1, *self.doors.get(last, ())})
 
     def cut(self, start: int) -> None:
-        """Take the atoms from the number start on away."""
-        for atom in range(start, len(self.texts) + 1):
+        """Take the atoms from the number start on away. A text that began with the first of them still begins there."""
+        for atom in range(start + 1, len(self.texts) + 2):
             self.pieces.discard(atom)
-            self.doors.pop(atom + 1, None)
+            self.doors.pop(atom, None)
         del self.texts[start:], self.places[start:], self.written[start:], self.lent[start:]
         self.joins = False
 
@@ -267,14 +270,16 @@ class Given:
 
 @dataclass(frozen=True, slots=True)
 class Begins:
-    """The begin of an environment that a definition leaves open."""
+    """The begin of an environment that a definition leaves open. is_told: whether what the environment prints there is
+    among the parts before; it is not where the environment's own arguments are still to come."""
 
     name: str
+    is_told: bool
 
 
 @dataclass(frozen=True, slots=True)
 class Ends:
-    """The end of an environment that a definition did not open."""
+    """The end of an environment that a definition did not open. What it prints is among the parts before."""
 
     name: str
 
@@ -323,6 +328,25 @@ class Template:
     def prints(self, number: int) -> bool:
         """Whether the argument of that number is printed."""
         return number in self._printed
+
+
+@dataclass(slots=True)
+class Spent:
+    """How much a manuscript puts in that is not written where it is printed: the texts of its macros, a title at every
+    \\maketitle, the rounds of a \\loop. A few lines may ask for more than any machine holds. Past PUT_IN_MAX the reading
+    ends, and as nobody knows then what the rest prints, no word is given a line by it (ReadingOrder.is_whole)."""
+
+    left: int = PUT_IN_MAX
+
+    @property
+    def is_over(self) -> bool:
+        """Whether more was put in than is read."""
+        return self.left < 0
+
+    def takes(self, count: int) -> bool:
+        """Count what is to be put in; whether it still may be."""
+        self.left -= count
+        return self.left >= 0
 
 
 class Templates(Protocol):
@@ -393,7 +417,8 @@ class _Open:
     """Something the code opened and has not closed: what closes it ("}", "]", "$", "$$", ")", "\\]", or an environment's
     name after "e:"), the place where it, or the call it is an argument of, began, whether it holds no text, whether it
     is set as mathematics, that call, where its text goes besides the page, for one whose text may be printed elsewhere
-    what stood before it, for the argument of an own command its number and the number of its first atom."""
+    what stood before it, for the argument of an own command its number and the number of its first atom, and for an
+    environment what the manuscript's definition of it puts in."""
 
     closes: str
     place: int
@@ -404,6 +429,7 @@ class _Open:
     around: frozenset[int] | None = None
     argument: int = 0
     first: int = 0
+    own: _Expansion | None = None
 
 
 class _Stack:
@@ -453,11 +479,11 @@ class _Stack:
         self._entries.clear()
         self._where.clear()
 
-    def environments(self) -> Iterator[str]:
-        """The names of the environments that are open, but for those of an argument."""
+    def environments(self) -> Iterator[_Open]:
+        """The environments that are open, but for those of an argument."""
         for at in self._where.get("e:", ()):
             if (entry := self._entries[at]) is not None and not entry.argument:
-                yield entry.closes[2:]
+                yield entry
 
     def _last(self, key: str) -> int:
         """The number of the innermost entry of key, -1 when there is none."""
@@ -489,8 +515,8 @@ class Reader:
     and the atoms the code prints; `listed` are those of its headings and captions, `kept` those of what TeX prints under
     \\maketitle, and `moved` both, which the heads of the pages print too."""
 
-    def __init__(self, templates: Templates) -> None:
-        """templates: what the manuscript's own commands and environments put in."""
+    def __init__(self, templates: Templates, spent: Spent) -> None:
+        """templates: what the manuscript's own commands and environments put in. spent: how much of it was, in all."""
         self.opened: list[int] = []
         self.printed: Texts = Texts()
         self.listed: Texts = Texts()
@@ -501,6 +527,8 @@ class Reader:
         self.prints: list[bool] = []
         self.parts: list[tuple[int, Part]] = []  # of a definition: what stands before the atom of that number
         self._templates: Templates = templates
+        self._spent: Spent = spent
+        self._depth: int = 0  # how many environments deep the text is that is put in
         self._stack: _Stack = _Stack()
         self._call: _Call | None = None
         self._stored: _Stored | None = None
@@ -513,7 +541,14 @@ class Reader:
 
     def template(self) -> tuple[Part, ...]:
         """What was read, one definition's text, as the parts a call puts in."""
-        self._over()
+        opened = list(self._stack.environments())
+        waits = self._waiting()
+        if waits is None:
+            self._over()
+        else:
+            self.printed.cut(waits.start)
+            while opened[-1].own is not waits:
+                opened.pop()
         out: list[Part] = []
         parts = iter([*self.parts, (len(self.printed.texts) + 1, Lent(""))])
         at, part = next(parts)
@@ -523,8 +558,17 @@ class Reader:
                 at, part = next(parts)
             if text is not None:
                 out.append(Lent(text))
-        out += map(Begins, self._stack.environments())
+        for entry in opened:
+            out.append(Begins(entry.closes[2:], is_told=waits is None or entry is not opened[-1]))
         return tuple(out)
+
+    def _waiting(self) -> _Expansion | None:
+        """What the environment puts in that the text of a definition ends with the \\begin of, where it takes arguments: a
+        call of what is defined gives them. None when it ends otherwise."""
+        own = None if self._call is None or self._call.name != "begin" else self._call.own
+        if own is None or own.taken or not own.template.takes or (self.parts and self.parts[-1][0] >= own.start):
+            return None
+        return own
 
     def read(
         self, code: str, *, blank: bool = False, literal: bool = False, cut: bool = False, below: Sequence[str] = ()
@@ -554,7 +598,7 @@ class Reader:
         at = 0
         code = exponents_first(code)
         self._last, self._last_bracket = None, code.rfind("]")
-        while (token := _TOKEN.match(code, at)) is not None:
+        while not self._spent.is_over and (token := _TOKEN.match(code, at)) is not None:
             at = self._take(token, code, place, below)
 
     def _take(self, token: re.Match[str], code: str, place: int, below: Sequence[str]) -> int:
@@ -765,8 +809,12 @@ class Reader:
         self._store(call)
 
     def _print_kept(self, place: int) -> None:
-        """Print here what was kept so far: the title, the authors."""
+        """Print here what was kept so far: the title, the authors. Within a text that is kept itself nothing is known of
+        it."""
         self._print(place, "")
+        top = self._stack.top
+        if (top is not None and self.kept in top.also) or not self._spent.takes(len(self.kept.texts)):
+            return
         for atom, text in enumerate(self.kept.texts):
             if atom in self.kept.pieces:
                 self.printed.pieces.add(len(self.printed.texts))
@@ -781,7 +829,7 @@ class Reader:
         self.opened[place] = min(self.opened[place], begun)
         end = len(self.printed.texts)
         for _ in range(min(ROUNDS_MAX, ROUND_ATOMS_MAX // max(1, end - start))):
-            for atom in range(start, end):
+            for atom in range(start, end) if self._spent.takes(end - start) else ():
                 texts = self.printed
                 self._print(place, texts.texts[atom], written=texts.written[atom], lent=texts.lent[atom])
 
@@ -813,56 +861,88 @@ class Reader:
             for number, atoms in own.given.items()
         }
         texts.cut(own.start)
-        for part in parts:
+        count = sum(len(held.get(_argument_of(part) or 0, ())) for part in parts)
+        if count - sum(map(len, held.values())) > CALL_ADDS_MAX:
+            parts = (Lent(""),)
+        for part in parts if self._spent.takes(count) else ():
             for text, written, lent in held.get(_argument_of(part) or 0, ()):
                 self._print(place, text, written=written, lent=lent)
             self._put_in(own, part, place)
         own.done = len(parts)
 
-    def _put_in(self, own: _Expansion, part: Part, place: int) -> None:
+    def _put_in(self, own: _Expansion, part: Part, place: int, within: frozenset[int] = frozenset()) -> None:
         """Put in at place a part of the text of own that its arguments do not hold: what the definition prints itself, by
-        the call, on whose first line it is asked for, or what stands for an argument that was not given."""
+        the call, on whose first line it is asked for, or what stands for an argument that was not given. within: the
+        arguments for which such a text is being put in; one that stands for itself is left out."""
+        if not self._spent.takes(1):
+            return
         match part:
             case Lent(text):
                 self._print(place, text, written=own.place, lent=True)
-            case Begins(name):
-                self._environment(True, name, place)
+            case Begins(name, is_told):
+                self._put_in_begin(name, place, is_told)
             case Ends(name):
-                self._environment(False, name, place)
+                self._end_told(name, place)
             case Given(number):
-                for default in () if number in own.given else own.template.defaults.get(number, ()):
-                    self._put_in(own, default, place)
+                known = number in own.given or number in within
+                for default in () if known else own.template.defaults.get(number, ()):
+                    self._put_in(own, default, place, within | {number})
         self._part()
 
     def _environment(self, begins: bool, name: str, place: int) -> None:
-        """Take the \\begin or the \\end of an environment."""
+        """Take the \\begin or the \\end of an environment that the text itself has."""
         own = None if name in SILENT_ENVIRONMENTS else self._templates.environment(name)
+        if begins:
+            self._begin(name, place, own)
+        else:
+            self._end(name, place, own)
+
+    def _put_in_begin(self, name: str, place: int, is_told: bool) -> None:
+        """Begin at a call an environment that the definition leaves open. is_told: as in Begins."""
+        own = None
+        if not is_told and self._depth < PUT_IN_DEPTH:
+            own = self._templates.environment(name)
+        self._depth += 1
+        self._begin(name, place, own, is_told=is_told)
+        self._depth -= 1
+
+    def _begin(self, name: str, place: int, own: Template | None, *, is_told: bool = False) -> None:
+        """Take the \\begin of an environment. own: what the manuscript's definition of it puts in. is_told: whether what it
+        prints is told already."""
         math = _MATH_ENVIRONMENT.fullmatch(name) is not None
         bare = name.rstrip("*")
-        if begins:
-            if name == "document" and not self._begun:
-                self._stack.clear()  # no group holds it: one still open is of a sign the preamble gave another meaning
-                self._begun = True
-            silent = bare in SILENT_ENVIRONMENTS or bare in UNPRINTED
-            if not (math or silent or own):
-                self._print(place, "")  # a theorem's name and number
-            self._open(
-                f"e:{name}", place, mute=bare in UNPRINTED, math=True if math else None, elsewhere=bare in FLOATS
-            )
-            call = _Call(place, "begin", ENVIRONMENT_KEYS.get(name, 0))
-            if own is not None:
-                call.own = _Expansion(own, place, len(self.printed.texts))
-                self._go_on(call.own, place)
-            if not silent and not math:
-                self._stored = _Stored(place if self._stored is None else min(place, self._stored.place), lasts=True)
-            self._call = call
-            return
+        if name == "document" and not self._begun:
+            self._stack.clear()  # no group holds it: one still open is of a sign the preamble gave another meaning
+            self._begun = True
+        silent = bare in SILENT_ENVIRONMENTS or bare in UNPRINTED
+        if not (math or silent or own or is_told):
+            self._print(place, "")  # a theorem's name and number
+        entry = self._open(
+            f"e:{name}", place, mute=bare in UNPRINTED, math=True if math else None, elsewhere=bare in FLOATS
+        )
+        call = _Call(place, "begin", ENVIRONMENT_KEYS.get(name, 0))
+        self._call = None
+        if own is not None:
+            call.own = entry.own = _Expansion(own, place, len(self.printed.texts))
+            self._go_on(call.own, place)
+            if self._call is not None and not own.takes:
+                call = self._call  # what follows is for the environment the text ends with the \begin of
+        if not silent and not math:
+            self._stored = _Stored(place if self._stored is None else min(place, self._stored.place), lasts=True)
+        self._call = call
+
+    def _end(self, name: str, place: int, own: Template | None) -> None:
+        """Take the \\end of an environment. own: what the manuscript's definition of it puts in."""
         if own is not None:
             ended = _Expansion(own, place, len(self.printed.texts))
             for part in own.ends:
                 self._put_in(ended, part, place)
-        if math and bare not in SILENT_ENVIRONMENTS:
+        if _MATH_ENVIRONMENT.fullmatch(name) and name.rstrip("*") not in SILENT_ENVIRONMENTS:
             self._print(place, "")  # an equation's number
+        self._end_told(name, place)
+
+    def _end_told(self, name: str, place: int) -> None:
+        """Close an environment, of which everything it prints is told."""
         if self._close(f"e:{name}", place) is None:
             self.parts.append((len(self.printed.texts), Ends(name)))
 

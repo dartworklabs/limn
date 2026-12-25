@@ -88,6 +88,25 @@ def test_a_line_may_print_what_it_says(code: str, words: str) -> None:
         ),
         ("\\newcommand{\\outer}{\\inner{} end}\n\\newcommand{\\inner}{deep}", "\\outer", "deep end"),
         ("\\newenvironment{claim}{Claim:}{Done.}", "\\begin{claim}\nheat\n\\end{claim}", "claim heat done"),
+        (
+            "\\newenvironment{claim}{Claim:}{Done.}\\newenvironment{law}{Law. \\begin{claim}}{\\end{claim} So.}",
+            "\\begin{law}\nheat\n\\end{law} flows",
+            "law claim heat done so flows",
+        ),
+        (
+            "\\newenvironment{claim}[1]{Claim #1:}{}\\newenvironment{law}{Law. \\begin{claim}}{\\end{claim}}",
+            "\\begin{law}{two} heat \\end{law}",
+            "law claim two heat",
+        ),
+        (
+            "\\newenvironment{claim}[1]{Claim #1:}{}\\newenvironment{law}{Law. \\begin{claim}}{\\end{claim}}"
+            "\\newenvironment{part}{Part. \\begin{law}}{\\end{law}}",
+            "\\begin{part}{two} heat \\end{part}",
+            "part law claim two heat",
+        ),
+        ("\\newenvironment{law}{Law. \\begin{unknown}}{\\end{unknown}}", "\\begin{law}heat\\end{law}", "law ? heat"),
+        ("\\newenvironment{law}{\\begin{equation}}{\\end{equation}}", "\\begin{law}x\\end{law}", "x ?"),
+        ("\\newenvironment{rows}{\\begin{tabular}}{\\end{tabular}}", "\\begin{rows}{lcr} heat \\end{rows}", "heat"),
         ("\\let\\old\\emph", "\\old{word}", "word"),
         ("\\newcommand{\\self}{again \\self}", "\\self", "again ?"),
     ],
@@ -374,3 +393,71 @@ def test_a_call_costs_what_it_prints(code: str, preamble: str) -> None:
     begun = time.process_time()
     printed(code, preamble)
     assert time.process_time() - begun < SECONDS_MAX
+
+
+def order_of_body(code: str, preamble: str = "") -> ReadingOrder:
+    """The reading order of a document whose text is code, from its fourth line on."""
+    return order_of(f"\\documentclass{{article}}\n{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")
+
+
+TWICE = "\\newcommand{\\d}[1]{#1 #1 #1 #1 #1 #1 #1 #1 #1 #1}"
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\m " * 20_000, "\\newcommand{\\m}{" + "w " * 390 + "}"),
+        ("\\maketitle\n" * 2_000, "\\title{" + "word " * 5_000 + "}"),
+        (("\\loop " + "w " * 50 + "\\repeat\n") * 1_500, ""),
+        ("\\b", "\\newcommand{\\a}{" + "w " * 390 + "}\\newcommand{\\b}{" + "\\a " * 10_000 + "}"),
+        ("\\sw{a}{" * 3_000 + "}" * 3_000, "\\newcommand{\\sw}[2]{#2 #1}"),
+    ],
+    ids=["a macro", "a title", "loops", "a macro of macros", "swaps in swaps"],
+)
+def test_what_a_manuscript_puts_in_again_and_again_ends_the_reading(code: str, preamble: str) -> None:
+    """A few kilobytes may ask for millions of words. No order is told then, so that nobody is given a line by it."""
+    begun = time.process_time()
+    assert not order_of_body(code, preamble).is_whole
+    assert time.process_time() - begun < 2 * SECONDS_MAX
+
+
+def test_a_long_book_with_many_calls_is_read_whole() -> None:
+    """What ends the reading is far beyond what a manuscript asks for: here 5,000 calls that print ten words each."""
+    order = order_of_body("\\m text\n" * 5_000, "\\newcommand{\\m}{one two three four five six seven eight nine ten}")
+    assert order.is_whole and len(order.atoms.texts) == 55_000
+
+
+def test_a_call_that_prints_its_argument_again_and_again_counts_as_not_known() -> None:
+    """Ten times an argument of ten words is told; ten times that is one call's text that nobody knows, on its line."""
+    order = order_of_body("\\d{\\d{\\d{wall}}}\n" + "\\d{" * 9 + "wall" + "}" * 9 + "\nheat", TWICE)
+    assert order.is_whole
+    by_line = [[order.atoms.texts[atom] for atom in order.atoms.between(place, place)] for place in (3, 4, 5)]
+    assert by_line[0] == ["wall"] * 1000
+    assert len(by_line[1]) <= 1000 and "" in by_line[1]
+    assert by_line[2] == ["heat"]
+
+
+@pytest.mark.parametrize(
+    ("code", "preamble"),
+    [
+        ("\\author{A \\maketitle wall", ""),
+        ("\\a wall", "\\newcommand{\\a}[1][#1]{#1}"),
+        ("\\a wall", "\\NewDocumentCommand{\\a}{O{#2}O{#1}}{#1 #2}"),
+        ("\\begin{a}wall\\end{a}", "\\newenvironment{a}{\\begin{a}}{\\end{a}}"),
+        (
+            "\\begin{q0}wall\\end{q0}",
+            "".join(f"\\newenvironment{{q{a}}}{{\\begin{{q{a + 9}}}}}{{\\end{{q{a + 9}}}}}\n" for a in range(3_000)),
+        ),
+        (
+            "\\begin{qa}wall\\end{qa}",
+            "".join(
+                f"\\newenvironment{{q{a}}}{{\\begin{{q{b}}}}}{{\\end{{q{b}}}}}\n"
+                for a, b in zip("abcdefghijklmnopqrstuvwxy", "bcdefghijklmnopqrstuvwxyz", strict=True)
+            ),
+        ),
+    ],
+    ids=["a title", "a default of itself", "defaults of each other", "an environment", "a long chain", "a chain"],
+)
+def test_what_puts_in_itself_ends(code: str, preamble: str) -> None:
+    """TeX would not come to an end over it; the word beside it is read all the same."""
+    assert "wall" in order_of_body(code, preamble).atoms.texts

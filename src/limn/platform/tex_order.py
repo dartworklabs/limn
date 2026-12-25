@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from limn.platform.copied_files import SourceLines
 from limn.platform.tex_code import OPTION, Code, code_of, quoting
 from limn.platform.tex_macros import Definition, Definitions, definitions
-from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Template, text_of
+from limn.platform.tex_reader import KNOWN, Atoms, Lent, Part, Reader, Spent, Template, Texts, text_of
 
 MACRO_DEPTH = 4  # how deep a macro's text may call other macros and still be put in
 MACRO_PARTS_MAX = 400  # the words of one macro's text that are put in at a call
@@ -77,7 +77,8 @@ class ReadingOrder:
     and captions, which a table of contents or a list of figures prints again, `moved` those and what else TeX keeps and
     prints elsewhere, in a title or in the heads of the pages, and `lists` the places of the commands that print a list, by the ending of the file TeX reads it
     from. `begins`: where the text begins, None when no \\begin{document} was read. `literal[p]`: whether p's
-    line is printed as it is written, each in a row of its own. `source`: the files as they are written."""
+    line is printed as it is written, each in a row of its own. `source`: the files as they are written. `is_whole`: False
+    for a manuscript that puts in more than is read (tex_reader.Spent), whose words are not told."""
 
     tags: tuple[int, ...]
     lines: tuple[int, ...]
@@ -94,6 +95,7 @@ class ReadingOrder:
     source: SourceLines
     _first: Mapping[tuple[int, int], int]
     _last: Mapping[tuple[int, int], int]
+    is_whole: bool = True
 
     def first(self, tag: int, line: int) -> int | None:
         """The place where input tag's line starts to be read."""
@@ -175,8 +177,9 @@ class _Own:
     """The manuscript's own commands and environments by name, and what a call of each puts in (tex_reader.Template),
     worked out when first asked."""
 
-    def __init__(self, codes: Sequence[Code]) -> None:
-        """codes: the files that may define them, in the order TeX opened them."""
+    def __init__(self, codes: Sequence[Code], spent: Spent) -> None:
+        """codes: the files that may define them, in the order TeX opened them. spent: how much of their texts was put in."""
+        self._spent: Spent = spent
         self._defined: Definitions = definitions(
             "\n".join("" if literal else line for line, literal in zip(code.lines, code.literal, strict=True))
             for code in codes
@@ -217,7 +220,7 @@ class _Own:
 
     def _parts(self, code: str) -> tuple[tuple[Part, ...], bool]:
         """What the text of a definition puts in, and whether it makes a heading."""
-        reader = Reader(self)
+        reader = Reader(self, self._spent)
         reader.read(code)
         parts = reader.template()
         if len(parts) > MACRO_PARTS_MAX:
@@ -247,11 +250,15 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
     how = quoting(texts[tag] for tag in sorted(texts))
     files = {tag: code_of(texts[tag], how) for tag in sorted(texts)}
     layout = _laid_out({tag: code for tag, code in files.items() if not names[tag].endswith(_UNREAD)}, names)
-    reader = Reader(_Own([*files.values()]))
+    spent = Spent()
+    reader = Reader(_Own([*files.values()], spent), spent)
     for place, code in enumerate(layout.code):
         below = layout.code[place + 1 : place + OPTION_LINES_MAX]
         blank, literal, cut = layout.blank[place], layout.literal[place], layout.goes_on[place]
         reader.read(code, blank=blank, literal=literal, cut=cut, below=below)
+    atoms, listed, moved = (
+        (Texts() if spent.is_over else texts).atoms() for texts in (reader.printed, reader.listed, reader.moved)
+    )
     return ReadingOrder(
         tags=tuple(layout.tags),
         lines=tuple(layout.lines),
@@ -259,9 +266,9 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
         opened=tuple(reader.opened),
         starts=tuple(_starts(layout, reader.opened)),
         prints=tuple(reader.prints),
-        atoms=reader.printed.atoms(),
-        listed=reader.listed.atoms(),
-        moved=reader.moved.atoms(),
+        atoms=atoms,
+        listed=listed,
+        moved=moved,
         begins=next((place for place, code in enumerate(layout.code) if "\\begin{document}" in code), None),
         literal=tuple(layout.literal),
         lists=reader.lists,
@@ -270,4 +277,5 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
         ),
         _first=layout.first,
         _last=layout.last,
+        is_whole=not spent.is_over,
     )

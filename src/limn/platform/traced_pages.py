@@ -51,8 +51,9 @@ class TracedPages:
     def read(self, pdf: Path, page: int, words: Callable[[], Sequence[OnPage]], read: ReadInput) -> TracedPage | None:
         """Page `page` (1-based) of the build whose PDF is pdf, its words as words answers them (points from the top left
         of the paper, rows of text level) and its inputs' lines as read does; both are asked only for a page not kept.
-        None when the build left no SyncTeX record of the page, or no word was read from it. The work is done outside the
-        lock: two threads asking for one page at once both do it."""
+        None when the build left no SyncTeX record of the page, no word was read from it, or the manuscript was not read
+        to its end (ReadingOrder.is_whole). The work is done outside the lock: two threads asking for one page at once
+        both do it."""
         version = _version(pdf)
         if version is None:
             return None
@@ -69,12 +70,15 @@ class TracedPages:
             order = self._orders.get(inputs)
         if order is None:
             order = reading_order(record.names, read)
+            with self._lock:
+                self._orders[inputs] = order
+                if len(self._orders) > ORDERS_KEPT:
+                    del self._orders[next(iter(self._orders))]
+        if not order.is_whole:
+            return None
         traced = TracedPage(printed, printed_lines(printed, record, order), record.names, order)
         with self._lock:
-            self._orders[inputs] = order
             self._pages[version, page] = traced
-            if len(self._orders) > ORDERS_KEPT:
-                del self._orders[next(iter(self._orders))]
             if len(self._pages) > PAGES_KEPT:
                 del self._pages[next(iter(self._pages))]
         return traced
