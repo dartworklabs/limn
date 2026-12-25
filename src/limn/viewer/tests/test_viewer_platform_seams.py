@@ -124,6 +124,7 @@ function offlineMayServe(){LOG.push(['mayServe']); return SERVE;}
 function offStashed(endpoint,url){LOG.push(['stashed',endpoint,url]); return Promise.resolve(KEPT);}
 function offStaleSaid(at){LOG.push(['staleSaid',at]);}
 function offlineBack(){LOG.push(['back']);}
+function offlineRefused(endpoint){LOG.push(['refused',endpoint]);}
 function offStash(endpoint,url,data,status){LOG.push(['stash',endpoint,url,data,status]);}
 function sourceOk(source){LOG.push(['sourceOk',source]);} function apiFailed(){LOG.push(['apiFailed']);}
 globalThis.fetch=(url)=>{LOG.push(['fetch',url]); return FETCH(url);};
@@ -159,6 +160,15 @@ class RequestFallback(unittest.TestCase):
             ]
         )
         return json.loads(run_node(script))
+
+    def test_a_refusal_of_the_person_is_told_and_no_other_failure(self):
+        """401 and 403 are told by their endpoint before the read fails; a missing document or a broken server is not."""
+        for status, told in ((401, True), (403, True), (404, False), (503, False)):
+            with self.subTest(status=status):
+                answer = "FETCH=()=>Promise.resolve({status:%d,json:()=>Promise.resolve({})});" % status
+                got = self.run_api("\n".join(["function errText(){return '';}", extract_js_fn("apiError"), answer]))
+                self.assertEqual([entry for entry in got if entry[0] == "refused"], [["refused", "GET /api/x"]] * told)
+                self.assertEqual(got[-1], ["threw", "HTTP %d" % status])
 
     def test_a_read_the_network_answers(self):
         """Connected: the key, the request, then the source cleared, the connection back and the answer kept, in that

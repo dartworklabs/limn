@@ -599,6 +599,17 @@ function offlineBack() {
   setLastPinsRevision(null);
 }
 
+/** The server refused endpoint to this person. A document read is open to everyone it lets in, so a refused one says
+ * that it no longer lets this person in, and the kept copy goes: the worker drops it (sw.js 'forget'), the stored reads
+ * with it, and leaves what was written and not sent. Said by the open page because these reads do not pass through the
+ * worker, which sees a refused page or file for itself. The record of what is kept is then read again, so that a
+ * person let in again is kept current as before. A write or an owner's read is refused for the role, and says nothing. */
+async function offlineRefused(endpoint: ApiEndpoint) {
+  if (!OFF_READS.includes(endpoint)) return;
+  await offlineAsk({ type: 'forget' });
+  if (OFF.kept) OFF.kept = await offKept();
+}
+
 // ---------------- The service worker
 // The worker is registered for every visit, not only where notifications are allowed (pins/flow-notification.ts
 // asks it for those): it is what answers when the network does not. A browser without one still works online, and says
@@ -613,9 +624,9 @@ async function offlineWorker(): Promise<ServiceWorkerRegistration | null> {
     return null;
   }
 }
-// The questions this page asks the worker (sw.js, its message listener): keep these files, drop these copies, and
-// whether its copies are answering because the network did not (offlineAskDown).
-type WorkerQuestion = { type: 'keep' | 'drop'; urls: string[] } | { type: 'down' };
+// The questions this page asks the worker (sw.js, its message listener): keep these files, drop these copies, whether
+// its copies are answering because the network did not (offlineAskDown), and drop everything (offlineRefused).
+type WorkerQuestion = { type: 'keep' | 'drop'; urls: string[] } | { type: 'down' | 'forget' };
 // The worker's answer to keep: how many of the files it kept, and the address of each it could not.
 interface KeepAnswer {
   kept: number;
@@ -2188,6 +2199,7 @@ export {
   offStashed,
   offlineAskDown,
   offlineBack,
+  offlineRefused,
   offlineBoot,
   offlineFlush,
   offlineKey,

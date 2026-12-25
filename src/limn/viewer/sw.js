@@ -5,7 +5,8 @@
 // Online nothing changes: every request goes to the network first, and a copy of each successful same-origin GET of a
 // static file, this build's PDF or its page images is kept. A copy answers only when the network fails, so an online
 // visit never reads a stale screen. `/api/*` is neither kept nor answered from a copy - a stale pin list must never
-// read as the current one. The page opened with no network is the kept one: the viewer is one HTML page for every
+// read as the current one. When the server refuses the person (401, 403), every copy goes (forget). The page opened with
+// no network is the kept one: the viewer is one HTML page for every
 // document (viewer/assemble.py) - which one is on screen rides in the hash (#doc=), which is never sent - so one entry
 // serves them all, and the script it loads (/viewer.js?v=<key>) is kept under its own address like any other file.
 const CACHE = 'limn-offline-v1';
@@ -70,13 +71,15 @@ function scriptOf(page) {
 // Keep the page (in turn). A page opens only with the script it names, so one whose script is not here yet waits under
 // NEXT_SHELL and the page kept before it goes on answering, whole; the script's arrival puts the new one in its place
 // (keepScript). A connection lost between the two leaves the version that opens. The page is read whole first, for no
-// longer than a piece of it may take: the steps after this one wait for it. Answers whether it was kept.
+// longer than a piece of it may take: the steps after this one wait for it. An answer that loads no script is not the
+// viewer but what stands before the server, as a network's sign-in page does, and is not kept. Answers whether it was.
 async function keepShell(answer) {
   const page = await whole(answer, WAIT_MS);
   if (!page) return false;
   const c = await caches.open(CACHE),
     script = scriptOf(await page.clone().text());
-  if (script && !(await heldAt(c, script))) await c.put(new Request(self.location.origin + NEXT_SHELL), page);
+  if (!script) return false;
+  if (!(await heldAt(c, script))) await c.put(new Request(self.location.origin + NEXT_SHELL), page);
   else await openWith(c, page, script);
   return true;
 }
@@ -122,13 +125,70 @@ async function dropOldScripts(c) {
     if (isScript(url) && url.pathname + url.search !== script) await c.delete(request);
   }
 }
+// Whether the server refused the person: 401, it does not know them, or 403, it does not let them in. A redirect's answer
+// is another address's, and a server that is broken (5xx) or does not answer says nothing about the person.
+function refused(response) {
+  return (response.status === 401 || response.status === 403) && !response.redirected;
+}
+// How many times the copies were dropped. An answer asked for before a refusal may come whole after it, and is not kept
+// then: each is kept with the count its request went out at.
+let forgotten = 0;
+// Drop every copy of the manuscript: the page, the scripts and the files, and the document reads the page stored. What
+// the person wrote and has not sent is not here, or is left: the queue (IndexedDB limnOffline, pins), the replies on
+// their way (localStorage) and the drafts (sessionStorage).
+function forget() {
+  forgotten++;
+  downUntil = 0;
+  return inTurn(async () => {
+    await caches.delete(CACHE).catch(() => {});
+    await forgetReads();
+  });
+}
+// Drop the stored document reads (offline/flow.ts offStash, kept under their /api/ addresses) and empty the record of
+// what is kept (OFF_KEPT), which goes on saying that the person chose to keep this instance: let in again, the page
+// fetches it anew. The queue's own records in that store (OFF_WROTE, OFF_HOLDER) stay. A browser that has no such
+// store, or refuses it, has nothing to drop.
+function forgetReads() {
+  return new Promise((resolve) => {
+    let opening;
+    try {
+      opening = indexedDB.open('limnOffline');
+    } catch (_) {
+      resolve();
+      return;
+    }
+    opening.onupgradeneeded = () => opening.transaction.abort(); // there was none: it is the page's to make
+    opening.onerror = () => resolve();
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const done = () => {
+        db.close();
+        resolve();
+      };
+      try {
+        const change = db.transaction('state', 'readwrite'),
+          state = change.objectStore('state');
+        change.oncomplete = change.onabort = done;
+        state.delete(IDBKeyRange.bound('/api/', '/api/\uffff'));
+        const kept = state.get('kept');
+        kept.onsuccess = () => {
+          if (kept.result) state.put({ key: 'kept', docs: {}, old: [] });
+        };
+      } catch (_) {
+        done();
+      }
+    };
+  });
+}
 // The copy is taken before anything is awaited: the answer goes to the page at the same moment, and a body it has begun
 // reading can no longer be cloned (observed - every copy was refused this way and the cache stayed empty).
 // Answers whether the copy was written: the cache may refuse it (the browser is out of room), and a file reported as
 // kept that is not there leaves a build recorded as whole with pages missing. A page takes its turn at once, before the
 // tab has read it and asked for its script; a script takes its turn once it has come whole, so a slow one holds up
-// nothing.
-async function keep(url, response) {
+// nothing. A refusal is no copy, and takes the others with it. since is what `forgotten` was when the answer was asked
+// for.
+async function keep(url, response, since) {
+  if (response && refused(response)) await forget();
   if (!response || !response.ok || response.type === 'opaque' || response.type === 'error') return false;
   let copy;
   try {
@@ -137,11 +197,15 @@ async function keep(url, response) {
     return false;
   }
   try {
-    if (isShell(url)) return await inTurn(() => keepShell(copy));
+    if (isShell(url)) return await inTurn(() => forgotten === since && keepShell(copy));
     if (isScript(url)) {
       const script = new Response(await copy.blob(), { status: copy.status, headers: copy.headers });
       await inTurn(() => keepScript(url.pathname + url.search, script));
-    } else await (await caches.open(CACHE)).put(cacheKey(url), copy);
+      return true;
+    }
+    const c = await caches.open(CACHE);
+    if (forgotten !== since) return false; // a cache dropped from here on takes what is written to it along
+    await c.put(cacheKey(url), copy);
     return true;
   } catch (_) {
     return false;
@@ -205,6 +269,7 @@ self.addEventListener('fetch', (e) => {
   // waitUntil has to be called while the event is still being dispatched, so the worker is held awake here, before the
   // first await, and let go once the copy is written (an await and then a waitUntil throws, and the request failed).
   let written;
+  const since = forgotten;
   e.waitUntil(
     new Promise((resolve) => {
       written = resolve;
@@ -247,12 +312,13 @@ self.addEventListener('fetch', (e) => {
           }
           r = await ask(new Request(request.url, { credentials: 'same-origin' }), { cache: 'reload' });
         }
-        if (copy) {
+        // A refusal goes to the page as it is: however slowly the rest of it comes, no copy answers in its place.
+        if (copy && !refused(r)) {
           r = await whole(r, WAIT_MS);
           if (!r) return down();
         }
         downUntil = 0;
-        keep(url, r).then(written, written);
+        keep(url, r, since).then(written, written);
         return r;
       } catch (err) {
         written();
@@ -275,14 +341,15 @@ async function adopt(url, page) {
   if (!cacheable(url)) return false;
   if (isScript(url)) return opens();
   if (!page && (await caches.match(new Request(url.href)))) return true;
-  const r = page ? await ask(url, 'default') : await ask(url, 'only-if-cached').catch(() => null);
-  return !!r && keepFetched(url, r);
+  const since = forgotten,
+    r = page ? await ask(url, 'default') : await ask(url, 'only-if-cached').catch(() => null);
+  return !!r && keepFetched(url, r, since);
 }
 // Keep an answer to a request of this worker's own, and with the page the script it names if that is not here yet. No
 // tab loads that page, so nobody else would ask for its script: it may be a newer version than the tab that asked for
 // it to be kept, and it would wait for good. Answers whether all of it was kept.
-async function keepFetched(url, response) {
-  if (!(await keep(url, response))) return false;
+async function keepFetched(url, response, since) {
+  if (!(await keep(url, response, since))) return false;
   if (!isShell(url)) return true;
   const next = await heldAt(await caches.open(CACHE), NEXT_SHELL),
     script = next && scriptOf(await next.text());
@@ -290,7 +357,7 @@ async function keepFetched(url, response) {
   const address = new URL(script, self.location.origin);
   let r = await ask(address, 'only-if-cached').catch(() => null);
   if (!r || !r.ok) r = await ask(address, 'default');
-  return keep(address, r);
+  return keep(address, r, since);
 }
 // What the page asks of this worker (offline.js). Each reply goes back on the port the page sent, so a page never
 // waits on a worker that was replaced meanwhile.
@@ -300,7 +367,8 @@ async function keepFetched(url, response) {
 //   {type:'held', urls}   how many of these are already kept; replies {held}
 //   {type:'drop', urls}   drop the copies kept under exactly these addresses - a document's PDF and page images only,
 //                         never the page or a static file; replies {dropped}
-//   {type:'forget'}       drop every copy; replies {}
+//   {type:'forget'}       drop every copy and the stored document reads (forget): the page's own reads, which do not
+//                         pass through here, were refused; replies {}
 //   {type:'down'}         whether copies are answering because the network did not (downUntil); replies {down}
 self.addEventListener('message', (e) => {
   const d = e.data || {},
@@ -334,12 +402,9 @@ self.addEventListener('message', (e) => {
               else failed.push(u);
               continue;
             }
-            const r = await fetch(request, { cache: 'no-store' });
-            if (!r.ok) {
-              failed.push(u);
-              continue;
-            }
-            if (await keepFetched(url, r)) kept++;
+            const since = forgotten,
+              r = await fetch(request, { cache: 'no-store' });
+            if (await keepFetched(url, r, since)) kept++;
             else failed.push(u);
           } catch (_) {
             failed.push(u);
@@ -413,9 +478,7 @@ self.addEventListener('message', (e) => {
   else if (d.type === 'forget')
     e.waitUntil(
       (async () => {
-        try {
-          await caches.delete(CACHE);
-        } catch (_) {}
+        await forget();
         say({});
       })(),
     );

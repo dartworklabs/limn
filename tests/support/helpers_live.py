@@ -32,6 +32,16 @@ VIEWPORT = {"width": 1440, "height": 1500}
 # What the page must have drawn before a test acts: the document read and its first page element.
 DRAWN = "typeof META!=='undefined'&&!!META&&!!META.pages&&META.pages.length>0&&!!document.getElementById('p1')"
 CONTROLLED = "!!(navigator.serviceWorker&&navigator.serviceWorker.controller)"
+# One read of the browser's offline store, [store, method] -> its result.
+READ_STORE = """([store, method]) => new Promise((resolve, reject) => {
+  const opening = indexedDB.open('limnOffline');
+  opening.onerror = () => reject(opening.error);
+  opening.onsuccess = () => {
+    const db = opening.result, read = db.transaction(store).objectStore(store)[method]();
+    read.onsuccess = () => { db.close(); resolve(read.result); };
+    read.onerror = () => { db.close(); reject(read.error); };
+  };
+})"""
 PDF_OPEN = "typeof VECTOR_PDF!=='undefined'&&!!VECTOR_PDF&&!!VECTOR_PDF.doc"
 
 
@@ -85,8 +95,28 @@ class LiveBase(BrowserBase):
         finishing.set()
         self.out_of_reach = out_of_reach = threading.Event()  # no browser reaches the server (LiveTab.cut_off)
         over = threading.Event()
+        test = self
+        self.refusal = None  # what a browser's request is answered with instead (answer_with)
 
         class Gated(ps.Handler):
+            def instead(self):
+                """Answer this request as answer_with said -> whether it was."""
+                if test.refusal is None or "Mozilla" not in self.headers.get("User-Agent", ""):
+                    return False
+                status, body, below = test.refusal
+                if not self.path.startswith(below):
+                    return False
+                self._send(status, body.encode(), "text/html; charset=utf-8")
+                return True
+
+            def do_GET(self):
+                if not self.instead():
+                    super().do_GET()
+
+            def do_POST(self):
+                if not self.instead():
+                    super().do_POST()
+
             def parse_request(self):
                 parsed = super().parse_request()
                 answering.wait()
@@ -138,6 +168,16 @@ class LiveBase(BrowserBase):
         """The server answers again, the requests left waiting first: one the browser gave up on is still handled."""
         self.answering.set()
         self.finishing.set()
+
+    def answer_with(self, status, body="refused", below="/"):
+        """Every request of a browser for an address that starts with below is answered with this status and HTML from
+        here on, as a server does that no longer lets the person in, is broken, or is not Limn's at all (a captive
+        portal). The test's own requests are answered as before."""
+        self.refusal = (status, body, below)
+
+    def answer_as_before(self):
+        """The server answers a browser itself again."""
+        self.refusal = None
 
     def write_pdf(self, words=PDF_WORDS):
         """The PDF of the build on screen: one 612x792 page carrying words."""
@@ -278,6 +318,24 @@ class LiveTab:
               return (await c.keys()).map(r => {const u = new URL(r.url); return u.pathname + u.search;}).sort();}""",
             CACHE_NAME,
         )
+
+    def stored_keys(self):
+        """The keys of the browser's store of document reads (IndexedDB limnOffline, state), sorted. Read without the
+        viewer, so a page that is not the viewer answers too."""
+        return self.page.evaluate(READ_STORE, ["state", "getAllKeys"])
+
+    def written_here(self):
+        """What the person wrote and has not sent, as the browser holds it: the notes of the queued pins, the texts of the
+        replies on their way and the composer's drafts. Read without the viewer, as stored_keys."""
+        return {
+            "pins": [record["note"] for record in self.page.evaluate(READ_STORE, ["pins", "getAll"])],
+            "replies": self.page.evaluate(
+                "Object.values(JSON.parse(localStorage.getItem('limnUnsentReplies') || '{}')).map(reply => reply.text)"
+            ),
+            "drafts": self.page.evaluate(
+                "Object.fromEntries(Object.entries(sessionStorage).filter(([key]) => key.startsWith('limnDraft:')))"
+            ),
+        }
 
     # ------------------------------------------------------------------------------------------------ reads
     def fetch(self, path):

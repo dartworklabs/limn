@@ -235,6 +235,123 @@ class NewVersion(Deploys):
         self.assertIsNone(tab.page.evaluate("window.VERSION_MARK||null"))
 
 
+class Refused(LiveBase):
+    """The server no longer lets this person in (401, 403): the copy of the manuscript goes from the browser, and what
+    the person wrote and has not sent stays. An answer that is no refusal takes nothing."""
+
+    def reads(self, tab):
+        """The document reads the browser holds an answer to."""
+        return [key for key in tab.stored_keys() if key.startswith("/api/")]
+
+    def opened(self):
+        """A tab on the document, all of which is put by for opening again: the page, its files, its reads."""
+        tab = self.open_live()
+        tab.keep()
+        wanted = {"/", "/viewer.js", "/pdf"}
+        self.assertLessEqual(wanted, {url.split("?")[0] for url in tab.cache_urls()})
+        self.assertTrue(self.reads(tab))
+        return tab
+
+    def gone(self, tab):
+        """Whether nothing of the manuscript is left: no copy of a file, no stored read, no record of a kept build."""
+        return not tab.cache_urls() and not self.reads(tab)
+
+    def writes(self, tab):
+        """A pin queued with no network, a reply on its way and a note not saved yet -> what the browser holds of them."""
+        tab.cut_off()
+        tab.pin_offline("a queued pin")
+        tab.page.evaluate("keepReply({id: 1, text: 'a reply on its way', mentions: [], flip: false})")
+        tab.drag((0.2, 0.5, 0.8, 0.56))
+        tab.page.fill(tab.NOTE_FIELD, "a note not saved yet")
+        tab.until(lambda: "a note not saved yet" in str(tab.written_here()["drafts"]), what="the draft kept")
+        written = tab.written_here()
+        self.assertEqual(written["pins"], ["a queued pin"])
+        self.assertEqual(written["replies"], ["a reply on its way"])
+        return written
+
+    def refused_page(self, status):
+        """The page answered with status while the browser holds the whole copy and unsent writing."""
+        from playwright.sync_api import Error  # the module loads without Playwright
+
+        tab = self.opened()
+        written = self.writes(tab)
+        self.answer_with(status)
+        tab.stop_polling()
+        tab.reconnect()
+        answer = tab.page.goto(self.base, wait_until="domcontentloaded")
+        self.assertEqual(answer.status, status)
+        tab.until(lambda: self.gone(tab), what="the copy gone")
+        self.assertEqual(tab.written_here(), written)
+        tab.cut_off()
+        with self.assertRaises(Error):
+            tab.page.goto(self.base, wait_until="domcontentloaded")
+        # Let in again: the page is the viewer, and the pin that waited is still this browser's to send.
+        self.answer_as_before()
+        tab.reconnect()
+        tab.page.route("**/api/pick", lambda route: route.abort())
+        tab.page.goto(self.base, wait_until="domcontentloaded")
+        tab.wait_drawn()
+        tab.wait_for("OFF.n===1")
+        self.assertEqual([record["note"] for record in tab.queue()], ["a queued pin"])
+        self.assertEqual(tab.written_here()["replies"], ["a reply on its way"])
+        self.assertIn("a note not saved yet", str(tab.written_here()["drafts"]))
+
+    def test_the_copy_goes_and_unsent_writing_stays_when_the_page_answers_403(self):
+        """A person taken off the member list."""
+        self.refused_page(403)
+
+    def test_the_copy_goes_and_unsent_writing_stays_when_the_page_answers_401(self):
+        """An identity the server no longer knows."""
+        self.refused_page(401)
+
+    def test_the_copy_goes_when_a_file_it_holds_is_refused(self):
+        """The refusal comes on a page image, the page itself not asked again."""
+        tab = self.opened()
+        tab.stop_polling()
+        image = next(url for url in tab.cache_urls() if url.startswith("/pages/"))
+        self.answer_with(403, below="/pages/")
+        self.assertEqual(
+            tab.page.evaluate("async url => (await fetch(url, {cache: 'no-store'})).status", image),
+            403,
+        )
+        tab.until(lambda: self.gone(tab), what="the copy gone")
+
+    def test_the_copy_goes_when_an_open_tab_s_reads_are_refused_and_comes_back_with_the_person(self):
+        """The tab stays open and only its poll hears the refusal. Let in again, an instance the person chose to keep
+        keeps itself current as before: the document's files come back without a press."""
+        tab = self.opened()
+        build = tab.build()
+        self.answer_with(403, below="/api/")
+        tab.until(lambda: self.gone(tab), timeout=30, what="the copy gone")
+        self.assertIsNone(tab.kept_build(self.doc.key), "no build is recorded as kept")
+        self.answer_as_before()
+        tab.until(lambda: tab.kept_build(self.doc.key) == build, timeout=40, what="the document kept again")
+        self.assertTrue([url for url in tab.cache_urls() if url.startswith("/pdf")])
+
+    def keeps(self, status, body="broken"):
+        """The page answered with status and body, which is no refusal: the copy still opens the document."""
+        tab = self.opened()
+        built, urls, reads = tab.build(), tab.cache_urls(), self.reads(tab)
+        tab.stop_polling()
+        self.answer_with(status, body)
+        self.assertEqual(tab.page.goto(self.base, wait_until="domcontentloaded").status, status)
+        # What the worker does with that answer comes after it: a second one has it done with the first.
+        tab.page.goto(self.base, wait_until="domcontentloaded")
+        self.assertLessEqual(set(urls), set(tab.cache_urls()))
+        self.assertEqual(self.reads(tab), reads)
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.build(), built)
+
+    def test_the_copy_stays_when_the_server_is_broken(self):
+        """A 503 says nothing about the person."""
+        self.keeps(503)
+
+    def test_the_copy_stays_when_a_captive_portal_answers_for_the_server(self):
+        """A network's sign-in page comes in the page's place, as a success. It is not the viewer, and is not kept."""
+        self.keeps(200, "<title>Sign in to this network</title>")
+
+
 class CacheThatRefuses(LiveBase):
     """A copy the cache would not take is not a copy."""
 

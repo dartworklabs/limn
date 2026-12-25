@@ -381,8 +381,8 @@ def service_worker(directory: Path) -> str:
     It shows the viewer's browser notifications (showNotification - Chrome on Android blocks the page's own new
     Notification()) and, on a click, brings the viewer tab forward and opens that pin - or, for the [되살리기] action
     on a 'dropped' notification, asks the tab to restore it; with no tab open, the new window's link carries
-    &act=restore. It has no fetch handler, so app data and page images are never cached. A missing file is a
-    packaging defect and raises OSError, like the page's parts."""
+    &act=restore. It also keeps the copies a tab opens from with no network (docs/handbook/viewer.md
+    §끊긴 채 보기와 핀 쌓기). A missing file is a packaging defect and raises OSError, like the page's parts."""
     return (directory / SERVICE_WORKER).read_text(encoding="utf-8")
 
 

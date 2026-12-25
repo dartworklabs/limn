@@ -46,6 +46,9 @@ class Browser {
   httpCache = new Map();
   version = 1;
   down = false;
+  refusing = false;
+  refused = 0;
+  stalled = null; // while a promise, the bodies on their way come once it is kept
   asked = [];
   broken = [];
   #waiting = [];
@@ -54,38 +57,52 @@ class Browser {
 
   constructor(next) {
     this.next = next;
-    const cache = {
-      match: async (asked) => {
-        await this.#step();
-        const text = this.held.get(pathOf(asked));
-        return text === undefined ? undefined : new Response(text);
-      },
-      put: async (asked, response) => {
-        const text = await response.text();
-        await this.#step();
-        this.held.set(pathOf(asked), text);
-        this.#look();
-      },
-      delete: async (asked) => {
-        await this.#step();
-        const was = this.held.delete(pathOf(asked));
-        this.#look();
-        return was;
-      },
-      keys: async () => {
-        await this.#step();
-        return Array.from(this.held.keys(), (path) => new Request(ORIGIN + path));
-      },
-    };
     vm.runInNewContext(WORKER, {
       self: {
         location: new URL(ORIGIN + '/sw.js'),
         addEventListener: (type, listener) => (this.#listeners[type] = listener),
       },
-      caches: { open: async () => cache, match: cache.match },
+      caches: {
+        open: async () => {
+          await this.#step();
+          return this.#cacheOn(this.held);
+        },
+        match: (asked) => this.#cacheOn(this.held).match(asked),
+        delete: async () => {
+          await this.#step();
+          this.held = new Map();
+        },
+      },
       fetch: (request, init) => this.#answer(request, init),
       ...{ URL, Request: SameOriginRequest, Response, Blob, AbortController, setTimeout, clearTimeout },
     });
+  }
+
+  /** The cache as it was opened: once the browser drops it, what is written to it goes nowhere. */
+  #cacheOn(held) {
+    return {
+      match: async (asked) => {
+        await this.#step();
+        const text = held.get(pathOf(asked));
+        return text === undefined ? undefined : new Response(text);
+      },
+      put: async (asked, response) => {
+        const text = await response.text();
+        await this.#step();
+        held.set(pathOf(asked), text);
+        this.#look();
+      },
+      delete: async (asked) => {
+        await this.#step();
+        const was = held.delete(pathOf(asked));
+        this.#look();
+        return was;
+      },
+      keys: async () => {
+        await this.#step();
+        return Array.from(held.keys(), (path) => new Request(ORIGIN + path));
+      },
+    };
   }
 
   /** The kept page names a script that is kept: a connection lost at this very moment leaves a page that opens. */
@@ -110,10 +127,26 @@ class Browser {
     }
     if (this.down) throw new TypeError('Failed to fetch');
     this.asked.push(path);
-    if (path === '/') return new Response(pageOf(this.version));
+    if (this.refusing) {
+      this.refused += 1;
+      return new Response('refused', { status: 403 });
+    }
+    if (path === '/') return new Response(this.#body(pageOf(this.version)));
     const text = `the script asked for as ${path}`;
     this.httpCache.set(path, text);
-    return new Response(text);
+    return new Response(this.#body(text));
+  }
+
+  /** An answer's body, which comes some time after its head. */
+  #body(text) {
+    return new ReadableStream({
+      pull: async (body) => {
+        await this.#step();
+        await this.stalled;
+        body.enqueue(new TextEncoder().encode(text));
+        body.close();
+      },
+    });
   }
 
   /** One event to the worker: what it answers with. `finish` waits for all it was held awake for. */
@@ -137,6 +170,11 @@ class Browser {
     } catch {
       return null;
     }
+  }
+
+  /** A file of the document loaded by a tab under the worker. */
+  file(path) {
+    void this.#load(path);
   }
 
   /** A tab opened under the worker at some moment of the schedule: the page, then the script it names -> that
@@ -176,12 +214,22 @@ class Browser {
     });
   }
 
-  /** Let the waiting steps go on, one at a time in the order `next` picks, until nothing is left to do. */
-  async settle() {
+  /** The server no longer lets this person in, from some moment of the schedule on. */
+  refuse() {
+    this.#open += 1;
+    void this.#step().then(() => {
+      this.refusing = true;
+      this.#open -= 1;
+    });
+  }
+
+  /** Let the waiting steps go on, one at a time in the order `next` picks, until nothing is left to do but `stalled`
+   * requests. */
+  async settle(stalled = 0) {
     for (;;) {
       await new Promise((resolve) => setImmediate(resolve));
       if (this.#waiting.length) this.#waiting.splice(this.next(this.#waiting.length), 1)[0]();
-      else if (!this.#open) return;
+      else if (this.#open <= stalled) return;
     }
   }
 
@@ -288,4 +336,44 @@ test('a script is reported as missed when no page that opens is kept', async () 
   const reply = browser.ask({ type: 'keep', urls: ['/', scriptAt(1)] });
   await browser.settle();
   assert.deepEqual((await reply).failed, ['/', scriptAt(1)]);
+});
+
+test('nothing is kept after a refusal, whatever was still on its way', async () => {
+  let refused = 0;
+  for (let seed = 1; seed <= 300; seed += 1) {
+    const browser = new Browser(schedule(seed));
+    void browser.visit();
+    browser.file('/pdf?build=1');
+    await browser.settle();
+    void browser.visit();
+    for (const page of [1, 2, 3]) browser.file(`/pages/1/page-${page}.png`);
+    browser.refuse();
+    browser.file('/pdf?build=1');
+    await browser.settle();
+    if (!browser.refused) continue; // everything was asked for before the refusal
+    refused += 1;
+    assert.deepEqual(Array.from(browser.held.keys()), [], `schedule ${seed}`);
+  }
+  assert.ok(refused > 100, `${refused} schedules met the refusal`);
+});
+
+test('an answer asked for before a refusal and come whole after it is not kept', async () => {
+  for (const path of ['/', '/pdf?build=1']) {
+    const browser = new Browser(schedule(1));
+    void browser.visit();
+    browser.file('/pdf?build=1');
+    await browser.settle();
+    let arrive;
+    browser.stalled = new Promise((resolve) => (arrive = resolve));
+    browser.file(path);
+    await browser.settle(1);
+    browser.refusing = true;
+    browser.file('/pages/1/page-1.png');
+    await browser.settle(1);
+    assert.equal(browser.refused, 1);
+    assert.equal(browser.held.size, 0);
+    arrive();
+    await browser.settle();
+    assert.deepEqual(Array.from(browser.held.keys()), [], path);
+  }
 });
