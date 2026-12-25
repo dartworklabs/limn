@@ -158,12 +158,6 @@ def meta(
     return out
 
 
-def pin_counts(states: Sequence[str]) -> dict[str, int]:
-    """The full /api/meta's pin counts from every pin's state (pin_state): n_open, n_done (done only - awaiting review
-    is n_review) and n_review, in that order."""
-    return {"n_open": states.count("open"), "n_done": states.count("done"), "n_review": states.count("review")}
-
-
 def outline_labels(D: Doc, builds: BuildFacts) -> dict[str, Any]:
     """GET /api/outline-labels for document D: {build, labels} - the name of the page directory on screen and the
     outline rows (limn.documents.outline.toc_labels) of the .aux that same build published next to its PDF. Never the .aux in

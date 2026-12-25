@@ -25,8 +25,6 @@ FLOAT_KINDS = ("figure", "table", "algorithm")
 ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
 # A word token worth weighting: a Hangul word of 2+ syllables, a Latin word of 4+ letters, or a decimal number.
 TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
-# A word too short for a word token: two or three letters of any script but Hangul, whose two syllables are one.
-SHORT_WORD_RE = re.compile(r"(?<![^\W\d_])(?![가-힣])[^\W\d_]{2,3}(?![^\W\d_])")
 # A number as a table prints it, and what held_share reads of a drag's text: such a number, or three letters or more.
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _HELD_RE = re.compile(_NUMBER_RE.pattern + r"|[^\W\d_]{3,}")

@@ -44,8 +44,6 @@ BYPRODUCT_SUFFIXES = (
 # allowed in that line (main_targets).
 STEP_ROUTES = ((), (".xdv",), (".dvi",), (".dvi", ".ps"))
 OUTPUT_SUFFIXES = (".pdf", ".synctex.gz")  # the build's own output; the copy already never touches *.synctex.gz
-# The project rc files latexmk reads from the folder it runs in; the build root's are counted too (warm.cold_digest).
-LATEXMKRC_NAMES = ("latexmkrc", ".latexmkrc")
 # The tools a latexmk run may start, as rc variables whose command's first word names the program: -pdf runs $pdflatex,
 # and bibtex, biber and makeindex run when the document needs them. Each defaults to its own name.
 TOOL_VARS = ("pdflatex", "bibtex", "biber", "makeindex")

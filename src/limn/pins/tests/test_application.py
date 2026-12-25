@@ -39,6 +39,7 @@ class PinReadViewTests(unittest.TestCase):
             },
             {"id": 2, "doc": "paper", "done": True, "review": True},
             {"id": 3, "doc": "removed"},
+            {"id": 4, "doc": "paper", "done": True},
         ]
         pins = [parse_pin(record) for record in self.records]
         self.view = PinReadView(
@@ -48,11 +49,12 @@ class PinReadViewTests(unittest.TestCase):
         )
 
     def test_counts_and_people_are_plain_read_facts(self) -> None:
-        """Document and collaboration consumers do not receive mutable pin values."""
+        """Document and collaboration consumers do not receive mutable pin values. Every state is counted once: a pin that
+        waits for review is not done."""
         counts, other = self.view.counts_by_document({"paper"})
 
         self.assertEqual((counts, other), ({"paper": 1, "removed": 1}, 1))
-        self.assertEqual(self.view.state_counts(), {"n_open": 2, "n_done": 0, "n_review": 1})
+        self.assertEqual(self.view.state_counts(), {"n_open": 2, "n_done": 1, "n_review": 1})
         self.assertEqual(self.view.actors()[0]["login"], "alice@example.com")
         self.assertIsNot(self.view.actors()[0], self.records[0])
 

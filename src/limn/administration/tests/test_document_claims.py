@@ -43,9 +43,9 @@ from limn.administration.document_claims_rules import (
     Unclaimed,
     blocking,
     claimable,
+    here,
     judge,
     judge_all,
-    served_here,
 )
 from limn.administration.document_claims_service import (
     CLAIMS_REFUSED_STATUS,
@@ -244,7 +244,7 @@ class TestJudge:
         )
         assert [j.document.key for j in blocking(judged)] == ["rr", "cl"]
         assert claimable(judged) == ("paper/highlights.tex",)
-        assert [j.document.key for j in served_here(judged)] == ["main"]
+        assert [j.document.key for j in judged if here(j.verdict)] == ["main"]
 
 
 # ---------------------------------------------------------------- reading the repository

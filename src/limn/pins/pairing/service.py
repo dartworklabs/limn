@@ -744,11 +744,6 @@ class PairService:
             case TooLarge() | Unreadable():
                 return None
 
-    def pin_place(self, pin: Pin, stands: AnchorStands) -> PinPlace | None:
-        """Where pin stands in the other document of its document's pair, or None (placer): one pin's ask."""
-        place = self.placer(self._doc_of(pin), stands)
-        return None if place is None else place(pin)
-
     def _pin_place(self, pair: PairDocs, now: Aligned, pin: Pin, stands: AnchorStands) -> PinPlace | None:
         """Where pin stands in the other document of pair by the alignment now, or None: not a line pin of one of the
         pair's documents, its file not among the files read (a partial read's file past the limit too), its anchor
