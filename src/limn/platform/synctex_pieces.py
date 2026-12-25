@@ -194,14 +194,15 @@ def _index(
 ) -> bytes:
     """The index as it is stored, in lines: its format, the first and the last page of the pieces, every page, and for
     each input, in the file's order, five - its name, its lines with a record in ascending order, the first page of
-    each, the last page of each, and those of the lines that are sure - and a last line that says it is whole. Raises _NotSplit for a record of an input the
-    file does not name."""
+    each, the last page of each, and those of the lines that are sure - and a last line that says it is whole.
+
+    A record of an input the file does not name is left out: no question names that input. LuaTeX 1.17 and 1.18 write
+    many, as they never set the input and the line of a kern between two letters."""
     lines: dict[int, list[tuple[int, _LinePages]]] = {tag: [] for tag in names}
     for at, held in seen.items():
         tag, line = map(int, at.split(b","))
-        if tag not in lines:
-            raise _NotSplit("a record of no input")
-        lines[tag].append((line, held))
+        if tag in lines:
+            lines[tag].append((line, held))
     stored = [_INDEX_HEAD, _numbers(page for piece in pieces for page in piece), _numbers(pages)]
     for tag, name in names.items():
         rows = sorted(lines[tag], key=lambda row: row[0])
