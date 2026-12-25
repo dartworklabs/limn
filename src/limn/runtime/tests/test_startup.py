@@ -589,6 +589,19 @@ class Summary(unittest.TestCase):
             ],
         )
 
+    def test_the_address_line_names_the_way_in_of_the_run_s_identity_mode(self):
+        """Only the tailscale mode is opened with tailscale serve: behind a proxy it would hand the tailnet a server that
+        believes the proxy's headers, and a local run is for this computer."""
+        ways = {
+            "tailscale": "(external exposure only via tailscale serve)",
+            "trusted-proxy": "(reached only through the proxy that signs people in)",
+            "local": "(for this computer only)",
+        }
+        for auth, way in ways.items():
+            c = run_config(Path("/m"), Path("/m/main.tex"), Path("/s"), port=18300, auth=auth)
+            line = startup.summary_lines(c, False, [], True)[3]
+            self.assertEqual(line, "address     http://127.0.0.1:18300/   " + way)
+
     def test_documents_ipv6_and_optional_features(self):
         """The folder under --doc, a bracketed IPv6 address, allow, --no-origin-check, --git-pull, missing pdf.js, and
         --ui-lang ko at the label line's end."""

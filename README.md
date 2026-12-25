@@ -363,6 +363,12 @@ unless you start the server with `--no-agent-loopback`. Agents can't confirm a r
 **Behind an authenticating reverse proxy**, use `--auth trusted-proxy` and specify `--trusted-proxies`.
 This is the only mode that may bind outside loopback.
 
+Limn believes whoever the proxy names, so check three things first. The proxy must write the header given
+with `--proxy-user-header` itself on every request, also when the visitor sent one, and the one given with
+`--proxy-email-header` if you use it. So must it write the one given with `--proxy-name-header`: if it doesn't, give both options the same header, or visitors choose the name
+others see. And nothing else may reach the server: no `tailscale serve`, no second proxy, and no other
+account on the computer, since every request from a trusted address can name anyone.
+
 ## Keep a server running
 
 On Linux with systemd and Tailscale, a named **instance** runs as a user service and restarts after a failure.
