@@ -4159,6 +4159,8 @@ class FrontendArchive(unittest.TestCase):
         self.assertEqual(out, [["완료 3 새 1", "false", True, True], ["완료 3", "true", False, True], ["완료 5 새 1"]])
 
     def test_sections_are_sticky_and_wired(self):
+        """The three sections are in the page under heads that stay at the top, and drawPins draws each from the list of
+        its state: the done section's rows newest first, by doneCard."""
         h = HTML
         for sid in ("sec-open", "sec-review", "sec-done"):
             self.assertIn('id="%s"' % sid, h)
@@ -4187,7 +4189,7 @@ class FrontendArchive(unittest.TestCase):
             sq(body),
         )
         self.assertIn(sq("const doneRows=foundIn(doneListed).slice().reverse();"), sq(body))
-        self.assertIn("doneRows.map(doneCard)", body)
+        self.assertIn(sq("drawDoneRows(doneRows,doneCard)"), sq(body))
         # the same list functions (listDone/listDropped) are used for document switching and the "all documents" toggle too
         self.assertIn(sq("const openListed=listOpen(),doneListed=listDone(),droppedListed=listDropped();"), sq(body))
 

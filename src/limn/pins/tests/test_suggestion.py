@@ -187,11 +187,11 @@ class Projection(unittest.TestCase):
     def test_pin_view_moves_the_state_after_every_computed_field(self):
         """In GET /api/pins the state follows rel, est, doc, state, addressed and fyi, so it is last there too."""
         r = {**LINE_PIN, "suggest": {"base": "a", "text": "b"}}
-        rec = pin_view(r, public_record(r, None, "ready"), [], False, "main", 0.0)
+        rec = pin_view(parse_pin(r), r, public_record(r, None, "ready"), [], False, "main", 0.0)
         self.assertEqual(list(rec)[-7:], ["rel", "est", "doc", "state", "addressed", "fyi", "suggest_state"])
 
     def test_a_pin_without_a_suggestion_is_shown_as_before(self):
         """No suggestion, no suggest_state: the answer's fields are exactly those of an older version."""
         self.assertEqual(public_record(LINE_PIN, None), public_record(LINE_PIN, None, None))
-        rec = pin_view(LINE_PIN, public_record(LINE_PIN, None), [], False, "main", 0.0)
+        rec = pin_view(parse_pin(LINE_PIN), LINE_PIN, public_record(LINE_PIN, None), [], False, "main", 0.0)
         self.assertNotIn("suggest_state", rec)

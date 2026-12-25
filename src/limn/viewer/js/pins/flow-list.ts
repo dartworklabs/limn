@@ -131,6 +131,7 @@ import {
   LAZY_WIDTH,
   LAZY_HEIGHT,
   drawCards,
+  drawDoneRows,
   lazyCards,
   lazyWatch,
   lazyAgain,
@@ -547,11 +548,10 @@ function drawPins() {
   // what the list leaves out: nothing while it lists every document (listOpen), so there is nothing to lead to
   const elsewhere = MENTION_ONLY || (multiDoc() && !SHOW_ALL);
   drawFindNone(currentSection(), elsewhere ? FIND.hits.size - openCount - reviewCount - doneCount : 0);
-  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done'))
-    setHtml(
-      $('#done-list'),
-      doneRows.length || finding() ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
-    );
+  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done')) {
+    if (doneRows.length || finding()) drawDoneRows(doneRows, doneCard);
+    else setHtml($('#done-list'), html`<div class="dim">없습니다.</div>`);
+  }
   if ($('#trash').open) drawTrash();
   syncMarkReview();
   if (REPLY) {
@@ -1081,7 +1081,7 @@ function watchPinPlacement() {
     const facesIn = listFacesIn(),
       cameIn = facesIn !== knownFaces;
     knownFaces = facesIn;
-    if (cameIn && $$('#list .pin.card.lazy').length) lazyAgain();
+    if (cameIn && $$('#list .lazy').length) lazyAgain();
   });
   $('#left').addEventListener(
     'scroll',
