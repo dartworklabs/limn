@@ -983,13 +983,13 @@ def _beside_float(
     if len(blocks) > 1 or not block.floating:
         return False
     match placing.printed(doc, Span(block.file, block.lo, block.hi), read.lines.get(block.file, ())):
-        case Printed(pdf_build=build, boxes=boxes) if probe.pdf_build in (None, build):
-            return not any(
+        case NotPrinted():
+            return False
+        case Printed(pdf_build=build, boxes=boxes):
+            return probe.pdf_build in (None, build) and not any(
                 box.page == probe.page and box.x <= probe.x <= box.x + box.w and box.y <= probe.y <= box.y + box.h
                 for box in boxes
             )
-        case _:
-            return False
 
 
 def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDoc) -> PrintResult:
