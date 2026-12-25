@@ -964,20 +964,22 @@ class RebuildAnswer(unittest.TestCase):
         self.assertEqual(rebuild_started_answer(BuildBusy()), ({"state": "running", "busy": True}, 409))
 
     def test_a_view_only_document_is_refused_by_both_answers(self):
-        """ViewOnlyNoRebuild is 400 view_only_no_rebuild naming the document, synchronous or ?async=1."""
-        for answer in (lambda r: rebuild_answer(r, full=True), rebuild_started_answer):
-            with self.subTest(answer=answer), self.assertRaises(HTTPError) as e:
-                answer(ViewOnlyNoRebuild("rv"))
-            self.assertEqual(
-                (e.exception.code, e.exception.body),
-                (
-                    400,
-                    {
-                        "error": "재빌드하지 않는 문서(rv)입니다 — PDF 파일이 바뀌면 쪽을 저절로 다시 그립니다.",
-                        "reason": "view_only_no_rebuild",
-                    },
-                ),
-            )
+        """ViewOnlyNoRebuild is 400 view_only_no_rebuild naming the document, synchronous or ?async=1, and says for each
+        kind what makes its pages follow: a Markdown document has no PDF to wait for."""
+        said = {
+            "pdf": "보기 전용 PDF라서 PDF 파일이 바뀌면 쪽을 저절로 다시 그립니다.",
+            "figure": "빌드 명령이 없는 그림 문서라서 그림을 다시 렌더해 지도와 PDF가 바뀌면 저절로 가져옵니다.",
+            "markdown": "Markdown 문서라서 파일을 저장하면 화면이 저절로 다시 그립니다.",
+            "text": "텍스트 문서라서 파일을 저장하면 화면이 저절로 다시 그립니다.",
+        }
+        for kind, sentence in said.items():
+            for answer in (lambda r: rebuild_answer(r, full=True), rebuild_started_answer):
+                with self.subTest(kind=kind, answer=answer), self.assertRaises(HTTPError) as e:
+                    answer(ViewOnlyNoRebuild("rv", kind))
+                self.assertEqual(
+                    (e.exception.code, e.exception.body),
+                    (400, {"error": "재빌드하지 않는 문서(rv)입니다 — " + sentence, "reason": "view_only_no_rebuild"}),
+                )
 
     def test_failure_log_texts(self):
         """Each failure's log opens with its kind's text, the detail filled in."""
@@ -1238,12 +1240,12 @@ class RebuildRules(unittest.TestCase):
         self.pdf = PlainDoc(root, root / "review.pdf", root / "state-pdf", builds_from_source=False, watches_files=True)
         for D in (self.tex, self.pdf):
             D.dir.mkdir()
-            D.key = "ms" if D.builds_from_source else "rv"
+            D.key, D.kind = ("ms", "tex") if D.builds_from_source else ("rv", "pdf")
 
     def test_a_view_only_document_is_never_rebuilt_on_request(self):
         """The run is called only for a LaTeX document; a view-only one comes back as ViewOnlyNoRebuild."""
         runs = []
-        self.assertEqual(build_run.request_rebuild(self.pdf, runs.append), ViewOnlyNoRebuild("rv"))
+        self.assertEqual(build_run.request_rebuild(self.pdf, runs.append), ViewOnlyNoRebuild("rv", "pdf"))
         self.assertEqual(runs, [])
         self.assertIsNone(build_run.request_rebuild(self.tex, runs.append))
         self.assertEqual(runs, [self.tex])
