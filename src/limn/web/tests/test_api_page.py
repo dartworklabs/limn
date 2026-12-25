@@ -8,11 +8,13 @@ Run: uv run pytest -q src/limn/web/tests/test_api_page.py
 
 import ast
 import re
+import typing
 from pathlib import Path
 from unittest import mock
 
 from limn.administration import update_request_service
 from limn.pins.location import http as location_http
+from limn.runtime.documents import Doc, DocKind
 
 from helpers_access import ALICE, BOB, AccessBase
 
@@ -120,3 +122,10 @@ class OtherPages(AccessBase):
         lines = (HANDBOOK / "instances.md").read_text(encoding="utf-8").splitlines()
         self.assertIn(".typ", next(line for line in lines if line.startswith("| `MAIN` |")))
         self.assertIn(".typ", next(line for line in lines if line.startswith("`--main`과 `--doc`을 생략하면 문서를")))
+
+    def test_the_touch_table_says_where_the_note_goes_with_the_sheet_closed(self):
+        """The phone sheet starts closed, and then a pick opens the note beside it and raises no sheet."""
+        lines = (HANDBOOK / "viewer.md").read_text(encoding="utf-8").splitlines()
+        saving = next(line for line in lines if line.startswith("| 저장 |") and "80%" in line)
+        self.assertIn("시트가 접혀 있으면", saving)
+        self.assertIn("메모 팝오버", saving)
