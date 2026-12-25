@@ -13,7 +13,6 @@ from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
-from math import floor
 from typing import Any, Literal, TypeAlias, get_args
 
 from limn.platform.paragraph_parts import holds_paragraphs
@@ -757,7 +756,7 @@ def page_pad(pad: float, line_gap: float | None) -> float:
     and takes a share of its height, and lines of uneven height show a blank between the middle ones only. In tightly set text
     the padding taken so reached into the lines above and below, and the marks of two neighbouring pins ran into each
     other. Half the blank on each side lets them meet at most."""
-    return pad if line_gap is None else min(pad, floor(line_gap * 50) / 100)
+    return pad if line_gap is None else min(pad, int(line_gap * 50) / 100)
 
 
 def _touch(a: Box, b: Box, pad: float) -> bool:

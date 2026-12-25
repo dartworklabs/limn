@@ -384,7 +384,7 @@ class QueuedPinsScreen(BrowserBase):
                 settle(page)
                 self.assertFalse(page.evaluate("SIDE_OPEN"), "the panel stays folded, as it does online")
                 self.assertTrue(page.is_visible("#sel-pop textarea"))
-                self.assertEqual(page.inner_text("#sel-pop .sp-loc"), "쪽 1 영역")
+                self.assertEqual(page.inner_text("#sel-pop .sp-loc"), "1쪽 · 영역 · 글자 없음")
                 self.assertFalse(page.evaluate("COMPOSE.picking"))
 
     def test_a_save_pressed_before_the_cut_off_selection_stands_is_kept(self):
