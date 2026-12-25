@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.8.0 — 2026-12-26
+
+With LaTeX in Docker (`--tex docker`), the first start after this update makes
+the image again, about three minutes. An instance that runs as a service does
+not make images by itself: run `limn serve --tex docker` in a terminal once.
+
+New:
+
+- The lines of a drag on a LaTeX page are found another way: from the order in
+  which TeX read, set and printed the words of the page. Titles, authors,
+  captions, footnotes, table cells, listings, slides, the table of contents,
+  tables scaled with `\resizebox` and turned text get their lines, where a drag
+  was refused or answered with a paragraph beside it. On 4,500 drags over papers
+  in 15 journal classes, 188 used to be refused and 110 were wrong; now none that
+  has an answer is refused, and 7 are wrong. When the same words stand in several
+  places and the page does not say which one was printed, the pin names all of
+  those lines instead of guessing.
+- A manuscript in an encoding older than UTF-8 (Latin-1, CP949 and others) can be
+  pinned like any other.
+- A PDF without its source, a Typst document or a drawing needs no Poppler on
+  the computer when Docker is there.
+
+Changed:
+
+- The image that runs LaTeX in Docker holds `ulem`, `soul` and the TeX Gyre fonts
+  too. When a build misses a package or a font that the image lacks, the build
+  log says so and names the two ways out.
+- When the tools' containers end (an update of Docker, a clean-up), a running
+  server starts them again. Every drag and build used to fail until Limn was
+  started again.
+- A paper of many pages is drawn faster with LaTeX in Docker.
+- After it has made an image, Limn names the images other versions left and the
+  command that removes them. It removes none itself.
+
+Fixed:
+
+- A rebuild you ask for right after a push shows your commit. With several
+  documents it could show the one before.
+- When documents share a folder, a commit that changes one of them no longer says
+  that the others changed.
+- A translation shortened together with its source leaves the list of paragraphs
+  that lag behind.
+- A page opened only once can be opened again without a network; before, it had to
+  be loaded twice. Losing the connection in the middle of an update no longer
+  leaves a page that cannot start, and a picture or PDF opened in a tab of its own
+  no longer takes the place of the viewer that is kept.
+- A build that stopped because the disk was full is tried again by itself, also
+  where pdfTeX does not name the reason.
+- When Docker runs but turns your account away, Limn says so and links to how to
+  get access, instead of asking you to start Docker. When an image cannot be made,
+  the message points to Docker's own reason.
+
+For agents, the HTTP API and `pins.md` are as they were. A pick can answer where
+it was refused before, and with fewer lines. The skill now says how to see that a
+rebuilt PDF holds your commit, and how to tell which cell or word a pin means.
+
 ## 0.7.0 — 2026-12-25
 
 If you review Typst manuscripts, install `limn-typst` again from this version
