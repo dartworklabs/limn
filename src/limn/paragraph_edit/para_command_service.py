@@ -23,6 +23,7 @@ from limn.paragraph_edit.wording_parse import NotOneParagraph, wording
 from limn.platform.lock_files import is_lock_file, not_the_document
 from limn.platform.paragraph_parts import PARAGRAPH_SUFFIXES, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
+from limn.platform.text import one_reason
 
 SetUp: TypeAlias = Callable[[], str | None]  # makes the image of the drawing tools: None, or why it could not
 RANGE = re.compile(r"(\d{1,9})(?:-(\d{1,9}))?")
@@ -103,7 +104,7 @@ def cmd_para(argv: Sequence[str], set_up: SetUp) -> int:
     except NotOneParagraph as error:
         return _say(str(error), 2)
     except (Unreadable, OSError) as error:
-        return _say(str(error))
+        return _say(one_reason(error))
 
 
 def _say(why: str, status: int = 1) -> int:

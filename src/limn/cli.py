@@ -12,6 +12,7 @@ from pathlib import Path
 
 from limn import __version__
 from limn.administration import command_help
+from limn.platform.text import one_reason
 
 HERE = Path(__file__).resolve().parent
 
@@ -100,7 +101,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """The `limn` entry point -> exit status. serve, demo, doctor, version, migrate, auto-update, wait, para, skill, token
     and member run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help
     anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
-    of `token` / `member` is one `limn: ...` line on stderr and status 1. Ctrl+C ends serve and wait with status 130."""
+    of `token` / `member` is one `limn: ...` line on stderr and status 1, or 2 when the command line is wrong. Ctrl+C
+    ends serve and wait with status 130."""
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
     if (usage := command_help(args)) is not None:
@@ -132,7 +134,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temporary_token,
             )
         except (RuntimeError, ValueError, OSError) as e:
-            print(f"limn: {e}", file=sys.stderr)
+            print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
     if cmd == "doctor":
         from limn.administration import CliError, cmd_doctor
@@ -141,7 +143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return cmd_doctor(args[1:], own_listener, container_tex, container_office)
         except (CliError, ValueError, OSError) as e:
-            print(f"limn: {e}", file=sys.stderr)
+            print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
     if cmd == "migrate":
         from limn.administration import migrate_main
@@ -158,7 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             with manual_update_lock():
                 return run_instances(args)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
-            print(f"limn: {e}", file=sys.stderr)
+            print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
     if cmd == "wait":
         from limn.administration import CliError, cmd_wait
@@ -166,7 +168,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return cmd_wait(args[1:], own_listener)
         except (CliError, ValueError, OSError) as e:
-            print(f"limn: {e}", file=sys.stderr)
+            print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
         except KeyboardInterrupt:
             return 130
@@ -181,7 +183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return cmd_skill(args[1:])
         except (CliError, OSError) as e:
-            print(f"limn: {e}", file=sys.stderr)
+            print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
     if cmd in ("token", "member"):
         from limn.administration import CliError, cmd_member, cmd_token
@@ -189,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return (cmd_token if cmd == "token" else cmd_member)(args[1:])
         except (CliError, ValueError, OSError, subprocess.SubprocessError) as e:
-            print("limn: %s" % e, file=sys.stderr)
+            print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
     if cmd in ("", "-h", "--help", "help"):
         sys.stdout.write(HELP.format(version=__version__))

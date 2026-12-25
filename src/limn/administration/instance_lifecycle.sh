@@ -196,10 +196,10 @@ cmd_add() {
             --extra) need_value "$@"; extra_args=$2; shift 2 ;;
             --no-serve) serve=0; shift ;;
             --no-start) start=0; serve=0; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
-    [[ -n "$manuscript" ]] || die "--manuscript <manuscript dir> is required"
+    [[ -n "$manuscript" ]] || misuse "--manuscript <manuscript dir> is required"
     [[ -d "$manuscript" ]] || die "manuscript dir does not exist: $manuscript"
     manuscript=$(cd "$manuscript" && pwd -P)
     [[ -z "$port" ]] || valid_port "$port" || die "--port must be a port number from 1024 to 65535: $port"
@@ -336,7 +336,7 @@ cmd_start() {
         case "$1" in
             --no-serve) serve=0; shift ;;
             --ignore-claims) ignore=1; shift ;;
-            *) die "unknown argument: $1" ;;
+            *) misuse "unknown argument: $1" ;;
         esac
     done
     [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
@@ -365,7 +365,7 @@ cmd_start() {
 cmd_stop() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     # A unit left behind when its config was deleted by hand can still be stopped.
     load "$n" || unit_is_on "$(unit_of "$n")" || die "no config found: $n"
     stop_unit "$n" || die "$STOP_WHY — systemctl --user status $(unit_of "$n")"
@@ -375,7 +375,7 @@ cmd_stop() {
 cmd_remove() {
     local n=${1:-}
     need_name "$n"
-    (($# == 1)) || die "unknown argument: $2"
+    (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n"
     local state=$C_STATE_DIR port=$C_PORT ts=$C_TS_PORT rc=0
     stop_unit "$n" || rc=$?

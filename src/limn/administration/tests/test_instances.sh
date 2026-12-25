@@ -279,8 +279,10 @@ for args in "add ok1 --manuscript" "add ok1 --manuscript $ms --label" "add ok1 -
     # shellcheck disable=SC2086 # the words of a command line
     out=$(ends_in 20 "$PV" $args 2>&1)
     rc=$?
-    chk "limn ${args/"$ms"/<dir>} ends at once and names the option" \
-        "[[ $rc -eq 1 ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
+    want=2
+    [[ "$args" != update* ]] || want=1 # its table of exit codes gives 1 for a wrong argument
+    chk "limn ${args/"$ms"/<dir>} ends at once with $want and names the option" \
+        "[[ $rc -eq $want ]] && grep -qx -- 'limn: ${args##* } needs a value' <<< \"\$out\""
 done
 chk "an option without its value leaves no config behind" "[[ ! -e '$T/src/ok1.env' && ! -e '$T/config/ok1.env' ]]"
 
@@ -441,7 +443,7 @@ for args in "list paper-a" "ls --json" "status paper-a paper-b" "url paper-a pap
     out=$("$PV" $args 2>&1)
     rc=$?
     chk "limn $args is refused, not answered as if the last word were not there" \
-        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
+        "[[ $rc -eq 2 && \"\$out\" == 'limn: unknown argument: ${args##* }' ]]"
 done
 
 echo "── 5. remove ──"
@@ -527,7 +529,7 @@ for args in "remove off-t --dry-run" "remove off-t other" "stop off-t other"; do
     out=$("$PV" $args 2>&1)
     rc=$?
     chk "limn $args is refused before anything is stopped or removed" \
-        "[[ $rc -eq 1 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
+        "[[ $rc -eq 2 && \"\$out\" == 'limn: unknown argument: ${args##* }' && -f '$T/src/off-t.env' ]] && ! grep -q disable '$STUB_LOG'"
 done
 # The folder of the config cannot be written: the file that reserves the ports is still there.
 chmod u-w "$T/src"

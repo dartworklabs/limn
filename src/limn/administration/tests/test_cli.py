@@ -92,6 +92,17 @@ def test_an_unknown_command_is_named_and_sent_to_the_overview():
         ("auto-update enabel", "limn: unknown auto-update command: enabel"),
         ("auto-update status paper", "limn: unknown argument: paper"),
         ("auto-update allow-viewer paper", "limn: allow-viewer needs INSTANCE, PROVIDER and LOGIN"),
+        ("token mint paper", "limn: unknown token command: mint (create, path, list or revoke)"),
+        ("token", "limn: token needs a command (create, path, list or revoke)"),
+        ("member ad paper", "limn: unknown member command: ad (add, list, remove or role)"),
+        ("doc ad paper", "limn: unknown doc command: ad (list, add, remove, build, pair, unpair or suggest)"),
+        ("doc", "limn: doc needs a command (list, add, remove, build, pair, unpair or suggest)"),
+        ("doc build paper", "limn: usage: limn doc build <name> <key> <path>"),
+        ("list extra", "limn: unknown argument: extra"),
+        ("add paper --port", "limn: --port needs a value"),
+        ("add paper --mian x", "limn: unknown argument: --mian"),
+        ("stop", "limn: a name is required"),
+        ("tailnet-setup now", "limn: usage: limn tailnet-setup"),
     ],
 )
 def test_a_command_written_wrongly_says_what_it_takes_and_ends_with_2(tmp_path, line, said):
@@ -104,6 +115,27 @@ def test_a_command_written_wrongly_says_what_it_takes_and_ends_with_2(tmp_path, 
     assert (r.returncode, r.stdout) == (2, ""), r.stderr
     assert r.stderr.startswith(said)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any folder")
+@pytest.mark.parametrize(
+    "line", ["token create --state-dir state --name a", "member add --state-dir state bob@example.com"]
+)
+def test_a_folder_that_cannot_be_written_is_named_without_a_number_of_the_system(tmp_path, line):
+    """The person reads the path and the reason, not `[Errno 13]`."""
+    (tmp_path / "state").mkdir(mode=0o500)
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "PYTHONPATH": str(SRC), "LC_ALL": "C.UTF-8"}
+    r = subprocess.run(
+        [sys.executable, "-m", "limn", *line.split()],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert (r.returncode, r.stdout) == (1, "")
+    assert r.stderr.startswith("limn: ") and r.stderr.endswith(": Permission denied\n") and "Errno" not in r.stderr
 
 
 def test_the_overview_says_a_build_root_is_for_typst_too():

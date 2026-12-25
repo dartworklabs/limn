@@ -254,6 +254,7 @@ def test_a_file_that_is_no_readable_document_is_one_line_and_status_one(tmp_path
     for words in (("show", tmp_path / name), ("delete", tmp_path / name, 1, "--was", "")):
         status, said, why = para(*words)
         assert (status, said) == (1, "") and why.startswith("limn para: ") and why.count("\n") == 1
+        assert "Errno" not in why
 
 
 @pytest.mark.parametrize("lock", ["~$서.hwp", "~$port.docx", ".~lock.보고서.hwp#"])
