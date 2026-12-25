@@ -1036,6 +1036,34 @@ class ManuscriptRevisions(Base):
         return revision_execution.revision_compile(revision_spec(head), dest, 60, **seam), dest
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_changed_program_listing_never_prints_the_marks_of_the_comparison(self):
+        """In an environment that prints its text as written and that latexdiff does not know - a package's, or one the
+        document defines - the comparison printed \\DIFdelbegin \\DIFdel{...} on the page as if the program held it, and no
+        warning said so. The new program now stands there clean and the warnings name the environment; the running text
+        around it keeps its marks."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{fancyvrb,listings,verbatim}\n%s\n\\begin{document}\nThe %s sentence.\n"
+            "\\begin{%s}\nvalue = %s\nsame = line\n\\end{%s}\n\\end{document}\n"
+        )
+        for name, defined in (
+            ("Verbatim", ""),
+            ("program", "\\lstnewenvironment{program}{\\lstset{language=C,columns=fullflexible}}{}"),
+            ("shell", "\\DefineVerbatimEnvironment{shell}{Verbatim}{fontsize=\\small}"),
+            ("source", "\\newenvironment{source}{\\small\\verbatim}{\\endverbatim}"),
+        ):
+            with self.subTest(environment=name):
+                self.commit_main(doc % (defined, "oldword", name, "before", name), name)
+                built, job = self.build_comparison(
+                    self.commit_main(doc % (defined, "newword", name, "after", name), "change the program")
+                )
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                self.assertNotIn("DIF", text)
+                for word in ("oldword", "newword", "value = after", "same = line"):
+                    self.assertIn(word, text)
+                self.assertIn(revision_execution.UNMARKED_TEXT_NOTE % name, built.warnings)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
         """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
         \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its

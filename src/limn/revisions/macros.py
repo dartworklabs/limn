@@ -16,7 +16,7 @@ body does no TeX programming. Pure: it only reads the string it is given.
 import re
 from typing import TypeAlias
 
-PREAMBLE_MAX = 1024 * 1024  # characters of the main file read for definitions; a preamble is far shorter
+from limn.revisions.listing_parse import PREAMBLE_MAX, brace_pairs
 
 # Commands a body may hand arguments to, by name: (mandatory arguments, whether the last one is typeset as text).
 # Optional [...] arguments are not counted. A command missing here is unknown: a group right after it is taken as
@@ -80,7 +80,6 @@ _MATH = re.compile(
     r"\$|(?<!\\)\\[(\[]|\\begin\s*\{\s*(?:equation|align|gather|multline|eqnarray|math|displaymath|flalign|alignat)"
 )
 _COMMENT = re.compile(r"(?<!\\)((?:\\\\)*)%.*")  # an unescaped % to the end of its line; \\ before it stays
-_BRACE = re.compile(r"\\.|[{}]", re.DOTALL)
 _WORD = re.compile(r"[A-Za-z]+\*?")
 _BEGIN_DOCUMENT = re.compile(r"\\begin\s*\{\s*document\s*\}")
 
@@ -97,7 +96,7 @@ def text_macros(source: str) -> tuple[str, ...]:
     text = _COMMENT.sub(r"\1", source[:PREAMBLE_MAX])
     begin = _BEGIN_DOCUMENT.search(text)
     preamble = text[: begin.start()] if begin else text
-    pairs = _brace_pairs(preamble)
+    pairs = brace_pairs(preamble)
     counted: dict[str, int] = {}
     for m in _ANY_DEFINITION.finditer(preamble):
         counted[m.group(1)] = counted.get(m.group(1), 0) + 1
@@ -107,19 +106,6 @@ def text_macros(source: str) -> tuple[str, ...]:
         end = pairs.get(start)
         judged.setdefault(name, []).append(end is not None and _last_parameter_is_text(preamble, start + 1, end, count))
     return tuple(sorted(name for name, oks in judged.items() if all(oks) and len(oks) == counted.get(name)))
-
-
-def _brace_pairs(text: str) -> dict[int, int]:
-    """The index of each { in text (an escaped \\{ is not one) mapped to the index of its matching }; a { that never
-    closes is absent. One pass, so finding every body costs no more than reading the text once."""
-    pairs: dict[int, int] = {}
-    open_at: list[int] = []
-    for m in _BRACE.finditer(text):
-        if m.group(0) == "{":
-            open_at.append(m.start())
-        elif m.group(0) == "}" and open_at:
-            pairs[open_at.pop()] = m.start()
-    return pairs
 
 
 def _last_parameter_is_text(text: str, start: int, end: int, count: int) -> bool:

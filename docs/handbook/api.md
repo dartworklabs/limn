@@ -533,6 +533,10 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 - 같은 이름의 정의가 여럿이면 모두 위 조건을 지켜야 한다. `\def`·`\let`·`\NewDocumentCommand` 로 정의했거나 기본값·본문을 읽지 못한 이름은 넘기지 않는다.
 - 판정이 틀려 글이 아닌 인자를 넘겨도 그 때문에 비교 PDF가 실패하지는 않는다. 목록을 넘긴 실행이 `diff_failed`·`compile_failed` 로 끝나면 목록 없이 한 번 더 만든다(전과 같은 latexdiff). 그 PDF에는 경고 `원고가 정의한 명령 안까지 강조한 비교가 만들어지지 않아, …` 가 붙고, `build.log` 는 다시 만든 실행의 것이며 첫 줄이 그렇게 적는다. 잃는 것은 명령 안의 강조뿐이다. 목록이 비었으면 다시 만들지 않는다. 다시 만든 결과도 다른 결과처럼 캐시되므로 다음 요청이 실패하는 실행을 되풀이하지 않는다. 다시 만든 실행도 실패하면 그 실패를 돌려준다. 그 실패가 커밋 전체 비교의 것이면 원래대로 다음 POST에 다시 만들고, 그때 두 실행을 되풀이한다.
 
+글을 쓴 그대로 찍는 환경 안에 강조 명령이 들어가면 그 명령이 글자로 찍힌다. latexdiff는 `verbatim`·`lstlisting`·`comment`만 알므로, 두 스냅샷의 `.tex`·`.sty`·`.cls`에서 쓰는 그런 환경을 찾아 `VERBATIMENV` 설정으로 넘긴다(`revisions/listing_parse.py`). 널리 쓰는 환경(`Verbatim`·`minted`·`alltt`·`ffcode` 등)과, 원고가 `\lstnewenvironment`·`\DefineVerbatimEnvironment`·`\newminted`·`\newtcblisting` 등이나 `\newenvironment`로 정의한 환경이다. 줄 안의 목록(`\Verb`·`\mintinline`·`\MakeShortVerb`로 정한 글자)은 latexdiff가 읽는 동안만 한 덩어리로 가려 둔다. 이런 곳은 통째로 새 글로 바뀌고 강조가 없다.
+
+latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
+
 격리 실행이 불가능하면 실패한다. 격리 없이 다시 시도하지 않는다. Ubuntu 24.04처럼 AppArmor가 권한 없는 사용자 네임스페이스를 막는 호스트(`kernel.apparmor_restrict_unprivileged_userns=1`)에서는 `/usr/bin/bwrap`에 `userns`를 허용하는 AppArmor 프로필이 있어야 bwrap이 뜬다. CI `tex` 작업이 그 프로필을 설치한다([verification.md](verification.md) §1 파이썬 테스트). 현재 비교 엔진은 pdfLaTeX다. XeLaTeX·LuaLaTeX 전용 원고는 소스 변경사항으로 확인한다. kotex 같은 원고 패키지를 임의로 제거하지 않는다.
 
 ### 한도
@@ -572,7 +576,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 - 수식 내부의 변경과, 같은 파일명인 그림 바이너리의 변경은 강조되지 않을 수 있다.
 - 표(`tabular`·`tabularx`)는 통째로 한 덩어리로 다룬다. 프리앰블에서는 `\title`·`\author` 같은 제목 명령만 비교하고, 그것도 한 줄에 하나씩 있고 되풀이되지 않을 때만이다. 그래서 표의 칸이나 매크로의 정의가 바뀌면 옛 값은 보이지 않고 새 값이 표시 없이 찍힌다. 비교 PDF에 늘 붙는 안내가 이것을 말한다.
 - 프리앰블·서지·스타일·주석만 바뀐 커밋은 본문에 강조가 없을 수 있다.
-- 원고가 정의한 명령 가운데 위 §실행 환경과 격리의 판정에 들지 않는 것(다른 파일·`\NewDocumentCommand` 로 정의한 것 포함)은 인자 안의 변경이 강조되지 않는다. 옛 글은 보이지 않고 새 글은 표시 없이 나온다.
+- 원고가 정의한 명령 가운데 위 §실행 환경과 격리의 판정에 들지 않는 것(다른 파일·`\NewDocumentCommand` 로 정의한 것 포함)은 인자 안의 변경이 강조되지 않는다. 옛 글은 보이지 않고 새 글은 표시 없이 나온다. 경고가 그 이름을 적는다.
 - 원고가 정의한 명령 안까지 강조한 비교가 컴파일되지 않아 목록 없이 다시 만든 비교는 모든 명령 안의 변경이 강조되지 않는다(위와 같은 모양). 경고가 그렇게 알린다.
 
 응답은 `warnings` 를 싣고, 원래 소스 diff 경로를 함께 제공한다. 서버 쪽 `build.log` 는 마지막 8,000자만 보존한다. HTTP 응답에는 로그 전체를 노출하지 않는다.

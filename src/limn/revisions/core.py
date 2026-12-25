@@ -67,7 +67,8 @@ SCOPE_SECONDS_MAX = 60  # reading one commit's files for scoping, all git calls 
 # a cached failure of a pin's comparison, which a POST does not retry, goes with it. v4: a snapshot leaves out every file
 # under a dot-named part (limn.revisions.execution.parse_ls_tree_row), so a PDF an older snapshot built is never served.
 # v5: an \input latexdiff finds no file for is left to TeX, so a pin's cached diff_failed over one goes.
-REVISION_CACHE_VERSION = "latex-pdf-v5"
+# v6: no mark is printed as text in a program listing, and a change without a mark is named.
+REVISION_CACHE_VERSION = "latex-pdf-v6"
 REVISION_FILES_MAX = 4000
 REVISION_TREE_MAX = 256 * 1024 * 1024
 REVISION_FILE_MAX = 64 * 1024 * 1024
