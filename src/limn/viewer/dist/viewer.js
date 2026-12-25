@@ -15447,6 +15447,7 @@ function columnAt(page, x, y) {
     const [start, , width] = line.bounds,
       before = start + width <= to + rounding,
       after = start >= from - rounding;
+    if (before && after) continue; // between the columns, as a page number is
     if (!before && !after && Math.abs(y - line.centre) <= line.fontSize) return null;
     if (!(onLeft ? before : after)) continue;
     left = Math.min(left, start);

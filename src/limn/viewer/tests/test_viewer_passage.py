@@ -315,19 +315,21 @@ def test_paragraphs_of_a_numbered_manuscript_join_without_their_numbers(passage)
 
 def test_the_column_under_a_point_is_as_wide_as_its_widest_line(passage):
     """On a page set in two columns a point names its column's edges, wherever down the page it is and however short the
-    line under it; a title across both names none, nor does a page set in one column."""
+    line under it, and the page number between the columns belongs to neither; a title across both names none, nor does a
+    page set in one column."""
     result = passage("""(() => {
       const rows = [70, 60, 50, 40, 30];
       const title = run('A TITLE ACROSS BOTH', 5, 90);
       const two = page(title, ...rows.map(y => run(y === 50 ? 'AB' : 'ABCDEFGH', 5, y)),
                        ...rows.map(y => run(y === 40 ? 'uvwxyzab' : 'uvw', 55, y)));
       const one = page(title, ...rows.map(y => run('ABCDEFGHIJKLMNOP', 5, y)));
+      const numbered = page(...rows.flatMap(y => [run('ABCDEFGH', 5, y), run('uvwxyzab', 55, y)]), run('7', 47.5, 5));
       return [[.1, .5], [.3, .98], [.9, .5], [.1, .1]].map(([x, y]) => columnAt(two, x, y))
-        .concat([columnAt(one, .1, .5)]);
+        .concat([columnAt(one, .1, .5), columnAt(numbered, .1, .5), columnAt(numbered, .9, .5)]);
     })()""")
-    assert result[0] == result[1] == pytest.approx([0.05, 0.45])
-    assert result[2] == pytest.approx([0.55, 0.95])
-    assert result[3:] == [None, None]
+    assert result[0] == result[1] == result[5] == pytest.approx([0.05, 0.45])
+    assert result[2] == result[6] == pytest.approx([0.55, 0.95])
+    assert result[3:5] == [None, None]
 
 
 def test_a_press_on_any_line_of_a_paragraph_is_a_drag_over_all_of_it(passage):
