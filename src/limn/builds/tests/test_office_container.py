@@ -466,10 +466,26 @@ def test_text_behind_controls_that_print_the_title_is_found_where_it_is_printed(
 
 
 def word_body(paragraphs):
-    """A .docx whose body is these paragraphs of Word's XML."""
+    """A .docx whose body is these paragraphs of Word's XML, with one list."""
     names = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-    main = "<w:document %s><w:body>%s</w:body></w:document>" % (names, "".join(paragraphs))
-    return docx("x", extra={"word/document.xml": main})
+    level = '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%1."/>'
+    level += '<w:pPr><w:ind w:left="2160" w:hanging="360"/></w:pPr></w:lvl>'
+    listed = '<w:abstractNum w:abstractNumId="1">%s</w:abstractNum>' % level
+    listed += '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+    relation = '<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s"'
+    relations = "http://schemas.openxmlformats.org/package/2006/relationships"
+    parts: dict[str, str | bytes] = {
+        "word/document.xml": "<w:document %s><w:body>%s</w:body></w:document>" % (names, "".join(paragraphs)),
+        "word/numbering.xml": "<w:numbering %s>%s</w:numbering>" % (names, listed),
+        "word/_rels/document.xml.rels": '<Relationships xmlns="%s">%s</Relationships>'
+        % (relations, relation % "numbering" + ' Target="numbering.xml"/>'),
+    }
+    return docx("x", extra=parts)
+
+
+def plain_run(text):
+    """A run of Word's XML without a look of its own."""
+    return "<w:r><w:t>%s</w:t></w:r>" % text
 
 
 @needs_docker
@@ -491,6 +507,22 @@ def test_text_whose_look_a_tracked_change_altered_is_found_where_it_is_printed(d
     seen = printed(out, LINES)
     pages = {line: next(on for text, on in found.items() if text.startswith(line)) for line in LINES}
     assert {line for line in LINES if not seen[line] or not seen[line] <= pages[line]} == set()
+
+
+@needs_docker
+def test_text_behind_a_list_of_links_in_narrow_cells_is_found_where_it_is_printed(drawn):
+    """A list item begins with a link, in a cell with no room behind the number. Under a name LibreOffice does not know,
+    the field took a line for its number and one for its text, and all that follows lay lower than on the page."""
+    mark = '<w:r><w:fldChar w:fldCharType="%s"/></w:r>'
+    link = mark % "begin" + '<w:r><w:instrText>HYPERLINK "https://example.com"</w:instrText></w:r>'
+    link += mark % "separate" + "<w:r><w:t>table of </w:t></w:r>" + mark % "end"
+    numbered = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+    cell = '<w:tc><w:tcPr><w:tcW w:w="%d" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
+    rows = ["<w:tr>%s%s</w:tr>" % (cell % (1500, numbered + link), cell % (6000, plain_run(n))) for n in LINES]
+    grid = '<w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="6000"/></w:tblGrid>'
+    ran, out = drawn("word", "a.docx", word_body(["<w:tbl>%s%s</w:tbl><w:p/>" % (grid, "".join(rows))]))
+    found = mapped(ran, "a.docx")
+    assert {line: found[line] for line in LINES} == printed(out, LINES)
 
 
 @needs_docker

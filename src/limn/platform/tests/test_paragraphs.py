@@ -404,18 +404,42 @@ class TestMarkedCopy:
         ]
 
     def test_links_print_as_ordinary_text(self) -> None:
-        """LibreOffice prints a link in the colour of its style when text in that style follows. The words stay."""
+        """LibreOffice prints a link in the colour of its style when text in that style follows. The words stay, and
+        nothing of the field that made them a link: its marks would take a line of their own where its text is hidden."""
         start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
-        body = "<w:p><w:hyperlink w:anchor='a' w:tooltip='a > b'><w:r><w:t>가</w:t></w:r></w:hyperlink >"
-        body += '<w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com" </w:instrText></w:r>'
-        body += '<w:fldSimple w:dirty="1" w:instr=" hyperlink \\l a "><w:r><w:t>나</w:t></w:r></w:fldSimple>'
-        body += '<w:fldSimple w:instr=" PAGEREF HYPERLINK "><w:r><w:t>HYPERLINK</w:t></w:r></w:fldSimple></w:p>'
+        mark, said = '<w:r><w:fldChar w:fldCharType="%s"/></w:r>', "<w:r><w:instrText>%s</w:instrText></w:r>"
+        text = "<w:r><w:t>%s</w:t></w:r>"
+        page = mark % "begin" + said % " PAGEREF HYPERLINK " + mark % "separate" + text % "7" + mark % "end"
+        link = mark % "begin" + said % " HYPER" + said % 'LINK "https://example.com" ' + mark % "separate"
+        body = "<w:p><w:hyperlink w:anchor='a' w:tooltip='a > b'>%s</w:hyperlink >" % text % "가"
+        body += link + text % "나" + page + mark % "end"
+        body += '<w:fldSimple w:dirty="1" w:instr=" hyperlink \\l a ">%s</w:fldSimple>' % text % "다"
+        body += '<w:fldSimple w:instr=" PAGEREF HYPERLINK ">%s</w:fldSimple></w:p>' % text % "HYPERLINK"
         copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
-        assert paragraph_lines("a.docx", copy) == ["가나HYPERLINK"]
+        assert paragraph_lines("a.docx", copy) == ["가나7다HYPERLINK"]
         with zipfile.ZipFile(io.BytesIO(copy)) as archive:
-            main = archive.read("word/document.xml").decode()
-        assert "w:hyperlink" not in main and "tooltip" not in main and ">HYPERLINK<" in main
-        assert '> LIMNPLAIN "https' in main and '" LIMNPLAIN \\l a "' in main and '" PAGEREF HYPERLINK "' in main
+            main = re.sub("<w:rPr>.*?</w:rPr>", "", archive.read("word/document.xml").decode())
+        assert "w:hyperlink" not in main and "tooltip" not in main and "example.com" not in main
+        assert page in main and main.count("<w:fldChar ") == 3 and main.count("<w:instrText>") == 1
+        assert main.count("<w:fldSimple ") == 1 and '<w:fldSimple w:instr=" PAGEREF HYPERLINK ">' in main
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<w:p>{begin}{link}{separate}{run}</w:p>",
+            "<w:p>{link}{run}{end}</w:p>",
+            "<w:p>{begin}{separate}{run}{link}{end}{end}</w:p>",
+        ],
+        ids=["never ended", "never begun", "named late"],
+    )
+    def test_a_field_that_is_not_whole_leaves_its_words(self, body: str) -> None:
+        """A program may write a field in half, or one may end in a part of the file that is not read."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        marks = {kind: '<w:r><w:fldChar w:fldCharType="%s"/></w:r>' % kind for kind in ("begin", "separate", "end")}
+        link = "<w:r><w:instrText>HYPERLINK a</w:instrText></w:r>"
+        body = body.format(run="<w:r><w:t>가</w:t></w:r>", link=link, **marks) + start.decode()
+        raw = replaced(docx("x"), "word/document.xml", start, body.encode())
+        assert paragraph_lines("a.docx", marked_copy(raw)) == ["가", "x"]
 
     def test_the_text_of_a_content_control_prints_as_ordinary_text(self) -> None:
         """Some versions of LibreOffice print a form's controls in black, whatever colour the text has. The words and

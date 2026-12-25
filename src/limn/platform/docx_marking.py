@@ -24,13 +24,7 @@ Change: TypeAlias = tuple[int, int, bytes]  # the bytes from start to end of the
 _WRAPPERS = ("ins", "moveTo", "hyperlink")
 _CONTROL = ("sdt", "sdtContent")
 _SETTINGS = ("sdtPr", "sdtEndPr")  # what a content control says of itself, which has no meaning outside of one
-# The name of the field that makes a link, where a field's instruction starts. Under a name LibreOffice does not know,
-# the field prints the text Word left in it. A prefix holds no `<`: one that could take it would read a row of them, which
-# a comment may hold, to its end from every one.
-_LINK_FIELD = re.compile(
-    rb"""(?:<(?:[^\s/<>:]+:)?instrText(?:\s[^<>]*)?>|<(?:[^\s/<>:]+:)?fldSimple\s(?:[^<>]*\s)?(?:[^\s=<>:]+:)?instr\s*=\s*["'])"""
-    rb"""\s*(?P<name>(?i:HYPERLINK))\b"""
-)
+_LINK_FIELD = re.compile(r"\s*HYPERLINK\b", re.IGNORECASE)  # how the instruction of a field that makes a link starts
 
 
 def shown_copy(raw: bytes) -> bytes:
@@ -71,6 +65,67 @@ class _Control:
 
     changes: list[Change] = field(default_factory=list)
     bound: bool = False
+
+
+@dataclass
+class _Field:
+    """A field that is open in a walk: its instruction so far, and the changes that take away all but what it shows."""
+
+    instruction: list[str] = field(default_factory=list)
+    changes: list[Change] = field(default_factory=list)
+
+
+class _LinkFields:
+    """Collects from a walk the changes that leave of each field that makes a link the text it shows.
+
+    LibreOffice prints that text in the colour of links. Under a name LibreOffice does not know, the field would keep
+    the colour of its text, but its marks would take a place of their own: a line where all of the field is hidden."""
+
+    def __init__(self, part: bytes) -> None:
+        """Begin the walk of part."""
+        self.changes: list[Change] = []
+        self._part: bytes = part
+        self._fields: list[_Field] = []
+        self._simple: list[int | None] = []  # where each open field in one element starts, None for one without a link
+        self._at: int = 0  # the start of the open mark or instruction
+        self._ends: bool = False  # the open mark is a field's last
+        self._words: list[str] | None = None  # of the open instruction
+
+    def opened(self, space: str, name: str, _prefix: str, values: Mapping[str, str], at: int) -> None:
+        """Note the start of a part of a field."""
+        if space not in WORD:
+            return
+        if name == "fldSimple":
+            self._simple.append(at if _LINK_FIELD.match(values.get("instr", "")) else None)
+        elif name == "fldChar":
+            self._at, self._ends = at, values.get("fldCharType") == "end"
+            if values.get("fldCharType") == "begin":
+                self._fields.append(_Field())
+        elif name == "instrText" and self._fields:
+            self._at, self._words = at, self._fields[-1].instruction
+
+    def closed(self, space: str, name: str, at: int) -> None:
+        """Note the end of a part of a field, and with its last mark whether the field makes a link."""
+        if space not in WORD:
+            return
+        if name == "fldSimple":
+            start = self._simple.pop()
+            if start is not None and start != at:
+                self.changes += [(start, past(self._part, start), b""), (at, past(self._part, at), b"")]
+        elif name in ("fldChar", "instrText") and self._fields:
+            self._words = None
+            self._fields[-1].changes.append((self._at, past(self._part, at), b""))
+            if (
+                name == "fldChar"
+                and self._ends
+                and _LINK_FIELD.match("".join((done := self._fields.pop()).instruction))
+            ):
+                self.changes += done.changes
+
+    def characters(self, text: str, _at: int) -> None:
+        """Gather an instruction."""
+        if self._words is not None:
+            self._words.append(text)
 
 
 class _Wrappers:
@@ -132,7 +187,9 @@ def _coloured(part: bytes, coloured: Iterable[tuple[XmlParagraph, int]]) -> byte
     """The part with the runs of each paragraph in its colour, and tracked insertions, links and content controls as
     ordinary text."""
     changes = _unwrapped(part, _WRAPPERS)
-    changes += [(*found.span("name"), b"LIMNPLAIN") for found in _LINK_FIELD.finditer(part)]
+    links = _LinkFields(part)
+    walk(part, links)
+    changes += links.changes
     for paragraph, colour in coloured:
         changes += [(*paragraph.former, b"")] if paragraph.former is not None else []
         for run in paragraph.runs:
