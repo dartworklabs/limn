@@ -19,7 +19,7 @@ import {
   STAMP_FORM,
   THREAD_EVENT,
 } from '../app/rules-tables.ts';
-import { pinState, lineRange } from '../app/rules-pins.ts';
+import { pinState, lineRange, entryKey } from '../app/rules-pins.ts';
 import { who, peopleName, meLogin, isMe } from '../app/state-people.ts';
 import { FAILED_AVATARS, avatar } from '../app/view-people.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
@@ -172,18 +172,25 @@ function claimTag(pin: Pin) {
   const claim = claimInfo(pin);
   return html`<span class="badge badge-claimed${claim.late ? ' late' : ''}" data-claim="${pin.id}" data-tip="${claim.tip}">${lucideIcon('clock')}<span class="ct">${claim.t}</span></span>`;
 }
-// A card's location text: 'L12-L18' for a LaTeX pin, '영역' for a view-only PDF's pin (the page is a separate field).
-// The copy format is 'file L12-L18' / 'x.pdf 쪽 3'; a region's page is the one its mark is on in the current build
-// (pinPlace), which a figure pin's element can move.
-function locText(pin: Pin) {
-  return isRegion(pin) ? translate('영역') : lineRange(pin.lo, pin.hi);
-}
-function locCopy(pin: Pin) {
-  const name =
+// The file a pin points at, by its name alone.
+function pinFileName(pin: Pin) {
+  return (
     pin.name ||
     String(pin.file || pin.pdf || '')
       .split('/')
-      .pop();
+      .pop()
+  );
+}
+// A card's location text: 'L12-L18' for a LaTeX pin, 'refs.bib · Kim2024' for a bibliography entry, '영역' for a view-only PDF's pin (the page is a separate field).
+// The copy format is 'file L12-L18' / 'x.pdf 쪽 3'; a region's page is the one its mark is on in the current build
+// (pinPlace), which a figure pin's element can move.
+function locText(pin: Pin) {
+  if (isRegion(pin)) return translate('영역');
+  const key = entryKey(pin.via, pin.anchor?.head);
+  return key ? pinFileName(pin) + ' · ' + key : lineRange(pin.lo, pin.hi);
+}
+function locCopy(pin: Pin) {
+  const name = pinFileName(pin);
   return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
 }
 // The document chip attached to a card header when viewing all documents. Another document's is dashed-bordered -

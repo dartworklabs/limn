@@ -18,7 +18,7 @@ from limn.pins.element import ElementFrac
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
-    from limn.platform.text import PageNumber, SourceLine, SyncTeXInputName
+    from limn.platform.text import BibliographyText, PageNumber, SourceLine, SyncTeXInputName
 
     # Named only in an annotation: importing it at run time would load the HTTP parser and the file module with every
     # pure pin module that names a build fact.
@@ -31,6 +31,25 @@ SourceSpan: TypeAlias = tuple[str, int, int]
 # just before a new pin's store transaction takes the pin lock, and what its verdict is checked against inside it. The
 # owner of documents reads and parses the word file (limn.documents.verdicts); pins sees only the keys.
 VerdictKeys: TypeAlias = Callable[[Doc], tuple[str, ...]]
+
+
+class PrintedReferences(Protocol):
+    """The bibliography a build printed, as that build kept it."""
+
+    @property
+    def text(self) -> BibliographyText:
+        """The .bbl, bounded; bytes that are not UTF-8 replaced."""
+        ...
+
+    @property
+    def bbl(self) -> Path:
+        """The name of that .bbl in the build copy, as SyncTeX names an entry's lines."""
+        ...
+
+    @property
+    def files(self) -> tuple[Path, ...]:
+        """The .bib files the build read, as checkout paths. Not yet checked against the manuscript tree."""
+        ...
 
 
 class BuildOnScreen(Protocol):
@@ -90,6 +109,11 @@ class BuildOnScreen(Protocol):
         """The lines of a manuscript file (its checkout path) as that build read them - the lines its SyncTeX numbers,
         or for a figure the lines of a script its element map numbers - or None when the build kept no record of the
         file (an older build, a file it did not read)."""
+        ...
+
+    @property
+    def references(self) -> Callable[[], PrintedReferences | None]:
+        """The bibliography that build printed, read when asked; None when it kept none."""
         ...
 
 

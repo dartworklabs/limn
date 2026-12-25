@@ -36,7 +36,15 @@ const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a p
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
 // how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst', HWP: 'hwp', WORD: 'word' });
+const VIA = Object.freeze({
+  SYNCTEX: 'synctex',
+  TEXT: 'text',
+  MAP: 'map',
+  TYPST: 'typst',
+  HWP: 'hwp',
+  WORD: 'word',
+  BIB: 'bib',
+});
 // a document's `kind` in /api/docs and /api/meta (limn.runtime.documents.DocKind)
 const DOC_KIND = Object.freeze({
   TEX: 'tex',
@@ -9001,6 +9009,21 @@ function markMovable(pin) {
 // as-is).
 function lineRange(first, last) {
   return 'L' + first + (last !== first ? '-L' + last : '');
+}
+// The key of the bibliography entry a pick found (via 'bib') when these lines are still exactly one entry, else ''. text
+// begins with the lines' first one: a selection's excerpt, each line behind its number, or a pin's anchor head.
+function entryKey(via, text) {
+  const lines = String(text || '').split('\n'),
+    opening = /^\s*(?:\d+\s+)?@\w+\s*[{(]\s*([^\s,{}]{1,200})/;
+  return via === VIA.BIB && lines.filter((line) => opening.test(line)).length === 1
+    ? opening.exec(lines[0])?.[1] || ''
+    : '';
+}
+// A selection's place for a person: 'main.tex L12-L18', and a bibliography entry by its key, as it is cited:
+// 'refs.bib · Kim2024'. What is copied is always the lines.
+function placeName(selection) {
+  const key = entryKey(selection.via, selection.snippet);
+  return selection.name + (key ? ' · ' + key : ' ' + lineRange(selection.lo, selection.hi));
 }
 // docs/handbook/api.md §겹친 핀과 덧붙이기: if the pre-save selection (COMPOSE.current) overlaps an open pin, one
 // representative is chosen and a "append" banner is drawn. Never auto-merged - the user picks between [메모에
@@ -34504,7 +34527,7 @@ function drawSelectionPopover() {
     ? translate('찾는 중')
     : isRegion(selection)
       ? translateTemplate('쪽 {page} 영역', { page: selection.page })
-      : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+      : placeName(selection);
   SELECTION_POPOVER_FIELD.placeholder = $('#note').placeholder;
   findElement(SELECTION_POPOVER, '[data-act=pop-question]', HTMLElement).setAttribute(
     'aria-pressed',
@@ -35095,7 +35118,7 @@ function renderComposer() {
   }
   $('#composer').classList.remove('region');
   const copy = selection.name + ' L' + selection.lo + '-L' + selection.hi;
-  $('#c-loc').textContent = selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  $('#c-loc').textContent = placeName(selection);
   $('#c-loc').dataset.copy = copy;
   // The box over the lines being chosen, before renderElement: on a figure document the element's own box is what the
   // pin will carry, and that draw is the one that stands.
@@ -35580,18 +35603,25 @@ function claimTag(pin) {
   const claim = claimInfo(pin);
   return html`<span class="badge badge-claimed${claim.late ? ' late' : ''}" data-claim="${pin.id}" data-tip="${claim.tip}">${lucideIcon('clock')}<span class="ct">${claim.t}</span></span>`;
 }
-// A card's location text: 'L12-L18' for a LaTeX pin, '영역' for a view-only PDF's pin (the page is a separate field).
-// The copy format is 'file L12-L18' / 'x.pdf 쪽 3'; a region's page is the one its mark is on in the current build
-// (pinPlace), which a figure pin's element can move.
-function locText(pin) {
-  return isRegion(pin) ? translate('영역') : lineRange(pin.lo, pin.hi);
-}
-function locCopy(pin) {
-  const name =
+// The file a pin points at, by its name alone.
+function pinFileName(pin) {
+  return (
     pin.name ||
     String(pin.file || pin.pdf || '')
       .split('/')
-      .pop();
+      .pop()
+  );
+}
+// A card's location text: 'L12-L18' for a LaTeX pin, 'refs.bib · Kim2024' for a bibliography entry, '영역' for a view-only PDF's pin (the page is a separate field).
+// The copy format is 'file L12-L18' / 'x.pdf 쪽 3'; a region's page is the one its mark is on in the current build
+// (pinPlace), which a figure pin's element can move.
+function locText(pin) {
+  if (isRegion(pin)) return translate('영역');
+  const key = entryKey(pin.via, pin.anchor?.head);
+  return key ? pinFileName(pin) + ' · ' + key : lineRange(pin.lo, pin.hi);
+}
+function locCopy(pin) {
+  const name = pinFileName(pin);
   return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
 }
 // The document chip attached to a card header when viewing all documents. Another document's is dashed-bordered -
@@ -51284,9 +51314,7 @@ function pressedAsOf(pin) {
 function selectionTargetName(selection) {
   const figureRoot = figureVerdictRoot(selection);
   if (figureRoot && selection.page !== undefined) return figureName(selection.page, figureRoot);
-  return isRegion(selection)
-    ? translateTemplate('{page}쪽 영역', { page: selection.page })
-    : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  return isRegion(selection) ? translateTemplate('{page}쪽 영역', { page: selection.page }) : placeName(selection);
 }
 
 // A figure's name for a person: its title in the map (meta pages[].title, '[후보] PL26 · …'), else '그림 <id>', with

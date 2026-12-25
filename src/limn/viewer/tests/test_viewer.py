@@ -92,6 +92,8 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             extract_js_fn("pdoc"),
             extract_js_fn("pinHasComparison"),
             extract_js_fn("isRegion"),
+            extract_js_fn("entryKey"),
+            extract_js_fn("pinFileName"),
             extract_js_fn("locText"),
             extract_js_fn("locCopy"),
             extract_js_fn("docChip"),
@@ -3626,7 +3628,16 @@ class FrontendFigure(unittest.TestCase):
                 js_tooltips(),
                 *[
                     extract_js_fn(n)
-                    for n in ("isFrac", "hasMark", "pinPlace", "isRegion", "locCopy", "lineRange", "arcLoc")
+                    for n in (
+                        "isFrac",
+                        "hasMark",
+                        "pinPlace",
+                        "isRegion",
+                        "pinFileName",
+                        "locCopy",
+                        "lineRange",
+                        "arcLoc",
+                    )
                 ],
                 r"""
             const moved={kind:'region',pdf:'fig.pdf',name:'fig.pdf',page:1,frac:[0.1,0.1,0.2,0.2],mark:[0.3,0.4,0.1,0.05],mark_page:2};
@@ -4026,6 +4037,7 @@ class FrontendArchive(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 "const ARC_OPEN=new Set(); let LAYOUT='wide', REPLY=null, META=null; const THREAD_OPEN=new Set(); function avatar(){return '';}",
@@ -6340,6 +6352,7 @@ class ViewerFunctions2(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 extract_js_fn("arcLoc"),

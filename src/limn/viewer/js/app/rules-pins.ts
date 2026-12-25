@@ -1,6 +1,6 @@
 // ------------------------------------------------ A pin record read as values
 // Pure readers of a pin as the API sends it: its state, its verdict key, its line range, how a range overlaps it.
-import { PIN_STATE, RANGE_REL } from './rules-tables.ts';
+import { PIN_STATE, RANGE_REL, VIA } from './rules-tables.ts';
 // A pin's state: its `state`, else what its done and review flags say.
 function pinState(pin: Pin) {
   return (pin && pin.state) || (pin && pin.done ? (pin.review ? PIN_STATE.REVIEW : PIN_STATE.DONE) : PIN_STATE.OPEN);
@@ -56,6 +56,21 @@ function markMovable(pin: Pin | null | undefined) {
 function lineRange(first: number | undefined, last: number | undefined) {
   return 'L' + first + (last !== first ? '-L' + last : '');
 }
+// The key of the bibliography entry a pick found (via 'bib') when these lines are still exactly one entry, else ''. text
+// begins with the lines' first one: a selection's excerpt, each line behind its number, or a pin's anchor head.
+function entryKey(via: string | undefined, text: string | undefined) {
+  const lines = String(text || '').split('\n'),
+    opening = /^\s*(?:\d+\s+)?@\w+\s*[{(]\s*([^\s,{}]{1,200})/;
+  return via === VIA.BIB && lines.filter((line) => opening.test(line)).length === 1
+    ? opening.exec(lines[0])?.[1] || ''
+    : '';
+}
+// A selection's place for a person: 'main.tex L12-L18', and a bibliography entry by its key, as it is cited:
+// 'refs.bib · Kim2024'. What is copied is always the lines.
+function placeName(selection: ComposerSelection) {
+  const key = entryKey(selection.via, selection.snippet);
+  return selection.name + (key ? ' · ' + key : ' ' + lineRange(selection.lo, selection.hi));
+}
 // docs/handbook/api.md §겹친 핀과 덧붙이기: if the pre-save selection (COMPOSE.current) overlaps an open pin, one
 // representative is chosen and a "append" banner is drawn. Never auto-merged - the user picks between [메모에
 // 덧붙이기]/[별도 핀으로 저장]. Overlap is recomputed against this tab's PINS every time the range changes (drag/level
@@ -88,5 +103,16 @@ function overlapsFor(selection: ComposerSelection, pins: Pin[] | null | undefine
   return out;
 }
 
-export { pinState, reviewClose, sameReviewClose, confirmFields, verdictOf, markMovable, lineRange, overlapsFor };
+export {
+  pinState,
+  reviewClose,
+  sameReviewClose,
+  confirmFields,
+  verdictOf,
+  markMovable,
+  lineRange,
+  entryKey,
+  placeName,
+  overlapsFor,
+};
 export type { ReviewClose };

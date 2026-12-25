@@ -56,6 +56,7 @@ NUMBER_RE = re.compile(r"\d+\.\d+")
 # author names and section headings, amsart's title, a running head).
 CAPITALS_RE = re.compile(r"[A-Z]{4,}")
 # One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
+DOCUMENT_WORDS_TIMEOUT_S = 30  # reading the words of every page of a PDF
 WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
 
 
@@ -722,6 +723,29 @@ def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple
     width, height = turned.shown_size
     moved = (PageWord(w.left - left, w.top - top, w.right - left, w.bottom - top, w.text) for w in words)
     return tuple(w for w in moved if w.left < width and w.right > 0 and w.top < height and w.bottom > 0)
+
+
+def displayed_words(
+    pdf: Path, pages: Sequence[tuple[float, float]], geometry_cache: PageGeometryCache
+) -> list[tuple[PageWord, ...]]:
+    """The words of every page of pdf as the page is displayed, read by one pdftotext; empty when it fails."""
+    try:
+        run = run_text_tool(["pdftotext", "-bbox", str(pdf), "-"], DOCUMENT_WORDS_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return []
+    if run.returncode != 0:
+        return []
+    turns = geometry_cache.read(pdf)
+    return [
+        shown_words(
+            tuple(
+                PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
+                for m in WORD_BOX_RE.finditer(page)
+            ),
+            rendered_turn(turns, number, size),
+        )
+        for number, (page, size) in enumerate(zip(run.stdout.split("<page ")[1:], pages, strict=False), 1)
+    ]
 
 
 def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:

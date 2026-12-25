@@ -5,10 +5,15 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .application import PinSubsystem as PinSubsystem, assemble_pins as assemble_pins
-    from .location import SyncedCopies as SyncedCopies, TokenCache as TokenCache, range_boxes as range_boxes
+    from .location import (
+        SyncedCopies as SyncedCopies,
+        TokenCache as TokenCache,
+        entry_marks as entry_marks,
+        range_boxes as range_boxes,
+    )
     from .store import PinLines as PinLines
 
-__all__ = ["PinLines", "PinSubsystem", "SyncedCopies", "TokenCache", "assemble_pins", "range_boxes"]
+__all__ = ["PinLines", "PinSubsystem", "SyncedCopies", "TokenCache", "assemble_pins", "entry_marks", "range_boxes"]
 
 _EXPORTS = {
     "PinLines": ("store", "PinLines"),
@@ -16,6 +21,7 @@ _EXPORTS = {
     "SyncedCopies": ("location", "SyncedCopies"),
     "TokenCache": ("location", "TokenCache"),
     "assemble_pins": ("application", "assemble_pins"),
+    "entry_marks": ("location", "entry_marks"),
     "range_boxes": ("location", "range_boxes"),
 }
 

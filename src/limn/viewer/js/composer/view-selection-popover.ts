@@ -15,7 +15,7 @@ import { MENTION, mentionClose, mentionEdited, mentionPlace, renderAssignNew } f
 import { $, findElement } from '../platform/dom.ts';
 import { NOTICES } from '../platform/notices.ts';
 import { LAYOUT_MODE, REQUEST_KIND } from '../app/rules-tables.ts';
-import { lineRange } from '../app/rules-pins.ts';
+import { placeName } from '../app/rules-pins.ts';
 import { isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
@@ -160,7 +160,7 @@ function drawSelectionPopover() {
     ? translate('찾는 중')
     : isRegion(selection)
       ? translateTemplate('쪽 {page} 영역', { page: selection.page })
-      : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+      : placeName(selection);
   SELECTION_POPOVER_FIELD.placeholder = $('#note').placeholder;
   findElement(SELECTION_POPOVER, '[data-act=pop-question]', HTMLElement).setAttribute(
     'aria-pressed',

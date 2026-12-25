@@ -18,6 +18,8 @@ from limn.builds.contracts import (
     ElementFollower,
     ElementPosition,
     ElementSelection,
+    EntryMarkComputation,
+    EntryMarks,
     Frac,
     LineBoxes,
     LinesHold,
@@ -30,6 +32,7 @@ from limn.builds.contracts import (
     PinBuildQueries,
     PositionHistory,
     Publication,
+    References,
     RevisionBuildQueries,
     SelectionUnavailable,
 )
@@ -175,6 +178,11 @@ def no_marks(
     return (lambda _lo, _hi: None, lambda _lo, _hi: ())
 
 
+def no_entry_marks(_references: References, _pdf: Path, _pages: Sequence[tuple[float, float]]) -> EntryMarks:
+    """The EntryMarkComputation of a caller that supplies none: no entry prints anywhere."""
+    return lambda _lines, _lo: None
+
+
 def own_marks() -> Callable[[], artifacts.RangeBoxCache]:
     """A mark cache private to one query binding, for a caller that supplies no run-wide one."""
     cache = artifacts.RangeBoxCache()
@@ -208,6 +216,7 @@ class BuildQueries:
     pages: Callable[[], artifacts.PageFolderCache] = field(default_factory=own_pages)
 
     source_records: built_source.SourceRecordCache = field(default_factory=built_source.SourceRecordCache)
+    compute_entry_marks: EntryMarkComputation = no_entry_marks
 
     def published_head(self, doc: Doc) -> str:
         """Answer synchronization's publication identity; absent/unreadable markers are unknown."""
@@ -332,6 +341,7 @@ class BuildQueries:
             spans.hit if spans else None,
             spans.boxes if spans else None,
             line_via_of(doc),
+            lambda: built_source.references_of(doc, pages),
         )
 
     def position(self, doc: Doc) -> PositionHistory:
@@ -406,6 +416,7 @@ class BuildQueries:
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
         spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         askers: dict[str, tuple[Sequence[str], MarkBinding] | None] = {}
+        entries = self._entry_boxes(doc, pages, pdf, sizes, dpi)
 
         def bind(file: str) -> tuple[Sequence[str], MarkBinding] | None:
             """The file as it is today and the computation bound to that file's two line lists, read once for this
@@ -437,7 +448,10 @@ class BuildQueries:
             """The run's answer for one range: nothing unless the caller's check holds for the file's lines as this
             answer read them - the same lines the range is measured on, so the check and the mark never see two
             versions of the file - then the lines of the build that range is, then the cache's answer for those
-            lines, computed only where it has none."""
+            lines, computed only where it has none. TeX reads no line of a .bib, so a range there is an entry's or
+            nothing's."""
+            if file.lower().endswith(".bib"):
+                return entries(file, lo, hi, holds)
             if file not in askers:
                 askers[file] = bind(file)
             bound = askers[file]
@@ -451,6 +465,36 @@ class BuildQueries:
                 return ()
             key = (str(doc.dir), pages.name, file, dpi, found[0], found[1])
             return cache.answer(key, lambda: pieces(lo, hi))
+
+        return answer
+
+    def _entry_boxes(
+        self, doc: Doc, pages: Path, pdf: Path, sizes: Sequence[tuple[float, float]], dpi: int
+    ) -> MarkBoxes:
+        """boxes for the entries of a .bib: where the entry that starts on line lo prints on the build of page folder
+        pages. The bibliography is read on the first range asked for, a .bib once, and an answer is kept under the
+        entry's key: the build is what it is computed from, and the file as it is today only says which key."""
+        cache, compute = self.marks(), self.compute_entry_marks
+        askers: list[EntryMarks | None] = []
+        read: dict[str, Sequence[str] | None] = {}
+
+        def answer(file: str, lo: int, _hi: int, holds: LinesHold) -> MarkPieces:
+            """The pieces of the entry on line lo, none unless holds takes the file's lines."""
+            if not askers:
+                references = built_source.references_of(doc, pages)
+                askers.append(None if references is None else compute(references, pdf, sizes))
+            ask = askers[0]
+            if ask is None:
+                return ()
+            if file not in read:
+                key = built_source.source_key(doc.src, Path(file))
+                read[file] = None if key is None else built_source.lines_below(doc.src, key)
+            now = read[file]
+            found = ask(now, lo) if now is not None and holds(now) else None
+            if found is None:
+                return ()
+            entry, pieces = found
+            return cache.answer((str(doc.dir), pages.name, "%s\n%s" % (file, entry), dpi, 0, 0), pieces)
 
         return answer
 
