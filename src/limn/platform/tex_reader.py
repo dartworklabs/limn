@@ -134,6 +134,10 @@ class Atoms:
         """The atoms that what is printed right after atom may be."""
         return self._beside(atom, 1, self._exits)
 
+    def ends_group(self, atom: int) -> bool:
+        """Whether atom is the last of a group whose text may be printed elsewhere, such as a caption."""
+        return any(door < atom for door in self._doors.get(atom + 1, ()))
+
     def is_piece(self, first: int, last: int) -> bool:
         """Whether the atoms first to last are the whole of a text of its own (`pieces`), but for what has no text."""
         while first not in self.pieces and first and not self.texts[first - 1]:

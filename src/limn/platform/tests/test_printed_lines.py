@@ -115,3 +115,14 @@ def test_a_number_that_a_command_prints_is_not_told_as_the_same_number_of_the_ca
     came = answered(folder, writer, writer.page([]))
     number = next(at for word, at in came if word.text == "12" and word.truth == {7})
     assert (number.how, [line for _tag, line in number.at]) == ("between", [5, 7])
+
+
+def test_a_word_is_not_laid_on_the_command_of_the_caption_before_it_for_the_sake_of_a_number(folder):
+    """Of "a 12", printed after a caption that is 12: a is written once, and a number weighs no more there than the \\ref
+    that may print it."""
+    writer = Writer(counts_from=12)
+    writer.figure([("12", False)])
+    writer.close([writer.word("a"), writer.space(breaks=True), *writer.command("ref")])
+    came = answered(folder, writer, writer.page([]))
+    assert [(at.how, [line for _tag, line in at.at]) for word, at in came if word.text == "a"] == [("written", [7])]
+    assert [8 in {line for _tag, line in at.at} for word, at in came if word.truth == {8}] == [True]

@@ -211,8 +211,11 @@ class Laying:
                 texts.append(text)
                 pairs.append(found)
                 owner.append(number)
-                if word.counts:
-                    pairs[-1] = [(atom, UNWRITTEN_WEIGHT) for atom, _ in found]
+                if text.isdigit():
+                    pairs[-1] = [
+                        (atom, UNWRITTEN_WEIGHT if word.counts or self._order.atoms.ends_group(atom) else weight)
+                        for atom, weight in found
+                    ]
         broken = self._broken(texts, pairs, owner)
         self._let_commands_print(texts, pairs, owner)
         base = self._atoms.start
@@ -231,30 +234,10 @@ class Laying:
         rows = [self._words[number].row for number in owner]
         jumps = {number for number in range(1, len(rows)) if rows[number] != rows[number - 1]}
         chosen, self.weight = choices(shifted, len(self._atoms), beside, jumps)
-        sure = [[atom + base for atom in run] for run in self._sure(shifted, chosen)]
         out: list[list[list[int]]] = [[] for _ in self._words]
-        for number, (text, run) in enumerate(zip(texts, sure, strict=True)):
-            out[owner[number]].append([*run, *self._passed_over(number, owner, sure)] if text.isdigit() else run)
+        for number, run in zip(owner, self._sure(shifted, chosen), strict=True):
+            out[number].append([atom + base for atom in run])
         return out
-
-    def _passed_over(self, number: int, owner: Sequence[int], laid: Sequence[Sequence[int]]) -> set[int]:
-        """The commands that print what no line holds between the atoms the run of that number is laid on and those of the
-        run beside it in print, where those atoms are the edge of a group that may be printed elsewhere: a number is as
-        likely what one of them prints, such as \\ref after a figure whose caption ends with the same number."""
-        atoms, window = self._order.atoms, self._words[owner[number]].window
-        held = atoms.between(window.first, window.last)
-        out: set[int] = set()
-        for near in laid[number + 1] if number + 1 < len(laid) else ():
-            before = atoms.before(near)
-            first = min((at for at in laid[number] if at in before), default=near)
-            if min(before, default=near) < first:
-                out.update(at for at in before if first < at and not atoms.texts[at])
-        for near in laid[number - 1] if number else ():
-            after = list(atoms.after(near))
-            last = max((at for at in laid[number] if at in after), default=near)
-            if max(after, default=near) > last:
-                out.update(at for at in after if at < last and not atoms.texts[at])
-        return {atom for atom in out if atom in held}
 
     def _broken(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[tuple[int, int]]:
         """Let the two parts of a word that is broken over two rows be that word, each for all it weighs: a Korean one is
