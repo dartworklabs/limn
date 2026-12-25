@@ -228,3 +228,22 @@ test('a visit with nothing beside it leaves the newest page with its script, and
     assert.deepEqual(browser.scripts, [browser.named]);
   }
 });
+
+test('a first visit while the server is updated ends with a page that opens', async () => {
+  for (let seed = 1; seed <= 60; seed += 1) {
+    const browser = new Browser(schedule(seed));
+    browser.adopt(1);
+    browser.deploy();
+    await browser.settle();
+    assert.deepEqual(browser.broken, [], `schedule ${seed}`);
+    assert.ok(browser.named, `schedule ${seed}: no page is kept: ${Array.from(browser.held.keys())}`);
+  }
+});
+
+test('a first visit asks the server for nothing but the page when its script is in the HTTP cache', async () => {
+  const browser = new Browser(schedule(1));
+  browser.adopt(1);
+  await browser.settle();
+  assert.equal(browser.named, scriptAt(1));
+  assert.deepEqual(browser.asked, ['/']);
+});

@@ -254,7 +254,17 @@ async function adopt(url, page) {
   let r = null;
   if (!page) r = await from('only-if-cached').catch(() => null);
   if ((!r || !r.ok) && (page || url.pathname === '/viewer.js')) r = await from('default');
-  return !!r && keep(url, r);
+  return !!r && keepFetched(url, r);
+}
+// Keep an answer to a request of this worker's own, and with the page the script it names if that is not here yet. No
+// tab loads that page, so nobody else would ask for its script: it may be a newer version than the tab that asked for
+// it to be kept, and it would wait for good. Answers whether all of it was kept.
+async function keepFetched(url, response) {
+  if (!(await keep(url, response))) return false;
+  if (!isShell(url)) return true;
+  const next = await heldAt(await caches.open(CACHE), NEXT_SHELL),
+    script = next && scriptOf(await next.text());
+  return !script || adopt(new URL(script, self.location.origin), false);
 }
 // What the page asks of this worker (offline.js). Each reply goes back on the port the page sent, so a page never
 // waits on a worker that was replaced meanwhile.
@@ -297,7 +307,7 @@ self.addEventListener('message', (e) => {
               failed.push(u);
               continue;
             }
-            if (await keep(url, r)) kept++;
+            if (await keepFetched(url, r)) kept++;
             else failed.push(u);
           } catch (_) {
             failed.push(u);

@@ -70,7 +70,23 @@ class WorkerCopies(LiveBase):
         self.assertEqual([u for u in tab.cache_urls() if u.startswith("/api/")], [])
 
 
-class FirstVisit(LiveBase):
+class Deploys(LiveBase):
+    """A new version of Limn comes to the server during a test."""
+
+    def deploy(self, mark):
+        """Serve a viewer whose script differs, under its own key, as an update does -> the script's address."""
+        served = ps.APP.RT.viewer
+        script = served.script + "\nwindow.VERSION_MARK=%s;" % json.dumps(mark)
+        now = "/viewer.js?v=" + script_key(script)
+        self.serve(replace(served, page=served.page.replace(script_address(served.page), now), script=script))
+        return now
+
+    def serve(self, viewer):
+        """The server answers with this viewer from here on."""
+        ps.APP.RT = replace(ps.APP.RT, viewer=viewer)
+
+
+class FirstVisit(Deploys):
     """A tab opened for the first time opens again with no network: nobody has to reload it once first."""
 
     def requests(self):
@@ -107,6 +123,30 @@ class FirstVisit(LiveBase):
         self.assertEqual(tab.build(), built)
         self.assertTrue(tab.stale_said())
 
+    def test_a_tab_first_opened_while_the_server_is_updated_opens_with_no_network(self):
+        """The new version comes after the page was read and before its worker was there to keep it. The page the
+        worker then gets is the new version's, whose script nobody has asked for: the tab still opens again cut off,
+        on that version."""
+        handler = self.httpd.RequestHandlerClass
+        parse = handler.parse_request
+        first, came = script_address(ps.APP.RT.viewer.page), []
+
+        def updated(request):
+            parsed = parse(request)
+            if parsed and request.path == first and not came:
+                came.append(self.deploy("second"))
+            return parsed
+
+        handler.parse_request = updated
+        tab = self.open_live()
+        built = tab.build()
+        tab.until(lambda: {"/", *came} <= set(tab.cache_urls()), what="the new version's page and script put by")
+        tab.until(lambda: any(url.startswith("/pdf") for url in tab.cache_urls()), what="the document put by")
+        tab.cut_off()
+        tab.reopen()
+        self.assertEqual(tab.build(), built)
+        self.assertEqual(tab.page.evaluate("window.VERSION_MARK"), "second")
+
 
 class FileOpenedByItself(LiveBase):
     """A file of the document opened in a tab of its own is that file, not the viewer."""
@@ -127,20 +167,8 @@ class FileOpenedByItself(LiveBase):
         self.assertEqual(tab.build(), built)
 
 
-class NewVersion(LiveBase):
+class NewVersion(Deploys):
     """A new version of Limn is on the server while a tab is open on the one before."""
-
-    def deploy(self, mark):
-        """Serve a viewer whose script differs, under its own key, as an update does -> the script's address."""
-        served = ps.APP.RT.viewer
-        script = served.script + "\nwindow.VERSION_MARK=%s;" % json.dumps(mark)
-        now = "/viewer.js?v=" + script_key(script)
-        self.serve(replace(served, page=served.page.replace(script_address(served.page), now), script=script))
-        return now
-
-    def serve(self, viewer):
-        """The server answers with this viewer from here on."""
-        ps.APP.RT = replace(ps.APP.RT, viewer=viewer)
 
     def scripts(self, tab):
         """The viewer scripts the browser holds copies of."""
