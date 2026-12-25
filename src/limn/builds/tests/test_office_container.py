@@ -526,6 +526,18 @@ def test_text_behind_a_list_of_links_in_narrow_cells_is_found_where_it_is_printe
 
 
 @needs_docker
+def test_a_field_written_as_one_element_is_found_where_it_is_printed(drawn):
+    """LibreOffice works the number of a caption out and prints it in the colour of the field, not of the words Word
+    left in it."""
+    field = '<w:p><w:fldSimple w:instr=" SEQ Table \\* ARABIC ">%s</w:fldSimple></w:p>'
+    numbers = [str(n) for n in range(1, 81)]
+    ran, _ = drawn("word", "a.docx", word_body(field % plain_run(n) for n in numbers))
+    found = mapped(ran, "a.docx")
+    assert [number for number, pages in found.items() if len(pages) != 1] == []
+    assert set().union(*found.values()) == set(range(1, ran.made.pages + 1))
+
+
+@needs_docker
 def test_a_link_beside_text_in_its_style_is_printed_in_the_colour_of_its_paragraph(docker_reached, tmp_path):
     """Word leaves the full stop behind a link in the link's style. Every way to write a link is found all the same."""
     look = '<w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>'

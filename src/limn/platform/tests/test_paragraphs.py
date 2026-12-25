@@ -420,8 +420,28 @@ class TestMarkedCopy:
         with zipfile.ZipFile(io.BytesIO(copy)) as archive:
             main = re.sub("<w:rPr>.*?</w:rPr>", "", archive.read("word/document.xml").decode())
         assert "w:hyperlink" not in main and "tooltip" not in main and "example.com" not in main
-        assert page in main and main.count("<w:fldChar ") == 3 and main.count("<w:instrText>") == 1
-        assert main.count("<w:fldSimple ") == 1 and '<w:fldSimple w:instr=" PAGEREF HYPERLINK ">' in main
+        assert main.count(page.removesuffix(mark % "end")) == 1 and main.count("<w:instrText>") == 2
+
+    def test_a_field_in_one_element_is_written_as_runs_in_the_colour_of_its_paragraph(self) -> None:
+        """LibreOffice prints what it works out for one element in black, such as the number of a caption. A box in the
+        field has a paragraph of its own, and one without words gets the marks all the same."""
+        start = b'<w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>'
+        text = "<w:r><w:t>%s</w:t></w:r>"
+        box = "<w:r><w:pict><w:txbxContent><w:p>%s</w:p></w:txbxContent></w:pict></w:r>"
+        body = '<w:p>%s<w:fldSimple w:instr=" SEQ &quot;a&lt;b&quot; ">%s</w:fldSimple></w:p>' % (
+            text % "표 ",
+            text % "1",
+        )
+        body += '<w:p><w:fldSimple w:instr=" PAGE ">%s</w:fldSimple></w:p>' % (box % '<w:fldSimple w:instr=" DATE "/>')
+        copy = marked_copy(replaced(docx("x"), "word/document.xml", start, body.encode()))
+        assert paragraph_lines("a.docx", copy) == ["표 1", "", ""]
+        with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+            main = archive.read("word/document.xml").decode()
+        assert "fldSimple" not in main and '> SEQ "a&lt;b" <' in main
+        for number, instruction in ((1, "SEQ"), (2, "PAGE"), (3, "DATE")):
+            look = '<w:r><w:rPr><w:color w:val="%06X"/></w:rPr>' % colour_of(number)
+            begin = look + '<w:fldChar w:fldCharType="begin"/></w:r>' + look + "<w:instrText> " + instruction
+            assert begin in main and main.count(look + '<w:fldChar w:fldCharType="end"/>') == 1
 
     @pytest.mark.parametrize(
         "body",
