@@ -728,8 +728,8 @@ def not_member_refusal(login: object) -> HTTPError:
 
 def check_role(p: Principal, path: str, trash_days: int) -> None:
     """Role rule for state-changing (POST) requests, applied once in the handler before dispatch. A viewer may only
-    run computations (/api/pick, /api/revision-build); an agent may use declared actions except confirm; editor and owner may
-    do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
+    run computations (/api/pick, /api/revision-build) and ask for the latest release (/api/update/check); an agent may
+    use declared actions except confirm; editor and owner may do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
     delete from the Trash (OWNER_POST_RE, v0.2.2), which only the owner may call; that refusal quotes trash_days, how
     long the Trash keeps a pin. The member operations (MEMBER_OPERATIONS) are owner-only too. Tokens and the other
     settings are CLI/file level. A refusal raises HTTPError 403 (viewer_only / confirm_by_human / owner_only)."""

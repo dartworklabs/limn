@@ -189,7 +189,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 
 역할 검사가 본문 형식보다 앞이다. 그래서 `viewer` 가 틀린 본문으로 핀을 만들려 해도 `400` 이 아니라 `403` 을 받는다.
 
-5번은 POST의 역할 검사이고, **GET도 역할로 거절될 수 있다.** 등록된 읽기 경로 가운데 `OWNER_READS` 에 든 경로(`GET /api/access`)는 `owner` 역할만 읽고 다른 역할·토큰·루프백 에이전트는 `403 owner_only` 다. 들어온 사람이면 등록된 읽기 경로를 모두 읽는다는 규칙에 생긴 첫 예외다. 그 판단도 다른 역할 비교와 같은 자리(`security/access.py` 의 `check_read`)에 있고 그 경로의 응답이 만들어지기 전에 끝난다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D6.
+5번은 POST의 역할 검사이고, **GET도 역할로 거절될 수 있다.** 등록된 읽기 경로 가운데 `OWNER_READS` 에 든 경로(`GET /api/access`)는 `owner` 역할만 읽고 다른 역할·토큰·루프백 에이전트는 `403 owner_only` 다. 들어온 사람이면 등록된 읽기 경로를 모두 읽는다는 규칙에 생긴 첫 예외이고, 다른 하나는 지정 소유자만 읽는 `GET /api/update/status`(§정식 버전 확인과 설치)다. 그 판단도 다른 역할 비교와 같은 자리(`security/access.py` 의 `check_read`)에 있고 그 경로의 응답이 만들어지기 전에 끝난다. 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D6.
 
 ### 헤더 없는 루프백 에이전트
 
@@ -279,7 +279,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 
 ## 엔드포인트
 
-경로를 성격별로 나눴다. 표의 "§" 참조는 이 문서 안의 절이다. 모든 경로는 먼저 §인증의 신원·입장 검사를 거친다. 그 뒤 POST는 모두 역할 검사를 거치고, GET 가운데 `OWNER_READS`에 든 경로(`GET /api/access`)도 역할로 가린다 — 그 하나를 뺀 읽기는 들어온 모든 역할에 열려 있다(§역할, §검사 순서).
+경로를 성격별로 나눴다. 표의 "§" 참조는 이 문서 안의 절이다. 모든 경로는 먼저 §인증의 신원·입장 검사를 거친다. 그 뒤 POST는 모두 역할 검사를 거치고, GET 가운데 `OWNER_READS`에 든 경로(`GET /api/access`)와 `GET /api/update/status`(지정 소유자)도 역할로 가린다 — 그 둘을 뺀 읽기는 들어온 모든 역할에 열려 있다(§역할, §검사 순서).
 
 ### 버전·상태·사람
 
@@ -302,7 +302,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | --- | --- |
 | `POST /api/update/check` · `{}` | 사람만 호출한다. 공식 GitHub 최신 릴리스를 조회해 `current`, `latest`, `status`를 반환한다. 버전 상태는 `current`, `available`, `disabled`, `busy`다. 조회 실패는 `unavailable`, 빈도 제한은 `limited`로 표시하고 버전은 생략한다. 지정한 소유자에게만 설치 후보의 일회용 `ticket`과 재시작할 서버 수 `count`를 준다. |
 | `POST /api/update/apply` · `{"ticket":"…"}` | 지정한 현재 소유자가 승인한다. 3분 동안 유효한 표는 해당 서버와 로그인, 현재 버전, 공식 릴리스와 태그 커밋, 실행 중인 서버 집합과 PID에 묶인다. 접수하면 `status: queued`, `version`, `ticket`을 반환한다. 만료·재사용은 `expired`, 보류는 `busy`, 실행 실패는 `failed`다. |
-| `GET /api/update/status` | 지정 소유자만 계정의 마지막 설치 결과를 읽는다. 다른 사람의 요청이거나 기록이 없으면 `idle`, 있으면 `status`(`queued`, `preparing`, `updated`, `busy`, `rolled_back`, `failed`), `ticket`, `version`, `at`(Unix 초)를 준다. 설치를 예약하지 않는다. |
+| `GET /api/update/status` | 지정 소유자만 계정의 마지막 설치 결과를 읽는다. 다른 사람과 지정받지 않은 소유자의 요청은 `403 owner_only` 다. 기록이 없으면 `idle`, 있으면 `status`(`queued`, `preparing`, `updated`, `busy`, `rolled_back`, `failed`), `ticket`, `version`, `at`(Unix 초)를 준다. 설치를 예약하지 않는다. |
 
 다시 확인할 수 있는 시점을 알면 `retry`에 남은 초를 담는다. 서버마다 조회 결과를 45초간 재사용하고 같은 로그인은 5초마다 확인할 수 있다. 동시에 들어온 조회는 외부 요청을 중복하지 않는다. 허가 설정은 [인스턴스 관리](instances.md) §설정에서 바로 업데이트를 따른다.
 

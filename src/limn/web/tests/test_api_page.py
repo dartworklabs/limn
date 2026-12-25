@@ -9,12 +9,15 @@ Run: uv run pytest -q src/limn/web/tests/test_api_page.py
 import ast
 import re
 from pathlib import Path
+from unittest import mock
 
+from limn.administration import update_request_service
 from limn.pins.location import http as location_http
 
-from helpers_access import AccessBase
+from helpers_access import ALICE, BOB, AccessBase
 
-API = (Path(__file__).resolve().parents[4] / "docs/handbook/api.md").read_text(encoding="utf-8")
+HANDBOOK = Path(__file__).resolve().parents[4] / "docs/handbook"
+API = (HANDBOOK / "api.md").read_text(encoding="utf-8")
 
 
 def row(start: str) -> str:
@@ -54,3 +57,35 @@ class TheApiPage(AccessBase):
         """The time limit of a comparison follows an option of `limn serve`, by the name the command takes."""
         options = re.findall(r"`(--[a-z-]+)`", row("| `latexmk` |"))
         self.assertEqual(options, ["--build-timeout"])
+
+    def test_the_update_status_row_says_who_is_refused(self):
+        """Neither another person nor an owner without the grant is answered `idle`: both get the 403 the row names."""
+        self.set_people(
+            [
+                {"login": "alice@example.com", "role": "owner", "name": "Alice"},
+                {"login": "bob@example.com", "role": "editor", "name": "Bob"},
+            ]
+        )
+        with mock.patch.object(update_request_service, "grant_for", return_value=None):
+            for who in (ALICE, BOB):
+                code, data = self.call("GET", "/api/update/status", headers=who)
+                self.assertEqual((code, data["reason"]), (403, "owner_only"))
+        text = row("| `GET /api/update/status` |")
+        self.assertIn("`403 owner_only`", text)
+        self.assertNotIn("다른 사람의 요청이거나 기록이 없으면 `idle`", text)
+
+    def test_every_role_list_names_what_a_viewer_may_send(self):
+        """A viewer may ask for the latest release, so each page that lists a viewer's requests says so."""
+        self.set_people([{"login": "bob@example.com", "role": "viewer", "name": "Bob"}])
+        with mock.patch.object(update_request_service, "latest_version", return_value="9.0.0"):
+            self.assertEqual(self.call("POST", "/api/update/check", {}, BOB)[0], 200)
+        for page, start in (
+            ("api.md", "| `viewer` |"),
+            ("instances.md", "| `viewer` |"),
+            ("operations.md", "- `viewer`:"),
+        ):
+            lines = [ln for ln in (HANDBOOK / page).read_text(encoding="utf-8").splitlines() if ln.startswith(start)]
+            with self.subTest(page=page):
+                self.assertEqual(len(lines), 1)
+                for path in ("/api/pick", "/api/revision-build", "/api/update/check"):
+                    self.assertIn("`%s`" % path, lines[0])
