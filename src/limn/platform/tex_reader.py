@@ -1,0 +1,901 @@
+"""Reads the code of a LaTeX manuscript place by place, as TeX does: what is open and what closes where, and the words,
+numbers and letters the code may print (docs/adr/0107-lines-by-reading-order.md).
+
+A command of the manuscript's own puts in what its definition says, around and between its arguments. What a command
+prints that no line holds is an atom without a text. No TeX is run.
+"""
+
+import re
+import unicodedata
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from limn.platform.tex_macros import GIVEN
+from limn.platform.tex_words import (
+    ACCENTS,
+    DEFINES,
+    ENVIRONMENT_KEYS,
+    FLOATS,
+    KEEPS,
+    KEYS,
+    LETTERS,
+    LISTED,
+    NUMBERED,
+    OPERATORS,
+    PRINTS_ELSE,
+    PRINTS_KEPT,
+    PRINTS_LIST,
+    SETS_APART,
+    SILENT,
+    SILENT_ENVIRONMENTS,
+    TEXT_LETTERS,
+    UNPRINTED,
+    VERBATIM,
+)
+
+NEAR_MAX = 64  # how many atoms are looked through for those that may be printed right beside one
+ROUNDS_MAX = 8  # how many rounds of a \loop are laid out
+ROUND_ATOMS_MAX = 400  # and how many atoms they put in at most
+KNOWN = KEYS.keys() | PRINTS_ELSE | NUMBERED | SILENT | LISTED.keys() | PRINTS_LIST.keys() | KEEPS | PRINTS_KEPT
+
+# What the code is cut into. A letter with an accent command is one letter; a control word takes its star.
+_TOKEN = re.compile(
+    r"\\(?P<accent>[\"'`^~=.]|[Hbcdkruvt](?![A-Za-z@]))\s*(?:\{\s*\\?(?P<of>[A-Za-z])\s*\}|\\?(?P<bare>[A-Za-z])(?![A-Za-z@]*\s*\{))"
+    r"|\\(?P<word>[A-Za-z@]+)\*?"
+    r"|\\(?P<sign>.)"
+    r"|(?P<text>[^\W_]+(?:\\-[^\W_]+)*)"
+    r"|(?P<space>\s+)"
+    r"|(?P<math>\$\$?)"
+    r"|(?P<mark>.)",
+    re.DOTALL,
+)
+_MATH_ENVIRONMENT = re.compile(
+    r"(?:display)?math\*?|equation\*?|align(?:at|ed)?\*?|x+alignat\*?|gather(?:ed)?\*?|multline\*?|flalign\*?|"
+    r"eqnarray\*?|split|cases|[pbvBV]?(?:small)?matrix\*?|array|IEEEeqnarray\*?|dmath\*?"
+)
+_ENVIRONMENT_NAME = re.compile(r"\s*\{\s*([^{}]*?)\s*\}")
+_VERB = re.compile(r"\*?([^A-Za-z*\s{}\[\]])(.*?)\1")
+_WORD = re.compile(r"[^\W_]+")
+_NAMED = re.compile(r"\s*([^\s\\{}]+?)\s*\\endcsname")
+# Commands that define another, by how many groups follow its name: its text, after what its arguments are.
+_DEFINING = {
+    **dict.fromkeys(DEFINES, 1),
+    **dict.fromkeys((f"{how}DocumentCommand" for how in ("New", "Renew", "Provide", "Declare")), 2),
+}
+_CONTROL = r"(?:\\[A-Za-z@]+|-?\d+)"
+# What follows these commands is for TeX alone, up to where these patterns end.
+_FOR_TEX = {
+    "let": re.compile(r"\s*\\[A-Za-z@]+\s*=?\s*(?:\\(?:[A-Za-z@]+|.)|.)"),
+    "input": re.compile(r"\s*[^\s{}\\]+"),  # the file \input names without braces
+    "advance": re.compile(r"\s*\\[A-Za-z@]+\s*(?:by)?\s*%s" % _CONTROL),
+    "ifnum": re.compile(r"\s*%s\s*[<=>]\s*%s" % (_CONTROL, _CONTROL)),
+    "ifodd": re.compile(r"\s*%s" % _CONTROL),
+    "ifcase": re.compile(r"\s*%s" % _CONTROL),
+}
+_FLOAT_PLACES = re.compile(r"\[[!htbpHTBcmsul]*\]")  # where a float may go, how a box stands on its line
+_OVERLAY = re.compile(r"<[\w,+.|: -]*>")  # the slides of a beamer frame an item or a text is on
+_OPTION_IN_MATH = frozenset({"sqrt", "\\", "xrightarrow", "xleftarrow", "begin"})
+
+
+def folded(text: str) -> str:
+    """text as words are compared: compatibility forms (a ligature, a bold or script letter) as plain ones, no accent (a
+    formula writes it apart from its letter), no case."""
+    if text.isascii():
+        return text.lower()
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not "\u0300" <= c <= "\u036f")
+    return unicodedata.normalize("NFKC", plain).casefold()
+
+
+def words_in(text: str) -> list[str]:
+    """The runs of letters and digits of text."""
+    return [found[0] for found in _WORD.finditer(text)]
+
+
+@dataclass(frozen=True, slots=True)
+class Atoms:
+    """The words, numbers and letters the code may print, in order: `texts`, folded, "" for a command that prints what no
+    line holds or what is not known; `places`, the place at which TeX sets each, ascending; `written`, the place that
+    writes it; `lent`, whether it is a macro's text, put in at the macro's call; `pieces`, those that begin a text of its
+    own, such as one of several authors; `where`, the atoms of each text. Which may be printed right beside which other:
+    before, after."""
+
+    texts: tuple[str, ...]
+    places: tuple[int, ...]
+    written: tuple[int, ...]
+    lent: tuple[bool, ...]
+    pieces: frozenset[int]
+    where: Mapping[str, Sequence[int]]
+    _doors: Mapping[int, Sequence[int]]
+    _exits: Mapping[int, Sequence[int]]
+    _before: dict[int, tuple[int, ...]] = field(default_factory=dict)
+
+    def between(self, first: int, last: int) -> range:
+        """The atoms of the places first to last."""
+        return range(bisect_left(self.places, first), bisect_right(self.places, last))
+
+    def before(self, atom: int) -> tuple[int, ...]:
+        """The atoms that what is printed right before atom may be: the one before it in the code or, where a group ends
+        there whose text may be printed elsewhere, the one before that group; and the same again before each that has no
+        text, which may print nothing."""
+        near = self._before.get(atom)
+        if near is None:
+            near = self._before[atom] = tuple(self._beside(atom, -1, self._doors))
+        return near
+
+    def after(self, atom: int) -> Iterator[int]:
+        """The atoms that what is printed right after atom may be."""
+        return self._beside(atom, 1, self._exits)
+
+    def is_piece(self, first: int, last: int) -> bool:
+        """Whether the atoms first to last are the whole of a text of its own (`pieces`), but for what has no text."""
+        while first not in self.pieces and first and not self.texts[first - 1]:
+            first -= 1
+        last += 1
+        while last not in self.pieces and last < len(self.texts) and not self.texts[last]:
+            last += 1
+        return first in self.pieces and (last in self.pieces or last == len(self.texts))
+
+    def _beside(self, atom: int, step: int, ways: Mapping[int, Sequence[int]]) -> Iterator[int]:
+        """The atoms beside atom to one side, by the groups that may be passed over there."""
+        seen: set[int] = set()
+        waiting = [atom]
+        while waiting:
+            here = waiting.pop()
+            for near in (here + step, *ways.get(here, ())):
+                if near in seen or not 0 <= near < len(self.texts) or len(seen) >= NEAR_MAX:
+                    continue
+                seen.add(near)
+                yield near
+                if not self.texts[near]:
+                    waiting.append(near)
+
+
+@dataclass(slots=True)
+class Texts:
+    """Atoms while they are read. `doors`: for an atom, the atoms before the groups that end right before it."""
+
+    texts: list[str] = field(default_factory=list)
+    places: list[int] = field(default_factory=list)
+    written: list[int] = field(default_factory=list)
+    lent: list[bool] = field(default_factory=list)
+    pieces: set[int] = field(default_factory=set)
+    doors: dict[int, set[int]] = field(default_factory=dict)
+    joins: bool = False  # whether a letter right here goes on the word before it
+
+    def put(
+        self, place: int, text: str, *, written: int | None = None, lent: bool = False, joined: bool = False
+    ) -> None:
+        """Add what is printed at place. written: the place that writes it, when that is another. joined: letters, which go
+        on the word right before them and may be gone on. A word that a comment cuts at the end of its line is on both."""
+        if joined and self.joins and self.places:
+            self.texts[-1] += text
+            if self.places[-1] == place:
+                return
+            text = self.texts[-1]
+            self.doors.setdefault(len(self.texts), set()).update(
+                {len(self.texts) - 2, *self.doors.get(len(self.texts) - 1, ())} - {-1}
+            )
+            self.doors[len(self.texts) + 1] = {len(self.texts) - 1}
+        self.texts.append(text)
+        self.places.append(place)
+        self.written.append(place if written is None else written)
+        self.lent.append(lent)
+        self.joins = joined
+
+    def way_in(self) -> frozenset[int]:
+        """The atoms that may be printed right before what comes now."""
+        return frozenset(({len(self.texts) - 1} | self.doors.get(len(self.texts), set())) - {-1})
+
+    def way_out(self, around: Iterable[int]) -> None:
+        """Let what comes now stand right behind what stood before a group that ends here (way_in, as it was opened)."""
+        self.doors.setdefault(len(self.texts), set()).update(around)
+
+    def cut(self, start: int) -> None:
+        """Take the atoms from the number start on away."""
+        del self.texts[start:], self.places[start:], self.written[start:], self.lent[start:]
+        self.pieces = {atom for atom in self.pieces if atom < start}
+        self.doors = {atom: doors for atom, doors in self.doors.items() if atom <= start}
+        self.joins = False
+
+    def atoms(self) -> Atoms:
+        """Them as they are looked up."""
+        where: dict[str, list[int]] = {}
+        for atom, text in enumerate(self.texts):
+            where.setdefault(text, []).append(atom)
+        exits: dict[int, list[int]] = {}
+        for atom, doors in self.doors.items():
+            for door in doors:
+                exits.setdefault(door, []).append(atom)
+        return Atoms(
+            tuple(self.texts),
+            tuple(self.places),
+            tuple(self.written),
+            tuple(self.lent),
+            frozenset(self.pieces),
+            where,
+            {atom: sorted(doors, reverse=True) for atom, doors in self.doors.items()},
+            exits,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Lent:
+    """A word of a definition's own, "" for what a command in it prints that no line holds."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Given:
+    """The place in a definition's text where the argument of that number is printed, the first 1."""
+
+    number: int
+
+
+@dataclass(frozen=True, slots=True)
+class Begins:
+    """The begin of an environment that a definition leaves open."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class Ends:
+    """The end of an environment that a definition did not open."""
+
+    name: str
+
+
+Part = Lent | Given | Begins | Ends
+
+
+@dataclass(frozen=True, slots=True)
+class Template:
+    """What a call of a manuscript's own command or environment puts in, in order; what the \\end of the environment does;
+    the arguments it takes (Definition); and whether a heading or a caption is made of them."""
+
+    parts: tuple[Part, ...]
+    ends: tuple[Part, ...] = ()
+    takes: str = ""
+    heads: bool = False
+
+    def prints(self, number: int) -> bool:
+        """Whether the argument of that number is printed."""
+        return any(isinstance(part, Given) and part.number == number for part in self.parts)
+
+    @property
+    def is_in_turn(self) -> bool:
+        """Whether it prints its arguments once each at most, in the order they are given in."""
+        numbers = [part.number for part in self.parts if isinstance(part, Given)]
+        return numbers == sorted(set(numbers))
+
+
+class Templates(Protocol):
+    """What the reader asks of the manuscript's definitions."""
+
+    def command(self, name: str) -> Template | None:
+        """What a call of \\name puts in, None for a command the manuscript does not define or whose text is not told."""
+        ...
+
+    def environment(self, name: str) -> Template | None:
+        """The same of an environment."""
+        ...
+
+    def other(self, name: str) -> str | None:
+        """The command that \\let made \\name the same as, None when none did."""
+        ...
+
+
+@dataclass(slots=True)
+class _Expansion:
+    """A call of one of the manuscript's own while its arguments are read: how many parts of its template were put in, how
+    many of its arguments were read, the number of the first atom printed since the call, and of each argument that was
+    given the atoms it printed."""
+
+    template: Template
+    start: int
+    done: int = 0
+    taken: int = 0
+    given: dict[int, range] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _Call:
+    """A command whose arguments may still follow: its place and name, how many of its next arguments are no text, whether
+    it had one, and, for a command that defines another, how many groups are still to come with the last its text
+    (`defines`, 0 for any other command) and whether its name is still to come. A definition prints nothing. `groups`: how
+    many arguments in braces it had; `own`: the manuscript's own text it puts in."""
+
+    place: int
+    name: str
+    owed: int = 0
+    argued: bool = False
+    defines: int = 0
+    names: bool = False
+    groups: int = 0
+    own: _Expansion | None = None
+
+    @property
+    def holds(self) -> bool:
+        """Whether it may print something after its last argument: a number, its label, what it was given."""
+        return not self.defines and (
+            self.own is not None or self.name in NUMBERED or not {self.name} & (KEYS.keys() | SILENT | {"\\"})
+        )
+
+    @property
+    def is_label(self) -> bool:
+        """Whether what it prints may be kept until the next paragraph begins: a heading that runs into its text, the label
+        of an item, the name of a theorem."""
+        return self.name in ("item", "bibitem", "begin") or (self.name in LISTED and self.name != "caption")
+
+    @property
+    def goes_elsewhere(self) -> bool:
+        """Whether the text it is given may be printed away from the text the call stands in, or not at all."""
+        return self.name in NUMBERED or self.name in KEEPS or self.name not in SILENT
+
+
+@dataclass(slots=True)
+class _Open:
+    """Something the code opened and has not closed: what closes it ("}", "]", "$", "$$", ")", "\\]", or an environment's
+    name after "e:"), the place where it, or the call it is an argument of, began, whether it holds no text, whether it
+    is set as mathematics, that call, where its text goes besides the page, for one whose text may be printed elsewhere
+    what stood before it, for the argument of an own command its number and the number of its first atom."""
+
+    closes: str
+    place: int
+    mute: bool
+    math: bool
+    call: _Call | None = None
+    also: tuple[Texts, ...] = ()
+    around: frozenset[int] | None = None
+    argument: int = 0
+    first: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Stored:
+    """The place of a call whose text TeX may not have printed yet when it reads on, and whether a blank line leaves it
+    so."""
+
+    place: int
+    lasts: bool
+
+
+class Reader:
+    """Reads code place by place and keeps what is open: `opened`, for each place, the first place of what closes there,
+    and the atoms the code prints; `listed` are those of its headings and captions, `kept` those of what TeX prints under
+    \\maketitle, and `moved` both, which the heads of the pages print too."""
+
+    def __init__(self, templates: Templates) -> None:
+        """templates: what the manuscript's own commands and environments put in."""
+        self.opened: list[int] = []
+        self.printed: Texts = Texts()
+        self.listed: Texts = Texts()
+        self.kept: Texts = Texts()
+        self.moved: Texts = Texts()
+        self.lists: dict[str, list[int]] = {}
+        self.heads: bool = False  # whether a command that writes to a list was read
+        self.prints: list[bool] = []
+        self.parts: list[tuple[int, Part]] = []  # of a definition: what stands before the atom of that number
+        self._templates: Templates = templates
+        self._stack: list[_Open] = []
+        self._call: _Call | None = None
+        self._stored: _Stored | None = None
+        self._loops: list[tuple[int, int]] = []
+        self._cut: bool = False  # whether the line before ends within a word
+
+    def template(self) -> tuple[Part, ...]:
+        """What was read, one definition's text, as the parts a call puts in."""
+        self._over()
+        out: list[Part] = []
+        parts = iter([*self.parts, (len(self.printed.texts) + 1, Lent(""))])
+        at, part = next(parts)
+        for number, text in enumerate([*self.printed.texts, None]):
+            while at <= number:
+                out.append(part)
+                at, part = next(parts)
+            if text is not None:
+                out.append(Lent(text))
+        out += [
+            Begins(entry.closes[2:]) for entry in self._stack if entry.closes.startswith("e:") and not entry.argument
+        ]
+        return tuple(out)
+
+    def read(
+        self, code: str, *, blank: bool = False, literal: bool = False, cut: bool = False, below: Sequence[str] = ()
+    ) -> None:
+        """Take the next place. blank: a blank line, which ends every formula and call; literal: a line printed as it is
+        written; cut: its last word goes on in the next; below: the code of the next lines, looked at for the end of an
+        option."""
+        place = len(self.opened)
+        # What a call left to print, TeX may print as it reads this place.
+        self.opened.append(place if self._stored is None else min(place, self._stored.place))
+        self.prints.append(False)
+        code, was_cut, self._cut = code.lstrip() if self._cut else code, self._cut, cut
+        if not was_cut:
+            self._part()
+        if literal:
+            for word in words_in(code):
+                self._print(place, folded(word))
+                self._part()
+            self._mark_printed(place, prints=bool(code.strip()))
+            return
+        if blank:
+            self._over()
+            self._stack = [entry for entry in self._stack if not entry.closes.startswith("$")]
+            if self._stored is not None and not self._stored.lasts:
+                self._stored = None
+            return
+        at = 0
+        code = _exponents_first(code)
+        while (token := _TOKEN.match(code, at)) is not None:
+            at = self._take(token, code, place, below)
+
+    def _take(self, token: re.Match[str], code: str, place: int, below: Sequence[str]) -> int:
+        """Take one token; where reading goes on."""
+        kind = token.lastgroup
+        if kind == "space":
+            self._part()
+            return token.end()
+        if kind == "word":
+            return self._command(token["word"], code, token.end(), place)
+        if kind == "text":
+            self._end_call()
+            self._print(place, folded(token["text"].replace("\\-", "")), joined=True)
+        elif kind in ("of", "bare", "accent"):
+            self._end_call()
+            letter = (token["of"] or token["bare"]) + ACCENTS[token["accent"]]
+            self._print(place, folded(letter), joined=True)
+        elif kind == "math":
+            self._dollar(token["math"], place)
+        elif kind == "sign":
+            self._sign(token["sign"], place)
+        elif self._call is not None and (overlay := _OVERLAY.match(code, token.start())) is not None:
+            return overlay.end()
+        else:
+            self._mark(token["mark"], code, token.start(), place, below)
+        return token.end()
+
+    def _part(self) -> None:
+        """Let a letter right here begin a word of its own."""
+        self.printed.joins = self.listed.joins = self.kept.joins = self.moved.joins = False
+
+    def _is_defining(self) -> bool:
+        """Whether what is read is a definition."""
+        return self._call is not None and self._call.defines > 0
+
+    def _end_call(self) -> None:
+        """What comes now is no argument: the call before it is over, but for \\def, whose text is still to come."""
+        if not self._is_defining():
+            self._over()
+
+    def _over(self) -> None:
+        """End the call before what comes now, and put in what is left of its text."""
+        call, self._call = self._call, None
+        if call is not None and call.own is not None:
+            self._finish(call.own)
+
+    def _store(self, call: _Call) -> None:
+        """Note that call may print what it was given only as TeX reads on."""
+        if self._stack and self._stack[-1].mute:
+            return
+        if call.holds and (self._stored is None or call.place < self._stored.place or call.is_label):
+            place = call.place if self._stored is None else min(call.place, self._stored.place)
+            self._stored = _Stored(place, call.is_label)
+
+    def _mark_printed(self, place: int, *, prints: bool = True) -> None:
+        """Note whether something is printed at place: then what was still to be printed is."""
+        if prints:
+            self.prints[place] = True
+            self._stored = None
+
+    def _print(
+        self, place: int, text: str, *, written: int | None = None, lent: bool = False, joined: bool = False
+    ) -> None:
+        """Note what is printed at place. joined: letters, which go on the word right before them and may be gone on."""
+        if self._is_defining():
+            return
+        for also in self._stack[-1].also if text and self._stack else ():
+            also.put(place, text, lent=lent, joined=joined)
+        if not (self._stack and self._stack[-1].mute):
+            self._mark_printed(place)
+            self.printed.put(place, text, written=written, lent=lent, joined=joined)
+
+    def _open(
+        self,
+        closes: str,
+        place: int,
+        *,
+        mute: bool = False,
+        math: bool | None = None,
+        call: _Call | None = None,
+        elsewhere: bool = False,
+    ) -> _Open:
+        """Open something; math as around it when None. elsewhere: what it holds may be printed elsewhere, or not."""
+        above = self._stack[-1] if self._stack else None
+        entry = _Open(
+            closes,
+            place,
+            mute or (above is not None and above.mute),
+            (above is not None and above.math) if math is None else math,
+            call,
+            () if above is None else above.also,
+            self.printed.way_in() if elsewhere else None,
+            first=len(self.printed.texts),
+        )
+        self._stack.append(entry)
+        return entry
+
+    def _close(self, closes: str, place: int, walls: tuple[str, ...] = ()) -> _Open | None:
+        """Close the innermost thing that `closes` closes, and all it holds; None when there is none this side of walls."""
+        for index in range(len(self._stack) - 1, -1, -1):
+            entry = self._stack[index]
+            if entry.closes == closes:
+                del self._stack[index:]
+                self.opened[place] = min(self.opened[place], entry.place)
+                if entry.around is not None:
+                    self.printed.way_out(entry.around)
+                return entry
+            if entry.closes.startswith(walls or ("\0",)):
+                return None
+        return None
+
+    def _command(self, name: str, code: str, end: int, place: int) -> int:
+        """Take a control word, whose name ends at end in code; where reading goes on."""
+        if self._call is not None and self._call.defines:
+            self._call.names = False
+            return end
+        if name in _FOR_TEX and (given := _FOR_TEX[name].match(code, end)) is not None:
+            return given.end()
+        if name == "csname" and (named := _NAMED.match(code, end)) is not None:
+            name, end = named[1], named.end()
+        other = None if name in KNOWN else self._templates.other(name)
+        name = name if other is None else other
+        own = None if other in KNOWN else self._templates.command(name)
+        if name in TEXT_LETTERS and not (self._stack and self._stack[-1].math):
+            self._end_call()
+            self._print(place, folded(LETTERS[name]), joined=True)
+            return end + len(code[end:]) - len(code[end:].lstrip(" "))
+        self._part()
+        if name in ("begin", "end"):
+            named = _ENVIRONMENT_NAME.match(code, end)
+            if named is not None:
+                self._over()
+                self._environment(name == "begin", named[1], place)
+                return named.end()
+        self._over()
+        if name in LETTERS or name in OPERATORS:
+            self._print(place, folded(LETTERS.get(name, name)))
+            return end
+        if name in VERBATIM and (written := _VERB.match(code, end)) is not None:
+            for word in words_in(written[2]):
+                self._print(place, folded(word))
+            self._mark_printed(place)
+            return written.end()
+        self._begin_call(name, place, own)
+        return end
+
+    def _begin_call(self, name: str, place: int, own: Template | None) -> None:
+        """Begin the call of a command, by what the tables of tex_words or its own definition say that it prints."""
+        call = _Call(place, name, KEYS.get(name, 0))
+        if name in PRINTS_LIST:
+            self.lists.setdefault(PRINTS_LIST[name], []).append(place)
+        if name in KNOWN and own is not None:
+            for part in own.parts:  # a command of LaTeX's that the manuscript made anew
+                if isinstance(part, Lent) and part.text:
+                    self._print(place, part.text, lent=True)
+        if name == "loop":
+            self._loops.append((place, len(self.printed.texts)))
+        elif name == "repeat" and self._loops:
+            self._again(*self._loops.pop(), place)
+        elif name in _DEFINING:
+            call.defines, call.names = _DEFINING[name], True
+        elif name in PRINTS_ELSE:
+            self._print(place, "")
+            call.owed = 99
+        elif name in PRINTS_KEPT:
+            self._print_kept(place)
+        elif name in KNOWN:
+            self.heads = self.heads or name in LISTED
+            if name in NUMBERED or name in KEEPS:
+                self._print(place, "")
+        elif own is None or not (own.parts or own.takes):
+            self._print(place, "")
+        else:
+            self.heads = self.heads or own.heads
+            call.own = _Expansion(own, len(self.printed.texts))
+            self._go_on(call.own, place)
+        if name in SETS_APART:
+            for texts in (self.listed, self.kept, self.moved):
+                texts.pieces.add(len(texts.texts))
+        self._call = call
+        self._store(call)
+
+    def _print_kept(self, place: int) -> None:
+        """Print here what was kept so far: the title, the authors."""
+        self._print(place, "")
+        for atom, text in enumerate(self.kept.texts):
+            if atom in self.kept.pieces:
+                self.printed.pieces.add(len(self.printed.texts))
+                self._print(place, "")
+            self._print(place, text, written=self.kept.written[atom], lent=self.kept.lent[atom])
+        self.printed.pieces.add(len(self.printed.texts))
+        self._print(place, "")
+
+    def _again(self, begun: int, start: int, place: int) -> None:
+        """Read the text of a \\loop, which began at the place begun and whose first atom has the number start, once more
+        for each round that may follow."""
+        self.opened[place] = min(self.opened[place], begun)
+        end = len(self.printed.texts)
+        for _ in range(min(ROUNDS_MAX, ROUND_ATOMS_MAX // max(1, end - start))):
+            for atom in range(start, end):
+                texts = self.printed
+                self._print(place, texts.texts[atom], written=texts.written[atom], lent=texts.lent[atom])
+
+    def _go_on(self, own: _Expansion, place: int) -> None:
+        """Put in the parts of own's text that come before the next argument which is still to be read. A text that prints
+        its arguments in another order waits for them all."""
+        parts = own.template.parts
+        while own.template.is_in_turn and own.done < len(parts):
+            part = parts[own.done]
+            if isinstance(part, Given) and part.number > own.taken:
+                return
+            own.done += 1
+            self._put_in(part, place)
+
+    def _finish(self, own: _Expansion) -> None:
+        """Put in what is left of own's text: no more arguments come."""
+        place = len(self.opened) - 1
+        parts = own.template.parts
+        if own.template.is_in_turn:
+            for part in parts[own.done :]:
+                self._put_in(part, place)
+            own.done = len(parts)
+            return
+        texts = self.printed
+        if own.done or any(at >= own.start for at, _ in self.parts):  # a definition's text, whose arguments are to come
+            return
+        held = {
+            number: [(texts.texts[atom], texts.written[atom], texts.lent[atom]) for atom in atoms]
+            for number, atoms in own.given.items()
+        }
+        texts.cut(own.start)
+        for part in parts:
+            for text, written, lent in held.get(part.number, ()) if isinstance(part, Given) else ():
+                self._print(place, text, written=written, lent=lent)
+            self._put_in(part, place)
+        own.done = len(parts)
+
+    def _put_in(self, part: Part, place: int) -> None:
+        """Put in a part of a definition's text that is no argument."""
+        match part:
+            case Lent(text):
+                self._print(place, text, lent=True)
+            case Begins(name):
+                self._environment(True, name, place)
+            case Ends(name):
+                self._environment(False, name, place)
+            case Given():
+                pass
+        self._part()
+
+    def _environment(self, begins: bool, name: str, place: int) -> None:
+        """Take the \\begin or the \\end of an environment."""
+        own = None if name in SILENT_ENVIRONMENTS else self._templates.environment(name)
+        math = _MATH_ENVIRONMENT.fullmatch(name) is not None
+        bare = name.rstrip("*")
+        if begins:
+            silent = bare in SILENT_ENVIRONMENTS
+            if not (math or silent or own):
+                self._print(place, "")  # a theorem's name and number
+            self._open(
+                f"e:{name}", place, mute=bare in UNPRINTED, math=True if math else None, elsewhere=bare in FLOATS
+            )
+            call = _Call(place, "begin", ENVIRONMENT_KEYS.get(name, 0))
+            if own is not None:
+                call.own = _Expansion(own, len(self.printed.texts))
+                self._go_on(call.own, place)
+            if not silent and not math:
+                self._stored = _Stored(place if self._stored is None else min(place, self._stored.place), lasts=True)
+            self._call = call
+            return
+        for part in () if own is None else own.ends:
+            self._put_in(part, place)
+        if math and bare not in SILENT_ENVIRONMENTS:
+            self._print(place, "")  # an equation's number
+        if self._close(f"e:{name}", place) is None:
+            self.parts.append((len(self.printed.texts), Ends(name)))
+
+    def _dollar(self, mark: str, place: int) -> None:
+        """Take the mark of a formula in the text, $, or on display, $$. Two in a row in a text's formula end it and begin
+        the next."""
+        self._end_call()
+        self._part()
+        walls = ("}", "e:")
+        if mark == "$$" and self._close("$", place, walls) is not None:
+            self._open("$", place, math=True)
+        elif self._close(mark, place, walls) is None:
+            self._open(mark, place, math=True)
+
+    def _sign(self, sign: str, place: int) -> None:
+        """Take a control symbol."""
+        if sign == "/":
+            return
+        self._part()
+        self._over()
+        if sign == "\\":
+            self._call = _Call(place, "\\")
+            for texts in (self.listed, self.kept, self.moved):
+                texts.pieces.add(len(texts.texts))
+        if sign in ("(", "["):
+            self._open(")" if sign == "(" else "\\]", place, math=True)
+        elif sign in (")", "]"):
+            self._close(")" if sign == ")" else "\\]", place)
+        elif sign == "\\" and self._stack and self._stack[-1].math:
+            self._print(place, "")  # the number of the row it ends
+        elif sign not in "\\ ,;:!-":
+            self._mark_printed(place)
+
+    def _mark(self, mark: str, code: str, at: int, place: int, below: Sequence[str]) -> None:
+        """Take a brace, a bracket, or any other character that is no letter."""
+        call = self._call
+        if mark == "{":
+            self._begin_group(call, place)
+            return
+        if mark == "}":
+            if call is not None and call.own is not None:
+                self._over()
+            group = self._close("}", place, ("e:",))
+            self._call = None
+            if group is not None and group.call is not None:
+                self._end_group(group, group.call, place)
+            return
+        if GIVEN < ord(mark) <= GIVEN + 9:
+            self._end_call()
+            if not (self._stack and self._stack[-1].mute):
+                self.parts.append((len(self.printed.texts), Given(ord(mark) - GIVEN)))
+            self._part()
+            return
+        self._part()
+        if mark == "[" and call is not None and self._is_option(call, code, at, below):
+            self._begin_option(call, _is_silent_option(call.name, code, at), place)
+        elif mark == "]" and (option := self._close("]", place, ("}", "e:"))) is not None:
+            if option.call is not None:
+                self._end_group(option, option.call, place)
+        else:
+            self._end_call()
+            if mark not in "&~#":
+                self._mark_printed(place, prints=not (self._stack and self._stack[-1].mute))
+
+    def _begin_group(self, call: _Call | None, place: int) -> None:
+        """Open a group in braces, the next argument of call when there is one."""
+        if call is None:
+            self._open("}", place)
+            return
+        if call.argued:
+            self._part()
+        own, argument = call.own, 0
+        if own is not None:
+            takes = own.template.takes
+            while own.taken < len(takes) and takes[own.taken] == "o":
+                own.taken += 1  # an argument in brackets that was not given
+            if own.taken >= len(takes):  # all were given: a group of the text's own
+                self._over()
+                self._open("}", place)
+                return
+            own.taken += 1
+            argument = own.taken
+        silent = call.defines > 0 or call.owed > 0 or (own is not None and not own.template.prints(argument))
+        entry = self._open("}", call.place, mute=silent, call=call, elsewhere=call.goes_elsewhere)
+        entry.argument = argument
+        self._send(entry, call, listed=call.groups == LISTED.get(call.name))
+        call.owed, call.argued, call.groups = max(0, call.owed - 1), True, call.groups + 1
+        self._call = None
+
+    def _begin_option(self, call: _Call, silent: bool, place: int) -> None:
+        """Open the option in brackets of call."""
+        own, argument = call.own, 0
+        if own is not None:
+            own.taken += 1
+            argument = own.taken
+            silent = not own.template.prints(argument)
+        silent = silent or call.defines > 0
+        entry = self._open("]", call.place, mute=silent, call=call, elsewhere=call.goes_elsewhere)
+        entry.argument = argument
+        self._send(entry, call, listed=call.name in LISTED)
+        self._call = None
+
+    def _send(self, entry: _Open, call: _Call, *, listed: bool) -> None:
+        """Let what the argument entry of call holds go where TeX keeps it too."""
+        listed = listed or (call.own is not None and call.own.template.heads)
+        also = [
+            texts
+            for texts, goes in (
+                (self.listed, listed),
+                (self.kept, call.name in KEEPS),
+                (self.moved, listed or call.name in KEEPS),
+            )
+            if goes and not any(texts is known for known in entry.also)
+        ]
+        for texts in also:
+            texts.pieces.add(len(texts.texts))
+        entry.also = (*entry.also, *also)
+
+    def _end_group(self, group: _Open, call: _Call, place: int) -> None:
+        """Go on with call, whose argument group ends here."""
+        self._call = call
+        if call.defines and group.closes == "}":
+            if call.names:
+                call.names = False
+            elif call.defines == 1:
+                self._call = None
+            else:
+                call.defines -= 1
+            return
+        if call.own is not None:
+            call.own.given[group.argument] = range(group.first, len(self.printed.texts))
+            self._go_on(call.own, place)
+            if call.own.taken >= len(call.own.template.takes):
+                self._over()
+        self._store(call)
+
+    def _is_option(self, call: _Call, code: str, at: int, below: Sequence[str]) -> bool:
+        """Whether the bracket at `at` in code opens an option of call: one that closes before a blank line and within
+        the lines below, in a formula only after a command that takes one, and after one of the manuscript's own only
+        where its definition has one."""
+        if call.own is not None:
+            takes = call.own.template.takes
+            return takes[call.own.taken : call.own.taken + 1] == "o"
+        if self._stack and self._stack[-1].math and call.name not in _OPTION_IN_MATH:
+            return False
+        if "]" in code[at:]:
+            return True
+        for line in below:
+            if "]" in line:
+                return True
+            if not line.strip():
+                return False
+        return False
+
+
+def _is_silent_option(name: str, code: str, at: int) -> bool:
+    """Whether the option in brackets at `at` in code, of the command \\name, prints nothing for sure: a class's, a short
+    title, an image's size or where a float may go. A theorem's name, an axis's labels and a citation's note may print."""
+    if name in PRINTS_ELSE:
+        return "cite" not in name.lower()
+    known = name != "item" and name != "begin" and (name in KNOWN or name == "\\")
+    return known or _FLOAT_PLACES.match(code, at) is not None
+
+
+def _argument_end(code: str, at: int) -> int | None:
+    """Where the argument that begins at `at` in code ends: a group, a command or one character; None when it does not end
+    in code."""
+    at += len(code[at:]) - len(code[at:].lstrip())
+    if at >= len(code):
+        return None
+    if code[at] != "{":
+        command = re.compile(r"\\(?:[A-Za-z@]+|.)").match(code, at)
+        return at + 1 if command is None else command.end()
+    depth = 0
+    for m in re.compile(r"\\.|[{}]").finditer(code, at):
+        depth += (m[0] == "{") - (m[0] == "}")
+        if not depth:
+            return m.end()
+    return None
+
+
+def _exponents_first(code: str) -> str:
+    """code with the exponent of a letter before its index: TeX prints them in this order, whichever is written first."""
+    at = code.find("_") if "^" in code else -1
+    while at >= 0:
+        index_end = _argument_end(code, at + 1)
+        if index_end is None:
+            break
+        gap = len(code[index_end:]) - len(code[index_end:].lstrip())
+        power = index_end + gap
+        if code[power : power + 1] == "^" and (power_end := _argument_end(code, power + 1)) is not None:
+            code = code[:at] + code[power:power_end] + code[at:index_end] + code[power_end:]
+        at = code.find("_", at + 1)
+    return code

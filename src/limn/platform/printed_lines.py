@@ -11,13 +11,16 @@ head or foot, which TeX sets while it reads something else, with none.
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from itertools import accumulate, chain, islice
+from itertools import accumulate, chain, groupby, islice
 from pathlib import PurePath
 
 from limn.platform.page_nodes import Node, OnPage, PageRecord, WordLines
 from limn.platform.read_windows import TELLING, Bounds, Window
-from limn.platform.tex_order import LISTS, ReadingOrder, folded
-from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices, runs_in, weight_of, word_for_word
+from limn.platform.tex_order import ReadingOrder
+from limn.platform.tex_reader import folded
+from limn.platform.tex_words import LISTS
+from limn.platform.word_laying import WHOLE_PAGE, Laying, PlacedWord, choices, lines_of_head
+from limn.platform.word_matches import runs_in, weight_of, word_for_word
 from limn.platform.word_spots import LEVEL_GAP, Spot, boxes_around, spotted
 
 WORD_SPACE = 0.9  # the widest space between two words of one text, in heights of a word
@@ -44,6 +47,12 @@ class _OfAnother:
     since: int
 
 
+def _opens(row: Node) -> int:
+    """The row of a paragraph that row is, or that holds it, when that begins with a box, else 0 (PlacedWord)."""
+    line = next(box for box in boxes_around(row) if box.parent is None or box.parent.kind != "(")
+    return line.at if line.kids and line.kids[0].is_box else 0
+
+
 def _placed(
     words: Sequence[OnPage],
     bounds: Bounds,
@@ -67,7 +76,8 @@ def _placed(
         text = folded(word.text)
         at = (row.at, float(index)) if loose else (spot.at, word.left)
         if (told := bounds.window(row, spot.before, spot.after)) is not None:
-            placed.append(PlacedWord(index, text, -1 - row.at if loose else told[1], row.at, row.v, at, told[0]))
+            unit = -1 - row.at if loose else told[1]
+            placed.append(PlacedWord(index, text, unit, row.at, row.v, at, told[0], opens=_opens(row)))
         elif shipped is not None:
             level = -len(record.nodes) - 1 - round(row.v)  # one line of the head: XeTeX may give each word a box
             window = Window(shipped, shipped)
@@ -120,10 +130,11 @@ def _read_back(
         pairs = [[(atom, weight_of(run)) for atom in order.atoms.where.get(run, ())] for _, run in runs]
         laid: dict[int, set[int]] = {}
         held = 0.0
-        for start, atoms in word_for_word(pairs):
-            for (index, run), at in zip(runs[start:], atoms, strict=False):
-                laid.setdefault(index, set()).update(order.atoms.places[atom] for atom in at)
-                held += weight_of(run) if len(at) == 1 else 0.0
+        for match in word_for_word(pairs, order.atoms):
+            for path in match.places:
+                for (index, _), atom in zip(runs[match.start :], path, strict=False):
+                    laid.setdefault(index, set()).add(order.atoms.places[atom])
+            held += match.weight if len(match.places) == 1 else 0.0
         written = sum(weight_of(run) for _, run in runs if not run.isdigit())
         every = sorted({place for places in laid.values() for place in places})
         copied = bool(every) and held >= COPIED_SHARE * written
@@ -154,7 +165,8 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
         pairs = [
             [(atom, weight_of(run)) for atom in order.listed.where.get(run, ())] for entry in runs for run in entry
         ]
-        laid = iter(choices(pairs, len(order.listed.texts)))
+        placed, _ = choices(pairs, len(order.listed.texts), lambda _, atom: order.listed.before(atom))
+        laid = iter(placed)
         for entry, texts in zip(entries, runs, strict=True):
             chosen = [(run, atoms) for run, atoms in zip(texts, islice(laid, len(texts)), strict=True) if atoms]
             letters = sum(len(run) for run, _ in chosen if not run.isdigit())
@@ -241,7 +253,8 @@ def _lay(words: Iterable[PlacedWord], order: ReadingOrder, out: list[WordLines |
     for unit in units.values():
         unit.sort(key=lambda word: word.order)
         for group in _groups(unit):
-            for word, lines in zip(group, Laying(order, group).lines(), strict=True):
+            told = lines_of_head(order, group) if group[0].furniture else Laying(order, group).lines()
+            for word, lines in zip(group, told, strict=True):
                 out[word.index] = replace(lines, text=word.unit, seat=word.order)
 
 
@@ -275,8 +288,7 @@ def _written(words: Iterable[PlacedWord], out: Sequence[WordLines | None]) -> in
 
 def _groups(words: Sequence[PlacedWord]) -> Iterator[list[PlacedWord]]:
     """The words of a unit, in the order they are printed in, cut where one was read before the words it follows, whatever
-    their lines: it was moved to where it stands. In each piece the windows are narrowed by the words around them, since
-    what is printed later was read no earlier."""
+    their lines: it was moved to where it stands."""
     group: list[PlacedWord] = []
     first = 0
     for word in words:
@@ -290,9 +302,12 @@ def _groups(words: Sequence[PlacedWord]) -> Iterator[list[PlacedWord]]:
 
 
 def _narrowed(words: list[PlacedWord]) -> list[PlacedWord]:
-    """words with the window of each begun no earlier than those before it and ended no later than those after it."""
-    firsts = list(accumulate((word.window.first for word in words), max))
-    lasts = list(accumulate((word.window.last for word in reversed(words)), min))[::-1]
-    for word, first, last in zip(words, firsts, lasts, strict=True):
-        word.window = Window(first, last)
+    """words with the window of each begun no earlier than those before it in its row and ended no later than those after
+    it there: what is printed later in a row was read no earlier."""
+    for _, same in groupby(words, key=lambda word: word.row):
+        row = list(same)
+        firsts = list(accumulate((word.window.first for word in row), max))
+        lasts = list(accumulate((word.window.last for word in reversed(row)), min))[::-1]
+        for word, first, last in zip(row, firsts, lasts, strict=True):
+            word.window = Window(first, last)
     return words

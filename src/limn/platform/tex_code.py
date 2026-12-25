@@ -1,0 +1,222 @@
+"""What of a LaTeX file's lines TeX reads as code: without comments, false conditions and what follows the end, and with
+what is quoted - a \\verb, a listing, an environment that prints its lines as they stand - told apart.
+
+A sign quoted in a line is no sign to TeX: a % there begins no comment, and an \\end{document} ends nothing. So the
+signs of a quotation are masked, each with a letter of the private use area that no source holds: what reads the code
+later sees its words and none of its commands (docs/adr/0107-lines-by-reading-order.md).
+"""
+
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from limn.platform.tex_words import LITERAL, UNPRINTED
+
+_MASKED = str.maketrans({sign: chr(0xE000 + ord(sign)) for sign in "\\%{}$[]&~#^_"})
+_MASKED_IN_URL = str.maketrans({sign: chr(0xE000 + ord(sign)) for sign in "%$&~#^_"})
+# Commands that make such an environment of the manuscript's own, by where its name stands behind them.
+_OWN_LITERAL = re.compile(
+    r"\\(?:Define|Recustom|Custom|New|Renew|Declare)VerbatimEnvironment(?:Copy)?\s*\{([^{}]*)\}"
+    r"|\\(?:re)?lstnewenvironment\s*\{([^{}]*)\}"
+    r"|\\(?:re)?newtcblisting(?:\[[^\]]*\])?\s*\{([^{}]*)\}"
+    r"|\\(?:New|Renew|Provide|Declare)(?:TCBListing|TotalTCBListing|PitonEnvironment)(?:\[[^\]]*\])?\s*\{([^{}]*)\}"
+    r"|\\newminted\s*\[([^\]]*)\]"
+)
+_OWN_MINTED = re.compile(r"\\newminted\s*\{([^{}]*)\}")  # whose environment is named after its language
+_OWN_ENVIRONMENT = re.compile(r"\\(?:re)?newenvironment\*?\s*\{([^{}]*)\}((?:\s*\[[^\]]*\])*)\s*\{")
+_BEGINS_LITERAL = re.compile(r"\\(?:verbatim|VerbatimEnvironment|begin\s*\{(?:%s)\*?\})" % "|".join(LITERAL))
+_OWN_SILENT = re.compile(r"\\(?:excludecomment|specialcomment|NewCollectedCode)\s*\{([^{}]*)\}")
+_SHORT_VERB = re.compile(
+    r"\\(?:(MakeShortVerb|DefineShortVerb|lstMakeShortInline|MakeShortInline)|(DeleteShortVerb|UndefineShortVerb|lstDeleteShortInline))"
+    r"\*?\s*(?:\[[^\]]*\])?\s*\{?\s*\\?([^\sA-Za-z{}])\}?"
+)
+_QUOTES_BY_CLASS = {"ltxdoc": "|", "ltxguide": "|", "ltnews": "|", "l3doc": "|"}
+_CLASS = re.compile(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+# A command that quotes what follows it, any other command, a sign, and what begins a comment.
+_STEP = re.compile(
+    r"\\(?P<quotes>verb|Verb|spverb|lstinline|mintinline|url|path|nolinkurl|href)(?![A-Za-z@])\*?|\\.|(?P<comment>%)|(?P<sign>[^\w\s\\])",
+    re.DOTALL,
+)
+_OPTION = re.compile(r"\s*\[[^\]]*\]")
+_LANGUAGE = re.compile(r"\s*\{[^{}]*\}")
+_IN_BRACES = frozenset({"url", "path", "nolinkurl", "href"})
+_ENDS_OF_CODE = re.compile(r"\\end\s*\{document\}|\\endinput(?![A-Za-z@])")
+_FALSE = re.compile(r"\\iffalse(?![A-Za-z@])")
+_CONDITION = re.compile(r"\\(?:(if[A-Za-z@]*)|(fi|else))(?![A-Za-z@])")
+_NOT_CONDITIONS = frozenset({"ifthenelse", "iff", "ifoot", "ifempty", "ifstrempty", "ifdef@", "ifstrequal", "ifbool"})
+
+
+@dataclass(frozen=True, slots=True)
+class Quoting:
+    """How the files of a manuscript quote: the environments that print their lines as they stand (`literal`), those that
+    print nothing (`silent`), and the signs that quote what stands between two of them as a file begins (`signs`)."""
+
+    literal: frozenset[str]
+    silent: frozenset[str]
+    signs: frozenset[str]
+    _begins: re.Pattern[str]
+
+    def opened_in(self, code: str) -> str | None:
+        """The name of such an environment that code opens and does not close."""
+        found = self._begins.search(code) if "\\begin" in code else None
+        return None if found is None or f"\\end{{{found[1]}}}" in code else found[1]
+
+
+@dataclass(frozen=True, slots=True)
+class Code:
+    """A file's lines as TeX reads them, by line: the code, whether the line is blank and so ends a paragraph, whether it is
+    one that is printed as it stands, and whether a comment took its end, so that a word goes on in the next line."""
+
+    lines: tuple[str, ...]
+    blank: tuple[bool, ...]
+    literal: tuple[bool, ...]
+    goes_on: tuple[bool, ...]
+
+
+def group_end(text: str, start: int) -> int | None:
+    """Where the group in braces that opens at start in text ends, right behind its brace; None when it never does."""
+    depth = 0
+    for found in re.compile(r"\\.|[{}]", re.DOTALL).finditer(text, start):
+        depth += (found[0] == "{") - (found[0] == "}")
+        if not depth:
+            return found.end()
+    return None
+
+
+def quoting(files: Iterable[Sequence[str]]) -> Quoting:
+    """How a manuscript quotes, by the lines of its files, those that define its commands among them."""
+    literal, silent, signs = {*LITERAL}, {*UNPRINTED}, set[str]()
+    for lines in files:
+        text = "\n".join(lines)
+        if "\\" not in text:
+            continue
+        for found in _OWN_LITERAL.finditer(text):
+            literal.update(name.strip() for name in found.groups() if name)
+        literal.update(f"{found[1].strip()}code" for found in _OWN_MINTED.finditer(text))
+        silent.update(found[1].strip() for found in _OWN_SILENT.finditer(text))
+        for found in _OWN_ENVIRONMENT.finditer(text):
+            end = group_end(text, found.end() - 1)
+            if end is not None and _BEGINS_LITERAL.search(text, found.end(), end) is not None:
+                literal.add(found[1].strip())
+        for found in _CLASS.finditer(text):
+            signs.update(_QUOTES_BY_CLASS.get(found[1].strip(), ""))
+    literal -= silent | {""}
+    literal |= {f"{name}*" for name in literal if not name.endswith("*")}
+    silent = (silent | {f"{name}*" for name in silent if not name.endswith("*")}) - {""}
+    names = "|".join(re.escape(name) for name in sorted(literal | silent, key=lambda name: (-len(name), name)))
+    begins = re.compile(r"\\begin\s*\{(%s)\}" % names)
+    return Quoting(frozenset(literal), frozenset(silent), frozenset(signs), begins)
+
+
+def _quoted(line: str, start: int, command: str) -> tuple[int, int] | None:
+    """From where to where what a command quotes stands in line, whose name ends at start; None when it quotes nothing
+    there: its name alone is given, or it goes on in the next line."""
+    if command in ("lstinline", "mintinline", "Verb") and (option := _OPTION.match(line, start)) is not None:
+        start = option.end()
+    if command == "mintinline":
+        language = _LANGUAGE.match(line, start)
+        if language is None:
+            return None
+        start = language.end()
+    sign = line[start : start + 1]
+    if not sign or sign.isalpha() or sign in " }]":
+        return None
+    if sign == "{" and command not in ("verb", "spverb"):
+        end = group_end(line, start)
+        return None if end is None else (start + 1, end - 1)
+    end = line.find(sign, start + 1)
+    return None if end < 0 or command in _IN_BRACES and sign in "[,.;:)" else (start + 1, end)
+
+
+class _Lines:
+    """Takes the lines of a file one by one without their comments and with their quotations masked. `signs`: those that
+    quote what stands between two of them, which a file may declare and undo."""
+
+    def __init__(self, signs: frozenset[str]) -> None:
+        """signs: those that hold where the file begins."""
+        self.signs: set[str] = set(signs)
+
+    def code(self, line: str) -> str:
+        """line as TeX reads it."""
+        if "\\" not in line and "%" not in line and not any(sign in line for sign in self.signs):
+            return line
+        out: list[str] = []
+        done = at = 0
+        while (step := _STEP.search(line, at)) is not None:
+            at = step.end()
+            if step["comment"]:
+                return "".join((*out, line[done : step.start()]))
+            if step["quotes"]:
+                held, table = _quoted(line, at, step["quotes"]), _MASKED
+                if step["quotes"] in _IN_BRACES:
+                    table = _MASKED_IN_URL
+            elif step["sign"] in self.signs:
+                end = line.find(step["sign"], at)
+                held, table = (None if end < 0 else (at, end)), _MASKED
+            else:
+                continue
+            if held is not None:
+                out += (line[done : held[0]], line[held[0] : held[1]].translate(table))
+                done = held[1]
+                at = done + 1
+        code = "".join((*out, line[done:]))
+        for found in _SHORT_VERB.finditer(code) if "Short" in code else ():
+            (self.signs.add if found[1] else self.signs.discard)(found[3])
+        return code
+
+
+def code_of(lines: Sequence[str], how: Quoting) -> Code:
+    """The code of a file whose manuscript quotes so."""
+    out: list[str] = []
+    blank: list[bool] = []
+    literal: list[bool] = []
+    goes_on: list[bool] = []
+    reader = _Lines(how.signs)
+    inside = ""  # the literal environment a line is in
+    false = 0  # how many conditions deep a false one is
+    ended = False
+    for line in lines:
+        if inside:
+            closes = "\\end{%s}" % inside in line
+            out.append(line if closes or inside not in how.silent else "")
+            blank.append(False)
+            literal.append(not closes)
+            goes_on.append(False)
+            inside = "" if closes else inside
+            continue
+        code = "" if ended else reader.code(line)
+        if false or _FALSE.search(code):
+            code, false = _without_false(code, false)
+        inside = how.opened_in(code) or ""
+        stop = _ENDS_OF_CODE.search(code)
+        if stop:
+            code, ended = code[: stop.end()], True
+        out.append(code)
+        blank.append(not ended and not line.strip())
+        literal.append(False)
+        goes_on.append(code[-1:].isalpha() and line.startswith(f"{code}%"))
+    if lines and not lines[-1]:
+        blank[-1] = False  # what follows the file's last line break is no line, and ends no paragraph
+    return Code(tuple(out), tuple(blank), tuple(literal), tuple(goes_on))
+
+
+def _without_false(code: str, depth: int) -> tuple[str, int]:
+    """code without what an \\iffalse keeps from being read, and how many conditions deep the line ends in one."""
+    kept: list[str] = []
+    at = 0
+    while True:
+        if not depth:
+            opens = _FALSE.search(code, at)
+            if opens is None:
+                kept.append(code[at:])
+                return "".join(kept), 0
+            kept.append(code[at : opens.start()])
+            depth, at = 1, opens.end()
+        step = _CONDITION.search(code, at)
+        if step is None:
+            return "".join(kept), depth
+        at = step.end()
+        if step[1]:
+            depth += step[1] not in _NOT_CONDITIONS
+        elif step[2] == "fi" or depth == 1:
+            depth -= 1

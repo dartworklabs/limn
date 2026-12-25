@@ -1,0 +1,185 @@
+"""What a LaTeX manuscript defines: its commands, environments and theorems, each with the code a call of it runs and the
+arguments it takes. The definitions are found in the code as it is written; TeX is not run."""
+
+import re
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+
+from limn.platform.tex_code import group_end
+
+GIVEN = 0xF000  # the letter that stands for the first argument in a definition's code (Definition), less one
+_DEFINER = re.compile(
+    r"\\(?:(?P<latex>(?:re)?newcommandx?|providecommand|DeclareRobustCommand|DeclareMathOperator)"
+    r"|(?P<xparse>(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand)"
+    r"|(?P<plain>[egx]?def)"
+    r"|(?P<named>@namedef)"
+    r"|(?P<environment>(?:re)?newenvironment)"
+    r"|(?P<xenvironment>(?:New|Renew|Provide|Declare)DocumentEnvironment)"
+    r"|(?P<theorem>(?:sp)?newtheorem)"
+    r"|(?P<let>let))(?![A-Za-z@])\*?"
+)
+_NAME = re.compile(
+    r"\s*(?:\{\s*\\([A-Za-z@]+)\s*\}|(?:\\expandafter\s*)?\\csname\s*([^\s\\{}]+?)\s*\\endcsname|\\([A-Za-z@]+))"
+)
+_NAME_IN_BRACES = re.compile(r"\s*\{\s*([^{}\\]*?)\s*\}")
+_OTHER = re.compile(r"\s*=?\s*\\([A-Za-z@]+)")
+_SPACE = re.compile(r"(?:\s|%)*")
+_PARAMETER = re.compile(r"#+(\d)")
+_SPECIFIER = re.compile(r"[a-zA-Z]")
+
+
+@dataclass(frozen=True, slots=True)
+class Definition:
+    """A command or an environment that the manuscript defines: the code its call runs, that its \\end runs, and the
+    arguments it takes in order, "m" for one in braces and "o" for one in brackets. In the code the letter chr(GIVEN + n)
+    stands for the nth argument."""
+
+    code: str
+    ends: str = ""
+    takes: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Definitions:
+    """All of them by name. `others`: the commands that \\let made the same as another, by name, and that one's name."""
+
+    commands: Mapping[str, Definition]
+    environments: Mapping[str, Definition]
+    others: Mapping[str, str]
+
+
+def _bracket_end(text: str, start: int) -> int | None:
+    """Where the option in brackets that opens at start ends, right behind its bracket; None when it never does."""
+    depth = 0
+    for found in re.compile(r"\\.|[{}\]]", re.DOTALL).finditer(text, start):
+        depth += (found[0] == "{") - (found[0] == "}")
+        if found[0] == "]" and not depth:
+            return found.end()
+    return None
+
+
+class _Text:
+    """The code of a file and how far it was taken."""
+
+    def __init__(self, text: str, at: int) -> None:
+        """at: right behind the command that defines."""
+        self._text: str = text
+        self.at: int = at
+
+    def name(self, pattern: re.Pattern[str]) -> str | None:
+        """What pattern finds here, its one group that took part."""
+        found = pattern.match(self._text, self.at)
+        if found is None:
+            return None
+        self.at = found.end()
+        return next((name for name in found.groups() if name is not None), None)
+
+    def _skip(self) -> None:
+        """Go on to what is no space."""
+        found = _SPACE.match(self._text, self.at)
+        self.at = self.at if found is None else found.end()
+
+    def option(self) -> str | None:
+        """The option in brackets here, None when there is none."""
+        self._skip()
+        end = _bracket_end(self._text, self.at) if self._text.startswith("[", self.at) else None
+        if end is None:
+            return None
+        held, self.at = self._text[self.at + 1 : end - 1], end
+        return held
+
+    def group(self) -> str | None:
+        """The group in braces here, None when there is none."""
+        self._skip()
+        end = group_end(self._text, self.at) if self._text.startswith("{", self.at) else None
+        if end is None:
+            return None
+        held, self.at = self._text[self.at + 1 : end - 1], end
+        return held
+
+    def before_group(self) -> str:
+        """What stands here before the next group: the parameters of a \\def."""
+        end = self._text.find("{", self.at)
+        held = self._text[self.at : end] if end >= 0 else ""
+        self.at += len(held)
+        return held
+
+
+def _taken(count: str | None, default: str | None) -> str:
+    """The arguments of a \\newcommand that takes `count`, the first of them in brackets when it has a default."""
+    number = int(count) if count is not None and count.strip().isdigit() else 0
+    return "o" * (default is not None and number > 0) + "m" * (number - (default is not None and number > 0))
+
+
+def _specified(specifiers: str) -> str:
+    """The arguments a \\NewDocumentCommand takes by its list of them, such as "s O{} m"."""
+    out: list[str] = []
+    depth = 0
+    for at, letter in enumerate(specifiers):
+        depth += (letter == "{") - (letter == "}")
+        if depth or _SPECIFIER.fullmatch(letter) is None or specifiers[at - 1 : at] == "\\":
+            continue
+        out.append("m" if letter in "mrRvb" else "" if letter in "st" else "o")
+    return "".join(out)
+
+
+def _code(body: str | None) -> str | None:
+    """A definition's text with its parameters as the letters that stand for the arguments, on one line."""
+    return None if body is None else _PARAMETER.sub(lambda found: chr(GIVEN + int(found[1])), body).replace("\n", " ")
+
+
+def _command(found: re.Match[str], text: _Text) -> tuple[str, Definition] | None:
+    """The command that a \\newcommand, a \\def or their like defines, by name."""
+    name = text.name(_NAME_IN_BRACES if found["named"] else _NAME)
+    if found["latex"]:
+        takes = _taken(text.option(), text.option())
+    elif found["xparse"]:
+        takes = _specified(text.group() or "")
+    else:
+        takes = "m" * text.before_group().count("#")
+    code = _code(text.group())
+    return None if not name or code is None else (name, Definition(code, takes=takes))
+
+
+def _environment(found: re.Match[str], text: _Text) -> tuple[str, Definition] | None:
+    """The environment that a \\newenvironment, a \\newtheorem or their like defines, by name. A theorem prints its title and
+    a number."""
+    name = text.name(_NAME_IN_BRACES)
+    if found["theorem"]:
+        text.option()
+        title = _code(text.group())
+        return (
+            None if not name or title is None else (name, Definition(f"{title} \\ref{{}} {chr(GIVEN + 1)}", takes="o"))
+        )
+    takes = _taken(text.option(), text.option()) if found["environment"] else _specified(text.group() or "")
+    begins, ends = _code(text.group()), _code(text.group())
+    return None if not name or begins is None else (name, Definition(begins, ends or "", takes))
+
+
+def definitions(files: Iterable[str]) -> Definitions:
+    """What the code of a manuscript's files defines, in the order TeX opened them: of two definitions of one name the last,
+    but a \\providecommand only where there is none."""
+    commands: dict[str, Definition] = {}
+    environments: dict[str, Definition] = {}
+    others: dict[str, str] = {}
+    for text in files:
+        for found in _DEFINER.finditer(text):
+            here = _Text(text, found.end())
+            if found["let"]:
+                name, other = here.name(_NAME), here.name(_OTHER)
+                if name and other and name != other:
+                    others.setdefault(name, other)
+            elif found["environment"] or found["xenvironment"] or found["theorem"]:
+                environments.update(_as_pair(_environment(found, here)))
+            else:
+                known = found["latex"] == "providecommand" or found["xparse"] and found["xparse"].startswith("Provide")
+                for name, definition in _as_pair(_command(found, here)):
+                    if not known or name not in commands:
+                        commands[name] = definition
+    return Definitions(commands, environments, others)
+
+
+def _as_pair(found: tuple[str, Definition] | None) -> Iterator[tuple[str, Definition]]:
+    """found, when there is one."""
+    if found is not None:
+        yield found

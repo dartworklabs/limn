@@ -53,17 +53,19 @@ def _in_order(values: Sequence[int]) -> list[bool]:
 
 @dataclass(frozen=True, slots=True)
 class _Told:
-    """What the nodes of one list tell of the words between them: of those that count, in order, where each stands in the
-    record, the last place that may be read by then, and the first place anything read before it can stand at."""
+    """What the nodes of one list tell of the words between them, in order: where those stand in the record that were made
+    where they stand (`made`), and the last place that may be read by each; where those and the boxes stand (`at`), and the
+    first place that what stands after each can have been read at. A box may have been made long before it was put there:
+    it says nothing of what stands before it."""
 
-    at: tuple[int, ...]
+    made: tuple[int, ...]
     last: tuple[int, ...]
+    at: tuple[int, ...]
     first: tuple[int, ...]
-    stretch: int
 
     def after(self, at: int) -> int | None:
         """The last place that what stands before the node `at`, the next one, can have been read at."""
-        index = bisect_left(self.at, at)
+        index = bisect_left(self.made, at)
         return self.last[index] if index < len(self.last) else None
 
     def before(self, at: int) -> int | None:
@@ -93,11 +95,12 @@ class Bounds:
 
     def foreign(self, node: Node) -> tuple[int, int] | None:
         """The input and the line that a node which tells the line it was made at names, when the input is not the
-        manuscript's own; None for any other, and for one that holds what the line that reads it closes
-        (READ_RIGHT_BACK)."""
+        manuscript's own; None for any other, for one that holds what the line that reads it closes (READ_RIGHT_BACK),
+        and for a number that is no input's, which LuaTeX leaves in a node it never stamped."""
         if node.late or node.kind not in TELLING or self.order.first(node.tag, node.line) is not None:
             return None
-        return None if self.record.names.get(node.tag, "").endswith(READ_RIGHT_BACK) else (node.tag, node.line)
+        name = self.record.names.get(node.tag)
+        return None if name is None or name.endswith(READ_RIGHT_BACK) else (node.tag, node.line)
 
     def _told(self, nodes: Iterable[Node], ends: frozenset[tuple[int, int]]) -> _Told:
         """What nodes, a list in its order, tell. A node made as the list was closed (its line is one of ends) stands
@@ -109,15 +112,19 @@ class Bounds:
             counts[self.order.stretch[first]] = counts.get(self.order.stretch[first], 0) + 1
         stretch = max(counts, key=lambda key: counts[key], default=-1)
         found = [(node, place) for node, place in found if self.order.stretch[place[0]] == stretch]
-        kept = [each for each, keep in zip(found, _in_order([place[0] for _, place in found]), strict=True) if keep]
-        since = accumulate(
-            (
-                0 if (node.tag, node.line) in ends or _is_early(node) else self.order.opened[place[0]]
-                for node, place in kept
-            ),
-            max,
-        )
-        return _Told(tuple(n.at for n, _ in kept), tuple(p[1] for _, p in kept), tuple(since), stretch)
+        made = [each for each in found if not each[0].is_box]
+        kept = [each for each, keep in zip(made, _in_order([place[0] for _, place in made]), strict=True) if keep]
+        at, upto = [node.at for node, _ in kept], [place[1] for _, place in kept]
+        since: list[tuple[int, int]] = []
+        for node, place in found:
+            index = bisect_left(at, node.at)
+            if index < len(at) and (upto[index] < place[0] if node.is_box else at[index] != node.at):
+                continue  # what was moved here, and a box that the list around it is not older than
+            if node.is_box or index < len(at):
+                early = (node.tag, node.line) in ends or _is_early(node)
+                since.append((node.at, 0 if early else self.order.opened[place[0]]))
+        firsts = accumulate((place for _, place in since), max)
+        return _Told(tuple(at), tuple(upto), tuple(number for number, _ in since), tuple(firsts))
 
     def paragraph(self, row: Node) -> list[Node]:
         """The rows of the paragraph row is one of: the boxes beside it in the same column that one line break made, and
