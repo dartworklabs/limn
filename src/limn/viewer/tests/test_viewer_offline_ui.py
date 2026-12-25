@@ -614,6 +614,27 @@ class QueuedPinsScreen(BrowserBase):
             self.assertEqual(page.input_value("#note"), "")
             page.evaluate("LINE.slice().forEach(n=>noticeClose(n.n))")
 
+    def test_another_person_s_kept_pins_are_neither_shown_nor_counted(self):
+        """A shared browser: the notes one person kept while cut off are not another person's to read or to drop, and
+        they are still in the store for their writer."""
+        page = self.open(0, **DESKTOP)
+        n = page.evaluate(SEED, [{"note": "theirs", "by": "carol@example.com"}, {"note": "from an older Limn"}])
+        self.assertEqual(n, 1)
+        self.assertEqual([row["note"] for row in page.evaluate(ROWS)], ["from an older Limn"])
+        self.assertEqual(page.evaluate("async()=>(await offRecords()).map(r=>r.note)"), ["theirs", "from an older Limn"])
+
+    def test_a_kept_pin_notes_who_wrote_it(self):
+        """A pin kept while cut off carries the login of the person on the screen."""
+        page = self.open(0, **DESKTOP)
+        self.open_composer(page)
+        page.fill("#note", "kept by me")
+        page.evaluate("clearInterval(LIGHT_TIMER); setPollFails(2)")
+        page.evaluate("async()=>{await savePin();}")
+        self.assertEqual(
+            page.evaluate("async()=>(await offAll()).map(r=>[r.note,r.by===META.me.login&&!!r.by])"),
+            [["kept by me", True]],
+        )
+
     def test_redo_of_a_pin_whose_document_is_gone_says_so_and_keeps_it(self):
         """The document left the instance while the pin waited: there is no page to pin it on again. The press says so
         instead of doing nothing, and the row keeps the note."""

@@ -45,6 +45,7 @@ import { loadPins } from '../pins/flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE, NOTICE_PLACE, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
 import { $, $$ } from '../platform/dom.ts';
 import { isMe } from '../app/state-people.ts';
+import { writerLogin } from '../pins/state-unsent.ts';
 import { docInfo, withDocQuery, isRegion, pdoc, viewerBlocked } from '../documents/state.ts';
 import { levelOf } from '../documents/rules.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
@@ -215,16 +216,22 @@ function offRecords(): Promise<unknown[] | null> {
     Array.isArray(records) ? records : null,
   );
 }
-/** Every queued record, oldest first - the order they were written is the order they are sent. */
-// A record the store holds that is not a queued pin (isQueuedPin) is left out: not counted, drawn or sent, and left in
-// the store as it is - never deleted.
+/** This person's queued records, oldest first - the order they were written is the order they are sent. */
+// Any other record the store holds (isMyQueuedPin) is left out: not counted, drawn or sent, and left in the store as it
+// is - never deleted.
 function offAll(): Promise<QueuedPin[]> {
-  return offRecords().then((records) => (records || []).filter(isQueuedPin));
+  return offRecords().then((records) => (records || []).filter(isMyQueuedPin));
+}
+/** Whether a stored record is a queued pin of the person this page is drawn for. The server writes a pin in the name of
+ * whoever sends it, so what somebody else kept in this browser waits for them. A record that names no writer - an
+ * earlier Limn's - is taken for this person's. */
+function isMyQueuedPin(value: unknown): value is QueuedPin {
+  return isQueuedPin(value) && (!value.by || value.by === writerLogin());
 }
 // A pin queued while the connection was gone (offlineQueueSave writes it, offlineFlush marks it): what its send needs
 // to place it again and write it. id is its key in the queue, which the store gives it when it is added. A line pin of
 // a Markdown or text document has no page and no page fractions (absent, or null) - its lines are its place; a drag
-// has no lines.
+// has no lines. by is the login of the person who wrote it, absent in a record of an earlier Limn.
 interface QueuedPin {
   id: number;
   v: number;
@@ -256,6 +263,7 @@ interface QueuedPin {
     scope: string | null;
   } | null;
   idem: string;
+  by?: string;
 }
 // The checks a stored record's fields take: a string or a number that may be absent, a string that may be null, a list
 // of strings or of numbers. Pure.
@@ -320,7 +328,8 @@ function isQueuedPin(value: unknown): value is QueuedPin {
         typeof lines.text === 'string' &&
         isTextOrNull(lines.kind) &&
         isTextOrNull(lines.scope))) &&
-    typeof value.idem === 'string'
+    typeof value.idem === 'string' &&
+    isTextOrAbsent(value.by)
   );
 }
 // Adds a record to the queue; answers its key, or null when it was not kept. The store numbers its records
@@ -418,7 +427,7 @@ function offDel(id: number): Promise<boolean> {
 async function offlineSync() {
   const records = await offRecords();
   if (!records) return;
-  const all = records.filter(isQueuedPin);
+  const all = records.filter(isMyQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -1593,6 +1602,7 @@ async function offlineQueueSave(
         }
       : null,
     idem: (tried && tried.idem) || offlineKey(),
+    by: writerLogin(),
   };
   if (found && typeof selection.page !== 'number' && !lined) {
     // A line selection whose source this tab no longer holds: nothing to check it against later.
@@ -1871,14 +1881,20 @@ async function offlineFlush() {
   // The server is asked what it can do before a way of sending is chosen. What it could do when it was last heard
   // from is not that: a tab drawn from stored reads has heard nothing this visit and starts sending on the 'online'
   // event, and a server may have been rolled back to a Limn that drops the key it does not know. The answer sets
-  // OFF.idem on its way through api() (offStash). No answer means the connection is not there after all.
+  // OFF.idem on its way through api() (offStash). No answer means the connection is not there after all. The answer
+  // also names the person: when that is no longer the one this page is drawn for, their pins are not sent in the other
+  // one's name - they wait for a page of their own.
   try {
-    await api('GET /api/meta', {
+    const { data } = await api('GET /api/meta', {
       query: withDocQuery('?light=1'),
       what: '상태 확인',
       silent: true,
       wait: API_WAIT.POLL,
     });
+    if ((data?.me?.login || '') !== writerLogin()) {
+      OFF.flushing = false;
+      return;
+    }
   } catch (error) {
     OFF.flushing = false;
     return;
@@ -2079,7 +2095,8 @@ async function offlineFlush() {
   } finally {
     OFF.flushing = false;
     try {
-      await offWroteKeep(await offAll());
+      const rest = await offRecords();
+      if (rest) await offWroteKeep(rest);
     } catch (error) {}
     await offlineSync();
     await loadPins();
