@@ -9,16 +9,13 @@ import os
 import re
 import zlib
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
+from limn.platform.page_nodes import Kind, Node, PageRecord
 from limn.platform.synctex import whole_lines
 from limn.platform.synctex_pieces import piece_of_page
 
-# "[" a vertical box, "(" a horizontal one, "v" and "h" the same with nothing recorded in them, "k" a kern, "g" a glue,
-# "$" the start or the end of a formula, "r" a rule, "x" the place where a run of characters ended, "f" a form.
-Kind = Literal["[", "(", "v", "h", "k", "g", "$", "r", "x", "f"]
 _KINDS: dict[bytes, Kind] = {
     b"[": "[",
     b"(": "(",
@@ -42,45 +39,6 @@ _SHEET_EDGE = re.compile(rb"^(?:\{(?P<open>\d+)|\}\d+)$", re.MULTILINE)
 _POINTS_PER_SP = 72 / 72.27 / 65536
 # The records of one page that are read; a page with more (a plot drawn point by point) has no tree.
 PAGE_RECORDS_MAX = 400_000
-
-
-@dataclass(slots=True, eq=False)
-class Node:
-    """A node of a page: its kind, the input (tag) and line TeX was reading when it made the node, and its place in points
-    from the page's top left: `h` across, `v` down to the baseline, `w` wide, `up` above the baseline and `down` below. A
-    kern's `h` is where it ends. `late`: its line is the one TeX was reading when it put the page out, so it may have
-    been made then and says nothing of the text beside it. `at`: its place in the record's order."""
-
-    kind: Kind
-    tag: int
-    line: int
-    h: float
-    v: float
-    w: float
-    up: float
-    down: float
-    at: int
-    parent: "Node | None"
-    late: bool = False
-    kids: list["Node"] = field(default_factory=list)
-
-    @property
-    def is_box(self) -> bool:
-        """Whether the node is a box, with or without anything recorded in it."""
-        return self.kind in ("[", "(", "v", "h")
-
-
-@dataclass(frozen=True)
-class PageRecord:
-    """A page's nodes in the record's order, the outermost box first, and the inputs' names by their tag."""
-
-    nodes: tuple[Node, ...]
-    names: dict[int, str]
-
-    @property
-    def shipped(self) -> tuple[int, int]:
-        """The input and the line TeX was reading when it put the page out."""
-        return self.nodes[0].tag, self.nodes[0].line
 
 
 def _page_text(path: Path, page: int) -> tuple[bytes, bytes] | None:
@@ -117,7 +75,7 @@ class _Measure:
 def _measure(head: bytes) -> _Measure:
     """The measure that the head of a SyncTeX file gives."""
     numbers = {b"Magnification": 1000, b"Unit": 1, b"X Offset": 0, b"Y Offset": 0}
-    numbers.update((name, int(value)) for name, value in _HEAD.findall(head))
+    numbers.update((given[1], int(given[2])) for given in _HEAD.finditer(head))
     unit = _POINTS_PER_SP * numbers[b"Unit"] * numbers[b"Magnification"] / 1000
     return _Measure(unit, numbers[b"X Offset"] * unit, numbers[b"Y Offset"] * unit)
 
@@ -157,7 +115,7 @@ def page_record(pdf: Path, page: int) -> PageRecord | None:
     outside, text = read
     if text.count(b"\n") > PAGE_RECORDS_MAX:
         return None
-    names = {int(tag): os.fsdecode(name) for tag, name in _INPUT.findall(outside + b"\n" + text)}
+    names = {int(given[1]): os.fsdecode(given[2]) for given in _INPUT.finditer(outside + b"\n" + text)}
     nodes = tuple(_nodes(text, _measure(outside)))
     if not nodes or not nodes[0].is_box:
         return None

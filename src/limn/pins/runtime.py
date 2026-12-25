@@ -75,6 +75,7 @@ from limn.pins.verdict import (
     whole_page_target,
 )
 from limn.platform.files import tex_lines, tree_part
+from limn.platform.traced_pages import TracedPages
 from limn.runtime import documents
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import DOC_KEY_RE, Doc, document_authority_target
@@ -249,6 +250,7 @@ class PinCommands:
     pin_markdown: PinMarkdown = field(init=False)
     geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
     page_words: PageWordsCache = field(default_factory=PageWordsCache, init=False)
+    traced_pages: TracedPages = field(default_factory=TracedPages, init=False)
     location_service: PinLocationService = field(init=False)
     # The run's translation pairs and the memory of their alignments (limn.pins.pairing.service), made once per run.
     pairs: PairService = field(init=False)
@@ -319,6 +321,7 @@ class PinCommands:
                 self.geometry,
                 self.page_words,
                 self.RT.counted_copies,
+                self.traced_pages,
             )
         )
 

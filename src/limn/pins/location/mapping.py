@@ -2912,6 +2912,34 @@ def goes_beyond(tw: TokenWeights, lines: Sequence[str], named: Collection[int], 
     return score_range(tw, lines, min(first, default[0]), max(last, default[1])) - inside >= WEAK_SCORE
 
 
+def known_range(
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
+    envs: Sequence[str],
+    held: Callable[[int, int], float],
+    also: int | None = None,
+) -> Traced:
+    """The range ladder around lines lo..hi that every word of a selection is known to come from: nothing is weighed, so
+    no match is weak. held answers the share of the selection's letters that come from a range of lines, the score of
+    each rung. also: the first line of another place the selection is on; split names it where the default range does
+    not hold it."""
+    levels, _, _ = rung_ladder(lines, lo, hi, envs)
+    for level in levels:
+        level["score"] = round(held(*_ends(level)), 2)
+    default, kind = holding_default(lines, lo, hi, envs)
+    first, last = _ends(default)
+    split = None if also is None or first <= also <= last else (lo, also)
+    return Traced("synctex", lo, hi, held(first, last), first, last, kind, levels, default["level"], False, split)
+
+
+def _ends(level: Level) -> tuple[int, int]:
+    """The first and the last line of a rung."""
+    first: int = level["lo"]
+    last: int = level["hi"]
+    return first, last
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],

@@ -677,6 +677,16 @@ class ReadingOrder:
         """The place where it is read to its end: after the files it names."""
         return self._last.get((tag, line))
 
+    def reader(self, tag: int, inner: int) -> int | None:
+        """The line of input tag at which it read the input inner, itself or through another; None when it did not."""
+        read = next((place for place, one in enumerate(self.tags) if one == inner), None)
+        if read is None:
+            return None
+        named = next((place for place in range(read, -1, -1) if self.tags[place] == tag), None)
+        if named is None or (last := self.last(tag, self.lines[named])) is None or last < read:
+            return None
+        return self.lines[named]
+
 
 def _laid_out(codes: Mapping[int, _Code], names: Mapping[int, str]) -> _Layout:
     """The places of the inputs codes holds: the first of them and the files its lines name, each at the line that names
@@ -724,6 +734,11 @@ def _read_whole(layout: _Layout) -> None:
             while end < len(layout.lines) and layout.literal[end]:
                 end += 1
             layout.last[layout.tags[place - 1], layout.lines[place - 1]] = min(end, len(layout.lines) - 1)
+
+
+def _words_in(text: str) -> list[str]:
+    """The runs of letters and digits of text."""
+    return [found[0] for found in _WORD.finditer(text)]
 
 
 @dataclass(slots=True)
@@ -788,6 +803,7 @@ _MATH_ENV = re.compile(
 _ENV_NAME = re.compile(r"\s*\{\s*([^{}]*?)\s*\}")
 _VERB = re.compile(r"\*?([^A-Za-z*\s{\[])(.*?)\1")
 _WORD = re.compile(r"[^\W_]+")
+
 _TEXT_LETTERS = frozenset(["ss", "ae", "AE", "oe", "OE", "aa", "AA", "o", "O", "l", "L", "i", "j"])
 # Commands that define another, by how many groups follow its name: its text, after what its arguments are.
 _DEFINING = {
@@ -829,10 +845,10 @@ class _Reader:
         self.lent: list[bool] = []
         self.prints: list[bool] = []
         self.closed: list[str] = []  # the environments closed here that were not opened here
-        self._macros = macros
+        self._macros: Callable[[str], _Macro | None] = macros
         self._stack: list[_Open] = []
         self._call: _Call | None = None
-        self._joins = False  # whether a letter right here goes on the word before it
+        self._joins: bool = False  # whether a letter right here goes on the word before it
 
     @property
     def left_open(self) -> tuple[str, ...]:
@@ -847,7 +863,7 @@ class _Reader:
         self.prints.append(False)
         self._joins = False
         if literal:
-            for word in _WORD.findall(code):
+            for word in _words_in(code):
                 self._print(place, folded(word))
             return
         if blank:
@@ -945,7 +961,7 @@ class _Reader:
             self._call = None
             return end
         if name in _VERBATIM and (written := _VERB.match(code, end)) is not None:
-            for word in _WORD.findall(written[2]):
+            for word in _words_in(written[2]):
                 self._print(place, folded(word))
             return written.end()
         if name in _PRINTS_ELSE:
@@ -1111,7 +1127,7 @@ class _Macros:
         """codes: the files that may define them; of two definitions of a name the last one read is taken."""
         self._bodies: dict[str, str] = {}
         self._known: dict[str, _Macro | None] = {}
-        self._depth = 0
+        self._depth: int = 0
         for code in codes:
             text = "\n".join("" if literal else line for line, literal in zip(code.lines, code.literal, strict=True))
             for found in _DEFINES.finditer(text):
