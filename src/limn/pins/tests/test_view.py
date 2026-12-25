@@ -13,6 +13,8 @@ import math
 import time
 import unittest
 
+from hypothesis import given, strategies as st
+
 from limn.builds.figure_map import FigureMap, MapElement, MapPage
 from limn.builds.queries import element_follower
 from limn.pins.listing.projection import (
@@ -34,6 +36,16 @@ from helpers_authority import post_authority
 
 NOW = 1790000000.0
 CUR = EstContext("b2", frozenset({"b2"}), None, None)
+
+
+def listed(rows, *facts, **more):
+    """pins_payload over stored records: each parsed as the store hands it out."""
+    return pins_payload([parse_pin(r) for r in rows], *facts, **more)
+
+
+def viewed(r, *facts, **more):
+    """pin_view of one stored record, parsed as the store hands it out."""
+    return pin_view(parse_pin(r), r, *facts, **more)
 
 
 def shown(r):
@@ -73,7 +85,7 @@ class PinView(unittest.TestCase):
         """shown's fields come first, then rel, est, doc, state, addressed, fyi; neither input changes."""
         r = {"id": 4, "note": "n", "kind_req": "question", "note_mentions": ["bob@example.com"]}
         before, show = dict(r), shown(r)
-        rec = pin_view(r, show, [{"id": 2, "rel": "inside"}], False, "main", NOW)
+        rec = viewed(r, show, [{"id": 2, "rel": "inside"}], False, "main", NOW)
         self.assertEqual(
             list(rec),
             ["id", "note", "kind_req", "note_mentions", "shown", "rel", "est", "doc", "state", "addressed", "fyi"],
@@ -85,7 +97,7 @@ class PinView(unittest.TestCase):
 
     def test_a_computed_name_already_in_the_record_is_overwritten_in_place(self):
         """A stored `state` or `rel` (an old or foreign writer) keeps its position and gets the computed value."""
-        rec = pin_view({"id": 1, "done": True}, {"id": 1, "state": "stale", "done": True}, [], True, "main", NOW)
+        rec = viewed({"id": 1, "done": True}, {"id": 1, "state": "stale", "done": True}, [], True, "main", NOW)
         self.assertEqual(list(rec)[:3], ["id", "state", "done"])
         self.assertEqual(rec["state"], "done")
 
@@ -94,18 +106,18 @@ class PinView(unittest.TestCase):
         marks and the claim's start; none given, no field - not even a null."""
         r = {"id": 4, "verdict": "보류", "page": 1, "el": EL, "claimed_by": {"login": "a"}, "claim_until": NOW + 60}
         r["claimed_at"] = "2026-09-26 10:00:00"
-        rec = pin_view(r, shown(r), [], False, "fig", NOW, element_follower(FIG), 9)
+        rec = viewed(r, shown(r), [], False, "fig", NOW, element_follower(FIG), 9)
         names = list(rec)
         self.assertEqual(rec["superseded_by"], 9)
         self.assertEqual(names[names.index("fyi") + 1 :], ["superseded_by", "mark", "mark_page", "el_sync", "claim_ts"])
-        plain = pin_view(r, shown(r), [], False, "fig", NOW, element_follower(FIG))
+        plain = viewed(r, shown(r), [], False, "fig", NOW, element_follower(FIG))
         self.assertNotIn("superseded_by", plain)
         self.assertEqual(list(plain), [n for n in names if n != "superseded_by"])
 
     def test_a_holding_legacy_claim_gets_its_start_epoch(self):
         """A claim that holds at now but has no claim_ts gets claim_ts from claimed_at (local time)."""
         r = {"id": 1, "claimed_by": {"login": "a"}, "claimed_at": "2026-09-26 10:00:00", "claim_until": NOW + 60}
-        rec = pin_view(r, shown(r), [], False, "main", NOW)
+        rec = viewed(r, shown(r), [], False, "main", NOW)
         self.assertIsInstance(rec["claim_ts"], float)
 
     def test_a_closed_pin_with_live_claim_fields_gets_its_start_epoch_too(self):
@@ -115,14 +127,14 @@ class PinView(unittest.TestCase):
         claim = {"claimed_by": {"login": "a"}, "claimed_at": "2026-09-26 10:00:00", "claim_until": NOW + 60}
         for state in ({"done": True}, {"done": True, "review": True}):
             r = {"id": 1, **state, **claim}
-            rec = pin_view(r, shown(r), [], False, "main", NOW)
+            rec = viewed(r, shown(r), [], False, "main", NOW)
             self.assertIsInstance(rec["claim_ts"], float, state)
 
     def test_no_claim_start_when_not_needed_or_not_known(self):
         """No claim_ts added for an expired claim, a claim that has one, or an unreadable claimed_at."""
         base = {"id": 1, "claimed_by": {"login": "a"}, "claimed_at": "2026-09-26 10:00:00", "claim_until": NOW + 60}
         for r in (dict(base, claim_until=NOW), dict(base, claim_ts=5), dict(base, claimed_at="soon")):
-            rec = pin_view(r, shown(r), [], False, "main", NOW)
+            rec = viewed(r, shown(r), [], False, "main", NOW)
             self.assertEqual(rec.get("claim_ts"), r.get("claim_ts"), r)
 
 
@@ -146,7 +158,7 @@ class PinsPayload(unittest.TestCase):
 
     def payload(self, allp):
         """pins_payload over self.rows with a fixed rel and doc field."""
-        return pins_payload(
+        return listed(
             self.rows, allp, {1: [{"id": 4, "rel": "partial"}]}, shown, lambda r: r["doc"], self.est_context, NOW
         )
 
@@ -173,6 +185,52 @@ class PinsPayload(unittest.TestCase):
         self.assertEqual(self.asked, ["a"])
 
 
+# Values a hand edit or another version may have left in any field, beside the ones this version writes.
+ODD = st.sampled_from(
+    [None, True, False, 0, 7, 1.5, "", "x", [], ["bob@example.com"], {}, {"login": "bob@example.com"}]
+)
+FIELDS = {
+    "done": st.sampled_from([None, True, False, 1]),
+    "review": st.sampled_from([None, True, False, "yes"]),
+    "claimed_by": st.sampled_from([None, {"login": "token:1", "name": "agent"}]) | ODD,
+    "claimed_at": st.sampled_from(["2026-12-25 10:00:00"]) | ODD,
+    "claim_until": st.sampled_from([NOW + 60, NOW - 60]) | ODD,
+    "claim_ts": ODD,
+    "thread": st.lists(
+        st.fixed_dictionaries({"id": ODD}, optional={"text": ODD, "by": ODD, "mentions": ODD}), max_size=3
+    ),
+    "note": ODD,
+    "mentions": ODD,
+    "note_mentions": ODD,
+    "assignee": ODD,
+    "anchor": ODD,
+    "lo": st.integers(1, 9),
+    "hi": st.integers(1, 9),
+    "page": ODD,
+    "frac": st.just([0.1, 0.2, 0.3, 0.4]) | ODD,
+    "pdf_build": st.sampled_from(["b1", "b2"]) | ODD,
+    "confirmed_by": ODD,
+    "verdict": ODD,
+    "later": ODD,
+}
+STORED = st.fixed_dictionaries({"id": st.integers(1, 99), "doc": st.sampled_from("ab")}, optional=FIELDS)
+
+
+class ListedAsStored(unittest.TestCase):
+    """The list made of the pins the store parsed is the list made of their stored records."""
+
+    @given(st.lists(STORED, max_size=6), st.booleans())
+    def test_the_parsed_pins_answer_as_their_records_parsed_again(self, rows, allp):
+        """For any records, odd values in any field included, the answer from the parsed pins is the answer from pins
+        parsed anew from the records those write, field for field and in the same field order."""
+        pins = [parse_pin(r) for r in rows]
+        facts = (allp, {}, shown, lambda r: r["doc"], lambda k: CUR if k == "a" else None, NOW)
+        kept = pins_payload(pins, *facts)
+        anew = pins_payload([parse_pin(pin.record) for pin in pins], *facts)
+        self.assertEqual(json.dumps(kept), json.dumps(anew))
+        self.assertEqual([r["state"] for r in kept], [pin_state(r) for r in rows if allp or not r.get("done")])
+
+
 class SupersededPayload(unittest.TestCase):
     """pins_payload with a supersession: each listed pin the map names gets its field, closed pins that are not listed
     included in the map."""
@@ -185,20 +243,18 @@ class SupersededPayload(unittest.TestCase):
             {"id": 2, "doc": "a", "verdict": "보류", "done": True},
             {"id": 3, "doc": "a"},
         ]
-        got = pins_payload(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, superseded={1: 2})
+        got = listed(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, superseded={1: 2})
         self.assertEqual([r["id"] for r in got], [1, 3])
         self.assertEqual([r.get("superseded_by") for r in got], [2, None])
-        every = pins_payload(rows, True, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, superseded={1: 2})
+        every = listed(rows, True, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, superseded={1: 2})
         self.assertEqual([r.get("superseded_by") for r in every], [2, None, None])
 
     def test_without_a_map_no_pin_has_the_field(self):
         """The default (and an explicit None) is the answer as it was."""
         rows = [{"id": 1, "doc": "a", "verdict": "채택"}]
-        base = pins_payload(rows, True, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW)
+        base = listed(rows, True, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW)
         self.assertNotIn("superseded_by", base[0])
-        self.assertEqual(
-            base, pins_payload(rows, True, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, superseded=None)
-        )
+        self.assertEqual(base, listed(rows, True, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, superseded=None))
 
 
 class DroppedPayload(unittest.TestCase):
@@ -366,7 +422,7 @@ class FigurePayload(unittest.TestCase):
             asked.append(key)
             return element_follower(FIG)
 
-        out = pins_payload(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
+        out = listed(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
         self.assertEqual(asked, ["fig"])
         self.assertEqual(list(out[0])[-3:], ["mark", "mark_page", "el_sync"])
         self.assertNotIn("el_sync", out[2])
@@ -388,7 +444,7 @@ class FigurePayload(unittest.TestCase):
             asked.append(key)
             return element_follower(FIG if key == "fig" else other)
 
-        out = pins_payload(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
+        out = listed(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
         self.assertEqual(asked, ["fig", "fig2"])
         self.assertEqual([o["el_sync"] for o in out], ["ok", "lost"] * 3)
 
@@ -401,7 +457,7 @@ class FigurePayload(unittest.TestCase):
             """Record the question; no map."""
             asked.append(key)
 
-        out = pins_payload(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
+        out = listed(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
         self.assertEqual(asked, ["fig"])
         self.assertEqual([("mark" in o, "el_sync" in o) for o in out], [(False, False), (False, False)])
 
@@ -416,15 +472,13 @@ class FigurePayload(unittest.TestCase):
             asked.append(key)
             return FIG
 
-        out = pins_payload(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
+        out = listed(rows, False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW, figure_map)
         self.assertEqual(asked, [])
         self.assertTrue(all("el_sync" not in o for o in out))
 
     def test_the_default_gives_no_document_a_map(self):
         """Without a figure_map argument no pin gets a field, whatever its el."""
-        out = pins_payload(
-            [{"id": 1, "doc": "fig", "el": EL}], False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW
-        )
+        out = listed([{"id": 1, "doc": "fig", "el": EL}], False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW)
         self.assertNotIn("el_sync", out[0])
 
     def test_a_pin_view_with_a_map_changes_neither_the_record_nor_the_shown_copy(self):
@@ -433,13 +487,13 @@ class FigurePayload(unittest.TestCase):
         r = {"id": 1, "page": 1, "el": {**EL, "frac": [0.4, 0.18, 0.07, 0.12]}}
         show = shown(r)
         before = (json.dumps(r, sort_keys=True), json.dumps(show, sort_keys=True))
-        rec = pin_view(r, show, [], False, "fig", NOW, element_follower(FIG))
+        rec = viewed(r, show, [], False, "fig", NOW, element_follower(FIG))
         self.assertEqual(rec["el_sync"], "moved")
         self.assertEqual((json.dumps(r, sort_keys=True), json.dumps(show, sort_keys=True)), before)
 
     def test_a_pin_view_without_a_map_keeps_exactly_its_current_keys(self):
         """pin_view with no fmap (the Trash list and a change request's echo never pass one) adds no key, el or not."""
-        rec = pin_view({"id": 1, "el": EL}, {"id": 1, "el": EL}, [], False, "fig", NOW)
+        rec = viewed({"id": 1, "el": EL}, {"id": 1, "el": EL}, [], False, "fig", NOW)
         self.assertEqual(list(rec), ["id", "el", "rel", "est", "doc", "state", "addressed", "fyi"])
 
 
@@ -481,7 +535,7 @@ class LineBoxPayload(unittest.TestCase):
             asked.append(key)
             return asker()
 
-        out = pins_payload(
+        out = listed(
             [LINE],
             False,
             {},
@@ -496,7 +550,7 @@ class LineBoxPayload(unittest.TestCase):
 
     def test_an_asker_with_no_pieces_leaves_the_key_out(self):
         """An absent key says "no mark for this range"; [] would say "a mark of no pieces"."""
-        out = pins_payload(
+        out = listed(
             [LINE],
             False,
             {},
@@ -526,7 +580,7 @@ class LineBoxPayload(unittest.TestCase):
             asked.append(key)
             return asker() if key == "ms" else None
 
-        out = pins_payload(
+        out = listed(
             rows,
             False,
             {},
@@ -542,7 +596,7 @@ class LineBoxPayload(unittest.TestCase):
     def test_a_figure_pin_keeps_its_element_marks_and_gains_no_boxes(self):
         """A figure's mark is its element's box on the current map; the forward pass never speaks for it."""
         rows = [{"id": 1, "doc": "fig", "page": 1, "file": "/ms/draw.py", "lo": 4, "hi": 5, "el": EL}]
-        out = pins_payload(
+        out = listed(
             rows,
             False,
             {},
@@ -558,7 +612,7 @@ class LineBoxPayload(unittest.TestCase):
 
     def test_the_default_asks_no_document(self):
         """Without a line_boxes argument no pin gets a mark of its lines, whatever its range."""
-        out = pins_payload([LINE], False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW)
+        out = listed([LINE], False, {}, shown, lambda r: r["doc"], lambda k: CUR, NOW)
         self.assertNotIn("boxes", out[0])
 
     def test_a_pin_view_with_an_asker_changes_neither_the_record_nor_the_shown_copy(self):
@@ -567,7 +621,7 @@ class LineBoxPayload(unittest.TestCase):
         r = dict(LINE)
         show = shown(r)
         before = (json.dumps(r, sort_keys=True), json.dumps(show, sort_keys=True))
-        rec = pin_view(r, show, [], False, "ms", NOW, boxes=asker())
+        rec = viewed(r, show, [], False, "ms", NOW, boxes=asker())
         self.assertEqual(rec["boxes"], WIRE)
         self.assertEqual((json.dumps(r, sort_keys=True), json.dumps(show, sort_keys=True)), before)
 
@@ -575,7 +629,7 @@ class LineBoxPayload(unittest.TestCase):
         """public_record replaces a line pin's stored file with where this machine holds it now (ADR-0006), and the
         mark must describe that file - a stored path from another checkout would answer another file's lines."""
         r = dict(LINE, file="/old/checkout/main.tex")
-        rec = pin_view(r, dict(shown(r), file="/ms/main.tex"), [], False, "ms", NOW, boxes=asker())
+        rec = viewed(r, dict(shown(r), file="/ms/main.tex"), [], False, "ms", NOW, boxes=asker())
         self.assertEqual(rec["boxes"], WIRE)
 
 
@@ -598,7 +652,7 @@ class LineBoxesWhereTheAnchorStands(unittest.TestCase):
             measured.append((file, lo, hi))
             return PIECES
 
-        return pins_payload(
+        return listed(
             rows,
             True,
             {},
