@@ -130,7 +130,7 @@ CI는 Chromium에서 네트워크를 끄고 화면 그림이 있는 페이지를
 
 - **모형.** [`test_printed_lines.py`](../../src/limn/platform/tests/test_printed_lines.py)는 일반 시험이다. [ADR-0107](../adr/0107-lines-by-reading-order.md) §모형의 네 가정을 그대로 하는 작은 TeX([`helpers_model_tex.py`](../../tests/support/helpers_model_tex.py))이 원고와 그 SyncTeX 기록을 함께 지으므로, 낱말마다 참인 줄을 안다. 낱말 여덟 개만 써서 같은 글이 곳곳에 되풀이되게 하고, 참인 줄이 늘 답 안에 드는지와 한 번만 적힌 낱말이 그 줄 하나로 답해지는지를 매번 새로 지은 원고에서 본다. 반례가 나오면 규칙을 더하지 않고 증명의 어느 가정이 어긋났는지부터 본다.
 - **줄인 문서.** [`test_generated_documents_tex.py`](../../src/limn/pins/location/tests/test_generated_documents_tex.py)와 [`test_sample_documents_tex.py`](../../src/limn/pins/location/tests/test_sample_documents_tex.py)는 `tex` 표식 시험이다. 무작위로 지은 문서와 TeX Live의 예제에서 틀렸던 것을 원인마다 몇 줄로 줄였다. 아직 좁히지 못하는 것은 `strict` xfail이다. 답이 넓을 뿐 틀리지 않는 것만 남긴다.
-- **읽는 모듈.** 원문의 낱말·매크로·읽은 순서, 기록의 노드, 돌린 상자, 옮겨 적은 파일은 저마다 [`src/limn/platform/tests/`](../../src/limn/platform/tests/)의 순수 시험이 본다.
+- **읽는 모듈.** 원문의 낱말·매크로·읽은 순서, 기록의 노드, 돌린 상자, 옮겨 적은 파일은 저마다 `src/limn/platform/tests/`의 순수 시험이 본다.
 
 ### 줄 맞춤과 pick의 정확도 벤치
 
