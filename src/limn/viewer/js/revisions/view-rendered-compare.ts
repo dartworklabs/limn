@@ -1051,7 +1051,7 @@ function unitElements(root: HTMLElement, ghosts: boolean): HTMLElement[] {
 }
 // ---------------- Showing a compare
 // Git's lines [first, last] of a side (counted on LF alone, as a hunk counts them) as the screen's lines of that side
-// (the side's lines, str.splitlines() - a form feed, a lone CR, U+2028 end a line there and not for git). map is the
+// (the side's lines - a lone CR ends a line there and not for git). map is the
 // side's git_line_starts from GET /api/revision-source: [fromGit, fromScreen] pairs from which on git line gitLine
 // starts on screen line fromScreen + (gitLine - fromGit), absent when the two agree - the last pair the line after the
 // last git line, after the last screen line, when the last git line holds several; lineCount the side's line count.

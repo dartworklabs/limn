@@ -16,6 +16,7 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
+from limn.platform.text import split_lines, split_lines_with_ends
 from limn.revisions.needs import LocatedPin
 
 SCOPE_CONTEXT = 3  # context lines around a scoped hunk, git's default
@@ -250,15 +251,15 @@ def pin_range_candidates(f: FileChange, pin: LocatedPin) -> list[Placement]:
 
 
 def _pin_lines(lines: tuple[bytes, ...]) -> tuple[list[str], Callable[[int], int]]:
-    """(texts, to_git) for one side. A pin's lines are numbered by str.splitlines() (tex_lines), git's by "\\n" only; they
-    differ after a form feed, a lone CR, U+2028 and the like. texts are the splitlines lines (what anchors match) and
-    to_git maps a 1-based splitlines line number to git's line number (identity when the two agree)."""
+    """(texts, to_git) for one side. A pin's lines are numbered by split_lines (tex_lines), git's by "\\n" only; they
+    differ after a lone CR. texts are the pin's lines (what anchors match) and to_git maps a 1-based line number of
+    theirs to git's line number (identity when the two agree)."""
     text = b"".join(lines).decode("utf-8", "replace")
-    texts = text.splitlines()
+    texts = split_lines(text)
     if len(texts) == len(lines):
         return texts, lambda n: n
     starts, line = [], 1
-    for piece in text.splitlines(keepends=True):
+    for piece in split_lines_with_ends(text):
         starts.append(line)
         line += piece.count("\n")
     return texts, lambda n: starts[min(max(n, 1), len(starts)) - 1] if starts else n

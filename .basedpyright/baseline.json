@@ -3330,32 +3330,6 @@
                 }
             }
         ],
-        "./src/limn/documents/source.py": [
-            {
-                "code": "reportAny",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 28,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportAny",
-                "range": {
-                    "startColumn": 33,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportAny",
-                "range": {
-                    "startColumn": 46,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./src/limn/documents/verdicts.py": [
             {
                 "code": "reportUnnecessaryIsInstance",

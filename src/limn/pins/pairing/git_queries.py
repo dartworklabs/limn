@@ -33,6 +33,7 @@ from limn.pins.pairing.model import (
     Worktree,
 )
 from limn.platform.git import read_git
+from limn.platform.text import split_lines
 
 BASES_MAX = 256  # base commits one pair's list measures the source from; past them the list is too_much_history
 GIT_SECONDS = 20.0  # seconds of git one pair's list may take in all
@@ -236,14 +237,14 @@ def order(repo: Repository, budget: Budget) -> Mapping[CommitId, Rank] | LagErro
 
 
 def _code(line: str) -> str:
-    """git's line for whether it changed: the text (_text) of each line str.splitlines() ends in it, as the blocks are
+    """git's line for whether it changed: the text (_text) of each line split_lines ends in it, as the blocks are
     numbered - a comment ends at a lone CR, for TeX too - joined with a space, those with none left out."""
-    return " ".join(text for text in map(_text, line.splitlines()) if text)
+    return " ".join(text for text in map(_text, split_lines(line)) if text)
 
 
 def _text_lines(line: str) -> int:
-    """How many lines with text (_text) git's line holds, by the line ends str.splitlines() knows."""
-    return sum(1 for own in line.splitlines() if _text(own))
+    """How many lines with text (_text) git's line holds, by the line ends split_lines knows."""
+    return sum(1 for own in split_lines(line) if _text(own))
 
 
 def _text(line: str) -> str:

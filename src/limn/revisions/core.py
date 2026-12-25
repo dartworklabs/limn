@@ -26,6 +26,7 @@ from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
 from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
 from limn.platform.line_diff import changed_stretches
 from limn.platform.paragraph_parts import Unreadable
+from limn.platform.text import split_lines, split_lines_with_ends
 from limn.revisions.image_service import ImageRead, ImageReads, MissingImage
 from limn.revisions.needs import PinChange, PinProjection, PinQuery
 from limn.revisions.paragraph_service import ParagraphsAt, Unread, paragraphs_at, unread_json
@@ -1719,7 +1720,7 @@ def _side_lines(repo: Path, sha: str, rel: str, windows: WindowCache | ImageWind
             return result
         case str() as text:
             starts = git_line_starts(text)
-            side: Json = {"lines": text.splitlines(), **({"git_line_starts": starts} if starts else {})}
+            side: Json = {"lines": split_lines(text), **({"git_line_starts": starts} if starts else {})}
             match windows:
                 case WindowCache() | None:
                     pass
@@ -1730,15 +1731,15 @@ def _side_lines(repo: Path, sha: str, rel: str, windows: WindowCache | ImageWind
 
 def git_line_starts(text: str) -> list[list[int]]:
     """Where git's lines of text (counted on "\\n" alone, as a hunk header counts them) start among its screen lines (the
-    lines str.splitlines() gives, as every side and GET /api/source number them): the pairs [git line, screen line], 1-based,
+    lines split_lines() gives, as every side and GET /api/source number them): the pairs [git line, screen line], 1-based,
     at which the difference between the two numbers changes - from git line g0 on, git line g starts on screen line
-    s0 + (g - g0) - the first always [1, 1]. [] when the two agree on every line (no form feed, lone CR, U+2028 or other line
-    end git does not split on). A git line ends on the screen line before the next git line starts; so the last git line
+    s0 + (g - g0) - the first always [1, 1]. [] when the two agree on every line (no lone CR, the one line end git does
+    not split on). A git line ends on the screen line before the next git line starts; so the last git line
     ends too, the line after it - git's line count + 1 - starts after the last screen line (screen line count + 1), which
     is a pair of its own when the last git line holds more than one screen line, with a final newline or without. Pure."""
     pairs: list[list[int]] = []
     git_line, starts_git_line, screen = 1, True, 0
-    for screen, piece in enumerate(text.splitlines(keepends=True), 1):
+    for screen, piece in enumerate(split_lines_with_ends(text), 1):
         if starts_git_line and (not pairs or screen - git_line != pairs[-1][1] - pairs[-1][0]):
             pairs.append([git_line, screen])
         starts_git_line = piece.endswith("\n")  # LF or CRLF: git's line ends here too

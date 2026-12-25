@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, Protocol, TypeAlias, final
 from limn.pins.location import position
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
-from limn.pins.location.position import EstContext, Previous, follow_by_diff, line_diff, resync
+from limn.pins.location.position import EarlierCount, EstContext, Previous, follow_by_diff, line_diff, resync
 from limn.pins.location.source import TokenCache
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
@@ -483,9 +483,10 @@ def sync_all(
     its lines by a line diff, counted once per version (Previous); once every pin is re-matched each file read is kept as its version at its mtime -
     after every read succeeded, so a failed call keeps nothing. A quote is weighed by the words of the file read
     now, counted once per file per call (TokenCache keyed by the path alone: the run's shared cache is keyed by a
-    stat taken apart from this read, which could describe a newer file)."""
+    stat taken apart from this read, which could describe a newer file). A pin that a release through 0.6.0 numbered
+    past a form feed or U+2028 gets today's numbers (EarlierCount), also when its file has not changed since."""
     changed = False
-    cache: dict[Path, tuple[list[str], list[str], float, Callable[[str], TokenWeights]]] = {}
+    cache: dict[Path, tuple[list[str], list[str], float, Callable[[str], TokenWeights], EarlierCount]] = {}
     kept: dict[tuple[Path, float], Previous | None] = {}  # each file version a pin was synced at, diffed once
     for i, pin in enumerate(pins):
         match pin:
@@ -499,8 +500,8 @@ def sync_all(
         f = loc.path
         if f not in cache:
             ls, mtime = loc.source.snapshot_checked()
-            cache[f] = (ls, [norm(t) for t in ls], mtime, _weigher(ls, str(f)))
-        lines, nlines, mtime, weigh = cache[f]
+            cache[f] = (ls, [norm(t) for t in ls], mtime, _weigher(ls, str(f)), EarlierCount(ls))
+        lines, nlines, mtime, weigh, earlier = cache[f]
         prev = None
         if copies is not None and pin.core.synced_at is not None:
             at = (f, pin.core.synced_at)
@@ -508,12 +509,12 @@ def sync_all(
                 copy = copies.get(str(f), pin.core.synced_at)
                 kept[at] = None if copy is None else Previous(copy, lines)
             prev = kept[at]
-        new = resync(pin, span, lines, nlines, mtime, str(f), prev, weigh)
+        new = resync(pin, span, lines, nlines, mtime, str(f), prev, weigh, earlier)
         if new is not None:
             pins[i] = keep_pages(new, has_pages(new.record))
             changed = True
     if copies is not None:
-        for f, (lines, _, mtime, _) in cache.items():
+        for f, (lines, _, mtime, _, _) in cache.items():
             copies.put(str(f), mtime, lines)
     return changed
 

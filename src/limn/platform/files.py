@@ -45,6 +45,7 @@ from typing import TypeAlias
 from limn.platform.effects import require_writer
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import keep_lines, kept_lines, paragraph_lines
+from limn.platform.text import split_lines
 
 SETTLED_NS = 2_000_000_000  # an identity older than this tells versions apart on a file system with a coarse clock
 PATH_MAX_CHARS = 4096  # a longer name is refused before it reaches the file system
@@ -712,7 +713,7 @@ class ManuscriptFile:
             with self._descriptor() as descriptor:
                 metadata = os.fstat(descriptor)
                 with os.fdopen(descriptor, encoding="utf-8", closefd=False) as stream:
-                    return stream.read().splitlines(), metadata.st_mtime
+                    return split_lines(stream.read()), metadata.st_mtime
         except (OSError, UnicodeDecodeError, ValueError) as error:
             raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
 

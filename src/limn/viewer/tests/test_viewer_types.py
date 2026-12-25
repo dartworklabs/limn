@@ -507,7 +507,7 @@ def fake_compile(spec, jobdir, timeout):
 
 
 SECTION_AUX = "\\@writefile{toc}{\\contentsline {section}{\\numberline {1}Intro}{1}{section.1}}\n"
-PLAN = "# Plan\n\nIntro.\x0cAfter a form feed.\n\nAlpha line.\nBeta line.\n"
+PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n"
 # Declared fields of the endpoint answers that DeclaredEndpointAnswers' flows never answer, each with where the server
 # adds it.
 ENDPOINT_UNSEEN = {

@@ -50,6 +50,7 @@ from limn.platform.files import atomic_write, in_folder, read_below, state_in_so
 from limn.platform.git import run_git
 from limn.platform.pdf import Box, page_report, special_pages
 from limn.platform.process import run_logged
+from limn.platform.text import split_lines
 from limn.platform.tool_route import run_tool
 from limn.runtime.documents import Doc as Manuscript
 
@@ -259,7 +260,7 @@ def _project_rc(D: BuildDoc) -> Path | None:
 def magic_pdf_mode(text: str) -> int | None:
     """The $pdf_mode the first engine line among text's first MAGIC_LINES lines names (MAGIC_MODES), or None: no such
     line, or an engine Limn does not build with."""
-    for line in text.removeprefix("\ufeff").splitlines()[:MAGIC_LINES]:
+    for line in split_lines(text.removeprefix("\ufeff"))[:MAGIC_LINES]:
         if (found := _MAGIC_PROGRAM.match(line)) is not None:
             return MAGIC_MODES.get(found.group(1).split("%", 1)[0].strip().lower())
     return None
@@ -1598,8 +1599,11 @@ def _typst_companions(out: Path, root: Path, scan: dict[str, build.ScannedSource
     files = built_source.collect(root, (), names)
     if names != files.keys():
         raise ValueError("Typst sources exceed the source record limit")
-    pages, _ = typst_parse.parse(data, files)
-    return Produced(raw.decode(), files, pages, frozenset(inputs))
+    ours = typst_parse.in_source_lines(data, files)
+    pages, _ = typst_parse.parse(ours, files)
+    return Produced(
+        raw.decode() if ours is data else json.dumps(ours, ensure_ascii=False), files, pages, frozenset(inputs)
+    )
 
 
 # Compile the snapshot in folder `root` into `out`, whose files outlive the call: (out, root, scan) -> the run.

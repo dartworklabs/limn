@@ -5,8 +5,8 @@ A computation reads the repository that holds the manuscript, which translation 
 tracks, blames each translation file once, takes HEAD's history order, asks lag_rules which base commits the source is
 measured from, takes how the source files changed from each to HEAD, diffs them from HEAD to the working tree, puts
 the two together (lag_rules.compose) and reads the base commits' names and times; then lag_rules decides the rows.
-git ends a line at LF alone while the blocks are numbered by str.splitlines(): what git says of a file whose lines the
-two count otherwise (ReadDoc.git_lines) is put in the blocks' lines before the rows are decided.
+git ends a line at LF alone while the blocks are numbered by split_lines, which a lone CR ends too: what git says of a
+file whose lines the two count otherwise (ReadDoc.git_lines) is put in the blocks' lines before the rows are decided.
 What HEAD's commits say - the history order, a base's diff to HEAD - is kept for the HEAD it was read at (KeptHistory),
 so editing the working tree costs one diff of the source; the base diffs a new HEAD needs run DIFF_WORKERS at a time.
 One Budget bounds all of it. More than BASES_MAX base commits, or any git failure, gives no rows at all - never a list

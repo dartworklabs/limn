@@ -28237,7 +28237,7 @@ function unitElements(root, ghosts) {
 }
 // ---------------- Showing a compare
 // Git's lines [first, last] of a side (counted on LF alone, as a hunk counts them) as the screen's lines of that side
-// (the side's lines, str.splitlines() - a form feed, a lone CR, U+2028 end a line there and not for git). map is the
+// (the side's lines - a lone CR ends a line there and not for git). map is the
 // side's git_line_starts from GET /api/revision-source: [fromGit, fromScreen] pairs from which on git line gitLine
 // starts on screen line fromScreen + (gitLine - fromGit), absent when the two agree - the last pair the line after the
 // last git line, after the last screen line, when the last git line holds several; lineCount the side's line count.
@@ -56969,8 +56969,8 @@ function drawSidePage() {
 // - A character that would hide or reorder text (the repertoire of platform/hidden-chars.ts) stays in the text, so a
 //   copy keeps it, inside an isolating span that shows its name (hiddenBox); a line of the view never reads in another
 //   order than its source. A notice above the lines counts them. Another notice names the line ends the server split on
-//   that are not LF or CRLF (/api/source line_ends): Limn numbers lines past them as str.splitlines() does, an editor
-//   that counts LF alone does not.
+//   that are not LF or CRLF (/api/source line_ends): a lone CR ends a line for Limn and TeX, not
+//   for git or an editor that counts LF alone.
 // - A wrapped line's continuation hangs under its indentation, rounded down to a tab stop (hangColumns), so a tab lands
 //   on the same stop as in an editor whose tabs are TAB_COLUMNS columns wide.
 // - The ladder is: the chosen lines -> the paragraph between blank lines (para, or the paragraphs the lines meet:
@@ -57152,7 +57152,7 @@ function textArticle(body, ends, marks, limit) {
   return root;
 }
 // The notice for the line ends of the source that are not LF or CRLF (ends: {name: count}, /api/source line_ends -
-// 'U+000C', 'U+2028', a lone CR as 'U+000D'), or '' when there are none. Limn numbers lines past them; an editor or git
+// a lone CR as 'U+000D'), or '' when there are none. Limn numbers lines past them; an editor or git
 // that counts LF alone does not, and a copy joins the lines with LF.
 function lineEndsText(ends) {
   const oddEnds = Object.entries(ends || {}).filter(
