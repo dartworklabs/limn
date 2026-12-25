@@ -172,9 +172,7 @@ class Bounds:
         told = self._lists.get(rows[0].at)
         if told is None:
             nodes = (kid for row in rows for kid in row.kids)
-            above = rows[0].parent
-            broken = above is None or above.kind == "["  # else an \\hbox or a cell: nothing is added as it is closed
-            told = self._told(nodes, frozenset((row.tag, row.line) for row in rows if broken))
+            told = self._told(nodes, frozenset((row.tag, row.line) for row in rows))
             self._lists[rows[0].at] = told
         return told
 

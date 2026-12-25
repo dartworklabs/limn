@@ -266,13 +266,13 @@ class Laying:
             for word, edge in zip(self._words, self._at_edges(), strict=True)
         ]
         self._lay_apart(texts, laid, apart, once=False)
+        # What TeX kept is found in what it had read by then; the entry of a list, in what the build before this one read,
+        # and a text of a file that a macro reads again, in that file as it was read first.
         if self._words[0].unit != WHOLE_PAGE:
-            self._lay_apart(
-                [[self._whole(run, self._read) for run in runs_in(word.text)] for word in self._words],
-                laid,
-                apart,
-                once=True,
-            )
+            for among in (self._read, range(len(self._order.atoms.texts))):
+                if any(not any(runs) for runs in laid):
+                    held = [[self._whole(run, among) for run in runs_in(word.text)] for word in self._words]
+                    self._lay_apart(held, laid, apart, once=True)
         self._lengthen(laid, apart)
         atoms = self._order.atoms
         for number, runs in enumerate(laid):
