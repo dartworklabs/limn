@@ -54,9 +54,11 @@ KEPT_GIT_VARS = frozenset({"GIT_SSH_COMMAND", "GIT_SSH", "GIT_SSH_VARIANT"})
 # name outside ASCII as octal escapes.
 PLAIN_OUTPUT = (
     "color.diff=false",
+    "core.abbrev=auto",
     "core.quotePath=false",
     "diff.dstPrefix=b/",  # read by git 2.45 and later, as diff.srcPrefix; an older one ignores both
     "diff.noprefix=false",
+    "diff.orderFile=/dev/null",  # git's way to say none; a file that is not there makes every diff fail
     "diff.srcPrefix=a/",
     "diff.submodule=short",
     "diff.suppressBlankEmpty=false",

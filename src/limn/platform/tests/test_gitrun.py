@@ -119,9 +119,11 @@ class Environment(unittest.TestCase):
 DISPLAY_SETTINGS = {
     "color.ui": "always",
     "color.diff": "always",
+    "core.abbrev": "4",
     "core.quotePath": "true",
     "diff.dstPrefix": "new/",
     "diff.noprefix": "true",
+    "diff.orderFile": "/nonexistent/order",
     "diff.srcPrefix": "old/",
     "diff.submodule": "log",
     "diff.suppressBlankEmpty": "true",
