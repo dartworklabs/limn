@@ -40,6 +40,8 @@ PURE_IMPORTS = {
     "limn.pins.thread",
     "limn.pins.model",
     "limn.pins.suggestion",
+    "limn.pins.location.words_rules",
+    "limn.platform.text",
     "limn.platform.values",
 }
 
@@ -380,6 +382,45 @@ class DiffFollow(unittest.TestCase):
         now = [FILLER[0], "\\begin{proof}", *block, "\\end{proof}", FILLER[1]]
         self.assertEqual(position.follow_by_diff(prev, now, 2, 5), (3, 6))
 
+    def test_an_edited_line_of_any_script_is_followed_beside_an_edited_neighbour(self):
+        """One word changes in a line and in the one above it, in scripts other than Latin and Hangul, in accented words
+        and in a formula: the line is lost in none of them."""
+        for name, (above, line), (above_now, line_now) in (
+            (
+                "Russian",
+                ("Котлы сжигают природный газ.", "Насосы переносят тепло из холодного источника."),
+                ("Котлы сжигают только газ.", "Насосы переносят тепло из ледяного источника."),
+            ),
+            (
+                "Chinese",
+                ("锅炉燃烧天然气。", "热泵从低温热源吸收热量。"),
+                ("锅炉燃烧煤气。", "热泵从低温空气吸收热量。"),
+            ),
+            (
+                "Portuguese",
+                ("O gás é caro.", "A água é fria e o chão não é."),
+                ("O óleo é caro.", "A água é fria e o pé não é."),
+            ),
+            ("formula", ("a = b + c", "E = m c^2 + k T"), ("a = b - c", "E = m c^2 + h T")),
+        ):
+            with self.subTest(name):
+                prev = [FILLER[0], above, line, FILLER[1]]
+                now = [FILLER[0], "", above_now, line_now, FILLER[1]]
+                self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (4, 4))
+
+    def test_a_heading_moved_a_level_down_is_followed(self):
+        """\\section becomes \\subsection and the label below it changes: the title's two words are still there."""
+        prev = [FILLER[0], "\\section{Heat pumps}", "\\label{sec:hp}", FILLER[1]]
+        now = [FILLER[0], "\\subsection{Heat pumps}", "\\label{sub:hp}", FILLER[1]]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 2), (2, 2))
+
+    def test_the_end_of_a_proof_is_followed_below_a_reworded_line(self):
+        """A line that every proof has stays where it is while the lines around it are edited: the reworded line above it
+        vouches for it."""
+        prev = [FILLER[0], "Hence the bound holds for all n.", "\\end{proof}", "Next we show the converse.", FILLER[1]]
+        now = [FILLER[0], "Hence the bound holds for every n.", "\\end{proof}", "We now show the converse.", FILLER[1]]
+        self.assertEqual(position.follow_by_diff([*prev, "\\end{proof}"], [*now, "\\end{proof}"], 3, 3), (3, 3))
+
     def test_lines_inserted_above_move_the_range(self):
         """Twenty-five lines above two figures with the same structure lines: beta's pin goes to beta, not alpha."""
         self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 12, 16), (37, 41))
@@ -503,12 +544,12 @@ class DiffFollow(unittest.TestCase):
         now = prev[:6] + ["\\midrule"] + prev[6:]
         self.assertEqual(position.follow_by_diff(prev, now, 2, 8), (2, 9))
 
-    def test_a_reworded_line_vouches_only_from_inside_the_answer(self):
-        """The first line and the neighbour above it are replaced by three: the range starts at the last of them, as
-        lines that arrive are placed, and the line that keeps its words, left outside, cannot vouch for it."""
+    def test_a_range_starts_at_the_line_that_keeps_its_words_when_lines_arrive_after_it(self):
+        """The first line and the neighbour above it are replaced by three: counted in lines the range would start at the
+        last of them; its words say that it starts at the first."""
         prev = ["Solar panels made power.", "Heat pumps carry heat from a cold source.", "\\medskip", "\\medskip"]
         now = ["Heat pumps carry heat from a colder source.", "A new sentence arrives.", "One more here.", *prev[2:]]
-        self.assertIsNone(position.follow_by_diff(prev, now, 2, 3))
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 3), (1, 4))
 
     def test_a_neighbour_reworded_alike_does_not_take_the_pin(self):
         """Two sentences that differ in their subject are rewritten as three: the pinned control-group sentence keeps
@@ -987,12 +1028,12 @@ class DiffFollow(unittest.TestCase):
         now = ["Heat pumps carry heat from a colder source.", "Solar panels produce electricity.", *prev[1:]]
         self.assertEqual(position.follow_by_diff(prev, now, 1, 2), (1, 3))
 
-    def test_a_reworded_edge_beside_a_neighbour_replaced_too_is_lost(self):
-        """The same edit when the line above the range was replaced as well: the line that keeps the words may be the
-        neighbour reworded alike, so the pin is lost rather than started on it."""
+    def test_a_reworded_edge_beside_a_neighbour_replaced_too_starts_at_its_words(self):
+        """The same edit when the line above the range was replaced as well: the line that keeps the words shares none
+        with that neighbour, so it is the range's first line."""
         prev = ["Solar panels made power.", "Heat pumps carry heat from a cold source.", "\\medskip", *FILLER[:2]]
         now = ["Boilers burn gas.", "Heat pumps carry heat from a colder source.", "Wind drives turbines.", *prev[2:]]
-        self.assertIsNone(position.follow_by_diff(prev, now, 2, 3))
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 3), (2, 4))
 
     def test_an_edge_both_new_lines_keep_the_words_of_is_lost(self):
         """The first line is reworded and a neighbour sentence of mostly its words arrives after it: both keep most
@@ -1101,13 +1142,16 @@ class DiffFollow(unittest.TestCase):
         self.assertEqual(position.follow_by_diff(prev, now, 3, 4), (3, 4))
 
     def test_a_paragraph_replaced_by_a_great_many_lines_is_not_read_through(self):
-        """More lines than GROWN_LINES stand where the pinned one stood: they are not compared one by one under the
-        pin lock, and the edge the words would settle stays in doubt."""
+        """More lines than GROWN_LINES stand where the pinned one stood, and more words than SURE_CELLS or STRETCHES_CELLS
+        lets one stretch or one diff compare: they are not read under the pin lock, and the pin is lost."""
         prev = [*FILLER[:2], " ".join(PARAGRAPH), *FILLER[2:4]]
         now = [*FILLER[:2], PARAGRAPH[0], PARAGRAPH[1], PARAGRAPH[3], *FILLER[2:4]]
         self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (3, 5))
         with mock.patch.object(position, "GROWN_LINES", 3):
-            self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
+            self.assertEqual(position.follow_by_diff(prev, now, 3, 3), (3, 5))
+            for bound in ("SURE_CELLS", "STRETCHES_CELLS"):
+                with self.subTest(bound), mock.patch.object(position, bound, 3):
+                    self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
 
     def test_a_line_kept_on_the_file_s_first_line_vouches(self):
         """The pinned range starts on the file's first line, which is kept, and loses its last line: its pair is
@@ -1115,21 +1159,21 @@ class DiffFollow(unittest.TestCase):
         prev = ["Winter heating demand rose", "End of section"]
         self.assertEqual(position.follow_by_diff(prev, prev[:1], 1, 2), (1, 1))
 
-    def test_a_line_left_outside_the_settled_block_vouches_for_nothing(self):
-        """A figure arrives before the pinned one, which loses its \\centering and gets its caption reworded: the
-        caption vouches for the diff's span over both figures, but the whole block that matches most of the range is
-        the new figure, which the caption is not in, so the pin is lost rather than put on the new figure."""
+    def test_a_figure_is_followed_by_its_caption_past_a_figure_that_arrived(self):
+        """A figure arrives before the pinned one, which loses its \\centering and gets its caption reworded: the diff's
+        span is over both figures and most of the range's lines match the new one, but the words of the caption are in
+        the pinned figure, and the range ends where that figure does."""
         heat = ["\\begin{figure}", "\\centering", "\\caption{Heat pump output over the winter season}", "\\end{figure}"]
         solar = ["\\begin{figure}", "\\centering", "\\caption{Solar panel yield}", "\\end{figure}"]
         prev = [FILLER[0], "\\centering", FILLER[1], *heat, FILLER[2]]
         reworded = "\\caption{Heat pump output over the cold winter season}"
         now = [FILLER[0], "\\centering", FILLER[1], *solar, heat[0], reworded, heat[3], FILLER[2]]
-        self.assertIsNone(position.follow_by_diff(prev, now, 4, 7))
+        self.assertEqual(position.follow_by_diff(prev, now, 4, 7), (8, 10))
 
-    def test_two_figures_where_the_whole_block_matches_no_majority_are_lost(self):
+    def test_a_figure_cut_short_is_told_from_the_one_that_arrived_after_it(self):
         """A pinned figure loses two lines and another figure arrives right after it: the diff pairs the range's
-        \\end{figure} with the new figure's, and no whole-block place matches most of the range, so the pin is lost
-        rather than spread over both figures."""
+        \\end{figure} with the new figure's, and no whole-block place matches most of the range; the caption's word
+        says which figure is the pinned one."""
         brine = ["\\begin{figure}", "\\caption{Brine}", "\\label{fig:brine}", "\\centering", "\\end{figure}"]
         prev = [FILLER[0], *brine, FILLER[1]]
         now = [
@@ -1142,7 +1186,7 @@ class DiffFollow(unittest.TestCase):
             "\\end{figure}",
             FILLER[1],
         ]
-        self.assertIsNone(position.follow_by_diff(prev, now, 2, 6))
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 6), (2, 4))
 
     def test_settling_two_copies_is_bounded(self):
         """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy
