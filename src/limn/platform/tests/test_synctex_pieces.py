@@ -132,6 +132,14 @@ def test_an_input_or_a_name_the_file_does_not_list_is_asked_of_the_whole_file(tm
         assert piece_of_line(pdf, name, 10) == pdf
 
 
+def test_a_record_of_an_input_the_file_does_not_list_leaves_the_others_as_they_are(tmp_path):
+    """LuaTeX 1.17 and 1.18 write any number as the input of a kern between two letters: the file is split all the same,
+    and no line of an input it lists is asked elsewhere for it."""
+    pdf = split(tmp_path, ten_pages().replace("x1,51:", "k10042,14899:9,9:-1\nx1,51:"))
+    assert piece_of_line(pdf, MAIN, 51) == piece_of_page(pdf, 5) == tmp_path / piece(4, 7)
+    assert piece_of_line(pdf, MAIN, 14899) == pdf
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -142,7 +150,6 @@ def test_an_input_or_a_name_the_file_does_not_list_is_asked_of_the_whole_file(tm
         ),  # a page inside a page, as LuaTeX writes a box saved there
         ten_pages().replace("{5\n", "{3\n").replace("}5\n", "}3\n"),  # pages out of order
         ten_pages().replace("!99\n}5\n", f"Input:7:{PART}\n!99\n}}5\n"),  # an input inside a page
-        ten_pages().replace("x1,51:", "x9,51:"),  # a record of an input that is not listed
         ten_pages().partition("}10\n")[0],  # the last page has no end
     ],
 )
@@ -206,6 +213,8 @@ def records(rng, depth, lines, in_line=False):
             out.append(f"f7:{h},{v}\n")  # a form is called for; the engines leave its boxes out of the file
         else:
             kind = rng.choice("xxkkggg$rhv")
+            if kind == "k" and rng.random() < 0.2:
+                tag, line = rng.choice(((0, 0), (99, line), (10042, 14899)))  # as LuaTeX 1.17 writes some
             size = {"k": f":{POINT}", "r": f":{POINT},{POINT},0", "h": ":0,0,0", "v": f":{POINT},0,0"}.get(kind, "")
             out.append(f"{kind}{tag},{line}:{h},{v}{size}\n")
     return "".join(out)

@@ -37,9 +37,13 @@ def etag_matches(header: str | None, etag: str) -> bool:
     return any(tag.strip().removeprefix("W/") == want for tag in header.split(","))
 
 
+# The Content-Type of every JSON answer.
+JSON_TYPE = "application/json; charset=utf-8"
+
+
 def json_reply(obj: object, code: int = 200) -> Reply:
     """Encode a JSON response as UTF-8 while preserving non-ASCII characters."""
-    return Reply(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+    return Reply(code, json.dumps(obj, ensure_ascii=False).encode(), JSON_TYPE)
 
 
 # Characters no file system takes in a name (Windows' set, the strictest, plus controls), and the device names Windows

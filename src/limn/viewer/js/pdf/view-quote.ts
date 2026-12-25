@@ -70,6 +70,11 @@ interface PageRead {
 const GLYPH_WAIT_MS = 120;
 const quotePages = new WeakMap<PdfDocument, Map<number, PageRead>>();
 
+// A page's text, or null when it does not come within 300ms: a hand is waiting, and the text layer is optional.
+function inTime(ready: Promise<SearchPage | null>): Promise<SearchPage | null> {
+  return Promise.race([ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))]);
+}
+
 function dragPage(number: number): PageRead | null {
   const doc = VECTOR_PDF.doc,
     library = VECTOR_PDF.lib;
@@ -197,10 +202,7 @@ async function prepareDrag(selection: PagePick, downhill: boolean, restore = fal
   const read = dragPage(selection.page);
   if (!read) return;
   // A PDF text layer is optional. An unresponsive worker must never hold up a note.
-  const page = restore
-    ? await read.settled
-    : read.page ||
-      (await Promise.race([read.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))]));
+  const page = restore ? await read.settled : read.page || (await inTime(read.ready));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
   let choice: DragChoice | null;
   if (restore) {
@@ -426,6 +428,7 @@ export {
   pinQuotePieces,
   readMarkedPage,
   dragPage,
+  inTime,
   prepareDrag,
   followedText,
   initialChoice,

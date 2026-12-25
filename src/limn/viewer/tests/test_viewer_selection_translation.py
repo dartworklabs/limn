@@ -740,8 +740,9 @@ class OfflineSelectionTranslation(LiveBase):
         expect(box).to_be_visible()
         expect(box.get_by_role("button", name=OPEN_TRANSLATION, exact=True)).to_be_hidden()
 
-    def test_pdf_tap_over_words_does_not_offer_offline_translation(self):
-        """A selection-mode tap still marks a location for a pin; it does not select a passage for translation."""
+    def test_pdf_tap_over_words_offers_the_paragraph_it_picked_for_offline_translation(self):
+        """A selection-mode tap on a printed paragraph picks all of it, as a drag over it does: the quote is its words,
+        and they can be translated with the connection gone."""
         from playwright.sync_api import expect
 
         tab = self.open_live("/?lang=en", init=translator_script(), **VIEWPORTS["phone 390x844"])
@@ -754,4 +755,6 @@ class OfflineSelectionTranslation(LiveBase):
         paper = page.locator("#p1").bounding_box()
         page.touchscreen.tap(paper["x"] + paper["width"] * 110 / 612, paper["y"] + paper["height"] * 80 / 792)
         self.assertEqual(tab.composer()["quote"], PDF_WORDS)
-        expect(page.locator('[data-act="translate-selection"]:not([hidden])')).to_have_count(0)
+        page.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        page.wait_for_function("translationTest.input.length>0")
+        self.assertEqual(page.evaluate("translationTest.input"), [PDF_WORDS])

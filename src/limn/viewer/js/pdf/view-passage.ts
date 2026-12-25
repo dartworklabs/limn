@@ -1,6 +1,6 @@
 // Selection and search share the PDF text runs, character measurements and column boundaries.
 // Keep the original spelling: a folded unit is only a way to look up its printed cluster.
-import { PASSAGE_LIMIT, SEARCH_BREAK, searchHeight, searchPieceBox, type SearchPage } from './flow.ts';
+import { PASSAGE_LIMIT, SEARCH_BREAK, searchGutter, searchHeight, searchPieceBox, type SearchPage } from './flow.ts';
 
 type Passage = { quote: string; pieces: number[][] };
 interface PassageLine {
@@ -170,6 +170,126 @@ function sameMargin(page: SearchPage, one: PassageLine, other: PassageLine) {
     (Math.abs(one.bounds[0] - other.bounds[0]) * page.w) / page.h <=
       Math.max(one.fontSize, other.fontSize) * PARAGRAPH_INDENT
   );
+}
+
+// The left and right edge, in page fractions, of the column of text that holds a point on a page set in two columns
+// (searchGutter); null on any other page, and at a line that runs across both, whose reader wants all of it.
+function columnAt(page: SearchPage, x: number, y: number): [number, number] | null {
+  const gutter = searchGutter(page.lines),
+    [scale, skew, , , offset] = page.vt;
+  if (!gutter || skew) return null;
+  const rounding = 0.5 / page.w,
+    [from, to] = gutter.map((edge) => (scale * edge + offset) / page.w),
+    onLeft = x < (from + to) / 2;
+  let left = Infinity,
+    right = -Infinity;
+  for (const line of passageLines(page)) {
+    if (!line) continue;
+    const [start, , width] = line.bounds,
+      before = start + width <= to + rounding,
+      after = start >= from - rounding;
+    if (before && after) continue; // between the columns, as a page number is
+    if (!before && !after && Math.abs(y - line.centre) <= line.fontSize) return null;
+    if (!(onLeft ? before : after)) continue;
+    left = Math.min(left, start);
+    right = Math.max(right, start + width);
+  }
+  return left < right ? [left, right] : null;
+}
+
+// How far over or under a line, in em, a press still means that line: a little into anything, and further into the white
+// space between two lines, such as a heading's. The shortest line, in em, that is a paragraph of its own rather than a
+// label or a piece of a formula.
+const PRESS_REACH = 1.5;
+const PRESS_REACH_BETWEEN = 2.5;
+const LONE_LINE_MIN = 4;
+
+// The line of text a press at a point is meant for: the one under it, else the nearest over or under it.
+function pressedLine(page: SearchPage, x: number, y: number): PassageLine | null {
+  const hit = passagePoint(page, x, y);
+  if (hit) return hit.line;
+  const lines = passageLines(page).filter((line): line is PassageLine => !!line);
+  // How far the point stands from a line, down the page: over it when negative, 0 level with it.
+  const away = ({ bounds: [, top, , height] }: PassageLine) =>
+    y < top ? y - top : y > top + height ? y - top - height : 0;
+  const over = lines.filter(({ bounds: [left, , width] }) => x >= left && x <= left + width);
+  if (!over.length) return null;
+  const nearest = over.reduce((least, line) => (Math.abs(away(line)) < Math.abs(away(least)) ? line : least)),
+    gap = away(nearest),
+    [left, , width] = nearest.bounds;
+  // Whether a line of the same column stands on the point's other side, or level with it.
+  const between = lines.some(
+    (line) =>
+      line !== nearest &&
+      line.bounds[0] < left + width &&
+      line.bounds[0] + line.bounds[2] > left &&
+      away(line) * gap <= 0 &&
+      Math.abs(away(line)) <= nearest.fontSize * PRESS_REACH_BETWEEN,
+  );
+  return Math.abs(gap) <= nearest.fontSize * (between ? PRESS_REACH_BETWEEN : PRESS_REACH) ? nearest : null;
+}
+
+// The width of a line's first word, in page fractions.
+function firstWord(page: SearchPage, line: PassageLine) {
+  const space = page.lines[line.index].t.indexOf(' ', line.units[0]),
+    end = space < 0 ? line.units.length : line.units.filter((unit) => unit < space).length,
+    [left] = line.glyph(0),
+    [start, , width] = line.glyph(end - 1);
+  return start + width - left;
+}
+
+// Whether the text wraps from one line down to the next. The search knows it of lines set to one right edge. Lines set
+// flush left end where the next word did not fit: the room left to the widest line at their margin is less than that
+// word. The next line stands at the same margin, or further out than a paragraph's indented first line.
+function wrapsTo(page: SearchPage, from: PassageLine, to: PassageLine) {
+  if (from.centre >= to.centre || !nextInFlow(page, from, to)) return false;
+  if (page.flow.t[page.flow.rows[to.index].at - 1] !== SEARCH_BREAK.HARD) return true;
+  if (!onePitch(page, from, to) || !sameSize(page, from, to) || !sameMargin(page, from, to)) return false;
+  const letterSize = (to.fontSize * page.h) / page.w,
+    left = to.bounds[0];
+  if (left - from.bounds[0] > letterSize / 2) return false;
+  const right = passageLines(page).reduce(
+    (most, line) =>
+      line && Math.abs(line.bounds[0] - left) <= letterSize / 2 && sameSize(page, line, to)
+        ? Math.max(most, line.bounds[0] + line.bounds[2])
+        : most,
+    from.bounds[0] + from.bounds[2],
+  );
+  return from.bounds[0] + from.bounds[2] + letterSize / 5 + firstWord(page, to) > right;
+}
+
+// The printed paragraph a press at a point is meant for, as the stroke of a drag from its first letter to its last: the
+// lines before and after the pressed one that the text wraps over, as far as they go down one column. Null where there
+// is no paragraph: away from the text, at a cell with others beside it, at a label or a piece of a formula.
+function paragraphStroke(page: SearchPage, x: number, y: number): { frac: number[]; downhill: boolean } | null {
+  const pressed = pressedLine(page, x, y);
+  if (!pressed) return null;
+  const lines = passageLines(page);
+  let first = pressed,
+    last = pressed;
+  for (let line: PassageLine | null | undefined = pressed; line;) {
+    first = line;
+    line = lines.find((other) => other && wrapsTo(page, other, first));
+  }
+  for (let line: PassageLine | null | undefined = pressed; line;) {
+    last = line;
+    line = lines.find((other) => other && wrapsTo(page, last, other));
+  }
+  if (first === last) {
+    const beside = (line: PassageLine | null) =>
+      !!line && line !== first && Math.abs(line.centre - first.centre) < first.fontSize / 2;
+    if ((first.bounds[2] * page.w) / page.h < first.fontSize * LONE_LINE_MIN || lines.some(beside)) return null;
+  }
+  const [startX, startY, startWidth, startHeight] = first.glyph(0),
+    [endX, endY, endWidth, endHeight] = last.glyph(last.units.length - 1);
+  const start = startX + startWidth / 2,
+    end = endX + endWidth / 2,
+    top = startY + startHeight / 8;
+  const stroke = {
+    frac: [Math.min(start, end), top, Math.abs(end - start), endY + (endHeight * 7) / 8 - top],
+    downhill: end >= start,
+  };
+  return stroke.frac[2] > 0 && passageText(page, stroke.frac, stroke.downhill) ? stroke : null;
 }
 
 // The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
@@ -366,5 +486,5 @@ function passageInside(page: SearchPage, [left, top, width, height]: number[]): 
 function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
   return { text: passageText(page, frac, downhill), inside: passageInside(page, frac) };
 }
-export { passageChoices, passageInside, passageSeed, passageText, passageTextAt };
+export { columnAt, paragraphStroke, passageChoices, passageInside, passageSeed, passageText, passageTextAt };
 export type { Passage };

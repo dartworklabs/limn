@@ -1192,6 +1192,24 @@ class PairSide(PairDocsBase):
         self.assertEqual(page.evaluate(MAIN_STATE), main)
         self.assertIsNone(page.evaluate(SIDE_SAYS))
 
+    def test_a_float_that_fits_the_side_pane_is_seen_whole(self):
+        """A figure that would run past the side pane's foot from a third down it stands 8px over that foot instead, all
+        of it in the pane."""
+        page = self.opened()
+        page.evaluate("zoomSidePages(4)")
+        settle(page)
+        room, height = page.evaluate(
+            "[document.querySelector('#split-body').clientHeight, document.querySelector('.sp-pg').offsetHeight]"
+        )
+        tall = room * 0.8 / height
+        self.assertLess(0.2 + tall, 0.8, "the page must go on under the figure")
+        self.place = place_answer("ms", self.pair["ms"])
+        self.place["to"].update(y=0.2, boxes=[{"page": 1, "frac": [0.1, 0.2, 0.8, tall]}])
+        page.click(SIDE_PAIR)
+        until(page, "%s > 0" % SIDE_FLASHING)
+        self.assertLessEqual(abs(page.evaluate(SIDE_STANDS, 0.2 + tall) - (room - 8)), 2)
+        self.assertGreater(page.evaluate(SIDE_STANDS, 0.2), 0)
+
     def test_a_late_answer_after_the_side_document_changed_is_dropped(self):
         """The answer held while the side pane's visit or the main pane's moved on (Review Focus 6) - another document
         chosen in the head, the pane closed, the pane drawn again for a new build, the main pane switched away and back -
@@ -1468,6 +1486,39 @@ class PairSwitchLanding(PairDocsBase):
         page.click(EN_LINK)
         until(page, "%s > 0" % FLASHING)
         until(page, lambda: abs(page.evaluate(STANDS_ON, [2, 0.3]) - depth) <= 2)
+
+    def test_a_float_that_fits_is_seen_whole(self):
+        """A figure 0.35 of the page tall whose top would stand 100px over the pane when put at the leaving block's
+        height, and one that would run past its foot: each lands whole inside the free PDF area, 8px from the edge it
+        would have crossed. One taller than the area keeps the leaving block's height."""
+        page = self.view()
+        self.cached(page)
+        spans = """([number, top, tall]) => {const box = document.getElementById('p' + number).getBoundingClientRect(),
+          area = popoverFreeArea(); return [box.top + top * box.height - area.top,
+            area.bottom - box.top - (top + tall) * box.height];}"""
+        point = page.evaluate("pairPlaces().readingPoint()")
+        height, room = page.evaluate("[document.getElementById('p1').offsetHeight, popoverFreeArea()]")
+        fits = (room["bottom"] - room["top"]) * 0.8 / height
+        over = point["y"] - (point["depth"] + 100) / height
+        for name, leaving_y, tall, edge in (("above", over, fits, 0), ("below", point["y"], fits, 1)):
+            with self.subTest(name):
+                self.place = place_answer("ms", self.pair["ms"])
+                self.place["from"].update(y=leaving_y, boxes=[])
+                self.place["to"].update(y=0.3, boxes=[{"page": 1, "frac": [0.1, 0.3, 0.8, tall]}])
+                page.evaluate("forgetPlace()")
+                page.click(EN_LINK)
+                until(page, "%s > 0" % FLASHING)
+                until(page, lambda tall=tall, edge=edge: abs(page.evaluate(spans, [1, 0.3, tall])[edge] - 8) <= 2)
+                self.assertGreaterEqual(min(page.evaluate(spans, [1, 0.3, tall])), 6)
+                page.evaluate("switchDoc('ms')")
+                page.wait_for_function("DOC==='ms'")
+                settle(page)
+        self.place["to"].update(boxes=[{"page": 1, "frac": [0.1, 0.3, 0.8, fits * 1.3]}])
+        self.place["from"].update(y=point["y"])
+        page.evaluate("forgetPlace()")
+        page.click(EN_LINK)
+        until(page, "%s > 0" % FLASHING)
+        until(page, lambda: abs(page.evaluate(STANDS, 0.3) - point["depth"]) <= 2)
 
     def test_an_answer_after_250ms_is_dropped(self):
         """The answer held 400ms: en stays at its remembered spot, with no flash."""

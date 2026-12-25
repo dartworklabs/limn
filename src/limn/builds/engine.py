@@ -1156,6 +1156,11 @@ def _compile(
     if recorder is not None and fls_text is not None:
         extra.append(recorder)  # what this build read, kept with its pages (build.build_inputs reads it back)
         made = _build_reads(D, fls_text)
+        # The bibliography this build printed, for a drag on an entry (built_source.references_of). Asked of the .fls and not
+        # of `written`: a run that prints the last run's .bbl again starts no bibtex.
+        bbl = D.out / (D.main.stem + ".bbl")
+        if warm.fls_lists(fls_text, D.out, bbl.name) and _signature(bbl) is not None:
+            extra.append(bbl)
     # How this build made its pages, for the next build: its cold digest always (a document with the recorder off stays
     # warm on .tex edits), and what it read only with its .fls (no skip without one).
     logs = [_read_text(D.out / (D.main.stem + suffix)) for suffix in (".ilg", ".blg")]

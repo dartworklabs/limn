@@ -127,10 +127,10 @@ function showTipText(element: HTMLElement, text: string) {
       return;
     }
   }
-  // data-tip-at="below": buttons that stand under a field, whose words a box over them would cover. A Markdown
-  // document's number badge with a save's undo over it (platform/notices.ts drawChips) is the same: a save by the
-  // keyboard leaves the focus on the badge, and its description would cover [되돌리기].
-  const under = '[data-tip-at="below"],.md-badges:has(>.nt-chip:not(.nt-under))';
+  // data-tip-at="below": buttons that stand under a field, whose words a box over them would cover. A pin's
+  // number badge with a save's undo over it (platform/notices.ts drawChips) is the same: a save by the keyboard leaves
+  // the focus on the badge, and its description would cover [되돌리기].
+  const under = '[data-tip-at="below"],:is(.mark,.md-badges):has(>.nt-chip:not(.nt-under))';
   if (top < 4 || element.closest(under)) top = rect.bottom + 8;
   if (top > window.innerHeight - tipHeight - 4 && MOUSE_AT) {
     top = MOUSE_AT[1] + 18;

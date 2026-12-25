@@ -181,6 +181,13 @@ def line_marks(anchor: Row | None, shown: Json, boxes: BoxesFor | None) -> Json:
     return {"boxes": mark_wire(pieces)} if pieces else {}
 
 
+def _on_screen_as_drawn(shown: Json, est: bool) -> bool:
+    """Whether pin `shown` is a bibliography entry's and still on the page it was drawn on: its mark is then the
+    rectangle that was dragged, and only a build after that asks where the entry prints (docs/adr/0099)."""
+    file = _shown_file(shown.get("file"))
+    return file is not None and file.lower().endswith(".bib") and not est
+
+
 def element_marks(r: Row, fmap: FollowElement | None) -> Json:
     """The read-time position of pin r's element on its figure document's current map: {} unless r carries a well-formed
     el (limn.pins.element) and fmap answers its current position; else el_sync and, when the
@@ -231,7 +238,7 @@ def pin_view(
     if superseded_by is not None:
         rec["superseded_by"] = superseded_by
     rec.update(element_marks(r, fmap))
-    rec.update(line_marks(pin.core.anchor, shown, boxes))
+    rec.update(line_marks(pin.core.anchor, shown, None if _on_screen_as_drawn(shown, est) else boxes))
     if pair is not None:
         rec["pair"] = {"doc": pair.doc, **place_wire(pair.place)}
     if claim_holds(r, now) and not is_num(r.get("claim_ts")):

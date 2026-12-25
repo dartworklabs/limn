@@ -26,6 +26,7 @@ from limn.builds.artifacts import (
 )
 from limn.builds.contracts import (
     DocumentBuildQueries,
+    EntryMarkComputation,
     MarkBoxes,
     MarkComputation,
     PinBuildQueries,
@@ -33,7 +34,7 @@ from limn.builds.contracts import (
 )
 from limn.builds.engine import Checkout
 from limn.builds.figure import LocalPublication
-from limn.builds.queries import BuildQueries, no_marks
+from limn.builds.queries import BuildQueries, no_entry_marks, no_marks
 from limn.builds.service import BuildRequests
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc
@@ -155,14 +156,16 @@ def assemble_builds(
     pages: PageFolderCache | Callable[[], PageFolderCache] | None = None,
     figure_shown: Callable[[], None] = lambda: None,
     marks: MarkComputation = no_marks,
+    entry_marks: EntryMarkComputation = no_entry_marks,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
 ) -> BuildSubsystem:
     """Assemble build reads, commands, routes, and startup without import-time adapters.
 
     marks is the forward SyncTeX pass itself, which the pin consumer owns and the composition root injects
     (limn.pins.location.resolve.range_boxes, the same binding POST /api/pick and GET /api/snippet use, so the three
-    paths cannot draw different boxes for the same lines). Without it no answer carries a mark. The cache the answers
-    are kept in is this run's and is made here, beside the parsed maps. pages is what the run keeps of the page
+    paths cannot draw different boxes for the same lines). Without it no answer carries a mark. entry_marks is the same
+    for an entry of a .bib, whose lines SyncTeX does not know (limn.pins.location.resolve.entry_marks). The cache the
+    answers are kept in is this run's and is made here, beside the parsed maps. pages is what the run keeps of the page
     folders on screen (PageFolderCache): the composition root hands in the run's own, as it does maps; without it
     the queries keep one of their own."""
     from limn.builds.routes import HOLD_PATH, POST_PATH, get, post, post_hold
@@ -194,6 +197,7 @@ def assemble_builds(
         lambda: owned_marks,
         marks,
         lambda: owned_pages() if callable(owned_pages) else owned_pages,
+        compute_entry_marks=entry_marks,
     )
     return BuildSubsystem(
         queries.documents(),

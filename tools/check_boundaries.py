@@ -68,6 +68,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "SyncedCopies",
         "TokenCache",
         "assemble_pins",
+        "entry_marks",
         "range_boxes",
         "RevisionJobs",
         "RevisionSubsystem",

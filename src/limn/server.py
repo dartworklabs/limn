@@ -68,6 +68,7 @@ from limn.pins import (
     SyncedCopies,
     TokenCache,
     assemble_pins,
+    entry_marks,
     range_boxes,
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
@@ -305,6 +306,9 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         figure_shown=lambda: pins.commands.refresh_pins_md(),
         marks=lambda doc, file, built, now, pdf, pages, names, line_boxes: range_boxes(
             doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry, line_boxes=line_boxes
+        ),
+        entry_marks=lambda references, pdf, pages: entry_marks(
+            references, pdf, pages, geometry_cache=pins.commands.geometry
         ),
         remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
     )

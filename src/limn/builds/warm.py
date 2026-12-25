@@ -11,7 +11,7 @@ import hashlib
 import os
 import re
 from collections.abc import Callable, Collection, Sequence
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 # What latexmk, pdflatex, bibtex/biber and makeindex write next to the main file, named <stem><suffix>.
@@ -253,6 +253,15 @@ def _cold_part(stored: object) -> tuple[list[str], str] | None:
         return None
     styles, cold = _strings(stored.get("styles")), stored.get("cold")
     return (styles, cold) if styles is not None and isinstance(cold, str) else None
+
+
+def fls_lists(text: str, folder: Path, name: str) -> bool:
+    """Does a .fls say its run, started in folder, read the file `name` of that folder?"""
+    file = os.path.normpath(folder / name)
+    return any(
+        line.startswith("INPUT ") and os.path.normpath(folder / line[len("INPUT ") :]) == file
+        for line in text.splitlines()
+    )
 
 
 def stored_reads(stored: object) -> Reads | None:

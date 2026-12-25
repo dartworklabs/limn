@@ -27,6 +27,7 @@ from limn.revisions.scope import RepoRange
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import Base, add_pin, ps, records, req, split_resp, write_records
+from helpers_folder_names import two_spellings
 
 NFC = unicodedata.normalize("NFC", "서론")
 NFD = unicodedata.normalize("NFD", NFC)
@@ -59,6 +60,7 @@ class Places(unittest.TestCase):
 
     def test_two_files_of_the_two_spellings_keep_their_own_pins(self):
         """With both files in the folder each record stays on its own."""
+        two_spellings(self.root)
         for name in (NFC, NFD):
             (self.root / (name + ".md")).write_text(ascii(name), encoding="utf-8")
         for name in (NFC, NFD):

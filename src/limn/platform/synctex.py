@@ -1,6 +1,7 @@
 """What the SyncTeX file of a build records beside its boxes' places: the names of the inputs, shared by build snapshots
-and forward lookups, and the line TeX was reading as each page left it. No coordinate is read here
-(docs/handbook/domain.md §줄 핀의 상자)."""
+and forward lookups, the line TeX was reading as each page left it, and the blank between the printed lines of each page.
+No box is placed from here: a coordinate is read only for the distance to its neighbour's (docs/handbook/domain.md
+§줄 핀의 상자)."""
 
 import gzip
 import os
@@ -8,9 +9,10 @@ import re
 import stat
 import zlib
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import median
 
 from limn.platform.text import SyncTeXInputName
 
@@ -21,12 +23,19 @@ SYNCTEX_MAX_BYTES = 256 * 1024 * 1024
 # are short; with more than this the file is not SyncTeX's, and the scan stops and names nothing.
 SYNCTEX_LINE_MAX_BYTES = 1024 * 1024
 _SYNCTEX_INPUT = re.compile(rb"^Input:\d+:(.+)$", re.MULTILINE)
-# What the pages' own lines are read from: an input's number and name, a page's start and end, and a box's start - "[" a
-# vertical one, "(" a horizontal one, with the input and the line it was made at - and its end.
+# What the pages are read from: an input's number and name, the file's unit and magnification, a page's start and end,
+# and a box's start - "[" a vertical one, "(" a horizontal one, with the input and the line it was made at, its place (v is
+# its baseline) and its size - and its end.
 _SYNCTEX_PAGE_LINE = re.compile(
-    rb"^(?:Input:(?P<tag>\d+):(?P<name>.+)|\{(?P<page>\d+)|(?P<shut>\})\d*|(?P<open>[\[(])(?P<at>\d+,\d+)[:,].*|(?P<end>[\])]))$",
+    rb"^(?:Input:(?P<tag>\d+):(?P<name>.+)|(?P<scale>Unit|Magnification):(?P<by>\d+)|\{(?P<page>\d+)|(?P<shut>\})\d*"
+    rb"|(?P<open>[\[(])(?P<at>\d+,\d+)"
+    rb"(?:(?:,\d+)?:-?\d+,(?P<v>-?\d+):(?P<wide>-?\d+),(?P<high>-?\d+),(?P<deep>-?\d+)|[:,].*)"
+    rb"|(?P<end>[\])]))$",
     re.MULTILINE,
 )
+# The scaled points of one PDF point (1/72 inch), and what a file's magnification of 1000 stands for: no change of size.
+_SP_PER_POINT = 65536 * 72.27 / 72
+_MAGNIFICATION_ONE = 1000
 
 
 def whole_lines(path: Path) -> Iterator[bytes]:
@@ -82,16 +91,28 @@ class PageShipped:
     holds_line: bool
 
 
+@dataclass(frozen=True)
+class PagesRecord:
+    """What the SyncTeX file of a build says of its pages: the line each left at (`shipped`, in page order as printed), and
+    by page number the blank between its printed lines in PDF points, the middle one of the page (`line_gaps`; 0 where
+    the lines overlap, and no entry for a page without two lines one under the other)."""
+
+    shipped: tuple[PageShipped, ...] = ()
+    line_gaps: Mapping[int, float] = field(default_factory=dict[int, float])
+
+
 @dataclass(slots=True)
 class _SheetBox:
     """A box of the page being read: vertical or horizontal, whether it was made as the page left (`late`), the boxes
-    right inside it, and whether a vertical box and one made before the page left are inside it at any depth."""
+    right inside it, whether a vertical box and one made before the page left are inside it at any depth, and the lowest
+    edge of the printed line read last right inside it (scaled points; None before one and after a vertical box)."""
 
     vertical: bool
     late: bool
     inside: list["_SheetBox"] = field(default_factory=list)
     holds_vertical: bool = False
     holds_earlier: bool = False
+    line_ends: int | None = None
 
     def close_into(self, around: "_SheetBox") -> None:
         """Tell the box around this one what this one, now read whole, is and holds."""
@@ -133,15 +154,45 @@ def _holds_line(sheet: _SheetBox) -> bool:
     return False
 
 
-def pages_shipped(path: Path) -> tuple[PageShipped, ...]:
-    """For each page the SyncTeX file at path (gzip) records, the line TeX was reading as the page left it, in page order
-    as printed. The page's outermost box carries that line, and so does everything the output routine makes or completes
-    then: the head, the foot, the struts of a table on the page, in LuaTeX the kerns inside its lines.
+def _gap_above(around: _SheetBox, box: re.Match[bytes]) -> int | None:
+    """The blank (scaled points, negative for an overlap) between the box that starts at `box`, right inside `around`,
+    and the printed line above it there; None when it is no line under another. The box is noted as the line above the
+    next one.
 
-    A page is left out when it has no box or no end, or when the input's name stands for more than one input of the file
-    (a file read twice), whose lines tell no order. Empty when the file cannot be read as a whole SyncTeX file
-    (whole_lines). Only one page's boxes are held at a time."""
+    The lines of a paragraph, a heading and a displayed formula are horizontal boxes in the vertical box of their column.
+    One of no size (a line number's, a mark's) stands beside a line and is passed over. Two that meet exactly are the rows
+    of a table, whose struts leave no blank to measure."""
+    if not around.vertical:
+        return None
+    if box["open"] == b"[" or box["v"] is None:
+        around.line_ends = None
+        return None
+    base, high, deep = int(box["v"]), int(box["high"]), int(box["deep"])
+    if int(box["wide"]) <= 0 or high + deep <= 0:
+        return None
+    above, around.line_ends = around.line_ends, base + deep
+    return None if above is None or above == base - high else base - high - above
+
+
+def _middle_gap(gaps: Sequence[int], unit: int, magnification: int) -> float:
+    """The middle of gaps (scaled points of a file with this unit and magnification; not empty) in PDF points, 0 when the
+    lines overlap there."""
+    return max(0.0, median(gaps) * unit * magnification / _MAGNIFICATION_ONE / _SP_PER_POINT)
+
+
+def read_pages(path: Path) -> PagesRecord:
+    """What the SyncTeX file at path (gzip) records of the pages: for each, the line TeX was reading as the page left it
+    and the blank between its lines (PagesRecord). The page's outermost box carries that line, and so does everything the
+    output routine makes or completes then: the head, the foot, the struts of a table on the page, in LuaTeX the kerns
+    inside its lines.
+
+    A page's line is left out when it has no box or no end, or when the input's name stands for more than one input of the
+    file (a file read twice), whose lines tell no order. A record of nothing when the file cannot be read as a whole
+    SyncTeX file (whole_lines). Only one page's boxes are held at a time."""
     names: dict[bytes, bytes] = {}
+    scale = {b"Unit": 1, b"Magnification": _MAGNIFICATION_ONE}
+    blanks: dict[int, float] = {}
+    gaps: list[int] = []
     left: list[tuple[int, bytes, bool]] = []
     page = 0
     stamp = b""
@@ -160,6 +211,9 @@ def pages_shipped(path: Path) -> tuple[PageShipped, ...]:
                         sheet = box
                     else:
                         open_boxes[-1].inside.append(box)
+                        gap = _gap_above(open_boxes[-1], found)
+                        if gap is not None:
+                            gaps.append(gap)
                     open_boxes.append(box)
                 elif found["end"]:
                     if open_boxes:
@@ -168,14 +222,19 @@ def pages_shipped(path: Path) -> tuple[PageShipped, ...]:
                             box.close_into(open_boxes[-1])
                 elif found["tag"]:
                     names[found["tag"]] = found["name"]
+                elif found["scale"]:
+                    scale[found["scale"]] = int(found["by"])
                 else:
                     if found["shut"] and sheet is not None:
                         left.append((page, stamp, _holds_line(sheet)))
+                        if gaps:
+                            blanks[page] = _middle_gap(gaps, scale[b"Unit"], scale[b"Magnification"])
                     page = int(found["page"]) if found["page"] else 0
                     sheet = None
                     open_boxes = []
+                    gaps = []
     except (OSError, EOFError, ValueError, zlib.error):
-        return ()
+        return PagesRecord()
     read = Counter(names.values())
     pages: list[PageShipped] = []
     for number, at, holds_line in left:
@@ -183,4 +242,4 @@ def pages_shipped(path: Path) -> tuple[PageShipped, ...]:
         name = names.get(tag)
         if name is not None and read[name] == 1:
             pages.append(PageShipped(number, SyncTeXInputName(os.fsdecode(name)), int(line), holds_line))
-    return tuple(pages)
+    return PagesRecord(tuple(pages), blanks)

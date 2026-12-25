@@ -60,6 +60,8 @@ from limn.administration.document_claims_service import (
     startup_claims,
 )
 
+from helpers_folder_names import two_spellings
+
 HERE_URL = "https://box.example.ts.net:18011/"
 OTHER_URL = "https://host.example.ts.net:18011/"
 SIBLING_URL = "https://box.example.ts.net:18012/"
@@ -431,6 +433,7 @@ class TestStartupClaims:
 
     def test_a_claim_is_for_the_file_of_its_own_spelling_when_both_are_there(self, tmp_path):
         """Two files that differ only in how Unicode spells the name are two documents: a claim stops one of them."""
+        two_spellings(tmp_path)
         names = [unicodedata.normalize(form, "본문.tex") for form in ("NFC", "NFD")]
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/" + names[0]]}))
         for name in names:

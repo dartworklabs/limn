@@ -22,7 +22,15 @@ const THREAD_EVENT = Object.freeze({ CLOSE: 'close', REOPEN: 'reopen', CONFIRM: 
 const RANGE_REL = Object.freeze({ EQUAL: 'equal', INSIDE: 'inside', CONTAINS: 'contains', PARTIAL: 'partial' });
 const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' });
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst', HWP: 'hwp', WORD: 'word' });
+const VIA = Object.freeze({
+  SYNCTEX: 'synctex',
+  TEXT: 'text',
+  MAP: 'map',
+  TYPST: 'typst',
+  HWP: 'hwp',
+  WORD: 'word',
+  BIB: 'bib',
+});
 const DOC_KIND = Object.freeze({
   TEX: 'tex',
   TYPST: 'typst',
@@ -173,6 +181,7 @@ function hasChangesView(kind) {
 }
 const PARAGRAPH_WORDS = Object.freeze({
   '{n}줄': '{n}문단',
+  줄: '문단',
   '드래그한 줄': '드래그한 문단',
   '드래그한 줄 {range}': '드래그한 문단 {range}',
   '저장하면 핀이 가리킬 원문 줄. 누르면 복사': '저장하면 핀이 가리킬 문단 번호. 누르면 복사',
@@ -777,7 +786,7 @@ function showTipText(element, text) {
       return;
     }
   }
-  const under = '[data-tip-at="below"],.md-badges:has(>.nt-chip:not(.nt-under))';
+  const under = '[data-tip-at="below"],:is(.mark,.md-badges):has(>.nt-chip:not(.nt-under))';
   if (top < 4 || element.closest(under)) top = rect.bottom + 8;
   if (top > window.innerHeight - tipHeight - 4 && MOUSE_AT) {
     top = MOUSE_AT[1] + 18;
@@ -5501,6 +5510,7 @@ function readableHead(head) {
 
 
 const PAIR_TIMING = Object.freeze({ waitMs: 250, pointDepth: 1 / 3 });
+const SAME_TOP = 0.01;
 
 
 const PLACE_NONE_NOTE = Object.freeze({
@@ -5579,6 +5589,17 @@ function placeOnPage(side) {
     page = side.page;
   if (side.ranges.length !== 1 || !boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
   return { page: boxes[0].page, y: boxes[0].frac[1] };
+}
+function placeHeight(side) {
+  const place = placeOnPage(side),
+    boxes = (side && side.boxes) || [];
+  if (!place || boxes.length !== 1 || boxes[0].page !== place.page) return 0;
+  const [, top, , height] = boxes[0].frac;
+  return Math.abs(top - place.y) > SAME_TOP ? 0 : Math.max(0, top + height - place.y);
+}
+function wholeDepth(depth, height, top, bottom) {
+  if (height <= 0 || height > bottom - top) return depth;
+  return Math.min(Math.max(depth, top), bottom - height);
 }
 function arrivalDepth(
   point,
@@ -6929,8 +6950,28 @@ function verdictOf(pin) {
 function markMovable(pin) {
   return !!pin && !verdictOf(pin) && pinState(pin) === PIN_STATE.OPEN;
 }
+const ENV_WORDS = [
+  [/^(?:(?:wrap|sub|side(?:ways)?)?figure|tikzpicture)$/, '그림'],
+  [/^(?:(?:wrap|sub|side(?:ways)?|long)?table|tabular[xy]?)$/, '표'],
+  [/^(?:(?:display)?math|(?:sub)?equations?|eqnarray|align(?:at)?|flalign|gather|multline)$/, '식'],
+];
+function objectWord(kind) {
+  const env = /^env:([A-Za-z]+)\*?$/.exec(kind || '')?.[1] ?? '';
+  return ENV_WORDS.find(([names]) => names.test(env))?.[1] ?? '';
+}
 function lineRange(first, last) {
   return 'L' + first + (last !== first ? '-L' + last : '');
+}
+function entryKey(via, text) {
+  const lines = String(text || '').split('\n'),
+    opening = /^\s*(?:\d+\s+)?@\w+\s*[{(]\s*([^\s,{}]{1,200})/;
+  return via === VIA.BIB && lines.filter((line) => opening.test(line)).length === 1
+    ? opening.exec(lines[0])?.[1] || ''
+    : '';
+}
+function placeName(selection) {
+  const key = entryKey(selection.via, selection.snippet);
+  return selection.name + (key ? ' · ' + key : ' ' + lineRange(selection.lo, selection.hi));
 }
 function rangeRelation(first, last, pinFirst, pinLast) {
   if (last < pinFirst || pinLast < first) return null;
@@ -12005,6 +12046,111 @@ function sameMargin(page, one, other) {
   );
 }
 
+function columnAt(page, x, y) {
+  const gutter = searchGutter(page.lines),
+    [scale, skew, , , offset] = page.vt;
+  if (!gutter || skew) return null;
+  const rounding = 0.5 / page.w,
+    [from, to] = gutter.map((edge) => (scale * edge + offset) / page.w),
+    onLeft = x < (from + to) / 2;
+  let left = Infinity,
+    right = -Infinity;
+  for (const line of passageLines(page)) {
+    if (!line) continue;
+    const [start, , width] = line.bounds,
+      before = start + width <= to + rounding,
+      after = start >= from - rounding;
+    if (before && after) continue;
+    if (!before && !after && Math.abs(y - line.centre) <= line.fontSize) return null;
+    if (!(onLeft ? before : after)) continue;
+    left = Math.min(left, start);
+    right = Math.max(right, start + width);
+  }
+  return left < right ? [left, right] : null;
+}
+
+const PRESS_REACH = 1.5;
+const PRESS_REACH_BETWEEN = 2.5;
+const LONE_LINE_MIN = 4;
+
+function pressedLine(page, x, y) {
+  const hit = passagePoint(page, x, y);
+  if (hit) return hit.line;
+  const lines = passageLines(page).filter((line) => !!line);
+  const away = ({ bounds: [, top, , height] }) =>
+    y < top ? y - top : y > top + height ? y - top - height : 0;
+  const over = lines.filter(({ bounds: [left, , width] }) => x >= left && x <= left + width);
+  if (!over.length) return null;
+  const nearest = over.reduce((least, line) => (Math.abs(away(line)) < Math.abs(away(least)) ? line : least)),
+    gap = away(nearest),
+    [left, , width] = nearest.bounds;
+  const between = lines.some(
+    (line) =>
+      line !== nearest &&
+      line.bounds[0] < left + width &&
+      line.bounds[0] + line.bounds[2] > left &&
+      away(line) * gap <= 0 &&
+      Math.abs(away(line)) <= nearest.fontSize * PRESS_REACH_BETWEEN,
+  );
+  return Math.abs(gap) <= nearest.fontSize * (between ? PRESS_REACH_BETWEEN : PRESS_REACH) ? nearest : null;
+}
+
+function firstWord(page, line) {
+  const space = page.lines[line.index].t.indexOf(' ', line.units[0]),
+    end = space < 0 ? line.units.length : line.units.filter((unit) => unit < space).length,
+    [left] = line.glyph(0),
+    [start, , width] = line.glyph(end - 1);
+  return start + width - left;
+}
+
+function wrapsTo(page, from, to) {
+  if (from.centre >= to.centre || !nextInFlow(page, from, to)) return false;
+  if (page.flow.t[page.flow.rows[to.index].at - 1] !== SEARCH_BREAK.HARD) return true;
+  if (!onePitch(page, from, to) || !sameSize(page, from, to) || !sameMargin(page, from, to)) return false;
+  const letterSize = (to.fontSize * page.h) / page.w,
+    left = to.bounds[0];
+  if (left - from.bounds[0] > letterSize / 2) return false;
+  const right = passageLines(page).reduce(
+    (most, line) =>
+      line && Math.abs(line.bounds[0] - left) <= letterSize / 2 && sameSize(page, line, to)
+        ? Math.max(most, line.bounds[0] + line.bounds[2])
+        : most,
+    from.bounds[0] + from.bounds[2],
+  );
+  return from.bounds[0] + from.bounds[2] + letterSize / 5 + firstWord(page, to) > right;
+}
+
+function paragraphStroke(page, x, y) {
+  const pressed = pressedLine(page, x, y);
+  if (!pressed) return null;
+  const lines = passageLines(page);
+  let first = pressed,
+    last = pressed;
+  for (let line = pressed; line;) {
+    first = line;
+    line = lines.find((other) => other && wrapsTo(page, other, first));
+  }
+  for (let line = pressed; line;) {
+    last = line;
+    line = lines.find((other) => other && wrapsTo(page, last, other));
+  }
+  if (first === last) {
+    const beside = (line) =>
+      !!line && line !== first && Math.abs(line.centre - first.centre) < first.fontSize / 2;
+    if ((first.bounds[2] * page.w) / page.h < first.fontSize * LONE_LINE_MIN || lines.some(beside)) return null;
+  }
+  const [startX, startY, startWidth, startHeight] = first.glyph(0),
+    [endX, endY, endWidth, endHeight] = last.glyph(last.units.length - 1);
+  const start = startX + startWidth / 2,
+    end = endX + endWidth / 2,
+    top = startY + startHeight / 8;
+  const stroke = {
+    frac: [Math.min(start, end), top, Math.abs(end - start), endY + (endHeight * 7) / 8 - top],
+    downhill: end >= start,
+  };
+  return stroke.frac[2] > 0 && passageText(page, stroke.frac, stroke.downhill) ? stroke : null;
+}
+
 function textSize(page, { index }) {
   const letters = new Map();
   for (const part of page.lines[index].parts) {
@@ -12220,6 +12366,10 @@ function quoteDrag(selection, boxes, build) {
 const GLYPH_WAIT_MS = 120;
 const quotePages = new WeakMap();
 
+function inTime(ready) {
+  return Promise.race([ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))]);
+}
+
 function dragPage(number) {
   const doc = VECTOR_PDF.doc,
     library = VECTOR_PDF.lib;
@@ -12332,10 +12482,7 @@ async function prepareDrag(selection, downhill, restore = false, pending) {
   if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
   const read = dragPage(selection.page);
   if (!read) return;
-  const page = restore
-    ? await read.settled
-    : read.page ||
-      (await Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))]));
+  const page = restore ? await read.settled : read.page || (await inTime(read.ready));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
   let choice;
   if (restore) {
@@ -12541,6 +12688,35 @@ function mayCite(name) {
   return name === undefined || (name.startsWith('cite.') && name.length > 5);
 }
 
+const UNLABELLED_INSET = 2.2;
+
+
+function continuationRows(rows, first, right) {
+  const { size, x0, y } = first;
+  const below = rows
+    .filter(
+      (row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, x0 + 4 * size),
+    )
+    .sort((one, other) => other.box.y - one.box.y);
+  const found = [];
+  for (const row of below) {
+    const next = row.box;
+    const pitch = ((found.at(-1)?.box.y ?? y) - next.y) / size;
+    if (
+      pitch < 0.9 ||
+      pitch > 1.6 ||
+      Math.abs(next.size - size) > size * 0.15 ||
+      next.x0 < x0 + size * 0.65 ||
+      row.label ||
+      numberedStart.test(row.text) ||
+      (found.length && Math.abs(next.x0 - found[0].box.x0) > size * 0.25)
+    )
+      break;
+    found.push(row);
+  }
+  return found;
+}
+
 function citationLines(lines, point, name) {
   if (!mayCite(name)) return null;
   const rows = lines.flatMap(({ t: folded, box }) => {
@@ -12556,17 +12732,26 @@ function citationLines(lines, point, name) {
     const label = /^\[\s*(\d{1,6})\s*\]/.exec(text);
     return [{ box, text, label }];
   });
-  const candidates = rows.filter(({ box, text, label }) => {
+  const starts = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
     if (!name) {
       const ascent = (point.y - 10 - box.y) / box.size;
       return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
     }
     const drop = (point.y - box.y) / box.size;
-    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= 1.6)) return false;
-    if (label) return true;
-    return inset <= 0.3 && (numberedStart.test(text) || (/^\p{L}/u.test(text) && publicationYear.test(text)));
+    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= UNLABELLED_INSET)) return false;
+    if (label) return inset <= 1.6;
+    if (inset <= 0.3 && numberedStart.test(text)) return true;
+    return (
+      /^\p{L}/u.test(text) &&
+      [text, ...continuationRows(rows, box, box.x1).map((row) => row.text)].some((words) => publicationYear.test(words))
+    );
   });
+  const wrapped = new Set(
+    starts.flatMap((row) => (row.label ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
+  );
+  const labelled = starts.filter((row) => row.label);
+  const candidates = labelled.length ? labelled : starts.filter((row) => !wrapped.has(row.box));
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
   const { size, x0, y } = box;
@@ -12582,26 +12767,8 @@ function citationLines(lines, point, name) {
     boxes[0] = { ...box, x1: title.box.x1 };
     dated = dateField.test(title.text);
   }
-  const below = rows
-    .filter(
-      (row) =>
-        row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(boxes[0].x1, x0 + 4 * size),
-    )
-    .sort((first, second) => second.box.y - first.box.y);
-  for (const row of below) {
-    const next = row.box;
-    const pitch = (boxes[boxes.length - 1].y - next.y) / size;
-    if (
-      pitch < 0.9 ||
-      pitch > 1.6 ||
-      Math.abs(next.size - size) > size * 0.15 ||
-      next.x0 < x0 + size * 0.65 ||
-      row.label ||
-      numberedStart.test(row.text) ||
-      (boxes.length > 1 && Math.abs(next.x0 - boxes[1].x0) > size * 0.25)
-    )
-      break;
-    boxes.push(next);
+  for (const row of continuationRows(rows, box, boxes[0].x1)) {
+    boxes.push(row.box);
     dated ||= dateField.test(row.text);
   }
   if (!name) {
@@ -17711,7 +17878,8 @@ $('#doc').addEventListener('pointerdown', (event) => {
     return;
   }
   cancelLongPress();
-  TAP = { id: event.pointerId, x: event.clientX, y: event.clientY, t: performance.now() };
+  dragPage(Number(pageElement.dataset.page));
+  TAP = { id: event.pointerId, pg: pageElement, x: event.clientX, y: event.clientY, t: performance.now() };
   LONG_PRESS = {
     id: event.pointerId,
     pg: pageElement,
@@ -17837,7 +18005,7 @@ window.addEventListener('pointerup', (event) => {
         LAST_TAP = null;
         doubled = true;
         clickOffStop();
-        doubleTapZoom(tapNow.x, tapNow.y);
+        void doubleTapZoom(tap.pg, tapNow.x, tapNow.y);
       } else LAST_TAP = tapNow;
     }
   }
@@ -17958,16 +18126,49 @@ function isDoubleTap(
     Math.hypot(latest.x - previous.x, latest.y - previous.y) <= 24
   );
 }
+function atFitWidth(width, fit) {
+  return Math.abs(width - fit) <= fit * 0.05;
+}
 function doubleTapWidth(width, fit) {
-  return Math.abs(width - fit) <= fit * 0.05 ? fit * 2 : fit;
+  return atFitWidth(width, fit) ? fit * 2 : fit;
 }
-function doubleTapZoom(x, y) {
-  zoomTo(doubleTapWidth(PAGE_SCALE, fitScale()), x, y);
+const COLUMN_EDGE_PX = 12;
+const COLUMN_GAIN_MAX = 3;
+async function doubleTapZoom(host, x, y) {
+  const scale = PAGE_SCALE,
+    fit = fitScale(),
+    [across, down] = fracAt(host, x, y),
+    read = atFitWidth(scale, fit) ? dragPage(Number(host.dataset.page)) : null,
+    text = read && (read.page ?? (await inTime(read.ready)));
+  if (PAGE_SCALE !== scale || !host.isConnected) return;
+  const column = text && columnAt(text, across, down);
+  if (!column) return zoomTo(doubleTapWidth(scale, fit), x, y);
+  const pdfArea = $('#left'),
+    width = (column[1] - column[0]) * host.getBoundingClientRect().width,
+    gain = Math.min(COLUMN_GAIN_MAX, (pdfArea.clientWidth - 2 * COLUMN_EDGE_PX) / width);
+  zoomTo(PAGE_SCALE * gain, x, y);
+  const pageRect = host.getBoundingClientRect(),
+    middle = pageRect.left + ((column[0] + column[1]) / 2) * pageRect.width;
+  pdfArea.scrollLeft += middle - (pdfArea.getBoundingClientRect().left + pdfArea.clientWidth / 2);
 }
-function quickPick(pageElement, clientX, clientY) {
-  const [x, y] = fracAt(pageElement, clientX, clientY),
-    quickFrac = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
-  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3], true);
+function quickPick(host, clientX, clientY) {
+  const [x, y] = fracAt(host, clientX, clientY),
+    read = REPICK ? null : dragPage(Number(host.dataset.page));
+  const pick = (page) => {
+    if (!host.isConnected || (page && quickParagraph(host, page, x, y))) return;
+    const [startX, startY, endX, endY] = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
+    finishRect(host, newBox(host), startX, startY, endX, endY, true);
+  };
+  if (!read || read.page) pick(read?.page);
+  else void inTime(read.ready).then(pick);
+}
+function quickParagraph(host, page, x, y) {
+  const stroke = REPICK ? null : paragraphStroke(page, x, y);
+  if (!stroke) return false;
+  const { frac, downhill } = stroke,
+    [left, top, width, height] = frac,
+    [startX, endX] = downhill ? [left, left + width] : [left + width, left];
+  return finishRect(host, newBox(host), startX, top, endX, top + height, false, initialChoice(page, frac, downhill));
 }
 function quickBox(x, y, figure) {
   const halfWidth = figure ? QUICK_FIGURE_HALF : QUICK_HALF_WIDTH,
@@ -18425,6 +18626,7 @@ function watchPairPointer() {
 }
 
 const PAIR_FLASH_MS = 1200;
+const PLACE_GAP = 8;
 
 function readingHeight(area) {
   return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
@@ -18456,10 +18658,12 @@ function pairReadingPoint() {
   }
   return null;
 }
-function depthScrollTop(pageBox, y, depth) {
+function depthScrollTop(pageBox, y, depth, height) {
   const pdfArea = $('#left'),
     rect = pageBox.getBoundingClientRect(),
-    want = pdfArea.getBoundingClientRect().top + depth;
+    area = popoverFreeArea(),
+    at = pdfArea.getBoundingClientRect().top + depth,
+    want = wholeDepth(at, height * rect.height, area.top + PLACE_GAP, area.bottom - PLACE_GAP);
   return Math.max(
     0,
     Math.min(
@@ -18468,18 +18672,18 @@ function depthScrollTop(pageBox, y, depth) {
     ),
   );
 }
-function placeAtDepth(page, y, depth, instant) {
+function placeAtDepth(page, y, depth, instant = false, height = 0) {
   const pageBox = document.getElementById('p' + page);
   if (!pageBox) return;
   if (instant) {
     endJumpForScroll();
-    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth, height);
     return;
   }
-  glideTo(depthScrollTop(pageBox, y, depth));
+  glideTo(depthScrollTop(pageBox, y, depth, height));
   arrivalWatch(() => {
     const currentBox = document.getElementById('p' + page);
-    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
+    return currentBox ? depthScrollTop(currentBox, y, depth, height) : null;
   });
 }
 function clearPairFlash() {
@@ -25066,7 +25270,8 @@ function arriveAt(ask, answer, elapsedMs, asked, instant) {
     to = answer.to,
     place = placeOnPage(to);
   if (landingHolds(asked, now, answer, elapsedMs) && to && place) {
-    pairPlaces().placeAt(place.page, place.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    const depth = arrivalDepth(ask.point, ask.build, answer.from);
+    pairPlaces().placeAt(place.page, place.y, depth, instant, placeHeight(to));
     pairPlaces().flashBoxes(to.boxes || []);
   } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
   sayArrival(answer);
@@ -25153,7 +25358,8 @@ async function goToSide(doc, side) {
       place = departurePlace(answer, build),
       note = departureNote(answer, build);
     if (place) {
-      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant);
+      const height = placeHeight(answer.from);
+      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant, height);
       if (side.ranges.length) pairPlaces().flashBoxes(place.boxes);
     }
     if (note)
@@ -25181,7 +25387,7 @@ function landPinPlace(answer, depth, instant) {
   const to = answer.to,
     place = placeOnPage(to);
   if (answer.level !== 'none' && to && !to.place_error && place && META && to.pdf_build === META.pages_build) {
-    pairPlaces().placeAt(place.page, place.y, depth, instant);
+    pairPlaces().placeAt(place.page, place.y, depth, instant, placeHeight(to));
     pairPlaces().flashBoxes(to.boxes || []);
   }
   sayArrival(answer);
@@ -26370,6 +26576,30 @@ function removeDraft(key) {
     sessionStorage.removeItem(key);
   } catch (error) {}
 }
+function sentKey() {
+  return (META ? draftKey(META.label, DOC) : 'limnDraft:').replace('limnDraft:', 'limnDraftSent:');
+}
+function keepSentDraft(key, sent) {
+  writeDraft(key, JSON.stringify(sent));
+}
+function sentDraft(request) {
+  let stored = null;
+  try {
+    stored = JSON.parse(readDraft(sentKey()) || 'null');
+  } catch (error) {}
+  if (!isRecord(stored) || stored.request !== request) return null;
+  const { idem, top, note, rev: revision } = stored;
+  return {
+    request,
+    idem: typeof idem === 'string' ? idem : undefined,
+    top: typeof top === 'number' ? top : undefined,
+    note: typeof note === 'string' ? note : undefined,
+    rev: typeof revision === 'number' ? revision : undefined,
+  };
+}
+function isRestoredDraft() {
+  return !!DRAFT.origin && !!COMPOSE.current && DRAFT.origin.current === COMPOSE.current;
+}
 function holdDraftUntil(note) {
   const held = { note, key: DRAFT.key, value: DRAFT.key ? readDraft(DRAFT.key) : null };
   if (held.key) DRAFT.holds.set(held.key, held);
@@ -26494,7 +26724,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('beforeunload', (event) => {
   syncDraft();
-  const kept = [...UNSTORED$1].filter(([key]) => !DRAFT.holds.has(key));
+  const kept = [...UNSTORED$1].filter(([key]) => !DRAFT.holds.has(key) && !key.startsWith('limnDraftSent:'));
   for (const [key, value] of kept) writeDraft(key, value);
   if (!kept.some(([key]) => UNSTORED$1.has(key))) return;
   event.preventDefault();
@@ -28025,6 +28255,24 @@ function isSelectionPopoverOpen() {
 function isDrawnOver(selection) {
   return !!SELECTION_POPOVER_SPOT && !!selection && isMarkdownDoc() && selection.doc === DOC;
 }
+function selectedPlace(selection) {
+  const page =
+      selection.page && !isMarkdownDoc() ? translateTemplate('{page}쪽', { page: selection.page }) + ' · ' : '',
+    source = html`<span class="sp-src" translate="no">${selection.name + ' ' + lineRange(selection.lo, selection.hi)}</span>`;
+  if (isRegion(selection))
+    return html`${page}${translate('영역')} · ${translate(selection.quote || selection.n_chars ? '글자 포함' : '글자 없음')}`;
+  if (isFigureKind(META ? META.kind : undefined)) return source;
+  const key = entryKey(selection.via, selection.snippet);
+  if (key)
+    return html`<span class="sp-key">${translateTemplate('문헌 {key}', { key })}</span> <span class="sp-src" translate="no">${selection.name}</span>`;
+  const object = objectWord(kindFor(selection.scope, selection.env)),
+    what = object
+      ? translate(object)
+      : selection.scope === 'raw'
+        ? translate(paragraphWords('줄'))
+        : scopeLabel(selection);
+  return html`${page}${what || translate(paragraphWords('줄'))} ${source}`;
+}
 function drawSelectionPopover() {
   const selection = COMPOSE.current;
   if (
@@ -28039,11 +28287,9 @@ function drawSelectionPopover() {
     return;
   }
   const loc = findElement(SELECTION_POPOVER, '.sp-loc', HTMLElement);
-  loc.textContent = !selection
-    ? translate('찾는 중')
-    : isRegion(selection)
-      ? translateTemplate('쪽 {page} 영역', { page: selection.page })
-      : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  if (selection) setHtml(loc, selectedPlace(selection));
+  else loc.textContent = translate('찾는 중');
+  loc.dataset.tip = selection && !isRegion(selection) ? loc.textContent : '';
   SELECTION_POPOVER_FIELD.placeholder = $('#note').placeholder;
   findElement(SELECTION_POPOVER, '[data-act=pop-question]', HTMLElement).setAttribute(
     'aria-pressed',
@@ -28554,7 +28800,7 @@ function renderComposer() {
   }
   $('#composer').classList.remove('region');
   const copy = selection.name + ' L' + selection.lo + '-L' + selection.hi;
-  $('#c-loc').textContent = selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  $('#c-loc').textContent = placeName(selection);
   $('#c-loc').dataset.copy = copy;
   followRange(selection, COMPOSE.box, renderComposer, QUOTE_OPEN_SELECTION === selection);
   renderElement(selection, COMPOSE.box);
@@ -28957,16 +29203,32 @@ function claimTag(pin) {
   const claim = claimInfo(pin);
   return html`<span class="badge badge-claimed${claim.late ? ' late' : ''}" data-claim="${pin.id}" data-tip="${claim.tip}">${lucideIcon('clock')}<span class="ct">${claim.t}</span></span>`;
 }
-function locText(pin) {
-  return isRegion(pin) ? translate('영역') : lineRange(pin.lo, pin.hi);
-}
-function locCopy(pin) {
-  const name =
+function pinFileName(pin) {
+  return (
     pin.name ||
     String(pin.file || pin.pdf || '')
       .split('/')
-      .pop();
+      .pop()
+  );
+}
+function locText(pin) {
+  if (isRegion(pin)) return translate('영역');
+  const key = entryKey(pin.via, pin.anchor?.head);
+  return key ? pinFileName(pin) + ' · ' + key : lineRange(pin.lo, pin.hi);
+}
+function locCopy(pin) {
+  const name = pinFileName(pin);
   return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
+}
+const PLACE_WORDS_MAX = 40;
+function placeWords(pin) {
+  const quote = Array.from(isFigureKind(docInfo(pdoc(pin))?.kind) ? '' : String(pin.quote || '').trim()),
+    key = isRegion(pin) ? '' : entryKey(pin.via, pin.anchor?.head),
+    object = isRegion(pin) ? '영역' : objectWord(pin.kind),
+    word = key ? translateTemplate('문헌 {key}', { key }) : object && translate(object),
+    words = quote.slice(0, PLACE_WORDS_MAX).join('').trimEnd() + (quote.length > PLACE_WORDS_MAX ? '…' : '');
+  if (!words) return html`${word || locText(pin)}`;
+  return html`${word ? word + ' · ' : ''}<span class="go-q" translate="no">“${markHiddenHtml(words)}”</span>`;
 }
 function docChip(pin) {
   if (!(SHOW_ALL && multiDoc())) return html``;
@@ -29693,7 +29955,6 @@ function card(pin) {
     page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '',
     viewTip = past && !reading ? translate('카드 펼치기') : TIP_TEXT.view;
   const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -29709,6 +29970,8 @@ function card(pin) {
             : CARD_DOT.OPEN,
     ),
     unfold = open || (!inReview && editing);
+  const place = [page, unfold ? locText(pin) : placeWords(pin)].filter(Boolean);
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber}${place.map((part) => html` · ${part}`)}</span></span>`;
   const folded = LAYOUT !== LAYOUT_MODE.WIDE && !unfold;
   const authorAvatar =
     folded && who(pin.author)
@@ -38875,6 +39138,13 @@ async function lookupPinSave(
 }
 
 const SAVE_SOURCE = 'composer-save';
+function hasAppend(pin, note, revision, text) {
+  const head = note ? note + '\n' : '',
+    now = pin?.note || '';
+  if (!pin || (pin.rev || 0) <= revision || !now.startsWith(head)) return false;
+  const added = /^\(추가 \d{2}:\d{2}\) ([^]*)$/.exec(now.slice(head.length))?.[1];
+  return added === text || !!added?.startsWith(text + '\n');
+}
 async function appendToPin(id, text) {
   if (COMPOSE.saving || viewerBlocked()) return;
   const prior = PINS.find((pin) => pin.id === id);
@@ -38893,26 +39163,12 @@ async function appendToPin(id, text) {
   const hints = [...new Set((prior.mentions || []).concat(mentionHints($('#note'))))],
     body = { note_append: text, base_rev: prior.rev || 0 };
   if (hints.length) body.mentions = hints;
-  try {
-    const { status, data } = await api('POST /api/pins/{id}/edit', {
-      id,
-      body,
-      what: '메모 덧붙이기',
-      where: NOTICE_HOST.COMPOSER,
-      intent: 'append',
-      expect: [409],
-    });
-    if (status === 409) {
-      bannerNote(
-        NOTICE_HOST.COMPOSER,
-        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
-        NOTICE_KIND.WARN,
-        null,
-        { source: 'POST /api/pins/' + id + '/edit append' },
-      );
-      await composerPins().load();
-      return;
-    }
+  const source = 'POST /api/pins/' + id + '/edit append',
+    sentAt = sentKey(),
+    request = JSON.stringify([META?.me?.login, 'append', id, text]),
+    earlier = sentDraft(request);
+  const appended = async (written, revision) => {
+    removeDraft(sentAt);
     const closed = composeOwns(selection, box, visit, fields) || restoredDraftOwns(draft);
     if (composeOwns(selection, box, visit, fields)) {
       setComposeBox(null);
@@ -38927,13 +39183,48 @@ async function appendToPin(id, text) {
     const chip = undoNote(
       NOTICE_PLACE.CHIP,
       translateTemplate('#{id} 에 덧붙였습니다', { id }),
-      { label: '되돌리기', wait: true, fn: () => undoAppend(id, priorNote, data.pin.rev) },
+      { label: '되돌리기', wait: true, fn: () => undoAppend(id, written, revision) },
       { pin: id, pending: true, label: translate('덧붙임') },
     );
     await composerPins().load();
     settleChip(chip);
     if (after) focusPlace(selection, id, after);
+  };
+  try {
+    if (earlier?.note !== undefined && earlier.rev !== undefined && hasAppend(prior, earlier.note, earlier.rev, text)) {
+      sourceOk(source);
+      await appended(earlier.note, earlier.rev + 1);
+      return;
+    }
+    const revision = prior.rev || 0;
+    keepSentDraft(sentAt, { request, note: priorNote, rev: revision });
+    const { status, data } = await api('POST /api/pins/{id}/edit', {
+      id,
+      body,
+      what: '메모 덧붙이기',
+      where: NOTICE_HOST.COMPOSER,
+      intent: 'append',
+      expect: [409],
+    });
+    if (status === 409 && !hasAppend(data.pin, priorNote, revision, text)) {
+      bannerNote(
+        NOTICE_HOST.COMPOSER,
+        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
+        NOTICE_KIND.WARN,
+        null,
+        { source },
+      );
+      await composerPins().load();
+      return;
+    }
+    await appended(priorNote, status === 409 ? revision + 1 : (data.pin.rev ?? revision + 1));
   } catch (error) {
+    if (isApiError(error) && error.status && error.status < 500) return;
+    if (!(await composerPins().load())) return;
+    const revision = prior.rev || 0;
+    if (!hasAppend(findAnyPin(id), priorNote, revision, text)) return;
+    sourceOk(source);
+    await appended(priorNote, revision + 1);
   } finally {
     setComposeSaving(false);
     syncComposeSaveButtons();
@@ -39037,9 +39328,13 @@ async function savePin(verdict) {
   }
   const fields = composeFields(),
     draft = savedDraftSnapshot();
-  const login = META?.me?.login,
+  const sentAt = sentKey(),
+    login = META?.me?.login,
     request = JSON.stringify([visit, intent, login, fields, body]),
-    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+    asked = JSON.stringify([login, 'pin', body]);
+  const earlier = isRestoredDraft() ? sentDraft(asked) : null,
+    restored = earlier?.idem ? { request, idem: earlier.idem, top: earlier.top ?? 0 } : null,
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : restored;
   const droppedAtPress = new Map(),
     activeAtPress = previous && DROPPED.length ? composerPins().serverActivePinIds() : null;
   if (activeAtPress) {
@@ -39103,7 +39398,10 @@ async function savePin(verdict) {
     } finally {
       done();
     }
-    if (kept && finishDraft()) focusClosed();
+    if (kept) {
+      removeDraft(sentAt);
+      if (finishDraft()) focusClosed();
+    }
     return;
   }
   const snapshot = selectionSnapshot();
@@ -39112,6 +39410,7 @@ async function savePin(verdict) {
     setComposeRetrySave(attempt);
     const idem = composerQueue().keyed() ? attempt?.idem || composerQueue().key() : undefined,
       top = attempt?.top ?? topPinId();
+    if (idem) keepSentDraft(sentAt, { request: asked, idem, top });
     let status = 0,
       data = null;
     const ask = {
@@ -39136,6 +39435,7 @@ async function savePin(verdict) {
           sourceOk(SAVE_SOURCE);
           if (await composerQueue().save(selection, note, out, hints, { idem, top })) {
             endFailedSaves();
+            removeDraft(sentAt);
             if (finishDraft()) focusClosed();
             return null;
           }
@@ -39179,6 +39479,7 @@ async function savePin(verdict) {
     data = await write(previous);
     if (!data) return;
     setComposeRetrySave(null);
+    removeDraft(sentAt);
     const id = data.id;
     endFailedSaves();
     const closed = finishDraft(),
@@ -39299,6 +39600,27 @@ function saveRefused(selection, data, what) {
 }
 
 
+function keptRegion(region, choice) {
+  const pieces = (choice?.mode === 'text' && choice.text?.pieces) || [];
+  if (pieces.length < 2) return region;
+  const widest = pieces.reduce((most, piece) => (piece[2] > most[2] ? piece : most));
+  if (pieces.some((piece) => piece[0] >= widest[0] + widest[2] || piece[0] + piece[2] <= widest[0])) return region;
+  const left = Math.min(...pieces.map((piece) => piece[0])),
+    top = Math.min(...pieces.map((piece) => piece[1])),
+    right = Math.max(...pieces.map((piece) => piece[0] + piece[2])),
+    bottom = Math.max(...pieces.map((piece) => piece[1] + piece[3]));
+  const pageWidth = (region.x1 - region.x0) / region.frac[2],
+    pageHeight = (region.y1 - region.y0) / region.frac[3];
+  return {
+    ...region,
+    x0: left * pageWidth,
+    y0: top * pageHeight,
+    x1: right * pageWidth,
+    y1: bottom * pageHeight,
+    frac: [left, top, right - left, bottom - top],
+  };
+}
+
 async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
@@ -39340,7 +39662,7 @@ async function pick(region, downhill) {
     setBusy(false);
     if (!repick) clearPendingSave();
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
-      await composerQueue().pick(region);
+      await composerQueue().pick(keptRegion(region, releasedDrag(COMPOSE.box)?.choice));
       if (seq !== PICKSEQ) return;
       if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
       if (COMPOSE.pendingSave) {
@@ -40097,7 +40419,10 @@ function offRecords() {
   );
 }
 function offAll() {
-  return offRecords().then((records) => (records || []).filter(isQueuedPin));
+  return offRecords().then((records) => (records || []).filter(isMyQueuedPin));
+}
+function isMyQueuedPin(value) {
+  return isQueuedPin(value) && (!value.by || value.by === writerLogin());
 }
 function isTextOrAbsent(value) {
   return value === undefined || typeof value === 'string';
@@ -40157,7 +40482,8 @@ function isQueuedPin(value) {
         typeof lines.text === 'string' &&
         isTextOrNull(lines.kind) &&
         isTextOrNull(lines.scope))) &&
-    typeof value.idem === 'string'
+    typeof value.idem === 'string' &&
+    isTextOrAbsent(value.by)
   );
 }
 function offAdd(rec) {
@@ -40228,7 +40554,7 @@ function offDel(id) {
 async function offlineSync() {
   const records = await offRecords();
   if (!records) return;
-  const all = records.filter(isQueuedPin);
+  const all = records.filter(isMyQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -41118,6 +41444,7 @@ async function offlineQueueSave(
         }
       : null,
     idem: (tried && tried.idem) || offlineKey(),
+    by: writerLogin(),
   };
   if (found && typeof selection.page !== 'number' && !lined) {
     bannerNote(
@@ -41194,6 +41521,10 @@ function offlineKey() {
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
 }
+function refusedWhy(error) {
+  if (!isApiError(error) || error.status < 400 || error.status >= 500) return null;
+  return errText(error.data) || 'HTTP ' + error.status;
+}
 async function offlinePlaceLines(rec) {
   const kept = rec.lines;
   if (!kept) return null;
@@ -41206,13 +41537,11 @@ async function offlinePlaceLines(rec) {
       expect: [413],
     });
   } catch (error) {
-    const status = isApiError(error) ? error.status : 0;
-    return status >= 400 && status < 500 ? null : 'net';
+    const why = refusedWhy(error);
+    return why === null ? 'net' : { why };
   }
-  const source =
-    answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
-      ? answer.data
-      : null;
+  if (answer.data && isRefusal(answer.data)) return { why: errText(answer.data) || 'HTTP ' + answer.status };
+  const source = answer.status === 200 && answer.data && Array.isArray(answer.data.lines) ? answer.data : null;
   const at = source ? linesWhere(source.lines.map(String), kept) : null,
     src_mtime = source?.src_mtime;
   if (!at) return null;
@@ -41321,12 +41650,16 @@ async function offlineFlush() {
     return;
   }
   try {
-    await api('GET /api/meta', {
+    const { data } = await api('GET /api/meta', {
       query: withDocQuery('?light=1'),
       what: '상태 확인',
       silent: true,
       wait: API_WAIT.POLL,
     });
+    if ((data?.me?.login || '') !== writerLogin()) {
+      OFF.flushing = false;
+      return;
+    }
   } catch (error) {
     OFF.flushing = false;
     return;
@@ -41367,13 +41700,13 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        place = placed;
-        if (!place) {
+        if (!placed || 'why' in placed) {
           rec.held = true;
-          rec.why = translate('그사이 그 줄들의 글이 바뀌었습니다');
+          rec.why = placed ? placed.why : translate('그사이 그 줄들의 글이 바뀌었습니다');
           if (await offMark(rec)) held++;
           continue;
         }
+        place = placed;
       } else {
         const box = offlineBox(rec);
         if (!box) {
@@ -41398,7 +41731,13 @@ async function offlineFlush() {
             await api('POST /api/pick', { body: pickRequest, what: '위치 찾기', silent: true, wait: API_WAIT.SEND })
           ).data;
         } catch (error) {
-          failed++;
+          const why = refusedWhy(error);
+          if (why === null) failed++;
+          else {
+            rec.held = true;
+            rec.why = why;
+            if (await offMark(rec)) held++;
+          }
           continue;
         }
         if (!picked || typeof picked !== 'object' || isRefusal(picked)) {
@@ -41481,7 +41820,8 @@ async function offlineFlush() {
   } finally {
     OFF.flushing = false;
     try {
-      await offWroteKeep(await offAll());
+      const rest = await offRecords();
+      if (rest) await offWroteKeep(rest);
     } catch (error) {}
     await offlineSync();
     await loadPins();
@@ -41582,7 +41922,13 @@ async function offUiRedo(rec, button) {
     return;
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
-    if (!docInfo(docName)) return;
+    if (!docInfo(docName)) {
+      lineNote(translateTemplate('{doc} (설정에 없는 문서)', { doc: docName }), NOTICE_KIND.WARN, null, {
+        life: NOTICE_LIFE.CLICK,
+        literal: true,
+      });
+      return;
+    }
     await switchDoc(docName, {
       retry: () => {
         const still = offUiRec(rec.id);
@@ -41982,9 +42328,7 @@ function pressedAsOf(pin) {
 function selectionTargetName(selection) {
   const figureRoot = figureVerdictRoot(selection);
   if (figureRoot && selection.page !== undefined) return figureName(selection.page, figureRoot);
-  return isRegion(selection)
-    ? translateTemplate('{page}쪽 영역', { page: selection.page })
-    : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  return isRegion(selection) ? translateTemplate('{page}쪽 영역', { page: selection.page }) : placeName(selection);
 }
 
 function figureName(page, root) {
@@ -46250,7 +46594,7 @@ const SPLIT = {
   meta: null,
   lines: [],
   scale: 0,
-  fit: true,
+  chosen: null,
   share: SPLIT_SHARE.start,
 };
 function setSplitOpen(open) {
@@ -46275,9 +46619,11 @@ function setSplitMeta(meta) {
 function setSplitLines(lines) {
   SPLIT.lines = lines;
 }
-function setSplitScale(scale, fit) {
+function setSplitScale(scale) {
   SPLIT.scale = scale;
-  SPLIT.fit = fit;
+}
+function setSplitChosen(width) {
+  SPLIT.chosen = width;
 }
 function setSplitShare(share) {
   SPLIT.share = share;
@@ -46509,15 +46855,10 @@ function sideRoom() {
     style = getComputedStyle(body);
   return Math.max(0, Math.floor(body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
 }
-function sideOpenScale(meta) {
-  const widest = sideWidest(meta),
-    common = commonWidth(meta.pages.map((page) => page.pt_w));
-  return openScale(isFigureKind(meta.kind), common > 0 ? common : widest, widest, sideRoom(), true);
-}
-function sideBoundedScale(meta, scale) {
+function sideScale(meta, width) {
   const widest = sideWidest(meta),
     bounds = widthBounds(sideRoom(), widest * POINT_PX);
-  return Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest;
+  return Math.min(bounds[1], Math.max(bounds[0], width)) / widest;
 }
 function drawSidePages(meta, doc, spot) {
   const column = document.createElement('div');
@@ -46543,8 +46884,7 @@ function drawSidePages(meta, doc, spot) {
 }
 function standSidePages(meta, spot) {
   if (!sideRoom()) return;
-  if (SPLIT.fit || !SPLIT.scale) setSplitScale(sideOpenScale(meta), true);
-  else setSplitScale(sideBoundedScale(meta, SPLIT.scale), false);
+  setSplitScale(sideScale(meta, SPLIT.chosen ?? sideRoom()));
   sizeSidePages();
   placePageSpot(spot);
   drawSidePage();
@@ -46563,8 +46903,12 @@ function refitSidePages(spot) {
 function zoomSidePages(steps) {
   const meta = SPLIT.meta;
   if (!meta) return;
-  const spot = readPageSpot();
-  setSplitScale(sideBoundedScale(meta, SPLIT.scale * Math.pow(ZOOM_STEP, steps)), false);
+  const spot = readPageSpot(),
+    widest = sideWidest(meta),
+    fitted = sideRoom();
+  setSplitScale(sideScale(meta, SPLIT.scale * widest * Math.pow(ZOOM_STEP, steps)));
+  const width = SPLIT.scale * widest;
+  setSplitChosen(Math.abs(width - fitted) > fitted * 1e-3 ? width : null);
   sizeSidePages();
   placePageSpot(spot);
 }
@@ -47555,11 +47899,12 @@ function markSidePairBusy(busy) {
   if (busy) button.setAttribute('aria-busy', 'true');
   else button.removeAttribute('aria-busy');
 }
-function placeSidePair(page, y, boxes) {
+function placeSidePair(page, y, tall, boxes) {
   const pageBox = sidePageBox(page);
   if (!pageBox) return false;
   const height = pageBox.getBoundingClientRect().height,
-    depth = $('#split-body').clientHeight * PAIR_TIMING.pointDepth;
+    room = $('#split-body').clientHeight,
+    depth = wholeDepth(room * PAIR_TIMING.pointDepth, tall * height, PLACE_GAP, room - PLACE_GAP);
   placePageSpot({ page, frac: height > 0 ? y - depth / height : y });
   flashPairBoxes(boxes, sidePageBox);
   keepCurrentSideSpot();
@@ -47601,7 +47946,7 @@ async function moveSideToPair() {
     to.pdf_build === SPLIT.meta.pages_build &&
     place
   ) {
-    if (!placeSidePair(place.page, place.y, to.boxes || [])) return;
+    if (!placeSidePair(place.page, place.y, placeHeight(to), to.boxes || [])) return;
   } else if (answer.level !== 'none' && !(to && to.place_error)) return;
   const note = arrivalNote(answer);
   if (note)

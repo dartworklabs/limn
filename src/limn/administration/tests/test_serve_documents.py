@@ -34,6 +34,7 @@ from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, Pai
 from limn.runtime.startup import StartupRefused
 
 from helpers import DEFAULT_ACCESS, needs_tex
+from helpers_folder_names import two_spellings
 from helpers_office import docx, hwp, hwpx
 
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
@@ -430,6 +431,7 @@ class FigureRegistration(unittest.TestCase):
 
     def test_the_document_of_two_spellings_is_the_one_that_was_typed(self):
         """With a file of each spelling in the folder each --doc has its own."""
+        two_spellings(self.ms)
         for form in ("NFC", "NFD"):
             (self.ms / (unicodedata.normalize(form, "그림") + ".pdf")).write_bytes(b"%PDF-1.4\n")
         for form in ("NFC", "NFD"):

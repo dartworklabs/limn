@@ -49,7 +49,7 @@ import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { $, focusFell, focusHold, findAll, findMaybe } from '../platform/dom.ts';
 import { roveSegment } from '../platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from '../app/rules-tables.ts';
-import { lineRange } from '../app/rules-pins.ts';
+import { lineRange, placeName } from '../app/rules-pins.ts';
 import { isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { imeOpen } from '../platform/composition.ts';
 import { QUOTE_OPEN, autoGrow } from './view-text.ts';
@@ -189,7 +189,7 @@ function renderComposer() {
   }
   $('#composer').classList.remove('region');
   const copy = selection.name + ' L' + selection.lo + '-L' + selection.hi;
-  $('#c-loc').textContent = selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  $('#c-loc').textContent = placeName(selection);
   $('#c-loc').dataset.copy = copy;
   // The box over the lines being chosen, before renderElement: on a figure document the element's own box is what the
   // pin will carry, and that draw is the one that stands.

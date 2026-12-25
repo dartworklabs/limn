@@ -269,7 +269,7 @@ class GestureLogic(unittest.TestCase):
     def test_double_tap_is_two_taps_within_300ms_and_24px_and_toggles_fit_and_2x(self):
         """A second tap near the first zooms: fit width -> 2x, any other width -> fit width."""
         got = self.run_js(
-            ["isDoubleTap", "doubleTapWidth"],
+            ["isDoubleTap", "atFitWidth", "doubleTapWidth"],
             "[isDoubleTap({t:0,x:10,y:10},{t:250,x:20,y:25}),isDoubleTap({t:0,x:10,y:10},{t:350,x:10,y:10}),"
             "isDoubleTap({t:0,x:10,y:10},{t:100,x:40,y:10}),isDoubleTap(null,{t:0,x:0,y:0}),"
             "doubleTapWidth(800,800),doubleTapWidth(830,800),doubleTapWidth(1600,800),doubleTapWidth(500,800)]",
@@ -2628,7 +2628,7 @@ class PhoneTouchSizes(ViewerBase):
 
     def test_the_card_row_is_three_icons_and_two_names_and_the_head_is_one_link(self):
         """An open card's six equal buttons were 40px wide in a tablet panel (diagnosis P4): [보기] is now the head's
-        'No. N · L… · N쪽' link (one tap, the same place), [삭제][수정][풀기] are icons with names for screen readers and tooltips,
+        'No. N · N쪽 · L…' link (one tap, the same place), [삭제][수정][풀기] are icons with names for screen readers and tooltips,
         [답글][완료] keep their names; every one still answers a 44px box and keeps its data-act."""
         page = self.view(PHONE)
         card = self.open_card(page)
@@ -2659,7 +2659,7 @@ class PhoneTouchSizes(ViewerBase):
             card,
         )
         self.assertEqual(len(head), 1)
-        self.assertRegex(head[0], r"^No\. \d+ · L30-L31 · 1쪽$")
+        self.assertRegex(head[0], r"^No\. \d+ · 1쪽 · L30-L31$")
         self.assertEqual(page.evaluate(MISSES_44, card + " .acts button," + card + " .head [data-act=view]"), [])
 
     def test_the_mouse_actions_share_one_compact_gap(self):

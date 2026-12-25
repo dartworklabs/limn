@@ -16,6 +16,7 @@ from limn.administration import update_request_service
 from limn.pins.location import http as location_http
 from limn.runtime.documents import Doc, DocKind
 
+from helpers import UI_EN
 from helpers_access import ALICE, BOB, AccessBase
 
 HANDBOOK = Path(__file__).resolve().parents[4] / "docs/handbook"
@@ -91,6 +92,34 @@ class TheApiPage(AccessBase):
                 self.assertEqual(len(lines), 1)
                 for path in ("/api/pick", "/api/revision-build", "/api/update/check"):
                     self.assertIn("`%s`" % path, lines[0])
+
+    def test_every_page_names_each_document_kind_that_takes_a_suggested_edit(self):
+        """A suggested edit is taken on every kind of Doc.takes_suggestions, and the texts that list them agree - the
+        English sentence a refusal shows in the viewer included."""
+        words = {
+            "tex": "LaTeX",
+            "typst": "Typst",
+            "hwp": "HWP",
+            "word": "Word",
+            "markdown": "Markdown",
+            "text": "텍스트",
+        }
+        taken = {k for k in typing.get_args(DocKind) if Doc.takes_suggestions.fget(mock.Mock(kind=k))}
+        self.assertEqual(taken, set(words))
+        domain = (HANDBOOK / "domain.md").read_text(encoding="utf-8").splitlines()
+        texts = {
+            "pin row": row("| `POST` | `/api/pin` |"),
+            "record row": row("| `suggest` |"),
+            "domain term": next(ln for ln in domain if ln.startswith("| **제안 수정(`suggest`)** |")),
+            "domain rule": next(ln for ln in domain if ln.startswith("제안을 받는 문서(`takes_suggestions`)")),
+        }
+        for name, text in texts.items():
+            for word in words.values():
+                with self.subTest(text=name, word=word):
+                    self.assertIn(word, text)
+        for word in (*list(words.values())[:-1], "text document"):
+            with self.subTest(text="ui_en.json", word=word):
+                self.assertIn(word, UI_EN["reason:suggest_unsupported"])
 
 
 class OtherPages(AccessBase):

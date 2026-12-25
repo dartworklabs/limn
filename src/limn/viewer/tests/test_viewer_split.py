@@ -596,7 +596,46 @@ class SidePages(SplitBase):
         )
         self.assertEqual(page.evaluate("SPLIT.meta.pages.map(p=>p.pt_w)"), [612, 792])
         self.assertEqual(widths[0], widths[1])
-        self.assertEqual(widths[0], page.evaluate("Math.min(900,sideRoom())"))
+        self.assertEqual(widths[0], page.evaluate("sideRoom()"))
+
+    def widest_page(self, page):
+        """The pane's widest page and the pane's room for it (CSS px)."""
+        return page.evaluate(
+            "[Math.max(...[...document.querySelectorAll('#split-body .sp-pg')].map(p => p.offsetWidth)), sideRoom()]"
+        )
+
+    def test_a_document_opens_fitted_to_the_panes_width(self):
+        """The widest page of a figure document - which the main pane opens at its print size - and of a manuscript on a
+        wide screen fills the pane."""
+        for device, doc in ((DESKTOP, "fig"), (dict(viewport={"width": 2560, "height": 1300}), "rv"), (PHONE, "fig")):
+            with self.subTest(device=device["viewport"], doc=doc):
+                page = self.view(device=device)
+                self.open_split(page, doc)
+                widest, room = self.widest_page(page)
+                self.assertAlmostEqual(widest, room, delta=1)
+
+    def test_a_chosen_zoom_stays_with_the_pane(self):
+        """The width the pages were zoomed to holds for the next document chosen, whose paper is smaller, and after the
+        pane was closed; zoomed back to the fitted width, the pages follow the pane's width again."""
+        page = self.view()
+        self.open_split(page, "rv")
+        fitted = self.widest_page(page)[0]
+        page.click("#split-zoom-in")
+        settle(page)
+        chosen = self.widest_page(page)[0]
+        self.assertGreater(chosen, fitted + 10)
+        self.choose(page, "fig")
+        self.assertAlmostEqual(self.widest_page(page)[0], chosen, delta=1)
+        page.click("#split-close")
+        self.open_split(page)
+        self.assertAlmostEqual(self.widest_page(page)[0], chosen, delta=1)
+        page.click("#split-zoom-out")
+        page.focus("#split-grip")
+        page.keyboard.press("End")
+        settle(page)
+        widest, room = self.widest_page(page)
+        self.assertGreater(room, fitted + 10)
+        self.assertAlmostEqual(widest, room, delta=1)
 
     def test_the_main_pane_scrolls_alone(self):
         page = self.view()

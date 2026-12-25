@@ -27,19 +27,22 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from limn.builds import warm
+from limn.builds.contracts import References
 from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_utf8
-from limn.platform.files import read_below
+from limn.platform.files import dot_named, read_below
 from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable, holds_paragraphs
 from limn.platform.paragraphs import paragraph_lines
-from limn.platform.text import SyncTeXInputName, split_lines
+from limn.platform.text import BibliographyText, SyncTeXInputName, split_lines
+from limn.runtime.documents import Doc
 
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
 _load_json: Callable[[bytes], object] = json.loads
-# The suffixes of the manuscript's source list (artifacts.SRC_TEX_EXTS) a pick answers lines in: a .bib is refused
-# (GeneratedFile) and a .bst is never TeX input.
+# The suffixes of the manuscript's source list (artifacts.SRC_TEX_EXTS) a pick answers lines in: an entry of a
+# .bib is found by its key and a .bst is never TeX input.
 LINE_SUFFIXES = (".tex", ".sty", ".cls")
-# Never kept, even when a build's own line numbers name the file: a pick on a bibliography is refused
-# (limn.pins.location.resolve.GeneratedFile), so its lines are never carried.
+# Never kept, even when a build's own line numbers name the file: a pick on a bibliography finds its entry by key in the
+# .bib as it is now, or is refused (limn.pins.location.entry_service), so its lines are never carried.
 REFUSED_SUFFIXES = (".bib", ".bbl")
 FILE_MAX_BYTES = 4 * 1024 * 1024  # a source file larger than this is left out of the record
 TOTAL_MAX_BYTES = 16 * 1024 * 1024  # the bytes of source one record holds; files past it are left out
@@ -239,3 +242,32 @@ class PublicationSources:
         if key is None:
             return ()
         return self.snapshot.inputs.by_key.get(self.snapshot.inputs.key(self.src, key), ())
+
+
+# ---------------------------------------------------------------- The bibliography a build printed
+
+BBL_MAX_BYTES = 4 * 1024 * 1024
+BIB_FILES_MAX = 64  # .bib files of one build a drag on an entry looks into
+
+
+def references_of(doc: Doc, pages: Path) -> References | None:
+    """The bibliography the build of page folder pages printed: its .bbl, bounded and read through no link, and the
+    .bib files its recipe says it read, below the manuscript and under no dot-named part. None for a document not
+    built from source and for a build that left no readable .bbl or no such file."""
+    if not doc.builds_from_source:
+        return None
+    name = doc.main.stem + ".bbl"
+    raw = read_below(pages, name, BBL_MAX_BYTES)
+    recipe = None if raw is None else read_below(pages, warm.RECIPE_NAME, BBL_MAX_BYTES)
+    if raw is None or recipe is None:
+        return None
+    try:
+        stored = _load_json(recipe)
+    except (ValueError, RecursionError):
+        return None
+    reads = warm.stored_reads(stored)
+    listed = sorted(rel for rel in (reads.inside if reads else ()) if rel.lower().endswith(".bib"))
+    files = tuple(doc.src / rel for rel in listed if not any(map(dot_named, Path(rel).parts)))
+    if not files or len(files) > BIB_FILES_MAX:
+        return None
+    return References(BibliographyText(raw.decode("utf-8", errors="replace")), doc.out / name, files)

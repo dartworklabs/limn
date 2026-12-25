@@ -24,7 +24,7 @@ Side: TypeAlias = Literal["held", "level", "beyond"]
 
 
 @dataclass(frozen=True, slots=True)
-class PrintedWord:
+class TracedWord:
     """A word of the page: how many letters it has, whether they are a number's (is_number), where it came from (None: not
     known), and where it is."""
 
@@ -111,7 +111,7 @@ class _Piece:
         return max(self.lo - line, line - self.hi, 0)
 
 
-def box_lines(words: Sequence[PrintedWord], order: ReadingOrder) -> BoxLines:
+def box_lines(words: Sequence[TracedWord], order: ReadingOrder) -> BoxLines:
     """The lines of the words the box holds. words: all of the page's."""
     held = _of_a_list([word for word in words if word.side == "held"])
     told = _one_sentence([word for word in held if word.at], order)
@@ -156,11 +156,11 @@ class _Text:
         return last is not None and first is not None and not any(self.order.prints[last + 1 : first])
 
 
-def _of_a_list(held: Sequence[PrintedWord]) -> list[PrintedWord]:
+def _of_a_list(held: Sequence[TracedWord]) -> list[TracedWord]:
     """The words, those of a table of contents or another list told for good: by the heading of their entry where the box
     holds words of that entry alone, else by the lines whose command prints the list, where those are known."""
     entries = {word.came.text for word in held if word.came is not None and word.came.at}
-    told: list[PrintedWord] = []
+    told: list[TracedWord] = []
     for word in held:
         came = word.came
         if came is not None and came.how == "listed":
@@ -170,7 +170,7 @@ def _of_a_list(held: Sequence[PrintedWord]) -> list[PrintedWord]:
     return told
 
 
-def _one_sentence(told: Sequence[PrintedWord], order: ReadingOrder) -> list[PrintedWord]:
+def _one_sentence(told: Sequence[TracedWord], order: ReadingOrder) -> list[TracedWord]:
     """The words, those of a file that is read in the middle of a sentence told by the line that reads it, where the box
     holds words of both: one file cannot be named for the two otherwise."""
     outer: dict[tuple[float, InputNumber], WordLines] = {}
@@ -193,11 +193,11 @@ def _one_sentence(told: Sequence[PrintedWord], order: ReadingOrder) -> list[Prin
     ]
 
 
-def _pieces(held: Sequence[PrintedWord], beyond: Sequence[PrintedWord]) -> list[_Piece]:
+def _pieces(held: Sequence[TracedWord], beyond: Sequence[TracedWord]) -> list[_Piece]:
     """The lines of the held words, in order, cut where the text leaves the box between two of them and comes back with
     more in between than the box holds. What stands between them in the source and is printed elsewhere, a float's text,
     cuts nothing."""
-    by_line: dict[SourceLine, list[PrintedWord]] = {}
+    by_line: dict[SourceLine, list[TracedWord]] = {}
     for word in held:
         by_line.setdefault(word.at[0][1], []).append(word)
     whole = sum(word.letters for word in held)
@@ -212,7 +212,7 @@ def _pieces(held: Sequence[PrintedWord], beyond: Sequence[PrintedWord]) -> list[
     return pieces
 
 
-def _left_out(above: Sequence[PrintedWord], below: Sequence[PrintedWord], beyond: Sequence[PrintedWord]) -> float:
+def _left_out(above: Sequence[TracedWord], below: Sequence[TracedWord], beyond: Sequence[TracedWord]) -> float:
     """How many letters above the box or below it are printed after the words of one line, `above`, and before those of
     the next, `below`, and came from a line between the two."""
     first, last = above[0].at[0][1], below[0].at[0][1]
@@ -220,7 +220,7 @@ def _left_out(above: Sequence[PrintedWord], below: Sequence[PrintedWord], beyond
     return sum(word.letters for word in beyond if first < word.at[0][1] < last and since < _seat(word) < until)
 
 
-def _seat(word: PrintedWord) -> tuple[float, float]:
+def _seat(word: TracedWord) -> tuple[float, float]:
     """The word's place in the order the page was put out in."""
     return (0, 0.0) if word.came is None else word.came.seat
 

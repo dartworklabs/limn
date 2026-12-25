@@ -11,6 +11,9 @@ PageNumber = NewType("PageNumber", int)
 # The literal file name recorded by TeX. Normalizing this string can select a different input tag.
 SyncTeXInputName = NewType("SyncTeXInputName", str)
 
+# What bibtex or biber wrote for TeX to print: a whole .bbl.
+BibliographyText = NewType("BibliographyText", str)
+
 # Text a person writes and no code reads for meaning: a note, a reply, a close reason. Decision, model and protocol
 # modules name such a value FreeText instead of str; it is the reviewed exception of the primitive-type rule
 # (tools/check_fitness.py PRIMITIVE_ALIASES), so a str there otherwise means a domain value still to be typed.

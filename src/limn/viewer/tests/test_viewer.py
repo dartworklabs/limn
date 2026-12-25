@@ -92,7 +92,12 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             extract_js_fn("pdoc"),
             extract_js_fn("pinHasComparison"),
             extract_js_fn("isRegion"),
+            extract_js_fn("entryKey"),
+            extract_js_fn("pinFileName"),
             extract_js_fn("locText"),
+            # a folded card's place: these pins are LaTeX lines with no quote, so it is their lines
+            "const PLACE_WORDS_MAX=40; function objectWord(){return '';} function markHiddenHtml(t){return t;}",
+            extract_js_fn("placeWords"),
             extract_js_fn("locCopy"),
             extract_js_fn("docChip"),
             extract_js_fn("arcTime"),
@@ -1392,8 +1397,9 @@ class FrontendMobileLogic(unittest.TestCase):
             [
                 consts,
                 r"""
-            const out=[]; let META=null;
-            const pg={getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
+            const out=[], REPICK=null; let META=null;
+            function dragPage(){return null;}   // the page's text cannot be read, so no paragraph is looked for
+            const pg={isConnected:true,dataset:{page:'1'},getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
             function newBox(){return {};} function finishRect(pg,box,x0,y0,x1,y1){out.push([x0,y0,x1,y1].map(v=>+v.toFixed(4)));}
             """,
                 extract_js_fn("fracAt"),
@@ -3626,7 +3632,16 @@ class FrontendFigure(unittest.TestCase):
                 js_tooltips(),
                 *[
                     extract_js_fn(n)
-                    for n in ("isFrac", "hasMark", "pinPlace", "isRegion", "locCopy", "lineRange", "arcLoc")
+                    for n in (
+                        "isFrac",
+                        "hasMark",
+                        "pinPlace",
+                        "isRegion",
+                        "pinFileName",
+                        "locCopy",
+                        "lineRange",
+                        "arcLoc",
+                    )
                 ],
                 r"""
             const moved={kind:'region',pdf:'fig.pdf',name:'fig.pdf',page:1,frac:[0.1,0.1,0.2,0.2],mark:[0.3,0.4,0.1,0.05],mark_page:2};
@@ -4026,6 +4041,7 @@ class FrontendArchive(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 "const ARC_OPEN=new Set(); let LAYOUT='wide', REPLY=null, META=null; const THREAD_OPEN=new Set(); function avatar(){return '';}",
@@ -4401,6 +4417,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function selectionSnapshot(){return null;} function restoreSelection(){} let MID_OVERLAY=false; function relayout(){}
             function saveDraftSoon(){} function syncDraft(){} function savedDraftSnapshot(){return null;}
             function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+            function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+            function removeDraft(){} function isRestoredDraft(){return false;}
             async function loadPins(){} function useLevel(){} function isRegion(){return false;} function kindFor(){return 'line';}
             function figureFields(b){return b;} function figureRung(){return null;}
             function banner(){} function bannerRepick(){} function bannerCompare(){} function revealBox(){}
@@ -4438,7 +4456,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
                 extract_js_fn("savedPin"),
                 extract_js_fn("savePin"),
                 extract_js_fn("cancelSelection"),
-                JS_API_WAIT + extract_js_fn("pick"),
+                "function releasedDrag(){return undefined;}",  # these drags read no text of their page (pdf/input-selection.ts)
+                JS_API_WAIT + extract_js_fn("keptRegion") + extract_js_fn("pick"),
                 extra_body,
             ]
         )
@@ -6342,6 +6361,7 @@ class ViewerFunctions2(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 extract_js_fn("arcLoc"),

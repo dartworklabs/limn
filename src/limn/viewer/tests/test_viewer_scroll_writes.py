@@ -50,8 +50,9 @@ KEEPS = {
 }
 # The jump's own glide.
 GLIDES = {("layout/flow-scroll.ts", "glideInto"): 1, ("layout/flow-scroll.ts", "glideTo"): 1}
-# The person's own scroll, by a finger the browser scrolls nothing by: the touch has let the jump go before it.
-HANDS = {("pdf/input-zoom.ts", "<top>"): 2}
+# The person's own scroll, by a finger the browser scrolls nothing by: the touch has let the jump go before it. A double
+# tap sets the tapped column in the middle.
+HANDS = {("pdf/input-zoom.ts", "<top>"): 2, ("pdf/input-selection.ts", "doubleTapZoom"): 1}
 # Another scroller than the PDF area: the pin panel and its cards, a sheet, a menu, a list, the changes view, a field.
 OTHERS = {
     ("pins/view-cards.ts", "openTrash"): 1,
