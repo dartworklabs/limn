@@ -3,7 +3,7 @@
 # machine or of the container it runs in. $1 says which document it is, $3 how many seconds the work may take.
 #
 #   hwp    document.hwp -> tree/*.json (the layout), layout.json (the pages' sections), document.pdf
-#          One page is drawn at a time, a few together: a page whose drawing is that of an earlier build, kept in
+#          Each page is drawn for itself, some at the same time: a page whose drawing is that of an earlier build, kept in
 #          have/<digest>.pdf, is taken from there. pages/ holds every page of this build under its digest.
 #   word   clean.docx and marked.docx -> document.pdf, clean.xml (the text of its pages with its places) and marked.xml
 #          (that of the marked pages, with its colours)
@@ -70,9 +70,16 @@ hwp)
         number=$((number + 1))
     done < drawn > wanted
     fonts=${1:+$2}
+    # rhwp reads the whole document again for each page. Half the cores draw, six pages at a time or more, so that a
+    # small machine does not wait and a large one keeps room for others.
+    cores=$(getconf _NPROCESSORS_ONLN 2> /dev/null || true)
+    case $cores in '' | *[!0-9]*) cores=1 ;; esac
+    together=$((cores / 2))
+    [ "$together" -ge 6 ] || together=6
+    [ "$together" -le 16 ] || together=16
     # shellcheck disable=SC2016  # the inner shell expands them
     # an xargs without input may run its command once all the same
-    [ ! -s wanted ] || limited xargs -P 6 -n 2 sh -c '
+    [ ! -s wanted ] || limited xargs -P "$together" -n 2 sh -c '
         [ -f "pages/$2.pdf" ] && exit 0
         if [ -n "$0" ]; then set -- "$1" "$2" --font-path "$0"; fi
         page=$1; digest=$2; shift 2

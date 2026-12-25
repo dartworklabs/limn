@@ -315,6 +315,47 @@ def test_the_pages_are_drawn_and_joined_in_the_order_of_their_numbers(tmp_path):
     assert kept == {b"101": "page 0\n", b"999": "page 1\n", b"1000": "page 2\n"}  # the next build takes them by drawing
 
 
+CROWDED_RHWP = """#!/bin/sh
+case $1 in
+export-svg) for n in $(seq 100 139); do echo "drawing $n" > "svg/document_$n.svg"; done;;
+dump-pages) echo '{}';;
+export-pdf)
+    mkdir -p busy
+    : > "busy/$4"
+    tries=0
+    while [ ! -e full ] && [ $tries -lt 200 ]; do
+        [ "$(ls busy | wc -l)" -lt %d ] || : > full
+        sleep 0.02
+        tries=$((tries + 1))
+    done
+    ls busy | wc -l >> counts
+    sleep 0.05
+    rm "busy/$4"
+    echo "page $4" > "$6";;
+esac
+"""
+
+
+@pytest.mark.parametrize(("cores", "together"), [("undefined", 6), ("2", 6), ("20", 10), ("64", 16)])
+def test_as_many_pages_are_drawn_together_as_half_the_cores(tmp_path, cores, together):
+    """rhwp reads the whole document for each page: 219 pages took two minutes, six at a time, on a machine of 64 cores."""
+    tools, work = tmp_path / "bin", tmp_path / "work"
+    tools.mkdir()
+    work.mkdir()
+    for name, text in (
+        ("rhwp", CROWDED_RHWP.replace("%d", str(together))),
+        ("getconf", "#!/bin/sh\necho %s\n" % cores),
+        ("pdfunite", "#!/bin/sh\nfor last; do :; done\n: > $last\n"),
+    ):
+        (tools / name).write_text(text)
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "PATH": "%s:%s" % (tools, os.environ["PATH"])}
+    script = Path(service.__file__).parent / "office_image" / "make.sh"
+    subprocess.run(["sh", script, "hwp", work, "60"], env=env, check=True, timeout=60)
+    assert (work / "full").exists()
+    assert max(int(count) for count in (work / "counts").read_text().split()) == together
+
+
 def test_a_link_in_place_of_the_pages_is_not_kept(draw, tmp_path):
     """The next build would copy what it leads to into the folder the tools see."""
     secret = tmp_path / "secret"
