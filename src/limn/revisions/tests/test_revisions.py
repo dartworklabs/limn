@@ -1071,6 +1071,20 @@ class ManuscriptRevisions(Base):
         return self.comparison_text(self.commit_main(doc.replace("WORD", "newword"), "a word"))
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_empty_line_added_to_a_listing_prints_no_sign_of_latexdiff(self):
+        """latexdiff marks the lines of a verbatim or lstlisting block with "%DIF >", which its listing style hides, but not on
+        a line that is empty or blank: the page then showed the sign as a line of the program."""
+        doc = "\\documentclass{article}\n%s\\begin{document}\n\\begin{%s}\none\n%stwo\n\\end{%s}\n\\end{document}\n"
+        for name, load in (("lstlisting", "\\usepackage{listings}\n"), ("verbatim", "")):
+            for line in ("\n", "    \n", "\nnewline\n"):
+                with self.subTest(environment=name, line=line):
+                    self.commit_main(doc % (load, name, "", name), "first " + name + repr(line))
+                    text = self.comparison_text(self.commit_main(doc % (load, name, line, name), "a line"))
+                    self.assertNotIn("DIF", text)
+                    for word in ("one", "two", *line.split()):
+                        self.assertIn(word, "".join(text.split()))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
         """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.
         It then wrote a command TeX does not know, so no comparison came, or kept only the last of several groups, so a

@@ -94,6 +94,9 @@ INNER_PICTURE = b"LimnInner"
 # The line of latexdiff's preamble that loads ulem, and one that leaves a document's own ulem alone.
 LOADS_ULEM = b"\n\\RequirePackage[normalem]{ulem}"
 LOADS_ULEM_ONCE = b"\n\\makeatletter\\@ifpackageloaded{ulem}{}{\\RequirePackage[normalem]{ulem}}\\makeatother"
+# A listing whose lines latexdiff marked, and an added line of it with nothing on it, whose sign TeX would print.
+MARKED_LISTING = re.compile(rb"\\DIFmodbegin\n.*?\\DIFmodend", re.DOTALL)
+ADDED_EMPTY_LINE = re.compile(rb"(?m)^%DIF >[ \t]*$")
 # Where a byte that is no UTF-8 stands while latexdiff reads the file as UTF-8: letters of a private plane, from this one.
 STRAY_BYTE = 0x10F700
 STRAY_BYTES = re.compile(rb"\xf4\x8f[\x9e\x9f][\x80-\xbf]")
@@ -572,8 +575,10 @@ def hide_stray_bytes(data: bytes) -> bytes:
 
 
 def spelled_back(diff: bytes, folders: list[bytes]) -> bytes:
-    """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX, and with
-    latexdiff's preamble loading ulem only where the document has not."""
+    """latexdiff's output with what spell_for_latexdiff wrote for either side's folder turned back for TeX, with
+    latexdiff's preamble loading ulem only where the document has not, and without its sign on the empty lines added to a
+    listing."""
+    diff = MARKED_LISTING.sub(lambda m: ADDED_EMPTY_LINE.sub(b"", m[0]), diff)
     diff = STRAY_BYTES.sub(lambda m: bytes((ord(m[0].decode("utf-8")) - STRAY_BYTE,)), diff)
     for folder in folders:
         diff = diff.replace(b"{" + folder, b"{")

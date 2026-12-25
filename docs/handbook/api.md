@@ -535,6 +535,8 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 글을 쓴 그대로 찍는 환경 안에 강조 명령이 들어가면 그 명령이 글자로 찍힌다. latexdiff는 `verbatim`·`lstlisting`·`comment`만 알므로, 두 스냅샷의 `.tex`·`.sty`·`.cls`에서 쓰는 그런 환경을 찾아 `VERBATIMENV` 설정으로 넘긴다(`revisions/listing_parse.py`). 널리 쓰는 환경(`Verbatim`·`minted`·`alltt`·`ffcode` 등)과, 원고가 `\lstnewenvironment`·`\DefineVerbatimEnvironment`·`\newminted`·`\newtcblisting` 등이나 `\newenvironment`로 정의한 환경이다. 줄 안의 목록(`\Verb`·`\mintinline`·`\MakeShortVerb`로 정한 글자)은 latexdiff가 읽는 동안만 한 덩어리로 가려 둔다. 이런 곳은 통째로 새 글로 바뀌고 강조가 없다.
 
+`verbatim`·`lstlisting`에서 바뀐 줄 앞에 latexdiff가 붙이는 `%DIF >`는 목록의 꾸밈이 감춘다. 새로 더한 빈 줄에서는 감춰지지 않으므로 그 표시를 지운다.
+
 latexdiff가 통째로 바꾼 명령과 환경은 새 글이 강조 없이 찍히고 옛 글은 보이지 않는다. latexdiff 출력에서 그런 이름을 찾아(`revisions/unmarked_parse.py`) 경고 `이 명령·환경 안의 변경은 강조되지 않았습니다. …` 에 최대 10개까지 적는다. 인자가 화면의 글이 아닌 명령(`\label`·`\cite`·`\vspace` 등)은 적지 않고, 수식과 표는 늘 붙는 안내가 말하므로 적지 않는다.
 
 latexdiff의 프리앰블은 `ulem`을 `normalem` 옵션으로 부른다. 원고가 이미 이 패키지를 불렀으면 다시 부르지 않게 고쳐 적는다. 옵션이 다르면 LaTeX가 멈추기 때문이다.
