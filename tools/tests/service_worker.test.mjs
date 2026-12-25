@@ -1,0 +1,230 @@
+/** The page and the script the service worker keeps for opening with no network, whatever the order of the tabs'
+ * requests (src/limn/viewer/sw.js, docs/handbook/viewer.md §끊긴 채 보기와 핀 쌓기). The worker runs as it is served, on
+ * a cache and a server made here, whose every step waits until the test lets it go on: a schedule is the order in which
+ * they are let go. What a real browser does with the copies is
+ * src/limn/viewer/tests/test_viewer_offline_live.py's. */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+const ORIGIN = 'http://127.0.0.1:18300';
+const WORKER = readFileSync(new URL('../../src/limn/viewer/sw.js', import.meta.url), 'utf8');
+
+/** The address of a version's script, and the page that loads it. */
+const scriptAt = (version) => `/viewer.js?v=${version}`;
+const pageOf = (version) => `<script src="${scriptAt(version)}"></script>`;
+/** The script a page loads, or null. */
+const scriptIn = (page) => /src="([^"]+)"/.exec(page)?.[1] ?? null;
+/** The path and query of what is asked for: an address or a request. */
+const pathOf = (asked) => {
+  const url = new URL(typeof asked === 'string' ? asked : asked.url, ORIGIN);
+  return url.pathname + url.search;
+};
+
+/** A fixed pseudo-random sequence (a linear congruential generator), so a failure is the same on every run. */
+function sequence(seed) {
+  let state = seed;
+  return (most) => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return Math.floor((state / 2147483648) * most);
+  };
+}
+
+/** The order of one schedule: mostly the step that came last goes on, so one left behind waits while whole visits pass
+ * it by - the orders in which what it looked at before it waited is no longer so. */
+function schedule(seed) {
+  const next = sequence(seed);
+  return (waiting) => (next(8) ? waiting - 1 : next(waiting));
+}
+
+/** A browser with the worker, and the server it asks. `next(n)` picks which of n waiting steps goes on. `held` is what
+ * the cache holds, address to text; `broken` says of each change of it that left a page which does not open, since the
+ * worker would swallow an error thrown there. */
+class Browser {
+  held = new Map();
+  httpCache = new Map();
+  version = 1;
+  down = false;
+  asked = [];
+  broken = [];
+  #waiting = [];
+  #listeners = {};
+  #open = 0;
+
+  constructor(next) {
+    this.next = next;
+    const cache = {
+      match: async (asked) => {
+        await this.#step();
+        const text = this.held.get(pathOf(asked));
+        return text === undefined ? undefined : new Response(text);
+      },
+      put: async (asked, response) => {
+        const text = await response.text();
+        await this.#step();
+        this.held.set(pathOf(asked), text);
+        this.#look();
+      },
+      delete: async (asked) => {
+        await this.#step();
+        const was = this.held.delete(pathOf(asked));
+        this.#look();
+        return was;
+      },
+      keys: async () => {
+        await this.#step();
+        return Array.from(this.held.keys(), (path) => new Request(ORIGIN + path));
+      },
+    };
+    vm.runInNewContext(WORKER, {
+      self: {
+        location: new URL(ORIGIN + '/sw.js'),
+        addEventListener: (type, listener) => (this.#listeners[type] = listener),
+      },
+      caches: { open: async () => cache, match: cache.match },
+      fetch: (request, init) => this.#answer(request, init),
+      ...{ URL, Request: SameOriginRequest, Response, Blob, AbortController, setTimeout, clearTimeout },
+    });
+  }
+
+  /** The kept page names a script that is kept: a connection lost at this very moment leaves a page that opens. */
+  #look() {
+    if (this.held.has('/') && !this.held.has(this.named))
+      this.broken.push(`the page names ${this.named}, kept: ${this.scripts.join(' ') || 'none'}`);
+  }
+
+  /** Wait until the test lets this step go on. */
+  #step() {
+    return new Promise((go) => this.#waiting.push(go));
+  }
+
+  /** The server's answer, or the browser's own HTTP cache's where the request asks for that. */
+  async #answer(request, init) {
+    const path = pathOf(request),
+      mode = init?.cache ?? request.asked?.cache;
+    await this.#step();
+    if (mode === 'only-if-cached') {
+      if (!this.httpCache.has(path)) throw new TypeError('not in the HTTP cache');
+      return new Response(this.httpCache.get(path));
+    }
+    if (this.down) throw new TypeError('Failed to fetch');
+    this.asked.push(path);
+    if (path === '/') return new Response(pageOf(this.version));
+    const text = `the script asked for as ${path}`;
+    this.httpCache.set(path, text);
+    return new Response(text);
+  }
+
+  /** One event to the worker: what it answers with. `finish` waits for all it was held awake for. */
+  #send(type, event) {
+    this.#open += 1;
+    const work = [];
+    let answer = null;
+    this.#listeners[type]({
+      ...event,
+      waitUntil: (promise) => work.push(promise),
+      respondWith: (promise) => (answer = promise),
+    });
+    void Promise.allSettled([...work, answer]).then(() => (this.#open -= 1));
+    return answer;
+  }
+
+  /** A request of a page passing through the worker -> its text, or null when it failed. */
+  async #load(path) {
+    try {
+      return await (await this.#send('fetch', { request: new Request(ORIGIN + path) })).text();
+    } catch {
+      return null;
+    }
+  }
+
+  /** A tab opened under the worker at some moment of the schedule: the page, then the script it names -> that
+   * script's address. */
+  async visit() {
+    this.#open += 1;
+    await this.#step();
+    this.#open -= 1;
+    const page = await this.#load('/');
+    const script = page && scriptIn(page);
+    if (script) await this.#load(script);
+    return script;
+  }
+
+  /** What a page asks the worker by message -> its reply. */
+  ask(data) {
+    return new Promise((postMessage) => this.#send('message', { data, ports: [{ postMessage }] }));
+  }
+
+  /** The first visit: the page and its script came without the worker, and are handed to it (offlineAdopt). `loaded`
+   * is the version that came. */
+  adopt(loaded) {
+    this.httpCache.set(scriptAt(loaded), `the script asked for as ${scriptAt(loaded)}`);
+    void this.ask({ type: 'adopt', page: '/', urls: [] });
+    void this.ask({ type: 'adopt', urls: [ORIGIN + scriptAt(loaded)] });
+  }
+
+  /** A new version comes to the server, at some moment of the schedule. */
+  deploy() {
+    this.#open += 1;
+    void this.#step().then(() => {
+      this.version += 1;
+      this.#open -= 1;
+    });
+  }
+
+  /** Let the waiting steps go on, one at a time in the order `next` picks, until nothing is left to do. */
+  async settle() {
+    for (;;) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (this.#waiting.length) this.#waiting.splice(this.next(this.#waiting.length), 1)[0]();
+      else if (!this.#open) return;
+    }
+  }
+
+  /** The versions of the script the cache holds, and the one the kept page names. */
+  get scripts() {
+    return Array.from(this.held.keys()).filter((path) => path.startsWith('/viewer.js'));
+  }
+  get named() {
+    return this.held.has('/') ? scriptIn(this.held.get('/')) : null;
+  }
+}
+
+/** A request that remembers what it was made with: Node refuses the cache mode only a page's own origin may use. */
+class SameOriginRequest extends Request {
+  constructor(url, init = {}) {
+    super(url);
+    this.asked = init;
+  }
+}
+
+test('the kept page names a kept script after every step, whatever the order of the tabs’ requests', async () => {
+  for (let seed = 1; seed <= 300; seed += 1) {
+    const next = sequence(seed),
+      browser = new Browser(schedule(seed));
+    for (let round = 0; round < 3; round += 1) {
+      for (let tab = 0; tab < 4; tab += 1) {
+        void browser.visit();
+        if (next(2)) browser.deploy();
+      }
+      await browser.settle();
+      assert.deepEqual(browser.broken, [], `schedule ${seed}`);
+    }
+  }
+});
+
+test('a visit with nothing beside it leaves the newest page with its script, and no other', async () => {
+  for (let seed = 1; seed <= 60; seed += 1) {
+    const browser = new Browser(schedule(seed));
+    for (let tab = 0; tab < 3; tab += 1) {
+      void browser.visit();
+      browser.deploy();
+    }
+    await browser.settle();
+    void browser.visit();
+    await browser.settle();
+    assert.equal(browser.named, scriptAt(browser.version));
+    assert.deepEqual(browser.scripts, [browser.named]);
+  }
+});

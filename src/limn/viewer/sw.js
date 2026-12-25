@@ -19,7 +19,7 @@ self.addEventListener('activate', (e) =>
       const names = await caches.keys();
       await Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)));
       try {
-        await dropOldScripts(await caches.open(CACHE));
+        await inTurn(async () => dropOldScripts(await caches.open(CACHE)));
       } catch (_) {}
       await self.clients.claim();
     })(),
@@ -47,33 +47,53 @@ function isShell(url) {
 function cacheKey(url) {
   return new Request(isShell(url) ? self.location.origin + SHELL : url.href);
 }
+// The kept page and its script change in one step at a time, in the order the answers came: tabs open at the same moment,
+// on two versions of the viewer, and a step that waits between looking and writing would write what is no longer so -
+// a page put by after another tab's step had dropped its script. Everything that changes the page or a script goes
+// through here; answers what the step answers.
+let turn = Promise.resolve();
+function inTurn(step) {
+  const done = turn.then(step);
+  turn = done.catch(() => {});
+  return done;
+}
 // The kept copy under this path, and the address of the script a page loads (index.html's one /viewer.js?v=<key>).
 const heldAt = (c, path) => c.match(new Request(self.location.origin + path));
 function scriptOf(page) {
   const m = /<script src="(\/viewer\.js\?v=[^"]+)"/.exec(page);
   return m ? m[1] : null;
 }
-// Keep the page. A page opens only with the script it names, so one whose script is not here yet waits under NEXT_SHELL
-// and the page kept before it goes on answering, whole; the script's arrival puts the new one in its place (keep). A
-// connection lost between the two leaves the version that opens.
-async function keepShell(c, page) {
-  const script = scriptOf(await page.clone().text());
-  if (script && !(await heldAt(c, script))) {
-    await c.put(new Request(self.location.origin + NEXT_SHELL), page.clone());
-    if (!(await heldAt(c, script))) return; // it may have come while the page was being written
-  }
+// Keep the page (in turn). A page opens only with the script it names, so one whose script is not here yet waits under
+// NEXT_SHELL and the page kept before it goes on answering, whole; the script's arrival puts the new one in its place
+// (keepScript). A connection lost between the two leaves the version that opens. The page is read whole first, for no
+// longer than a piece of it may take: the steps after this one wait for it. Answers whether it was kept.
+async function keepShell(answer) {
+  const page = await whole(answer, WAIT_MS);
+  if (!page) return false;
+  const c = await caches.open(CACHE),
+    script = scriptOf(await page.clone().text());
+  if (script && !(await heldAt(c, script))) await c.put(new Request(self.location.origin + NEXT_SHELL), page);
+  else await openWith(c, page, script);
+  return true;
+}
+// Keep a script (in turn): the page waiting for it, if that is the one, becomes the page.
+async function keepScript(script, answer) {
+  const c = await caches.open(CACHE);
+  await c.put(new Request(self.location.origin + script), answer);
+  const next = await heldAt(c, NEXT_SHELL);
+  if (next && scriptOf(await next.clone().text()) === script) await openWith(c, next, script);
+}
+// This page, whose script is here, is the one that opens (in turn). It waits no longer; another version's page that
+// waits for its own script goes on waiting.
+async function openWith(c, page, script) {
   await c.put(new Request(self.location.origin + SHELL), page);
-  await c.delete(new Request(self.location.origin + NEXT_SHELL));
+  const next = await heldAt(c, NEXT_SHELL);
+  if (next && scriptOf(await next.text()) === script) await c.delete(new Request(self.location.origin + NEXT_SHELL));
   await dropOldScripts(c);
 }
-// A script was kept: the page waiting for it, if that is the one, becomes the page.
-async function scriptKept(c, script) {
-  const next = await heldAt(c, NEXT_SHELL);
-  if (next && scriptOf(await next.clone().text()) === script) await keepShell(c, next);
-}
-// Drop the scripts of other versions (about 2 MB each) once the kept page's own is here. A tab open on an older version
-// runs the script it has loaded and never asks for that address again: opened again, it asks for the page, and gets the
-// kept one with its script.
+// Drop the scripts of other versions (about 2 MB each) once the kept page's own is here (in turn). A tab open on an
+// older version runs the script it has loaded and never asks for that address again: opened again, it asks for the
+// page, and gets the kept one with its script.
 async function dropOldScripts(c) {
   const page = await heldAt(c, SHELL),
     script = page && scriptOf(await page.text());
@@ -86,7 +106,9 @@ async function dropOldScripts(c) {
 // The copy is taken before anything is awaited: the answer goes to the page at the same moment, and a body it has begun
 // reading can no longer be cloned (observed - every copy was refused this way and the cache stayed empty).
 // Answers whether the copy was written: the cache may refuse it (the browser is out of room), and a file reported as
-// kept that is not there leaves a build recorded as whole with pages missing.
+// kept that is not there leaves a build recorded as whole with pages missing. A page takes its turn at once, before the
+// tab has read it and asked for its script; a script takes its turn once it has come whole, so a slow one holds up
+// nothing.
 async function keep(url, response) {
   if (!response || !response.ok || response.type === 'opaque' || response.type === 'error') return false;
   let copy;
@@ -96,12 +118,11 @@ async function keep(url, response) {
     return false;
   }
   try {
-    const c = await caches.open(CACHE);
-    if (isShell(url)) await keepShell(c, copy);
-    else {
-      await c.put(cacheKey(url), copy);
-      if (url.pathname === '/viewer.js') await scriptKept(c, url.pathname + url.search);
-    }
+    if (isShell(url)) return await inTurn(() => keepShell(copy));
+    if (url.pathname === '/viewer.js') {
+      const script = new Response(await copy.blob(), { status: copy.status, headers: copy.headers });
+      await inTurn(() => keepScript(url.pathname + url.search, script));
+    } else await (await caches.open(CACHE)).put(cacheKey(url), copy);
     return true;
   } catch (_) {
     return false;
