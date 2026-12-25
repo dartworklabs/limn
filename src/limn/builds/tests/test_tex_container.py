@@ -343,6 +343,27 @@ def test_a_build_that_runs_out_of_time_stops_in_the_container(running):
 
 
 @needs_docker
+@pytest.mark.parametrize("package", ["ulem", "soul", "tgtermes", "algorithm2e", "siunitx", "kotex"])
+def test_the_image_has_the_packages_papers_commonly_use(running, package):
+    """Whoever has Docker alone cannot add a package with the TeX of their computer: a small one that many papers load
+    belongs in the image."""
+    _state, build = running
+    (build / "main.tex").write_text(
+        r"\documentclass{article}\usepackage{%s}\begin{document}Hello\end{document}" % package
+    )
+    done = subprocess.run(
+        ["latexmk", "-pdf", "-interaction=nonstopmode", "main.tex"],
+        cwd=build,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, [line for line in done.stdout.splitlines() if line.startswith("! ")]
+
+
+@needs_docker
 def test_a_container_that_was_removed_comes_back(running):
     """What a restart of Docker does to a running server, and the same tools work afterwards."""
     state, build = running
