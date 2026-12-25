@@ -124,6 +124,14 @@ CI는 Chromium에서 네트워크를 끄고 화면 그림이 있는 페이지를
 
 같은 문구가 여러 번 찍히면 `occurrence`에 PDF에서 센 차례를 적는다. `page`를 지정하면 드래그와 응답의 쪽을 그 값과 대조하고, 같은 쪽에서 구별해야 하는 문구는 `y_fraction_within`에 쪽 높이 대비 세로 위치의 허용 구간을 적는다. latexmk 출력 설정 사례는 로그에서 설정값을 확인하고, Limn이 표준화한 위치에 산출물이 생겼는지 본 뒤 문구를 고른다. 재빌드를 검증하려면 `rebuild`에 편집과 편집 뒤 확인할 선택을 적는다. CI에서는 도구나 선언한 파일이 빠져도 실패로 센다. CI와 같은 작업자 두 개로 실행하는 명령은 `LIMN_TEST_REQUIRE_TEX=1 uv run pytest -q -m tex -n 2 src/limn/pins/location/tests/test_pick_corpus.py`다. [ADR-0061 D1–D2 및 Trade-off](../adr/0061-real-tex-pick-corpus.md#trade-off)
 
+### 찍힌 낱말의 줄
+
+낱말마다 줄을 구하는 방법([domain.md](domain.md) §쪽의 기록에서 줄을 찾는다)은 세 겹으로 본다.
+
+- **모형.** [`test_printed_lines.py`](../../src/limn/platform/tests/test_printed_lines.py)는 일반 시험이다. [ADR-0107](../adr/0107-lines-by-reading-order.md) §모형의 네 가정을 그대로 하는 작은 TeX([`helpers_model_tex.py`](../../tests/support/helpers_model_tex.py))이 원고와 그 SyncTeX 기록을 함께 지으므로, 낱말마다 참인 줄을 안다. 낱말 여덟 개만 써서 같은 글이 곳곳에 되풀이되게 하고, 참인 줄이 늘 답 안에 드는지와 한 번만 적힌 낱말이 그 줄 하나로 답해지는지를 매번 새로 지은 원고에서 본다. 반례가 나오면 규칙을 더하지 않고 증명의 어느 가정이 어긋났는지부터 본다.
+- **줄인 문서.** [`test_generated_documents_tex.py`](../../src/limn/pins/location/tests/test_generated_documents_tex.py)와 [`test_sample_documents_tex.py`](../../src/limn/pins/location/tests/test_sample_documents_tex.py)는 `tex` 표식 시험이다. 무작위로 지은 문서와 TeX Live의 예제에서 틀렸던 것을 원인마다 몇 줄로 줄였다. 아직 좁히지 못하는 것은 `strict` xfail이다. 답이 넓을 뿐 틀리지 않는 것만 남긴다.
+- **읽는 모듈.** 원문의 낱말·매크로·읽은 순서, 기록의 노드, 돌린 상자, 옮겨 적은 파일은 저마다 [`src/limn/platform/tests/`](../../src/limn/platform/tests/)의 순수 시험이 본다.
+
 ### 줄 맞춤과 pick의 정확도 벤치
 
 [재앵커링 벤치](../../src/limn/pins/location/tests/test_resync_bench.py)는 일반 시험이다. 생성한 LaTeX 원고([`tests/support/helpers_resync.py`](../../tests/support/helpers_resync.py))는 줄마다 편집을 거쳐도 남는 숨은 번호를 지녀, 무작위 편집 뒤 핀의 참 자리를 안다. 저장마다 모든 열린 핀을 `sync_all` 처럼 다시 맞추고 다섯 갈래로 센다.
