@@ -34,10 +34,12 @@ Limn은 LaTeX 원고 PDF에서 드래그한 영역을 `.tex` 파일·줄 범위�
 
 ## 검증
 
+전체 테스트는 PR의 CI에서 한 번 돌린다. CI가 모든 게이트를 GitHub 러너에서 돌리므로, 로컬에서 전체를 먼저 돌리면 같은 판정을 두 번 받으면서 같은 기기의 다른 세션을 늦춘다. 올리기 전에는 다음을 돌린다.
+
 ```bash
 uv sync --group dev
-uv run pytest -q -rs
-bash src/limn/administration/tests/test_instances.sh
+uv run pytest -q -rs <바뀐 코드에 닿는 테스트 파일이나 클래스>
+bash src/limn/administration/tests/test_instances.sh   # 인스턴스 관리자를 바꿨을 때만
 uv run ruff check
 uv run ruff format --check
 uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh src/limn/builds/office_image/make.sh
@@ -51,6 +53,10 @@ npm run format:check
 npm test
 uv run python tools/strict_ratchet.py
 ```
+
+- 브라우저 테스트는 바뀐 동작을 보는 클래스만 고른다. `src/limn/viewer/tests` 전체를 `--shard`로 나눠 모두 돌리는 것도 전체 실행이다.
+- 로컬에서 전체를 돌리는 것은 CI가 돌지 못할 때, 또는 기기에 코어가 남아 CI보다 먼저 끝날 때뿐이다. 이때 `-n`은 남은 코어에 맞춘다. 남은 코어에 들어가지 않으면 `flock --close /tmp/limn-tests-$(id -u).lock <명령>`(Linux)으로 차례를 기다린다. 잠금은 명령이 끝나면 풀린다.
+- 올린 뒤에는 CI의 모든 작업이 통과했는지 확인한다. 머지 필수 검사가 아닌 작업도 본다. 실패하면 로그에서 실패한 테스트만 로컬에서 다시 돌려 고친다. PR에는 로컬에서 돌린 것과 CI에 맡긴 것을 나눠 적고, CI가 끝나기 전에는 전체가 통과했다고 쓰지 않는다.
 
 현재 상태를 바꾼 변경은 해당 Handbook topic을 같은 변경에서 고친다. topic은 현재형으로 쓰고, 날짜·전후 수치·진행 기록·모듈별 줄 수는 PR·CHANGELOG에 둔다([workflow.md](docs/handbook/workflow.md) §문서 동기화).
 
