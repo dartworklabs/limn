@@ -297,8 +297,12 @@ def test_a_document_without_a_main_is_named_as_a_document(kind: Kind) -> None:
         # latexmk is here, so Limn does not turn to the container: what is missing has to be installed.
         (Latex(), (Tool("latexmk"), *POPPLER), Docker(True, True), ToolsMissing((Tool("synctex"),))),
         (Typst(), POPPLER, Docker(True, True), ToolsMissing((Tool("limn-typst"),))),
+        (Typst(), (), Docker(True, True), ToolsMissing((Tool("limn-typst"),))),
+        (Typst(), (Tool("limn-typst"),), Docker(True, True), ToolsInContainer()),
         (Typst(), (Tool("limn-typst"), *POPPLER), NO_DOCKER, ToolsReady((Tool("limn-typst"), *POPPLER))),
-        (ViewOnlyPdf(), (), Docker(True, True), ToolsMissing(POPPLER)),
+        (ViewOnlyPdf(), (), NO_DOCKER, ToolsMissing(POPPLER)),
+        (ViewOnlyPdf(), (), Docker(True, True), ToolsInContainer()),
+        (FigureMap(), (Tool("pdfinfo"),), Docker(answers=True, image_present=False), ContainerToMake()),
         (FigureMap(), POPPLER, NO_DOCKER, ToolsReady(POPPLER)),
         (BrowserText(), (), NO_DOCKER, ToolsReady(())),
         (Hangul(), HWP, NO_DOCKER, ToolsReady(HWP)),

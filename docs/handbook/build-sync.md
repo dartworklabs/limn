@@ -22,7 +22,7 @@ Limn은 원고를 PDF로 빌드해 쪽 이미지로 보여 주고, 그 위에 �
 
 ## Typst 빌드
 
-같은 버전의 소스 배포본 루트에서 `cargo install --locked --path typst`로 `limn-typst`를 설치한다. 서버 계정의 PATH에 이 도구와 Poppler가 필요하다. 시스템 글꼴을 쓰면 Fontconfig도 설치한다. 서비스의 PATH는 `LIMN_UNIT_PATH` 설정을 확인한다. 서버와 도구를 함께 갱신하며, 되돌릴 때는 먼저 Typst 등록을 빼고 이전 버전을 실행한다. 핀과 마지막 정상본은 지우지 않는다.
+같은 버전의 소스 배포본 루트에서 `cargo install --locked --path typst`로 `limn-typst`를 설치한다. 서버 계정의 PATH에 이 도구가 필요하다. Poppler가 없으면 Limn의 이미지에서 빌린다(§HWP·Word 문서). 시스템 글꼴을 쓰면 Fontconfig도 설치한다. 서비스의 PATH는 `LIMN_UNIT_PATH` 설정을 확인한다. 서버와 도구를 함께 갱신하며, 되돌릴 때는 먼저 Typst 등록을 빼고 이전 버전을 실행한다. 핀과 마지막 정상본은 지우지 않는다.
 
 `--main main.typ`은 원고 루트의 파일이다. 자동 탐지는 기존 LaTeX 후보가 없을 때 루트의 보이는 `.typ` 일반 파일 하나를 고른다. `--doc 'paper=본문:paper::src/main.typ'`은 `paper/` 아래 자료를 사용한다. 기동·수동 빌드와 원고 감시는 같은 문서 잠금을 쓴다. 원고 감시는 후보 파일의 이름·크기·수정 시각·메타데이터 변경 시각과 inode를 비교한다. 실패한 입력을 언제 다시 빌드하는지는 §실패한 입력이 정한다. 빌드 중 바뀐 입력은 다음 순회가 잡는다.
 
@@ -71,6 +71,8 @@ LaTeX 문서가 있는데 `latexmk`가 PATH에 없고 Docker가 응답하면, �
 | Docker도 없다 | 빌드가 실패하고 Docker를 설치하라고 알린다 |
 
 이미지는 [`office_image/Dockerfile`](../../src/limn/builds/office_image/Dockerfile)로 만드는 `limn-office:<Dockerfile 해시>` 하나다. rhwp, LibreOffice Writer, Poppler, 한글 글꼴이 들어 있고 디스크를 0.7 GB쯤 쓴다. `limn serve`를 터미널에서 띄우면 처음 한 번 만든다. 서비스 관리자가 띄운 서버(`NOTIFY_SOCKET`)는 만들지 않고 명령만 알린다. 이미지를 만든 뒤에는 서버를 다시 띄우지 않고 재빌드하면 된다. 다만 호스트에 Poppler가 없으면 쪽 이미지와 드래그한 글도 이 이미지의 컨테이너가 읽는데, 이 연결은 기동할 때만 만든다. 이미지를 나중에 만들었다면 그때는 서버를 다시 띄운다. 이 컨테이너는 상태 폴더를 읽기 전용으로 본다.
+
+원본 없는 PDF, 그림 문서, Typst 문서는 Poppler만 있으면 쪽을 보인다. 호스트에 Poppler가 없고 Docker가 응답하면 같은 컨테이너를 띄운다. TeX 이미지만 만들어져 있으면 그것을 쓰고, 둘 다 없으면 이 이미지를 만든다. LaTeX 문서는 여기 들지 않는다. 그 도구의 자리는 `--tex`가 정한다(§컨테이너의 TeX).
 
 **격리.** 그리는 컨테이너는 네트워크와 capability가 없고 이번 빌드의 임시 폴더만 본다. 원고 폴더, 상태 폴더, 홈 폴더는 보이지 않는다. 호스트에 설치한 rhwp는 문서에 필요한 웹 글꼴을 내려받으려 할 수 있다. 막으려면 컨테이너를 쓴다.
 

@@ -50,6 +50,7 @@ Poppler. [Markdown and text files](docs/README.md#try-limn-without-tex) need nei
 Without TeX, [Docker](https://docs.docker.com/get-started/get-docker/) is enough: skip the TeX and Poppler steps below. When
 `limn serve` finds no `latexmk`, it runs TeX in a container. The first time it makes the image, which takes
 several minutes, longer on a slow connection, and about 1.3 GB of disk; later starts reuse it.
+A PDF without its source opens the same way without Poppler; its image takes about 0.7 GB.
 
 ### macOS
 

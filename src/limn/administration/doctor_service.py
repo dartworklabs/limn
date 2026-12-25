@@ -138,10 +138,12 @@ def installed_programs() -> frozenset[Tool]:
 
 @dataclass(frozen=True)
 class AskDocker:
-    """How to learn about each of Limn's images. An answer may take seconds."""
+    """How to learn about Limn's images: the one for TeX, the one for HWP and Word, and either for Poppler alone. An
+    answer may take seconds."""
 
     tex: Callable[[], DockerImage]
     office: Callable[[], DockerImage]
+    poppler: Callable[[], DockerImage]
 
 
 def tools_here(document: Candidate, installed: frozenset[Tool], ask: AskDocker) -> Tools:
@@ -153,6 +155,8 @@ def tools_here(document: Candidate, installed: frozenset[Tool], ask: AskDocker) 
             return tools_for(kind, installed, ask.tex())
         case ToolsMissing(), (Hangul() | Word()):
             return tools_for(kind, installed, ask.office())
+        case ToolsMissing(missing), (Typst() | ViewOnlyPdf() | FigureMap()) if set(missing) & set(POPPLER):
+            return tools_for(kind, installed, ask.poppler())
         case (
             (ToolsReady() | ToolsInContainer() | ContainerToMake() | ToolsMissing()),
             (Latex() | Typst() | Hangul() | Word() | ViewOnlyPdf() | FigureMap() | BrowserText()),

@@ -9,6 +9,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_office_container.py
 
 import itertools
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from limn.builds import office_build_service, office_container_service as office
 from limn.builds.compiler_run import CompilerFailed, Produced
 from limn.builds.office_parse import coloured_pieces
 from limn.builds.office_rules import MakeImage, NeedDocker, OfficeMachine, UseContainer, UseHost, choose_office_tools
-from limn.builds.tex_container_service import Docker
+from limn.builds.tex_container_service import Docker, image_name as tex_image_name
 from limn.platform.docx_marking import marked_copy
 
 from helpers_office import Footnote, Para, Table, docx, hwp, hwpx
@@ -80,23 +81,24 @@ def test_the_machine_needs_every_tool_of_the_kind(machine, kind, programs, enoug
     assert isinstance(office.find_tools(kind), office.OnHost) is enough
 
 
-def fake_docker(folder: Path, image: str | None, log: Path, status: int = 0) -> Path:
-    """A program in docker's place: it answers `version`, knows the image by the id given (None: not yet made), writes
-    down every other call and ends a `run` with `status`. `build` makes the image known."""
+def fake_docker(folder: Path, image: str | None, log: Path, status: int = 0, known: str = "") -> Path:
+    """A program in docker's place: it answers `version`, knows the images whose name holds `known` by the id given
+    (None: not yet made), writes down every other call and ends a `run` with `status` - one that keeps a container open,
+    whose first process is `cat`, when its input ends. `build` makes the image known."""
     program = folder / "docker"
     program.write_text(
         "#!%s\nimport json, os, sys\n"
         "args, image, made = sys.argv[1:], %r, %r\n"
         "if args[0] == 'version': print('29')\n"
         "elif args[:2] == ['image', 'inspect']:\n"
-        "    if image is None and not os.path.exists(made): sys.exit(1)\n"
+        "    if %r not in args[-1] or image is None and not os.path.exists(made): sys.exit(1)\n"
         "    print(image or 'sha256:made')\n"
         "elif args[0] == 'info': print('[]')\n"
         "else:\n"
         "    open(%r, 'a').write(json.dumps(args) + '\\n')\n"
-        "    if args[0] == 'build': open(made, 'w').write(sys.stdin.read())\n"
+        "    if args[0] == 'build' or 'cat' in args: open(made, 'a').write(sys.stdin.read())\n"
         "    sys.exit(%d if args[0] == 'run' else 0)\n"
-        % (sys.executable, image, str(folder / "made"), str(log), status)
+        % (sys.executable, image, str(folder / "made"), known, str(log), status)
     )
     program.chmod(0o755)
     return program
@@ -192,6 +194,46 @@ def test_the_first_start_at_a_terminal_makes_the_image(machine, tmp_path, capfd)
     assert calls(tmp_path / "log") == [["build", "-t", office.image_name(), "-"]]
     assert (folder / "made").read_bytes() == (office.IMAGE_DIR / "Dockerfile").read_bytes()
     assert "first time only" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["pdf", "figure", "typst"])
+def test_a_document_that_only_needs_poppler_gets_it_from_docker(machine, tmp_path, kind, capfd):
+    """A PDF alone on a machine with Docker and nothing else: the image is made, and the page tools come from it."""
+    fake_docker(machine(), None, tmp_path / "log")
+    containers = office.start_office([kind], tmp_path / "state")
+    assert containers is not None
+    try:
+        assert ["build", "-t", office.image_name(), "-"] in calls(tmp_path / "log")
+        assert all(shutil.which(tool) == str(containers.commands / tool) for tool in office.POPPLER)
+    finally:
+        containers.close()
+
+
+def test_poppler_comes_from_the_tex_image_when_that_one_is_here(machine, tmp_path, capfd):
+    """Nobody waits for a second image that would add nothing for a PDF."""
+    fake_docker(machine(), "sha256:tex", tmp_path / "log", known="limn-tex:")
+    containers = office.start_office(["pdf"], tmp_path / "state")
+    assert containers is not None
+    containers.close()
+    done = calls(tmp_path / "log")
+    assert not [call for call in done if call[0] == "build"]
+    assert [call[-1] for call in done if call[0] == "run"] == [tex_image_name()]
+
+
+@pytest.mark.parametrize("kind", ["pdf", "markdown"])
+def test_a_document_whose_tools_are_here_asks_nothing(machine, tmp_path, kind, capsys):
+    """Docker is no part of a machine with Poppler, nor of a text that the browser draws."""
+    fake_docker(machine(*(office.POPPLER if kind == "pdf" else ())), None, tmp_path / "log")
+    assert office.start_office([kind], tmp_path) is None
+    assert (capsys.readouterr().out, calls(tmp_path / "log")) == ("", [])
+
+
+def test_a_pdf_without_poppler_and_docker_says_what_to_install(machine, tmp_path, capsys):
+    """The terminal is where a person looks when the page stays empty."""
+    machine()
+    assert office.start_office(["pdf"], tmp_path) is None
+    said = capsys.readouterr().out
+    assert "Poppler" in said and "Docker" in said and "HWP" not in said
 
 
 def test_a_managed_server_does_not_make_the_image(machine, tmp_path, monkeypatch, capsys):

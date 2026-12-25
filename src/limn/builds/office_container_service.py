@@ -28,6 +28,7 @@ from limn.builds.tex_container_service import (
     command_folder,
     container_name,
     folder_mounts,
+    image_name as tex_image_name,
     time_zone,
     write_command,
 )
@@ -39,6 +40,8 @@ SCRIPT = IMAGE_DIR / "make.sh"
 SETUP = "limn para setup"  # the command that makes the image
 OfficeKind: TypeAlias = Literal["hwp", "word"]
 WRITERS = ("soffice", "libreoffice")  # one of them is enough
+# Documents that need Poppler and nothing else that an image has. LaTeX is not one: --tex says where its tools run.
+PAGE_KINDS = frozenset[DocKind](("pdf", "figure", "typst"))
 
 
 def image_name() -> str:
@@ -61,6 +64,21 @@ def container_office() -> ImageHere:
     if docker is None:
         return ImageHere(answers=False, image_present=False)
     return ImageHere(answers=True, image_present=docker.image_id(image_name()) is not None)
+
+
+def container_poppler() -> ImageHere:
+    """Look for an image of Limn's that has Poppler without making one, as container_tex does."""
+    docker = docker_here()
+    if docker is None:
+        return ImageHere(answers=False, image_present=False)
+    return ImageHere(answers=True, image_present=docker.image_id(_poppler_image(docker)) is not None)
+
+
+def _poppler_image(docker: Docker) -> str:
+    """The image to run Poppler from: the TeX image when it alone is made, since both have Poppler, else the other,
+    which is the smaller one to make."""
+    office, tex = image_name(), tex_image_name()
+    return tex if docker.image_id(office) is None and docker.image_id(tex) is not None else office
 
 
 def host_has(kind: OfficeKind) -> bool:
@@ -211,51 +229,57 @@ def set_up_office() -> str | None:
 
 
 def start_office(served: Iterable[DocKind], state: Path) -> TexContainers | None:
-    """Get this run ready for its HWP and Word documents before the first build; served are the kinds of its
-    documents and state its state folder, which the caller holds.
+    """Get this run ready for its HWP and Word documents, and for those that need Poppler alone (PAGE_KINDS), before the
+    first build; served are the kinds of its documents and state its state folder, which the caller holds.
 
     A person at a terminal gets the image made here the first time. A server that a service manager started only says
     which command makes it, because nobody would see why the start takes minutes. On a machine without Poppler, which
     draws the pages and reads a drag's words, those commands lead to a container of the image. Never a refusal: the
     other documents are served all the same."""
-    kinds: set[OfficeKind] = {kind for kind in served if kind == "hwp" or kind == "word"}
-    lacking = [kind for kind in kinds if not host_has(kind)]
+    kinds = set(served)
+    office: set[OfficeKind] = {kind for kind in kinds if kind == "hwp" or kind == "word"}
+    lacking = [kind for kind in office if not host_has(kind)]
     poppler = [tool for tool in POPPLER if shutil.which(tool) is None]
-    if not kinds or not (lacking or poppler):
+    if not lacking and not (poppler and (office or kinds & PAGE_KINDS)):
         return None
     docker = docker_here()
     if docker is None:
-        print("warning     HWP and Word documents need Docker: start it, then run `%s`" % SETUP)
+        if office:
+            print("warning     HWP and Word documents need Docker: start it, then run `%s`" % SETUP)
+        else:
+            print(
+                "warning     Poppler not found, so no page can be shown: install it, or start Docker and run Limn again"
+            )
         return None
-    image_id = docker.image_id(image_name())
+    image = image_name() if office else _poppler_image(docker)
+    image_id = docker.image_id(image)
     if image_id is None:
         if os.environ.get("NOTIFY_SOCKET"):
-            print("warning     the image for HWP and Word documents is not made yet: run `%s` once" % SETUP)
+            needs = "HWP and Word documents" if office else "PDF pages"
+            print("warning     the image for %s is not made yet: run `%s` once" % (needs, SETUP))
             return None
-        print("office      making the image %s (first time only, takes minutes)" % image_name(), flush=True)
+        print("office      making the image %s (first time only, takes minutes)" % image, flush=True)
         image_id = make_office_image(docker)
     if image_id is None:
-        print("warning     the image %s could not be made" % image_name())
+        print("warning     the image %s could not be made" % image)
         return None
-    print("office      Docker image %s" % image_name())
+    print("office      Docker image %s" % image)
     if not poppler:
         return None
     try:
-        return _start_poppler(docker, image_id, state, poppler)
+        return _start_poppler(docker, image, image_id, state, poppler)
     except OSError as error:
         print("warning     Poppler in a container is not available: %s" % error)
         return None
 
 
-def _start_poppler(docker: Docker, image_id: str, state: Path, tools: Sequence[str]) -> TexContainers:
+def _start_poppler(docker: Docker, image: str, image_id: str, state: Path, tools: Sequence[str]) -> TexContainers:
     """Lead these Poppler commands to a container of the image that sees the state folder and changes nothing."""
     containers = TexContainers(docker, command_folder(state))
     name = container_name(state, "read")
     mounts = [Mount(TEX_IMAGE_DIR / "run.pl", RUNNER), Mount(TEX_IMAGE_DIR / "serve.pl", SERVER)]
     try:
-        if (
-            why := containers.start(name, image_name(), docker.user(), [*mounts, *folder_mounts(state, False)])
-        ) is not None:
+        if (why := containers.start(name, image, docker.user(), [*mounts, *folder_mounts(state, False)])) is not None:
             raise OSError(why)
         for tool in tools:
             write_command(containers.commands, tool, docker.path, name, image_id, in_folder=False)

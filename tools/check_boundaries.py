@@ -89,6 +89,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "cmd_auto_update",
         "cmd_doctor",
         "container_office",
+        "container_poppler",
         "container_tex",
         "command_help",
         "manual_update_lock",

@@ -177,7 +177,9 @@ def container_lines(kind: Kind) -> tuple[str, str]:
     match kind:
         case Hangul() | Word():
             absent, size = "The tools that draw this document are not all installed here, so Limn runs them", "0.7 GB"
-        case Latex() | Typst() | ViewOnlyPdf() | FigureMap() | BrowserText():
+        case Typst() | ViewOnlyPdf() | FigureMap():
+            absent, size = "Poppler, which draws the pages, is not installed here, so Limn runs it", "0.7 GB"
+        case Latex() | BrowserText():
             absent, size = "TeX is not installed here, so Limn runs it", "1.3 GB"
     return (
         "%s in a Docker container. Nothing to install." % absent,
@@ -443,9 +445,9 @@ def image_lines(kind: Kind) -> list[str]:
     """How the image is made where `limn add` starts the server: a service makes none, because nobody would see why its
     start takes minutes."""
     match kind:
-        case Hangul() | Word():
+        case Hangul() | Word() | Typst() | ViewOnlyPdf() | FigureMap():
             return ["Before the next command, make the image, which that command does not:", "  limn para setup"]
-        case Latex() | Typst() | ViewOnlyPdf() | FigureMap() | BrowserText():
+        case Latex() | BrowserText():
             return ["Run that once first in any case: it makes the TeX image, which the next command does not."]
 
 
@@ -484,8 +486,9 @@ def running_lines(servers: Sequence[RunningInstance | RunningByHand], reach: Pub
     return lines
 
 
-def install_lines(missing: Sequence[Tool]) -> list[str]:
-    """How a person installs what is missing. The commands need an administrator, so nobody else runs them."""
+def install_lines(missing: Sequence[Tool], kind: Kind) -> list[str]:
+    """How a person installs what is missing for this kind of document. The commands need an administrator, so nobody
+    else runs them."""
     lines = ["Install what is missing, then run this command again:"]
     if "latexmk" in missing or "synctex" in missing:
         # The container stands in only for a TeX that is not there at all (doctor_rules.tools_for).
@@ -504,8 +507,10 @@ def install_lines(missing: Sequence[Tool]) -> list[str]:
             "    macOS           brew install --cask libreoffice && brew install poppler",
         ]
     elif any(tool.startswith("pdf") for tool in missing):
+        # For LaTeX a container stands in for TeX and Poppler together, so not where TeX is here.
+        docker = "" if kind == Latex() else "         start Docker, and Limn runs it in a container; or install it:"
         lines += [
-            "  Poppler",
+            "  Poppler%s" % docker,
             "    Debian, Ubuntu  sudo apt install poppler-utils",
             "    macOS           brew install poppler",
         ]
@@ -559,7 +564,7 @@ def next_lines(
         case MoveFirst(where):
             return 1, move_lines(where)
         case InstallFirst(missing):
-            return 1, install_lines(missing)
+            return 1, install_lines(missing, document.kind)
         case OpenIt(where):
             return 0, open_lines(command_line(document, where, in_use), tools, reach, document.kind)
 
