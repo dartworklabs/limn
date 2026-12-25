@@ -315,6 +315,26 @@ def test_a_container_that_does_not_come_up_leaves_no_process_and_no_pipe(private
     assert all(process_gone(pid) for pid in pids())
 
 
+def test_no_container_is_started_once_the_server_ends(private_env, monkeypatch):
+    """The server may end while Docker still removes the container to be replaced. One started then could outlive it."""
+    monkeypatch.setattr(tex, "AGAIN_S", 0.05)
+    containers = tex.TexContainers(tex.Docker(str(keeping_docker(private_env))), private_env / "commands")
+    assert containers.start("one", "image", "1:1", []) is None
+    containers.lead(["synctex"], "one")
+    (private_env / "slow").touch()
+    (private_env / "stop").touch()
+    ending = threading.Thread(target=containers.close)
+    try:
+        assert wait_for((private_env / "removing").exists)
+        ending.start()
+        assert wait_for(lambda: str(containers.commands) not in os.environ["PATH"].split(os.pathsep))
+        time.sleep(0.2)
+    finally:
+        (private_env / "slow").unlink()
+        ending.join(30)
+    assert (private_env / "runs").read_text() == "one\n"
+
+
 # ---------------------------------------------------------------- real containers
 
 

@@ -305,4 +305,7 @@ def test_no_session_stays_open_after_close(opened):
     sessions.close()
     late.join(30)
     assert len(log.read_text().split()) == 2 <= IDLE_MAX
+    with pytest.raises(FileNotFoundError):
+        sessions.run(python(""), 20)
+    assert len(log.read_text().split()) == 2, "a call that comes after opens none"
     assert all(process_gone(int(pid)) for pid in log.read_text().split())

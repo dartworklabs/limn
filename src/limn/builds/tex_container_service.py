@@ -168,6 +168,7 @@ class TexContainers:
     sessions: Sessions | None = None
     _runs: dict[str, tuple[str, ...]] = field(default_factory=dict)  # the docker command of each container
     _closing: threading.Event = field(default_factory=threading.Event)
+    _starting: threading.Lock = field(default_factory=threading.Lock)  # held to start a process, and to set _closing
     _turn: threading.Lock = field(default_factory=threading.Lock)  # held to start a container again, and to end them
 
     def start(self, name: str, image: str, user: str, mounts: Sequence[Mount]) -> str | None:
@@ -185,14 +186,17 @@ class TexContainers:
         """Run the docker command of container `name` in the place of a container of that name; as start(). A container
         that runs no command by then is ended with its process."""
         self.docker.ask("rm", "--force", name)
-        process = subprocess.Popen(
-            self._runs[name],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-        self.running[name] = process
+        with self._starting:
+            if self._closing.is_set():
+                return "Limn is ending"
+            process = subprocess.Popen(
+                self._runs[name],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            self.running[name] = process
         deadline = time.monotonic() + START_S
         while time.monotonic() < deadline and not self._closing.is_set():
             if process.poll() is not None:
@@ -260,7 +264,10 @@ class TexContainers:
         os.environ["PATH"] = os.pathsep.join(filter(None, (str(self.commands), os.environ.get("PATH", ""))))
 
     def close(self) -> None:
-        """Take the commands off PATH and the route away, and end the containers. Closing again does nothing."""
+        """Take the commands off PATH and the route away, and end the containers. No container is started once this
+        began. Closing again does nothing."""
+        with self._starting:
+            self._closing.set()
         if self.sessions is not None:
             drop_route(self.sessions.run)
             self.sessions.close()
@@ -268,7 +275,6 @@ class TexContainers:
         if str(self.commands) in entries:
             entries.remove(str(self.commands))
             os.environ["PATH"] = os.pathsep.join(entries)
-        self._closing.set()
         with self._turn:
             for name, process in self.running.items():
                 self._end(name, process)

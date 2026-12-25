@@ -171,9 +171,12 @@ class Sessions:
 
     def run(self, command: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
         """Run one tool, on a fresh session when an idle one turns out to have ended. Raises subprocess.TimeoutExpired
-        as subprocess.run does, and FileNotFoundError when the container has no such tool or cannot be reached."""
+        as subprocess.run does, and FileNotFoundError when the container has no such tool or cannot be reached, or
+        these sessions are closed."""
         while True:
             with self._lock:
+                if self._closed:
+                    raise FileNotFoundError(command[0])
                 kept = self._idle.pop() if self._idle else None
             try:
                 session = kept or Session(self._command)
