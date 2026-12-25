@@ -25,6 +25,11 @@ Change: TypeAlias = tuple[int, int, bytes]  # the bytes from start to end of the
 _WRAPPERS = ("ins", "moveTo", "hyperlink")
 _CONTROL = ("sdt", "sdtContent")
 _SETTINGS = ("sdtPr", "sdtEndPr")  # what a content control says of itself, which has no meaning outside of one
+# Where a content control itself was inserted, deleted or moved while changes were tracked. LibreOffice takes all text up
+# to the end of the document for changed when the control is gone, and Word prints the text as it is.
+_CONTROL_CHANGES = tuple(
+    "customXml%sRange%s" % (what, end) for what in ("Ins", "Del", "MoveFrom", "MoveTo") for end in ("Start", "End")
+)
 _LINK_FIELD = re.compile(r"\s*HYPERLINK\b", re.IGNORECASE)  # how the instruction of a field that makes a link starts
 
 
@@ -36,7 +41,7 @@ def shown_copy(raw: bytes) -> bytes:
     changed: dict[str, bytes] = {}
     for name in (*body_parts(package), *margin_parts(package)):
         part = package.read(name)
-        if b"sdt" in part and (changes := _unwrapped(part, ())):
+        if (b"sdt" in part or b"customXml" in part) and (changes := _unwrapped(part, ())):
             changed[name] = _rewritten(part, changes)
     return package.rewritten(changed) if changed else raw
 
@@ -167,7 +172,7 @@ class _Wrappers:
         self.changes: list[Change] = []
         self._part: bytes = part
         self._wrappers: tuple[str, ...] = wrappers
-        self._going: tuple[str, ...] = (*wrappers, *_CONTROL, *_SETTINGS)
+        self._going: tuple[str, ...] = (*wrappers, *_CONTROL, *_SETTINGS, *_CONTROL_CHANGES)
         self._starts: list[int] = []  # of the open elements that may go
         self._controls: list[_Control] = []
 
@@ -186,13 +191,13 @@ class _Wrappers:
         if space not in WORD or name not in self._going:
             return
         start = self._starts.pop()
-        if name in _SETTINGS:
+        if name in _SETTINGS or name in _CONTROL_CHANGES:
             gone = [(start, past(self._part, at), b"")]
         elif start == at:
             gone = []
         else:
             gone = [(start, past(self._part, start), b""), (at, past(self._part, at), b"")]
-        if name in self._wrappers or not self._controls:
+        if name in self._wrappers or name in _CONTROL_CHANGES or not self._controls:
             self.changes += gone
             return
         self._controls[-1].changes += gone

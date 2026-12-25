@@ -615,6 +615,26 @@ class TestShownCopy:
             assert archive.read("word/document.xml").decode() == body.replace("<w:p>", paragraph + "<w:p>", 1)
             assert archive.read("word/footnotes.xml").decode() == notes.replace("<w:p>", paragraph + "<w:p>", 1)
 
+    @pytest.mark.parametrize("what", ["Ins", "Del", "MoveFrom", "MoveTo"])
+    def test_a_tracked_change_of_a_control_goes_with_it(self, what: str) -> None:
+        """LibreOffice takes everything up to the end of the document for changed when the control alone goes."""
+        start = '<w:customXml%sRangeStart w:id="%%d" w:author="A"/>' % what
+        end = '<w:customXml%sRangeEnd w:id="%%d"></w:customXml%sRangeEnd>' % (what, what)
+        run = "<w:r><w:t>가</w:t></w:r>"
+        for control in (PLAIN, BOUND):
+            inside = control.format(end % 1 + run + start % 2)
+            raw = replaced(
+                docx("x"),
+                "word/document.xml",
+                self.START,
+                ("<w:p>%s%s%s</w:p>" % (start % 1, inside, end % 2)).encode(),
+            )
+            for copy in (shown_copy(raw), marked_copy(raw)):
+                with zipfile.ZipFile(io.BytesIO(copy)) as archive:
+                    main = archive.read("word/document.xml").decode()
+                assert "customXml" not in main and "가" in main
+                assert read_paragraphs("a.docx", copy) == read_paragraphs("a.docx", raw)
+
     def test_what_is_no_control_stays_as_it_is(self) -> None:
         """People see a tracked insertion and a link in the colours LibreOffice gives them, and no colour of Limn's."""
         kept = '<w:ins w:id="1" w:author="A"><w:r><w:t>가</w:t></w:r></w:ins>'

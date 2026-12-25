@@ -526,6 +526,46 @@ def test_text_behind_a_list_of_links_in_narrow_cells_is_found_where_it_is_printe
 
 
 @needs_docker
+def test_text_behind_a_control_that_was_deleted_is_found_where_it_is_printed(drawn):
+    """Word says so of the control and prints the text as it is. LibreOffice printed all that follows as deleted, in the
+    colour of the author."""
+    ranges = '<w:customXmlDelRange%s w:id="%d" w:author="A" w:date="2026-01-01T00:00:00Z"/>'
+    control = "%s<w:sdt><w:sdtContent>%s%s%s</w:sdtContent></w:sdt>%s" % (
+        ranges % ("Start", 1),
+        ranges % ("End", 1),
+        plain_run("word "),
+        ranges % ("Start", 2),
+        ranges % ("End", 2),
+    )
+    ran, out = drawn("word", "a.docx", word_body("<w:p>%s%s</w:p>" % (control, plain_run(line)) for line in LINES))
+    found = mapped(ran, "a.docx")
+    assert {line: found["word " + line] for line in LINES} == printed(out, LINES)
+
+
+@needs_docker
+@pytest.mark.parametrize("way", ["btLr", "tbRl"])
+def test_text_that_is_turned_in_a_cell_is_found_where_it_is_printed(drawn, way):
+    """pdftohtml gives turned text no width, so the lines of a turned cell had no place. The marks stand beside each
+    other in reading order, one for each line, and none reaches into the cell beside it."""
+    turn = '<w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:textDirection w:val="%s"/></w:tcPr>' % way
+    names = ["Outer face", "Inner face", "Heat flow of the whole wall and of all its layers"]
+    cells = "<w:tc>%s%s</w:tc>" % (turn, "".join("<w:p>%s</w:p>" % plain_run(name) for name in names))
+    cells += '<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>' % plain_run("beside")
+    row = '<w:tr><w:trPr><w:trHeight w:val="2400" w:hRule="exact"/></w:trPr>%s</w:tr>' % cells
+    grid = '<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>'
+    ran, _ = drawn("word", "a.docx", word_body(["<w:tbl>%s%s</w:tbl><w:p/>" % (grid, row)]))
+    assert isinstance(ran.made, Produced), ran.log
+    _, marks = typst_parse.parse(typst_parse.decode(ran.made.lines.encode()))
+    rects = {n: [mark.rect for mark in marks if mark.line == n] for n in (1, 2, 3, 4)}
+    assert len(rects[1]) == len(rects[2]) == len(rects[4]) == 1 <= len(rects[3])
+    lines = rects[1] + rects[2] + rects[3]
+    lefts = [x for x, _, _, _ in lines]
+    assert lefts == sorted(lefts, reverse=way == "tbRl")
+    assert all(tall > wide for _, _, wide, tall in rects[1] + rects[2])
+    assert max(x + wide for x, _, wide, _ in lines) < rects[4][0][0]
+
+
+@needs_docker
 def test_a_field_written_as_one_element_is_found_where_it_is_printed(drawn):
     """LibreOffice works the number of a caption out and prints it in the colour of the field, not of the words Word
     left in it."""
