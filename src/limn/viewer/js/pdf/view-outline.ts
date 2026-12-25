@@ -559,7 +559,9 @@ function outlineIndexAt(entries: OutlineEntry[], page: number, frac: number) {
   return -1;
 }
 // An entry picked in the outline: it wins on its page from when the scroll it starts gets there until the reader leaves
-// that page (`reached`); on the way there the strip follows the reading line. A pick whose scroll ends anywhere else is
+// that page (`reached`); on the way there the strip follows the reading line. A jump on its way is no leaving: a pick of
+// the page being read has reached it at once, and the glide of the pick just before it, not yet out of that page, still
+// carries the pages past it and back (Firefox turns a glide around slowly). A pick whose scroll ends anywhere else is
 // let go before it is reached, so that a later visit to its page by hand shows that page's own entry: when the reader
 // takes over (a wheel, a touch, a press on the pages or the scroll bar, a scrolling key), when the window changes size,
 // when another pick replaces it, and when the pages have come to rest short of its page (outlinePickRest).
@@ -647,7 +649,7 @@ function updateSectionStrip() {
   if (pin && pin.page === page) {
     pin.reached = true;
     clearTimeout(OUTLINE_PICK_WAIT);
-  } else if (pin && pin.reached) OUTLINE_PINNED = null;
+  } else if (pin && pin.reached && !jumpOnItsWay()) OUTLINE_PINNED = null;
   const selected =
     OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
   if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
