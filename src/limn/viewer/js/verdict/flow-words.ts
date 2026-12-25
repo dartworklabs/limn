@@ -1,4 +1,4 @@
-import { pinState, lineRange } from '../app/rules-pins.ts';
+import { pinState, placeName } from '../app/rules-pins.ts';
 import { VERDICT_PLACE, PIN_STATE, REQUEST_KIND } from '../app/rules-tables.ts';
 import { COMPOSE, DOC, META, imeKey, isFigureKind, KIND_NEW, setComposeRetryVerdict } from '../app/state.ts';
 import { SUGGEST_DRAFT } from '../composer/state-suggest.ts';
@@ -275,9 +275,7 @@ function pressedAsOf(pin: Pin) {
 function selectionTargetName(selection: ComposerSelection) {
   const figureRoot = figureVerdictRoot(selection);
   if (figureRoot && selection.page !== undefined) return figureName(selection.page, figureRoot);
-  return isRegion(selection)
-    ? translateTemplate('{page}쪽 영역', { page: selection.page })
-    : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  return isRegion(selection) ? translateTemplate('{page}쪽 영역', { page: selection.page }) : placeName(selection);
 }
 
 // A figure's name for a person: its title in the map (meta pages[].title, '[후보] PL26 · …'), else '그림 <id>', with

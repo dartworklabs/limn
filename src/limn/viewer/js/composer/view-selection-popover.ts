@@ -15,7 +15,7 @@ import { MENTION, mentionClose, mentionEdited, mentionPlace, renderAssignNew } f
 import { $, findElement } from '../platform/dom.ts';
 import { NOTICES } from '../platform/notices.ts';
 import { LAYOUT_MODE, REQUEST_KIND } from '../app/rules-tables.ts';
-import { lineRange, objectWord } from '../app/rules-pins.ts';
+import { entryKey, lineRange, objectWord } from '../app/rules-pins.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import type { Html } from '../platform/markup.ts';
 import { kindFor, scopeLabel } from './view-levels.ts';
@@ -143,7 +143,7 @@ function isDrawnOver(selection: ComposerSelection | null) {
 }
 // The chosen place in a reader's words, then the source lines the agent opens: '2쪽 · 그림' and 'method.tex L9-L20'. An
 // area says whether it holds any text, which is all the agent gets of it besides the box; a figure document's name and
-// lines are its element's.
+// lines are its element's. A bibliography entry is its key, as it is cited, and its file.
 function selectedPlace(selection: ComposerSelection): Html {
   const page =
       selection.page && !isMarkdownDoc() ? translateTemplate('{page}쪽', { page: selection.page }) + ' · ' : '',
@@ -151,6 +151,9 @@ function selectedPlace(selection: ComposerSelection): Html {
   if (isRegion(selection))
     return html`${page}${translate('영역')} · ${translate(selection.quote || selection.n_chars ? '글자 포함' : '글자 없음')}`;
   if (isFigureKind(META ? META.kind : undefined)) return source;
+  const key = entryKey(selection.via, selection.snippet);
+  if (key)
+    return html`${translateTemplate('문헌 {key}', { key })} <span class="sp-src" translate="no">${selection.name}</span>`;
   const object = objectWord(kindFor(selection.scope, selection.env)),
     what = object
       ? translate(object)

@@ -30,7 +30,7 @@ import {
   STAMP_FORM,
   THREAD_EVENT,
 } from '../app/rules-tables.ts';
-import { pinState, lineRange, objectWord } from '../app/rules-pins.ts';
+import { pinState, lineRange, objectWord, entryKey } from '../app/rules-pins.ts';
 import { who, peopleName, meLogin, isMe } from '../app/state-people.ts';
 import { FAILED_AVATARS, avatar } from '../app/view-people.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
@@ -183,30 +183,41 @@ function claimTag(pin: Pin) {
   const claim = claimInfo(pin);
   return html`<span class="badge badge-claimed${claim.late ? ' late' : ''}" data-claim="${pin.id}" data-tip="${claim.tip}">${lucideIcon('clock')}<span class="ct">${claim.t}</span></span>`;
 }
-// A card's location text: 'L12-L18' for a LaTeX pin, '영역' for a view-only PDF's pin (the page is a separate field).
-// The copy format is 'file L12-L18' / 'x.pdf 쪽 3'; a region's page is the one its mark is on in the current build
-// (pinPlace), which a figure pin's element can move.
-function locText(pin: Pin) {
-  return isRegion(pin) ? translate('영역') : lineRange(pin.lo, pin.hi);
-}
-// A folded card's place, for telling one card of a list from another: the figure, table or equation it is on and the
-// first words chosen in the PDF, which a reader knows the place by. Two pins in two files are both 'L2-L4', so the lines
-// alone say it only for a pin with neither (and for a figure document's, whose lines are its element's code).
-const PLACE_WORDS_MAX = 40;
-function placeWords(pin: Pin) {
-  const quote = Array.from(isFigureKind(docInfo(pdoc(pin))?.kind) ? '' : String(pin.quote || '').trim()),
-    word = isRegion(pin) ? '영역' : objectWord(pin.kind),
-    words = quote.slice(0, PLACE_WORDS_MAX).join('').trimEnd() + (quote.length > PLACE_WORDS_MAX ? '…' : '');
-  if (!words) return html`${word ? translate(word) : locText(pin)}`;
-  return html`${word ? translate(word) + ' · ' : ''}<span class="go-q" translate="no">“${markHiddenHtml(words)}”</span>`;
-}
-function locCopy(pin: Pin) {
-  const name =
+// The file a pin points at, by its name alone.
+function pinFileName(pin: Pin) {
+  return (
     pin.name ||
     String(pin.file || pin.pdf || '')
       .split('/')
-      .pop();
+      .pop()
+  );
+}
+// A card's location text: 'L12-L18' for a LaTeX pin, 'refs.bib · Kim2024' for a bibliography entry, '영역' for a view-only
+// PDF's pin (the page is a separate field).
+// The copy format is 'file L12-L18' / 'x.pdf 쪽 3'; a region's page is the one its mark is on in the current build
+// (pinPlace), which a figure pin's element can move.
+function locText(pin: Pin) {
+  if (isRegion(pin)) return translate('영역');
+  const key = entryKey(pin.via, pin.anchor?.head);
+  return key ? pinFileName(pin) + ' · ' + key : lineRange(pin.lo, pin.hi);
+}
+function locCopy(pin: Pin) {
+  const name = pinFileName(pin);
   return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
+}
+// A folded card's place, for telling one card of a list from another: the figure, table, equation or bibliography
+// entry it is on and the first words chosen in the PDF, which a reader knows the place by. Two pins in two files are both
+// 'L2-L4', so the lines alone say it only for a pin with neither (and for a figure document's, whose lines are its
+// element's code).
+const PLACE_WORDS_MAX = 40;
+function placeWords(pin: Pin) {
+  const quote = Array.from(isFigureKind(docInfo(pdoc(pin))?.kind) ? '' : String(pin.quote || '').trim()),
+    key = isRegion(pin) ? '' : entryKey(pin.via, pin.anchor?.head),
+    object = isRegion(pin) ? '영역' : objectWord(pin.kind),
+    word = key ? translateTemplate('문헌 {key}', { key }) : object && translate(object),
+    words = quote.slice(0, PLACE_WORDS_MAX).join('').trimEnd() + (quote.length > PLACE_WORDS_MAX ? '…' : '');
+  if (!words) return html`${word || locText(pin)}`;
+  return html`${word ? word + ' · ' : ''}<span class="go-q" translate="no">“${markHiddenHtml(words)}”</span>`;
 }
 // The document chip attached to a card header when viewing all documents. Another document's is dashed-bordered -
 // clicking it switches to that document. The name is user text (translate="no"); its description's UI words are

@@ -22,7 +22,15 @@ const THREAD_EVENT = Object.freeze({ CLOSE: 'close', REOPEN: 'reopen', CONFIRM: 
 const RANGE_REL = Object.freeze({ EQUAL: 'equal', INSIDE: 'inside', CONTAINS: 'contains', PARTIAL: 'partial' });
 const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' });
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst', HWP: 'hwp', WORD: 'word' });
+const VIA = Object.freeze({
+  SYNCTEX: 'synctex',
+  TEXT: 'text',
+  MAP: 'map',
+  TYPST: 'typst',
+  HWP: 'hwp',
+  WORD: 'word',
+  BIB: 'bib',
+});
 const DOC_KIND = Object.freeze({
   TEX: 'tex',
   TYPST: 'typst',
@@ -6953,6 +6961,17 @@ function objectWord(kind) {
 }
 function lineRange(first, last) {
   return 'L' + first + (last !== first ? '-L' + last : '');
+}
+function entryKey(via, text) {
+  const lines = String(text || '').split('\n'),
+    opening = /^\s*(?:\d+\s+)?@\w+\s*[{(]\s*([^\s,{}]{1,200})/;
+  return via === VIA.BIB && lines.filter((line) => opening.test(line)).length === 1
+    ? opening.exec(lines[0])?.[1] || ''
+    : '';
+}
+function placeName(selection) {
+  const key = entryKey(selection.via, selection.snippet);
+  return selection.name + (key ? ' · ' + key : ' ' + lineRange(selection.lo, selection.hi));
 }
 function rangeRelation(first, last, pinFirst, pinLast) {
   if (last < pinFirst || pinLast < first) return null;
@@ -28219,6 +28238,9 @@ function selectedPlace(selection) {
   if (isRegion(selection))
     return html`${page}${translate('영역')} · ${translate(selection.quote || selection.n_chars ? '글자 포함' : '글자 없음')}`;
   if (isFigureKind(META ? META.kind : undefined)) return source;
+  const key = entryKey(selection.via, selection.snippet);
+  if (key)
+    return html`${translateTemplate('문헌 {key}', { key })} <span class="sp-src" translate="no">${selection.name}</span>`;
   const object = objectWord(kindFor(selection.scope, selection.env)),
     what = object
       ? translate(object)
@@ -28754,7 +28776,7 @@ function renderComposer() {
   }
   $('#composer').classList.remove('region');
   const copy = selection.name + ' L' + selection.lo + '-L' + selection.hi;
-  $('#c-loc').textContent = selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  $('#c-loc').textContent = placeName(selection);
   $('#c-loc').dataset.copy = copy;
   followRange(selection, COMPOSE.box, renderComposer, QUOTE_OPEN_SELECTION === selection);
   renderElement(selection, COMPOSE.box);
@@ -29157,24 +29179,32 @@ function claimTag(pin) {
   const claim = claimInfo(pin);
   return html`<span class="badge badge-claimed${claim.late ? ' late' : ''}" data-claim="${pin.id}" data-tip="${claim.tip}">${lucideIcon('clock')}<span class="ct">${claim.t}</span></span>`;
 }
+function pinFileName(pin) {
+  return (
+    pin.name ||
+    String(pin.file || pin.pdf || '')
+      .split('/')
+      .pop()
+  );
+}
 function locText(pin) {
-  return isRegion(pin) ? translate('영역') : lineRange(pin.lo, pin.hi);
+  if (isRegion(pin)) return translate('영역');
+  const key = entryKey(pin.via, pin.anchor?.head);
+  return key ? pinFileName(pin) + ' · ' + key : lineRange(pin.lo, pin.hi);
+}
+function locCopy(pin) {
+  const name = pinFileName(pin);
+  return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
 }
 const PLACE_WORDS_MAX = 40;
 function placeWords(pin) {
   const quote = Array.from(isFigureKind(docInfo(pdoc(pin))?.kind) ? '' : String(pin.quote || '').trim()),
-    word = isRegion(pin) ? '영역' : objectWord(pin.kind),
+    key = isRegion(pin) ? '' : entryKey(pin.via, pin.anchor?.head),
+    object = isRegion(pin) ? '영역' : objectWord(pin.kind),
+    word = key ? translateTemplate('문헌 {key}', { key }) : object && translate(object),
     words = quote.slice(0, PLACE_WORDS_MAX).join('').trimEnd() + (quote.length > PLACE_WORDS_MAX ? '…' : '');
-  if (!words) return html`${word ? translate(word) : locText(pin)}`;
-  return html`${word ? translate(word) + ' · ' : ''}<span class="go-q" translate="no">“${markHiddenHtml(words)}”</span>`;
-}
-function locCopy(pin) {
-  const name =
-    pin.name ||
-    String(pin.file || pin.pdf || '')
-      .split('/')
-      .pop();
-  return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
+  if (!words) return html`${word || locText(pin)}`;
+  return html`${word ? word + ' · ' : ''}<span class="go-q" translate="no">“${markHiddenHtml(words)}”</span>`;
 }
 function docChip(pin) {
   if (!(SHOW_ALL && multiDoc())) return html``;
@@ -42212,9 +42242,7 @@ function pressedAsOf(pin) {
 function selectionTargetName(selection) {
   const figureRoot = figureVerdictRoot(selection);
   if (figureRoot && selection.page !== undefined) return figureName(selection.page, figureRoot);
-  return isRegion(selection)
-    ? translateTemplate('{page}쪽 영역', { page: selection.page })
-    : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  return isRegion(selection) ? translateTemplate('{page}쪽 영역', { page: selection.page }) : placeName(selection);
 }
 
 function figureName(page, root) {

@@ -675,6 +675,15 @@ class FoldedCardFacts(FoldedCardBase):
         settle(page)
         self.assertEqual(self.card(page, first).locator(".go-all .lbl").text_content(), "No. %d · 1쪽 · L4-L6" % first)
 
+    def test_a_folded_card_names_a_bibliography_entry_by_its_key(self):
+        """A pin a drag put on an entry of a .bib is told by the key it is cited by, before the words chosen."""
+        bib = self.main.parent / "refs.bib"
+        bib.write_text("@article{Kim2024b,\n  title = {Heat},\n}\n", encoding="utf-8")
+        body = {"file": str(bib), "lo": 1, "hi": 3, "page": 1, "note": "연도 확인", "via": "bib", "quote": "Ada Kim"}
+        pid = add_pin(body, actor(ALICE)).record["id"]
+        title = self.card(self.show(1, VIEWPORTS["phone 320x720"]), pid).locator(".go-all .lbl").text_content()
+        self.assertEqual(title, "No. %d · 1쪽 · 문헌 Kim2024b · “Ada Kim”" % pid)
+
     def test_a_long_name_ends_in_an_ellipsis_and_is_still_read_whole(self):
         """A 60-character colleague name on 320 and 390px phones and a tablet panel: the facts line stays one line with
         the kind and the status whole, the name ends in an ellipsis inside the card and its ink - the descenders of

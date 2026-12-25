@@ -71,6 +71,7 @@
  "이전 크기로 복원": "Restore previous size",
  "참조 미리보기": "Reference preview",
  "참고문헌 [{number}]": "Reference [{number}]",
+ "문헌 {key}": "Reference {key}",
  "그림 {number}": "Figure {number}",
  "표 {number}": "Table {number}",
  "식 ({number})": "Equation ({number})",

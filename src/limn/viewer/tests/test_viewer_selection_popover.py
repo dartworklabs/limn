@@ -251,8 +251,8 @@ class SelectionPopover(PopoverDrag, BrowserBase):
     WHO = ALICE
 
     def test_the_location_says_what_was_picked_in_a_readers_words(self):
-        """A figure, a table and an equation by those words, dragged lines as lines, and an area by whether it holds any
-        text; the lines the agent opens follow, and a region has none."""
+        """A figure, a table and an equation by those words, dragged lines as lines, a bibliography entry by its key, and
+        an area by whether it holds any text; the lines the agent opens follow, an entry's file, and for a region nothing."""
         page = self.open(0, **DESK)
         self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
         said = """(change) => {Object.assign(COMPOSE.current, {levels: []}, change); drawSelectionPopover();
@@ -262,6 +262,7 @@ class SelectionPopover(PopoverDrag, BrowserBase):
             ({"scope": "env2", "env": "tabular"}, "1쪽 · 표 +lines"),
             ({"scope": "env", "env": "align"}, "1쪽 · 식 +lines"),
             ({"scope": "raw", "env": None}, "1쪽 · 줄 +lines"),
+            ({"via": "bib", "snippet": "    8  @article{Kim2024b,\n    9  }"}, "문헌 Kim2024b main.tex"),
             ({"kind": "region", "quote": "some words"}, "1쪽 · 영역 · 글자 포함"),
             ({"kind": "region", "quote": "", "n_chars": 0}, "1쪽 · 영역 · 글자 없음"),
         ):

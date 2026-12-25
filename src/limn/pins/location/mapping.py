@@ -2256,8 +2256,9 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 # ---------------------------------------------------------------- Choosing a selection's range
 
 # How a selection's range was found: SyncTeX's answer for the box, the rendered text's tokens (by_text), or - on a
-# figure document - its build's element map (limn.builds.figure_map, pins/location/figure.py).
-Via: TypeAlias = Literal["synctex", "text", "map", "typst", "hwp", "word"]
+# figure document - its build's element map (limn.builds.figure_map, pins/location/figure.py). bib: the printed text of
+# a bibliography named the entry (entry_service.entry_at).
+Via: TypeAlias = Literal["synctex", "text", "map", "typst", "hwp", "word", "bib"]
 VIAS: tuple[Via, ...] = get_args(Via)
 WEAK_SCORE = 0.3  # below this a weighed selection's best range is flagged as a weak match
 SPLIT_MARGIN = 0.12  # two paths scoring closer than this that land apart are flagged as disagreeing

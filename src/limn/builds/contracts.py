@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from limn.builds.values import Json
-from limn.platform.text import PageNumber, SourceLine, SyncTeXInputName
+from limn.platform.text import BibliographyText, PageNumber, SourceLine, SyncTeXInputName
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
@@ -50,11 +50,27 @@ class DocumentBuild:
 
 
 @dataclass(frozen=True)
+class References:
+    """The bibliography one build printed: the text of its .bbl as published with its pages, bbl the name that file has
+    in the build copy (SyncTeX names a bibtex entry by it), and files the .bib files of the manuscript that build
+    read, as checkout paths in name order. The paths come from the build's records: whoever opens one checks it first."""
+
+    text: BibliographyText
+    bbl: Path
+    files: tuple[Path, ...]
+
+
+def no_references() -> References | None:
+    """The answer of a build that kept no .bbl."""
+    return None
+
+
+@dataclass(frozen=True)
 class Publication:
     """Assets and pick status of the selected build, never the mutable current pointer. built_lines answers the lines
     of a manuscript file (a checkout path) as that build read them - a LaTeX build's inputs, a figure import's
     scripts - from the build's source record, or None when the build kept none for it; the record is read when asked,
-    not when the publication is bound."""
+    not when the publication is bound. references reads that build's bibliography the same way, None when it kept none."""
 
     build: str
     pages: Path
@@ -68,6 +84,7 @@ class Publication:
     line_hit: Callable[[PageNumber, Frac], tuple[Path, SourceLine, SourceLine] | None] | None = None
     line_boxes: LineBoxes | None = None
     line_via: LineVia = "typst"
+    references: Callable[[], References | None] = no_references
 
 
 @dataclass(frozen=True)
@@ -170,6 +187,12 @@ MarkComputation: TypeAlias = Callable[
     ],
     MarkBinding,
 ]
+# Where the entry of a .bib prints, which the pin consumer owns and the composition root injects
+# (limn.pins.location.resolve.entry_marks): a build's bibliography, its PDF and every page of it
+# as (width, height) in points -> an asker: (a .bib's lines as they are today, the line an entry starts on) -> that
+# entry's key and the computation of its pieces, None when no one entry of the bibliography starts there.
+EntryMarks: TypeAlias = Callable[[Sequence[str], int], tuple[str, Callable[[], MarkPieces]] | None]
+EntryMarkComputation: TypeAlias = Callable[[References, Path, Sequence[tuple[float, float]]], EntryMarks]
 
 
 @dataclass(frozen=True)

@@ -75,7 +75,7 @@ HWP와 Word 문서의 화면은 Typst와 같고, 위치를 적는 말만 "줄" �
 | `REQUEST_KIND` | fix · question | `pins.model.KindReq` |
 | `ROLE` | owner · editor · viewer · agent | `access.ROLES` |
 | `EVENT_TYPE` | mention · review_requested · replied · reopened · assigned · dropped | `events.EventType` |
-| `VIA` | synctex · text · map | pick과 핀의 `via`(`pins.location.mapping.Via`) |
+| `VIA` | synctex · text · map · bib | pick과 핀의 `via`(`pins.location.mapping.Via`) |
 | `DOC_KIND` | tex · pdf · figure · markdown | 문서의 `kind`(`/api/docs`·`/api/meta`, `runtime.documents.DocKind`) |
 | `ELEMENT_SYNC` | ok · moved · lost | 그림 핀의 `el_sync`(`builds.figure_map.ElSync`) |
 | `SUGGEST_STATE` | ready · changed · unknown | 제안 수정이 있는 핀의 `suggest_state`(`pins.suggestion.SuggestState`) |
@@ -648,7 +648,7 @@ HWP와 Word 문서의 화면은 Typst와 같고, 위치를 적는 말만 "줄" �
 
 **데스크톱 패널은 정수 픽셀에 선다.** 패널 맨 위의 메타 글은 줄 높이가 정수 픽셀이다(`round(1.55em, 1px)`, 12px에서 19px). 그 줄에 소수가 있으면 칩 줄과 그 아래 목록 전체가 그만큼 픽셀 사이에 서고, 정수 픽셀에 그려지는 상자·아이콘과 제자리에 그려지는 글자가 서로 어긋나 가운데가 맞지 않아 보인다(§토큰 **높이는 글 줄이 아니라 토큰이 정한다**). 같은 까닭으로 메모 칸은 최소 높이와 줄 높이가 정수 픽셀이고, 작성 패널의 겹침 안내 줄, 변경 보기의 안내 줄·상태 줄·커밋 목록 머리도 줄이 정수 픽셀이다. 구획 띠는 아래 선 1px만큼 위에도 1px를 두어 내용을 짝수 높이의 가운데에 세운다. [메뉴] 바닥의 워드마크 묶음은 높이가 제 줄(`--hit`)이다. 잉크를 맞추는 세로 이동이 줄 상자를 키우면 메뉴의 아랫변이, 휴대폰에서는 바닥에 붙은 시트 전체가 픽셀 사이에 선다. 카드 스레드에서 댓글의 아바타와 상태 기록의 점은 20px 칸의 가운데가 곁의 머리 줄(작성자 이름이 있는 18px 줄) 가운데에 온다. 아바타의 머리글자는 제 상자(`.av-l`)를 대문자 높이로 다듬어 원의 가운데에 선다. [메뉴]의 배율 줄에서 `[100%]`는 곁의 `[−]`·`[+]`와 높이가 같고 배율 숫자는 대문자 높이로 다듬어 그 가운데에 선다. 원문 발췌의 `−`와 `+`는 제 행 첫 줄의 가운데에 선다(`1lh`). 확인은 `DesktopGrid`의 `test_the_panel_and_what_opens_from_it_stand_on_whole_pixels`·`test_a_comments_avatar_and_a_records_dot_stand_on_the_writers_line`·`test_a_done_rows_words_stand_on_one_centre`다.
 
-**위치 한 줄.** `파일 L159` + 쪽 + (낮을 때만) '위치 불확실' 배지 + [복사]다. 범위 종류와 줄 수는 그 아래 범위 설명 줄이 말하므로 되풀이하지 않고, 드래그한 줄은 쪽 표시의 설명에 둔다.
+**위치 한 줄.** `파일 L159` + 쪽 + (낮을 때만) '위치 불확실' 배지 + [복사]다. 참고문헌 항목으로 찾은 자리(`via` 가 `bib`)는 줄 번호 대신 인용 키로 `refs.bib · Kim2024` 라고 적는다(`placeName`·`locText`). 작성 패널, 펼친 핀 카드, 판정 대상의 이름이 같다. 자리를 읽는 사람의 말로 적는 두 곳은 키 앞에 `문헌`을 붙인다. 메모 팝오버는 `문헌 Kim2024 refs.bib`, 접힌 카드는 `1쪽 · 문헌 Kim2024 · “…”`이다. 키는 항목의 첫 줄에서 읽으므로, 작성 중에 범위를 넓혀 두 항목이 들거나 첫 줄을 빼면 `refs.bib L12-L18` 로 돌아간다. 저장한 핀의 줄을 손으로 고치면 `via` 가 지워져 카드도 줄 번호로 돌아간다. 복사하는 글은 언제나 줄 번호다. 범위 종류와 줄 수는 그 아래 범위 설명 줄이 말하므로 되풀이하지 않고, 드래그한 줄은 쪽 표시의 설명에 둔다.
 
 **드래그한 글자.** 위치와 선택 방식 아래 한 줄이 PDF에서 고른 글자(`quote`, 공백 정규화 160자)를 붉은 따옴표와 함께 보인다(`#c-quote`, #185). 줄 번호만으로는 무엇을 골랐는지 알기 어렵기 때문이다. 한 줄을 넘으면 말줄임하고 전체 글은 툴팁에 있다. 누르면(터치는 탭, 키보드는 Enter) 줄을 바꿔 전부 보이고 툴팁은 빠지며, 다시 누르면 접힌다. 연 상태는 그 선택 동안 남아 범위를 바꿔도 그대로이고, 새로 고르면 접혀서 시작한다. 글자는 `--quote-ink` 색과 `--text-base` 크기이고 원고의 글이라 번역하지 않는다(`translate="no"`, 화면 낭독기 이름 `PDF에서 고른 글자`만 화면 언어다. Markdown 문서에서는 `문서에서 고른 글자`다). 줄 높이는 마우스 24px, 터치 44px이고 글줄은 그 가운데에 온다. 그린 상자가 없는 줄이라 히트를 넓히지 않고 줄 높이가 곧 히트다. 글자가 없으면(글자 없는 자리를 고른 영역) 줄도 틈도 없다. LaTeX·Typst 원고에서 고른 글자가 이 줄에 나온다. 보기 전용 PDF와 그림 문서의 영역은 원문 자리에 `영역 글자`를 이미 보이고, 그림 문서의 줄 선택은 `quote`가 요소 이름이라 위치 줄이 이미 말한다(`shownQuote`). 범위 사다리·범위 발췌와는 따로 있어 범위를 바꿔도 글자는 그대로다. 드래그한 글자는 범위가 아니라 고른 영역의 글이기 때문이다. 핀 카드도 같은 줄을 메모 바로 위에 둔다(접힌 compact 카드에서는 배지처럼 숨는다). 휴대폰 시트에서도 위치 줄·이 줄·메모 칸 전체가 첫 화면의 저장 줄 위에 들어간다(`QuoteLine`).
 
