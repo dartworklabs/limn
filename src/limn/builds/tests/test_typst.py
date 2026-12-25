@@ -584,6 +584,51 @@ class Typst(Base):
                 rows.append((selected["lo"], selected["hi"]))
         self.assertEqual(rows, [(2, 2), (3, 3)])
 
+    def dragged(self, words: str) -> dict:
+        """The answer to a drag over the first place where the PDF prints these words in a row."""
+        pdf = artifacts.cur_pages(self.doc) / "paper.pdf"
+        xml = subprocess.check_output(["pdftotext", "-bbox", pdf, "-"])
+        found = [w for w in ElementTree.fromstring(xml).iter() if w.tag.endswith("word")]
+        want = words.split()
+        at = next(i for i in range(len(found)) if [w.text for w in found[i : i + len(want)]] == want)
+        ends = [[float(w.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax")] for w in found[at : at + len(want)]]
+        x, y, r, b = (
+            pick_of(axis) for pick_of, axis in zip((min, min, max, max), zip(*ends, strict=True), strict=True)
+        )
+        return pick(dict(page=1, x0=x, y0=y, x1=r, y1=b), doc=self.doc)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_text_handed_to_a_template_is_picked_where_the_manuscript_writes_it(self):
+        """A title, an author and a heading that a template sets were refused, or answered with the template's line. A name
+        in a sentence, long or not, leaves the sentence one answer. A drag over two files answers the longer part and
+        says so. The pin's boxes are found again after an edit above it and a rebuild."""
+        (self.src / "template.typ").write_text(
+            "#let conf(title: none, by: (), doc) = {\n  strong(title)\n  [ by #by.join([ and ]) \\ ]\n  doc\n}\n"
+            '#let plant = "Riverside combined heat"\n#let foot = [Set by the office.]\n'
+        )
+        self.doc.main.write_text(
+            '#import "template.typ": *\n#show: conf.with(\n  title: "Heat pumps in old houses",\n'
+            '  by: ("Ada",\n    "Grace"),\n)\nThe #plant plant runs.\n\n#foot \\\nA longer closing row stands here.\n'
+        )
+        self.assertIsInstance(built := self.builds.build_all(self.doc), BuildOk, built)
+        for words, line in [("pumps in old", 3), ("Ada", 4), ("Grace", 5), ("combined heat plant runs.", 7)]:
+            got = self.dragged(words)
+            self.assertEqual(
+                (got["file"], got["lo"], got["hi"], got["warn"]), (str(self.doc.main), line, line, ""), words
+            )
+            self.assertTrue(got["levels"][0]["boxes"])
+        both = self.dragged("Set by the office. A longer closing row stands here.")
+        self.assertEqual((both["file"], both["lo"], both["hi"]), (str(self.doc.main), 10, 10))
+        self.assertIn("66%", both["warn"])
+        self.doc.main.write_text("// Draft\n" + self.doc.main.read_text())
+        self.assertEqual(self.dragged("Grace")["lo"], 6)
+        self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
+        self.assertEqual((again := self.dragged("Grace"))["lo"], 6)
+        self.assertTrue(again["levels"][0]["boxes"])
+
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
         "needs limn-typst and Poppler",

@@ -65,6 +65,18 @@ def no_references() -> References | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class LineAnswer:
+    """The lines a drag is on, on a build with a line map. share: how much of the drag's letters come from them, 1.0 when
+    no other line is known to have written any; also: a line of the same file that wrote some and is left out."""
+
+    file: Path
+    lo: SourceLine
+    hi: SourceLine
+    share: float = 1.0
+    also: SourceLine | None = None
+
+
 @dataclass(frozen=True)
 class Publication:
     """Assets and pick status of the selected build, never the mutable current pointer. built_lines answers the lines
@@ -81,7 +93,7 @@ class Publication:
     latex_running: bool
     built_lines: Callable[[Path], Sequence[str] | None]
     input_names: Callable[[Path], Sequence[SyncTeXInputName]]
-    line_hit: Callable[[PageNumber, Frac], tuple[Path, SourceLine, SourceLine] | None] | None = None
+    line_hit: Callable[[PageNumber, Frac], LineAnswer | None] | None = None
     line_boxes: LineBoxes | None = None
     line_via: LineVia = "typst"
     references: Callable[[], References | None] = no_references

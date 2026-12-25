@@ -11,7 +11,7 @@ Limn 서버(`limn serve`, 구현은 [`src/limn/server.py`](../../src/limn/server
 ## Typst 원고
 
 `GET /api/docs`와 `/api/meta`에서 `kind`는 `typst`, `view_only`는 거짓이다. `POST /api/rebuild`를 받으며 빌드 중 `phase`가 `typst`일 수 있다.
-`POST /api/pick`은 요청의 `pdf_build`에서 찾은 줄을 현재 원문으로 옮겨 `via: "typst"`, `score: null`, `raw` 단계와 상자를 준다. `GET /api/snippet?levels=1&boxes=1`에서도 조정한 범위의 상자를 받는다.
+`POST /api/pick`은 요청의 `pdf_build`에서 찾은 줄을 현재 원문으로 옮겨 `via: "typst"`, `raw` 단계와 상자를 준다. 드래그한 글이 모두 답한 줄의 것이면 `score`는 `null`이다. 다른 파일의 글이 섞였으면 `score`가 답한 줄의 글자 몫(0–1)이고 `warn`이 대조가 약하다고 알린다. 같은 파일의 먼 줄이 섞였으면 `warn`이 그 줄을 알린다. `GET /api/snippet?levels=1&boxes=1`에서도 조정한 범위의 상자를 받는다.
 줄을 확정하지 못하면 기존 `region` 응답이다. 이때 `pdf`는 원고의 메인 파일 경로이고 `pdf_build`는 그 화면의 발행본이다. `POST /api/pin`에 `file`·`lo`·`hi` 없이 쪽과 영역을 보낸다. 줄 핀에만 `suggest`를 붙인다. 핀 상태, 제안 원문 대조, 권한, `pins.md` 열은 같다.
 
 ## HWP·Word 문서
