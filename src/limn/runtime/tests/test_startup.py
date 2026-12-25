@@ -937,7 +937,7 @@ class Parser(unittest.TestCase):
 
 
 # Each origin URL shape and what the server keeps of it (redact_remote_url). The same table drives the shell's
-# redaction in src/limn/administration/tests/test_instances.sh (limn snippet); keep the two in step.
+# redaction in src/limn/administration/tests/test_instances_commands.sh (limn snippet); keep the two in step.
 REMOTE_URL_REDACTIONS = [
     ("https://x-access-token:ghp_FAKE123@github.com/example/paper.git", "https://github.com/example/paper.git"),
     ("https://ghp_FAKE123@github.com/example/paper.git", "https://github.com/example/paper.git"),

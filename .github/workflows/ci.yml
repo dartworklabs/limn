@@ -66,7 +66,7 @@ jobs:
       - name: Ruff format
         run: uv run ruff format --check
       - name: ShellCheck
-        run: uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh src/limn/builds/office_image/make.sh
+        run: uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
       # basedpyright as Linux and as macOS, where the standard library declares fewer names (os.sched_getaffinity),
       # so a checkout is clean on both. A recorded error that is gone fails too until the lowered baseline is committed.
       - name: Types
