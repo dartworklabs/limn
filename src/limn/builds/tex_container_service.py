@@ -34,7 +34,9 @@ from limn.builds.tex_rules import (
     Machine,
     NoTools,
     TexMode,
+    TexOutput,
     choose_tools,
+    first_lacking,
 )
 from limn.builds.tex_sessions_service import Sessions
 from limn.platform.tool_route import drop_route, set_route
@@ -48,6 +50,7 @@ POPPLER = ("pdfinfo", "pdftoppm", "pdftotext")
 ASK_S = 15.0  # seconds a question to the Docker daemon may take
 # Docker's own page on letting an account use it, which says what that account may then do.
 ACCESS_PAGE = "https://docs.docker.com/engine/install/linux-postinstall/"
+LACKING_PAGE = "https://github.com/dartworklabs/limn/blob/main/docs/README.md#a-latex-package-or-font-is-missing"
 START_S = 60.0  # seconds a container may take to run its first command
 STOP_S = 5.0  # seconds a container gets to end by itself once its pipe closed
 AGAIN_S = 1.0  # seconds before a container that ended is started again; doubled each time that does not last
@@ -280,17 +283,40 @@ def write_command(folder: Path, tool: str, docker: str, container: str, image_id
     fresh.replace(file)
 
 
+def _commands_root() -> Path:
+    """The folder that holds the command folder of every run of this account."""
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "limn" / "tex"
+
+
 def command_folder(state: Path) -> Path:
     """The private folder of the commands of the run that holds `state`, made when missing, with its FIFO and without
     commands an earlier run needed and this one may not."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    folder = cache / "limn" / "tex" / run_name(state)
+    folder = _commands_root() / run_name(state)
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
     if not (folder / "hold").is_fifo():
         (folder / "hold").unlink(missing_ok=True)
         os.mkfifo(folder / "hold", 0o600)
     return folder
+
+
+def runs_in_container(tool: str) -> bool:
+    """Whether PATH leads this process's `tool` to one of the commands above, and so into a container."""
+    found = shutil.which(tool)
+    return found is not None and Path(found).parent.parent == _commands_root()
+
+
+def lacking_advice(output: str) -> str | None:
+    """What to do about the first package or font a latexmk run in a container did not find, from what the run printed;
+    None when it found them all or ran on this machine. TeX says only that the file is not there. That a container sees
+    neither the packages nor the fonts of this machine is for Limn to say."""
+    lacking = first_lacking(TexOutput(output)) if runs_in_container("latexmk") else None
+    if lacking is None:
+        return None
+    return (
+        "Limn: LaTeX runs in a Docker image that has no %s. Put it in the manuscript folder, "
+        "or start Limn with an image that has it: %s" % (lacking, LACKING_PAGE)
+    )
 
 
 def run_name(state: Path) -> str:

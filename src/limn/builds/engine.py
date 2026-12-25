@@ -44,6 +44,7 @@ from limn.builds.artifacts import (
     PagesNotRendered,
 )
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
+from limn.builds.tex_container_service import lacking_advice
 from limn.builds.values import LineMapPhase
 from limn.platform import synctex, synctex_pieces
 from limn.platform.files import atomic_write, in_folder, read_below, state_in_source
@@ -1087,6 +1088,8 @@ def _compile(
     with contextlib.suppress(OSError):
         atomic_write(D.dir / "build.log", out)
     tail = "\n".join(out.splitlines()[-40:])[-4000:]
+    if (advice := lacking_advice(out)) is not None:
+        tail = "%s\n%s" % (tail, advice)
 
     def written(f: Path) -> bool:
         """f is a plain file this latexmk run wrote (it is new or changed since before the run)."""
