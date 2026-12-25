@@ -49,35 +49,42 @@ KEYS = _by_name(
     {
         1: """
         begin end label input include usepackage RequirePackage documentclass bibliographystyle pagestyle
-        thispagestyle hspace vspace pagenumbering selectlanguage color normalcolor setlist hypersetup
-        graphicspath captionsetup sisetup lstset setcounter* counterwithin numberwithin allowdisplaybreaks
+        thispagestyle hspace vspace pagenumbering selectlanguage color setlist hypersetup
+        graphicspath captionsetup sisetup lstset
         newcounter stepcounter refstepcounter newlength phantom hphantom vphantom cline cmidrule
         arrayrulecolor rowcolor cellcolor columncolor linespread tikzset pgfplotsset usetikzlibrary index
-        glossary nocite addbibresource theoremstyle hypertarget pdfbookmark textcolor colorbox rotatebox
-        scalebox raisebox parbox href foreignlanguage hyperlink hyperref resizebox* enlargethispage
-        needspace geometry hyphenation FloatBarrier mintinline ifthenelse IfBooleanTF IfBooleanT IfBooleanF
+        glossary nocite addbibresource theoremstyle hypertarget textcolor colorbox rotatebox
+        scalebox raisebox parbox href foreignlanguage hyperlink enlargethispage
+        needspace geometry hyphenation mintinline ifthenelse IfBooleanTF IfBooleanT IfBooleanF
         IfNoValueTF IfNoValueT IfNoValueF IfValueTF IfValueT IfValueF
         """,
         2: """
         setlength addtolength setcounter addtocounter multicolumn multirow resizebox fontsize rule
         newtheorem colorlet fcolorbox settowidth import subimport includefrom subincludefrom inputfrom
-        subinputfrom
+        subinputfrom counterwithin numberwithin pdfbookmark
         """,
         3: """
-        crefname definecolor newenvironment renewenvironment addcontentsline
+        crefname definecolor newenvironment renewenvironment addcontentsline hyperref
         """,
         4: "NewDocumentEnvironment RenewDocumentEnvironment ProvideDocumentEnvironment DeclareDocumentEnvironment",
     }
 )
-# Commands that print something no line of the manuscript holds: a number, a citation's label, an image.
+# Those of them that take one argument, a text, where an option names what the others would.
+KEYS_IN_OPTION = _names("hyperref")
+# Commands that print something no line of the manuscript holds: a number, a citation's label, an image. None of their
+# arguments is text.
 PRINTS_ELSE = _names(
     """
     ref eqref pageref cref Cref autoref nameref vref cite citep citet citeyear citeauthor citealp citealt
     citeyearpar citenum parencite textcite footcite autocite supercite fullcite Cite Citet Citep Textcite
     includegraphics includepdf includesvg bibliography printbibliography gls Gls glspl Glspl acrshort acrlong
-    acrfull ac Ac acp acs acl acf bibitem footnotemark cites parencites textcites subref onlinecite citetext
+    acrfull ac Ac acp acs acl acf bibitem footnotemark cites parencites textcites subref onlinecite
     crefrange labelcref lstinputlisting inputminted verbatiminput VerbatimInput includestandalone
     """
+)
+# How many arguments those take that do not take one; the last take as many as follow.
+ELSE_KEYS = _by_name(
+    {0: "footnotemark printbibliography", 2: "crefrange inputminted", 99: "cites parencites textcites"}
 )
 # Commands that print their arguments, or nothing.
 SILENT = _names(
@@ -95,7 +102,7 @@ SILENT = _names(
     protect leavevmode strut ignorespaces unskip appendix frontmatter mainmatter backmatter title substack
     singlespacing doublespacing onehalfspacing sloppy fussy boldmath unboldmath allowbreak break penalty hskip
     vskip kern mkern mskip url path nolinkurl verb lstinline texorpdfstring makeatletter makeatother
-    ignorespacesafterend endinput else or fi
+    ignorespacesafterend endinput else or fi normalcolor FloatBarrier allowdisplaybreaks
     """
 )
 # Commands whose argument is printed after a number, a mark or a word that TeX puts there.
@@ -180,9 +187,7 @@ LITERAL = _names(
     """
     verbatim BVerbatim LVerbatim SaveVerbatim Verbatim VerbatimOut verbatimwrite boxedverbatim verbatimtab
     listingcont lstlisting minted tcblisting tcboutputlisting dispExample dispListing codeexample LTXexample
-    SideBySideExample macrocode Piton sverbatim xverbatim spverbatim numberedverbatim
+    SideBySideExample macrocode Piton sverbatim xverbatim spverbatim numberedverbatim sageblock
     """
 )
-UNPRINTED = _names(
-    "comment filecontents luacode asy asydef pycode pythontexcode sagesilent sageblock verbatimSilent excludecode"
-)
+UNPRINTED = _names("comment filecontents luacode asy asydef pycode pythontexcode sagesilent verbatimSilent excludecode")

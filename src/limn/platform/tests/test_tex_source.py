@@ -529,3 +529,44 @@ def test_a_document_whose_environments_are_not_told_ends_at_its_last_end():
     """One that a command of the manuscript's closes looks open to the end: then nothing says which end is the first."""
     order = order_of("\\begin{document}\n\\begin{equation}x\\ee\nheat\n\\end{document}\nwall\n\\end{document}")
     assert "wall" in order.atoms.texts
+
+
+@pytest.mark.parametrize(
+    ("code", "words"),
+    [
+        ("\\hyperref[sec:a]{heat} loss", "heat loss"),
+        ("\\hyperref{http://x.y}{part}{name}{heat} loss", "heat loss"),
+        (
+            "\\normalcolor{heat} \\FloatBarrier{loss} \\allowdisplaybreaks{wall} \\allowdisplaybreaks[1]{air}",
+            "heat loss wall air",
+        ),
+        ("\\pdfbookmark[1]{heat}{name} \\counterwithin{figure}{section} \\numberwithin{table}{section} loss", "loss"),
+        ("\\cite{a} {\\em heat} \\ref{b} {loss} \\eqref{c}{wall}", "? heat ? loss ? wall"),
+        ("\\footnotemark{heat} \\printbibliography {loss}", "? heat ? loss"),
+        ("\\crefrange{a}{b}{heat} \\cites{a}{b} \\cites[3]{a}[4]{b} loss", "? heat ? ? 3 4 loss"),
+        ("\\citetext{heat \\citealp{a}} loss", "? heat ? loss"),
+        ("\\resizebox*{1cm}{!}{heat} loss", "heat loss"),
+        ("\\cmidrule(lr){2-3} heat \\cmidrule[1pt](l{2pt}r){2-3} loss", "heat loss"),
+    ],
+    ids=[
+        "a link to a label",
+        "a link to an address",
+        "switches",
+        "two names",
+        "a group behind a citation",
+        "no argument",
+        "two and more",
+        "a text among citations",
+        "a star",
+        "a rule",
+    ],
+)
+def test_a_command_prints_what_a_build_of_it_does(code, words):
+    """What an argument prints is read, and a name or a length is not."""
+    assert printed(code) == words
+
+
+def test_the_code_of_a_sageblock_is_printed():
+    """It is set as it is written, and run too; a sagesilent is only run."""
+    code = "\\begin{sageblock}\nheat = 1\n\\end{sageblock}\n\\begin{sagesilent}\nloss = 2\n\\end{sagesilent}"
+    assert "heat" in printed(code) and "loss" not in printed(code)

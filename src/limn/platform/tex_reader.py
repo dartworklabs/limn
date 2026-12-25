@@ -13,15 +13,17 @@ from dataclasses import dataclass, field
 from itertools import accumulate
 from typing import Protocol
 
-from limn.platform.tex_code import Groups
+from limn.platform.tex_code import OPTION, Groups
 from limn.platform.tex_macros import GIVEN
 from limn.platform.tex_words import (
     ACCENTS,
     DEFINES,
+    ELSE_KEYS,
     ENVIRONMENT_KEYS,
     FLOATS,
     KEEPS,
     KEYS,
+    KEYS_IN_OPTION,
     LETTERS,
     LISTED,
     NUMBERED,
@@ -89,6 +91,7 @@ _FOR_TEX = {
     "ifnum": re.compile(r"\s*%s\s*[<=>]\s*%s" % (_CONTROL, _CONTROL)),
     "ifodd": re.compile(r"\s*%s" % _CONTROL),
     "ifcase": re.compile(r"\s*%s" % _CONTROL),
+    "cmidrule": re.compile(r"\s*(?:%s)?\s*(?:\([^()]{0,200}\))?\s*\{[^{}]{0,200}\}" % OPTION),
 }
 _FLOAT_PLACES = re.compile(r"\[[!htbpHTBcmsul]*\]")  # where a float may go, how a box stands on its line
 _OVERLAY = re.compile(r"<[\w,+.|: -]*>")  # the slides of a beamer frame an item or a text is on
@@ -789,7 +792,7 @@ class Reader:
             call.defines, call.names = _DEFINING[name], True
         elif name in PRINTS_ELSE:
             self._print(place, "")
-            call.owed = 99
+            call.owed = ELSE_KEYS.get(name, 1)
         elif name in PRINTS_KEPT:
             self._print_kept(place)
         elif name in KNOWN:
@@ -1048,6 +1051,8 @@ class Reader:
             argument = own.taken
             silent = not own.template.prints(argument)
         silent = silent or call.defines > 0
+        if call.name in KEYS_IN_OPTION:
+            call.owed = 0
         entry = self._open("]", call.place, mute=silent, call=call, elsewhere=call.goes_elsewhere)
         entry.argument = argument
         self._send(entry, call, listed=call.name in LISTED)
