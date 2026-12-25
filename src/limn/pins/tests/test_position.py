@@ -35,6 +35,7 @@ PURE_IMPORTS = {
     "datetime",
     "functools",
     "re",
+    "itertools",
     "typing",
     "limn.pins.location.mapping",
     "limn.pins.thread",
@@ -389,6 +390,19 @@ class DiffFollow(unittest.TestCase):
         now = ["  " + line for line in prev]
         now[401] = "  z = 7"
         self.assertEqual(position.follow_by_diff(prev, ["Opening.", *now], 400, 402), (401, 403))
+
+    def test_many_pins_of_a_rewritten_file_do_not_read_it_anew_each(self):
+        """Every line of a long file is replaced by another text: five hundred pins are lost by one reading of the file
+        that they share, not by one each."""
+        n = 30_000
+        prev = ["Sentence %d tells one more thing." % k for k in range(n)]
+        now = ["%d other words stand here now." % k for k in range(n)]
+        diff = position.line_diff(prev, now)
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, 1, diff))
+        started = time.process_time()
+        for lo in range(2, n, n // 500):
+            self.assertIsNone(position.follow_by_diff(prev, now, lo, lo, diff))
+        self.assertLess(time.process_time() - started, cpu_budget(1.0))
 
     def test_an_edited_line_of_any_script_is_followed_beside_an_edited_neighbour(self):
         """One word changes in a line and in the one above it, in scripts other than Latin and Hangul, in accented words
