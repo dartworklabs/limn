@@ -395,6 +395,15 @@ def test_a_call_costs_what_it_prints(code: str, preamble: str) -> None:
     assert time.process_time() - begun < SECONDS_MAX
 
 
+def test_a_file_that_is_read_twice_has_its_lines_under_both_its_numbers():
+    """What stands on a line of the second reading is looked up by that one's number."""
+    names = {1: "/copy/main.tex", 2: "/copy/a.tex", 3: "/copy/a.tex"}
+    texts = {"/copy/main.tex": ["\\input{a}", "\\input{a}"], "/copy/a.tex": ["heat"]}
+    source = reading_order(names, texts.get).source
+    assert {tag: [*lines] for tag, lines in source.files.items()} == {1: texts[names[1]], 2: ["heat"], 3: ["heat"]}
+    assert [*source.holding("heat")] == [(2, 1)]
+
+
 def order_of_body(code: str, preamble: str = "") -> ReadingOrder:
     """The reading order of a document whose text is code, from its fourth line on."""
     return order_of(f"\\documentclass{{article}}\n{preamble}\n\\begin{{document}}\n{code}\n\\end{{document}}")

@@ -273,7 +273,8 @@ def reading_order(names: Mapping[int, str], read: Callable[[str], Sequence[str] 
         literal=tuple(layout.literal),
         lists=reader.lists,
         source=SourceLines(
-            {tag: texts[tag] for tag in sorted({names[tag]: tag for tag in sorted(texts, reverse=True)}.values())}
+            {tag: texts[tag] for tag in sorted(texts)},
+            again=frozenset(texts) - {*{names[tag]: tag for tag in sorted(texts, reverse=True)}.values()},
         ),
         _first=layout.first,
         _last=layout.last,

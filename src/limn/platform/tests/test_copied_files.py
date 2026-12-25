@@ -167,3 +167,10 @@ def test_a_second_request_is_told_all_lines_while_the_first_still_reads_them() -
     finally:
         lines.goes_on.set()
         first.join()
+
+
+def test_a_file_read_twice_is_looked_through_once() -> None:
+    """Its lines are there by both of its numbers, but a copy of them is a copy of one place."""
+    manuscript = ["heat of the wall"]
+    source = SourceLines({1: manuscript, 3: manuscript}, again=frozenset({3}))
+    assert [found for _, found, _ in copied(words_of(manuscript), source)] == [((1, 1),)] * 4

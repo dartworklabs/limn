@@ -40,9 +40,12 @@ class _Told:
 
 @dataclass(frozen=True)
 class SourceLines:
-    """The lines of the manuscript's files as they are written, by the number of the input, each file once."""
+    """The lines of the manuscript's files as they are written, by the number of the input. again: the inputs that are a
+    file read once more, under the number of its later reading. A line that is looked up by what it holds is told once, by
+    the number of the first."""
 
     files: Mapping[int, Sequence[str]]
+    again: frozenset[int] = frozenset()
 
     def holding(self, run: str) -> Sequence[Line]:
         """The lines that hold run, a run of letters or digits, folded."""
@@ -59,7 +62,7 @@ class SourceLines:
         holds: dict[str, list[Line]] = {}
         letters: dict[Line, str] = {}
         for tag, lines in self.files.items():
-            for number, line in enumerate(lines, 1):
+            for number, line in enumerate(() if tag in self.again else lines, 1):
                 runs = words_in(folded(line))
                 if runs:
                     letters[tag, number] = "".join(runs)
