@@ -29,7 +29,7 @@ from limn.builds.office_parse import (
 )
 from limn.builds.typst_parse import Mark
 from limn.platform.docx_colours import colour_of
-from limn.platform.paragraph_parts import Paragraph, Place
+from limn.platform.paragraph_parts import Caption, Cell, Inside, Paragraph, Place
 from limn.platform.paragraphs import read_paragraphs
 
 from helpers_cpu import cpu_budget
@@ -164,6 +164,36 @@ def test_a_table_cell_is_found_by_row_and_column_and_a_nested_table_below_it():
     result, texts = mapped([body], page(node("Table", *cells, pi=0, ci=0)))
     assert texts == ["표 앞", "값", "값", "값", "값", "안쪽", "안쪽", "값"]
     assert placed(result) == [(1, 3), (1, 5), (1, 7)]
+
+
+def test_a_table_is_found_in_the_cell_that_the_layout_leaves_out():
+    """rhwp does not draw a table of one cell that only holds another table, and gives the inner table its numbers."""
+    inner = Table([[["값"], ["값"]], [["값"], ["글"]]])
+    body = [Para(("앞",), (Table([[["제목", Para(("",), (inner,)), "값"]]]),))]
+    cells = [node("Cell", line("값", 0, y=100 + 40 * n), row=n, col=1 - n) for n in range(2)]
+    result, texts = mapped([body], page(node("Cell", node("Table", *cells, pi=0, ci=0), row=0, col=0)))
+    assert texts == ["앞", "제목", "", "값", "값", "값", "글", "값"]
+    assert (placed(result), result.missed) == ([(1, 5), (1, 6)], 0)
+
+
+def test_a_line_right_in_the_cell_without_its_table_is_never_a_paragraph_of_the_body():
+    """The number it gives counts the paragraphs of the cell, and the body has paragraphs of that number as well."""
+    body = [Para(("값",), (Table([[["값"]]]),))]
+    result, _ = mapped([body], page(node("Cell", line("값", 0), row=0, col=0)))
+    assert (result.marks, result.missed) == ([], 1)
+
+
+def test_the_caption_of_a_table_in_a_cell_is_looked_for_in_that_cell():
+    """The layout gives such a caption the numbers of the outer table and counts its lines, not its paragraphs."""
+    texts, places = ["앞", "안 그림", "둘째 문단", "안 그림"], [()]
+    cell = Inside(0, Cell(0, 0), 3)
+    places += [(cell, Inside(0, Caption(), 0)), (cell, Inside(0, Caption(), 1))]
+    places += [(Inside(0, Cell(0, 1), 0), Inside(0, Caption(), 0))]
+    paragraphs = [Paragraph(text, Place(0, 0, steps)) for text, steps in zip(texts, places, strict=True)]
+    owner = {"paraIdx": 0, "controlIdx": 0, "captionOrdinal": 0}
+    lines = [line(text, 0, y=100 + 40 * n, captionOwner=owner) for n, text in enumerate(texts[1:3])]
+    result = map_hwp("a.hwp", paragraphs, [0], [page(node("Table", node("Cell", *lines, row=0, col=0), pi=0, ci=0))])
+    assert (placed(result), result.missed) == ([(1, 2), (1, 3)], 0)
 
 
 def test_a_control_counted_differently_still_leads_to_the_one_cell_that_fits():

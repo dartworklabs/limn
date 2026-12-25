@@ -154,12 +154,14 @@ def _box(x: float, y: float, w: float, h: float, width: float, height: float) ->
 
 
 class _Node(NamedTuple):
-    """A node of the layout on the way down: where the paragraphs in it are, None when the layout does not say."""
+    """A node of the layout on the way down: where the paragraphs in it are, None when the layout does not say. bare is
+    the cell it stands in when the table of that cell is not in the layout."""
 
     node: Mapping[str, object]
     holder: Place | None
     loose: bool
     depth: int
+    bare: Cell | None = None
 
 
 @dataclass
@@ -170,6 +172,7 @@ class HwpPlaces:
     _keys: dict[int, Key] = field(default_factory=dict)
     _exact: dict[Place, list[int]] = field(default_factory=dict)
     _near: dict[Place, list[int]] = field(default_factory=dict)
+    _under: dict[Place, list[int]] = field(default_factory=dict)
     _loose: dict[int, list[int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -178,6 +181,7 @@ class HwpPlaces:
             place = paragraph.place
             self._exact.setdefault(place, []).append(index)
             self._near.setdefault(_any_control(place), []).append(index)
+            self._under.setdefault(_any_paragraph(place), []).append(index)
             if any(type(step.part) in (Box, Note, Caption) for step in place.inside):
                 self._loose.setdefault(place.section, []).append(index)
 
@@ -197,12 +201,16 @@ class HwpPlaces:
 
     def at(self, place: Place, printed: Key) -> int | None:
         """The number of the paragraph at place that holds the printed text. A control counted differently by the two
-        programs still leaves the cell, so the one paragraph that fits without the control's number will do."""
+        programs still leaves the cell, so the one paragraph that fits without the control's number will do. So will the
+        one in a table or a caption that stands in the same cell, wherever in it."""
         for index in self._exact.get(place, ()):
             forms = zip(printed, self._key(index), strict=True)
             if any(_label(*form, placed=True) is not None for form in forms):
                 return index + 1
-        return self._only(self._near.get(_any_control(place), ()), printed)
+        for among in (self._near.get(_any_control(place), ()), self._under.get(_any_paragraph(place), ())):
+            if (number := self._only(among, printed)) is not None:
+                return number
+        return None
 
     def loose(self, section: int, printed: Key, done: int | None) -> int | None:
         """The number of the one paragraph in a box, a note or a caption of the section that holds the text, or of the
@@ -233,6 +241,19 @@ class HwpPlaces:
 def _any_control(place: Place) -> Place:
     """The place without the numbers of its controls."""
     return Place(place.section, place.para, tuple(Inside(0, step.part, step.para) for step in place.inside))
+
+
+def _any_paragraph(place: Place) -> Place:
+    """The place without the numbers of its controls and without the paragraph of a cell that the last one hangs on. The
+    layout counts the lines of a caption and not its paragraphs, so these go as well."""
+    *outer, last = _any_control(place).inside or [None]
+    if last is None:
+        return place
+    if type(last.part) is Caption:
+        last = Inside(place.inside[-1].control if not outer else 0, last.part, 0)
+    if outer:
+        outer[-1] = Inside(0, outer[-1].part, 0)
+    return Place(place.section, place.para, (*outer, last))
 
 
 def page_sections(raw: bytes) -> list[int]:
@@ -311,39 +332,49 @@ def _hwp_lines(page: int, tree: object) -> Iterator[_Line]:
         raise ValueError("rhwp gave a page without a size")
     waiting = [_Node(tree, None, False, 0)]
     while waiting:
-        node, holder, loose, depth = waiting.pop()
+        node, holder, loose, depth, bare = waiting.pop()
         kind = node.get("type")
         if kind in ("Header", "Footer"):
             continue
         if depth > TREE_DEPTH:
             raise ValueError("rhwp gave a layout that nests too deep")
         if kind == "TextLine":
-            line = _hwp_line(page, node, holder, loose, width, height)
+            line = _hwp_line(page, node, holder, loose or bare is not None, width, height)
             if line is not None:
                 yield line
         if kind in ("TextBox", "FootnoteArea"):
-            holder, loose = None, True
+            holder, loose, bare = None, True, None
         elif kind == "Table":
             para, control = node.get("pi"), node.get("ci")
             if is_int(para) and is_int(control):
                 # the cells below fill in which part of the control they are
-                holder = _inside(holder, para, control)
+                holder = _inside(holder, para, control, bare)
             else:
                 holder, loose = None, True
-        elif kind == "Cell" and holder is not None and holder.inside:
+            bare = None
+        elif kind == "Cell":
             row, col = node.get("row"), node.get("col")
             if is_int(row) and is_int(col):
-                last = Inside(holder.inside[-1].control, Cell(row, col), 0)
-                holder = Place(0, holder.para, (*holder.inside[:-1], last))
+                if holder is not None and holder.inside:
+                    last = Inside(holder.inside[-1].control, Cell(row, col), 0)
+                    holder = Place(0, holder.para, (*holder.inside[:-1], last))
+                elif not loose:
+                    bare = Cell(row, col)
         children = node.get("children")
         if is_list(children):
-            waiting += [_Node(child, holder, loose, depth + 1) for child in reversed(children) if is_object(child)]
+            waiting += [
+                _Node(child, holder, loose, depth + 1, bare) for child in reversed(children) if is_object(child)
+            ]
 
 
-def _inside(holder: Place | None, para: int, control: int) -> Place:
-    """The first cell of the table that is `control` of paragraph `para` of holder, None for the body itself."""
+def _inside(holder: Place | None, para: int, control: int, bare: Cell | None) -> Place:
+    """The first cell of the table that is `control` of paragraph `para` of holder, None for the body itself. rhwp
+    leaves out a table of one cell that only holds another table, and gives the inner one its numbers: then bare is
+    that cell, and which paragraph of it the inner table hangs on is not known."""
     place = Place(0, para) if holder is None else _at(holder, para)
-    return Place(0, place.para, (*place.inside, Inside(control, Cell(0, 0), 0)))
+    first = Inside(control, Cell(0, 0), 0)
+    steps = (first,) if bare is None else (Inside(control, bare, 0), Inside(0, Cell(0, 0), 0))
+    return Place(0, place.para, (*place.inside, *steps))
 
 
 def _at(holder: Place, para: int) -> Place:
@@ -375,7 +406,10 @@ def _hwp_line(
     if is_object(owner):
         anchor, control = owner.get("paraIdx"), owner.get("controlIdx")
         if is_int(anchor) and is_int(control) and is_int(para):
-            return _Line(printed, Place(0, anchor, (Inside(control, Caption(), para),)))
+            caption = Inside(control, Caption(), para)
+            if holder is not None:  # in a cell the numbers of the owner are those of the cell's own table
+                return _Line(printed, Place(0, holder.para, (*holder.inside, caption)))
+            return _Line(printed, Place(0, anchor, (caption,)))
         return _Line(printed, None)
     if loose or not is_int(para):
         return _Line(printed, None)
