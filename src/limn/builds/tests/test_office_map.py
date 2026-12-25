@@ -581,6 +581,15 @@ def test_a_line_cut_into_other_pieces_is_at_the_same_place():
     assert (placed(result), result.missed) == ([(1, 1), (1, 2)], 0)
 
 
+def test_a_cell_that_people_see_joined_to_the_number_beside_it_is_at_the_same_place():
+    """Both are black there, so pdftohtml makes one piece of them, which is taller; the marked copy has two."""
+    marked = [piece("i.", 1, width=10), piece("004", 0, left=98, top=108)]
+    result = drawn_word(plain("004"), marked, fonts=(1, "#000000"), shown=[[piece("i.004", 1, height=28)]])
+    assert (placed(result), result.missed) == ([(1, 1)], 0)
+    lower = [piece("i.004", 1, height=28, top=122)]
+    assert drawn_word(plain("004"), marked, fonts=(1, "#000000"), shown=[lower]).missed == 1
+
+
 def test_a_field_that_the_two_copies_print_differently_keeps_its_mark_and_that_of_its_line():
     """The clock went on between the two copies, and the name of the file is another."""
     paragraphs = plain("인쇄: 1시 1분 1초", "표의 칸", fields=(1,))

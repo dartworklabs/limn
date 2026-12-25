@@ -441,16 +441,22 @@ def _height(printed: Printed) -> tuple[int, int]:
 def _moved(pieces: Iterable[Printed], shown: Iterable[Printed]) -> set[tuple[int, int]]:
     """The heights at which one of these pieces has a letter more than what is shown there. Letters are counted by the
     line and not by the piece, because a line is cut into other pieces where its colours are others. A neighbouring
-    band counts as well: bold letters in a piece move its middle a little."""
-    letters: dict[tuple[int, int], Counter[str]] = {}
+    band counts as well: bold letters in a piece move its middle a little. What is shown counts in every band between
+    the quarters of its height: pdftohtml makes one piece of a list's number and of the cell beside it that stands a
+    little lower, when they have one colour."""
+    letters: list[Counter[str]] = []
+    there: dict[tuple[int, int], list[int]] = {}
     for printed in shown:
-        letters.setdefault(_height(printed), Counter()).update(key_of(printed.text).plain.solid)
+        top, tall = printed.rect[1], printed.rect[3]
+        for band in range(int((top + tall / 4) * BANDS), int((top + tall * 3 / 4) * BANDS) + 1):
+            there.setdefault((printed.page, band), []).append(len(letters))
+        letters.append(Counter(key_of(printed.text).plain.solid))
     moved: set[tuple[int, int]] = set()
     for printed in pieces:
         page, band = _height(printed)
-        near = [letters[page, at] for at in (band - 1, band, band + 1) if (page, at) in letters]
+        near = {index for at in (band - 1, band, band + 1) for index in there.get((page, at), ())}
         said = Counter(key_of(printed.text).plain.solid)
-        if any(count > sum(line[letter] for line in near) for letter, count in said.items()):
+        if any(count > sum(letters[index][letter] for index in near) for letter, count in said.items()):
             moved.add((page, band))
     return moved
 
