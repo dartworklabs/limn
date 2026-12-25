@@ -98,10 +98,11 @@ class Upkeep(Base):
         return ps.APP.C.pins_md.read_text(encoding="utf-8")
 
     def assert_at(self, name: str, lo: int, hi: int) -> None:
-        """The pin is on lines lo-hi of the manuscript file name, by a write that agents see, and pins.md says so."""
+        """The pin is on lines lo-hi of the manuscript file name, by a write that agents see, and pins.md says so. The
+        name a card shows is that file's too."""
         pin = self.answered()
         self.assertEqual((pin["rel_path"], pin["lo"], pin["hi"], pin.get("stale")), (name, lo, hi, None), pin)
-        self.assertEqual(pin["rev"], 1)
+        self.assertEqual((pin["rev"], pin["name"]), (1, name.rpartition("/")[2]))
         self.assertIn(name, self.shown())
         self.assertNotIn("위치 잃음", self.shown())
 
@@ -109,7 +110,7 @@ class Upkeep(Base):
         """The pin keeps the place it had and says that it is lost, in both answers and in pins.md."""
         pin = self.answered()
         self.assertEqual((pin.get("stale"), pin.get("sync"), pin["rev"]), (True, "lost", 1), pin)
-        self.assertEqual((pin["file"], pin["lo"], pin["hi"]), (str(self.old), 6, 7))
+        self.assertEqual((pin["file"], pin["name"], pin["lo"], pin["hi"]), (str(self.old), "intro.tex", 6, 7))
         self.assertIn("위치 잃음", self.shown())
 
     def test_a_deleted_file_loses_the_pin(self):

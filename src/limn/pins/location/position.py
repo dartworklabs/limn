@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
+from pathlib import PurePath
 from typing import Any, Literal, TypeAlias, final
 
 from limn.pins.location.mapping import (
@@ -1300,8 +1301,9 @@ def resync(
       `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here.
 
     renamed says that path is the file the pin's file became (sync_all): prev is then the text the old file had, it is
-    followed although the paths differ, and the new file name alone bumps rev. A pin that lost its file (lose_file) and has
-    it again is matched like one that was never lost: its lines were right in the text the file had."""
+    followed although the paths differ, the new file name alone bumps rev, and `name` becomes the new file's. A pin that lost
+    its file (lose_file) and has it again is matched like one that was never lost: its lines were right in the text the
+    file had."""
     moved = path != span.file  # measured on another file than the stored one (ADR-0006)
     anchor = pin.core.anchor
     back = bool(pin.core.stale) and pin.core.synced_at is None  # marked by lose_file, and the file is there again
@@ -1350,6 +1352,8 @@ def resync(
         out["rev"] = rev_after(pin.core.rev)
     if moved:
         out["file"] = path  # the new numbers describe this file
+    if renamed:
+        out["name"] = PurePath(path).name  # what a card shows
     out["synced_at"] = mtime
     return OpenPin.from_record(out)
 
