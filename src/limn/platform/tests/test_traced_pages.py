@@ -26,7 +26,8 @@ def write_record(folder: Path, line: int) -> None:
 def answered(pages: TracedPages, folder: Path, source: Sequence[str]) -> TracedPage | None:
     """What pages says of the first page of the build in folder, on which the word heat stands, for a manuscript of these
     lines."""
-    (folder / "main.pdf").touch()
+    if not (folder / "main.pdf").exists():
+        (folder / "main.pdf").touch()
     return pages.read(folder / "main.pdf", 1, lambda: [HEAT], lambda _: source)
 
 
@@ -44,3 +45,33 @@ def test_a_manuscript_that_is_not_read_to_its_end_tells_no_word(tmp_path):
     more = "\\newcommand{\\more}[1]{#1" + " heat" * 300 + "}\\begin{document}"
     source = [more, "", "heat", "", "\\more{x} " * 3_000 + "\\end{document}"]
     assert answered(TracedPages(), tmp_path, source) is None
+
+
+def test_a_record_written_anew_beside_the_same_pdf_is_read_anew(tmp_path):
+    """A build may leave the PDF's bytes as they were and write another record: what the old one told is not kept."""
+    pages, source = TracedPages(), ["\\begin{document}", "heat", "", "heat", "\\end{document}"]
+    write_record(tmp_path, 2)
+    first = answered(pages, tmp_path, source)
+    write_record(tmp_path, 4)
+    second = answered(pages, tmp_path, source)
+    assert first is not None and first.came[0] is not None and first.came[0].at == ((1, 2),)
+    assert second is not None and second.came[0] is not None and second.came[0].at == ((1, 4),)
+
+
+def test_a_page_of_a_build_that_is_replaced_while_it_is_read_is_not_kept(tmp_path):
+    """The record is the old build's, and the lines may be the new one's."""
+    pages, source = TracedPages(), ["\\begin{document}", "heat", "", "heat", "\\end{document}"]
+    pdf = tmp_path / "main.pdf"
+    pdf.touch()
+    write_record(tmp_path, 2)
+
+    def read(_: str) -> Sequence[str]:
+        """The manuscript's lines, after another build came in between."""
+        (tmp_path / "new.pdf").write_bytes(b"new")
+        (tmp_path / "new.pdf").replace(pdf)
+        write_record(tmp_path, 4)
+        return source
+
+    assert pages.read(pdf, 1, lambda: [HEAT], read) is None
+    after = answered(pages, tmp_path, source)
+    assert after is not None and after.came[0] is not None and after.came[0].at == ((1, 4),)
