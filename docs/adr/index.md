@@ -99,6 +99,7 @@
 | [ADR-0095](0095-lines-end-at-lf.md) | 원고의 줄은 LF, CRLF, 홀로 쓴 CR에서만 끝난다 | 폼 피드·U+2028·U+0085는 줄 안의 글이다. 줄을 세는 곳이 모두 한 함수를 쓰고, 옛 번호로 저장된 핀은 anchor로 가려 같은 글의 지금 번호로 바꾼다. Typst의 줄은 받을 때 옮긴다 | 제안 | 부분 대체: [ADR-0029](0029-text-documents.md) D8의 줄 끝 목록, [ADR-0031](0031-markdown-rendered-compare.md)의 `git_line_starts` 가 붙는 조건 | — |
 | [ADR-0096](0096-a-pin-whose-file-is-gone.md) | 파일이 사라진 핀은 확실한 새 파일로만 따라간다 | git이 말하는 이름이나 글이 같은 하나뿐인 파일로 옮기고, 확실하지 않으면 기존 `stale` 로 자리를 잃었다고 말한다. 찾는 일은 핀 잠금 밖의 유지 실행이 한다 | 제안 | [ADR-0064](0064-resync-follows-edits-by-line-diff.md)의 줄 맞춤을 사라진 파일까지 넓힌다. 저장 형식과 필드는 그대로다 | — |
 | [ADR-0098](0098-comments-stay-in-the-sources.md) | 주석은 원본에 두고 브라우저로 보내지 않는다 | 지은 스크립트에서는 TypeScript의 파서로, 스타일시트에서는 서버가 조립할 때 주석만 뺀다. 이름·줄·들여쓰기는 그대로 두고, 고지(`/*!`·`@license` 등)는 남긴다 | 제안 (2026-12-25) | 부분 대체: [ADR-0043](0043-viewer-typescript.md) D3 가운데 지은 파일의 주석 | — |
+| [ADR-0100](0100-synctex-pieces.md) | SyncTeX 파일을 쪽 묶음으로 나누어 두고, 묻는 쪽이 든 조각에만 묻는다 | 빌드가 `.synctex.gz`에서 다른 쪽의 기록만 뺀 조각을 쪽 폴더에 두고, 조각의 답이 전체와 같다고 말할 수 있을 때만 조각에 묻는다. 답은 모두 `synctex` 명령의 것이다 | 제안 (2026-12-25) | 명료화: [ADR-0093](0093-page-ends-from-the-synctex-file.md) D1 | — |
 
 ## 읽는 법
 

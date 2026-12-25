@@ -45,7 +45,7 @@ from limn.builds.artifacts import (
 )
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
 from limn.builds.values import LineMapPhase
-from limn.platform import synctex
+from limn.platform import synctex, synctex_pieces
 from limn.platform.files import atomic_write, in_folder, read_below, state_in_source
 from limn.platform.git import run_git
 from limn.platform.pdf import Box, page_report, special_pages
@@ -1176,7 +1176,15 @@ def _compile(
         inputs = _synctex_named(D, syn, scan)
         kept = built_source.collect(D.build, _sources_read(D, scan, made), inputs)
         notes[built_source.SOURCE_NAME] = built_source.encode(kept, inputs)
-    newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
+    newdir = render_pages(
+        D,
+        pdf,
+        extra,
+        cfg.dpi,
+        notes=notes,
+        remember_geometry=cfg.remember_geometry,
+        beside=lambda folder: synctex_pieces.write_pieces(syn, folder),
+    )
     if isinstance(newdir, PagesNotRendered):
         return failed(newdir.kind, newdir.detail)
     # the manuscript is measured against this build's recorder file from the moment the pointer names its pages
@@ -1369,12 +1377,14 @@ def render_pages(
     notes: Mapping[str, str] | None = None,
     on_snapshot: Callable[[_PdfSnapshot], None] | None = None,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
+    beside: Callable[[Path], object] | None = None,
 ) -> Path | PagesNotRendered:
     """Stage one immutable PDF input, render its pages and publish it with companions and notes.
 
     The PDF is copied into the hidden folder before pdfinfo and every page worker open that same copy. Extra
     companions (SyncTeX, .aux, a figure map) and notes (text files by name: recipe.json, the source record
-    source.json) join it before publication. on_snapshot, when supplied, receives the staged fingerprint and opened-source signature.
+    source.json) join it before publication, and so does what `beside` writes into the hidden folder it is given: it runs
+    on a thread of its own while the pages are drawn, and what it raises is raised here. on_snapshot, when supplied, receives the staged fingerprint and opened-source signature.
     D's build state turns to phase render with no count, then holds the count of pages drawn (draw_pages) under
     "drawn"; state_snapshot answers it as `progress` while the build runs (completion.render_progress).
     Pages are drawn in parallel (draw_pages, at most `workers` at once, render_workers() by default) into a hidden
@@ -1400,14 +1410,18 @@ def render_pages(
         if on_snapshot is not None:
             on_snapshot(snapshot)
         reports: list[bytes] = []
-        why = draw_pages(
-            staged_pdf,
-            part,
-            dpi,
-            render_workers() if workers is None else workers,
-            lambda c: build.state_update(D, drawn=c),
-            reports.append if remember_geometry is not None else None,
-        )
+        with ThreadPoolExecutor(max_workers=1) as aside:
+            written = None if beside is None else aside.submit(beside, part)
+            why = draw_pages(
+                staged_pdf,
+                part,
+                dpi,
+                render_workers() if workers is None else workers,
+                lambda c: build.state_update(D, drawn=c),
+                reports.append if remember_geometry is not None else None,
+            )
+        if written is not None:
+            written.result()
         if why is not None:
             return PagesNotRendered("render", why)
         try:

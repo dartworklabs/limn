@@ -537,7 +537,8 @@ MarkKey: TypeAlias = tuple[str, str, str, int, int, int]
 # asked for again, and every read of the list computes every mark. The number is several times the live pins of the
 # largest instance foreseen (thousands). A miss is what it is sized against, not a hit: it reads that build's source
 # record - up to RECORD_MAX_BYTES, 33 MB of JSON (limn.builds.built_source) - and runs one `synctex view` process per
-# line of text, each of which reads the SyncTeX file of the whole build.
+# line of text, each of which reads the SyncTeX file of the whole build, or of a few of its pages where the build has
+# pieces that answer the line (limn.platform.synctex_pieces).
 MARK_CACHE_MAX = 16384
 
 
