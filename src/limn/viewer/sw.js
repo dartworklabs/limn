@@ -126,9 +126,15 @@ async function dropOldScripts(c) {
   }
 }
 // Whether the server refused the person: 401, it does not know them, or 403, it does not let them in. A redirect's answer
-// is another address's, and a server that is broken (5xx) or does not answer says nothing about the person.
+// is another address's, and a server that is broken (5xx) or does not answer says nothing about the person. Neither does
+// one that cannot read its own member files (UNTOLD): it lets nobody in until its owner has mended them.
+const UNTOLD = ['access_unreadable', 'people_unreadable'];
 function refused(response) {
-  return (response.status === 401 || response.status === 403) && !response.redirected;
+  return (
+    (response.status === 401 || response.status === 403) &&
+    !response.redirected &&
+    !UNTOLD.includes(response.headers.get('X-Limn-Reason'))
+  );
 }
 // How many times the copies were dropped. An answer asked for before a refusal may come whole after it, and is not kept
 // then: each is kept with the count its request went out at.

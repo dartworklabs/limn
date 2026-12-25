@@ -49,8 +49,8 @@ interface RequestFallback {
   staleSaid(at: number): void;
   /** The connection answered again. */
   back(): void;
-  /** The server refused endpoint to this person (401, 403). */
-  refused(endpoint: ApiEndpoint): void;
+  /** The server refused endpoint to this person (401, 403) with this body. */
+  refused(endpoint: ApiEndpoint, body: unknown): void;
   /** Keeps a read's answer for a later visit with no network. */
   stash<Endpoint extends ApiEndpoint>(
     endpoint: Endpoint,
@@ -227,7 +227,7 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   clearTimeout(timer);
   API_OUT = false;
   const status = response.status;
-  if (status === 401 || status === 403) requestFallback().refused(endpoint);
+  if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
   if (status >= 400 && !isExpected(status, options.expect || [])) {
     if (!options.silent) apiFailed(options, errText(body) || 'HTTP ' + status, false);
     throw apiError(status, body);

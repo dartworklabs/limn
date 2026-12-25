@@ -2938,7 +2938,7 @@ async function requestApi(
   clearTimeout(timer);
   API_OUT = false;
   const status = response.status;
-  if (status === 401 || status === 403) requestFallback().refused(endpoint);
+  if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
   if (status >= 400 && !isExpected(status, options.expect || [])) {
     if (!options.silent) apiFailed(options, errText(body) || 'HTTP ' + status, false);
     throw apiError(status, body);
@@ -40664,8 +40664,9 @@ function offlineBack() {
   setLastPinsRevision(null);
 }
 
-async function offlineRefused(endpoint) {
-  if (!OFF_READS.includes(endpoint)) return;
+async function offlineRefused(endpoint, body) {
+  const reason = isRecord(body) ? body.reason : null;
+  if (!OFF_READS.includes(endpoint) || reason === 'access_unreadable' || reason === 'people_unreadable') return;
   await offlineAsk({ type: 'forget' });
   if (OFF.kept) OFF.kept = await offKept();
 }
@@ -48022,7 +48023,7 @@ setRequestFallback({
   stashed: offStashed,
   staleSaid: offStaleSaid,
   back: offlineBack,
-  refused: (endpoint) => void offlineRefused(endpoint),
+  refused: (endpoint, body) => void offlineRefused(endpoint, body),
   stash: offStash,
 });
 setNoticeStatusLine({

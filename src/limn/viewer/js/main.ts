@@ -381,7 +381,7 @@ setRequestFallback({
   stashed: offStashed,
   staleSaid: offStaleSaid,
   back: offlineBack,
-  refused: (endpoint) => void offlineRefused(endpoint),
+  refused: (endpoint, body) => void offlineRefused(endpoint, body),
   stash: offStash,
 });
 setNoticeStatusLine({

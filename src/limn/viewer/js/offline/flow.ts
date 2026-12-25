@@ -603,9 +603,11 @@ function offlineBack() {
  * that it no longer lets this person in, and the kept copy goes: the worker drops it (sw.js 'forget'), the stored reads
  * with it, and leaves what was written and not sent. Said by the open page because these reads do not pass through the
  * worker, which sees a refused page or file for itself. The record of what is kept is then read again, so that a
- * person let in again is kept current as before. A write or an owner's read is refused for the role, and says nothing. */
-async function offlineRefused(endpoint: ApiEndpoint) {
-  if (!OFF_READS.includes(endpoint)) return;
+ * person let in again is kept current as before. A write or an owner's read is refused for the role, and says nothing;
+ * nor does a server that cannot read its own member files, which the body's reason tells (sw.js UNTOLD). */
+async function offlineRefused(endpoint: ApiEndpoint, body: unknown) {
+  const reason = isRecord(body) ? body.reason : null;
+  if (!OFF_READS.includes(endpoint) || reason === 'access_unreadable' || reason === 'people_unreadable') return;
   await offlineAsk({ type: 'forget' });
   if (OFF.kept) OFF.kept = await offKept();
 }

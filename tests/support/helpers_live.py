@@ -103,10 +103,10 @@ class LiveBase(BrowserBase):
                 """Answer this request as answer_with said -> whether it was."""
                 if test.refusal is None or "Mozilla" not in self.headers.get("User-Agent", ""):
                     return False
-                status, body, below = test.refusal
+                status, body, below, reason = test.refusal
                 if not self.path.startswith(below):
                     return False
-                self._send(status, body.encode(), "text/html; charset=utf-8")
+                self._send(status, body.encode(), "text/html; charset=utf-8", reason=reason)
                 return True
 
             def do_GET(self):
@@ -169,11 +169,11 @@ class LiveBase(BrowserBase):
         self.answering.set()
         self.finishing.set()
 
-    def answer_with(self, status, body="refused", below="/"):
+    def answer_with(self, status, body="refused", below="/", reason=None):
         """Every request of a browser for an address that starts with below is answered with this status and HTML from
         here on, as a server does that no longer lets the person in, is broken, or is not Limn's at all (a captive
-        portal). The test's own requests are answered as before."""
-        self.refusal = (status, body, below)
+        portal). reason is the refusal's X-Limn-Reason. The test's own requests are answered as before."""
+        self.refusal = (status, body, below, reason)
 
     def answer_as_before(self):
         """The server answers a browser itself again."""

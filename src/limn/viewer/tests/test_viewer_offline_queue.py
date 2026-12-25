@@ -142,10 +142,32 @@ class RefusedPerson(unittest.TestCase):
 var OFF_READS=['GET /api/meta','GET /api/pins'];
 (async()=>{const out={}; for (const endpoint of ['GET /api/meta','GET /api/pins','POST /api/pin','GET /api/access']) {
   ASKED.length=0; await offlineRefused(endpoint); out[endpoint]=ASKED.slice();} console.log(JSON.stringify(out));})();"""
-        got = json.loads(run_node(extract_js_fn("offlineRefused") + "\n" + script))
+        got = json.loads(run_node(extract_js_fn("isRecord") + "\n" + extract_js_fn("offlineRefused") + "\n" + script))
         forget = [{"type": "forget"}]
         self.assertEqual(
             got, {"GET /api/meta": forget, "GET /api/pins": forget, "POST /api/pin": [], "GET /api/access": []}
+        )
+
+    def test_a_read_refused_because_the_member_files_cannot_be_read_drops_nothing(self):
+        """The server cannot tell whom it lets in, which says nothing about this person; a refusal that names them does."""
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = """const ASKED=[], OFF={kept:null}; async function offlineAsk(message){ASKED.push(message.type);}
+var OFF_READS=['GET /api/meta'];
+(async()=>{const out={}; for (const reason of ['access_unreadable','people_unreadable','not_member','unauthenticated','']) {
+  ASKED.length=0; await offlineRefused('GET /api/meta', reason && {error:'x', reason}); out[reason]=ASKED.slice();}
+  console.log(JSON.stringify(out));})();"""
+        got = json.loads(run_node(extract_js_fn("isRecord") + "\n" + extract_js_fn("offlineRefused") + "\n" + script))
+        forget = ["forget"]
+        self.assertEqual(
+            got,
+            {
+                "access_unreadable": [],
+                "people_unreadable": [],
+                "not_member": forget,
+                "unauthenticated": forget,
+                "": forget,
+            },
         )
 
 

@@ -328,12 +328,12 @@ class Refused(LiveBase):
         tab.until(lambda: tab.kept_build(self.doc.key) == build, timeout=40, what="the document kept again")
         self.assertTrue([url for url in tab.cache_urls() if url.startswith("/pdf")])
 
-    def keeps(self, status, body="broken"):
+    def keeps(self, status, body="broken", reason=None):
         """The page answered with status and body, which is no refusal: the copy still opens the document."""
         tab = self.opened()
         built, urls, reads = tab.build(), tab.cache_urls(), self.reads(tab)
         tab.stop_polling()
-        self.answer_with(status, body)
+        self.answer_with(status, body, reason=reason)
         self.assertEqual(tab.page.goto(self.base, wait_until="domcontentloaded").status, status)
         # What the worker does with that answer comes after it: a second one has it done with the first.
         tab.page.goto(self.base, wait_until="domcontentloaded")
@@ -346,6 +346,10 @@ class Refused(LiveBase):
     def test_the_copy_stays_when_the_server_is_broken(self):
         """A 503 says nothing about the person."""
         self.keeps(503)
+
+    def test_the_copy_stays_when_the_server_cannot_read_its_member_files(self):
+        """It lets nobody in until its owner has mended the file, which says nothing about this person."""
+        self.keeps(403, reason="people_unreadable")
 
     def test_the_copy_stays_when_a_captive_portal_answers_for_the_server(self):
         """A network's sign-in page comes in the page's place, as a success. It is not the viewer, and is not kept."""

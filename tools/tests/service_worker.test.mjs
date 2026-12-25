@@ -48,6 +48,7 @@ class Browser {
   down = false;
   refusing = false;
   refused = 0;
+  reason = null; // the refusal's reason, where the server gives one
   stalled = null; // while a promise, the bodies on their way come once it is kept
   asked = [];
   broken = [];
@@ -129,7 +130,7 @@ class Browser {
     this.asked.push(path);
     if (this.refusing) {
       this.refused += 1;
-      return new Response('refused', { status: 403 });
+      return new Response('refused', { status: 403, headers: this.reason ? { 'X-Limn-Reason': this.reason } : {} });
     }
     if (path === '/') return new Response(this.#body(pageOf(this.version)));
     const text = `the script asked for as ${path}`;
@@ -375,5 +376,26 @@ test('an answer asked for before a refusal and come whole after it is not kept',
     arrive();
     await browser.settle();
     assert.deepEqual(Array.from(browser.held.keys()), [], path);
+  }
+});
+
+test('a refusal because the server cannot read its own member files takes no copy', async () => {
+  for (const [reason, stays] of [
+    ['access_unreadable', true],
+    ['people_unreadable', true],
+    ['not_member', false],
+  ]) {
+    const browser = new Browser(schedule(1));
+    void browser.visit();
+    browser.file('/pdf?build=1');
+    await browser.settle();
+    const kept = Array.from(browser.held.keys());
+    assert.ok(kept.length >= 3, `${kept}`);
+    Object.assign(browser, { refusing: true, reason });
+    browser.file('/pdf?build=1');
+    browser.file('/');
+    await browser.settle();
+    assert.equal(browser.refused, 2);
+    assert.deepEqual(Array.from(browser.held.keys()), stays ? kept : [], reason);
   }
 });
