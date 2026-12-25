@@ -153,7 +153,7 @@ function selectedPlace(selection: ComposerSelection): Html {
   if (isFigureKind(META ? META.kind : undefined)) return source;
   const key = entryKey(selection.via, selection.snippet);
   if (key)
-    return html`${translateTemplate('문헌 {key}', { key })} <span class="sp-src" translate="no">${selection.name}</span>`;
+    return html`<span class="sp-key">${translateTemplate('문헌 {key}', { key })}</span> <span class="sp-src" translate="no">${selection.name}</span>`;
   const object = objectWord(kindFor(selection.scope, selection.env)),
     what = object
       ? translate(object)

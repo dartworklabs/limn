@@ -269,6 +269,26 @@ class SelectionPopover(PopoverDrag, BrowserBase):
             with self.subTest(words=words):
                 self.assertEqual(page.evaluate(said, change), words)
 
+    def test_a_citation_key_longer_than_the_line_ends_in_an_ellipsis(self):
+        """In the 96 pixels a phone leaves beside the mode buttons, a key wider than the location is cut
+        with an ellipsis inside the line, not in the middle of a letter, and the file wraps out of sight."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        cut = page.evaluate("""() => {
+          const snippet = '    8  @article{lee2021heatingInKoreanApartments,\\n    9  }';
+          Object.assign(COMPOSE.current, {levels: [], via: 'bib', snippet}); drawSelectionPopover();
+          const loc = document.querySelector('#sel-pop .sp-loc'), key = loc.querySelector('.sp-key');
+          Object.assign(loc.style, {flex: 'none', width: '96px'});
+          const line = loc.getBoundingClientRect(), box = key.getBoundingClientRect(), file = loc.querySelector('.sp-src');
+          return {
+            inside: box.right <= line.right + 0.5,
+            cut: key.scrollWidth > key.clientWidth,
+            ends: getComputedStyle(key).textOverflow,
+            file: file.getBoundingClientRect().top < line.bottom - 4,
+          };
+        }""")
+        self.assertEqual(cut, {"inside": True, "cut": True, "ends": "ellipsis", "file": False})
+
     def test_only_the_file_and_lines_give_way_where_the_location_has_little_room(self):
         """Beside the three mode buttons on a phone the location's words just fit. They stay whole there; the file and its
         lines are cut, and leave altogether where only a piece of a letter would show."""
