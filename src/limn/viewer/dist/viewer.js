@@ -47520,19 +47520,9 @@ async function lookupPinSave(
 // The source of a failed save's message (platform/notices.ts). Queued pins and the pages' verdicts are written by the
 // same request, and the message of the note still in the composer must not end with one of theirs.
 const SAVE_SOURCE = 'composer-save';
-/** Whether `pin` has the append of `text` that was written on `note` at revision `rev`: a later revision whose note goes
- * on from that one with the server's stamp and those words (api.md §메모 덧붙이기). Others may have added more since. */
-function hasAppend(pin, note, rev, text) {
-  const head = note ? note + '\n' : '',
-    now = pin?.note || '';
-  if (!pin || (pin.rev || 0) <= rev || !now.startsWith(head)) return false;
-  const added = /^\(추가 \d{2}:\d{2}\) ([^]*)$/.exec(now.slice(head.length))?.[1];
-  return added === text || !!added?.startsWith(text + '\n');
-}
 /**
  * Append once to the displayed pin revision; conflicts keep the draft, and undo can restore only that verified prior
- * note. An append whose answer was lost is looked for in the pin before it is called failed, and again when it is
- * pressed again - also on a page loaded since (keepSentDraft): the same words are not written twice.
+ * note.
  */
 async function appendToPin(id, text) {
   if (COMPOSE.saving || viewerBlocked()) return;
@@ -47554,13 +47544,26 @@ async function appendToPin(id, text) {
   const hints = [...new Set((prior.mentions || []).concat(mentionHints($('#note'))))],
     body = { note_append: text, base_rev: prior.rev || 0 };
   if (hints.length) body.mentions = hints;
-  const source = 'POST /api/pins/' + id + '/edit append',
-    sentAt = sentKey(),
-    request = JSON.stringify([META?.me?.login, 'append', id, text]),
-    earlier = sentDraft(request);
-  /** The append is in the pin, written on `written` at revision `rev`: close what sent it and offer its undo. */
-  const appended = async (written, rev) => {
-    removeDraft(sentAt);
+  try {
+    const { status, data } = await api('POST /api/pins/{id}/edit', {
+      id,
+      body,
+      what: '메모 덧붙이기',
+      where: NOTICE_HOST.COMPOSER,
+      intent: 'append',
+      expect: [409],
+    });
+    if (status === 409) {
+      bannerNote(
+        NOTICE_HOST.COMPOSER,
+        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
+        NOTICE_KIND.WARN,
+        null,
+        { source: 'POST /api/pins/' + id + '/edit append' },
+      );
+      await composerPins().load();
+      return;
+    }
     const closed = composeOwns(selection, box, visit, fields) || restoredDraftOwns(draft);
     if (composeOwns(selection, box, visit, fields)) {
       setComposeBox(null);
@@ -47575,52 +47578,13 @@ async function appendToPin(id, text) {
     const chip = undoNote(
       NOTICE_PLACE.CHIP,
       translateTemplate('#{id} 에 덧붙였습니다', { id }),
-      { label: '되돌리기', wait: true, fn: () => undoAppend(id, written, rev) },
+      { label: '되돌리기', wait: true, fn: () => undoAppend(id, priorNote, data.pin.rev) },
       { pin: id, pending: true, label: translate('덧붙임') },
     );
     await composerPins().load();
     settleChip(chip);
     if (after) focusPlace(selection, id, after); // a focus the closed composer took goes to that pin's mark
-  };
-  try {
-    if (earlier?.note !== undefined && earlier.rev !== undefined && hasAppend(prior, earlier.note, earlier.rev, text)) {
-      sourceOk(source); // the failure said of it is over
-      await appended(earlier.note, earlier.rev + 1);
-      return;
-    }
-    const rev = prior.rev || 0;
-    keepSentDraft(sentAt, { request, note: priorNote, rev });
-    const { status, data } = await api('POST /api/pins/{id}/edit', {
-      id,
-      body,
-      what: '메모 덧붙이기',
-      where: NOTICE_HOST.COMPOSER,
-      intent: 'append',
-      expect: [409],
-    });
-    // A browser sends a request again by itself when a kept connection ends unanswered: the second copy is refused by
-    // the revision the first one made.
-    if (status === 409 && !hasAppend(data.pin, priorNote, rev, text)) {
-      bannerNote(
-        NOTICE_HOST.COMPOSER,
-        '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 메모를 확인하고 다시 덧붙이세요',
-        NOTICE_KIND.WARN,
-        null,
-        { source },
-      );
-      await composerPins().load();
-      return;
-    }
-    await appended(priorNote, status === 409 ? rev + 1 : (data.pin.rev ?? rev + 1));
   } catch (error) {
-    if (isApiError(error) && error.status && error.status < 500) return;
-    // No answer is no refusal, nor is an error of a server or of a proxy before it: the list says whether the words are
-    // there.
-    if (!(await composerPins().load())) return;
-    const rev = prior.rev || 0;
-    if (!hasAppend(findAnyPin(id), priorNote, rev, text)) return;
-    sourceOk(source);
-    await appended(priorNote, rev + 1);
   } finally {
     setComposeSaving(false);
     syncComposeSaveButtons();
@@ -49017,22 +48981,16 @@ function offRecords() {
     Array.isArray(records) ? records : null,
   );
 }
-/** This person's queued records, oldest first - the order they were written is the order they are sent. */
-// Any other record the store holds (isMyQueuedPin) is left out: not counted, drawn or sent, and left in the store as it
-// is - never deleted.
+/** Every queued record, oldest first - the order they were written is the order they are sent. */
+// A record the store holds that is not a queued pin (isQueuedPin) is left out: not counted, drawn or sent, and left in
+// the store as it is - never deleted.
 function offAll() {
-  return offRecords().then((records) => (records || []).filter(isMyQueuedPin));
-}
-/** Whether a stored record is a queued pin of the person this page is drawn for. The server writes a pin in the name of
- * whoever sends it, so what somebody else kept in this browser waits for them. A record that names no writer - an
- * earlier Limn's - is taken for this person's. */
-function isMyQueuedPin(value) {
-  return isQueuedPin(value) && (!value.by || value.by === writerLogin());
+  return offRecords().then((records) => (records || []).filter(isQueuedPin));
 }
 // A pin queued while the connection was gone (offlineQueueSave writes it, offlineFlush marks it): what its send needs
 // to place it again and write it. id is its key in the queue, which the store gives it when it is added. A line pin of
 // a Markdown or text document has no page and no page fractions (absent, or null) - its lines are its place; a drag
-// has no lines. by is the login of the person who wrote it, absent in a record of an earlier Limn.
+// has no lines.
 // The checks a stored record's fields take: a string or a number that may be absent, a string that may be null, a list
 // of strings or of numbers. Pure.
 function isTextOrAbsent(value) {
@@ -49096,8 +49054,7 @@ function isQueuedPin(value) {
         typeof lines.text === 'string' &&
         isTextOrNull(lines.kind) &&
         isTextOrNull(lines.scope))) &&
-    typeof value.idem === 'string' &&
-    isTextOrAbsent(value.by)
+    typeof value.idem === 'string'
   );
 }
 // Adds a record to the queue; answers its key, or null when it was not kept. The store numbers its records
@@ -49195,7 +49152,7 @@ function offDel(id) {
 async function offlineSync() {
   const records = await offRecords();
   if (!records) return;
-  const all = records.filter(isMyQueuedPin);
+  const all = records.filter(isQueuedPin);
   OFF.n = all.length;
   OFF.held = all.filter((record) => record.held).length;
   drawStatus();
@@ -50323,7 +50280,6 @@ async function offlineQueueSave(
         }
       : null,
     idem: (tried && tried.idem) || offlineKey(),
-    by: writerLogin(),
   };
   if (found && typeof selection.page !== 'number' && !lined) {
     // A line selection whose source this tab no longer holds: nothing to check it against later.
@@ -50413,17 +50369,10 @@ function offlineKey() {
       .padStart(8, '0');
   return 'k' + Date.now().toString(16) + '-' + randomHex() + randomHex() + randomHex();
 }
-/** What the server said when it refused a request of the send (a 4xx), or null for a request it did not answer and for
- * an error of its own (5xx): those say nothing about the record, which waits. */
-function refusedWhy(error) {
-  if (!isApiError(error) || error.status < 400 || error.status >= 500) return null;
-  return errText(error.data) || 'HTTP ' + error.status;
-}
 // Where a kept Markdown or text record's lines stand now (offlinePlaceLines), in the shape offlineBody takes.
 // The place a record is written at: its lines found again (LinePlace), or pick's answer for its drag (POST /api/pick).
 // The place a kept Markdown or text record is written at: its lines as the source reads now (linesWhere), in the shape
-// offlineBody takes. 'net' when the source could not be asked for (the record waits), null when the lines are gone, and
-// what the server said ({why}) when it does not give that source: the document is gone, or too large to be drawn.
+// offlineBody takes. 'net' when the source could not be asked for (the record waits), null when the lines are gone.
 async function offlinePlaceLines(rec) {
   const kept = rec.lines;
   if (!kept) return null;
@@ -50436,11 +50385,13 @@ async function offlinePlaceLines(rec) {
       expect: [413],
     });
   } catch (error) {
-    const why = refusedWhy(error);
-    return why === null ? 'net' : { why };
+    const status = isApiError(error) ? error.status : 0;
+    return status >= 400 && status < 500 ? null : 'net';
   }
-  if (answer.data && isRefusal(answer.data)) return { why: errText(answer.data) || 'HTTP ' + answer.status };
-  const source = answer.status === 200 && answer.data && Array.isArray(answer.data.lines) ? answer.data : null;
+  const source =
+    answer.status === 200 && answer.data && !isRefusal(answer.data) && Array.isArray(answer.data.lines)
+      ? answer.data
+      : null;
   const at = source ? linesWhere(source.lines.map(String), kept) : null,
     src_mtime = source?.src_mtime; // the lines were found in this version, and may move again before the save
   if (!at) return null;
@@ -50580,20 +50531,14 @@ async function offlineFlush() {
   // The server is asked what it can do before a way of sending is chosen. What it could do when it was last heard
   // from is not that: a tab drawn from stored reads has heard nothing this visit and starts sending on the 'online'
   // event, and a server may have been rolled back to a Limn that drops the key it does not know. The answer sets
-  // OFF.idem on its way through api() (offStash). No answer means the connection is not there after all. The answer
-  // also names the person: when that is no longer the one this page is drawn for, their pins are not sent in the other
-  // one's name - they wait for a page of their own.
+  // OFF.idem on its way through api() (offStash). No answer means the connection is not there after all.
   try {
-    const { data } = await api('GET /api/meta', {
+    await api('GET /api/meta', {
       query: withDocQuery('?light=1'),
       what: '상태 확인',
       silent: true,
       wait: API_WAIT.POLL,
     });
-    if ((data?.me?.login || '') !== writerLogin()) {
-      OFF.flushing = false;
-      return;
-    }
   } catch (error) {
     OFF.flushing = false;
     return;
@@ -50648,13 +50593,13 @@ async function offlineFlush() {
           failed++;
           continue;
         }
-        if (!placed || 'why' in placed) {
+        place = placed;
+        if (!place) {
           rec.held = true;
-          rec.why = placed ? placed.why : translate('그사이 그 줄들의 글이 바뀌었습니다');
+          rec.why = translate('그사이 그 줄들의 글이 바뀌었습니다');
           if (await offMark(rec)) held++;
           continue;
         }
-        place = placed;
       } else {
         const box = offlineBox(rec);
         if (!box) {
@@ -50680,15 +50625,8 @@ async function offlineFlush() {
             await api('POST /api/pick', { body: pickRequest, what: '위치 찾기', silent: true, wait: API_WAIT.SEND })
           ).data;
         } catch (error) {
-          // No answer: the record stays for the next send. A refusal is one: the document is gone, or this person may
-          // only look. The record is held with what the server said, and the next send asks again.
-          const why = refusedWhy(error);
-          if (why === null) failed++;
-          else {
-            rec.held = true;
-            rec.why = why;
-            if (await offMark(rec)) held++;
-          }
+          // No answer or a refusal: the record stays for the next send.
+          failed++;
           continue;
         }
         if (!picked || typeof picked !== 'object' || isRefusal(picked)) {
@@ -50794,8 +50732,7 @@ async function offlineFlush() {
   } finally {
     OFF.flushing = false;
     try {
-      const rest = await offRecords();
-      if (rest) await offWroteKeep(rest);
+      await offWroteKeep(await offAll());
     } catch (error) {}
     await offlineSync();
     await loadPins();
@@ -50915,13 +50852,7 @@ async function offUiRedo(rec, button) {
     return;
   }
   if (docName !== (DOC || DEFAULT_DOC)) {
-    if (!docInfo(docName)) {
-      lineNote(translateTemplate('{doc} (설정에 없는 문서)', { doc: docName }), NOTICE_KIND.WARN, null, {
-        life: NOTICE_LIFE.CLICK,
-        literal: true,
-      });
-      return;
-    }
+    if (!docInfo(docName)) return;
     await switchDoc(docName, {
       retry: () => {
         const still = offUiRec(rec.id); // it may have been sent since

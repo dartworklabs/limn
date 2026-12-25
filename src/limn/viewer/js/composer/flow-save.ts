@@ -360,6 +360,7 @@ async function savePin(verdict?: string) {
     setComposeRetrySave(attempt);
     const idem = composerQueue().keyed() ? attempt?.idem || composerQueue().key() : undefined,
       top = attempt?.top ?? topPinId();
+    if (idem) keepSentDraft(sentAt, { request: asked, idem, top });
     let status = 0,
       data: PinSaved | SaveConflict | null = null;
     const ask = {
@@ -385,6 +386,7 @@ async function savePin(verdict?: string) {
           sourceOk(SAVE_SOURCE); // the queue answers now: what the server said of an earlier press must not cover it
           if (await composerQueue().save(selection, note, out, hints, { idem, top })) {
             endFailedSaves();
+            removeDraft(sentAt);
             if (finishDraft()) focusClosed();
             return null;
           }
@@ -396,7 +398,6 @@ async function savePin(verdict?: string) {
       status = 200;
       data = got;
       sourceOk(SAVE_SOURCE);
-    if (idem) keepSentDraft(sentAt, { request: asked, idem, top });
     }
     // the expected 409 (the picked text is gone, a suggested edit's lines changed) is a refusal's body (isRefusal); a
     // pin saved is not
@@ -422,7 +423,6 @@ async function savePin(verdict?: string) {
       ? translate('서버에 닿지 않습니다')
       : serverLive || live
         ? translateTemplate('{name}{p} 바뀌었습니다', { name: translate('핀 목록'), p: '이' })
-            removeDraft(sentAt);
         : dropped
           ? translateTemplate('핀 #{id} 삭제됨', { id })
           : translateTemplate('핀 #{id} 이 없습니다', { id });
@@ -434,6 +434,7 @@ async function savePin(verdict?: string) {
     data = await write(previous);
     if (!data) return;
     setComposeRetrySave(null);
+    removeDraft(sentAt);
     const id = data.id;
     endFailedSaves(); // this save went through: its earlier failure is over
     const closed = finishDraft(),
@@ -470,7 +471,6 @@ async function savePin(verdict?: string) {
             target: composerVerdict().figureShort(selection.page, figureRoot),
           })
         : translateTemplate('#{id} 저장됨 · {word} 판정', { id, word: word });
-    removeDraft(sentAt);
     const chip = verdict
       ? undoNote(
           NOTICE_PLACE.CHIP,
