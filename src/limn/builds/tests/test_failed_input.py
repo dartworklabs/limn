@@ -49,6 +49,9 @@ def test_a_compilers_own_answer_is_settled(failure):
         CopyFailed("rsync exit 11: write failed", 1.0, None, 1.0),
         BuildAborted("crashed", "MemoryError()"),
         failed(output="!pdfTeX error: pdflatex: fflush() failed (No space left on device)"),
+        failed(
+            output="!pdfTeX error: pdflatex: fwrite() failed\n ==> Fatal error occurred, no output PDF file produced!"
+        ),
         failed(output="Running 'pdflatex a.tex'\nKilled\nLatexmk: Errors"),
         failed(output="Cannot connect to the Docker daemon at unix:///var/run/docker.sock."),
         failed(output="Error response from daemon: No such container: limn-tex-0-build"),
