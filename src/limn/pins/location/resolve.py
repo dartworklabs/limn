@@ -391,7 +391,9 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             return _pick_by_points(D, request, turned, publication, ctx)
         case OnLines(also=also):
             sure = True
-        case AmongLines() | CalledOn():
+        case CalledOn(also=also):
+            pass
+        case AmongLines():
             also = None
     placed = _placed_known(D, names[known.input], known, also, request, publication, ctx)
     asked = None if sure and placed is not None else _pick_by_points(D, request, turned, publication, ctx)
@@ -633,9 +635,9 @@ def _placed_known(
     publication: BuildOnScreen,
     ctx: PickContext,
 ) -> _Placed | None:
-    """The answer on known's lines of the input `name`, as the build read it, with the first line of the other place there
-    that the box is on; None when it is a generated bibliography, no
-    file of the tree, or those lines do not stand whole in the file now."""
+    """The answer on known's lines of the input `name`, as the build read it, with the line that they leave out and the box
+    may be on (other); None when it is a generated bibliography, no file of the tree, or those lines do not stand whole in
+    the file now."""
     src = to_source(D, name)
     if src.suffix in (".bbl", ".bib"):
         return None
