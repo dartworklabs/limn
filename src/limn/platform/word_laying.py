@@ -15,6 +15,7 @@ from typing import TypeAlias
 from limn.platform.page_nodes import WordLines
 from limn.platform.read_windows import Window
 from limn.platform.tex_order import ReadingOrder
+from limn.platform.tex_reader import folded
 from limn.platform.word_matches import (
     APART_WEIGHT_MIN,
     NEXT_BONUS,
@@ -551,7 +552,17 @@ class Laying:
             )
             if unknown := [atom for atom in inner if not texts[atom]]:
                 return sorted({places[atom] for atom in unknown})
-        return [place for place in range(first, last + 1) if self._order.prints[place]] or [last]
+        every = [place for place in range(first, last + 1) if self._order.prints[place]] or [last]
+        return [place for place in every if self._may_print(place, word.text)] or every
+
+    def _may_print(self, place: int, text: str) -> bool:
+        """Whether the line at place may print text: one that is printed as it is written holds each of its signs, but for
+        a number that counts the lines."""
+        order = self._order
+        lines = order.source.files.get(order.tags[place], ()) if order.literal[place] else ()
+        if text.isdigit() or not 0 < order.lines[place] <= len(lines):
+            return True
+        return {sign for sign in text if sign.isascii()} <= {*folded(lines[order.lines[place] - 1])}
 
     def _out_of_turn(self, word: PlacedWord) -> list[int]:
         """The places of word's window where the source holds all of it, for a word that says something on its own: one the
