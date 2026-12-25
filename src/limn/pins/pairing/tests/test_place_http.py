@@ -697,3 +697,52 @@ def test_a_sides_top_is_its_first_line_even_when_the_first_range_prints_higher()
 
     assert _printed(prints(True), doc, spans, read) == Printed(PageNo(1), 0.873, BuildName("b"), (upper, lower))
     assert _printed(prints(False), doc, spans, read) == NotPrinted("not_in_build")
+
+
+def test_a_side_that_opens_with_a_float_is_placed_at_the_float():
+    """TeX sets a figure where it finds room, and its \\begin line answers the paragraph it stands beside in the
+    manuscript - or nothing: page and y are the figure's own first piece, on its page, either way, for the figure alone
+    and for a range that goes on after it. A figure that does not print keeps its first line's place, and a block that
+    does not float (line 20) its own."""
+    from limn.pins.pairing.model import Block, EnvName
+    from limn.pins.pairing.reading_service import ReadDoc
+    from limn.pins.pairing.service import PairPlacing, _printed
+    from limn.runtime.documents import RunPaths
+
+    doc = Doc(
+        "en",
+        "English",
+        "tex",
+        Path("en"),
+        Path("en/main.tex"),
+        paths=RunPaths(Path("."), Path("en/main.tex"), Path("s")),
+    )
+    en, build = FileRel(EN_FILE), BuildName("b")
+    figure = Block(en, LineNo(3), LineNo(9), "env", None, EnvName("figure"), True, ())
+    listing = Block(en, LineNo(20), LineNo(24), "env", None, EnvName("quote"), False, ())
+    read = ReadDoc((figure, listing), (), {en: ()}, False)
+    beside, float_box = Piece(PageNo(1), 0.1, 0.7, 0.8, 0.1), Piece(PageNo(2), 0.1, 0.15, 0.8, 0.3)
+    text = Piece(PageNo(1), 0.1, 0.85, 0.8, 0.1)
+
+    def prints(first_line, whole):
+        """Line 3 alone answers the paragraph beside it when first_line, lines 3-9 the figure when whole, and any
+        longer range the figure and the text after it."""
+
+        def answer(doc, span, lines):
+            pieces = {3: (beside,) * first_line, 9: (float_box,) * whole}.get(span.hi, (text, float_box))
+            if span.lo == 20:
+                pieces = (text,)
+            return Printed(pieces[0].page, pieces[0].y, build, pieces) if pieces else NotPrinted("not_in_build")
+
+        return PairPlacing(lambda doc, point: NoTextHere(), answer)
+
+    def place(first_line, whole, lo=3, hi=9):
+        """The side of lines lo to hi of en."""
+        return _printed(prints(first_line, whole), doc, (Span(en, LineNo(lo), LineNo(hi)),), read)
+
+    at_the_figure = Printed(PageNo(2), 0.15, build, (float_box,))
+    assert place(True, True) == at_the_figure
+    assert place(False, True) == at_the_figure
+    assert place(True, True, hi=14) == Printed(PageNo(2), 0.15, build, (text, float_box))
+    assert place(True, False) == Printed(PageNo(1), 0.7, build, ())
+    assert place(True, True, lo=20, hi=24) == Printed(PageNo(1), 0.85, build, (text,))

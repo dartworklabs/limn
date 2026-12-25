@@ -7243,6 +7243,8 @@ function readableHead(head) {
 // How long a tab switch waits for the pair place before it stays at the remembered spot (ms), and where the reading
 // point stands in the pane (a fraction of its height from the top).
 const PAIR_TIMING = Object.freeze({ waitMs: 250, pointDepth: 1 / 3 });
+// How far apart a place and its box's top may be measured and still be one place (a fraction of the page's height).
+const SAME_TOP = 0.01;
 
 // The visit a pair-place request was made in, and the one when its answer comes: the switch's own count (seq), the
 // navigation count, the pair touches (a press or a poll that moved the pair), the build on screen and the link.
@@ -7338,7 +7340,7 @@ function landingHolds(asked, now, answer, elapsedMs) {
 function stayHolds(asked, now, answer, elapsedMs) {
   return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
 }
-// Where a side's place stands on its pages: its page and y - where its first range's first line prints (spec §4) -,
+// Where a side's place stands on its pages: its page and y - where its first range starts to print (spec §4) -,
 // unless the side is one range none of whose boxes is on that page: a float the build carried to a later page leaves
 // its first line's record behind, so the place is its first box's page and top. With more ranges a box elsewhere can
 // be a later range's (a first range too long to mark gives none), and a box on the page keeps the first line's place,
@@ -7349,6 +7351,22 @@ function placeOnPage(side) {
     page = side.page;
   if (side.ranges.length !== 1 || !boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
   return { page: boxes[0].page, y: boxes[0].frac[1] };
+}
+// How tall a side's place is, as a fraction of its page: from the place (placeOnPage) to the foot of the one box the
+// side takes, when that box starts there - a figure with its caption, a paragraph on one page; 0 for a side of several
+// boxes, or whose place is not its box's top. Pure.
+function placeHeight(side) {
+  const place = placeOnPage(side),
+    boxes = (side && side.boxes) || [];
+  if (!place || boxes.length !== 1 || boxes[0].page !== place.page) return 0;
+  const [, top, , height] = boxes[0].frac;
+  return Math.abs(top - place.y) > SAME_TOP ? 0 : Math.max(0, top + height - place.y);
+}
+// The depth (px) at which a place height px tall stands whole between top and bottom, as near to depth as that goes;
+// depth itself for a place too tall to be seen whole there, or of no known height. Pure.
+function wholeDepth(depth, height, top, bottom) {
+  if (height <= 0 || height > bottom - top) return depth;
+  return Math.min(Math.max(depth, top), bottom - height);
 }
 // How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
 // block's place (from, placeOnPage) stood from the point, when from was measured on the point's page and on the build
@@ -22931,6 +22949,8 @@ function watchPairPointer() {
 // flash on the answer's boxes as the pages arrive.
 // How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
 const PAIR_FLASH_MS = 1200;
+// How far inside the free PDF area a place seen whole stands (px).
+const PLACE_GAP = 8;
 
 // The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
 // down.
@@ -22974,11 +22994,14 @@ function pairReadingPoint() {
   return null;
 }
 // #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
-// scroll.
-function depthScrollTop(pageBox, y, depth) {
+// scroll. A place height tall that fits the free PDF area (popoverFreeArea) stands there whole, at the depth nearest
+// to that one (wholeDepth).
+function depthScrollTop(pageBox, y, depth, height) {
   const pdfArea = $('#left'),
     rect = pageBox.getBoundingClientRect(),
-    want = pdfArea.getBoundingClientRect().top + depth;
+    area = popoverFreeArea(),
+    at = pdfArea.getBoundingClientRect().top + depth,
+    want = wholeDepth(at, height * rect.height, area.top + PLACE_GAP, area.bottom - PLACE_GAP);
   return Math.max(
     0,
     Math.min(
@@ -22987,22 +23010,23 @@ function depthScrollTop(pageBox, y, depth) {
     ),
   );
 }
-// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
+// Glides the pages to the place y down page `page`, depth px under the PDF pane's top - or, height tall, whole in the
+// free PDF area (depthScrollTop) -, and watches the arrival as a
 // page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
 // pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
 // ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
-function placeAtDepth(page, y, depth, instant) {
+function placeAtDepth(page, y, depth, instant = false, height = 0) {
   const pageBox = document.getElementById('p' + page);
   if (!pageBox) return;
   if (instant) {
     endJumpForScroll();
-    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth, height);
     return;
   }
-  glideTo(depthScrollTop(pageBox, y, depth));
+  glideTo(depthScrollTop(pageBox, y, depth, height));
   arrivalWatch(() => {
     const currentBox = document.getElementById('p' + page);
-    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
+    return currentBox ? depthScrollTop(currentBox, y, depth, height) : null;
   });
 }
 // Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
@@ -30785,7 +30809,8 @@ function arriveAt(ask, answer, elapsedMs, asked, instant) {
     to = answer.to,
     place = placeOnPage(to);
   if (landingHolds(asked, now, answer, elapsedMs) && to && place) {
-    pairPlaces().placeAt(place.page, place.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    const depth = arrivalDepth(ask.point, ask.build, answer.from);
+    pairPlaces().placeAt(place.page, place.y, depth, instant, placeHeight(to));
     pairPlaces().flashBoxes(to.boxes || []);
   } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
   sayArrival(answer);
@@ -30900,7 +30925,8 @@ async function goToSide(doc, side) {
       place = departurePlace(answer, build),
       note = departureNote(answer, build);
     if (place) {
-      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant);
+      const height = placeHeight(answer.from);
+      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant, height);
       if (side.ranges.length) pairPlaces().flashBoxes(place.boxes);
     }
     if (note)
@@ -30936,7 +30962,7 @@ function landPinPlace(answer, depth, instant) {
   const to = answer.to,
     place = placeOnPage(to);
   if (answer.level !== 'none' && to && !to.place_error && place && META && to.pdf_build === META.pages_build) {
-    pairPlaces().placeAt(place.page, place.y, depth, instant);
+    pairPlaces().placeAt(place.page, place.y, depth, instant, placeHeight(to));
     pairPlaces().flashBoxes(to.boxes || []);
   }
   sayArrival(answer);
@@ -58127,13 +58153,15 @@ function markSidePairBusy(busy) {
   else button.removeAttribute('aria-busy');
 }
 // Puts y down page `page` of the side pane at its reading depth - PAIR_TIMING.pointDepth of the pane's height under its
-// top, as the reading point stands in the main pane -, flashes boxes on the side pane's pages and keeps the pane's spot
+// top, as the reading point stands in the main pane, or whole in the pane when it is `tall` (a fraction of the page) and
+// fits (wholeDepth) -, flashes boxes on the side pane's pages and keeps the pane's spot
 // there, so a redraw or a close keeps it. False when the pane draws no box of that page.
-function placeSidePair(page, y, boxes) {
+function placeSidePair(page, y, tall, boxes) {
   const pageBox = sidePageBox(page);
   if (!pageBox) return false;
   const height = pageBox.getBoundingClientRect().height,
-    depth = $('#split-body').clientHeight * PAIR_TIMING.pointDepth;
+    room = $('#split-body').clientHeight,
+    depth = wholeDepth(room * PAIR_TIMING.pointDepth, tall * height, PLACE_GAP, room - PLACE_GAP);
   placePageSpot({ page, frac: height > 0 ? y - depth / height : y });
   flashPairBoxes(boxes, sidePageBox);
   keepCurrentSideSpot();
@@ -58184,7 +58212,7 @@ async function moveSideToPair() {
     to.pdf_build === SPLIT.meta.pages_build &&
     place
   ) {
-    if (!placeSidePair(place.page, place.y, to.boxes || [])) return;
+    if (!placeSidePair(place.page, place.y, placeHeight(to), to.boxes || [])) return;
   } else if (answer.level !== 'none' && !(to && to.place_error)) return;
   const note = arrivalNote(answer);
   if (note)

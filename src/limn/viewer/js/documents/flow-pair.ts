@@ -26,6 +26,7 @@ import {
   landingHolds,
   linkedPartner,
   pairRoles,
+  placeHeight,
   placeOnPage,
   pointKey,
   sideRange,
@@ -113,7 +114,8 @@ function arriveAt(ask: PlaceAsk, answer: PairPlaceAnswer, elapsedMs: number, ask
     to = answer.to,
     place = placeOnPage(to);
   if (landingHolds(asked, now, answer, elapsedMs) && to && place) {
-    pairPlaces().placeAt(place.page, place.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    const depth = arrivalDepth(ask.point, ask.build, answer.from);
+    pairPlaces().placeAt(place.page, place.y, depth, instant, placeHeight(to));
     pairPlaces().flashBoxes(to.boxes || []);
   } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
   sayArrival(answer);
@@ -228,7 +230,8 @@ async function goToSide(doc: string, side: LagSide) {
       place = departurePlace(answer, build),
       note = departureNote(answer, build);
     if (place) {
-      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant);
+      const height = placeHeight(answer.from);
+      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant, height);
       if (side.ranges.length) pairPlaces().flashBoxes(place.boxes);
     }
     if (note)
@@ -264,7 +267,7 @@ function landPinPlace(answer: PairPlaceAnswer, depth: number, instant: boolean) 
   const to = answer.to,
     place = placeOnPage(to);
   if (answer.level !== 'none' && to && !to.place_error && place && META && to.pdf_build === META.pages_build) {
-    pairPlaces().placeAt(place.page, place.y, depth, instant);
+    pairPlaces().placeAt(place.page, place.y, depth, instant, placeHeight(to));
     pairPlaces().flashBoxes(to.boxes || []);
   }
   sayArrival(answer);

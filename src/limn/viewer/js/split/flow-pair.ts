@@ -12,9 +12,16 @@ import { lineNote } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { docInfo } from '../documents/state.ts';
 import { askPlaceAtPoint } from '../documents/api-pair.ts';
-import { PAIR_TIMING, arrivalNote, linkedPartner, placeOnPage } from '../documents/rules-pair.ts';
+import {
+  PAIR_TIMING,
+  arrivalNote,
+  linkedPartner,
+  placeHeight,
+  placeOnPage,
+  wholeDepth,
+} from '../documents/rules-pair.ts';
 import { offlineNow } from '../documents/flow-connection.ts';
-import { flashPairBoxes, pairReadingPoint } from '../pdf/view-pair-place.ts';
+import { PLACE_GAP, flashPairBoxes, pairReadingPoint } from '../pdf/view-pair-place.ts';
 import { SPLIT } from './state.ts';
 import { keepCurrentSideSpot } from './flow.ts';
 import { placePageSpot } from './view-pages.ts';
@@ -38,13 +45,15 @@ function markSidePairBusy(busy: boolean) {
   else button.removeAttribute('aria-busy');
 }
 // Puts y down page `page` of the side pane at its reading depth - PAIR_TIMING.pointDepth of the pane's height under its
-// top, as the reading point stands in the main pane -, flashes boxes on the side pane's pages and keeps the pane's spot
+// top, as the reading point stands in the main pane, or whole in the pane when it is `tall` (a fraction of the page) and
+// fits (wholeDepth) -, flashes boxes on the side pane's pages and keeps the pane's spot
 // there, so a redraw or a close keeps it. False when the pane draws no box of that page.
-function placeSidePair(page: number, y: number, boxes: MarkPiece[]) {
+function placeSidePair(page: number, y: number, tall: number, boxes: MarkPiece[]) {
   const pageBox = sidePageBox(page);
   if (!pageBox) return false;
   const height = pageBox.getBoundingClientRect().height,
-    depth = $('#split-body').clientHeight * PAIR_TIMING.pointDepth;
+    room = $('#split-body').clientHeight,
+    depth = wholeDepth(room * PAIR_TIMING.pointDepth, tall * height, PLACE_GAP, room - PLACE_GAP);
   placePageSpot({ page, frac: height > 0 ? y - depth / height : y });
   flashPairBoxes(boxes, sidePageBox);
   keepCurrentSideSpot();
@@ -95,7 +104,7 @@ async function moveSideToPair() {
     to.pdf_build === SPLIT.meta.pages_build &&
     place
   ) {
-    if (!placeSidePair(place.page, place.y, to.boxes || [])) return;
+    if (!placeSidePair(place.page, place.y, placeHeight(to), to.boxes || [])) return;
   } else if (answer.level !== 'none' && !(to && to.place_error)) return;
   const note = arrivalNote(answer);
   if (note)

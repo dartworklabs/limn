@@ -342,8 +342,9 @@ interface PairPlaces {
   /** How far under the PDF pane's top the reading point stands (px), whether or not a page is under it. */
   readingDepth(): number;
   /** Scrolls the pages so that y (a fraction of the page) of page stands depth px under the PDF pane's top: a glide,
-   * or at once when instant (the arrival's own draw). */
-  placeAt(page: number, y: number, depth: number, instant?: boolean): void;
+   * or at once when instant (the arrival's own draw). A place height tall (a fraction of the page) that fits the free
+   * PDF area is moved from that depth as far as it needs to stand there whole. */
+  placeAt(page: number, y: number, depth: number, instant?: boolean, height?: number): void;
   /** Flashes a box over each piece, gone when the flash ends or at the next press. */
   flashBoxes(boxes: MarkPiece[]): void;
 }

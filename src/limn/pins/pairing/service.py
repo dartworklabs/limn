@@ -994,12 +994,11 @@ def _beside_float(
 
 def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDoc) -> PrintResult:
     """Where spans (a place's ranges, not empty) print on doc's build on screen, measured on the lines read has of
-    each file (the alignment's): page and top are where the first span's first line prints, measured on that line
-    alone (spec §4) - a range running into the next column or page can hold a box above it - and the boxes are the
-    pieces of every span, the first included, that prints on that build. No build is no_build; a first line that does
-    not print is not_in_build, whatever the rest of the first span and the later spans do."""
-    head = spans[0]
-    match _at_edge(placing, doc, Edge(head.file, head.lo), read):
+    each file (the alignment's): page and top are where the first span starts to print (_first_print) - a range running
+    into the next column or page can hold a box above it - and the boxes are the pieces of every span, the first
+    included, that prints on that build. No build is no_build; a start that does not print is not_in_build, whatever
+    the rest of the first span and the later spans do."""
+    match _first_print(placing, doc, spans[0], read):
         case Printed() as first:
             pass
         case NotPrinted() as missing:
@@ -1013,6 +1012,21 @@ def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDo
             case NotPrinted():
                 pass
     return Printed(first.page, first.y, first.pdf_build, tuple(boxes))
+
+
+def _first_print(placing: PairPlacing, doc: Doc, head: Span, read: ReadDoc) -> PrintResult:
+    """Where head starts to print on doc's build on screen, with no boxes: where its first line prints, measured on
+    that line alone, unless head opens with a floating block (a figure, a table) that prints there: then that block's
+    first piece. TeX sets a float where it finds room, and its \\begin line answers the text it stands beside in the
+    manuscript, or nothing."""
+    for block in read.blocks:
+        if block.floating and block.file == head.file and block.lo == head.lo:
+            match placing.printed(doc, Span(block.file, block.lo, block.hi), read.lines.get(block.file, ())):
+                case Printed() as got:
+                    return Printed(got.page, got.y, got.pdf_build, ())
+                case NotPrinted():
+                    break
+    return _at_edge(placing, doc, Edge(head.file, head.lo), read)
 
 
 def _at_edge(placing: PairPlacing, doc: Doc, edge: Edge | None, read: ReadDoc) -> PrintResult:
